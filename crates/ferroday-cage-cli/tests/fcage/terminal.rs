@@ -27,10 +27,7 @@ use std::time::{Duration, Instant};
 use common::pty;
 use rustix::termios::{self, Winsize};
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
+use crate::common::{self, FCAGE};
 
 /// How long a driven session may take before the test gives up on it. Generous:
 /// the assertion that matters is what the session did, not how fast.

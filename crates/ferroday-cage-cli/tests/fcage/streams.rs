@@ -18,14 +18,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run may take before its test fails. Far beyond what any run
-/// here needs; it exists so a relay that never finishes is a failure.
-const PATIENCE: Duration = Duration::from_secs(60);
+use crate::common::{self, FCAGE, PATIENCE};
 
 /// Runs `command` to its end, with its streams as configured, and returns what
 /// it wrote to those that are piped. Fails the test if the run outlasts

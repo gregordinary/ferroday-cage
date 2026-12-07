@@ -6,27 +6,10 @@
 //! unprivileged process make one, and a test skips where it cannot.
 
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 use std::time::Duration;
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run of `fcage` may take before its test fails.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// Runs `fcage` with `args` to completion, within [`PATIENCE`].
-fn fcage(args: &[&std::ffi::OsStr]) -> Output {
-    let mut command = Command::new(FCAGE);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    common::run_bounded(&mut command, PATIENCE)
-}
+use crate::common::{self, fcage};
 
 /// A lower holding `keep` and `gone`, and an upper that modifies `keep`,
 /// removes `gone`, and adds `.envrc` and `new`, laid out in `dir`, or `None`
@@ -398,12 +381,12 @@ fn apply_changes_refuses_a_link_leading_out_unless_told_to_write_it() {
 #[test]
 fn the_change_modes_take_their_own_flags_alone() {
     let out = fcage(&[
-        "--changes".as_ref(),
-        "/srv/upper".as_ref(),
-        "--overlay-lower".as_ref(),
-        "/srv/lower".as_ref(),
-        "--to".as_ref(),
-        "/srv/target".as_ref(),
+        "--changes",
+        "/srv/upper",
+        "--overlay-lower",
+        "/srv/lower",
+        "--to",
+        "/srv/target",
     ]);
     assert_eq!(out.status.code(), Some(2), "{out:?}");
     for (args, said) in [

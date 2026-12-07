@@ -7,16 +7,7 @@
 //! parse's one error, so one refusal under each mode stands for the rest of
 //! that mode's.
 
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
-
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run may take before its test fails.
-const PATIENCE: Duration = Duration::from_secs(60);
+use crate::common::fcage;
 
 /// The status a command line `fcage` refuses exits with.
 const USAGE: i32 = 2;
@@ -24,18 +15,6 @@ const USAGE: i32 = 2;
 /// A path nothing is at, for a mode that takes one: a refusal comes before
 /// anything is read.
 const NOWHERE: &str = "/nonexistent/fcage-usage";
-
-/// Runs `fcage` with `args`, standard input null and the other two captured.
-fn fcage(args: &[&str]) -> Output {
-    common::run_bounded(
-        Command::new(FCAGE)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-        PATIENCE,
-    )
-}
 
 #[test]
 fn a_refusal_by_each_mode_exits_with_the_usage_status() {

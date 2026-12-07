@@ -18,14 +18,7 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run may take before its test fails. Far beyond what any run
-/// here needs; it exists so a launch that never finishes is a failure.
-const PATIENCE: Duration = Duration::from_secs(60);
+use crate::common::{self, FCAGE, PATIENCE};
 
 /// Limits with no `--cgroup-parent` to apply them beneath, which a launch runs
 /// without because they are not required.

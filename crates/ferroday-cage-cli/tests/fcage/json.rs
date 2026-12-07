@@ -5,27 +5,8 @@
 //! module, beside their text.
 
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run may take before its test fails.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// Runs `fcage` with `args`, standard input null and the other two captured.
-fn fcage(args: &[&str]) -> Output {
-    common::run_bounded(
-        Command::new(FCAGE)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-        PATIENCE,
-    )
-}
+use crate::common::{self, FCAGE, PATIENCE, fcage};
 
 /// What a run that succeeded printed: the TOML document it printed as JSON's
 /// data, or the JSON document it printed, which is a line of its own.

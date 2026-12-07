@@ -7,28 +7,9 @@
 //! What a certificate reports depends on the clock, so the lines are held to
 //! their shape rather than to their dates.
 
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::process::Output;
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run may take before its test fails.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-/// Runs `fcage` with `args`, standard input null and the other two captured.
-fn fcage(args: &[&str]) -> Output {
-    common::run_bounded(
-        Command::new(FCAGE)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-        PATIENCE,
-    )
-}
+use crate::common::{self, fcage};
 
 /// Holds `output` to a horizon's listing: success, nothing on standard error,
 /// and a line per certificate, each its fingerprint, whether it signs, its

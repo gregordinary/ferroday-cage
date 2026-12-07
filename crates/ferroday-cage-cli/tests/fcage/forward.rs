@@ -18,14 +18,7 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run may take before its test fails. Far beyond what any run
-/// here needs; it exists so a launch that never finishes is a failure.
-const PATIENCE: Duration = Duration::from_secs(60);
+use crate::common::{self, FCAGE, PATIENCE};
 
 /// How long a run may take to end once its command has, while its forward
 /// holds a connection the target never takes.

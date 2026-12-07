@@ -6,15 +6,8 @@
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run of `fcage` may take before its test fails.
-const PATIENCE: Duration = Duration::from_secs(60);
+use crate::common::{self, FCAGE, PATIENCE};
 
 /// Writes a package database entry with a slot into `root`.
 fn entry(root: &Path, category: &str, pf: &str) {

@@ -23,10 +23,7 @@ use std::time::{Duration, Instant};
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use serde_json::{Value, json};
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
+use crate::common::{self, FCAGE, events_in, kinds};
 
 /// How long a test waits for any one thing the server does.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -323,14 +320,6 @@ fn read_all(read_end: OwnedFd) -> Vec<u8> {
         .read_to_end(&mut bytes)
         .expect("the pipe reads");
     bytes
-}
-
-/// The kinds of `events`, in order.
-fn kinds(events: &[Value]) -> Vec<&str> {
-    events
-        .iter()
-        .map(|event| event["event"].as_str().expect("a kind"))
-        .collect()
 }
 
 #[test]
@@ -1255,15 +1244,6 @@ fn client(server: &Server, args: &[&str]) -> Command {
     let mut command = Command::new(FCAGE);
     command.arg("--exec").arg(&server.socket).args(args);
     command
-}
-
-/// The events an `--events` file holds, one JSON value a line.
-fn events_in(path: &Path) -> Vec<Value> {
-    std::fs::read_to_string(path)
-        .expect("the events file reads")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("each event is JSON"))
-        .collect()
 }
 
 #[test]

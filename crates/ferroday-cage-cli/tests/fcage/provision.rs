@@ -19,14 +19,7 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal};
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run may take before its test fails. Far beyond what any run
-/// here needs; it exists so a run that never finishes is a failure.
-const PATIENCE: Duration = Duration::from_secs(60);
+use crate::common::{self, FCAGE, PATIENCE};
 
 /// The tar block, the unit a header and an entry's data are written in.
 const BLOCK: usize = 512;

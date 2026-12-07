@@ -10,17 +10,8 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
 
-use serde_json::Value;
-
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run may take before its test fails.
-const PATIENCE: Duration = Duration::from_secs(60);
+use crate::common::{self, FCAGE, PATIENCE, events_in, events_of, kinds};
 
 /// Runs `fcage` with `args`, its events written to `events`, standard input
 /// empty, and both outputs kept.
@@ -35,34 +26,6 @@ fn run(args: &[&str], events: &Path) -> Output {
             .stderr(Stdio::piped()),
         PATIENCE,
     )
-}
-
-/// The events in `path`, one JSON object per line.
-fn events_in(path: &Path) -> Vec<Value> {
-    let text = std::fs::read_to_string(path).expect("the events are readable");
-    parse(&text)
-}
-
-/// The events `text` holds, checking each line is one JSON object.
-fn parse(text: &str) -> Vec<Value> {
-    text.lines()
-        .map(|line| {
-            let event: Value = serde_json::from_str(line).expect("each line is JSON");
-            assert!(
-                event["event"].is_string(),
-                "an event names its kind: {line}"
-            );
-            event
-        })
-        .collect()
-}
-
-/// The kinds of `events`, in order.
-fn kinds(events: &[Value]) -> Vec<&str> {
-    events
-        .iter()
-        .map(|event| event["event"].as_str().expect("a kind"))
-        .collect()
 }
 
 /// A fresh file path for a test's events, in a scratch directory of its own.
@@ -138,7 +101,7 @@ fn a_pipe_named_as_a_descriptor_carries_the_events() {
         "{:?}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let events = parse(&String::from_utf8(output.stdout).expect("UTF-8"));
+    let events = events_of(&String::from_utf8(output.stdout).expect("UTF-8"));
     assert_eq!(kinds(&events), ["hello", "started", "exited"], "{events:?}");
 }
 

@@ -7,31 +7,11 @@
 //! user namespace; a test skips where the host has none.
 
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
-use std::time::Duration;
 
-use crate::common;
-
-/// The built binary under test.
-const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
-
-/// How long one run of `fcage` may take before its test fails.
-const PATIENCE: Duration = Duration::from_secs(60);
+use crate::common::{self, fcage};
 
 /// The tar block, the unit a header and an entry's data are written in.
 const BLOCK: usize = 512;
-
-/// Runs `fcage` with `args` to completion, within [`PATIENCE`].
-fn fcage(args: &[&std::ffi::OsStr]) -> Output {
-    common::run_bounded(
-        Command::new(FCAGE)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped()),
-        PATIENCE,
-    )
-}
 
 /// A tree holding `etc/hostname`, laid out at `root`.
 fn tree(root: &Path) {
