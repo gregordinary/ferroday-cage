@@ -367,7 +367,8 @@ fn validate_name(name: &str) -> Result<(), &'static str> {
 }
 
 /// Whether a lowered label reads as a number to a resolver that takes a numeric
-/// host for an address: all decimal digits, or `0x` and hexadecimal digits.
+/// host for an address: all decimal digits, or `0x` and hexadecimal digits. A
+/// label is not empty, [`dns::host_name_flaw`] having passed its name.
 ///
 /// This is the URL standard's test of a host that "ends in a number", which
 /// it then parses as an IPv4 address. `inet_aton` reads the same spellings:
@@ -375,7 +376,7 @@ fn validate_name(name: &str) -> Result<(), &'static str> {
 fn is_number(label: &str) -> bool {
     match label.strip_prefix("0x") {
         Some(hex) => hex.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        None => label.bytes().all(|byte| byte.is_ascii_digit()),
+        None => number::is_digits(label),
     }
 }
 

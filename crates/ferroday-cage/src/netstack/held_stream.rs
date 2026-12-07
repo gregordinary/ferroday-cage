@@ -49,6 +49,8 @@
 //!
 //! [`server_name`]: super::server_name
 
+use crate::number;
+
 use super::report::FlowRefusal;
 use super::server_name::{
     self, Body, Follows, Framing, Host, MAX_HEAD, Protocol, Reading, Request, Switch,
@@ -659,11 +661,10 @@ fn status(line: &[u8]) -> Option<u16> {
         return None;
     };
     let (status, reason) = status.split_at_checked(3)?;
-    let digits = minor.is_ascii_digit() && status.iter().all(u8::is_ascii_digit);
-    if !digits || !(reason.is_empty() || reason.starts_with(b" ")) {
+    if !minor.is_ascii_digit() || !(reason.is_empty() || reason.starts_with(b" ")) {
         return None;
     }
-    let status: u16 = std::str::from_utf8(status).ok()?.parse().ok()?;
+    let status: u16 = number::digits(status)?;
     (status >= 100).then_some(status)
 }
 
