@@ -291,31 +291,9 @@ pub(super) fn apply_lists(
 ) -> Result<(), ProvisionError> {
     let setting =
         |errno: Errno| ProvisionError::io("setting the access control list of", path, errno.into());
-    let narrow = |acl: &Acl| {
-        rustix::fs::fchmod(fd, Mode::from_raw_mode(xattr::narrowed(acl, mode))).map_err(setting)
-    };
     match lists.stated(access, path)? {
         Stated::Nothing => {}
-        Stated::List(acl) => {
-            let given = match lists.on_host(&acl) {
-                Some(on_host) => {
-                    match rustix::fs::fsetxattr(
-                        fd,
-                        xattr::ACCESS_ACL,
-                        &file_acl::xattr::encode(&on_host),
-                        XattrFlags::empty(),
-                    ) {
-                        Ok(()) => true,
-                        Err(Errno::NOTSUP) => false,
-                        Err(errno) => return Err(setting(errno)),
-                    }
-                }
-                None => false,
-            };
-            if !given {
-                narrow(&acl)?;
-            }
-        }
+        Stated::List(acl) => give_access_list(fd, &acl, mode, lists, path)?,
     }
     let Some(default) = default else {
         return Ok(());
@@ -329,4 +307,38 @@ pub(super) fn apply_lists(
         Ok(()) | Err(Errno::NOTSUP) => Ok(()),
         Err(errno) => Err(setting(errno)),
     }
+}
+
+/// Gives the entry `fd` holds the access list `acl`, its named ids read across
+/// the map, `mode` already applied; or, where the list cannot be given, on a
+/// filesystem without lists or where the map cannot be resolved, its narrowing
+/// as the entry's mode.
+fn give_access_list(
+    fd: BorrowedFd<'_>,
+    acl: &Acl,
+    mode: u32,
+    lists: &ListIds<'_>,
+    path: &Path,
+) -> Result<(), ProvisionError> {
+    let setting =
+        |errno: Errno| ProvisionError::io("setting the access control list of", path, errno.into());
+    let given = match lists.on_host(acl) {
+        Some(on_host) => {
+            match rustix::fs::fsetxattr(
+                fd,
+                xattr::ACCESS_ACL,
+                &file_acl::xattr::encode(&on_host),
+                XattrFlags::empty(),
+            ) {
+                Ok(()) => true,
+                Err(Errno::NOTSUP) => false,
+                Err(errno) => return Err(setting(errno)),
+            }
+        }
+        None => false,
+    };
+    if !given {
+        rustix::fs::fchmod(fd, Mode::from_raw_mode(xattr::narrowed(acl, mode))).map_err(setting)?;
+    }
+    Ok(())
 }
