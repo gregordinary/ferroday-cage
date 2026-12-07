@@ -992,27 +992,38 @@ fn open_parent(
     dir_meta: &mut DeferredDirs,
 ) -> Result<Parent, ProvisionError> {
     let parent = &components[..components.len() - 1];
-    let mut lower = None;
-    if let Some(base) = tree.lower {
-        let walked = containment::copy_up(
-            tree.root,
-            base,
-            parent,
-            CONTAINMENT,
-            &mut |made| place_made(made, dir_meta),
-            &mut tree.owed.borrow_mut(),
-        );
-        match walked {
-            Ok(Reached::Directory(found)) => lower = found,
-            Ok(Reached::Short) => {}
-            Err(errno) => return Err(parent_error(errno, entry_path)),
-        }
-    }
+    let lower = match walk_merged(tree, parent, dir_meta) {
+        Ok(Some(Reached::Directory(found))) => found,
+        Ok(Some(Reached::Short) | None) => None,
+        Err(errno) => return Err(parent_error(errno, entry_path)),
+    };
     let dir = containment::create_dirs(tree.root, parent, CONTAINMENT, &mut |made| {
         place_made(made, dir_meta)
     })
     .map_err(|errno| parent_error(errno, entry_path))?;
     Ok(Parent { dir, lower })
+}
+
+/// Makes the root hold, along `components`, what the merged view of a layered
+/// extraction shows there ([`containment::copy_up`]), recording what it carries
+/// up; `None` where the extraction is not layered and the root is all there is.
+fn walk_merged(
+    tree: Tree<'_>,
+    components: &[Vec<u8>],
+    dir_meta: &mut DeferredDirs,
+) -> Result<Option<Reached>, Errno> {
+    let Some(base) = tree.lower else {
+        return Ok(None);
+    };
+    containment::copy_up(
+        tree.root,
+        base,
+        components,
+        CONTAINMENT,
+        &mut |made| place_made(made, dir_meta),
+        &mut tree.owed.borrow_mut(),
+    )
+    .map(Some)
 }
 
 /// Gives a directory a chain walk made its mode, or records it for the
@@ -1100,18 +1111,7 @@ fn prepare_dir(
     entry_path: &[u8],
     dir_meta: &mut DeferredDirs,
 ) -> Result<(), ProvisionError> {
-    let Some(base) = tree.lower else {
-        return Ok(());
-    };
-    let walked = containment::copy_up(
-        tree.root,
-        base,
-        components,
-        CONTAINMENT,
-        &mut |made| place_made(made, dir_meta),
-        &mut tree.owed.borrow_mut(),
-    );
-    match walked {
+    match walk_merged(tree, components, dir_meta) {
         Ok(_) | Err(Errno::NOTDIR) => Ok(()),
         Err(errno) => Err(parent_error(errno, entry_path)),
     }
@@ -1426,8 +1426,11 @@ fn extract_symlink(
 /// link target less any wrapper directory the extraction strips. The target is
 /// validated and resolved under the same containment as entry paths.
 ///
-/// The target is an entry this extraction wrote, so in a layered one its chain
-/// is already in the root: its own entry put it there.
+/// The target is an entry this extraction wrote, so it is in the root. In a
+/// layered one the name the link gives it may not be: an entry written at
+/// `usr/lib64/x` is `lib64/x` too, where the base links `lib64` there, and the
+/// root holds that link once something has been placed through it. So the
+/// target's chain is walked through the merged view as the entry's own is.
 ///
 /// A name that already holds the target is already done, through
 /// [`containment::link_replacing`]: a link naming itself as its target, as GNU
@@ -1447,8 +1450,11 @@ fn extract_hardlink(
     if target_components.is_empty() {
         return Err(entry_refused(entry.path(), "the hardlink target is empty"));
     }
-    let target_parent = open_dir_at(tree.root, &target_components[..target_components.len() - 1])
+    let target_chain = &target_components[..target_components.len() - 1];
+    walk_merged(tree, target_chain, dir_meta)
         .map_err(|errno| resolve_error(errno, entry.path()))?;
+    let target_parent =
+        open_dir_at(tree.root, target_chain).map_err(|errno| resolve_error(errno, entry.path()))?;
     let target_leaf = component_cstr(target_components.last().expect("non-empty"), entry.path())?;
 
     let parent = open_parent(tree, components, entry.path(), dir_meta)?;
@@ -3668,6 +3674,33 @@ mod layered_tests {
             rustix::fs::fgetxattr(&opened, "user.overlay.opaque", &mut value),
             Ok(1) if value[0] == b'y'
         )
+    }
+
+    #[test]
+    fn a_hard_link_names_its_target_through_the_bases_links() {
+        // The target was written at the directory's own path, and the link to
+        // it names it through a link only the base holds.
+        let scratch = Scratch::for_test("extract-layered", "hard-link-alias");
+        let base = merged_usr_base(&scratch);
+        let upper = scratch.join("upper");
+        fs::create_dir(&upper).unwrap();
+        let mut tar = Tar::new();
+        tar.file("usr/lib64/libz.so.1", 0o755, b"library")
+            .hardlink("usr/lib64/libz.so", "lib64/libz.so.1")
+            .file("usr/bin/unzip", 0o755, b"binary")
+            .hardlink("usr/bin/zipinfo", "usr/sbin/unzip");
+        extract_over(&upper, &base, &tar.finish()).expect("the increment extracts");
+        for (one, other) in [
+            ("usr/lib64/libz.so.1", "usr/lib64/libz.so"),
+            ("usr/bin/unzip", "usr/bin/zipinfo"),
+        ] {
+            let inode = |path: &str| fs::symlink_metadata(upper.join(path)).unwrap().ino();
+            assert_eq!(inode(one), inode(other), "{one}");
+        }
+        assert_eq!(
+            fs::read_link(upper.join("lib64")).unwrap(),
+            Path::new("usr/lib64"),
+        );
     }
 
     #[test]
