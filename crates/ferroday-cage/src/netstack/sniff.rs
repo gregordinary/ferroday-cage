@@ -221,6 +221,103 @@ fn classify_transport(
     }
 }
 
+/// Classifies `frame` as the pump does, for a fuzz target: it may not panic,
+/// a frame cut short classifies as nothing or as the whole does, a classified
+/// frame padded past the lengths its headers state classifies as before, and
+/// what a frame classifies as agrees with its bytes, read at the offsets their
+/// protocols fix rather than through smoltcp.
+#[cfg(any(test, fuzzing))]
+pub(super) fn exercise(frame: &[u8]) {
+    let whole = classify(frame);
+    for cut in [0, frame.len() / 2, frame.len().saturating_sub(1)] {
+        let part = classify(&frame[..cut]);
+        assert!(
+            part == Sniff::Other || part == whole,
+            "{part:?} at {cut} bytes, then {whole:?}"
+        );
+    }
+    if whole == Sniff::Other {
+        return;
+    }
+    assert_eq!(classify(&[frame, &[0xa5; 16]].concat()), whole, "padded");
+
+    // Only a frame long enough to hold these fields classifies, so each read
+    // below is within it.
+    let be16 = |bytes: &[u8], at: usize| u16::from_be_bytes([bytes[at], bytes[at + 1]]);
+    let v4 = |bytes: &[u8]| IpAddress::Ipv4(<[u8; 4]>::try_from(bytes).expect("four").into());
+    let v6 = |bytes: &[u8]| IpAddress::Ipv6(<[u8; 16]>::try_from(bytes).expect("sixteen").into());
+    let ethertype = be16(frame, 12);
+    let packet = &frame[14..];
+    if ethertype == 0x0806 {
+        // An ARP request: operation 1, the address asked after at 24.
+        assert_eq!(be16(packet, 6), 1, "{whole:?}");
+        assert_eq!(
+            whole,
+            Sniff::Resolve {
+                target: v4(&packet[24..28])
+            }
+        );
+        return;
+    }
+    let (src, dst, protocol, transport) = match ethertype {
+        0x0800 => {
+            // Neither "more fragments" nor an offset: no fragment classifies.
+            assert!(packet[6] & 0x3f == 0 && packet[7] == 0, "{whole:?}");
+            let header = usize::from(packet[0] & 0x0f) * 4;
+            let (src, dst) = (v4(&packet[12..16]), v4(&packet[16..20]));
+            (src, dst, packet[9], &packet[header..])
+        }
+        0x86dd => {
+            // Past one hop-by-hop options header, whose length counts eight
+            // bytes beyond its first eight.
+            let (protocol, header) = match packet[6] {
+                0 => (packet[40], 40 + (usize::from(packet[41]) + 1) * 8),
+                protocol => (protocol, 40),
+            };
+            let (src, dst) = (v6(&packet[8..24]), v6(&packet[24..40]));
+            (src, dst, protocol, &packet[header..])
+        }
+        ethertype => panic!("an ethertype of {ethertype:#06x} classifies as {whole:?}"),
+    };
+    // The ports, where the transport is TCP or UDP, and TCP's SYN and ACK.
+    let (from, to) = (
+        IpEndpoint::new(src, be16(transport, 0)),
+        IpEndpoint::new(dst, be16(transport, 2)),
+    );
+    let opens = || transport[13] & 0x12 == 0x02;
+    match whole {
+        Sniff::TcpSyn { src, dst } => {
+            assert!(protocol == 6 && opens(), "{whole:?}");
+            assert_eq!((src, dst), (from, to));
+            assert!(from.port != 0 && to.port != 0, "{whole:?}");
+        }
+        Sniff::TcpSegment { src } => {
+            assert!(protocol == 6 && !opens(), "{whole:?}");
+            assert_eq!(src, from.addr);
+            assert!(from.port != 0 && to.port != 0, "{whole:?}");
+        }
+        Sniff::Udp { src, dst } => {
+            assert_eq!(protocol, 17, "{whole:?}");
+            assert_eq!((src, dst), (from, to));
+            assert_ne!(to.port, 0, "{whole:?}");
+        }
+        // An echo request is type 8 in ICMP, 128 in ICMPv6.
+        Sniff::Echo { dst } => {
+            assert!(
+                matches!((protocol, transport[0]), (1, 8) | (58, 128)),
+                "{whole:?}"
+            );
+            assert_eq!(dst, to.addr);
+        }
+        // A neighbor solicitation, type 135, names its target at 8.
+        Sniff::Resolve { target } => {
+            assert_eq!((protocol, transport[0]), (58, 135), "{whole:?}");
+            assert_eq!(target, v6(&transport[8..24]));
+        }
+        Sniff::Other => unreachable!("returned above"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::{Ipv4Addr, Ipv6Addr};
@@ -486,5 +583,61 @@ mod tests {
         // different header.
         frame[next_header] = 60;
         assert_eq!(classify(&frame), Sniff::Other);
+    }
+
+    #[test]
+    fn the_fuzz_targets_own_reading_holds_the_tests_frames() {
+        // The oracle over a frame of each kind the classifier reports, IPv6
+        // behind a hop-by-hop header among them, and some it reports as
+        // nothing, so that it is held to what the classifier does as the tests
+        // above are.
+        let v4 = Ipv4Addr::new(203, 0, 113, 9);
+        let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let query = |src: IpAddress, dst: IpAddress| {
+            frames::datagram(IpEndpoint::new(src, 5353), IpEndpoint::new(dst, 53), b"q")
+        };
+        let (solicitation, group) =
+            frames::solicitation(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 1, 2));
+        let mut fragment_of_a_syn = tcp_frame(false, TcpControl::Syn, None);
+        fragment(&mut fragment_of_a_syn, 8, false);
+        let each = [
+            tcp_frame(false, TcpControl::Syn, None),
+            tcp_frame(true, TcpControl::Syn, None),
+            tcp_frame(false, TcpControl::Syn, Some(3)),
+            tcp_frame(true, TcpControl::None, Some(3)),
+            fragment_of_a_syn,
+            frames::ipv4(GUEST, v4, IpProtocol::Udp, &query(GUEST.into(), v4.into())),
+            frames::ipv6(
+                GUEST_V6,
+                v6,
+                IpProtocol::Udp,
+                64,
+                false,
+                &query(GUEST_V6.into(), v6.into()),
+            ),
+            frames::ipv6(
+                GUEST_V6,
+                v6,
+                IpProtocol::Udp,
+                64,
+                true,
+                &query(GUEST_V6.into(), v6.into()),
+            ),
+            frames::arp(ArpOperation::Request, Ipv4Addr::new(10, 0, 2, 99)),
+            frames::arp(ArpOperation::Reply, Ipv4Addr::new(10, 0, 2, 2)),
+            icmp_frame(8, IpAddress::Ipv4(Ipv4Addr::new(8, 8, 8, 8))),
+            icmp_frame(128, IpAddress::Ipv6(v6)),
+            frames::icmpv6(group, &solicitation, false),
+            frames::icmpv6(group, &solicitation, true),
+            vec![0xff; 10],
+        ];
+        let kinds: std::collections::HashSet<_> = each
+            .iter()
+            .map(|frame| std::mem::discriminant(&classify(frame)))
+            .collect();
+        assert_eq!(kinds.len(), 6, "a frame of each kind");
+        for frame in &each {
+            exercise(frame);
+        }
     }
 }

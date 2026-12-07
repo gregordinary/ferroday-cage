@@ -24,3 +24,9 @@ pub fn http_head(bytes: &[u8]) {
 pub fn held_stream(input: &[u8]) {
     super::held_stream::exercise(input);
 }
+
+/// Classifies `frame` as the stack's pump classifies a frame the guest writes
+/// to its link, before the interface reads it.
+pub fn guest_frame(frame: &[u8]) {
+    super::sniff::exercise(frame);
+}

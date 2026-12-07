@@ -106,3 +106,10 @@ path = "fuzz_targets/gpkg.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "guest_frame"
+path = "fuzz_targets/guest_frame.rs"
+test = false
+doc = false
+bench = false
