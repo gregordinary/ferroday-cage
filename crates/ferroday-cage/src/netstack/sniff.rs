@@ -26,9 +26,11 @@
 //! without one. Any other extension header, the fragment header among them,
 //! ends the interface's processing with a parameter-problem reply, so nothing
 //! behind one reaches a socket or is answered, and such a packet classifies as
-//! [`Sniff::Other`]. Checksums are not verified here; the interface remains the
-//! arbiter of validity, and a listener created for a segment the interface then
-//! discards is reaped by the establish deadline.
+//! [`Sniff::Other`]. So does a TCP segment of port 0 at either end, or a UDP
+//! datagram to port 0, which the interface discards without an answer.
+//! Checksums are not verified here; the interface remains the arbiter of
+//! validity, and a listener created for a segment the interface then discards
+//! ends at the poll that discarded it.
 
 use smoltcp::wire::{
     ArpOperation, ArpPacket, ArpRepr, EthernetFrame, EthernetProtocol, Icmpv4Message, Icmpv4Packet,
@@ -169,6 +171,9 @@ fn classify_transport(
             let Ok(segment) = TcpPacket::new_checked(payload) else {
                 return Sniff::Other;
             };
+            if segment.src_port() == 0 || segment.dst_port() == 0 {
+                return Sniff::Other;
+            }
             if segment.syn() && !segment.ack() {
                 Sniff::TcpSyn {
                     src: IpEndpoint::new(src, segment.src_port()),
@@ -182,6 +187,9 @@ fn classify_transport(
             let Ok(datagram) = UdpPacket::new_checked(payload) else {
                 return Sniff::Other;
             };
+            if datagram.dst_port() == 0 {
+                return Sniff::Other;
+            }
             Sniff::Udp {
                 src: IpEndpoint::new(src, datagram.src_port()),
                 dst: IpEndpoint::new(dst, datagram.dst_port()),

@@ -1202,6 +1202,8 @@ consumer upgrading can skip it.
 - A connection a sandbox makes again from the same port, right after it reset
   the one before, is carried rather than reset, and a place such a reset freed is
   free at once, where the stack read both from its tap together.
+- The network stack neither connects for, nor reports, a TCP segment of port 0
+  at either end or a datagram to port 0, which its interface discards.
 
 ### Internal
 

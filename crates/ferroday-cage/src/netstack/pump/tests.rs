@@ -2194,6 +2194,36 @@ fn a_connection_to_the_nameserver_is_served_by_the_session_opened_for_it() {
 }
 
 #[test]
+fn a_packet_of_port_0_opens_no_flow_and_is_not_decided() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, _guest) = tap_pair();
+    let (mut engine, reports) = reporting_engine(tap, mapping(port), Vec::new());
+    // The interface discards each, so a flow opened for one would carry
+    // nothing, and a refusal would be answered with no reset.
+    for (frame, what) in [
+        (syn_from(0, to(GATEWAY, port)), "a SYN from port 0"),
+        (syn_from(GUEST_PORT, to(GATEWAY, 0)), "a SYN to port 0"),
+        (
+            datagram_from(40_000, to(GATEWAY, 0)),
+            "a datagram to port 0",
+        ),
+    ] {
+        assert_eq!(classify(&frame), Sniff::Other, "{what}");
+        guest_sends(&mut engine, &frame);
+        assert!(engine.flows.is_empty(), "{what}");
+        assert_eq!(reported(&reports), [], "{what}");
+    }
+    listener
+        .set_nonblocking(true)
+        .expect("the listener accepts without waiting");
+    assert!(
+        listener.accept().is_err(),
+        "the host was connected to for a segment the interface discards"
+    );
+}
+
+#[test]
 fn a_connection_past_the_budget_is_reported_refused_for_it() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
     let port = listener.local_addr().expect("an address").port();
