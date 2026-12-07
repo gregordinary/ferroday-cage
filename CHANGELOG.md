@@ -338,6 +338,11 @@ consumer upgrading can skip it.
   256 bytes long, and the text of a refusal at most 8 KiB. `fcage --exec` says
   why a session closed its connection where that came before the request was
   sent.
+- A client of an `fcage --serve` session that sends without end, blank lines
+  even, no longer holds up the other clients, the execs' timeouts and the
+  signals that end the session: 32 of a connection's requests are served at a
+  time. A session with no descriptor left to take a connection with asks again
+  every 250 ms rather than without pause.
 
 ### Added
 

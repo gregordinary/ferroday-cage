@@ -17,6 +17,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -802,6 +803,96 @@ fn a_connection_past_the_bound_is_told_so_and_one_that_ends_gives_its_place_back
         warnings <= 2,
         "each run of refusals is reported once: {events:?} {stderr}"
     );
+}
+
+#[test]
+fn a_client_that_sends_without_end_does_not_hold_up_the_others() {
+    let Some(server) = Server::start("fcage-session-endless", &[]) else {
+        return;
+    };
+    // Blank lines, which the session skips: nothing answers them, so nothing
+    // bounds them but how fast they are served.
+    let endless = server.connect();
+    endless
+        .stream
+        .set_write_timeout(Some(PATIENCE))
+        .expect("a write timeout");
+    let done = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let sender = scope.spawn(|| {
+            let lines = [b'\n'; 64 << 10];
+            let mut stream = &endless.stream;
+            while !done.load(Ordering::Relaxed) {
+                if stream.write_all(&lines).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut client = server.connect();
+        let answered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            client.call(&json!({"id": 1, "method": "exec", "params": {
+                "command": "/bin/sleep", "args": ["1000"], "timeout": 0.2, "kill-after": 0.2,
+            }}))
+        }));
+        done.store(true, Ordering::Relaxed);
+        let _ = endless.stream.shutdown(std::net::Shutdown::Both);
+        sender.join().expect("the sender ends");
+        match answered {
+            Ok((_, response)) => assert_eq!(response["result"]["timed-out"], true, "{response}"),
+            Err(panicked) => std::panic::resume_unwind(panicked),
+        }
+    });
+}
+
+#[test]
+fn a_server_out_of_descriptors_waits_for_one_rather_than_spin() {
+    let Some(mut server) = Server::start("fcage-session-descriptors-out", &[]) else {
+        return;
+    };
+    let pid = server.pid();
+    // The limit is the lowest number no descriptor holds, so the server can
+    // open none.
+    let mut held: Vec<u64> = std::fs::read_dir(format!("/proc/{}/fd", pid.as_raw_nonzero()))
+        .expect("the server's descriptors are readable")
+        .map(|entry| {
+            let name = entry.expect("a descriptor").file_name();
+            name.to_str().expect("a number").parse().expect("a number")
+        })
+        .collect();
+    held.sort_unstable();
+    let lowest = (0..).find(|fd| !held.contains(fd));
+    let resource = rustix::process::Resource::Nofile;
+    let found = rustix::process::prlimit(
+        Some(pid),
+        resource,
+        rustix::process::Rlimit {
+            current: lowest,
+            maximum: rustix::process::getrlimit(resource).maximum,
+        },
+    )
+    .expect("the server's limit is set");
+
+    let mut client = server.connect();
+    client.send(&json!({"id": 1, "method": "hello"}));
+    let warning = server.wait_for("warning");
+    assert!(
+        warning["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("taking a connection")),
+        "{warning}"
+    );
+    let ticks = || {
+        common::cpu_ticks(pid.as_raw_nonzero().get() as u32).expect("the server's times are read")
+    };
+    let before = ticks();
+    std::thread::sleep(Duration::from_secs(1));
+    let used = ticks() - before;
+    assert!(used < 30, "the server spun: {used} ticks over one second");
+
+    // With one to be had again, the connection that waited is served.
+    rustix::process::prlimit(Some(pid), resource, found).expect("the server's limit is restored");
+    let (_, hello) = client.response(1);
+    assert_eq!(hello["result"]["protocol"], 1, "{hello}");
 }
 
 #[test]

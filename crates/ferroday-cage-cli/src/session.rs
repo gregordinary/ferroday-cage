@@ -84,6 +84,9 @@
 //!   none: one that would pass either bound ends the connection instead, and
 //!   with it the exec it is running. An exec's seccomp reports are events it may
 //!   drop, held to 64, and a `dropped` event says how many it dropped.
+//! - A connection's requests are served a few at a time, and the connections
+//!   waiting to be taken as well, so no client holds up another, or a deadline,
+//!   by sending without end.
 //!
 //! A connection that ends gives back its thread, its socket and what it held
 //! at once, whatever its client does with its own end of the socket. One whose
@@ -141,6 +144,19 @@ const MAX_CONNECTIONS: usize = 96;
 /// Written out as 96 in `--serve`'s help and in the crate's README.
 const _: () = assert!(MAX_CONNECTIONS == 96);
 
+/// The most connections taken, and the most requests of one connection's
+/// served, on one wakeup, so the others, and the deadlines, are served between
+/// them.
+const BATCH: usize = 32;
+
+/// How long the listener sits out of the poll after an accept failed for a
+/// reason of the host's, descriptor exhaustion the likely one.
+///
+/// The connection that failed is still queued, so the listener stays readable,
+/// and polling it again at once would spin the session until the host recovers.
+/// A forward's figure for its own listener.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(250);
+
 /// The signals that end a session. Each is blocked and read as data, as the
 /// relay reads them; the others of the relay's set are dropped.
 const ENDING_SIGNALS: [Signal; 4] = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT];
@@ -156,8 +172,11 @@ pub struct Session<'a> {
     /// The socket's listener, until the session begins to end, when closing
     /// it refuses every connection after.
     listener: Option<UnixListener>,
-    /// Whether a connection was one too many since the last one was taken. Only
-    /// the first of a run of them is reported.
+    /// When a listener sitting out an accept failure is polled again; `None`
+    /// while it is polled.
+    listener_resumes: Option<Instant>,
+    /// Whether a connection could not be taken, or was one too many, since the
+    /// last one was taken. Only the first of a run of them is reported.
     refusing: bool,
     /// The signals that end the session, read as data.
     signals: &'a Signals,
@@ -249,6 +268,7 @@ impl<'a> Session<'a> {
         Session {
             sandbox,
             listener: Some(listener),
+            listener_resumes: None,
             refusing: false,
             signals,
             until_closed,
@@ -341,7 +361,9 @@ impl<'a> Session<'a> {
         }
         // Last, so the connections that have ended give their places back
         // before another is taken.
-        if let Some(listener) = &self.listener {
+        if let Some(listener) = &self.listener
+            && self.listener_resumes.is_none()
+        {
             slots.push(Slot::Listener);
             fds.push(PollFd::new(listener, PollFlags::IN));
         }
@@ -368,7 +390,8 @@ impl<'a> Session<'a> {
             .collect())
     }
 
-    /// The soonest deadline: an escalation's, or a client's last words'.
+    /// The soonest deadline: an escalation's, a client's last words', or the
+    /// listener's return to the poll.
     fn next_deadline(&self) -> Option<Instant> {
         let session = self
             .ending
@@ -385,6 +408,7 @@ impl<'a> Session<'a> {
             .filter_map(|connection| connection.client.as_ref()?.last_words)
             .chain(flights)
             .chain(session)
+            .chain(self.listener_resumes)
             .min()
     }
 
@@ -517,18 +541,22 @@ impl<'a> Session<'a> {
     /// server's own user namespace, and where the session serves fewer than
     /// [`MAX_CONNECTIONS`].
     fn accept(&mut self) {
-        let Some(listener) = &self.listener else {
-            return;
-        };
-        loop {
+        for _ in 0..BATCH {
+            let Some(listener) = &self.listener else {
+                return;
+            };
             let stream = match listener.accept() {
                 Ok((stream, _)) => stream,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 // A connection that went before it was taken, or a limit on
-                // descriptors, which the next wake asks again about.
+                // descriptors, which the listener's return to the poll asks
+                // again about.
                 Err(error) => {
-                    self.say_failed("taking a connection", &error);
+                    self.listener_resumes = Instant::now().checked_add(ACCEPT_BACKOFF);
+                    if !std::mem::replace(&mut self.refusing, true) {
+                        self.say_failed("taking a connection", &error);
+                    }
                     return;
                 }
             };
@@ -599,9 +627,10 @@ impl<'a> Session<'a> {
         }
     }
 
-    /// Reads the requests connection `index` has sent, and serves each.
+    /// Reads the requests connection `index` has sent, up to [`BATCH`] of
+    /// them, and serves each. The poll reports what is left.
     fn read(&mut self, index: usize) {
-        loop {
+        for _ in 0..BATCH {
             let Some(client) = &mut self.connections[index].client else {
                 return;
             };
@@ -893,7 +922,8 @@ impl<'a> Session<'a> {
     }
 
     /// Acts on every deadline that has passed: an exec's timeout and the kill
-    /// after it, the session's own kill, and a client's last words.
+    /// after it, the session's own kill, a client's last words, and the
+    /// listener's return to the poll.
     fn expire(&mut self) {
         let now = Instant::now();
         let passed = |at: Option<Instant>| at.is_some_and(|at| at <= now);
@@ -917,6 +947,9 @@ impl<'a> Session<'a> {
             && let Err(error) = escalation.expire(&mut self.sandbox)
         {
             self.say_failed("ending the sandbox past its deadline", &error);
+        }
+        if passed(self.listener_resumes) {
+            self.listener_resumes = None;
         }
     }
 
