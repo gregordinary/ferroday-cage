@@ -1195,6 +1195,10 @@ consumer upgrading can skip it.
   is still in progress, where the guest left nothing for the host. The flow
   held its slot, its buffers and the connect until the thirty-second establish
   deadline.
+- On a host whose tunnel gives its default route in halves, `0.0.0.0/1` and
+  `128.0.0.0/1` with no gateway, an allow name rule admitted no IPv4 address,
+  each half being taken for a network of the host's own. A route wider than a
+  `/8` counts for none, and neither does one that refuses what it matches.
 
 ### Internal
 

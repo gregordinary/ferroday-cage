@@ -47,15 +47,16 @@ const MAX_NETWORKS: usize = 1024;
 /// The scope `/proc/net/if_inet6` gives a global address.
 const SCOPE_GLOBAL: u32 = 0;
 
-/// The shortest prefix taken for that of an IPv6 network the host is on. The
-/// registries are given IPv6's address space a `/12` at a time, so no network
-/// holds a wider block.
+/// The shortest prefix taken for that of a network the host is on. The
+/// registries are given IPv4's address space a `/8` at a time, and IPv6's a
+/// `/12`, so no network holds a wider block.
 ///
 /// A wider route is the default route, or a part of one: a tunnel's is often
-/// given in parts, as `::/1` and `8000::/1` or `2000::/4` and `3000::/4`, which
-/// override the default without replacing it. Through a tunnel it names no
-/// gateway, and taken for a network of the host's own it would have a name rule
-/// admit nothing the tunnel carries.
+/// given in parts, as `0.0.0.0/1` and `128.0.0.0/1`, `::/1` and `8000::/1`, or
+/// `2000::/4` and `3000::/4`, which override the default without replacing it.
+/// Through a tunnel it names no gateway, and taken for a network of the host's
+/// own it would have a name rule admit nothing the tunnel carries.
+const MIN_PREFIX_V4: u8 = 8;
 const MIN_PREFIX_V6: u8 = 12;
 
 /// The flags `/proc/net/ipv6_route` gives a route (`linux/route.h`,
@@ -67,6 +68,9 @@ const RTF_LOCAL: u32 = 0x8000_0000;
 /// The name of the loopback device, which the kernel gives it in every network
 /// namespace.
 const LOOPBACK_DEVICE: &str = "lo";
+
+/// What `/proc/net/route` gives as the device of a route with none.
+const NO_DEVICE: &str = "*";
 
 /// What rtnetlink's dump of the IPv4 addresses is asked and answered with
 /// (`linux/netlink.h`, `linux/rtnetlink.h`, `linux/if_addr.h`): the sizes of a
@@ -201,9 +205,8 @@ fn address_family_inet() -> u8 {
 /// Each address contributes the network its prefix length makes of it, and
 /// its local address alone where that network does not hold it: on a
 /// point-to-point link, the address a message names is the peer's. A prefix
-/// length of zero would make every address the host's, and is taken as no
-/// network. A message answering another request than [`SEQUENCE`] is passed
-/// over.
+/// length shorter than [a network's](MIN_PREFIX_V4) is taken as no network. A
+/// message answering another request than [`SEQUENCE`] is passed over.
 fn read_addresses(datagram: &[u8], networks: &mut Vec<(IpAddr, u8)>) -> bool {
     let mut rest = datagram;
     while !rest.is_empty() {
@@ -258,7 +261,7 @@ fn read_address(payload: &[u8], networks: &mut Vec<(IpAddr, u8)>) -> bool {
     let own = |address: &Ipv4Addr| !address.is_loopback() && !address.is_link_local();
     let network = address
         .filter(own)
-        .filter(|_| prefix_len > 0)
+        .filter(|_| prefix_len >= MIN_PREFIX_V4)
         .map(|address| (IpAddr::V4(address), prefix_len));
     let local = local
         .or(address)
@@ -279,7 +282,8 @@ fn aligned(length: usize) -> usize {
 }
 
 /// The networks `/proc/net/route`'s `text` routes to directly: a route with no
-/// gateway, other than the default.
+/// gateway, other than [the default](MIN_PREFIX_V4), over a device. A route
+/// that refuses what it matches is listed over none, and reaches no network.
 ///
 /// The kernel prints each address as the hexadecimal of the 32-bit value it
 /// holds in network order, so its native-order bytes are the address's.
@@ -289,6 +293,7 @@ fn routes_v4(text: &str) -> Vec<(IpAddr, u8)> {
         .skip(1)
         .filter_map(|line| {
             let fields: Vec<&str> = line.split_whitespace().collect();
+            let device = *fields.first()?;
             let (destination, gateway, mask) = (
                 hex(fields.get(1)?)?,
                 hex(fields.get(2)?)?,
@@ -296,7 +301,8 @@ fn routes_v4(text: &str) -> Vec<(IpAddr, u8)> {
             );
             let mask = Ipv4Addr::from(mask.to_ne_bytes());
             let prefix_len = u8::try_from(u32::from(mask).leading_ones()).ok()?;
-            (gateway == 0 && prefix_len > 0).then(|| {
+            let direct = gateway == 0 && device != NO_DEVICE;
+            (direct && prefix_len >= MIN_PREFIX_V4).then(|| {
                 let network = IpAddr::V4(Ipv4Addr::from(destination.to_ne_bytes()));
                 (network, prefix_len)
             })
@@ -377,7 +383,9 @@ mod tests {
     #[test]
     fn the_directly_routed_networks_are_read_and_the_rest_left_out() {
         // A default route through a gateway, the LAN it reaches directly, a
-        // docker bridge, a route through another gateway, and loopback.
+        // docker bridge, a route through another gateway, and loopback. A
+        // tunnel's default route in its two halves, a `/8` through the tunnel,
+        // a blackhole, and an unreachable network.
         let routes = "\
 Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
 eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0
@@ -385,12 +393,18 @@ eth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0
 docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
 eth0\t00000A0A\t0201A8C0\t0003\t0\t0\t0\t0000FFFF\t0\t0\t0
 lo\t0000007F\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0
+tun0\t00000000\t00000000\t0001\t0\t0\t0\t00000080\t0\t0\t0
+tun0\t00000080\t00000000\t0001\t0\t0\t0\t00000080\t0\t0\t0
+tun0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0
+*\t006433C6\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
+*\t006533C6\t00000000\t0201\t0\t0\t0\t00FFFFFF\t0\t0\t0
 ";
         assert_eq!(
             routes_v4(routes),
             [
                 ("192.168.1.0".parse().unwrap(), 24),
-                ("172.17.0.0".parse().unwrap(), 16)
+                ("172.17.0.0".parse().unwrap(), 16),
+                ("10.0.0.0".parse().unwrap(), 8),
             ]
         );
     }
@@ -618,8 +632,9 @@ fe800000000000000000000000000005 02 40 20 80     eth0
     #[test]
     fn each_ipv4_address_gives_itself_and_its_network() {
         // A public /32 reached through an `onlink` gateway, an address added
-        // with `noprefixroute`, the two ends of a point-to-point link, and
-        // loopback and link-local addresses, which are left out.
+        // with `noprefixroute`, the two ends of a point-to-point link, an
+        // address whose prefix is too wide for a network, and loopback and
+        // link-local addresses, which are left out.
         let mut datagram = Vec::new();
         for (prefix_len, attributes) in [
             (
@@ -631,6 +646,7 @@ fe800000000000000000000000000005 02 40 20 80     eth0
                 &[(IFA_LOCAL, "198.51.100.7"), (IFA_ADDRESS, "198.51.100.7")],
             ),
             (32, &[(IFA_LOCAL, "192.0.2.1"), (IFA_ADDRESS, "192.0.2.2")]),
+            (1, &[(IFA_ADDRESS, "192.0.2.9"), (IFA_LOCAL, "192.0.2.9")]),
             (8, &[(IFA_ADDRESS, "127.0.0.1"), (IFA_LOCAL, "127.0.0.1")]),
             (
                 16,
@@ -661,6 +677,7 @@ fe800000000000000000000000000005 02 40 20 80     eth0
                 network("198.51.100.7", 24),
                 network("192.0.2.2", 32),
                 network("192.0.2.1", 32),
+                network("192.0.2.9", 32),
             ]
         );
         assert!(holds(&networks, "198.51.100.200".parse().unwrap()));

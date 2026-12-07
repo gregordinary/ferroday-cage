@@ -428,9 +428,10 @@ A flow is then held to the names pinned at its address:
   table reaches without a gateway, or any of its tables over IPv6. That covers a
   LAN numbered from global addresses, whether its prefix is an address's or a
   router's advertisement, and the host's own public address, where a service
-  bound to every address answers, whatever routes it has. An IPv4 network only a
-  routing table other than main reaches, and a network the host joins later, are
-  not among them.
+  bound to every address answers, whatever routes it has. A tunnel's default
+  route is no network of the host's, whole or in the halves some tunnels give
+  it in. An IPv4 network only a routing table other than main reaches, and a
+  network the host joins later, are not among them.
 - A deny name rule refuses a flow on its ports to an address pinned to a name it
   matches, or reached through an alias it matches. It refuses both transports,
   unless `tcp:` qualifies it.
