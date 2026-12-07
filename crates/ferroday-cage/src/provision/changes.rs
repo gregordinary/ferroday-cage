@@ -29,7 +29,7 @@ use rustix::io::Errno;
 
 use super::containment;
 use super::error::ProvisionError;
-use super::overlay;
+use super::overlay::{self, misread_record};
 use super::walk::{by_path, read_names};
 use super::xattr::{self, Holder};
 use crate::mechanism::bounds::LINK_BUF;
@@ -896,23 +896,6 @@ fn refuse_records(
             ),
         }),
         None => Ok(()),
-    }
-}
-
-/// The overlay record an attribute named `name` with `value` is, where the
-/// reader would read it otherwise than the kernel: a redirect, a metadata-only
-/// copy, a whiteout of the attribute form, or a directory marked as holding
-/// such whiteouts.
-///
-/// Matched by exact name: an attribute a command sets named `user.overlay.`
-/// is kept escaped, as `user.overlay.overlay.`, and is none of these.
-fn misread_record(name: &[u8], value: &[u8]) -> Option<&'static str> {
-    match name {
-        b"user.overlay.redirect" => Some("user.overlay.redirect"),
-        b"user.overlay.metacopy" => Some("user.overlay.metacopy"),
-        b"user.overlay.whiteout" => Some("user.overlay.whiteout"),
-        b"user.overlay.opaque" if value != b"y" => Some("user.overlay.opaque other than \"y\""),
-        _ => None,
     }
 }
 

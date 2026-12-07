@@ -12,11 +12,11 @@ use rustix::io::Errno;
 
 use super::super::ProvisionError;
 use super::super::containment;
-use super::super::overlay;
+use super::super::overlay::{self, misread_record};
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
 use super::apply::{carries, copy_data, drop_inherited_lists, resolve, split};
-use super::{ChangeSet, UpperEntry, misread_record};
+use super::{ChangeSet, UpperEntry};
 use crate::Overlay;
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::delete_tree;
