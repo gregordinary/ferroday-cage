@@ -1,10 +1,11 @@
 //! Integration tests for `fcage --serve`: a session's socket, who may use it,
 //! and the protocol a program speaks to it.
 //!
-//! Each test starts a server on the host's own root, its events on its
-//! standard output, and drives it through a client of the protocol written
-//! here: requests as lines of JSON, descriptors attached to a request's first
-//! byte. The tests skip explicitly, on stderr, on a host that cannot create
+//! Each test starts a server on the host's own root, or on the fixture's where
+//! it needs the fixture's tools, its events on its standard output, and drives
+//! it through a client of the protocol written here: requests as lines of
+//! JSON, descriptors attached to a request's first byte. The tests skip
+//! explicitly, on stderr, on a host that cannot create
 //! unprivileged user namespaces. Every wait is bounded, so a server that never
 //! answers fails its test rather than hanging the suite.
 
@@ -14,7 +15,7 @@ use std::fs::File;
 use std::io::{BufRead as _, BufReader, IoSlice, Read as _, Write as _};
 use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt as _;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1502,6 +1503,99 @@ fn a_client_says_what_a_launch_says() {
     assert_eq!(output.status.code(), Some(125), "{output:?}");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("no session serves there"), "{stderr}");
+}
+
+#[test]
+fn a_session_attaches_what_a_launch_attaches() {
+    // A forward and the network stack start beside a session's sandbox as
+    // beside a launch's, and a publication is said before the session serves.
+    // The root is the fixture's, for its `nc`.
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let rootfs = rootfs.to_str().expect("a UTF-8 fixture path");
+    // The target's path is reached through its directory's descriptor, as the
+    // session's socket is, however long the scratch path.
+    let targets = File::open(common::scratch_dir("fcage-session-beside-target"))
+        .expect("the target's directory opens");
+    let target = format!(
+        "/proc/{}/fd/{}/target.sock",
+        std::process::id(),
+        targets.as_raw_fd()
+    );
+    let listener = UnixListener::bind(&target).expect("the target binds");
+    let answered = std::thread::spawn(move || {
+        let (connection, _) = listener.accept().expect("the forward connects");
+        let mut reader = BufReader::new(connection);
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("the request arrives");
+        reader
+            .into_inner()
+            .write_all(line.to_uppercase().as_bytes())
+            .expect("the reply is sent");
+        line
+    });
+    let tun = common::require::tun();
+    let mut args = vec!["--rootfs", rootfs, "--forward-loopback", "4100", &target];
+    if tun {
+        args.extend([
+            "--netstack",
+            "--no-resolv-conf",
+            "--netstack-publish",
+            "127.0.0.1:0",
+            "8080",
+        ]);
+    }
+    let Some(server) = Server::start_with("fcage-session-beside", &args, |args| {
+        let args: Vec<&str> = args
+            .iter()
+            .copied()
+            .filter(|arg| *arg != "--host-rootfs")
+            .collect();
+        spawn(&args)
+    }) else {
+        return;
+    };
+
+    let output = common::run_bounded(
+        client(
+            &server,
+            &["/bin/sh", "-c", "echo from-the-session | nc 127.0.0.1 4100"],
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(output.stdout, b"FROM-THE-SESSION\n");
+    assert_eq!(
+        answered.join().expect("the target's thread finishes"),
+        "from-the-session\n"
+    );
+
+    let (_, stopped) = server.connect().call(&json!({"id": 1, "method": "stop"}));
+    assert_eq!(stopped["result"], json!({}), "{stopped}");
+    let (status, stderr, events) = server.finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
+    if !tun {
+        assert_eq!(kinds(&events), ["hello", "serving", "ended"], "{events:?}");
+        return;
+    }
+    assert_eq!(
+        kinds(&events),
+        ["hello", "published", "serving", "ended"],
+        "{events:?}"
+    );
+    let published = &events[1];
+    assert_eq!(published["guest-port"], 8080);
+    assert!(
+        published["address"]
+            .as_str()
+            .is_some_and(|address| address.starts_with("127.0.0.1:") && !address.ends_with(":0")),
+        "{published}"
+    );
 }
 
 /// Set inside the sandbox to make [`probe_session_impostor`] listen rather than

@@ -1,10 +1,12 @@
-//! Integration tests for what `fcage` says about a launch before it starts it.
+//! Integration tests for what `fcage` says about a launch before it starts it,
+//! and how each way of starting one ends.
 //!
 //! `fcage` starts a launch five ways: a sandbox plainly, on a terminal, or held
 //! at the pending seam for a network stack, and a restriction plainly or on a
 //! terminal. What a build leaves unapplied is said on standard error whichever
 //! of them a run takes, so each is driven here with cgroup limits it cannot
-//! apply and is not required to.
+//! apply and is not required to. Each also ends the same way, as its command
+//! did or with 124 at its deadline, and each is driven to both.
 //!
 //! The sandbox tests skip explicitly, on stderr, on a host that cannot create
 //! unprivileged user namespaces, the restriction tests on a kernel that offers
@@ -141,6 +143,172 @@ fn the_resolved_inputs_name_what_fcage_adds_around_the_sandbox() {
     // Standard input is null and the other two are pipes, so nothing is
     // relayed.
     assert_eq!(fcage["relayed"].as_array().map(Vec::len), Some(0));
+}
+
+/// The `[fcage]` table `--print-resolved` prints for `args`, then
+/// `-- /bin/true`, with standard input null and the other two piped.
+fn around(args: &[&str]) -> toml::Table {
+    let output = common::run_bounded(
+        Command::new(FCAGE)
+            .arg("--print-resolved")
+            .args(args)
+            .args(["--", "/bin/true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let mut printed: toml::Table = String::from_utf8_lossy(&output.stdout)
+        .parse()
+        .expect("the inputs are TOML");
+    match printed.remove("fcage") {
+        Some(toml::Value::Table(table)) => table,
+        other => panic!("{args:?}: no [fcage] table: {other:?}"),
+    }
+}
+
+/// The keys of `table`, in order.
+fn keys(table: &toml::Table) -> Vec<&str> {
+    let mut keys: Vec<&str> = table.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    keys
+}
+
+#[test]
+fn the_resolved_inputs_name_what_fcage_adds_around_a_restriction() {
+    // A restriction's table is the sandbox's, less what only a sandbox has
+    // beside it: no forward, and no stack.
+    let restricted = [
+        "--restrict",
+        "--landlock-ro",
+        "/usr",
+        "--timeout",
+        "30",
+        "--kill-after",
+        "3",
+    ];
+    let table = around(&restricted);
+    assert_eq!(
+        keys(&table),
+        ["forwards", "kill-after", "relayed", "terminal", "timeout"],
+        "{table:?}"
+    );
+    assert_eq!(table["terminal"].as_bool(), Some(false));
+    assert_eq!(table["timeout"].as_float(), Some(30.0));
+    assert_eq!(table["kill-after"].as_float(), Some(3.0));
+    assert_eq!(table["forwards"].as_array().map(Vec::len), Some(0));
+    // Standard input is null and the other two are pipes, so nothing is
+    // relayed.
+    assert_eq!(table["relayed"].as_array().map(Vec::len), Some(0));
+
+    // A terminal of the launch's own replaces all three streams, so none is
+    // judged, and without a timeout there is no grace before a kill either.
+    let table = around(&["--restrict", "--landlock-ro", "/usr", "--terminal"]);
+    assert_eq!(keys(&table), ["forwards", "terminal"], "{table:?}");
+    assert_eq!(table["terminal"].as_bool(), Some(true));
+}
+
+#[test]
+fn a_sandbox_on_a_terminal_judges_its_streams_only_where_it_is_held() {
+    // On a terminal alone, the library's terminal launch takes none of
+    // fcage's streams, so none is judged.
+    let table = around(&["--host-rootfs", "--terminal"]);
+    assert_eq!(keys(&table), ["forwards", "terminal"], "{table:?}");
+    // Held at the pending seam, the launch takes them, and on a terminal
+    // relays none.
+    let table = around(&[
+        "--host-rootfs",
+        "--terminal",
+        "--forward-loopback",
+        "8080",
+        "127.0.0.1:9",
+    ]);
+    assert_eq!(
+        keys(&table),
+        ["forwards", "relayed", "terminal"],
+        "{table:?}"
+    );
+    assert_eq!(table["relayed"].as_array().map(Vec::len), Some(0));
+}
+
+/// Runs `fcage` with `args`, then `--` and `command`, with standard input null
+/// and the other two piped, and returns what the run did and how long it took.
+fn run_timed(args: &[&str], command: &[&str]) -> (std::process::Output, Duration) {
+    let started = std::time::Instant::now();
+    let output = common::run_bounded(
+        Command::new(FCAGE)
+            .args(args)
+            .arg("--")
+            .args(command)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    (output, started.elapsed())
+}
+
+/// A command `SIGTERM` does not end, so that only the kill after the grace
+/// does.
+const UNTERMINATED: [&str; 3] = ["/bin/sh", "-c", "trap '' TERM; exec sleep 30"];
+
+/// Under `fcage`'s own grace before the kill, ten seconds, and far beyond the
+/// second each run here is given.
+const GRACE_KEPT: Duration = Duration::from_secs(8);
+
+#[test]
+fn a_launch_ends_as_its_command_did_or_at_its_deadline_however_it_starts() {
+    // A forward holds a sandbox at the pending seam as the stack does, and
+    // needs no tun device to.
+    let mut ways: Vec<(&str, Vec<&str>)> = Vec::new();
+    if let Some(rootfs) = common::fixture_rootfs() {
+        let rootfs = rootfs.to_str().expect("a UTF-8 fixture path");
+        let held = ["--forward-loopback", "4100", "127.0.0.1:9"];
+        ways.push(("plain", vec!["--rootfs", rootfs]));
+        ways.push(("terminal", vec!["--rootfs", rootfs, "--terminal"]));
+        ways.push(("pending", [&["--rootfs", rootfs][..], &held].concat()));
+        ways.push((
+            "pending on a terminal",
+            [&["--rootfs", rootfs, "--terminal"][..], &held].concat(),
+        ));
+    }
+    if common::require::seccomp() {
+        let restricted = ["--restrict", "--seccomp", "curated"];
+        ways.push(("restricted", restricted.to_vec()));
+        ways.push((
+            "restricted on a terminal",
+            [&restricted[..], &["--terminal"]].concat(),
+        ));
+    }
+    for (case, args) in ways {
+        let (output, _) = run_timed(&args, &["/bin/sh", "-c", "exit 7"]);
+        assert_eq!(
+            output.status.code(),
+            Some(7),
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        // The deadline is the run's: 124 once it passes, and the kill
+        // follows --kill-after rather than fcage's own grace.
+        let deadline = [&args[..], &["--timeout", "0.2", "--kill-after", "1"]].concat();
+        let (output, took) = run_timed(&deadline, &UNTERMINATED);
+        assert_eq!(
+            output.status.code(),
+            Some(124),
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            took < GRACE_KEPT,
+            "{case}: the run took {took:?}, past the grace it was given",
+        );
+    }
 }
 
 /// What `fcage` writes of each call the seccomp filter refuses, before the
