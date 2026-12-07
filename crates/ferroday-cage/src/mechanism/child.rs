@@ -84,6 +84,7 @@ mod join;
 mod keyring;
 mod profile;
 mod session;
+mod setup;
 mod signals;
 mod stack;
 mod targets;
@@ -102,8 +103,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use rustix::event::{PollFd, PollFlags};
 use rustix::fs::{self, Mode, OFlags, ResolveFlags, StatVfsMountFlags};
 use rustix::io::Errno;
-use rustix::mount::{self, MountFlags, MountPropagationFlags, UnmountFlags};
-use rustix::net::{AddressFamily, SocketFlags, SocketType};
+use rustix::mount::{self, MountFlags};
 use rustix::process::{self, Pid, PidfdFlags, Signal, WaitOptions, WaitStatus};
 use rustix::thread;
 use syscalls::Sysno;
@@ -116,22 +116,22 @@ use super::protocol::{
 };
 use super::sys::{self, SigSet};
 use super::{
-    FreshFs, FsParam, JoinTarget, LaunchPlan, MountAction, OverlayPlan, RootPlan, STDERR_FILENO,
-    StdioPlan, frame, resolve, seccomp,
+    FreshFs, FsParam, JoinTarget, LaunchPlan, OverlayPlan, STDERR_FILENO, StdioPlan, frame,
+    resolve, seccomp,
 };
 use crate::error::SetupStep;
 use descriptors::{hold_closed_streams, sweep_fds};
 use join::{CGROUP_NAMESPACE_AFTER_MOVE, join_cgroup, join_sandbox};
 use keyring::{admit_filter_install, replace_session_keyring};
-use profile::{Profile, execute_op, hold_name, is_directory};
 use session::{await_launch_stage, open_terminal, start_own_session, take_process_group};
+use setup::setup_sandbox;
 use signals::{
     SUPERVISOR_MASK, drain_signals, ignore_outside_signals, ignore_sigpipe, replace_mask,
     watch_children, withhold_image, withhold_stage,
 };
 use userns::{
-    NestedSeam, delegate_nested_map, delegates_nested_map, ensure_procfs, enter_nested_namespace,
-    establish_identity_map, nested_procfs_op, nested_seam, open_procfs,
+    NestedSeam, delegate_nested_map, delegates_nested_map, enter_nested_namespace,
+    establish_identity_map, nested_seam, open_procfs,
 };
 
 /// Everything the stages touch: the frozen plan plus the pointer arrays,
@@ -1157,188 +1157,6 @@ fn await_proceed(fd: BorrowedFd<'_>) -> Result<(), (SetupStep, Errno)> {
     }
 }
 
-/// The sandbox setup sequence: the identity-dependent namespace
-/// configuration through the root swap. The identity map itself is already
-/// established — by stage A, before this stage was forked.
-///
-/// Returns a descriptor for the sandbox's procfs when this stage is the
-/// delegate for the command's nested identity map, and `None` otherwise. It is
-/// the descriptor of the procfs the mount profile made, which the setup keeps
-/// from the moment it is mounted, so nothing put at the procfs's path later,
-/// within the launch or by a process sharing the root, stands in for it. A
-/// procfs a raw mount made is opened again by name once it is mounted, as
-/// every raw mount the setup needs again is; see [`execute_op`].
-fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Failure> {
-    let plan = context.plan;
-
-    // The UTS namespace is always new; the hostname changes only when one
-    // was configured.
-    if let Some(hostname) = &plan.hostname {
-        rustix::system::sethostname(hostname.to_bytes())
-            .map_err(|errno| (SetupStep::SetHostname, errno, 0))?;
-    }
-
-    // In an isolated network namespace the only interface is loopback,
-    // which starts down; bring it up so the sandbox can talk to itself.
-    if plan.configure_loopback {
-        bring_up_loopback().map_err(|errno| (SetupStep::ConfigureLoopback, errno, 0))?;
-    }
-
-    // Make the inherited mount tree recursively private: nothing done below
-    // propagates back to the host, and pivot_root refuses shared parents.
-    mount::mount_change(
-        c"/",
-        MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
-    )
-    .map_err(|errno| (SetupStep::PrivatizeMounts, errno, 0))?;
-
-    // pivot_root requires the new root to be a mount point. A plain cage binds
-    // the rootfs onto itself; an overlay-rooted cage mounts an overlay over the
-    // rootfs, whose own directory is the overlay's read-only lower, so writes
-    // land in the disposable upper and the base stays pristine. Either way the
-    // canonical path frozen at build time is opened here, inside the new
-    // namespace, without following a link (see `open_frozen`): a mount refuses
-    // sources and targets whose mounts are not attached in the caller's
-    // namespace, so a descriptor opened before `unshare` cannot anchor this
-    // step. The overlay mounts as root inside the now-established identity
-    // map, so its copy-up ownership resolves against that map. An empty root
-    // has no path; see `mount_empty_root`.
-    //
-    // Each root carries `nosuid`; see `nosuid_root`. An overlay and an empty
-    // root take it at their own mount, where the flag applies directly and no
-    // fallback is needed; a bind inherits its source's flags instead and has
-    // the attribute added once there is a descriptor for the mount to add it
-    // to, before the profile's own mounts, so the recursion covers the root
-    // bind and whatever it carried along and nothing the caller went on to
-    // mount: a caller's bind keeps its source's flags.
-    //
-    // The root is mounted detached and attached onto the descriptor of the
-    // path, and the descriptor of the mount itself anchors both the
-    // mount-target resolution below and the pivot, so no path names the root
-    // again.
-    let newroot = match &plan.root {
-        RootPlan::Bind(rootfs) => {
-            let failed = |errno| (SetupStep::BindRootfs, errno, 0);
-            let rootfs = open_frozen(rootfs, OFlags::DIRECTORY).map_err(failed)?;
-            let newroot = clone_tree(rootfs.as_fd()).map_err(failed)?;
-            attach(newroot.as_fd(), rootfs.as_fd()).map_err(failed)?;
-            nosuid_root(newroot.as_fd()).map_err(|errno| (SetupStep::NosuidRootfs, errno, 0))?;
-            newroot
-        }
-        RootPlan::Overlay { base, overlay } => {
-            let failed = |errno| (SetupStep::MountOverlayRoot, errno, 0);
-            let base = open_frozen(base, OFlags::DIRECTORY).map_err(failed)?;
-            let layers = OverlayLayers {
-                base: base.as_fd(),
-                stacked: overlay.lower.get(1..).unwrap_or_default(),
-                upper: &overlay.upper,
-                work: &overlay.work,
-            };
-            let newroot = mount_overlay(&layers).map_err(failed)?;
-            attach(newroot.as_fd(), base.as_fd()).map_err(failed)?;
-            newroot
-        }
-        RootPlan::Empty => {
-            mount_empty_root().map_err(|errno| (SetupStep::MountEmptyRoot, errno, 0))?
-        }
-        RootPlan::HostReadOnly => {
-            mount_host_root().map_err(|errno| (SetupStep::MountHostRoot, errno, 0))?
-        }
-        // A sandbox's plan always names a root to pivot into, and a
-        // restriction's never reaches this stage.
-        RootPlan::Host => return Err((SetupStep::EnterRootfs, Errno::INVAL, 0)),
-    };
-
-    // The mount profile: host bind sources are still resolvable (the host
-    // tree is mounted until the pivot), and every target resolves inside
-    // the new root, from the mount it lies beneath (see `Profile`). What an op
-    // mounted is kept, in the slot the caller allocated for it, while a later
-    // step still resolves beneath it, and a hidden directory's tmpfs until
-    // nothing more is made in it.
-    let procfs_op = nested_procfs_op(context);
-    let profile = Profile {
-        root: newroot.as_fd(),
-        ops: &plan.ops,
-        slots: context.mounts,
-        procfs: procfs_op,
-    };
-    for index in 0..plan.ops.len() {
-        execute_op(&profile, index, context.report_fd)
-            .map_err(|(step, errno)| (step, errno, index as u32 + 1))?;
-    }
-
-    // The procfs the command's nested identity map will be written through,
-    // taken only where this stage is the delegate for it. The mount profile
-    // has just established it, and the build refused a profile that establishes
-    // none for a configuration that reaches here.
-    let procfs = match procfs_op {
-        Some(op) => {
-            let procfs = context
-                .mounts
-                .get(op)
-                .and_then(|slot| slot.mount.take())
-                .ok_or((SetupStep::OpenSandboxProcfs, Errno::BADF, 0))?;
-            ensure_procfs(procfs.as_fd())
-                .map_err(|errno| (SetupStep::OpenSandboxProcfs, errno, 0))?;
-            Some(procfs)
-        }
-        None => None,
-    };
-
-    // Last of all, once nothing more is made in them: every hidden
-    // directory, and an empty root.
-    for (index, op) in plan.ops.iter().enumerate() {
-        let Some(slot) = context.mounts.get(index) else {
-            continue;
-        };
-        if let (MountAction::Hide { .. }, Some(hidden)) = (&op.action, slot.mount.take()) {
-            let made = is_directory(hidden.as_fd())
-                .and_then(|directory| match directory {
-                    true => read_only_mount(hidden.as_fd()),
-                    false => Ok(()),
-                })
-                .map_err(|errno| (SetupStep::HidePath, errno, index as u32 + 1));
-            slot.mount.set(Some(hidden));
-            made?;
-        }
-    }
-    if matches!(plan.root, RootPlan::Empty) {
-        read_only_mount(newroot.as_fd())
-            .map_err(|errno| (SetupStep::ReadOnlyEmptyRoot, errno, 0))?;
-    }
-
-    // Then the name of every path made read-only, now that each mount a hold
-    // clones carries the flags it ends with.
-    for (index, op) in plan.ops.iter().enumerate() {
-        if let MountAction::ReadOnly { parent, .. } = &op.action {
-            hold_name(&profile, index, parent)
-                .map_err(|(step, errno)| (step, errno, index as u32 + 1))?;
-        }
-    }
-
-    // Nothing past the profile resolves beneath a mount it kept.
-    for slot in context.mounts {
-        drop(slot.mount.take());
-    }
-
-    process::fchdir(&newroot).map_err(|errno| (SetupStep::EnterRootfs, errno, 0))?;
-
-    // The pivot-into-self idiom: with new_root and put_old both `.`, the old
-    // root is stacked on the same mount point, where it can be lazily
-    // detached — no put_old directory is imposed on the rootfs.
-    process::pivot_root(c".", c".").map_err(|errno| (SetupStep::PivotRoot, errno, 0))?;
-    mount::unmount(c".", UnmountFlags::DETACH)
-        .map_err(|errno| (SetupStep::DetachOldRoot, errno, 0))?;
-    process::chdir(c"/").map_err(|errno| (SetupStep::ChdirNewRoot, errno, 0))?;
-
-    // The working directory, resolved inside the sandbox after the pivot.
-    if let Some(workdir) = &plan.workdir {
-        process::chdir(workdir.as_c_str()).map_err(|errno| (SetupStep::ChdirWorkdir, errno, 0))?;
-    }
-
-    Ok(procfs)
-}
-
 /// Who the supervisor is relative to the sandbox.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
@@ -2140,19 +1958,6 @@ fn open_in_root_with(
         mode,
         ResolveFlags::IN_ROOT | ResolveFlags::NO_MAGICLINKS,
     )
-}
-
-/// Brings up the loopback interface in this process's network namespace,
-/// through a throwaway datagram socket of it.
-fn bring_up_loopback() -> Result<(), Errno> {
-    let socket = rustix::net::socket_with(
-        AddressFamily::INET,
-        SocketType::DGRAM,
-        SocketFlags::CLOEXEC,
-        None,
-    )?;
-    super::netns::raise_interface(socket.as_fd(), *b"lo\0\0\0\0\0\0\0\0\0\0\0\0\0\0")
-        .map_err(|(_, errno)| errno)
 }
 
 /// Helpers the unit tests of the post-fork stages' modules share.
