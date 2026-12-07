@@ -1062,12 +1062,12 @@ pub(crate) fn flag_value(arg: &OsStr, prefix: &[u8]) -> Option<OsString> {
 pub(crate) mod fixture {
     pub(crate) use super::seccomp::fixture::sysno;
 
-    use std::ffi::OsString;
+    use std::ffi::{OsStr, OsString};
 
     use ferroday_cage::{NetStack, NetStackError, SeccompPolicy};
 
-    use super::flags::{Arity, Flag};
-    use super::{Invocation, Options, parse};
+    use super::flags::{Arity, FLAGS, Flag};
+    use super::{Invocation, Options, named, parse};
     use crate::netstack_builder;
 
     /// Parses an argument list given as string slices.
@@ -1161,6 +1161,21 @@ pub(crate) mod fixture {
             },
         };
         [&[flag.long][..], value].concat()
+    }
+
+    /// Each flag a restriction takes beside `--restrict`, with what [`given`]
+    /// gives it: a value it accepts and anything it needs beside it.
+    pub(crate) fn restriction_flags_given() -> Vec<(&'static str, Vec<&'static str>)> {
+        FLAGS
+            .iter()
+            .filter(|flag| flag.restriction && flag.long != "--restrict")
+            .map(|flag| (flag.long, given(flag)))
+            .collect()
+    }
+
+    /// Whether `long` is the name of a flag `fcage` accepts.
+    pub(crate) fn is_flag(long: &str) -> bool {
+        named(OsStr::new(long)).is_some()
     }
 }
 

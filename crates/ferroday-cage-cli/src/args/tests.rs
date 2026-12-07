@@ -2,7 +2,10 @@ use std::path::Path;
 
 use ferroday_cage::{Cage, IdRange, ResolvedCgroup, SeccompRules};
 
-use super::fixture::{given, parse_args, parse_error, parse_run, rules_of, run_options, sysno};
+use super::fixture::{
+    is_flag, parse_args, parse_error, parse_run, restriction_flags_given, rules_of, run_options,
+    sysno,
+};
 use super::flags::Section;
 use super::*;
 use crate::restriction_builder;
@@ -1889,12 +1892,9 @@ fn a_restriction_applies_every_flag_it_takes() {
     };
     let (without, _) = built(&[]);
     let mut unseen = Vec::new();
-    for flag in FLAGS
-        .iter()
-        .filter(|flag| flag.restriction && flag.long != "--restrict")
-    {
-        let (with, options) = built(&given(flag));
-        let seen = match flag.long {
+    for (long, args) in restriction_flags_given() {
+        let (with, options) = built(&args);
+        let seen = match long {
             "--terminal" => options.terminal,
             "--print-resolved" => options.print_resolved,
             "--json" => options.json,
@@ -1910,7 +1910,7 @@ fn a_restriction_applies_every_flag_it_takes() {
                     Some(stated) => format!("--{stated}"),
                     None => format!("--no-{}", &long[2..]),
                 };
-                FLAGS.iter().any(|flag| flag.long == counterpart) && {
+                is_flag(&counterpart) && {
                     let (counterpart_alone, _) = built(&[&counterpart]);
                     let (overridden, _) = built(&[&counterpart, long]);
                     counterpart_alone != without && overridden == without
@@ -1918,7 +1918,7 @@ fn a_restriction_applies_every_flag_it_takes() {
             }
         };
         if !seen {
-            unseen.push(flag.long);
+            unseen.push(long);
         }
     }
     assert_eq!(
