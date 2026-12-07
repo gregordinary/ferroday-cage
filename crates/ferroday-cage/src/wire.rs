@@ -35,6 +35,10 @@
 /// always `pub(crate)`: the wire values are an encoding between two ends of one
 /// build, never a promise to a consumer.
 ///
+/// [`wire`](#method.wire) and the `From<child::MapStep>` a `map` block adds
+/// are a cast and a match, which allocate nothing, so a forked helper encodes
+/// its step with them after its fork.
+///
 /// ```ignore
 /// wire_enum! {
 ///     /// What the widget child was doing when a syscall failed.

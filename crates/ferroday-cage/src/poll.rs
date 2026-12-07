@@ -46,6 +46,9 @@ use rustix::event::Timespec;
 /// roughly three hundred billion years is asking to wait indefinitely, and
 /// answering with a short — or negative — timeout would turn that into a busy
 /// loop.
+///
+/// Arithmetic alone, so the supervisor computes its interval with it after a
+/// fork.
 pub(crate) fn timeout(duration: Duration) -> Timespec {
     Timespec {
         tv_sec: i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),

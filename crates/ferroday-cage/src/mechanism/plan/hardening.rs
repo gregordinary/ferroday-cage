@@ -144,6 +144,8 @@ impl HardeningPlan {
     /// alone: it is set only alongside a capability keep set, so `keep_caps`
     /// already forces a non-empty plan. Checking it keeps the invariant
     /// enforced by the code rather than by that coupling.
+    ///
+    /// The command stage asks it after the fork: it allocates nothing.
     pub(crate) fn is_empty(&self) -> bool {
         !self.requests_landlock()
             && self.seccomp.is_none()

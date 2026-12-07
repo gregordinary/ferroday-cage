@@ -512,6 +512,8 @@ pub(crate) const MOUNT_FILTER_REFUSALS: &[MountRefusal] = mount_refusals_for(HOS
 /// Read from the plan alone, so the launch and the provenance record cannot
 /// disagree. A further command run in a sandbox carries the plan's answer, though
 /// its own plan holds none of the mounts it was settled from.
+///
+/// It allocates nothing, and the command stage asks it after the fork.
 pub(crate) fn installs_mount_filter(plan: &LaunchPlan) -> bool {
     plan.mount_filter
 }

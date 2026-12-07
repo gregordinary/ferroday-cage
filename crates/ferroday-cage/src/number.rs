@@ -13,6 +13,8 @@
 use std::str::FromStr;
 
 /// Whether `text` is a non-empty run of ASCII digits.
+///
+/// It allocates nothing, so [`digits`] asks it after a fork as well.
 pub(crate) fn is_digits(text: impl AsRef<[u8]>) -> bool {
     let text = text.as_ref();
     !text.is_empty() && text.iter().all(u8::is_ascii_digit)

@@ -270,6 +270,9 @@ const MS_MGC_MSK: u32 = 0xFFFF_0000;
 /// magic's bits overlap `MS_PRIVATE` and `MS_SLAVE`. Read as given, a raw mount
 /// carrying it looks like a propagation change while the kernel performs a
 /// fresh mount, so every reading of a raw mount's flags goes through this.
+///
+/// Arithmetic on the word alone, so the stages read a raw mount through it
+/// after the fork as the build does before it.
 pub(crate) fn raw_mount_flags(flags: MountFlags) -> u32 {
     let flags = flags.bits();
     if flags & MS_MGC_MSK == MS_MGC_VAL {
@@ -289,6 +292,8 @@ impl Arrival {
     /// binds a tree, whatever else is set. A propagation change brings none.
     /// `MS_MOVE` moves a mount standing elsewhere onto the target, and anything
     /// else mounts a fresh filesystem of the type named.
+    ///
+    /// Flag tests alone, so the stages ask it after the fork as well.
     pub(crate) fn of_raw(flags: MountFlags) -> Option<Arrival> {
         let propagation = (MountPropagationFlags::SHARED
             | MountPropagationFlags::PRIVATE
@@ -319,6 +324,8 @@ impl MountAction {
     /// a target the launch creates has a host path at all. It also decides
     /// what an earlier mount at the same place still shows. A raw action is
     /// read through [`Arrival::of_raw`].
+    ///
+    /// It allocates nothing, and the stages ask it after the fork.
     pub(crate) fn arrival(&self) -> Option<(&CStr, Arrival)> {
         match self {
             MountAction::Tmpfs { target, .. }
@@ -344,6 +351,8 @@ impl MountAction {
     /// Every path an op names lies at or beneath it: the target, the
     /// directories made on the way to it, a file bind's target, and the
     /// directory a path made read-only has its name in.
+    ///
+    /// A borrow of the frozen action, which the stages ask after the fork.
     pub(crate) fn anchored_path(&self) -> &CStr {
         match self {
             MountAction::Symlink { parent, .. } => parent,

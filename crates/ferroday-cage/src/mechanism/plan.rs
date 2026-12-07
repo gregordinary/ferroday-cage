@@ -568,6 +568,9 @@ impl LaunchPlan {
     /// the caller's processes directly, so a group of its own would bound
     /// nothing there; the hardening layer's `LandlockScope::Signal` is that
     /// reach's bound.
+    ///
+    /// The stages ask it after the fork: it reads the plan and allocates
+    /// nothing.
     pub(crate) fn own_process_group(&self, terminal: bool) -> bool {
         self.pid_namespace && !self.own_session && !terminal
     }

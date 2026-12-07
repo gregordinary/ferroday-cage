@@ -49,6 +49,9 @@ impl ChildMap<'_> {
     ///
     /// The delegate a range map is applied by runs in the caller, so it does
     /// not cross the fork.
+    ///
+    /// The forked child asks it after its fork, and it borrows the map without
+    /// allocating.
     pub(in crate::mechanism) fn duty(&self) -> child::MapDuty<'_> {
         match self {
             // A provisioning child runs on the caller's own mount view, so its

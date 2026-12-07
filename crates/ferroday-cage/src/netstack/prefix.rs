@@ -8,6 +8,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 ///
 /// Shifted with `checked_shl`, since a prefix of length 0 shifts by the whole
 /// width, which `<<` refuses and which leaves no bit of the mask set.
+///
+/// Arithmetic alone, so the tap helper computes its netmask with it after
+/// its fork.
 pub(super) fn mask_v4(prefix_len: u8) -> u32 {
     u32::MAX
         .checked_shl(32u32.saturating_sub(u32::from(prefix_len)))

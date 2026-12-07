@@ -535,6 +535,8 @@ impl<const N: usize> Forms<N> {
     }
 
     /// The form `filter` names.
+    ///
+    /// A static program, which the command stage takes after the fork.
     fn get(&'static self, filter: NetworkFilter) -> &'static [SockFilter] {
         match filter {
             NetworkFilter::Namespace => &self.namespace,
@@ -591,6 +593,9 @@ const HOST: Family = if cfg!(any(target_arch = "x86_64", target_arch = "x86")) {
 };
 
 /// `filter` for `family`.
+///
+/// A static program, chosen without allocating, so the command stage takes
+/// its filter through it after the fork.
 fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockFilter] {
     match family {
         Family::X86 => X86_NETWORK_FILTERS.get(filter),
@@ -676,6 +681,8 @@ impl NetworkFilter {
     /// It is read from the plan alone: a grant a kernel below Landlock ABI 4
     /// narrows away still has the network rights' form installed, whose
     /// refusals then send a program that asks for MPTCP to plain TCP.
+    ///
+    /// It allocates nothing, and the command stage asks it after the fork.
     pub(crate) fn of(plan: &LaunchPlan) -> Option<NetworkFilter> {
         let namespace = plan.unshare.contains(UnshareFlags::NEWNET);
         #[cfg(feature = "hardening")]
@@ -691,6 +698,8 @@ impl NetworkFilter {
     }
 
     /// The filter's program, for the build's family.
+    ///
+    /// A static program, which the command stage installs after the fork.
     pub(crate) fn program(self) -> &'static [SockFilter] {
         network_program_for(HOST, self)
     }
@@ -1394,6 +1403,8 @@ pub(crate) const PROCESS_FILTER_REFUSALS: &[ProcessRefusal] = &[
 /// a restriction drops its default scopes on a kernel below Landlock ABI 6,
 /// and refuses one it names there at build, as a sandbox without a PID
 /// namespace refuses the signal scope.
+///
+/// It allocates nothing, and the command stage asks it after the fork.
 pub(crate) fn installs_process_filter(plan: &LaunchPlan) -> bool {
     #[cfg(feature = "hardening")]
     let scoped = plan.hardening.landlock_scoped & crate::mechanism::landlock::scope::SIGNAL != 0;
