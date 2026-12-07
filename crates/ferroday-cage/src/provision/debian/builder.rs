@@ -1198,13 +1198,12 @@ mod tests {
         let scratch = Scratch::new("debian-primary-keyring");
         let keyring = scratch.join("archive-keyring.gpg");
         std::fs::write(&keyring, EMBEDDED_KEYRING).expect("the keyring is writable");
-        let mut debian = Debian::builder("trixie")
+        let debian = Debian::builder("trixie")
             .keyring(&keyring)
             .build()
             .expect("a keyring alone is a configuration");
-        let (config, _) = debian.split();
         assert!(matches!(
-            config.repositories[0].trust,
+            debian.repositories[0].trust,
             repository::Trust::Signed(_)
         ));
     }

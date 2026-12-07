@@ -10,7 +10,7 @@ use super::super::error::ProvisionError;
 use super::super::extract::{Extraction, Placement};
 use super::super::identity::Ownership;
 use super::super::rooted::Rooted;
-use super::super::{Fetch, PackageCache, cache};
+use super::super::{PackageCache, cache};
 use super::archive::{Wanted, acquire_debs, merged_index, private_copy, verify_deb};
 use super::base::{Base, InstalledSet};
 use super::bootstrap::{Installable, StatOverride};
@@ -18,7 +18,7 @@ use super::error::DebianError;
 use super::event::{DebianEvent, DebianObserver};
 use super::index::Package;
 use super::plan::Plan;
-use super::{Bootstrap, DEB_CACHE, arch, bootstrap, deb, resolve};
+use super::{DEB_CACHE, Debian, arch, bootstrap, deb, resolve};
 
 /// The mode a bootstrapped rootfs's own root directory takes.
 ///
@@ -31,13 +31,13 @@ const ROOTFS_ROOT_MODE: u32 = 0o755;
 /// fetched, the same fail-early posture for a whole root and an increment: the
 /// host must be able to run the target's binaries, and the identity map must
 /// be establishable. An extract-only call runs nothing and makes neither.
-pub(super) fn preflight(config: &Bootstrap<'_>) -> Result<(), ProvisionError> {
-    if config.extract_only {
+pub(super) fn preflight(debian: &Debian) -> Result<(), ProvisionError> {
+    if debian.extract_only {
         return Ok(());
     }
-    arch::preflight_foreign(&arch::host_architecture(), config.architecture)
+    arch::preflight_foreign(&arch::host_architecture(), &debian.architecture)
         .map_err(ProvisionError::from)?;
-    crate::provision::preflight::sandbox_preflight(config.identity_map, config.id_mapper)
+    crate::provision::preflight::sandbox_preflight(&debian.identity_map, debian.id_mapper.as_ref())
         .map_err(|reason| ProvisionError::from(DebianError::config(reason)))
 }
 
@@ -57,13 +57,17 @@ pub(super) fn preflight(config: &Bootstrap<'_>) -> Result<(), ProvisionError> {
 /// root has, and what a run does not keep is cleared: whether the packages
 /// asked for were already in the base is no reason for the root to differ.
 pub(super) fn install(
+    debian: &mut Debian,
     into: &Path,
     base: Option<&Base>,
-    config: &Bootstrap<'_>,
-    fetcher: &mut dyn Fetch,
     observer: &mut dyn DebianObserver,
 ) -> Result<(), ProvisionError> {
-    let &Bootstrap {
+    let packages = resolution(debian, base.map(Base::installed), observer)
+        .map_err(ProvisionError::from)?
+        .wanted();
+    // Exhaustive, with no `..`: a field added to the provisioner stops this
+    // compiling until someone decides whether an install reads it.
+    let Debian {
         architecture,
         repositories,
         extract_only,
@@ -72,22 +76,36 @@ pub(super) fn install(
         cache_dir,
         overlay,
         source_date_epoch,
-        // Read by the resolution this delegates to rather than here.
+        fetcher,
+        // Read by the resolution above rather than here.
         plan: _,
         base_priority: _,
         includes: _,
         excludes: _,
         pin: _,
-    } = config;
-    let packages = resolution(config, base.map(Base::installed), fetcher, observer)
-        .map_err(ProvisionError::from)?
-        .wanted();
+        // Read by the entry points rather than by a step: it decides which
+        // of them a call is, and by the time there is a bootstrap to
+        // configure the base has already been read.
+        base_layer: _,
+        // The suite names the release a resolution checks against, which
+        // the repository at index zero already carries.
+        suite: _,
+    } = debian;
+    let (cache_dir, overlay) = (cache_dir.as_deref(), overlay.as_deref());
+    let (extract_only, source_date_epoch) = (*extract_only, *source_date_epoch);
+    let id_mapper = id_mapper.as_ref();
 
     // The cache, the caller's shared one or a sibling of the tree, disposes of
     // itself when this frame ends, on the failure paths below as on the
     // success path, and so does a private copy taken from it.
     let archives = PackageCache::beside(into, cache_dir, DEB_CACHE)?;
-    let installables = acquire_debs(fetcher, repositories, &packages, archives.path(), observer)?;
+    let installables = acquire_debs(
+        fetcher.as_mut(),
+        repositories,
+        &packages,
+        archives.path(),
+        observer,
+    )?;
     let private = private_copy(into, cache_dir, &installables)?;
     let installing = private.as_ref().unwrap_or(&archives).path();
     let statoverride = extract_packages(
@@ -129,11 +147,11 @@ pub(super) fn install(
 }
 
 /// What a call installs: the plan the builder was given, or a resolution.
-pub(super) enum Resolution<'p> {
+pub(super) enum Resolution {
     /// The plan set with [`DebianBuilder::plan`], installed verbatim.
     ///
     /// [`DebianBuilder::plan`]: crate::provision::debian::DebianBuilder::plan
-    Given(&'p Plan),
+    Given(Plan),
     /// The packages a resolution selected, and the plan they project to.
     Resolved {
         /// The selected packages, each with every digest its index records.
@@ -143,11 +161,11 @@ pub(super) enum Resolution<'p> {
     },
 }
 
-impl Resolution<'_> {
+impl Resolution {
     /// The plan: the one given, or the one the resolution projects to.
     pub(super) fn into_plan(self) -> Plan {
         match self {
-            Resolution::Given(plan) => plan.clone(),
+            Resolution::Given(plan) => plan,
             Resolution::Resolved { plan, .. } => plan,
         }
     }
@@ -182,17 +200,16 @@ impl Resolution<'_> {
 /// plan a call installs come from one code path and cannot drift apart.
 ///
 /// [`DebianBuilder::plan`]: crate::provision::debian::DebianBuilder::plan
-pub(super) fn resolution<'p>(
-    config: &Bootstrap<'p>,
+pub(super) fn resolution(
+    debian: &mut Debian,
     base: Option<&InstalledSet>,
-    fetcher: &mut dyn Fetch,
     observer: &mut dyn DebianObserver,
-) -> Result<Resolution<'p>, DebianError> {
-    if let Some(plan) = config.plan {
+) -> Result<Resolution, DebianError> {
+    if let Some(plan) = &debian.plan {
         observer.progress(DebianEvent::Resolved { plan });
-        return Ok(Resolution::Given(plan));
+        return Ok(Resolution::Given(plan.clone()));
     }
-    let (packages, plan) = resolve_over(config, base, fetcher, observer)?;
+    let (packages, plan) = resolve_over(debian, base, observer)?;
     Ok(Resolution::Resolved { packages, plan })
 }
 
@@ -222,38 +239,37 @@ pub(super) fn resolution<'p>(
 ///
 /// [`Index::merge`]: crate::provision::debian::index::Index::merge
 fn resolve_over(
-    config: &Bootstrap<'_>,
+    debian: &mut Debian,
     base: Option<&InstalledSet>,
-    fetcher: &mut dyn Fetch,
     observer: &mut dyn DebianObserver,
 ) -> Result<(Vec<Package>, Plan), DebianError> {
     let (index, archives) = merged_index(
-        fetcher,
-        config.repositories,
-        config.architecture,
-        config.pin,
-        config.cache_dir,
+        debian.fetcher.as_mut(),
+        &debian.repositories,
+        &debian.architecture,
+        &debian.pin,
+        debian.cache_dir.as_deref(),
         observer,
     )?;
 
     observer.progress(DebianEvent::Resolving);
     let (packages, refusals) = match base {
         None => {
-            let mut seed = index.base_seed(config.base_priority);
+            let mut seed = index.base_seed(debian.base_priority);
             seed.push("apt".to_string());
-            resolve::resolve(&index, &seed, config.includes, config.excludes)
+            resolve::resolve(&index, &seed, &debian.includes, &debian.excludes)
         }
         Some(installed) => {
-            resolve::resolve_seeded(&index, &[], config.includes, config.excludes, installed)
+            resolve::resolve_seeded(&index, &[], &debian.includes, &debian.excludes, installed)
         }
     };
     report_refusals(refusals, observer)?;
 
-    let suite = config
+    let suite = debian
         .repositories
         .first()
         .map_or("", |repository| repository.suite.as_str());
-    let plan = Plan::project(suite, config.architecture, &packages, &archives);
+    let plan = Plan::project(suite, &debian.architecture, &packages, &archives);
     observer.progress(DebianEvent::Resolved { plan: &plan });
     Ok((packages, plan))
 }
@@ -519,12 +535,11 @@ mod tests {
             Some("1700000000"),
         );
 
-        let mut debian = Debian::builder("trixie")
+        let debian = Debian::builder("trixie")
             .source_date_epoch(1_700_000_000)
             .build()
             .expect("the builder validates");
-        let (config, _) = debian.split();
-        assert_eq!(config.source_date_epoch, Some(1_700_000_000));
+        assert_eq!(debian.source_date_epoch, Some(1_700_000_000));
     }
 
     #[test]

@@ -129,102 +129,6 @@ pub struct Debian {
     id_mapper: Option<Arc<dyn IdMapper>>,
 }
 
-/// The builder's configuration, borrowed apart from its transport.
-///
-/// Every step of a bootstrap reads some of this and none of it reads all, so
-/// the steps took it as positional arguments and re-threaded it through each
-/// other -- fourteen of them at the widest, with `includes` beside `excludes`
-/// and `cache_dir` beside `overlay`, either pair transposable without a
-/// compiler complaint and producing a wrong bootstrap. Gathered once here, a
-/// step names what it reads and a call site cannot mis-order it.
-///
-/// The transport and the observer are not part of it. Both are used mutably,
-/// both are a sink rather than a setting, and every function below takes them
-/// last and in that order.
-struct Bootstrap<'a> {
-    /// The target architecture.
-    architecture: &'a str,
-    /// The archive sources, the primary at index zero.
-    repositories: &'a [Repository],
-    /// The priority floor the base system is seeded from.
-    base_priority: Priority,
-    /// Names the caller asked for beyond the base system.
-    includes: &'a [String],
-    /// Names the caller asked to be left out.
-    excludes: &'a [String],
-    /// A plan to install verbatim in place of resolving.
-    plan: Option<&'a Plan>,
-    /// The versions a resolution is held to.
-    pin: &'a Pins,
-    /// Whether to stop after unpacking, running no configure wave.
-    extract_only: bool,
-    /// The map the bootstrap's cages run under.
-    identity_map: &'a IdentityMap,
-    /// The delegate a range map is established through, where the caller
-    /// supplied one.
-    id_mapper: Option<&'a Arc<dyn IdMapper>>,
-    /// The caller's package cache, or `None` for one beside the staging tree.
-    cache_dir: Option<&'a Path>,
-    /// A tree laid over the staging root between the unpack and configure
-    /// waves.
-    overlay: Option<&'a Path>,
-    /// The `SOURCE_DATE_EPOCH` the maintainer scripts are given.
-    source_date_epoch: Option<i64>,
-}
-
-impl Debian {
-    /// The configuration and the transport, borrowed apart.
-    ///
-    /// Two values rather than one because the transport is used mutably while
-    /// the configuration is read, and a single borrow of `self` could not be
-    /// both. The destructure is exhaustive, with no `..`: a field added to the
-    /// builder stops this compiling until someone decides whether a bootstrap
-    /// reads it.
-    fn split(&mut self) -> (Bootstrap<'_>, &mut dyn Fetch) {
-        let Debian {
-            architecture,
-            repositories,
-            base_priority,
-            includes,
-            excludes,
-            plan,
-            pin,
-            extract_only,
-            identity_map,
-            id_mapper,
-            cache_dir,
-            overlay,
-            source_date_epoch,
-            fetcher,
-            // Read by the entry points rather than by a step: it decides which
-            // of them a call is, and by the time there is a bootstrap to
-            // configure the base has already been read.
-            base_layer: _,
-            // The suite names the release a resolution checks against, which
-            // the repository at index zero already carries.
-            suite: _,
-        } = self;
-        (
-            Bootstrap {
-                architecture,
-                repositories,
-                base_priority: *base_priority,
-                includes,
-                excludes,
-                plan: plan.as_ref(),
-                pin,
-                extract_only: *extract_only,
-                identity_map,
-                id_mapper: id_mapper.as_ref(),
-                cache_dir: cache_dir.as_deref(),
-                overlay: overlay.as_deref(),
-                source_date_epoch: *source_date_epoch,
-            },
-            fetcher.as_mut(),
-        )
-    }
-}
-
 impl fmt::Debug for Debian {
     /// Renders the bootstrap's settings and its repositories. The fetcher is a
     /// caller's trait object and renders as its presence rather than its
@@ -401,8 +305,7 @@ impl Debian {
         // resolution below unnecessary.
         let base = Base::read(&base, &self.architecture)?;
 
-        let (config, fetcher) = self.split();
-        Ok(resolution(&config, Some(base.installed()), fetcher, observer)?.into_plan())
+        Ok(resolution(self, Some(base.installed()), observer)?.into_plan())
     }
 
     /// The base layer a layered call stages or resolves over, refusing a
@@ -410,8 +313,8 @@ impl Debian {
     /// otherwise.
     ///
     /// `call` names the call, so the refusal says which one was made. Cloned
-    /// rather than borrowed: the configuration is borrowed out of the same
-    /// value after it, and the base is one path.
+    /// rather than borrowed: the provisioner is lent whole to the steps after
+    /// it, and the base is one path.
     fn required_base_layer(&self, call: &str) -> Result<PathBuf, DebianError> {
         self.base_layer.clone().ok_or_else(|| {
             DebianError::config(format!(
@@ -478,12 +381,11 @@ impl Debian {
         let base = self
             .required_base_layer("stage_layer")
             .map_err(ProvisionError::from)?;
-        let (config, fetcher) = self.split();
-        preflight(&config)?;
+        preflight(self)?;
 
         // The base's configured set seeds the resolver, and reading it refuses a
         // base that is not a configured bootstrap.
-        let base = Base::read(&base, config.architecture).map_err(ProvisionError::from)?;
+        let base = Base::read(&base, &self.architecture).map_err(ProvisionError::from)?;
 
         // Create the upper and refuse a host that cannot establish an
         // unprivileged overlay on its filesystem, before any download. The
@@ -492,15 +394,11 @@ impl Debian {
         // orphaning it: there is no handle in an `Err` for the caller to drop.
         // It disposes only of an upper this call created; one that was already
         // there is the caller's.
-        let staging = Staging::begin(
-            upper,
-            config.identity_map.clone(),
-            config.id_mapper.cloned(),
-        )?;
+        let staging = Staging::begin(upper, self.identity_map.clone(), self.id_mapper.clone())?;
         super::preflight::overlay_preflight(upper)
             .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
 
-        install(upper, Some(&base), &config, fetcher, observer)?;
+        install(self, upper, Some(&base), observer)?;
         Ok(staging.finish())
     }
 }
@@ -561,9 +459,8 @@ impl Debian {
             "Debian::stage_layer",
         )
         .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
-        let (config, fetcher) = self.split();
-        preflight(&config)?;
-        install(request.staging(), None, &config, fetcher, observer)
+        preflight(self)?;
+        install(self, request.staging(), None, observer)
     }
 }
 
@@ -578,8 +475,7 @@ impl Observed<'_> {
             "Debian::resolve_layer",
         )
         .map_err(DebianError::config)?;
-        let (config, fetcher) = self.debian.split();
-        Ok(resolution(&config, None, fetcher, self.sink)?.into_plan())
+        Ok(resolution(self.debian, None, self.sink)?.into_plan())
     }
 
     /// Resolves a layered build's increment, reporting progress. See
@@ -594,13 +490,12 @@ impl Observed<'_> {
         // Unpinned whatever the builder holds: this reports what the archives
         // offer, and a pin describes a selection from it rather than a bound on
         // what may be asked about.
-        let (config, fetcher) = self.debian.split();
         let (index, _archives) = merged_index(
-            fetcher,
-            config.repositories,
-            config.architecture,
+            self.debian.fetcher.as_mut(),
+            &self.debian.repositories,
+            &self.debian.architecture,
             &Pins::none(),
-            config.cache_dir,
+            self.debian.cache_dir.as_deref(),
             self.sink,
         )?;
         Ok(index.into_available())
