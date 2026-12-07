@@ -444,7 +444,8 @@ pub enum Provisioned {
 /// [`ProvisionObserver`] carry no such bound, so one delegate rendering unlike
 /// the other two would be an inconsistency with nothing behind it, and a
 /// caller's mapper is free to render at any length in a place that should stay
-/// compact.
+/// compact. [`CageBuilder`](crate::CageBuilder) derives its `Debug` and so
+/// renders its mapper's own; its `id_mapper` field says why.
 pub(crate) struct Delegate(pub(crate) &'static str);
 
 impl fmt::Debug for Delegate {

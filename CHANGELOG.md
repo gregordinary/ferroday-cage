@@ -1023,6 +1023,8 @@ consumer upgrading can skip it.
   of eq, ne, ge, gt, le, lt, masked-eq`, and refuse an unknown `op=` for its
   name where it comes with a `mask=`, where they refused the mask
   (`ferroday-cage-cli`).
+- `GentooBuilder`'s `Debug` output ends its field list without `..`, as it
+  withholds no field.
 
 ### Fixed
 

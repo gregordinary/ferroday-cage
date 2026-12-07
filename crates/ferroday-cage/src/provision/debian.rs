@@ -102,6 +102,13 @@ pub struct Debian {
     base_priority: Priority,
     includes: Vec<String>,
     excludes: Vec<String>,
+    /// A plan to install verbatim in place of resolving, set by
+    /// [`DebianBuilder::plan`]. `None` for an ordinary bootstrap, which
+    /// resolves against the archives.
+    plan: Option<Plan>,
+    /// The versions a resolution is held to, set by [`DebianBuilder::pin`].
+    /// Empty for a resolution free to take whatever the archives now offer.
+    pin: Pins,
     extract_only: bool,
     identity_map: IdentityMap,
     cache_dir: Option<PathBuf>,
@@ -113,13 +120,6 @@ pub struct Debian {
     /// [`DebianBuilder::base_layer`]. `None` for a full bootstrap; required by
     /// [`Debian::stage_layer`] and [`Debian::resolve_layer`].
     base_layer: Option<PathBuf>,
-    /// A plan to install verbatim in place of resolving, set by
-    /// [`DebianBuilder::plan`]. `None` for an ordinary bootstrap, which
-    /// resolves against the archives.
-    plan: Option<Plan>,
-    /// The versions a resolution is held to, set by [`DebianBuilder::pin`].
-    /// Empty for a resolution free to take whatever the archives now offer.
-    pin: Pins,
     /// The archive sources, the primary at index zero followed by any
     /// additional repositories, merged into one resolution.
     repositories: Vec<Repository>,
@@ -236,14 +236,14 @@ impl fmt::Debug for Debian {
             base_priority,
             includes,
             excludes,
+            plan,
+            pin,
             extract_only,
             identity_map,
             cache_dir,
             overlay,
             source_date_epoch,
             base_layer,
-            plan,
-            pin,
             repositories,
             fetcher: _,
             id_mapper,

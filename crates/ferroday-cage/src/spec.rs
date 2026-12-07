@@ -567,6 +567,14 @@ pub struct CageBuilder {
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     overlay: Option<Overlay>,
     // The delegate is code, not configuration: never part of a profile.
+    //
+    // The derived `Debug` renders it through the delegate's own `Debug`, where
+    // the provisioning builders render theirs by presence alone, through
+    // `provision::Delegate`. A second answer, kept because this builder holds
+    // no other delegate: `IdMapper` requires `Debug`, so the derive compiles
+    // and renders every field with no list of them to maintain, where a
+    // hand-written impl would be a list of more than thirty fields kept only
+    // to render this one differently.
     #[cfg_attr(feature = "serde", serde(skip))]
     id_mapper: Option<Arc<dyn IdMapper>>,
     // Keyed by resource, so a repeated call replaces and the applied order is

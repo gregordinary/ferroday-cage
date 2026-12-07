@@ -105,7 +105,7 @@ impl fmt::Debug for GentooBuilder {
             .field("fallbacks", fallbacks)
             .field("cache_dir", cache_dir)
             .field("fetcher", &fetcher.as_ref().map(|_| Delegate("dyn Fetch")))
-            .finish_non_exhaustive()
+            .finish()
     }
 }
 

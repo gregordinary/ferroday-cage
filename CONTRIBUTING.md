@@ -741,6 +741,7 @@ report name a package and its version bare.
 | What can a host name contain, as a destination rule, a TLS server name or an HTTP host writes one? | `netstack::dns::host_name_flaw` |
 | Which resolver does the host ask, as its `resolv.conf` names it? | `netstack::nameserver::host_upstream`, over `nameserver::first_nameserver` |
 | Declare what surrounds a layer's observer trait: a closure as an observer, a download's view of it, a run's, and the layer with a sink bound | `provision::observe::layer_observer!` |
+| Render, for `Debug`, a type that holds a caller's delegate | A hand-written impl that opens with an exhaustive destructure, so a field added later does not compile until someone decides how it renders; each delegate through `provision::Delegate`, by its presence; `.finish()`, or `.finish_non_exhaustive()` only where a field is withheld. `CageBuilder` derives its `Debug` instead, and its `id_mapper` field says why |
 | Report a step over a wire, by number | `wire::wire_enum!` |
 | Declare an enum together with the roster of its own variants | `roster::roster_enum!` |
 | List the names a parse error accepts | `roster::write_names` |

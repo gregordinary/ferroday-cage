@@ -319,7 +319,8 @@ fn a_pool_names_the_layout_it_would_write() {
 
 /// Every provisioner renders its transport and its identity-map delegate the
 /// same way: by presence, as `<dyn Fetch>` once built and as an `Option` on a
-/// builder, which has not chosen the default transport yet.
+/// builder, which has not chosen the default transport yet. A rendering ends
+/// its field list in `..` only where it withholds a field.
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 #[test]
 fn every_provisioner_renders_its_delegates_by_presence() {
@@ -353,6 +354,15 @@ fn every_provisioner_renders_its_delegates_by_presence() {
     for (builder, built) in &renderings {
         assert!(builder.contains("fetcher: None"), "{builder}");
         assert!(built.contains("fetcher: <dyn Fetch>"), "{built}");
+    }
+    // Of these, only a built Gentoo bootstrap withholds a field: its keyring.
+    for (builder, built) in &renderings {
+        assert!(!builder.ends_with(".. }"), "{builder}");
+        assert_eq!(
+            built.ends_with(".. }"),
+            built.starts_with("Gentoo {"),
+            "{built}"
+        );
     }
     // Gentoo takes no identity-map delegate; the other two render theirs.
     for (builder, built) in renderings
