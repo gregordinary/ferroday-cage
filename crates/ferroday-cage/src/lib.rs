@@ -298,14 +298,14 @@ pub mod fuzzing {
     pub use crate::netstack::fuzzing::{client_hello, dns_query, held_stream, http_head};
     #[cfg(feature = "tarball")]
     pub use crate::provision::fuzzing::decompress;
-    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-    pub use crate::provision::fuzzing::stanza_document;
     #[cfg(feature = "alpine")]
     pub use crate::provision::fuzzing::{apk_metadata, apk_package};
     #[cfg(feature = "debian")]
     pub use crate::provision::fuzzing::{deb, debian_indexes};
     #[cfg(feature = "gentoo")]
     pub use crate::provision::fuzzing::{gentoo_dependencies, gpkg};
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    pub use crate::provision::fuzzing::{http_response, stanza_document};
 
     #[cfg(test)]
     mod tests {
@@ -329,6 +329,8 @@ pub mod fuzzing {
             ("decompress", super::decompress),
             #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
             ("stanza_document", super::stanza_document),
+            #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+            ("http_response", super::http_response),
             #[cfg(feature = "alpine")]
             ("apk_metadata", super::apk_metadata),
             #[cfg(feature = "alpine")]

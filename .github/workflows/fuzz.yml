@@ -34,6 +34,7 @@ jobs:
           - held_stream
           - gentoo_dependencies
           - stanza_document
+          - http_response
           - decompress
           - debian_indexes
           - deb

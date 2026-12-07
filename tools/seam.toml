@@ -616,6 +616,11 @@ code = 1
 why = "As above, for the field-and-stanza document reader."
 
 [[reverse]]
+item = "provision::http::exercise"
+code = 1
+why = "As above, for the HTTP response reader."
+
+[[reverse]]
 item = "provision::gentoo::exercise_container"
 code = 1
 why = "As above, for the gpkg container reader."
@@ -638,7 +643,7 @@ tests = 1
 [[gate]]
 path = "crates/ferroday-cage/src/lib.rs"
 code = 7
-tests = 9
+tests = 10
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/accounts.rs"
@@ -664,7 +669,7 @@ code = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/mod.rs"
-code = 43
+code = 44
 tests = 5
 
 [[gate]]

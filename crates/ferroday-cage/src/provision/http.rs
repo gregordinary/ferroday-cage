@@ -1783,5 +1783,42 @@ fn deadline_elapsed(op: &'static str, url: &str) -> FetchError {
     )
 }
 
+/// Reads `bytes` as the responses a server sends down one connection, for a
+/// fuzz target: none may panic, deliver more than the cap on its body, or
+/// redirect to a URL whose path the next request would name otherwise than it
+/// is written.
+#[cfg(any(test, fuzzing))]
+pub(super) fn exercise(bytes: &[u8]) {
+    const CAP: u64 = 4096;
+    let mut reader = bytes;
+    while let Ok(status) = read_status(&mut reader) {
+        let Ok(headers) = read_headers(&mut reader) else {
+            return;
+        };
+        if let Some(location) = &headers.location {
+            for base in ["http://mirror.example/a/b/c?d", "http://[::1]:8080"] {
+                let Ok(target) = parse_http_url(&resolve_redirect(base, location)) else {
+                    continue;
+                };
+                let (path, _) = split_query(&target.path);
+                assert!(path.starts_with('/') && !target.path.contains('#'));
+                assert!(
+                    !["/./", "/../"]
+                        .iter()
+                        .any(|dots| format!("{path}/").contains(dots)),
+                    "{location:?} leads to {path:?}",
+                );
+                assert!(!target.host.is_empty() && target.port != 0);
+            }
+        }
+        let mut body = Vec::new();
+        let _ = read_body(&mut { reader }, &headers, &mut body, CAP);
+        assert!(body.len() as u64 <= CAP);
+        if !set_aside(&mut reader, status.code, &headers) {
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;

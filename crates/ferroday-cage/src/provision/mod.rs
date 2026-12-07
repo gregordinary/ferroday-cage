@@ -102,6 +102,12 @@ pub(crate) mod fuzzing {
         super::document::exercise(text);
     }
 
+    /// Reads `bytes` as the responses of an HTTP mirror.
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    pub fn http_response(bytes: &[u8]) {
+        super::http::exercise(bytes);
+    }
+
     /// Decodes `bytes` as a compressed stream.
     #[cfg(feature = "tarball")]
     pub fn decompress(bytes: &[u8]) {

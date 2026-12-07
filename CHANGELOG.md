@@ -1547,6 +1547,8 @@ consumer upgrading can skip it.
   resolving their paths again.
 - The walk that creates a chain of directories answers with the descriptor of
   the last one it made, rather than resolving the chain again.
+- A fuzz target, `http_response`, reads its input as the responses of an HTTP
+  mirror, redirects included.
 
 ## [0.6.0] - 2026-11-13
 
