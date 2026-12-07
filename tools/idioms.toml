@@ -286,7 +286,7 @@ count = 1
 why = "Not a path: a profile's network in `address/length` form."
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/netstack/policy.rs"
+path = "crates/ferroday-cage/src/netstack/policy/rule.rs"
 count = 1
 why = """\
 Not a path: a destination rule's network in `address/length` form, whose \
