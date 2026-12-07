@@ -2,6 +2,9 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt as _;
 
+use super::fixtures::{
+    canned, postmarketos, provisioned_base, provisioner, publish_index, published,
+};
 use super::*;
 use crate::ErrorChain;
 use crate::provision::fetch::fixture::{Canned, Unreachable};
@@ -27,30 +30,6 @@ impl Fetch for Unusable {
         }
         self.rest.fetch(request, sink)
     }
-}
-
-/// A transport serving the two published index fixtures at the paths their
-/// repositories publish them under.
-fn canned() -> Canned {
-    Canned::new(HashMap::from([
-        (
-            "http://mirror.invalid/alpine/v3.23/main/x86_64/APKINDEX.tar.gz".to_string(),
-            fixtures::INDEX.to_vec(),
-        ),
-        (
-            "http://mirror.invalid/pmos/v26.06/x86_64/APKINDEX.tar.gz".to_string(),
-            fixtures::POSTMARKETOS_INDEX.to_vec(),
-        ),
-    ]))
-}
-
-/// The postmarketOS repository, as a caller configures one.
-fn postmarketos() -> Repository {
-    Repository::builder("v26.06")
-        .mirror("http://mirror.invalid/pmos")
-        .keys(KeySet::postmarketos())
-        .build()
-        .expect("the repository validates")
 }
 
 #[test]
@@ -570,13 +549,6 @@ fn a_package_is_attributed_to_the_index_that_offered_it() {
     );
 }
 
-/// Lays `index` out at `path` under `root`, as an archive publishes it.
-fn publish_index(root: &std::path::Path, path: &str, index: &[u8]) {
-    let directory = root.join(path);
-    std::fs::create_dir_all(&directory).expect("the repository tree is creatable");
-    std::fs::write(directory.join("APKINDEX.tar.gz"), index).expect("the index is writable");
-}
-
 #[test]
 fn an_overlay_repository_is_read_from_the_layout_it_publishes() {
     // The whole of what postmarketOS costs this layer, end to end and over
@@ -765,15 +737,6 @@ fn an_overlay_overrides_by_version_rather_than_by_position() {
         .expect("it was asked for");
     assert_eq!(akms.version, "99990.3.0-r1");
     assert_eq!(akms.index, 0, "the overlay is the primary here");
-}
-
-/// A provisioner over the published Alpine fixture, installing `world`.
-fn provisioner(world: &[&str]) -> AlpineBuilder {
-    Alpine::builder("v3.23")
-        .architecture("x86_64")
-        .mirror("http://mirror.invalid/alpine")
-        .include(world.iter().copied())
-        .fetcher(canned())
 }
 
 #[test]
@@ -1546,38 +1509,6 @@ fn a_local_repository_bootstraps_a_root_that_records_what_it_holds() {
         b"",
         "musl watches nothing",
     );
-}
-
-/// A repository laid out at the paths Alpine publishes, serving the index
-/// and each named fixture, and the `file://` URL of its root.
-fn published(scratch: &Scratch, packages: &[(&str, &[u8])]) -> String {
-    let component = scratch.join("v3.23/main/x86_64");
-    std::fs::create_dir_all(&component).expect("the repository tree is creatable");
-    std::fs::write(component.join("APKINDEX.tar.gz"), fixtures::INDEX)
-        .expect("the index is writable");
-    for (name, body) in packages {
-        std::fs::write(component.join(name), body).expect("the package is writable");
-    }
-    crate::provision::file_url(scratch.path()).expect("the path is nameable")
-}
-
-/// A base root holding `world`, provisioned offline from `mirror`.
-///
-/// Extract-only because the committed fixtures are chosen for their
-/// container shapes rather than for making a runnable root: there is no
-/// `busybox` here to interpret a script. Everything a layered build reads
-/// off a base is written either way, which is the point of registration
-/// being a file format.
-fn provisioned_base(mirror: &str, at: &Path, world: &[&str]) -> PathBuf {
-    let mut alpine = Alpine::builder("v3.23")
-        .architecture("x86_64")
-        .mirror(mirror)
-        .include(world.iter().copied())
-        .extract_only(true)
-        .build()
-        .expect("the bootstrap configures");
-    crate::provision::ensure(at, &mut alpine).expect("the base is provisioned");
-    at.to_path_buf()
 }
 
 /// A hand-written base database holding one package at one version each,

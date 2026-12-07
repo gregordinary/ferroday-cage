@@ -1,3 +1,12 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use super::keyring::KeySet;
+use super::repository::Repository;
+use super::{Alpine, AlpineBuilder};
+use crate::provision::fetch::fixture::Canned;
+use crate::scratch::Scratch;
+
 /// 1320 bytes, and its data segment is an empty tar: the degenerate case a
 /// reader that treats an empty third segment as a missing one fails on.
 pub(super) const ALPINE_BASE: &[u8] =
@@ -47,3 +56,74 @@ pub(super) const POSTMARKETOS_BASELAYOUT: &[u8] =
 
 /// The name of the key that signs every Alpine x86_64 fixture here.
 pub(super) const ALPINE_KEY_NAME: &str = "alpine-devel@lists.alpinelinux.org-6165ee59.rsa.pub";
+
+/// A transport serving the two published index fixtures at the paths their
+/// repositories publish them under.
+pub(super) fn canned() -> Canned {
+    Canned::new(HashMap::from([
+        (
+            "http://mirror.invalid/alpine/v3.23/main/x86_64/APKINDEX.tar.gz".to_string(),
+            INDEX.to_vec(),
+        ),
+        (
+            "http://mirror.invalid/pmos/v26.06/x86_64/APKINDEX.tar.gz".to_string(),
+            POSTMARKETOS_INDEX.to_vec(),
+        ),
+    ]))
+}
+
+/// The postmarketOS repository, as a caller configures one.
+pub(super) fn postmarketos() -> Repository {
+    Repository::builder("v26.06")
+        .mirror("http://mirror.invalid/pmos")
+        .keys(KeySet::postmarketos())
+        .build()
+        .expect("the repository validates")
+}
+
+/// A provisioner over the published Alpine fixture, installing `world`.
+pub(super) fn provisioner(world: &[&str]) -> AlpineBuilder {
+    Alpine::builder("v3.23")
+        .architecture("x86_64")
+        .mirror("http://mirror.invalid/alpine")
+        .include(world.iter().copied())
+        .fetcher(canned())
+}
+
+/// Lays `index` out at `path` under `root`, as an archive publishes it.
+pub(super) fn publish_index(root: &std::path::Path, path: &str, index: &[u8]) {
+    let directory = root.join(path);
+    std::fs::create_dir_all(&directory).expect("the repository tree is creatable");
+    std::fs::write(directory.join("APKINDEX.tar.gz"), index).expect("the index is writable");
+}
+
+/// A repository laid out at the paths Alpine publishes, serving the index
+/// and each named fixture, and the `file://` URL of its root.
+pub(super) fn published(scratch: &Scratch, packages: &[(&str, &[u8])]) -> String {
+    let component = scratch.join("v3.23/main/x86_64");
+    std::fs::create_dir_all(&component).expect("the repository tree is creatable");
+    std::fs::write(component.join("APKINDEX.tar.gz"), INDEX).expect("the index is writable");
+    for (name, body) in packages {
+        std::fs::write(component.join(name), body).expect("the package is writable");
+    }
+    crate::provision::file_url(scratch.path()).expect("the path is nameable")
+}
+
+/// A base root holding `world`, provisioned offline from `mirror`.
+///
+/// Extract-only because the committed fixtures are chosen for their
+/// container shapes rather than for making a runnable root: there is no
+/// `busybox` here to interpret a script. Everything a layered build reads
+/// off a base is written either way, which is the point of registration
+/// being a file format.
+pub(super) fn provisioned_base(mirror: &str, at: &Path, world: &[&str]) -> PathBuf {
+    let mut alpine = Alpine::builder("v3.23")
+        .architecture("x86_64")
+        .mirror(mirror)
+        .include(world.iter().copied())
+        .extract_only(true)
+        .build()
+        .expect("the bootstrap configures");
+    crate::provision::ensure(at, &mut alpine).expect("the base is provisioned");
+    at.to_path_buf()
+}

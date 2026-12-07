@@ -2426,7 +2426,8 @@ fn stated_checksum(entry: &Entry) -> Result<Option<[u8; 20]>, ProvisionError> {
         })
 }
 
-/// Containers a repository actually published, for the tests that read them.
+/// Containers a repository actually published, for the tests that read them,
+/// and the repositories and provisioners the layer's tests build over them.
 ///
 /// The reader is held to bytes an archive served rather than to bytes this crate
 /// wrote: a writer that agrees with its own reader proves nothing about either.
