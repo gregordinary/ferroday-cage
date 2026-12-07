@@ -62,6 +62,8 @@ use super::accounts;
 #[cfg(any(feature = "debian", feature = "alpine"))]
 use super::compress::read_fully;
 use super::containment::{self, Made, Reached};
+#[cfg(any(feature = "debian", feature = "alpine"))]
+use super::copyin::SourceLevel;
 use super::copyin::{Owed, Translation, reown};
 use super::identity::Ownership;
 use super::rooted::Rooted;
@@ -1883,17 +1885,6 @@ pub(crate) fn overlay_tree(
     }
 }
 
-/// One source directory the overlay walk is inside.
-#[cfg(any(feature = "debian", feature = "alpine"))]
-struct OverlayLevel {
-    /// The directory, held open so every name in it resolves against it.
-    dir: OwnedFd,
-    /// Its host path, which names an entry in a failure and resolves nothing.
-    path: PathBuf,
-    /// The names still to visit, in name order.
-    names: std::vec::IntoIter<Vec<u8>>,
-}
-
 /// Copies the entries of the source directory `source` into the tree.
 ///
 /// The walk is [`CopyIn`](super::CopyIn)'s: each source directory is held open,
@@ -1923,7 +1914,7 @@ fn overlay_dir(
     dir_meta: &mut DeferredDirs,
 ) -> Result<(), ProvisionError> {
     let mut components: Vec<Vec<u8>> = Vec::new();
-    let mut stack = vec![overlay_level(source, source_path.to_path_buf())?];
+    let mut stack = vec![SourceLevel::open(source, source_path.to_path_buf())?];
 
     while let Some(level) = stack.last_mut() {
         let Some(name) = level.names.next() else {
@@ -1973,7 +1964,7 @@ fn overlay_dir(
                     ProvisionError::io("reading the overlay directory", &entry, errno.into())
                 })?;
                 overlay_mkdir(tree, narrowed(dir.as_fd())?, &components, dir_meta)?;
-                stack.push(overlay_level(dir, entry)?);
+                stack.push(SourceLevel::open(dir, entry)?);
                 continue;
             }
             FileType::RegularFile => {
@@ -1996,21 +1987,6 @@ fn overlay_dir(
         components.pop();
     }
     Ok(())
-}
-
-/// The walk's level for the source directory `dir`, its names read and sorted.
-///
-/// The names are read through the descriptor, so the directory listed is the
-/// one the walk holds open whatever has happened to its path since.
-#[cfg(any(feature = "debian", feature = "alpine"))]
-fn overlay_level(dir: OwnedFd, path: PathBuf) -> Result<OverlayLevel, ProvisionError> {
-    let mut names = super::copyin::read_names(dir.as_fd(), &path)?;
-    names.sort();
-    Ok(OverlayLevel {
-        dir,
-        path,
-        names: names.into_iter(),
-    })
 }
 
 /// Creates the overlay directory named by `components`, or merges into one

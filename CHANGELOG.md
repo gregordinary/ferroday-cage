@@ -1448,6 +1448,9 @@ consumer upgrading can skip it.
   `usr/lib64/x`.
 - A bootstrap's host-side steps empty a file its owner can neither read nor
   write, where they failed with `EACCES`.
+- `CopyIn` copies a source as deep as it descends, 128 levels, on a thread with
+  little stack. It needed several kibibytes of stack a level, and a thread of
+  musl's default 128 KiB overflowed.
 
 ### Internal
 

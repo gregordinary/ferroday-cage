@@ -628,7 +628,7 @@ fn failure(err: CopyFailure, rootfs: &Path) -> ProvisionError {
 ///
 /// The whole walk is relative to that descriptor: every step resolves a name
 /// against a directory the walk holds open rather than against a path, so what
-/// was typed is what is read. See `Walk::dir`. `source` names the tree in
+/// was typed is what is read. See `Walk::tree`. `source` names the tree in
 /// diagnostics and in the report.
 fn walk(
     stream: BorrowedFd<'_>,
@@ -642,7 +642,7 @@ fn walk(
         prefix: Vec::new(),
         report: CopyReport::default(),
     };
-    walk.dir(stream, root.as_fd(), source, 0)?;
+    walk.tree(stream, root, source)?;
     put(stream, &[COPY_END], source)?;
     Ok(walk.report)
 }
@@ -667,138 +667,203 @@ struct Walk<'a> {
     report: CopyReport,
 }
 
-impl Walk<'_> {
-    /// Emits every entry of `dir`, descending into subdirectories.
+/// One directory a walk of a host tree to lay into a root is inside: this
+/// copy's, and the pre-configure overlay's.
+pub(super) struct SourceLevel {
+    /// The directory, held open so every name in it resolves against it.
+    pub(super) dir: OwnedFd,
+    /// Its host path, which names an entry in a failure or a report and
+    /// resolves nothing.
+    pub(super) path: PathBuf,
+    /// The names still to visit, in name order.
+    pub(super) names: std::vec::IntoIter<Vec<u8>>,
+}
+
+impl SourceLevel {
+    /// The level for the directory `dir`, its names read and sorted.
     ///
-    /// `dir` is a descriptor, and every step resolves its name against that
-    /// descriptor rather than against a path: the entry that is typed is the
-    /// entry that is then read, opened, or descended into. A path-based walk
-    /// resolves each name afresh at every step, so an entry swapped for a
-    /// symbolic link between being typed and being acted on is followed — a
-    /// directory descended out of the source, or worse, a file streamed from
-    /// wherever the link points. `path` is carried alongside for diagnostics
-    /// and for the report, and names nothing this resolves.
+    /// The names are read through the descriptor, so the directory listed is
+    /// the one the walk holds open whatever has happened to its path since.
+    /// They are sorted, so a walk of one tree is one sequence whatever order
+    /// the filesystem hands them back — the same reason the export sorts its
+    /// own walk. For a copy, sorting also fixes which name of a
+    /// multiply-linked file carries the data and which become links, so two
+    /// copies of one tree produce the same frames.
+    pub(super) fn open(dir: OwnedFd, path: PathBuf) -> Result<SourceLevel, ProvisionError> {
+        let mut names = read_names(dir.as_fd(), &path)?;
+        names.sort();
+        Ok(SourceLevel {
+            dir,
+            path,
+            names: names.into_iter(),
+        })
+    }
+}
+
+/// What a copy's walk does as it leaves a directory it emitted.
+struct Leaving {
+    /// The attributes the directory is given, its contents in place.
+    attributes: Named,
+    /// The length of the walk's prefix without the directory.
+    prefix: usize,
+}
+
+impl Walk<'_> {
+    /// Emits every entry of the tree beneath `root`, a directory of which is
+    /// emitted before its contents and left after them.
+    ///
+    /// Each directory is held by a descriptor, and every step resolves its name
+    /// against that descriptor rather than against a path: the entry that is
+    /// typed is the entry that is then read, opened, or descended into. A
+    /// path-based walk resolves each name afresh at every step, so an entry
+    /// swapped for a symbolic link between being typed and being acted on is
+    /// followed — a directory descended out of the source, or worse, a file
+    /// streamed from wherever the link points. `source` names the tree in
+    /// diagnostics and in the report, and names nothing this resolves.
     ///
     /// A symbolic link is therefore copied as a symbolic link and never
     /// traversed, whatever it points at. The child holds its own side to the
     /// same rule: the one link it follows is a destination alias of a
     /// directory, resolved from the destination's root.
     ///
-    /// Entries are sorted by name, so a copy of one tree is one sequence of
-    /// frames whatever order the filesystem hands them back — the same reason
-    /// the export sorts its own walk. Sorting also fixes which name of a
-    /// multiply-linked file carries the data and which become links, so two
-    /// copies of one tree produce the same frames.
-    fn dir(
+    /// The walk carries its own stack rather than recursing, as the overlay's
+    /// walk of a source does, so a source as deep as the walk goes costs heap
+    /// rather than call frames, on a thread whose stack may be small.
+    fn tree(
         &mut self,
         stream: BorrowedFd<'_>,
-        dir: BorrowedFd<'_>,
-        path: &Path,
-        depth: usize,
+        root: OwnedFd,
+        source: &Path,
     ) -> Result<(), ProvisionError> {
-        if depth >= MAX_DEPTH {
-            return Err(ProvisionError::EntryRefused {
-                path: path.to_path_buf(),
-                reason: format!("the source tree is deeper than {MAX_DEPTH} levels"),
-            });
-        }
-        let mut entries = read_names(dir, path)?;
-        entries.sort();
-
-        for name in entries {
-            let entry = path.join(OsStr::from_bytes(&name));
-            // The child refuses anything that is not a single ordinary
-            // component, and refusing here names the host path that carries it
-            // rather than leaving the child to report a name with no context.
-            if !path::is_ordinary_component(&name) {
-                return Err(ProvisionError::EntryRefused {
-                    path: entry,
-                    reason: "the entry name is not a single path component".to_string(),
-                });
-            }
-            if name.len() > NAME_MAX {
-                return Err(ProvisionError::EntryRefused {
-                    path: entry,
-                    reason: "the entry name is longer than NAME_MAX".to_string(),
-                });
-            }
-            let leaf = leaf_cstring(&name, &entry)?;
-
-            // `AT_SYMLINK_NOFOLLOW`, so a symlink is typed as a symlink rather
-            // than as whatever it points at.
-            let meta = fs::statat(dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
-                .map_err(|errno| ProvisionError::io("reading", &entry, errno.into()))?;
-            let kind = fs::FileType::from_raw_mode(meta.st_mode);
-            if kind == fs::FileType::Directory {
-                // `O_NOFOLLOW` as well as `O_DIRECTORY`: an entry that became a
-                // symlink between the stat above and this open is refused here
-                // rather than descended through. Opened before the frame, so
-                // the attributes it announces are the directory's own.
-                let child = open_dir_below(dir, &leaf, &entry)?;
-                let attributes = self.attributes(Holder::Fd(child.as_fd()), kind, &meta, &entry)?;
-                self.emit_named(stream, COPY_DIR, &name, &meta, attributes.mode, &entry)?;
-                let restore = self.prefix.len();
-                self.prefix.extend_from_slice(&name);
-                self.prefix.push(b'/');
-                self.dir(stream, child.as_fd(), &entry, depth + 1)?;
-                self.prefix.truncate(restore);
-                put(stream, &[COPY_LEAVE], &entry)?;
-                put_attributes(stream, &attributes.carried, &entry)?;
-            } else if kind == fs::FileType::RegularFile {
-                if self.emit_link(stream, &name, &meta, &entry)? {
-                    continue;
+        // The source itself is not emitted, so nothing is owed as it is left.
+        let mut stack = vec![(SourceLevel::open(root, source.to_path_buf())?, None)];
+        while let Some((level, leaving)) = stack.last_mut() {
+            if let Some(name) = level.names.next() {
+                if let Some((child, leaving)) = self.entry(stream, level, name)? {
+                    // The directory above it is the last of the stack, so it is
+                    // as deep as the stack is long.
+                    if stack.len() >= MAX_DEPTH {
+                        return Err(ProvisionError::EntryRefused {
+                            path: child.path,
+                            reason: format!("the source tree is deeper than {MAX_DEPTH} levels"),
+                        });
+                    }
+                    stack.push((child, Some(leaving)));
                 }
-                // Opened before the length is announced, so the descriptor the
-                // bytes and the attributes come from is the file that was typed.
-                let file = open_typed_file(dir, &leaf, &meta, &entry)?;
-                let attributes = self.attributes(Holder::Fd(file.as_fd()), kind, &meta, &entry)?;
-                let size = meta.st_size as u64;
-                self.emit_named(stream, COPY_FILE, &name, &meta, attributes.mode, &entry)?;
-                put(stream, &size.to_le_bytes(), &entry)?;
-                stream_file(stream, file, &entry, size)?;
-                put_attributes(stream, &attributes.carried, &entry)?;
-            } else if kind == fs::FileType::Symlink {
-                let mut buffer = [0u8; LINK_BUF];
-                let read = fs::readlinkat_raw(dir, &leaf, &mut buffer[..])
-                    .map_err(|errno| ProvisionError::io("reading", &entry, errno.into()))?;
-                // `readlinkat` truncates a target too long for the buffer and
-                // reports the truncated length as a success, so a full buffer is
-                // the only signal there is: a target that fills it is refused
-                // rather than copied as a link pointing somewhere else.
-                if read == buffer.len() {
-                    return Err(ProvisionError::EntryRefused {
-                        path: entry,
-                        reason: "the symlink target is longer than a frame can carry".to_string(),
-                    });
-                }
-                let target = &buffer[..read];
-                // Nothing a link holds can be carried; this names what it held.
-                let path = by_path(dir, &name, &entry)?;
-                self.attributes(Holder::Path(&path), kind, &meta, &entry)?;
-                self.emit_named(stream, COPY_SYMLINK, &name, &meta, None, &entry)?;
-                put_bytes_u16(stream, target, &entry)?;
-            } else if kind == fs::FileType::Fifo {
-                // A named pipe is an ordinary unprivileged creation, so the
-                // copy makes one rather than dropping it: a tree that ships a
-                // FIFO meant to ship it. Its attributes are read by name, since
-                // opening it would wake a writer waiting on its other end.
-                let path = by_path(dir, &name, &entry)?;
-                let attributes = self.attributes(Holder::Path(&path), kind, &meta, &entry)?;
-                self.emit_named(stream, COPY_FIFO, &name, &meta, attributes.mode, &entry)?;
-                put_attributes(stream, &attributes.carried, &entry)?;
-            } else {
-                let skipped = match kind {
-                    fs::FileType::CharacterDevice => SkippedKind::CharacterDevice,
-                    fs::FileType::BlockDevice => SkippedKind::BlockDevice,
-                    _ => SkippedKind::Socket,
-                };
-                self.report.skipped.push(SkippedEntry {
-                    path: entry,
-                    kind: skipped,
-                });
+                continue;
             }
+            if let Some(Leaving { attributes, prefix }) = leaving {
+                self.prefix.truncate(*prefix);
+                put(stream, &[COPY_LEAVE], &level.path)?;
+                put_attributes(stream, attributes, &level.path)?;
+            }
+            stack.pop();
         }
         Ok(())
+    }
+
+    /// Emits the entry `name` of `level`, and answers the level to descend into
+    /// where it is a directory, with what is owed as the walk leaves it.
+    fn entry(
+        &mut self,
+        stream: BorrowedFd<'_>,
+        level: &SourceLevel,
+        name: Vec<u8>,
+    ) -> Result<Option<(SourceLevel, Leaving)>, ProvisionError> {
+        let dir = level.dir.as_fd();
+        let entry = level.path.join(OsStr::from_bytes(&name));
+        // The child refuses anything that is not a single ordinary
+        // component, and refusing here names the host path that carries it
+        // rather than leaving the child to report a name with no context.
+        if !path::is_ordinary_component(&name) {
+            return Err(ProvisionError::EntryRefused {
+                path: entry,
+                reason: "the entry name is not a single path component".to_string(),
+            });
+        }
+        if name.len() > NAME_MAX {
+            return Err(ProvisionError::EntryRefused {
+                path: entry,
+                reason: "the entry name is longer than NAME_MAX".to_string(),
+            });
+        }
+        let leaf = leaf_cstring(&name, &entry)?;
+
+        // `AT_SYMLINK_NOFOLLOW`, so a symlink is typed as a symlink rather
+        // than as whatever it points at.
+        let meta = fs::statat(dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(|errno| ProvisionError::io("reading", &entry, errno.into()))?;
+        let kind = fs::FileType::from_raw_mode(meta.st_mode);
+        if kind == fs::FileType::Directory {
+            // `O_NOFOLLOW` as well as `O_DIRECTORY`: an entry that became a
+            // symlink between the stat above and this open is refused here
+            // rather than descended through. Opened before the frame, so
+            // the attributes it announces are the directory's own.
+            let child = open_dir_below(dir, &leaf, &entry)?;
+            let attributes = self.attributes(Holder::Fd(child.as_fd()), kind, &meta, &entry)?;
+            self.emit_named(stream, COPY_DIR, &name, &meta, attributes.mode, &entry)?;
+            let leaving = Leaving {
+                attributes: attributes.carried,
+                prefix: self.prefix.len(),
+            };
+            self.prefix.extend_from_slice(&name);
+            self.prefix.push(b'/');
+            return Ok(Some((SourceLevel::open(child, entry)?, leaving)));
+        }
+        if kind == fs::FileType::RegularFile {
+            if self.emit_link(stream, &name, &meta, &entry)? {
+                return Ok(None);
+            }
+            // Opened before the length is announced, so the descriptor the
+            // bytes and the attributes come from is the file that was typed.
+            let file = open_typed_file(dir, &leaf, &meta, &entry)?;
+            let attributes = self.attributes(Holder::Fd(file.as_fd()), kind, &meta, &entry)?;
+            let size = meta.st_size as u64;
+            self.emit_named(stream, COPY_FILE, &name, &meta, attributes.mode, &entry)?;
+            put(stream, &size.to_le_bytes(), &entry)?;
+            stream_file(stream, file, &entry, size)?;
+            put_attributes(stream, &attributes.carried, &entry)?;
+        } else if kind == fs::FileType::Symlink {
+            let mut buffer = [0u8; LINK_BUF];
+            let read = fs::readlinkat_raw(dir, &leaf, &mut buffer[..])
+                .map_err(|errno| ProvisionError::io("reading", &entry, errno.into()))?;
+            // `readlinkat` truncates a target too long for the buffer and
+            // reports the truncated length as a success, so a full buffer is
+            // the only signal there is: a target that fills it is refused
+            // rather than copied as a link pointing somewhere else.
+            if read == buffer.len() {
+                return Err(ProvisionError::EntryRefused {
+                    path: entry,
+                    reason: "the symlink target is longer than a frame can carry".to_string(),
+                });
+            }
+            let target = &buffer[..read];
+            // Nothing a link holds can be carried; this names what it held.
+            let path = by_path(dir, &name, &entry)?;
+            self.attributes(Holder::Path(&path), kind, &meta, &entry)?;
+            self.emit_named(stream, COPY_SYMLINK, &name, &meta, None, &entry)?;
+            put_bytes_u16(stream, target, &entry)?;
+        } else if kind == fs::FileType::Fifo {
+            // A named pipe is an ordinary unprivileged creation, so the
+            // copy makes one rather than dropping it: a tree that ships a
+            // FIFO meant to ship it. Its attributes are read by name, since
+            // opening it would wake a writer waiting on its other end.
+            let path = by_path(dir, &name, &entry)?;
+            let attributes = self.attributes(Holder::Path(&path), kind, &meta, &entry)?;
+            self.emit_named(stream, COPY_FIFO, &name, &meta, attributes.mode, &entry)?;
+            put_attributes(stream, &attributes.carried, &entry)?;
+        } else {
+            let skipped = match kind {
+                fs::FileType::CharacterDevice => SkippedKind::CharacterDevice,
+                fs::FileType::BlockDevice => SkippedKind::BlockDevice,
+                _ => SkippedKind::Socket,
+            };
+            self.report.skipped.push(SkippedEntry {
+                path: entry,
+                kind: skipped,
+            });
+        }
+        Ok(None)
     }
 
     /// Emits a [`COPY_LINK`] frame when this file has already been copied
@@ -1450,6 +1515,53 @@ mod tests {
                 if source.raw_os_error() == Some(rustix::io::Errno::NOTDIR.raw_os_error())),
             "{err}",
         );
+    }
+
+    /// Walks the tree at `source` on a thread whose stack is `stack` bytes, and
+    /// answers what the walk did, its frames read and dropped.
+    fn walked_on(stack: usize, source: &Path) -> Result<CopyReport, ProvisionError> {
+        let map = compose_child_map(&IdentityMap::Single, None).expect("the single map");
+        let ids = Translation::of(&map.child_map());
+        let (frames, stream) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
+        let drained = std::thread::spawn(move || {
+            io::copy(&mut std::fs::File::from(frames), &mut io::sink()).unwrap()
+        });
+        let source = source.to_path_buf();
+        let walked = std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(move || walk(stream.as_fd(), open_source(&source)?, &source, &ids))
+            .expect("the thread starts")
+            .join()
+            .expect("the walk returns");
+        drained.join().expect("the frames are read");
+        walked
+    }
+
+    #[test]
+    fn a_tree_as_deep_as_the_walk_goes_is_walked_on_a_small_stack() {
+        // musl gives a thread 128 KiB of stack, and a walk of call frames, one
+        // a level, each holding what reads a link, needs several times that.
+        let scratch = Scratch::for_test("copyin", "deep");
+        let mut deepest = scratch.join("source");
+        for _ in 0..MAX_DEPTH - 1 {
+            deepest.push("d");
+        }
+        std::fs::create_dir_all(&deepest).unwrap();
+        std::fs::write(deepest.join("file"), b"contents").unwrap();
+        std::os::unix::fs::symlink("file", deepest.join("link")).unwrap();
+        let report = walked_on(128 * 1024, &scratch.join("source")).expect("the tree is walked");
+        assert_eq!(report, CopyReport::default());
+
+        // One level more is refused, naming the directory.
+        deepest.push("d");
+        std::fs::create_dir(&deepest).unwrap();
+        match walked_on(128 * 1024, &scratch.join("source")) {
+            Err(ProvisionError::EntryRefused { path, reason }) => {
+                assert_eq!(path, deepest);
+                assert!(reason.contains("deeper"), "{reason}");
+            }
+            other => panic!("expected the tree refused, got {other:?}"),
+        }
     }
 
     #[test]
