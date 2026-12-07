@@ -2,6 +2,8 @@
 //! build, its standard streams, a terminal or a session to serve, the
 //! network stack beside it, and the wait for its end.
 
+mod start;
+
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -9,21 +11,22 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use ferroday_cage::provision::Provisioned;
-use ferroday_cage::relay::{Escalation, Signals};
+use ferroday_cage::relay::Signals;
 use ferroday_cage::{
     Cage, CageBuilder, Error, ErrorChain, NetStack, NetStackBuilder, NetStackError, NetStackHandle,
-    Network, Overlay, Pending, ResolvedCgroup, ResolvedInputs, Restriction, RestrictionBuilder,
-    Running, Stdio,
+    Network, Overlay, Pending, Restriction, RestrictionBuilder,
 };
 
 use crate::args::{CapsChoice, Joining, Options, compose_seccomp};
 use crate::events::{EndReason, Event};
-use crate::exit::{
-    Diagnostic, Ended, Failure, conclude, fail, finish, settle, settled_code, usage_error,
-};
+use crate::exit::{Diagnostic, Failure, conclude, fail, finish, settle, settled_code, usage_error};
 use crate::profile::{NETSTACK_TABLE, Profile, ProfileFormat, load_profile};
 use crate::provisioning::{provision, provisioner};
-use crate::{forward, netstack, output, seccomp, session, streams, terminal};
+use crate::{forward, netstack, output, session, streams, terminal};
+use start::{
+    CAGE_STREAMS, Launcher, RESTRICTION_STREAMS, judge_streams, route_streams, run_on_a_terminal,
+    start, supervise, wait_with_deadline,
+};
 
 /// The tie to `fcage`'s lifetime a launch runs with: the command line's, else
 /// the one a profile `fcage` trusts states, else on.
@@ -662,43 +665,6 @@ impl Launch {
     }
 }
 
-/// A launch builder as [`start`] drives one: [`CageBuilder`] or
-/// [`RestrictionBuilder`], built, and asked what the build records.
-trait Launcher {
-    /// What the builder builds: a [`Cage`] or a [`Restriction`].
-    type Built;
-
-    /// Builds the launch.
-    fn build(self) -> Result<Self::Built, Error>;
-
-    /// What the build resolved its inputs to.
-    fn resolved_inputs(built: &Self::Built) -> ResolvedInputs;
-}
-
-impl Launcher for CageBuilder {
-    type Built = Cage;
-
-    fn build(self) -> Result<Cage, Error> {
-        CageBuilder::build(self)
-    }
-
-    fn resolved_inputs(built: &Cage) -> ResolvedInputs {
-        built.resolved_inputs()
-    }
-}
-
-impl Launcher for RestrictionBuilder {
-    type Built = Restriction;
-
-    fn build(self) -> Result<Restriction, Error> {
-        RestrictionBuilder::build(self)
-    }
-
-    fn resolved_inputs(built: &Restriction) -> ResolvedInputs {
-        built.resolved_inputs()
-    }
-}
-
 /// Builds a launch and prints the inputs it resolves to, as TOML, without
 /// starting it: `--print-resolved`.
 ///
@@ -783,24 +749,6 @@ impl Around<'_> {
     }
 }
 
-/// Builds a launch, says on standard error what the build leaves unapplied,
-/// and starts it with `spawn`.
-///
-/// Every launch `fcage` makes passes through here, whichever builder it is and
-/// however it starts: plain, on a terminal, or held at the pending seam. What a
-/// build records as unapplied is therefore said on every path, rather than on
-/// the paths that remember to say it. A reader of the notice that has gone
-/// stops the launch before anything is started.
-fn start<B: Launcher, T>(
-    builder: B,
-    spawn: impl FnOnce(&B::Built) -> Result<T, Error>,
-) -> Result<T, Failure> {
-    let built = builder.build()?;
-    say_unapplied_cgroup(&B::resolved_inputs(&built))
-        .map_err(|output::ReaderGone| Failure::ReaderGone)?;
-    Ok(spawn(&built)?)
-}
-
 /// Refuses the command `builder` would run where its build would, without the
 /// root filesystem the build needs.
 ///
@@ -836,117 +784,6 @@ fn settle_command(builder: &CageBuilder) -> Result<(), Error> {
 /// a run meant to be hermetic does not vary with the caller's terminal.
 fn passed_term(base_env: bool, named: bool, host: Option<OsString>) -> Option<OsString> {
     host.filter(|_| base_env && !named)
-}
-
-/// A launch builder's three standard-stream settings, in stream order: the
-/// getter that reads each and the setter that replaces it.
-///
-/// [`CageBuilder`] and [`RestrictionBuilder`] spell the three alike, so one
-/// wiring serves both.
-struct StreamSettings<B> {
-    /// Each stream's disposition as the builder holds it.
-    get: [fn(&B) -> &Stdio; 3],
-    /// Each stream's setter.
-    set: [fn(B, Stdio) -> B; 3],
-}
-
-/// [`CageBuilder`]'s three standard-stream settings.
-const CAGE_STREAMS: StreamSettings<CageBuilder> = StreamSettings {
-    get: [
-        CageBuilder::get_stdin,
-        CageBuilder::get_stdout,
-        CageBuilder::get_stderr,
-    ],
-    set: [CageBuilder::stdin, CageBuilder::stdout, CageBuilder::stderr],
-};
-
-/// [`RestrictionBuilder`]'s three standard-stream settings.
-const RESTRICTION_STREAMS: StreamSettings<RestrictionBuilder> = StreamSettings {
-    get: [
-        RestrictionBuilder::get_stdin,
-        RestrictionBuilder::get_stdout,
-        RestrictionBuilder::get_stderr,
-    ],
-    set: [
-        RestrictionBuilder::stdin,
-        RestrictionBuilder::stdout,
-        RestrictionBuilder::stderr,
-    ],
-};
-
-/// Judges `fcage`'s standard streams for a launch, starting nothing.
-///
-/// A stream the builder leaves inherited is handed over as `fcage` holds it,
-/// unless `terminal` says a pseudoterminal replaces all three. The builder is
-/// asked rather than the flags, so a profile's stream settings count exactly as
-/// `--stdin` does. A refused stream is reported here and ends the run with
-/// [`FAILED`] before anything is provisioned or launched.
-///
-/// [`FAILED`]: crate::exit::FAILED
-fn judge_streams<B>(
-    builder: &B,
-    streams: &StreamSettings<B>,
-    terminal: bool,
-) -> Result<streams::Judged, ExitCode> {
-    let inherited = if terminal {
-        [false; 3]
-    } else {
-        streams
-            .get
-            .map(|get| matches!(get(builder), Stdio::Inherit))
-    };
-    streams::Judged::streams(inherited).map_err(fail)
-}
-
-/// Starts the relays a judgement calls for, and routes each relayed stream of
-/// `builder` through its relay. A relay that cannot start is reported here and
-/// ends the run with [`FAILED`] before anything is launched.
-///
-/// [`FAILED`]: crate::exit::FAILED
-fn route_streams<B>(
-    builder: B,
-    judged: streams::Judged,
-    streams: &StreamSettings<B>,
-) -> Result<(B, streams::StreamRelay), ExitCode> {
-    let mut relay = judged.start().map_err(fail)?;
-    let mut builder = builder;
-    for (replacement, set) in relay.take_replacements().into_iter().zip(streams.set) {
-        if let Some(fd) = replacement {
-            builder = set(builder, Stdio::from_fd(fd));
-        }
-    }
-    Ok((builder, relay))
-}
-
-/// Runs a sandbox on a pseudoterminal of its own and relays the caller's
-/// terminal to it.
-///
-/// The signals the relay reads are blocked first, before anything else the run
-/// may start, so no thread of this process is left able to take one; raw mode is
-/// entered last, inside the relay, so every failure up to that point leaves the
-/// caller's terminal untouched.
-fn run_on_a_terminal(
-    builder: CageBuilder,
-    timeout: Option<Duration>,
-    kill_after: Duration,
-) -> ExitCode {
-    let signals = match terminal::HeldSignals::install() {
-        Ok(signals) => signals,
-        Err(error) => return conclude(Err(error.into())),
-    };
-    let launched = start(builder, |cage| {
-        cage.spawn_terminal(&terminal::terminal_for_caller())
-    });
-    let (running, pty) = match launched {
-        Ok(launched) => launched,
-        Err(failure) => return conclude(Err(failure)),
-    };
-    conclude(
-        supervise(running, |running| {
-            terminal::relay(running, pty, signals, timeout, kill_after)
-        })
-        .map_err(Failure::from),
-    )
 }
 
 /// Composes the native network stack a `--netstack` run attaches: the
@@ -1381,23 +1218,6 @@ fn restriction_builder(options: &mut Options) -> Result<RestrictionBuilder, Stri
     Ok(builder)
 }
 
-/// Says on standard error that the cgroup limits are not applied, where the
-/// launch runs without them: they are not required, and no parent is named to
-/// apply them beneath.
-///
-/// The record a build resolves to reports the limits as unapplied; this is
-/// where a reader of `fcage`'s output learns it. [`start`] says it for every
-/// launch.
-fn say_unapplied_cgroup(inputs: &ResolvedInputs) -> Result<(), output::ReaderGone> {
-    match &inputs.cgroup {
-        Some(ResolvedCgroup::NotApplied { .. }) => output::say(format_args!(
-            "fcage: the cgroup limits are not applied: they are not required, and no \
-             --cgroup-parent names a parent to apply them beneath"
-        )),
-        _ => Ok(()),
-    }
-}
-
 /// Makes `fcage` non-dumpable for the rest of its life, ahead of a restricted
 /// launch.
 ///
@@ -1429,41 +1249,6 @@ fn withhold_from_restricted_command() -> Result<(), ExitCode> {
             ))
         },
     )
-}
-
-/// Waits a released command out through `wait`: says that it started, and
-/// writes the seccomp filter's refusals while `wait` runs.
-fn supervise<'obs, T>(running: Running<'obs>, wait: impl FnOnce(Running<'obs>) -> T) -> T {
-    output::report_event(&Event::started(running.pid()));
-    seccomp::writing_refusals(running, wait)
-}
-
-/// Waits a launch out under the optional deadline, escalating as
-/// [`Escalation`] says. An [`Ended`] with no status means the deadline fired.
-///
-/// The blocking half of the two waits `fcage` has; the terminal relay drives
-/// the same escalation from its poll loop.
-fn wait_with_deadline(
-    mut running: Running<'_>,
-    timeout: Option<Duration>,
-    kill_after: Duration,
-) -> Result<Ended, Error> {
-    let mut escalation = Escalation::new(timeout, kill_after);
-    let status = loop {
-        // No deadline left: either none was asked for, or the escalation has
-        // run its course and only the outcome is outstanding.
-        let Some(deadline) = escalation.deadline() else {
-            break running.wait()?;
-        };
-        match running.wait_deadline(deadline)? {
-            Some(status) => break status,
-            None => escalation.expire(&mut running)?,
-        }
-    };
-    Ok(Ended {
-        status: escalation.outcome(status),
-        usage: running.usage(),
-    })
 }
 
 /// Helpers the unit tests of the launch, and of the flags that configure it,
