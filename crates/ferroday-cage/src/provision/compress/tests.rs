@@ -684,6 +684,71 @@ fn a_failing_source_reaches_the_reader_as_itself() {
 }
 
 #[test]
+fn a_read_after_a_failure_fails_again() {
+    // A reader that meets a failure and reads on, as one that logs a failure
+    // and carries on does, is told of it again. Each decoder left to itself
+    // answers something: the end of the stream it has just refused, or the
+    // compressed bytes as though it had decoded them.
+    let mut checksum = ferroday_cage_testkit::compress::gzip(b"a member and its checksum");
+    let at = checksum.len() - 8;
+    checksum[at] ^= 0x01;
+    let mut padding = xz_stream(Check::None, &[Block::new(4096, b"payload")]);
+    let end = padding
+        .windows(8)
+        .position(|bytes| bytes == b"payload\0")
+        .expect("the block's one chunk and its end marker");
+    padding[end + 8] = 0x01;
+    padding.extend_from_slice(&[0x55; 64]);
+    let mut content = ferroday_cage_testkit::compress::zstd(b"a frame that states its checksum");
+    *content.last_mut().unwrap() ^= 0x01;
+    for (what, stream) in [("gzip", checksum), ("xz", padding), ("zstd", content)] {
+        let (_, mut reader) = decoder(&stream[..]).expect("the head reads");
+        let first = reader
+            .read_to_end(&mut Vec::new())
+            .expect_err("the stream is refused");
+        assert!(Refusal::of(first).is_ok(), "{what}");
+        for _ in 0..3 {
+            let mut buf = [0u8; 64];
+            let again = reader.read(&mut buf).expect_err(what);
+            assert_ne!(again.kind(), io::ErrorKind::Interrupted, "{what}");
+        }
+    }
+
+    // A source's own failure ends the stream as a refusal does, whatever the
+    // source would have answered next.
+    struct Fails(Vec<u8>, bool);
+    impl Read for Fails {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.1 {
+                buf.fill(0);
+                return Ok(buf.len());
+            }
+            if self.0.is_empty() {
+                self.1 = true;
+                return Err(io::ErrorKind::ConnectionReset.into());
+            }
+            let read = buf.len().min(self.0.len());
+            buf[..read].copy_from_slice(&self.0[..read]);
+            self.0.drain(..read);
+            Ok(read)
+        }
+    }
+    let zstd = ferroday_cage_testkit::compress::zstd(&[7u8; 4096]);
+    let gzip = ferroday_cage_testkit::compress::gzip(&[7u8; 4096]);
+    for stream in [zstd, gzip] {
+        let cut = stream[..stream.len() / 2].to_vec();
+        let (_, mut reader) = decoder(Fails(cut, false)).expect("the head reads");
+        let err = reader
+            .read_to_end(&mut Vec::new())
+            .expect_err("the source fails");
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+        reader
+            .read(&mut [0u8; 64])
+            .expect_err("the stream has ended");
+    }
+}
+
+#[test]
 fn inflating_tells_a_refused_stream_from_an_overlong_one() {
     // At the bound exactly the document is whole; one byte under it, the
     // same bytes are refused for their length, which nothing beneath them

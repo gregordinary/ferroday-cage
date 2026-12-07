@@ -317,6 +317,11 @@ impl std::error::Error for Refusal {
 /// is the decoder's. An interrupted read is neither, and is passed through to
 /// be retried.
 ///
+/// A failure ends the stream. A decoder read on past one answers whatever its
+/// state makes of the next bytes: `flate2` the end of a member whose checksum
+/// it has just refused, and `lzma-rust2` the stream's own bytes past a block
+/// whose padding it has. So none is read on, and every later read fails.
+///
 /// Every decoder [`decoder`] selects is one of these. A layer that needs a
 /// decoder of its own builds it here, so the same two failures arrive the same
 /// way whoever chose the decoder.
@@ -333,6 +338,7 @@ pub(crate) fn guard<R: Read, D: Read>(
         }),
         failed,
         what,
+        ended: false,
     }
 }
 
@@ -342,19 +348,29 @@ pub(crate) struct Guarded<D> {
     /// The failure the source last returned, held for the read it ends.
     failed: Rc<Cell<Option<io::Error>>>,
     what: &'static str,
+    /// Whether a read has failed, after which every read does.
+    ended: bool,
 }
 
 impl<D: Read> Read for Guarded<D> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.decoder.read(buf).map_err(|err| {
-            if let Some(failure) = self.failed.take() {
-                return failure;
-            }
-            if err.kind() == io::ErrorKind::Interrupted {
-                return err;
-            }
-            Refusal::mark(self.what, err)
-        })
+        if self.ended {
+            return Err(Refusal::mark(
+                self.what,
+                io::Error::other("the stream ended at an earlier failure"),
+            ));
+        }
+        let err = match self.decoder.read(buf) {
+            Ok(read) => return Ok(read),
+            Err(err) => err,
+        };
+        let failure = match self.failed.take() {
+            Some(failure) => failure,
+            None if err.kind() == io::ErrorKind::Interrupted => return Err(err),
+            None => Refusal::mark(self.what, err),
+        };
+        self.ended = true;
+        Err(failure)
     }
 }
 

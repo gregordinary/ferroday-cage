@@ -1502,6 +1502,9 @@ consumer upgrading can skip it.
 - `cache::acquire` reads a cached package in the directory its entry holds,
   where it holds one, as the download that fills it is staged and published
   there.
+- A decompressor's stream ends at its first failure. A read after a refusal
+  answered the end of the stream for a gzip member whose checksum did not match,
+  and an xz stream's compressed bytes as though they had been decoded.
 
 ## [0.6.0] - 2026-11-13
 
