@@ -4,100 +4,55 @@
 //! `--gentoo-keyring-horizon`, what the vendored keyring's release
 //! certificates can still be trusted to do, and until when.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use crate::args::{
-    Invocation, fetchable_mirror, help_or_version, into_string, mode_conflict, mode_value,
-    parse_pointer_age, tree_value,
-};
+use crate::args::{Invocation, Options};
 use crate::exit::fail;
 use crate::output;
 use crate::provisioning::gentoo_archive;
 
-/// Parses a `--gentoo-variants` command line, excluding the program name.
+/// What the Gentoo listings take of their own: the architecture a listing
+/// of variants or of a binhost names, and the root whose installed packages
+/// are listed.
+///
+/// The listings' mirrors, backstops, pointer age and binhost tree are a
+/// provisioning run's flags, meaning the same in both, and are read from the
+/// options a launch reads them from.
+#[derive(Default)]
+pub(crate) struct ListingArgs {
+    pub(crate) architecture: Option<String>,
+    pub(crate) installed: Option<PathBuf>,
+}
+
+/// A `--gentoo-variants` invocation, from the options its command line gave.
 ///
 /// A listing reads the signed enumeration and prints it, so it takes the
 /// architecture, where to read it from, and how old it may be. As with a removal
 /// and an export, every other flag configures a launch that does not happen
-/// here, and parsing the mode separately is what keeps that true of a flag added
-/// to a launch later.
-pub(crate) fn parse_gentoo_variants(args: Vec<OsString>) -> Result<Invocation, String> {
-    if let Some(answer) = help_or_version(&args) {
-        return Ok(answer);
-    }
-    let mut architecture: Option<String> = None;
+/// here, and the table's `modes` is what keeps that true of a flag added to a
+/// launch later.
+pub(crate) fn gentoo_variants_invocation(options: Options) -> Result<Invocation, String> {
     // The primary and its backstops are separate settings here exactly as they
     // are on a provisioning command line: repeating the primary takes the last
     // value, and a backstop given alone backs the default archive rather than
     // replacing it.
-    let mut mirror: Option<String> = None;
-    let mut fallbacks: Vec<String> = Vec::new();
-    let mut max_pointer_age: Option<Option<u64>> = None;
-    let mut args = args.into_iter();
-
-    while let Some(arg) = args.next() {
-        if let Some(value) = mode_value("--gentoo-variants", &arg, &mut args)? {
-            architecture = Some(into_string("--gentoo-variants", value)?);
-        } else if let Some(value) = mode_value("--gentoo-mirror", &arg, &mut args)? {
-            let url = into_string("--gentoo-mirror", value)?;
-            mirror = Some(fetchable_mirror("--gentoo-mirror", url)?);
-        } else if let Some(value) = mode_value("--gentoo-mirror-fallback", &arg, &mut args)? {
-            let url = into_string("--gentoo-mirror-fallback", value)?;
-            fallbacks.push(fetchable_mirror("--gentoo-mirror-fallback", url)?);
-        } else if let Some(value) = mode_value("--gentoo-max-pointer-age", &arg, &mut args)? {
-            max_pointer_age = Some(parse_pointer_age(&into_string(
-                "--gentoo-max-pointer-age",
-                value,
-            )?)?);
-        } else {
-            return Err(mode_conflict(
-                &arg,
-                "--gentoo-variants",
-                &[
-                    "--gentoo-variants",
-                    "--gentoo-mirror",
-                    "--gentoo-mirror-fallback",
-                    "--gentoo-max-pointer-age",
-                ],
-            ));
-        }
-    }
-
-    // As for a removal, the caller established that the flag is present, so
-    // this is a guard rather than a live path.
-    let architecture =
-        architecture.ok_or_else(|| "--gentoo-variants requires a value".to_string())?;
+    //
+    // As for a removal, the walk established that the flag is present, so this
+    // is a guard rather than a live path.
+    let architecture = options
+        .listing
+        .architecture
+        .ok_or_else(|| "--gentoo-variants requires a value".to_string())?;
     Ok(Invocation::GentooVariants {
         architecture,
-        mirror,
-        fallbacks,
-        max_pointer_age,
+        mirror: options.gentoo_mirror,
+        fallbacks: options.gentoo_mirror_fallback,
+        max_pointer_age: options.gentoo_max_pointer_age,
     })
 }
 
-/// Parses a `--gentoo-keyring-horizon` command line, excluding the program name.
-///
-/// It reads the keyring the crate vendors and nothing else, so it takes no
-/// settings at all: there is no mirror to name and no network to reach.
-pub(crate) fn parse_gentoo_keyring(args: Vec<OsString>) -> Result<Invocation, String> {
-    if let Some(answer) = help_or_version(&args) {
-        return Ok(answer);
-    }
-    for arg in args {
-        if arg != "--gentoo-keyring-horizon" {
-            return Err(mode_conflict(
-                &arg,
-                "--gentoo-keyring-horizon",
-                &["--gentoo-keyring-horizon"],
-            ));
-        }
-    }
-    Ok(Invocation::GentooKeyring)
-}
-
-/// Parses a `--gentoo-packages` command line, excluding the program name.
+/// A `--gentoo-packages` invocation, from the options its command line gave.
 ///
 /// A listing reads the binhost index and prints it, so it takes the
 /// architecture, the sub-architecture tree, and where to read them from. As
@@ -106,43 +61,12 @@ pub(crate) fn parse_gentoo_keyring(args: Vec<OsString>) -> Result<Invocation, St
 ///
 /// The tree has no default, so a listing without `--gentoo-binhost` is refused
 /// here, as the usage error it is, rather than by the layer once it runs.
-pub(crate) fn parse_gentoo_packages(args: Vec<OsString>) -> Result<Invocation, String> {
-    if let Some(answer) = help_or_version(&args) {
-        return Ok(answer);
-    }
-    let mut architecture: Option<String> = None;
-    let mut binhost: Option<String> = None;
-    let mut mirror: Option<String> = None;
-    let mut fallbacks: Vec<String> = Vec::new();
-    let mut args = args.into_iter();
-
-    while let Some(arg) = args.next() {
-        if let Some(value) = mode_value("--gentoo-packages", &arg, &mut args)? {
-            architecture = Some(into_string("--gentoo-packages", value)?);
-        } else if let Some(value) = mode_value("--gentoo-binhost", &arg, &mut args)? {
-            binhost = Some(into_string("--gentoo-binhost", value)?);
-        } else if let Some(value) = mode_value("--gentoo-mirror", &arg, &mut args)? {
-            let url = into_string("--gentoo-mirror", value)?;
-            mirror = Some(fetchable_mirror("--gentoo-mirror", url)?);
-        } else if let Some(value) = mode_value("--gentoo-mirror-fallback", &arg, &mut args)? {
-            let url = into_string("--gentoo-mirror-fallback", value)?;
-            fallbacks.push(fetchable_mirror("--gentoo-mirror-fallback", url)?);
-        } else {
-            return Err(mode_conflict(
-                &arg,
-                "--gentoo-packages",
-                &[
-                    "--gentoo-packages",
-                    "--gentoo-binhost",
-                    "--gentoo-mirror",
-                    "--gentoo-mirror-fallback",
-                ],
-            ));
-        }
-    }
-    let architecture =
-        architecture.ok_or_else(|| "--gentoo-packages requires a value".to_string())?;
-    let binhost = binhost.ok_or_else(|| {
+pub(crate) fn gentoo_packages_invocation(options: Options) -> Result<Invocation, String> {
+    let architecture = options
+        .listing
+        .architecture
+        .ok_or_else(|| "--gentoo-packages requires a value".to_string())?;
+    let binhost = options.gentoo_binhost.ok_or_else(|| {
         "--gentoo-packages requires --gentoo-binhost to name the sub-architecture tree to list; \
          nothing signed enumerates the trees, so there is no default"
             .to_string()
@@ -150,33 +74,17 @@ pub(crate) fn parse_gentoo_packages(args: Vec<OsString>) -> Result<Invocation, S
     Ok(Invocation::GentooPackages {
         architecture,
         binhost,
-        mirror,
-        fallbacks,
+        mirror: options.gentoo_mirror,
+        fallbacks: options.gentoo_mirror_fallback,
     })
 }
 
-/// Parses a `--gentoo-installed` command line, excluding the program name.
+/// A `--gentoo-installed` invocation, from the options its command line gave.
 ///
 /// It reads a root's own package database and reaches nothing else, so it takes
 /// a path and no other flag.
-pub(crate) fn parse_gentoo_installed(args: Vec<OsString>) -> Result<Invocation, String> {
-    if let Some(answer) = help_or_version(&args) {
-        return Ok(answer);
-    }
-    let mut root: Option<PathBuf> = None;
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if let Some(value) = mode_value("--gentoo-installed", &arg, &mut args)? {
-            root = Some(tree_value("--gentoo-installed", value)?);
-        } else {
-            return Err(mode_conflict(
-                &arg,
-                "--gentoo-installed",
-                &["--gentoo-installed"],
-            ));
-        }
-    }
-    match root {
+pub(crate) fn gentoo_installed_invocation(options: Options) -> Result<Invocation, String> {
+    match options.listing.installed {
         Some(root) => Ok(Invocation::GentooInstalled { root }),
         None => Err("--gentoo-installed requires a value".to_string()),
     }

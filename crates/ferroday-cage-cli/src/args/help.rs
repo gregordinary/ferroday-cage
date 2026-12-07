@@ -321,11 +321,7 @@ mod tests {
         let options: Vec<&Flag> = FLAGS
             .iter()
             .filter(|flag| {
-                !flag
-                    .modes
-                    .iter()
-                    .any(|mode| matches!(mode, Mode::Launch | Mode::Help | Mode::Version))
-                    && !flag.selects
+                !flag.modes.is_empty() && !flag.modes.contains(&Mode::Launch) && !flag.selects
             })
             .collect();
         assert!(!options.is_empty(), "the roster is not empty");

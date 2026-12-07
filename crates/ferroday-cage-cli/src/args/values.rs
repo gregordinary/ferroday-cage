@@ -87,7 +87,7 @@ pub(super) fn parse_source_date_epoch(flag: &str, value: &str) -> Result<i64, St
 }
 
 /// Parses `--gentoo-max-pointer-age`: a count of days, or `none` for no bound.
-pub(crate) fn parse_pointer_age(value: &str) -> Result<Option<u64>, String> {
+pub(super) fn parse_pointer_age(value: &str) -> Result<Option<u64>, String> {
     if value == "none" {
         return Ok(None);
     }
@@ -453,7 +453,7 @@ impl MirrorSpec {
 /// the flag, rather than a failure partway through a run that names a library
 /// setting `fcage` has no flag for. Plain HTTP costs a signed archive nothing:
 /// the signature authenticates whatever the transport delivers.
-pub(crate) fn fetchable_mirror(flag: &str, url: String) -> Result<String, String> {
+pub(super) fn fetchable_mirror(flag: &str, url: String) -> Result<String, String> {
     if url
         .get(..8)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))

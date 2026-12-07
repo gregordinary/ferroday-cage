@@ -755,11 +755,7 @@ fn every_flag_the_help_names_is_one_the_parser_accepts() {
     // belong to one mode only -- `--clamp-mtime` is an export's -- and
     // trying all of them is what covers the whole table.
     for flag in FLAGS {
-        if flag
-            .modes
-            .iter()
-            .any(|mode| matches!(mode, Mode::Help | Mode::Version))
-        {
+        if flag.modes.is_empty() {
             continue;
         }
         let long = flag.long;

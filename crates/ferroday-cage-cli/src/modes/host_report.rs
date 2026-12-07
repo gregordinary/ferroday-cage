@@ -1,34 +1,18 @@
 //! `--host-report`: what this host offers a sandbox, as TOML or as JSON,
 //! each facility a table of its own.
 
-use std::ffi::OsString;
 use std::process::ExitCode;
 
-use crate::args::{Invocation, help_or_version, mode_conflict};
+use crate::args::{Invocation, Options};
 use crate::exit::fail;
 use crate::output;
 
-/// Parses a `--host-report` command line, excluding the program name.
+/// A `--host-report` invocation, from the options its command line gave.
 ///
 /// The report asks the host and nothing else, so it takes no settings, only
 /// how it is printed.
-pub(crate) fn parse_host_report(args: Vec<OsString>) -> Result<Invocation, String> {
-    if let Some(answer) = help_or_version(&args) {
-        return Ok(answer);
-    }
-    let mut json = false;
-    for arg in args {
-        if arg == "--json" {
-            json = true;
-        } else if arg != "--host-report" {
-            return Err(mode_conflict(
-                &arg,
-                "--host-report",
-                &["--host-report", "--json"],
-            ));
-        }
-    }
-    Ok(Invocation::HostReport { json })
+pub(crate) fn host_report_invocation(options: Options) -> Result<Invocation, String> {
+    Ok(Invocation::HostReport { json: options.json })
 }
 
 /// Prints what this host offers a sandbox, as TOML, or with `json` the same

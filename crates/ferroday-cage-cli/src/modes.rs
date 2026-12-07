@@ -14,8 +14,8 @@ pub(crate) use changes::{apply_changes, list_changes, parse_apply_changes, parse
 pub(crate) use exec::parse_exec;
 pub(crate) use export::{export_rootfs, parse_export};
 pub(crate) use gentoo::{
-    gentoo_installed, gentoo_keyring_horizon, gentoo_packages, gentoo_variants,
-    parse_gentoo_installed, parse_gentoo_keyring, parse_gentoo_packages, parse_gentoo_variants,
+    ListingArgs, gentoo_installed, gentoo_installed_invocation, gentoo_keyring_horizon,
+    gentoo_packages, gentoo_packages_invocation, gentoo_variants, gentoo_variants_invocation,
 };
-pub(crate) use host_report::{host_report, parse_host_report};
+pub(crate) use host_report::{host_report, host_report_invocation};
 pub(crate) use remove::{Removal, parse_removal, remove_tree};

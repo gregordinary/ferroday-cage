@@ -38,12 +38,12 @@ pub(crate) enum Arity {
 
 /// An invocation a flag can be given to.
 ///
-/// `fcage` is several programs behind one name, and each mode's parser accepts
-/// only the flags that name it among their modes. What the modes share is where the command begins, which
-/// is why every flag is here whether a launch takes it or not: the pre-scan
-/// that routes an invocation has to walk past a flag's value to find the first
-/// positional argument, and it can only do that if it knows what each flag
-/// takes.
+/// `fcage` is several programs behind one name, and each mode takes only the
+/// flags that name it among their modes. What the modes share is where the
+/// command begins, which is why every flag is here whether a launch takes it
+/// or not: the pre-scan that routes an invocation has to walk past a flag's
+/// value to find the first positional argument, and it can only do that if it
+/// knows what each flag takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mode {
     /// The ordinary invocation: build a sandbox and run a command in it.
@@ -68,10 +68,14 @@ pub(super) enum Mode {
     GentooKeyring,
     /// `--host-report`.
     HostReport,
-    /// `--help`.
-    Help,
-    /// `--version`.
-    Version,
+}
+
+impl Mode {
+    /// Whether the mode takes a command after its flags: a launch, and
+    /// `--exec`, whose command a session runs.
+    pub(super) const fn takes_command(self) -> bool {
+        matches!(self, Mode::Launch | Mode::Exec)
+    }
 }
 
 /// Where `--help` lists a flag.
@@ -180,7 +184,9 @@ pub(super) struct Flag {
     ///
     /// Most flags are a launch's alone. Some settings mean one thing in more
     /// than one mode, `--json` and the settings `--exec` shares with a launch
-    /// among them, and those name every mode that takes them.
+    /// among them, and those name every mode that takes them. `--help` and
+    /// `--version` name none: the parse answers them before any mode's flags
+    /// are read.
     pub(super) modes: &'static [Mode],
     /// Whether naming this flag is what selects its mode, which is then its
     /// only one.
@@ -1045,7 +1051,10 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::GentooVariants],
         selects: true,
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.listing.architecture = Some(into_string(flag, value)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1060,7 +1069,10 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::GentooPackages],
         selects: true,
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.listing.architecture = Some(into_string(flag, value)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1074,7 +1086,10 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::GentooInstalled],
         selects: true,
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.listing.installed = Some(tree_value(flag, value)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1087,7 +1102,8 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::GentooKeyring],
         selects: true,
-        take: Take::Refused(Arity::Bare),
+        // Naming the mode is all it does.
+        take: Take::Bare(|_| {}),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -2773,7 +2789,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Help,
         short: Some("-h"),
         help: &["Print this help"],
-        modes: &[Mode::Help],
+        modes: &[],
         take: Take::Refused(Arity::Bare),
         ..Flag::DEFAULTS
     },
@@ -2782,7 +2798,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Help,
         short: Some("-V"),
         help: &["Print the fcage and library versions"],
-        modes: &[Mode::Version],
+        modes: &[],
         take: Take::Refused(Arity::Bare),
         ..Flag::DEFAULTS
     },
@@ -2798,7 +2814,8 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::HostReport],
         selects: true,
-        take: Take::Refused(Arity::Bare),
+        // Naming the mode is all it does.
+        take: Take::Bare(|_| {}),
         ..Flag::DEFAULTS
     },
     Flag {

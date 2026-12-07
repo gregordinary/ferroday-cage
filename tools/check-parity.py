@@ -183,7 +183,9 @@ def flags() -> dict[str, set[str]]:
 
     An entry states its `modes` and its `take` only where they differ from the
     table's defaults, which are a launch and a refusal: a launch takes a flag
-    only when its entry gives it a `take` other than `Refused`.
+    only when its entry gives it a `take` other than `Refused`. An entry whose
+    `modes` is empty is taken by no invocation: the parse answers `--help` and
+    `--version` before any mode's flags are read.
     """
     path, table = flag_table()
     found = {}
@@ -194,8 +196,8 @@ def flags() -> dict[str, set[str]]:
         if not long:
             raise SystemExit(f"{path}: a FLAGS entry names no flag")
         named = re.findall(r"Mode::(\w+)", modes.group(1)) if modes else ["Launch"]
-        if modes and not named:
-            raise SystemExit(f"{path}: {long.group(1)} names no mode")
+        if modes and not named and modes.group(1).strip():
+            raise SystemExit(f"{path}: {long.group(1)} names no mode this reads")
         refused = take is None or take.group(1) == "Refused"
         found[long.group(1)] = {mode for mode in named if mode != "Launch" or not refused}
     return found

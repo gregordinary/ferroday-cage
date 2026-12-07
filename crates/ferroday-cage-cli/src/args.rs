@@ -15,9 +15,8 @@ pub(crate) use flags::Arity;
 pub(crate) use help::{mode_conflict, usage};
 pub(crate) use seccomp::{Joining, compose_seccomp};
 pub(crate) use values::{
-    AlpineKeys, AlpineRepositorySpec, check_env_name, duration_of_seconds, fetchable_mirror,
-    parse_epoch, parse_identity_map, parse_pointer_age, parse_seconds, parse_stdin, relative_value,
-    tree_value,
+    AlpineKeys, AlpineRepositorySpec, check_env_name, duration_of_seconds, parse_epoch,
+    parse_identity_map, parse_seconds, parse_stdin, relative_value, tree_value,
 };
 
 use std::ffi::{OsStr, OsString};
@@ -35,9 +34,9 @@ use ferroday_cage::{
 };
 
 use crate::modes::{
-    Removal, parse_apply_changes, parse_changes, parse_exec, parse_export, parse_gentoo_installed,
-    parse_gentoo_keyring, parse_gentoo_packages, parse_gentoo_variants, parse_host_report,
-    parse_removal,
+    ListingArgs, Removal, gentoo_installed_invocation, gentoo_packages_invocation,
+    gentoo_variants_invocation, host_report_invocation, parse_apply_changes, parse_changes,
+    parse_exec, parse_export, parse_removal,
 };
 use crate::{client, forward};
 use flags::{FLAGS, Flag, Mode, Take};
@@ -166,8 +165,9 @@ pub(crate) struct ProcessArgs {
     pub(crate) seccomp_reports: Option<bool>,
 }
 
-/// Everything a `Run` invocation configures. Toggles are three-state:
-/// `None` leaves the profile's (or library's) value in place.
+/// Everything a command line configures: a launch's settings, and beside them
+/// what each other mode takes of its own. Toggles are three-state: `None`
+/// leaves the profile's (or library's) value in place.
 #[derive(Default)]
 pub(crate) struct Options {
     pub(crate) profile: Option<PathBuf>,
@@ -309,6 +309,8 @@ pub(crate) struct Options {
     pub(crate) netstack_log: bool,
     /// The `--forward-loopback` listeners, each with its target on the host.
     pub(crate) forwards: Vec<(SocketAddr, forward::Target)>,
+    /// What the Gentoo listings take of their own.
+    pub(crate) listing: ListingArgs,
 }
 
 /// The capability posture requested on the command line.
@@ -389,7 +391,7 @@ fn named(arg: &OsStr) -> Option<&'static Flag> {
         .find(|flag| flag.long == name && flag.arity() == Arity::One)
 }
 
-/// Applies one flag to the options a launch is being built from.
+/// Applies one flag to the options the walk is building.
 ///
 /// `joined` is the value written after an `=`, where it was; the lookup only
 /// splits one off for a flag that takes exactly one value.
@@ -416,10 +418,9 @@ fn apply_flag(
             let second = value_for(flag.long, flag.needs, Arity::Two, args)?;
             set(options, flag.long, first, second)
         }
-        // A flag of another mode, written before the command of a launch. The
-        // pre-scan routed nothing here, so it is one that belongs to a mode
-        // without selecting it -- and the message names the mode rather than
-        // suggesting the spelling that was just refused.
+        // The walk applies a flag only where its mode takes it, so this is a
+        // flag a mode takes that the table gives nothing to do: refused as
+        // what it is to every walk that meets it.
         Take::Refused(_) => Err(unrecognized_option(OsStr::new(flag.long))),
     }
 }
@@ -428,44 +429,93 @@ fn apply_flag(
 pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, String> {
     let args: Vec<OsString> = args.collect();
     // A mode is a program of its own behind the same name, so it is recognized
-    // before the launch vocabulary is parsed and its parser accepts only its
-    // own flags. Splitting it this way is what keeps the two in step: a flag
-    // added to a launch is refused alongside --remove-rootfs by the same `else`
-    // that refuses every other one, rather than being silently accepted and
-    // then ignored by a removal that never reads it.
-    match selected_mode(&args) {
-        Some(Mode::GentooVariants) => return parse_gentoo_variants(args),
-        Some(Mode::GentooPackages) => return parse_gentoo_packages(args),
-        Some(Mode::GentooInstalled) => return parse_gentoo_installed(args),
-        Some(Mode::GentooKeyring) => return parse_gentoo_keyring(args),
-        Some(Mode::HostReport) => return parse_host_report(args),
+    // before any flag is read, and the walk takes only the flags that name it
+    // among their modes. That is what keeps the modes in step with the table:
+    // a flag added to a launch is refused alongside --remove-rootfs, rather
+    // than being silently accepted and then ignored by a removal that never
+    // reads it.
+    let mode = match selected_mode(&args) {
         Some(Mode::Remove) => return parse_removal(args),
         Some(Mode::Export) => return parse_export(args),
         Some(Mode::Changes) => return parse_changes(args),
         Some(Mode::ApplyChanges) => return parse_apply_changes(args),
         Some(Mode::Exec) => return parse_exec(args),
-        _ => {}
+        selected => selected.unwrap_or(Mode::Launch),
+    };
+    let (options, applied) = match walk(mode, args)? {
+        Walked::Answered(invocation) => return Ok(invocation),
+        Walked::Applied(options, applied) => (*options, applied),
+    };
+    match mode {
+        Mode::Launch => launch_invocation(options, applied),
+        Mode::GentooVariants => gentoo_variants_invocation(options),
+        Mode::GentooPackages => gentoo_packages_invocation(options),
+        Mode::GentooInstalled => gentoo_installed_invocation(options),
+        // The keyring's horizon reads the keyring the crate vendors and nothing
+        // else, so it takes no settings at all: there is no mirror to name and
+        // no network to reach.
+        Mode::GentooKeyring => Ok(Invocation::GentooKeyring),
+        Mode::HostReport => host_report_invocation(options),
+        Mode::Remove | Mode::Export | Mode::Changes | Mode::ApplyChanges | Mode::Exec => {
+            unreachable!("each has a parser of its own, called above")
+        }
     }
-    let mut args = args.into_iter();
-    // The flags the loop below applied, in order, for the no-effect check at
-    // the end. A value is the flag's, whatever it looks like, so only what the
-    // loop took as a flag is a flag here.
+}
+
+/// What a walk of a command line came to.
+enum Walked {
+    /// `--help` or `--version`, which is the whole of what the command line
+    /// asks.
+    Answered(Invocation),
+    /// The options the flags built, and the flags, in the order they were
+    /// applied.
+    Applied(Box<Options>, Vec<&'static Flag>),
+}
+
+/// Walks a command line as `mode` reads it, applying each flag the mode takes
+/// to one set of options.
+///
+/// A mode takes the flags that name it among their `modes`, each read as its
+/// table entry says: its value, in either form, and what it does with it. Any
+/// other argument is refused as the mode refuses it: a launch by the help's
+/// suggestion over every flag a launch takes, and another mode by the same
+/// suggestion over its own, naming itself.
+///
+/// A launch and `--exec` take a command after their flags, which begins at
+/// `--` or at the first argument that is neither a flag nor a flag's value.
+/// Everything from there on is the command's, so `--help` and `--version` are
+/// answered only where they come before it. A mode without a command takes no
+/// positional argument, so nothing in its command line can legitimately be
+/// either word: it is answered wherever it is, which is what stops a flag from
+/// taking it as its value, as `fcage --remove-rootfs --help` would otherwise
+/// take it as the tree to delete.
+fn walk(mode: Mode, args: Vec<OsString>) -> Result<Walked, String> {
+    let takes_command = mode.takes_command();
+    if !takes_command && let Some(answer) = help_or_version(&args) {
+        return Ok(Walked::Answered(answer));
+    }
+    let name = mode_name(mode, &args);
+    // The flags the walk applied, in order, for the checks a launch makes once
+    // it is done. A value is the flag's, whatever it looks like, so only what
+    // the walk took as a flag is a flag here.
     let mut applied: Vec<&'static Flag> = Vec::new();
-
-    let mut options = Options::default();
-
+    let mut options = Box::<Options>::default();
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        if arg == "-h" || arg == "--help" {
-            return Ok(Invocation::Help);
+        if takes_command {
+            if arg == "-h" || arg == "--help" {
+                return Ok(Walked::Answered(Invocation::Help));
+            }
+            if arg == "-V" || arg == "--version" {
+                return Ok(Walked::Answered(Invocation::Version));
+            }
+            if arg == "--" {
+                options.process.command_line.extend(args);
+                break;
+            }
         }
-        if arg == "-V" || arg == "--version" {
-            return Ok(Invocation::Version);
-        }
-        if arg == "--" {
-            options.process.command_line.extend(args);
-            break;
-        }
-        if let Some(flag) = named(&arg) {
+        let flag = named(&arg);
+        if let Some(flag) = flag.filter(|flag| flag.modes.contains(&mode)) {
             // The joined form's value, where the argument carries one. The
             // lookup only matches a joined argument against a flag that takes
             // exactly one value, so this is `Some` for those and nothing else.
@@ -474,16 +524,61 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
             applied.push(flag);
             continue;
         }
-        if arg.as_bytes().starts_with(b"-") && arg != "-" {
-            return Err(unrecognized_option(&arg));
+        let option = arg.as_bytes().starts_with(b"-") && arg != "-";
+        if takes_command && !option {
+            // The first positional argument is the command; everything after
+            // it belongs to the command, dashes included.
+            options.process.command_line.push(arg);
+            options.process.command_line.extend(args);
+            break;
         }
-        // The first positional argument is the command; everything after it
-        // belongs to the command, dashes included.
-        options.process.command_line.push(arg);
-        options.process.command_line.extend(args);
-        break;
+        return Err(match (mode, flag) {
+            // A flag of another mode, written before a launch's command. The
+            // pre-scan routed nothing here, so it is one that belongs to a mode
+            // without selecting it, and the message names the mode rather than
+            // suggesting the spelling that was just refused.
+            (Mode::Launch, Some(flag)) => unrecognized_option(OsStr::new(flag.long)),
+            (Mode::Launch, None) => unrecognized_option(&arg),
+            _ => {
+                let vocabulary: Vec<&str> = FLAGS
+                    .iter()
+                    .filter(|flag| flag.modes.contains(&mode))
+                    .map(|flag| flag.long)
+                    .collect();
+                mode_conflict(&arg, name, &vocabulary)
+            }
+        });
     }
+    Ok(Walked::Applied(options, applied))
+}
 
+/// How `mode` names itself in a refusal: the first argument anywhere that is
+/// a flag selecting it, whole or joined, or else the first flag that does.
+///
+/// A mode two flags select, a removal's, is named by the one the caller
+/// wrote.
+fn mode_name(mode: Mode, args: &[OsString]) -> &'static str {
+    let selecting = || {
+        FLAGS
+            .iter()
+            .filter(move |flag| flag.selected() == Some(mode))
+    };
+    args.iter()
+        .find_map(|arg| {
+            selecting().find(|flag| {
+                arg == flag.long || flag_value(arg, format!("{}=", flag.long).as_bytes()).is_some()
+            })
+        })
+        .or_else(|| selecting().next())
+        .map_or("", |flag| flag.long)
+}
+
+/// A launch's invocation, from the options its flags built and the flags, in
+/// the order they were applied.
+fn launch_invocation(
+    mut options: Options,
+    applied: Vec<&'static Flag>,
+) -> Result<Invocation, String> {
     // Reconciled after the loop: the allow and deny sides are mutually
     // constrained, and the flag that decides can come last.
     options.seccomp = assemble_seccomp(
