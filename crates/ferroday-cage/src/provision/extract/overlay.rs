@@ -647,6 +647,25 @@ mod tests {
     }
 
     #[test]
+    fn overlay_stores_the_longest_symlink_target_whole() {
+        // The longest target Linux stores, `PATH_MAX` less its terminator.
+        let base = Scratch::for_test("overlay", "longest-symlink");
+        let root = base.join("root");
+        let source = base.join("source");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&source).unwrap();
+        let longest = "l".repeat(4095);
+        std::os::unix::fs::symlink(&longest, source.join("longest")).unwrap();
+
+        overlay_tree(&root, &source, None).expect("the overlay applies");
+
+        assert_eq!(
+            fs::read_link(root.join("longest")).unwrap(),
+            Path::new(&longest),
+        );
+    }
+
+    #[test]
     fn overlay_contains_a_write_through_a_planted_root_symlink() {
         // A symlink already in the root pointing outside must not become a path
         // a file is written through: the leaf is created O_NOFOLLOW, so the

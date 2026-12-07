@@ -810,4 +810,24 @@ mod tests {
         assert_eq!(real("loop"), Err(Errno::LOOP));
         assert_eq!(real("a/missing"), Err(Errno::NOENT));
     }
+
+    /// The longest target Linux stores, `PATH_MAX` less its terminator, is
+    /// followed whole. Each `./` of it stays where it is, so its last byte
+    /// alone names where it leads: read short, it would lead to the root.
+    #[test]
+    fn the_longest_link_target_is_followed_whole() {
+        let root = Scratch::for_test("containment", "real-path-longest");
+        std::fs::create_dir(root.join("d")).unwrap();
+        let longest = format!("{}d", "./".repeat(2047));
+        assert_eq!(longest.len(), 4095);
+        symlink(&longest, root.join("l")).unwrap();
+        let fd = open_dir(
+            rustix::fs::CWD,
+            &[root.as_os_str().as_encoded_bytes()],
+            OFlags::PATH,
+            ResolveFlags::empty(),
+        )
+        .unwrap();
+        assert_eq!(real_path(fd.as_fd(), &[b"l"]), Ok(vec![b"d".to_vec()]));
+    }
 }

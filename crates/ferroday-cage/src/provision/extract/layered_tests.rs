@@ -211,6 +211,54 @@ fn a_link_the_increment_ships_over_the_bases_own_is_the_increments() {
 }
 
 #[test]
+fn the_longest_link_target_is_carried_up_and_followed_whole() {
+    // The longest target Linux stores, `PATH_MAX` less its terminator. Each
+    // `./` of it stays where it is, so its last byte alone names where it
+    // leads: read short, it would lead to the root. The base's link is
+    // carried up into the upper and followed, and the upper's own is followed
+    // as it stands. Each leads to a directory only the base holds, which the
+    // walk carries up with the base's mode; one made after a walk that read
+    // the link short would have a mode of its own.
+    let scratch = Scratch::for_test("extract-layered", "longest-link");
+    let base = scratch.join("base");
+    let upper = scratch.join("upper");
+    fs::create_dir(&upper).unwrap();
+    let longest = |dir: &str| format!("{}{dir}", "./".repeat(2047));
+    for (link, dir, layer) in [("carried", "d", &base), ("own", "e", &upper)] {
+        fs::create_dir_all(base.join(dir)).unwrap();
+        fs::set_permissions(base.join(dir), fs::Permissions::from_mode(0o750)).unwrap();
+        assert_eq!(longest(dir).len(), 4095);
+        symlink(longest(dir), layer.join(link)).unwrap();
+    }
+
+    let mut tar = Tar::new();
+    tar.file("carried/f", 0o644, b"through the base's link")
+        .file("own/g", 0o644, b"through the upper's link");
+    extract_over(&upper, &base, &tar.finish()).expect("the increment extracts");
+
+    for (link, dir, file, holds) in [
+        ("carried", "d", "f", &b"through the base's link"[..]),
+        ("own", "e", "g", &b"through the upper's link"[..]),
+    ] {
+        assert_eq!(
+            fs::read(upper.join(dir).join(file)).unwrap(),
+            holds,
+            "{link}"
+        );
+        assert_eq!(
+            fs::metadata(upper.join(dir)).unwrap().mode() & 0o7777,
+            0o750,
+            "{link}",
+        );
+        assert_eq!(
+            fs::read_link(upper.join(link)).unwrap(),
+            Path::new(&longest(dir)),
+            "{link}",
+        );
+    }
+}
+
+#[test]
 fn an_absolute_link_of_the_bases_resolves_inside_the_root() {
     // Debian's base-files ships `var/run -> /run`, and an Alpine root
     // carries `etc/ssl1.1/certs -> /etc/ssl/certs`. Inside the finished
