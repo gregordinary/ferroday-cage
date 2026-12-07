@@ -35,10 +35,8 @@ impl CageBuilder {
     /// requirement [`provision::ensure`](crate::provision::ensure) states for
     /// its destination.
     pub fn rootfs(mut self, path: impl AsRef<Path>) -> Self {
+        self.clear_root();
         self.rootfs = Some(path.as_ref().to_path_buf());
-        self.overlay = None;
-        self.empty_rootfs = false;
-        self.host_rootfs = false;
         self
     }
 
@@ -77,10 +75,8 @@ impl CageBuilder {
     /// [`overlay`](Self::overlay), or a [`host_rootfs`](Self::host_rootfs),
     /// and each of those supersedes it; the last call wins.
     pub fn empty_rootfs(mut self) -> Self {
-        self.rootfs = None;
-        self.overlay = None;
+        self.clear_root();
         self.empty_rootfs = true;
-        self.host_rootfs = false;
         self
     }
 
@@ -150,9 +146,7 @@ impl CageBuilder {
     /// [`ConfigError::MountTargetMissing`]: crate::error::ConfigError::MountTargetMissing
     /// [`ConfigError::SymlinkInHostRoot`]: crate::error::ConfigError::SymlinkInHostRoot
     pub fn host_rootfs(mut self) -> Self {
-        self.rootfs = None;
-        self.overlay = None;
-        self.empty_rootfs = false;
+        self.clear_root();
         self.host_rootfs = true;
         self
     }
@@ -237,11 +231,18 @@ impl CageBuilder {
     /// [Where the upper lives](Overlay#where-the-upper-lives). No layer may lie
     /// within another; see [Disjoint layers](Overlay#disjoint-layers).
     pub fn overlay(mut self, overlay: Overlay) -> Self {
-        self.rootfs = None;
-        self.empty_rootfs = false;
-        self.host_rootfs = false;
+        self.clear_root();
         self.overlay = Some(overlay);
         self
+    }
+
+    /// Forgets whichever root the builder was given, so that the one a root
+    /// setter then records is the only one.
+    fn clear_root(&mut self) {
+        self.rootfs = None;
+        self.overlay = None;
+        self.empty_rootfs = false;
+        self.host_rootfs = false;
     }
 
     /// Sets the command to execute inside the sandbox.
@@ -338,13 +339,8 @@ impl CageBuilder {
     /// ships is left untouched — the mount covers it for the sandbox's life and
     /// reveals it again afterwards — and so is one created inside another mount
     /// rather than in the rootfs itself.
-    pub fn bind(mut self, source: impl AsRef<Path>, target: impl AsRef<Path>) -> Self {
-        self.mounts.push(Mount::Bind(Bind {
-            source: source.as_ref().to_path_buf(),
-            target: target.as_ref().to_path_buf(),
-            read_only: false,
-        }));
-        self
+    pub fn bind(self, source: impl AsRef<Path>, target: impl AsRef<Path>) -> Self {
+        self.mount(Mount::Bind(Bind::new(source, target)))
     }
 
     /// Bind-mounts a host path read-only into the sandbox.
@@ -370,13 +366,8 @@ impl CageBuilder {
     /// and no non-root [`run_as`](Self::run_as) identity. The same lock covers
     /// unmounting, so the bind cannot be detached to reveal the target
     /// underneath it either.
-    pub fn bind_ro(mut self, source: impl AsRef<Path>, target: impl AsRef<Path>) -> Self {
-        self.mounts.push(Mount::Bind(Bind {
-            source: source.as_ref().to_path_buf(),
-            target: target.as_ref().to_path_buf(),
-            read_only: true,
-        }));
-        self
+    pub fn bind_ro(self, source: impl AsRef<Path>, target: impl AsRef<Path>) -> Self {
+        self.mount(Mount::Bind(Bind::new(source, target).read_only(true)))
     }
 
     /// Sets an environment variable for the command.
