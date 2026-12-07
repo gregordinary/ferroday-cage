@@ -909,7 +909,7 @@ impl ResolvedInputs {
     pub(crate) fn project(plan: &LaunchPlan) -> ResolvedInputs {
         ResolvedInputs {
             root: project_root(plan),
-            env: plan.env.iter().map(split_env).collect(),
+            env: crate::command::env_pairs(&plan.env),
             mounts: plan
                 .ops
                 .iter()
@@ -1167,27 +1167,6 @@ fn requests_landlock(plan: &crate::mechanism::HardeningPlan) -> bool {
         || plan.landlock_handled != 0
 }
 
-/// Splits a frozen `NAME=value` entry back into its pair.
-///
-/// The environment is lowered to `NAME=value` byte strings at build time
-/// because that is what `execve` takes. Splitting at the first `=` inverts
-/// that exactly: a name may not contain `=` — the builder rejects one that
-/// does — so the first separator is always the right one, and a value
-/// containing `=` is preserved whole.
-fn split_env(entry: &CString) -> (OsString, OsString) {
-    let bytes = entry.as_bytes();
-    match bytes.iter().position(|byte| *byte == b'=') {
-        Some(index) => (
-            OsString::from_vec(bytes[..index].to_vec()),
-            OsString::from_vec(bytes[index + 1..].to_vec()),
-        ),
-        // Unreachable through the builder, which composes every entry with a
-        // separator. Reporting the whole entry as a name beats panicking in an
-        // inspection method.
-        None => (OsString::from_vec(bytes.to_vec()), OsString::new()),
-    }
-}
-
 /// Projects one internal mount action onto the public shape.
 fn project_mount(action: &MountAction) -> ResolvedMount {
     match action {
@@ -1282,23 +1261,6 @@ mod tests {
     /// A `NAME=value` entry, as the builder freezes them.
     fn entry(text: &str) -> CString {
         CString::new(text).unwrap()
-    }
-
-    #[test]
-    fn a_value_containing_an_equals_sign_survives_the_split() {
-        // Only the first separator is the separator: a name cannot contain
-        // `=` — the builder refuses one that does — so everything after the
-        // first is value.
-        let (name, value) = split_env(&entry("CFLAGS=-DA=1 -DB=2"));
-        assert_eq!(name, OsString::from("CFLAGS"));
-        assert_eq!(value, OsString::from("-DA=1 -DB=2"));
-    }
-
-    #[test]
-    fn an_empty_value_round_trips() {
-        let (name, value) = split_env(&entry("EMPTY="));
-        assert_eq!(name, OsString::from("EMPTY"));
-        assert_eq!(value, OsString::new());
     }
 
     #[test]

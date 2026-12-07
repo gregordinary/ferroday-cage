@@ -402,6 +402,27 @@ pub(crate) fn ensure_rlimits_hold(
 mod tests {
     use super::*;
 
+    /// A composed environment reads back as its variables, each entry split
+    /// at its first `=`, which is the separator because no name holds one: a
+    /// value holding one survives whole, and an empty value stays empty. An
+    /// entry with no separator, which nothing composes, is a name alone.
+    #[test]
+    fn a_composed_environment_reads_back_as_its_variables() {
+        let entries: Vec<CString> = ["CFLAGS=-DA=1 -DB=2", "EMPTY=", "BARE"]
+            .into_iter()
+            .map(|entry| CString::new(entry).unwrap())
+            .collect();
+        let pair = |name: &str, value: &str| (OsString::from(name), OsString::from(value));
+        assert_eq!(
+            env_pairs(&entries),
+            [
+                pair("CFLAGS", "-DA=1 -DB=2"),
+                pair("EMPTY", ""),
+                pair("BARE", "")
+            ]
+        );
+    }
+
     #[test]
     fn a_process_count_limit_on_the_host_s_root_user_is_refused() {
         // The kernel lets a process whose real user is the host's root fork
