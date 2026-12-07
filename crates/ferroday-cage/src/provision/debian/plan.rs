@@ -1067,7 +1067,7 @@ Source: local-suite
         // A bootstrap reports a planned package by its name, so a document is
         // held to the alphabet an index is. The archive index is dropped too, so
         // the refusal that would otherwise come first names the package as well.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         for name in [hostile, "Base-files", "base_files", "b"] {
             let document = sample()
                 .to_document()
@@ -1078,7 +1078,7 @@ Source: local-suite
                 Err(DebianError::PlanDocument { reason }) => {
                     assert!(reason.contains("Debian policy"), "{name:?}: {reason}");
                     if name == hostile {
-                        crate::failure::hostile::assert_escaped(&reason);
+                        ferroday_cage_testkit::hostile::assert_escaped(&reason);
                     }
                 }
                 other => panic!("expected a name refusal for {name:?}, got {other:?}"),
@@ -1094,7 +1094,7 @@ Source: local-suite
         match Plan::parse_document(&document) {
             Err(DebianError::PlanDocument { reason }) => {
                 assert!(reason.contains("base-files at"), "{reason}");
-                crate::failure::hostile::assert_escaped(&reason);
+                ferroday_cage_testkit::hostile::assert_escaped(&reason);
             }
             other => panic!("expected a version refusal, got {other:?}"),
         }
@@ -1107,7 +1107,7 @@ Source: local-suite
         match super::super::builder::validate_plan(&plan, "trixie", "arm64", 2, false, &[], &[]) {
             Err(DebianError::Config { reason }) => {
                 assert!(reason.contains("Debian policy"), "{reason}");
-                crate::failure::hostile::assert_escaped(&reason);
+                ferroday_cage_testkit::hostile::assert_escaped(&reason);
             }
             other => panic!("expected a name refusal, got {other:?}"),
         }
@@ -1117,7 +1117,7 @@ Source: local-suite
     fn a_plan_header_reaches_a_refusal_with_its_control_characters_escaped() {
         // A document is a file the caller may have taken from elsewhere, and
         // nothing holds its header to an alphabet.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         for field in ["suite", "architecture"] {
             let mut plan = sample();
             match field {
@@ -1132,7 +1132,7 @@ Source: local-suite
                 match refused {
                     Err(DebianError::Config { reason }) => {
                         assert!(reason.contains(field), "{reason}");
-                        crate::failure::hostile::assert_escaped(&reason);
+                        ferroday_cage_testkit::hostile::assert_escaped(&reason);
                     }
                     other => panic!("expected a {field} refusal, got {other:?}"),
                 }

@@ -101,7 +101,7 @@ fn two_packages_needing_one_absent_name_are_two_refusals() {
 fn a_relation_an_index_spells_reaches_a_refusal_with_its_control_characters_escaped() {
     // A relation's text is the index's, held to no alphabet: a pool
     // publishes a package's control file as the package wrote it.
-    let hostile = crate::failure::hostile::TEXT;
+    let hostile = ferroday_cage_testkit::hostile::TEXT;
     let refusal = resolve(
         &index(&stanza("app", hostile, "")),
         &[],
@@ -109,7 +109,7 @@ fn a_relation_an_index_spells_reaches_a_refusal_with_its_control_characters_esca
         &[],
     )
     .into_refusal();
-    crate::failure::hostile::assert_escaped(&refusal.to_string());
+    ferroday_cage_testkit::hostile::assert_escaped(&refusal.to_string());
 
     // A version is held to policy's alphabet as the index is read, so a
     // stanza stating one outside it offers nothing, and the evidence a

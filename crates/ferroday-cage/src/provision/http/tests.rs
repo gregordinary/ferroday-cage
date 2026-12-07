@@ -1224,7 +1224,7 @@ fn a_redirect_target_reaches_an_error_with_its_control_characters_escaped() {
     // write it. An escape sequence carried into the operator's terminal
     // through an error chain could rewrite the screen or, as OSC 52 does,
     // set the clipboard, so a refusal renders it as `{:?}` renders it.
-    let hostile = crate::failure::hostile::TEXT;
+    let hostile = ferroday_cage_testkit::hostile::TEXT;
     let fetch = HttpFetch::new();
     for target in [
         format!("https://mirror.example/{hostile}"),
@@ -1235,7 +1235,7 @@ fn a_redirect_target_reaches_an_error_with_its_control_characters_escaped() {
             .check_redirect("http://mirror.example/x", &target)
             .expect_err("the target is refused");
         let rendered = ErrorChain::new(&refused).to_string();
-        crate::failure::hostile::assert_escaped(&rendered);
+        ferroday_cage_testkit::hostile::assert_escaped(&rendered);
         assert!(
             rendered.starts_with("fetching http://mirror.example/x failed"),
             "the refusal names the URL fetched: {rendered:?}",

@@ -978,12 +978,12 @@ mod alias_tests {
 // What a refusal says about an entry whose name is the archive's own text.
 #[cfg(test)]
 mod naming_tests {
+    use ferroday_cage_testkit::hostile;
     use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::tar::Tar;
 
     use super::{ListDisagreement, Placement, TarReader, extract_archive};
     use crate::ErrorChain;
-    use crate::failure::hostile;
 
     #[test]
     fn a_refused_entry_is_named_with_its_control_characters_escaped() {

@@ -721,7 +721,7 @@ seccomp-reports = true
     /// profile is loaded under the policy because nothing vouches for it.
     #[test]
     fn a_restricted_profile_s_values_are_named_escaped() {
-        use crate::failure::hostile::{TEXT, assert_escaped};
+        use ferroday_cage_testkit::hostile::{TEXT, assert_escaped};
 
         // TOML carries a control character only as an escape, which the
         // value's own rendering writes.

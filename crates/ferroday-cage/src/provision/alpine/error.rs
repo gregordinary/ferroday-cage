@@ -363,7 +363,7 @@ mod tests {
     fn a_collision_quotes_the_path_its_archives_named() {
         // The path is an archive entry's name, which nothing vouches for, so a
         // control character in it reaches the rendering escaped.
-        let path = format!("usr/lib/{}", crate::failure::hostile::TEXT);
+        let path = format!("usr/lib/{}", ferroday_cage_testkit::hostile::TEXT);
         // Two files, two kinds of entry, and one package shipping both kinds:
         // each of the three renderings.
         for (claimant, directory) in [("two", None), ("two", Some("two")), ("one", Some("one"))] {
@@ -373,7 +373,7 @@ mod tests {
                 path: path.clone(),
                 directory: directory.map(str::to_string),
             };
-            crate::failure::hostile::assert_escaped(&collision.to_string());
+            ferroday_cage_testkit::hostile::assert_escaped(&collision.to_string());
         }
     }
 }

@@ -205,7 +205,7 @@ fn a_stanza_naming_a_package_outside_policy_is_dropped() {
             "a".repeat(64),
         )
     };
-    let hostile = crate::failure::hostile::TEXT;
+    let hostile = ferroday_cage_testkit::hostile::TEXT;
     for name in [
         hostile, "Upper", "lib_c", "x", "-lead", ".dot", "a/b", "a b",
     ] {
@@ -230,7 +230,7 @@ fn a_stanza_stating_a_version_outside_policy_is_dropped() {
             "a".repeat(64),
         )
     };
-    let hostile = crate::failure::hostile::TEXT;
+    let hostile = ferroday_cage_testkit::hostile::TEXT;
     for version in [hostile, "1.0_1", "1.0/1", "1 0"] {
         let index = Index::parse(&format!("{}{}", stanza(version), stanza("1.0")), "amd64");
         let kept = index.get("held").expect("the well-formed stanza is kept");

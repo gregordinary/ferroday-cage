@@ -669,7 +669,7 @@ mod tests {
         let mut extraction = Extraction::new(&root).expect("the root opens");
         let path = std::path::PathBuf::from(format!(
             "/var/cache/archives/{}.deb",
-            crate::failure::hostile::TEXT,
+            ferroday_cage_testkit::hostile::TEXT,
         ));
         let misordered =
             ferroday_cage_testkit::deb::ar(&[("control.tar", b""), ("debian-binary", b"2.0\n")]);
@@ -687,7 +687,7 @@ mod tests {
         );
         let rendered = ErrorChain::new(&err).to_string();
         assert!(rendered.contains(&format!("{path:?}")), "{rendered}");
-        crate::failure::hostile::assert_escaped(&rendered);
+        ferroday_cage_testkit::hostile::assert_escaped(&rendered);
     }
 
     #[test]

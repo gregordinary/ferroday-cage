@@ -384,9 +384,9 @@ mod tests {
     fn a_record_an_index_malforms_is_refused_with_its_control_characters_escaped() {
         // The name is refused before anything has admitted it. A line that is
         // not a field is refused by its number, and its text is not repeated.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         let refused = refused(record(hostile, "1.0-r0", "x86_64", "").as_bytes());
-        crate::failure::hostile::assert_escaped(&refused.to_string());
+        ferroday_cage_testkit::hostile::assert_escaped(&refused.to_string());
     }
 
     #[test]
@@ -675,8 +675,13 @@ mod tests {
         // An index with nothing in it offers nothing to any architecture.
         assert_eq!(foreign_to(&[], "x86_64"), None);
         // The architecture is the index's text, and is quoted.
-        let hostile = parsed(&record("one", "1.0-r0", crate::failure::hostile::TEXT, ""));
-        crate::failure::hostile::assert_escaped(
+        let hostile = parsed(&record(
+            "one",
+            "1.0-r0",
+            ferroday_cage_testkit::hostile::TEXT,
+            "",
+        ));
+        ferroday_cage_testkit::hostile::assert_escaped(
             &foreign_to(&hostile, "x86_64").expect("it is no x86_64 index"),
         );
     }

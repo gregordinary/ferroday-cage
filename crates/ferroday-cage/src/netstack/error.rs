@@ -308,7 +308,7 @@ mod tests {
     fn an_interface_name_is_rendered_escaped() {
         // The kernel's alphabet for a name admits control characters, so a
         // name that failed to be created is named with them escaped.
-        let hostile = &crate::failure::hostile::TEXT[..12];
+        let hostile = &ferroday_cage_testkit::hostile::TEXT[..12];
         NetStack::builder()
             .interface(hostile)
             .build()
@@ -317,6 +317,6 @@ mod tests {
             name: hostile.to_string(),
             source: io::Error::from_raw_os_error(1),
         };
-        crate::failure::hostile::assert_escaped(&refused.to_string());
+        ferroday_cage_testkit::hostile::assert_escaped(&refused.to_string());
     }
 }

@@ -425,7 +425,7 @@ mod tests {
         // The member's name is what names the key, and it is read before any
         // key has verified anything: it is the mirror's string, in each of the
         // ways a segment is refused.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         let member = |name: String| Member {
             name,
             data: Vec::new(),
@@ -443,7 +443,7 @@ mod tests {
                         .map(|_| ())
                 })
                 .expect_err("nothing verifies");
-            crate::failure::hostile::assert_escaped(&refused.to_string());
+            ferroday_cage_testkit::hostile::assert_escaped(&refused.to_string());
         }
     }
 

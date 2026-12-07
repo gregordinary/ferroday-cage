@@ -568,7 +568,7 @@ mod tests {
     fn a_refusal_names_what_an_index_wrote_with_its_control_characters_escaped() {
         // A dependency's name is held to no alphabet, so the name a refusal
         // quotes is the index's string, whoever signed it.
-        let hostile = crate::failure::hostile::TEXT.replace(' ', "");
+        let hostile = ferroday_cage_testkit::hostile::TEXT.replace(' ', "");
         let wants = format!("D:{hostile}");
         let err = resolved(
             vec![listing(&[("app", "1.0-r0", "app", &wants)])],
@@ -577,6 +577,6 @@ mod tests {
             &Pins::none(),
         )
         .expect_err("nothing provides the name");
-        crate::failure::hostile::assert_escaped(&err.to_string());
+        ferroday_cage_testkit::hostile::assert_escaped(&err.to_string());
     }
 }

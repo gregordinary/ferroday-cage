@@ -1615,7 +1615,7 @@ mod tests {
         // Nothing vouches for a member's name until the Manifest is held to the
         // members, and that comparison is what refuses this one: the name is
         // the mirror's string when the error names it.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         for built in [
             Built {
                 extra: vec![(hostile, b"vouched for by nothing".to_vec())],
@@ -1628,7 +1628,9 @@ mod tests {
             },
         ] {
             let err = open("hostile", built, &planned(CPV, 1)).expect_err("the member is refused");
-            crate::failure::hostile::assert_escaped(&crate::ErrorChain::new(&err).to_string());
+            ferroday_cage_testkit::hostile::assert_escaped(
+                &crate::ErrorChain::new(&err).to_string(),
+            );
         }
     }
 
@@ -1776,7 +1778,7 @@ mod tests {
         // The container's identity and target are fields of its metadata,
         // which nothing holds to an alphabet, and the root's targets are what
         // its database's `CHOST` files say.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         let category = format!("sys-libs{hostile}");
         for (tag, metadata, targets) in [
             (
@@ -1805,7 +1807,9 @@ mod tests {
                 matches!(err, GentooError::Container { .. }),
                 "{tag}: {err:?}"
             );
-            crate::failure::hostile::assert_escaped(&crate::ErrorChain::new(&err).to_string());
+            ferroday_cage_testkit::hostile::assert_escaped(
+                &crate::ErrorChain::new(&err).to_string(),
+            );
         }
     }
 

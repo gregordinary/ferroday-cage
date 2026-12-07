@@ -1362,7 +1362,7 @@ Components: main
         // A trusted-unsigned release is the mirror's text, and the date parser
         // reads a weekday by its comma and ignores what follows the zone, so a
         // deadline it accepts can still carry a control character.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         let release = Release::parse(&format!(
             "Suite: trixie\nArchitectures: {hostile}\nComponents: {hostile}\n\
              Valid-Until: {hostile}, 01 Jan 1990 00:00:00 UTC {hostile}\n"
@@ -1374,7 +1374,7 @@ Components: main
             let err = release
                 .check("trixie", architecture, &["main".to_string()], false)
                 .unwrap_err();
-            crate::failure::hostile::assert_escaped(&err);
+            ferroday_cage_testkit::hostile::assert_escaped(&err);
         }
         let release = Release::parse(&format!(
             "Suite: trixie\nValid-Until: {hostile}, 01 Jan 1990 00:00:00 UTC {hostile}\n"
@@ -1384,7 +1384,7 @@ Components: main
             .check("trixie", "amd64", &["main".to_string()], true)
             .unwrap_err();
         assert!(err.contains("expired"), "{err}");
-        crate::failure::hostile::assert_escaped(&err);
+        ferroday_cage_testkit::hostile::assert_escaped(&err);
     }
 
     #[test]

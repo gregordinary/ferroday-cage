@@ -584,7 +584,7 @@ mod tests {
         // it unrepresentable in a statoverride record is a control character
         // the refusal would otherwise write to the terminal raw, beside
         // whatever else the path carries.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         let dir = Scratch::new("malformed-entry");
         let archives = dir.join("archives");
         let staging = dir.join("staging");
@@ -605,7 +605,9 @@ mod tests {
             matches!(refused, DebianError::MalformedEntry { package, .. } if package == "shipper"),
             "{refused:?}",
         );
-        crate::failure::hostile::assert_escaped(&crate::ErrorChain::new(refused).to_string());
+        ferroday_cage_testkit::hostile::assert_escaped(
+            &crate::ErrorChain::new(refused).to_string(),
+        );
     }
 
     #[test]

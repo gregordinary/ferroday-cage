@@ -461,13 +461,13 @@ mod tests {
         }
         assert!(set.is_empty(), "a refused key is not held");
         // A key name may carry anything else a file name can, and is quoted.
-        let hostile = format!("{}.rsa.pub", crate::failure::hostile::TEXT);
+        let hostile = format!("{}.rsa.pub", ferroday_cage_testkit::hostile::TEXT);
         set.insert(hostile.clone(), POSTMARKETOS.pem)
             .expect("one file name, however it is spelled");
         let err = set
             .insert(hostile, "not a key")
             .expect_err("the key does not parse");
-        crate::failure::hostile::assert_escaped(&err.to_string());
+        ferroday_cage_testkit::hostile::assert_escaped(&err.to_string());
     }
 
     #[test]

@@ -691,7 +691,7 @@ mod tests {
         // A base is a tree its own scripts wrote, and what its database names
         // is reported as the base's: a name outside the alphabet is quoted,
         // with its control characters escaped.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         let database =
             format!("C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:{hostile}\nV:1.0-r0\nA:x86_64\n\n");
         let dir = root(
@@ -702,7 +702,7 @@ mod tests {
             panic!("the record names no package a root can carry");
         };
         assert!(matches!(err, AlpineError::Config { .. }), "{err}");
-        crate::failure::hostile::assert_escaped(&err.to_string());
+        ferroday_cage_testkit::hostile::assert_escaped(&err.to_string());
 
         // A world entry apk does not read, such as one carrying a tag.
         let dir = root(
@@ -878,7 +878,7 @@ mod tests {
         // pattern carrying a terminal escape is named escaped when the base is
         // refused over it.
         let (identity, _, _) = first_record();
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         let dir = root(
             "base-trigger-hostile",
             &[
@@ -893,7 +893,7 @@ mod tests {
         let Some(err) = watchers(&base_of(&dir)).err() else {
             panic!("the archive holds no trigger script");
         };
-        crate::failure::hostile::assert_escaped(&err.to_string());
+        ferroday_cage_testkit::hostile::assert_escaped(&err.to_string());
     }
 
     #[test]

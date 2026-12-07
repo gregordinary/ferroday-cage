@@ -49,18 +49,6 @@ userland = [
 layers = ["alpine", "debian", "gentoo"]
 
 [[reach]]
-item = "failure::hostile::TEXT"
-tests = 30
-cost = "test"
-why = "The hostile string the escaping tests feed to every rendered field."
-
-[[reach]]
-item = "failure::hostile::assert_escaped"
-tests = 27
-cost = "test"
-why = "The assertion that a rendering escaped that string."
-
-[[reach]]
 item = "failure::path_io_error"
 code = 1
 cost = "copy"

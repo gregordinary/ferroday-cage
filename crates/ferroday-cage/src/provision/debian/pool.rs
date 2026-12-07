@@ -2359,12 +2359,12 @@ mod tests {
     fn an_architecture_a_package_states_reaches_the_refusal_with_its_control_characters_escaped() {
         // The control file is the package's own text, and a package built in a
         // sandbox wrote it there.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         let control = format!("Package: app\nVersion: 1.0\nArchitecture: {hostile}\n");
         let Err(refused) = identity(&control, "amd64") else {
             panic!("the architecture is refused");
         };
-        crate::failure::hostile::assert_escaped(&refused);
+        ferroday_cage_testkit::hostile::assert_escaped(&refused);
     }
 
     #[test]

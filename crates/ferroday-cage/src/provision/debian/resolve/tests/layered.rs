@@ -338,7 +338,7 @@ fn a_base_package_whose_dependency_the_base_left_unmet_is_refused() {
 fn a_relation_a_base_records_reaches_a_refusal_with_its_control_characters_escaped() {
     // A base package's relations are its status database's text, which
     // the base's own scripts can write.
-    let hostile = crate::failure::hostile::TEXT;
+    let hostile = ferroday_cage_testkit::hostile::TEXT;
     let base = base_depending(&[("dep", "1.0", hostile)]);
     let refusal = resolve_seeded(
         &index(&stanza("tool", "", "")),
@@ -349,5 +349,5 @@ fn a_relation_a_base_records_reaches_a_refusal_with_its_control_characters_escap
     )
     .into_refusal();
     assert_eq!(refusal.required_by(), "dep");
-    crate::failure::hostile::assert_escaped(&refusal.to_string());
+    ferroday_cage_testkit::hostile::assert_escaped(&refusal.to_string());
 }

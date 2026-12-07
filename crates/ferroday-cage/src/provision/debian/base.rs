@@ -424,7 +424,7 @@ mod tests {
     fn a_version_dpkg_would_not_have_written_is_read_as_none() {
         // The database is the base's own text, which its scripts can write.
         let dir = Scratch::for_test("layer", "unwritable-version");
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         base_with_status(
             &dir,
             &format!("Package: libfoo1\nStatus: install ok installed\nVersion: {hostile}\n"),
@@ -517,7 +517,7 @@ mod tests {
         // it, and a refusal could not name it bare. It still answers what it
         // supplies, so nothing installs it again.
         let dir = Scratch::for_test("layer", "unnamed");
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         base_with_status(
             &dir,
             &format!(

@@ -1263,7 +1263,7 @@ mod tests {
         // that is not UTF-8. Each is left out and counted, and the packages
         // beside it are read.
         use std::os::unix::ffi::OsStrExt;
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         let not_utf8 = std::ffi::OsStr::from_bytes(b"zlib\xff-1.3.1");
         let dir = stage3("unnamed");
         entry(&dir, hostile, "zlib-1.3.1", Some("0"), "amd64");
@@ -1294,7 +1294,7 @@ mod tests {
         // database of directories that name nothing is bounded as one of
         // packages is.
         let dir = Scratch::for_test("gentoo-installed", "unnamed-budget");
-        let name = format!("zlib{}-1.3.1", crate::failure::hostile::TEXT);
+        let name = format!("zlib{}-1.3.1", ferroday_cage_testkit::hostile::TEXT);
         std::fs::create_dir_all(dir.join(DB_DIR).join("sys-libs").join(&name)).unwrap();
         let rooted = Rooted::open(&dir).unwrap();
         let mut budget = Budget::new();

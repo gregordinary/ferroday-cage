@@ -892,7 +892,7 @@ Origin: postmarketos-base
         // Nothing holds a document's header to an alphabet, and nothing holds a
         // package's name to one until the reader has asked, so each refusal
         // naming either before then quotes it.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         let document = sample().to_document().unwrap();
         let misnamed = document
             .replace("Package: busybox", &format!("Package: {hostile}"))
@@ -909,7 +909,7 @@ Origin: postmarketos-base
             match Plan::parse_document(&refused) {
                 Err(AlpineError::PlanDocument { reason }) => {
                     assert!(reason.contains(says), "{reason}");
-                    crate::failure::hostile::assert_escaped(&reason);
+                    ferroday_cage_testkit::hostile::assert_escaped(&reason);
                 }
                 other => panic!("expected a refusal saying {says:?}, got {other:?}"),
             }
@@ -1048,7 +1048,7 @@ Origin: postmarketos-base
     fn an_index_digest_in_another_shape_is_refused_rather_than_carried() {
         // The digest is a `Digest`, which only its algorithm's lowercase hex
         // makes; the refusal quotes the value, since nothing has admitted it.
-        let hostile = crate::failure::hostile::TEXT;
+        let hostile = ferroday_cage_testkit::hostile::TEXT;
         for written in ["9F3A".repeat(16), "9f3a".repeat(15), hostile.to_string()] {
             let document = sample()
                 .to_document()
@@ -1059,7 +1059,7 @@ Origin: postmarketos-base
                     assert!(reason.contains("index 0"), "{reason}");
                     assert!(reason.contains("not a SHA-256"), "{reason}");
                     if written == hostile {
-                        crate::failure::hostile::assert_escaped(&reason);
+                        ferroday_cage_testkit::hostile::assert_escaped(&reason);
                     }
                 }
                 other => panic!("expected a digest refusal, got {other:?}"),

@@ -643,14 +643,14 @@ fn the_last_list_wins_over_one_a_nested_dpkg_left() {
 fn a_name_a_maintainer_script_wrote_reaches_the_error_with_its_control_characters_escaped() {
     // A script writes to the stderr the list is read from, so it can write
     // a list of its own, and the last list wins.
-    let hostile = crate::failure::hostile::TEXT;
+    let hostile = ferroday_cage_testkit::hostile::TEXT;
     let stderr = format!("Errors were encountered while processing:\n {hostile}\n");
     let failed = DebianError::Configure {
         wave: "configure",
         status: crate::ExitStatus::exited(1),
         packages: failed_packages(stderr.as_bytes()),
     };
-    crate::failure::hostile::assert_escaped(&failed.to_string());
+    ferroday_cage_testkit::hostile::assert_escaped(&failed.to_string());
 }
 
 #[test]

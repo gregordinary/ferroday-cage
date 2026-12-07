@@ -982,7 +982,7 @@ mod tests {
     fn what_a_plan_or_a_pin_states_reaches_a_refusal_with_its_control_characters_escaped() {
         // A plan document is a file the caller may have taken from elsewhere,
         // and nothing holds its header or its index stanzas to an alphabet.
-        use crate::failure::hostile::{TEXT as HOSTILE, assert_escaped};
+        use ferroday_cage_testkit::hostile::{TEXT as HOSTILE, assert_escaped};
         let mut plan = resolved_plan();
         plan.architecture = HOSTILE.to_string();
         let reason = refuses_plan(plan.clone(), |builder| builder);

@@ -114,7 +114,7 @@ fn two_slots_of_one_package_both_resolve_and_both_carry_their_edge() {
 fn a_slot_the_index_states_reaches_a_refusal_with_its_control_characters_escaped() {
     // Nothing signs the index, and a slot is held to a length rather than
     // to an alphabet, so the slot a collision names is the mirror's string.
-    let slot = crate::failure::hostile::TEXT;
+    let slot = ferroday_cage_testkit::hostile::TEXT;
     let index = Index::parse(&format!(
         "TIMESTAMP: 1\n\n\
              BUILD_ID: 1\nCPV: a/b-1\nMD5: d41d8cd98f00b204e9800998ecf8427e\n\
@@ -125,5 +125,5 @@ fn a_slot_the_index_states_reaches_a_refusal_with_its_control_characters_escaped
     assert_eq!(index.records().len(), 2, "both builds are kept");
     let (_, refusals) = run_over(&index, &Installed::default(), &["<a/b-2", ">=a/b-2"]);
     assert_eq!(refusals.occupied.len(), 1, "{}", refusals.describe());
-    crate::failure::hostile::assert_escaped(&refusals.describe());
+    ferroday_cage_testkit::hostile::assert_escaped(&refusals.describe());
 }

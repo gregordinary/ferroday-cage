@@ -166,35 +166,6 @@ macro_rules! path_io_error {
 
 pub(crate) use path_io_error;
 
-/// What a hostile source could write into a string an error names, and the
-/// check that the error renders it inert. Such a string reaches an error
-/// through a provisioner, an archive's entry names through the tarball one that
-/// every userland layer builds on, the network stack, which names an interface
-/// the kernel refused, or a profile loaded from an untrusted source, so the
-/// module is built where any of those is.
-#[cfg(all(
-    test,
-    any(feature = "tarball", feature = "netstack", feature = "serde")
-))]
-pub(crate) mod hostile {
-    /// OSC 52, which sets the terminal's clipboard, then a screen clear.
-    pub(crate) const TEXT: &str = "\u{1b}]52;c;cm0gLXJmIH4K\u{7}\u{1b}[2J";
-
-    /// Asserts that `rendered` carries none of [`TEXT`]'s control characters,
-    /// and carries them as the escapes `{:?}` writes instead.
-    #[track_caller]
-    pub(crate) fn assert_escaped(rendered: &str) {
-        assert!(
-            !rendered.contains(['\u{1b}', '\u{7}']),
-            "a control character reached the rendering: {rendered:?}",
-        );
-        assert!(
-            rendered.contains("\\u{1b}"),
-            "the rendering does not name the string at all: {rendered:?}",
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::io;
