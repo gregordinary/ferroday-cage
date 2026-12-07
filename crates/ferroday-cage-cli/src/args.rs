@@ -352,8 +352,8 @@ fn selected_mode(args: &[OsString]) -> Option<Mode> {
         }
         let Some(flag) = named(arg) else {
             if arg.as_bytes().starts_with(b"-") && arg != "-" {
-                // An option this does not know: not a mode, and the launch
-                // parser is where it is reported.
+                // An option this does not know: not a mode, and the walk is
+                // where it is reported.
                 continue;
             }
             // The command.
@@ -956,9 +956,6 @@ fn help_or_version(args: &[OsString]) -> Option<Invocation> {
 
 /// Consumes the next argument as the value a flag needs, or reports which flag
 /// needed one.
-///
-/// A free function rather than a closure inside the main parser, because the
-/// mode parsers are functions of their own and need the same message.
 ///
 /// A value that names another flag is refused rather than consumed. `fcage
 /// --remove-rootfs --identity-map=subordinate` would otherwise take the map's

@@ -143,10 +143,12 @@ pub(super) enum Take {
     One(fn(&mut Options, &'static str, OsString) -> Result<(), String>),
     /// A flag taking two.
     Two(fn(&mut Options, &'static str, OsString, OsString) -> Result<(), String>),
-    /// A flag a launch refuses, because it belongs to another mode. The arity
-    /// is still recorded: the pre-scan walks past such a flag's value like any
-    /// other's, since reading that value as the command would end the scan
-    /// before a mode flag after it.
+    /// A flag no walk applies, refused wherever one meets it: `--help` and
+    /// `--version`, which the parse answers before any mode's flags are read,
+    /// and the take a flag declared without one of its own falls back on, so
+    /// that a forgotten take refuses the flag rather than accepting it to do
+    /// nothing. The arity is still recorded, for the pre-scan, which walks
+    /// past every flag's value.
     Refused(Arity),
 }
 

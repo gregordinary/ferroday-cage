@@ -68,9 +68,9 @@ fn an_option_of_another_mode_names_that_mode() {
 
 #[test]
 fn a_mode_suggests_a_misspelling_of_its_own_vocabulary() {
-    // A mode's parser refuses everything but its own options, so without
-    // this a misspelling of one of them reads as a launch flag given to the
-    // wrong invocation.
+    // A mode refuses everything but its own options, so without this a
+    // misspelling of one of them reads as a launch flag given to the wrong
+    // invocation.
     let error = parse_error(&["--export-rootfs", "/roots/a", "--clamp-mtme", "5"]);
     assert!(
         error.contains("Try 'fcage --clamp-mtime'."),
@@ -117,9 +117,9 @@ fn a_commands_own_flags_do_not_choose_the_mode_without_a_separator() {
     // `--` is optional, and the synopsis says so: the command is the first
     // argument that is neither an option nor the value of one, and
     // everything after it is the command's. A pre-scan that stopped only at
-    // `--` read a mode flag out of the command's own arguments, ran the
-    // mode's parser, and reported the launch flag it then met as the
-    // problem -- blaming --rootfs for an export nobody asked for.
+    // `--` read a mode flag out of the command's own arguments, read the
+    // command line as that mode, and reported the launch flag it then met
+    // as the problem -- blaming --rootfs for an export nobody asked for.
     let invocation = parse_args(&[
         "--rootfs",
         "/srv/alpine",
@@ -774,10 +774,7 @@ fn every_flag_the_help_names_is_one_the_parser_accepts() {
             }
             Ok(_) => true,
         });
-        assert!(
-            recognized,
-            "the table holds {long}, which no mode's parser accepts",
-        );
+        assert!(recognized, "the table holds {long}, which no mode accepts");
     }
 }
 

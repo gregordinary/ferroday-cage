@@ -4,8 +4,8 @@
 //! against `src/args/flags-by-mode.txt`. What a process makes of a refusal is
 //! here: the message on standard error with a pointer to the help, nothing on
 //! standard output, and the usage status. Every refusal reaches `main` as the
-//! parser's one error, so one refusal by each mode's parser stands for the
-//! rest of that mode's.
+//! parse's one error, so one refusal under each mode stands for the rest of
+//! that mode's.
 
 mod common;
 

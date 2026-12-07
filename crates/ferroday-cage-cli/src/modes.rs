@@ -1,7 +1,8 @@
-//! The modes other than a launch, each the parser of its own arguments and
-//! the execution it selects: removing a tree a launch left, exporting a root
-//! file system, listing and applying an overlay's changes, running a command
-//! in a session, the Gentoo listings, and the host report.
+//! The modes other than a launch, each what it takes of its own, the
+//! invocation it builds from the options the walk returns, and the execution
+//! it selects: removing a tree a launch left, exporting a root file system,
+//! listing and applying an overlay's changes, running a command in a session,
+//! the Gentoo listings, and the host report.
 
 mod changes;
 mod exec;

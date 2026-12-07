@@ -129,8 +129,8 @@ pub(crate) fn usage() -> String {
     out
 }
 
-/// The usage error for an option the launch parser does not know, offering the
-/// nearest flag the help documents when one is close.
+/// The usage error for an option a launch does not take, offering the nearest
+/// flag the help documents when one is close.
 ///
 /// The message may span two lines: the report, then the suggestion, which
 /// [`main`] prints above its own `Try 'fcage --help'`. Nothing is offered when
@@ -193,13 +193,12 @@ fn owning_mode_flag(flag: &str) -> Option<&'static str> {
         .map(|other| other.long)
 }
 
-/// The usage error for an argument a mode's parser does not accept.
+/// The usage error for an argument a mode other than a launch does not take.
 ///
 /// A mode takes only its own options, so an unexpected one is usually a launch
 /// flag given to the wrong invocation — reported as the conflict it is. A near
 /// miss of one of the mode's own flags is a misspelling instead, and is answered
-/// like any other: the launch parser's suggestion machinery, over this mode's
-/// vocabulary.
+/// as a launch answers one: the same suggestion, over this mode's vocabulary.
 pub(super) fn mode_conflict(arg: &OsStr, mode: &str, vocabulary: &[&'static str]) -> String {
     let given = arg.to_string_lossy();
     match nearest_flag(flag_name(&given), vocabulary) {
@@ -223,8 +222,9 @@ fn nearest_flag<'a>(given: &str, flags: &[&'a str]) -> Option<&'a str> {
 
     // A run of dashes with nothing after it is every flag's prefix and names
     // none of them. The prefix rule below is about a flag typed short, and this
-    // is not one typed at all: without this a mode parser meeting a bare `--`
-    // answers it with whichever flag happens to sort first.
+    // is not one typed at all: without this a mode that takes no command,
+    // meeting a bare `--`, answers it with whichever flag happens to sort
+    // first.
     if given.trim_start_matches('-').is_empty() {
         return None;
     }
@@ -377,7 +377,7 @@ mod tests {
                 "{typed} drew a suggestion out of nothing: {error:?}",
             );
         }
-        // The mode parsers ask the same question of their own vocabularies, and
+        // The other modes ask the same question of their own vocabularies, and
         // a run of dashes is every flag's prefix: the abbreviation rule would
         // otherwise answer a bare `--` with whichever flag sorts first.
         for typed in ["--", "-", "---"] {
