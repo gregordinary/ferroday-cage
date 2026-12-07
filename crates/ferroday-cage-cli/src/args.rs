@@ -136,6 +136,35 @@ pub(crate) enum Invocation {
     Version,
 }
 
+/// What the flags say of the process a launch runs, the settings a sandbox's
+/// command and a restriction's are given alike, which the launch applies to
+/// either builder by one sequence.
+#[derive(Default)]
+pub(crate) struct ProcessArgs {
+    /// The command and its arguments, as they followed the flags.
+    pub(crate) command_line: Vec<OsString>,
+    pub(crate) base_env: Option<bool>,
+    pub(crate) setenv: Vec<(OsString, OsString)>,
+    pub(crate) chdir: Option<PathBuf>,
+    pub(crate) stdin: Option<Stdio>,
+    pub(crate) rlimits: Vec<(Resource, Limit, Limit)>,
+    pub(crate) cgroup_parent: Option<PathBuf>,
+    pub(crate) cgroup_limits: Vec<CgroupLimit>,
+    pub(crate) cgroup_required: Option<bool>,
+    /// `--stop-with-caller` or `--no-stop-with-caller`, where given. `None`
+    /// like every other toggle, so a profile's setting survives: the default
+    /// is applied where the profile is known rather than at the parse.
+    pub(crate) stop_with_caller: Option<bool>,
+    /// The `--landlock-ro`, `--landlock-rw`, and `--landlock-unix` grants, in
+    /// the order given.
+    pub(crate) landlock: Vec<(PathBuf, FsAccess)>,
+    pub(crate) landlock_net: Vec<(u16, NetAccess)>,
+    pub(crate) landlock_scope: Option<Vec<LandlockScope>>,
+    pub(crate) landlock_resolve_unix: Option<bool>,
+    /// `--seccomp-reports` or `--no-seccomp-reports`, where given.
+    pub(crate) seccomp_reports: Option<bool>,
+}
+
 /// Everything a `Run` invocation configures. Toggles are three-state:
 /// `None` leaves the profile's (or library's) value in place.
 pub(crate) struct Options {
@@ -197,7 +226,8 @@ pub(crate) struct Options {
     pub(crate) gentoo_mirror_fallback: Vec<String>,
     pub(crate) gentoo_cache: Option<PathBuf>,
     pub(crate) gentoo_max_pointer_age: Option<Option<u64>>,
-    pub(crate) command_line: Vec<OsString>,
+    /// What the flags say of the process the launch runs.
+    pub(crate) process: ProcessArgs,
     pub(crate) path_lookup: Option<bool>,
     /// What the six mount flags spell, `--bind`, `--ro-bind`, `--raw-mount`,
     /// `--symlink`, `--hide` and `--read-only`, in one sequence, so they apply
@@ -210,14 +240,7 @@ pub(crate) struct Options {
     pub(crate) identity_map: Option<IdentityMap>,
     pub(crate) run_as: Option<Identity>,
     pub(crate) present_as: Option<PresentedIdentity>,
-    pub(crate) rlimits: Vec<(Resource, Limit, Limit)>,
-    pub(crate) cgroup_parent: Option<PathBuf>,
-    pub(crate) cgroup_limits: Vec<CgroupLimit>,
-    pub(crate) cgroup_required: Option<bool>,
-    pub(crate) setenv: Vec<(OsString, OsString)>,
     pub(crate) hostname: Option<OsString>,
-    pub(crate) chdir: Option<PathBuf>,
-    pub(crate) stdin: Option<Stdio>,
     /// Whether to allocate a pseudoterminal for the sandbox and relay it.
     pub(crate) terminal: bool,
     pub(crate) timeout: Option<Duration>,
@@ -234,17 +257,7 @@ pub(crate) struct Options {
     pub(crate) nameservers: Vec<IpAddr>,
     pub(crate) managed_mounts: Option<bool>,
     pub(crate) mount_filter: Option<bool>,
-    pub(crate) base_env: Option<bool>,
-    pub(crate) stop_with_caller: Option<bool>,
-    /// The `--landlock-ro`, `--landlock-rw`, and `--landlock-unix` grants, in
-    /// the order given.
-    pub(crate) landlock: Vec<(PathBuf, FsAccess)>,
-    pub(crate) landlock_net: Vec<(u16, NetAccess)>,
-    pub(crate) landlock_scope: Option<Vec<LandlockScope>>,
-    pub(crate) landlock_resolve_unix: Option<bool>,
     pub(crate) seccomp: Option<SeccompPolicy>,
-    /// `--seccomp-reports` or `--no-seccomp-reports`, where given.
-    pub(crate) seccomp_reports: Option<bool>,
     /// The seccomp flags as they were given, reconciled into
     /// [`seccomp`](Self::seccomp) once the whole command line has been read.
     ///
@@ -489,7 +502,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         alpine_identity_map: None,
         alpine_source_date_epoch: None,
         alpine_repositories: Vec::new(),
-        command_line: Vec::new(),
+        process: ProcessArgs::default(),
         path_lookup: None,
         mounts: Vec::new(),
         overlay_lowers: Vec::new(),
@@ -498,14 +511,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         identity_map: None,
         run_as: None,
         present_as: None,
-        rlimits: Vec::new(),
-        cgroup_parent: None,
-        cgroup_limits: Vec::new(),
-        cgroup_required: None,
-        setenv: Vec::new(),
         hostname: None,
-        chdir: None,
-        stdin: None,
         terminal: false,
         timeout: None,
         kill_after: Duration::from_secs(10),
@@ -519,17 +525,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         nameservers: Vec::new(),
         managed_mounts: None,
         mount_filter: None,
-        base_env: None,
-        // `None` like every other toggle, so a profile's setting survives. The
-        // default is applied where the profile is known rather than here: see
-        // `stop_with_caller`.
-        stop_with_caller: None,
-        landlock: Vec::new(),
-        landlock_net: Vec::new(),
-        landlock_scope: None,
-        landlock_resolve_unix: None,
         seccomp: None,
-        seccomp_reports: None,
         seccomp_curated: false,
         seccomp_allow: Vec::new(),
         seccomp_deny: Vec::new(),
@@ -570,7 +566,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
             return Ok(Invocation::Version);
         }
         if arg == "--" {
-            options.command_line.extend(args);
+            options.process.command_line.extend(args);
             break;
         }
         if let Some(flag) = named(&arg) {
@@ -587,8 +583,8 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         }
         // The first positional argument is the command; everything after it
         // belongs to the command, dashes included.
-        options.command_line.push(arg);
-        options.command_line.extend(args);
+        options.process.command_line.push(arg);
+        options.process.command_line.extend(args);
         break;
     }
 
@@ -625,7 +621,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
     // disposition for any of them means two different things were asked for.
     // The library refuses the same combination at the launch; naming it here
     // makes it the usage error it is, and names both flags.
-    if options.terminal && matches!(options.stdin, Some(Stdio::Null)) {
+    if options.terminal && matches!(options.process.stdin, Some(Stdio::Null)) {
         return Err("--terminal cannot be used with --stdin null".to_string());
     }
 
@@ -636,17 +632,18 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         if let Some(flag) = applied.iter().find(|flag| !flag.restriction) {
             return Err(format!("{} cannot be used with --restrict", flag.long));
         }
-        if options.command_line.is_empty() {
+        if options.process.command_line.is_empty() {
             return Err("no command given".to_string());
         }
         // A restriction with nothing to enforce would run a plain host process
         // while appearing to sandbox it. The library rejects that too, but as a
         // launch error; catching it here makes it the usage error it is.
         if options
+            .process
             .landlock
             .iter()
             .all(|(_, access)| *access == FsAccess::RESOLVE_UNIX)
-            && options.landlock_net.is_empty()
+            && options.process.landlock_net.is_empty()
             && options.seccomp.is_none()
             && options.seccomp_errno.is_empty()
             && options.seccomp_relax.is_empty()
@@ -668,7 +665,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
     // and timeout, run in a sandbox an init of its own holds, so what states
     // a launch's command has nothing to state.
     if options.serve.is_some() {
-        if !options.command_line.is_empty() {
+        if !options.process.command_line.is_empty() {
             return Err("--serve takes no command: each exec request names its own".to_string());
         }
         let refused = [
@@ -683,7 +680,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
                 "each exec request states its own",
             ),
             (
-                options.stdin.is_some(),
+                options.process.stdin.is_some(),
                 "--stdin",
                 "each exec request states its own streams",
             ),
@@ -861,7 +858,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         || options.provision_debian.is_some()
         || options.provision_alpine.is_some()
         || options.provision_gentoo.is_some();
-    if options.command_line.is_empty()
+    if options.process.command_line.is_empty()
         && options.profile.is_none()
         && options.serve.is_none()
         && !provisioning
@@ -872,7 +869,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
     // configure. Every other no-effect combination is refused above, and
     // silently dropping this one leaves a caller believing a sandbox was shaped
     // the way the command line said.
-    if options.command_line.is_empty()
+    if options.process.command_line.is_empty()
         && options.profile.is_none()
         && options.serve.is_none()
         && let Some(flag) = applied.into_iter().find(|flag| !provisions(flag.long))

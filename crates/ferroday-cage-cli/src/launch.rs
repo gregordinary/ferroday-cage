@@ -84,7 +84,10 @@ pub(crate) fn run(options: Options) -> ExitCode {
     let rootfs = options.rootfs.clone();
 
     // A provisioning run with no command and no profile provisions and exits.
-    if options.command_line.is_empty() && options.profile.is_none() && options.serve.is_none() {
+    if options.process.command_line.is_empty()
+        && options.profile.is_none()
+        && options.serve.is_none()
+    {
         let rootfs = rootfs.as_deref().expect("checked at parse time");
         let provisioner = provisioner.as_mut().expect("checked at parse time");
         return match provision(rootfs, provisioner) {
@@ -362,20 +365,20 @@ impl Launch {
         }
         // A command on the command line replaces a profile's as a unit, never
         // mixed with the profile's arguments.
-        let mut command_line = options.command_line.into_iter();
+        let mut command_line = options.process.command_line.into_iter();
         if let Some(command) = command_line.next() {
             builder = builder
                 .clear_args()
                 .command(PathBuf::from(command))
                 .args(command_line);
         }
-        if let Some(base) = options.base_env {
+        if let Some(base) = options.process.base_env {
             builder = builder.base_env(base);
         }
         // Since `envs` appends (last-wins), adding the host TERM
         // unconditionally would override the profile's, so it is added only
         // when neither the profile nor --setenv sets TERM.
-        let mut env = options.setenv;
+        let mut env = options.process.setenv;
         let setenv_sets_term = env.iter().any(|(key, _)| key.to_str() == Some("TERM"));
         if let Some(term) = passed_term(
             builder.get_base_env(),
@@ -388,16 +391,16 @@ impl Launch {
         // One sequence, so a `--raw-mount` written between two `--bind` flags
         // is applied between them.
         builder = builder.mounts(options.mounts);
-        for (resource, soft, hard) in options.rlimits {
+        for (resource, soft, hard) in options.process.rlimits {
             builder = builder.rlimit(resource, soft, hard);
         }
-        if let Some(parent) = options.cgroup_parent {
+        if let Some(parent) = options.process.cgroup_parent {
             builder = builder.cgroup_parent(parent);
         }
-        for limit in options.cgroup_limits {
+        for limit in options.process.cgroup_limits {
             builder = builder.cgroup_limit(limit);
         }
-        if let Some(required) = options.cgroup_required {
+        if let Some(required) = options.process.cgroup_required {
             builder = builder.cgroup_required(required);
         }
         if let Some(map) = options.identity_map {
@@ -415,10 +418,10 @@ impl Launch {
         if let Some(hostname) = options.hostname {
             builder = builder.hostname(hostname);
         }
-        if let Some(chdir) = options.chdir {
+        if let Some(chdir) = options.process.chdir {
             builder = builder.current_dir(chdir);
         }
-        if let Some(stdin) = options.stdin {
+        if let Some(stdin) = options.process.stdin {
             builder = builder.stdin(stdin);
         }
         if let Some(network) = options.network {
@@ -451,23 +454,24 @@ impl Launch {
         let stated = builder
             .get_stop_with_caller()
             .filter(|_| !options.profile_restricted);
-        builder = builder.stop_with_caller(stop_with_caller(options.stop_with_caller, stated));
-        for (path, access) in options.landlock {
+        builder =
+            builder.stop_with_caller(stop_with_caller(options.process.stop_with_caller, stated));
+        for (path, access) in options.process.landlock {
             builder = builder.landlock_fs(access, path);
         }
-        for (port, access) in options.landlock_net {
+        for (port, access) in options.process.landlock_net {
             builder = builder.landlock_net(access, port);
         }
-        if let Some(scopes) = options.landlock_scope {
+        if let Some(scopes) = options.process.landlock_scope {
             builder = builder.landlock_scope(scopes);
         }
-        if let Some(restrict) = options.landlock_resolve_unix {
+        if let Some(restrict) = options.process.landlock_resolve_unix {
             builder = builder.landlock_resolve_unix(restrict);
         }
         if let Some(policy) = seccomp {
             builder = builder.seccomp(policy);
         }
-        if let Some(reports) = options.seccomp_reports {
+        if let Some(reports) = options.process.seccomp_reports {
             builder = builder.seccomp_reports(reports);
         }
         match options.caps {
@@ -750,8 +754,8 @@ mod tests {
         // can be the thing that answers; the default is applied where the
         // profile is known.
         let options = parse_run(&["--rootfs", "/srv/alpine", "/bin/true"]).expect("it parses");
-        assert_eq!(options.stop_with_caller, None);
-        assert!(stop_with_caller(options.stop_with_caller, None));
+        assert_eq!(options.process.stop_with_caller, None);
+        assert!(stop_with_caller(options.process.stop_with_caller, None));
         let options = parse_run(&[
             "--rootfs",
             "/srv/alpine",
@@ -759,8 +763,8 @@ mod tests {
             "/bin/true",
         ])
         .expect("it parses");
-        assert_eq!(options.stop_with_caller, Some(false));
-        assert!(!stop_with_caller(options.stop_with_caller, None));
+        assert_eq!(options.process.stop_with_caller, Some(false));
+        assert!(!stop_with_caller(options.process.stop_with_caller, None));
     }
 
     #[test]

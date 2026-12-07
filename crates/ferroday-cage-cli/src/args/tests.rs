@@ -106,7 +106,7 @@ fn a_commands_own_flags_do_not_choose_the_mode() {
         panic!("the invocation is a launch, not a mode");
     };
     assert_eq!(
-        options.command_line,
+        options.process.command_line,
         ["/bin/mytool", "--export-rootfs", "/tmp/out"],
     );
 }
@@ -131,7 +131,7 @@ fn a_commands_own_flags_do_not_choose_the_mode_without_a_separator() {
         panic!("the invocation is a launch, not a mode");
     };
     assert_eq!(
-        options.command_line,
+        options.process.command_line,
         ["/bin/mytool", "--export-rootfs", "/tmp/out"],
     );
 }
@@ -158,8 +158,8 @@ fn a_two_value_flag_does_not_hide_the_command() {
     let Invocation::Run(options) = invocation else {
         panic!("the invocation is a launch, not a mode");
     };
-    assert_eq!(options.command_line, ["/bin/sh"]);
-    assert_eq!(options.setenv.len(), 1);
+    assert_eq!(options.process.command_line, ["/bin/sh"]);
+    assert_eq!(options.process.setenv.len(), 1);
 }
 
 #[test]
@@ -1342,7 +1342,7 @@ fn the_mount_filter_is_turned_off_and_on_again_by_name() {
 #[test]
 fn cgroup_limits_without_a_parent_are_refused_unless_they_are_not_required() {
     let options = run_options(&["--empty-rootfs", "--cgroup", "pids-max=8", "/bin/true"]);
-    assert_eq!(options.cgroup_required, None);
+    assert_eq!(options.process.cgroup_required, None);
     let options = run_options(&[
         "--empty-rootfs",
         "--cgroup",
@@ -1350,14 +1350,18 @@ fn cgroup_limits_without_a_parent_are_refused_unless_they_are_not_required() {
         "--no-cgroup-required",
         "/bin/true",
     ]);
-    assert_eq!(options.cgroup_required, Some(false));
+    assert_eq!(options.process.cgroup_required, Some(false));
     let options = run_options(&[
         "--empty-rootfs",
         "--no-cgroup-required",
         "--cgroup-required",
         "/bin/true",
     ]);
-    assert_eq!(options.cgroup_required, Some(true), "the last flag wins");
+    assert_eq!(
+        options.process.cgroup_required,
+        Some(true),
+        "the last flag wins"
+    );
 
     let unparented = |required: bool| {
         Cage::builder()
@@ -1386,9 +1390,9 @@ fn the_unix_socket_restriction_and_its_grants_reach_both_builders() {
         "/run/egress",
         "/bin/true",
     ]);
-    assert_eq!(options.landlock_resolve_unix, Some(false));
+    assert_eq!(options.process.landlock_resolve_unix, Some(false));
     assert_eq!(
-        options.landlock,
+        options.process.landlock,
         [(PathBuf::from("/run/egress"), FsAccess::RESOLVE_UNIX)]
     );
     // A socket grant alone does not count as a restriction's confinement.
@@ -1664,7 +1668,7 @@ fn landlock_scopes_parse_as_a_list() {
         "/bin/true",
     ]);
     assert_eq!(
-        options.landlock_scope,
+        options.process.landlock_scope,
         Some(vec![
             LandlockScope::Signal,
             LandlockScope::AbstractUnixSocket
@@ -1679,7 +1683,7 @@ fn landlock_scopes_parse_as_a_list() {
         "",
         "/bin/true",
     ]);
-    assert_eq!(options.landlock_scope, Some(Vec::new()));
+    assert_eq!(options.process.landlock_scope, Some(Vec::new()));
     assert!(parse_error(&["--landlock-scope", "signals", "/bin/true"]).contains("signals"));
 }
 

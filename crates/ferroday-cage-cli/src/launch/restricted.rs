@@ -105,57 +105,57 @@ fn restriction_builder(options: &mut Options) -> Result<RestrictionBuilder, Stri
         None,
     )?;
     let mut builder = Restriction::builder();
-    let mut command_line = std::mem::take(&mut options.command_line).into_iter();
+    let mut command_line = std::mem::take(&mut options.process.command_line).into_iter();
     if let Some(command) = command_line.next() {
         builder = builder.command(PathBuf::from(command)).args(command_line);
     }
-    if let Some(base) = options.base_env {
+    if let Some(base) = options.process.base_env {
         builder = builder.base_env(base);
     }
     // Set first, so a --setenv TERM overrides it. A launch appends it instead,
     // and only where nothing names TERM, since a profile's TERM is in its
     // builder before any flag. A restriction takes no profile, so the order
     // alone settles it, and the composed environment is the same either way.
-    let mut env = std::mem::take(&mut options.setenv);
+    let mut env = std::mem::take(&mut options.process.setenv);
     if let Some(term) = passed_term(builder.get_base_env(), false, std::env::var_os("TERM")) {
         env.insert(0, (OsString::from("TERM"), term));
     }
     builder = builder.envs(env);
-    if let Some(chdir) = options.chdir.take() {
+    if let Some(chdir) = options.process.chdir.take() {
         builder = builder.current_dir(chdir);
     }
-    if let Some(stdin) = options.stdin.take() {
+    if let Some(stdin) = options.process.stdin.take() {
         builder = builder.stdin(stdin);
     }
-    for (resource, soft, hard) in std::mem::take(&mut options.rlimits) {
+    for (resource, soft, hard) in std::mem::take(&mut options.process.rlimits) {
         builder = builder.rlimit(resource, soft, hard);
     }
-    if let Some(parent) = options.cgroup_parent.take() {
+    if let Some(parent) = options.process.cgroup_parent.take() {
         builder = builder.cgroup_parent(parent);
     }
-    for limit in std::mem::take(&mut options.cgroup_limits) {
+    for limit in std::mem::take(&mut options.process.cgroup_limits) {
         builder = builder.cgroup_limit(limit);
     }
-    if let Some(required) = options.cgroup_required {
+    if let Some(required) = options.process.cgroup_required {
         builder = builder.cgroup_required(required);
     }
-    builder = builder.stop_with_caller(stop_with_caller(options.stop_with_caller, None));
-    for (path, access) in std::mem::take(&mut options.landlock) {
+    builder = builder.stop_with_caller(stop_with_caller(options.process.stop_with_caller, None));
+    for (path, access) in std::mem::take(&mut options.process.landlock) {
         builder = builder.landlock_fs(access, path);
     }
-    for (port, access) in std::mem::take(&mut options.landlock_net) {
+    for (port, access) in std::mem::take(&mut options.process.landlock_net) {
         builder = builder.landlock_net(access, port);
     }
-    if let Some(scopes) = options.landlock_scope.take() {
+    if let Some(scopes) = options.process.landlock_scope.take() {
         builder = builder.landlock_scope(scopes);
     }
-    if let Some(restrict) = options.landlock_resolve_unix {
+    if let Some(restrict) = options.process.landlock_resolve_unix {
         builder = builder.landlock_resolve_unix(restrict);
     }
     if let Some(policy) = seccomp {
         builder = builder.seccomp(policy);
     }
-    if let Some(reports) = options.seccomp_reports {
+    if let Some(reports) = options.process.seccomp_reports {
         builder = builder.seccomp_reports(reports);
     }
     Ok(builder)

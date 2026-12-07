@@ -1571,6 +1571,7 @@ pub(super) const FLAGS: &[Flag] = &[
         restriction: true,
         take: Take::One(|options, flag, value| {
             options
+                .process
                 .rlimits
                 .push(parse_rlimit(&into_string(flag, value)?)?);
             Ok(())
@@ -1590,7 +1591,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::One(|options, _flag, value| {
-            options.cgroup_parent = Some(PathBuf::from(value));
+            options.process.cgroup_parent = Some(PathBuf::from(value));
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1609,6 +1610,7 @@ pub(super) const FLAGS: &[Flag] = &[
         restriction: true,
         take: Take::One(|options, flag, value| {
             options
+                .process
                 .cgroup_limits
                 .push(parse_cgroup_limit(&into_string(flag, value)?)?);
             Ok(())
@@ -1625,7 +1627,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::Bare(|options| {
-            options.cgroup_required = Some(true);
+            options.process.cgroup_required = Some(true);
         }),
         ..Flag::DEFAULTS
     },
@@ -1650,7 +1652,7 @@ pub(super) const FLAGS: &[Flag] = &[
         restriction: true,
         take: Take::Two(|options, flag, value, second| {
             check_env_name(flag, &value)?;
-            options.setenv.push((value, second));
+            options.process.setenv.push((value, second));
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1673,7 +1675,7 @@ pub(super) const FLAGS: &[Flag] = &[
         help: &["Working directory inside the sandbox (default /)"],
         restriction: true,
         take: Take::One(|options, _flag, value| {
-            options.chdir = Some(PathBuf::from(value));
+            options.process.chdir = Some(PathBuf::from(value));
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1693,7 +1695,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::One(|options, _flag, value| {
-            options.stdin = Some(parse_stdin(&value)?);
+            options.process.stdin = Some(parse_stdin(&value)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1758,7 +1760,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::Bare(|options| {
-            options.stop_with_caller = Some(true);
+            options.process.stop_with_caller = Some(true);
         }),
         ..Flag::DEFAULTS
     },
@@ -2199,6 +2201,7 @@ pub(super) const FLAGS: &[Flag] = &[
         restriction: true,
         take: Take::One(|options, _flag, value| {
             options
+                .process
                 .landlock
                 .push((PathBuf::from(value), FsAccess::READ | FsAccess::EXECUTE));
             Ok(())
@@ -2215,7 +2218,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::One(|options, _flag, value| {
-            options.landlock.push((
+            options.process.landlock.push((
                 PathBuf::from(value),
                 FsAccess::READ | FsAccess::WRITE | FsAccess::EXECUTE,
             ));
@@ -2235,7 +2238,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::Bare(|options| {
-            options.landlock_resolve_unix = Some(true);
+            options.process.landlock_resolve_unix = Some(true);
         }),
         ..Flag::DEFAULTS
     },
@@ -2251,6 +2254,7 @@ pub(super) const FLAGS: &[Flag] = &[
         restriction: true,
         take: Take::One(|options, _flag, value| {
             options
+                .process
                 .landlock
                 .push((PathBuf::from(value), FsAccess::RESOLVE_UNIX));
             Ok(())
@@ -2272,6 +2276,7 @@ pub(super) const FLAGS: &[Flag] = &[
         take: Take::One(|options, flag, value| {
             let value = into_string(flag, value)?;
             options
+                .process
                 .landlock_net
                 .push((parse_port(flag, &value)?, NetAccess::BIND));
             Ok(())
@@ -2287,6 +2292,7 @@ pub(super) const FLAGS: &[Flag] = &[
         take: Take::One(|options, flag, value| {
             let value = into_string(flag, value)?;
             options
+                .process
                 .landlock_net
                 .push((parse_port(flag, &value)?, NetAccess::CONNECT));
             Ok(())
@@ -2306,7 +2312,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::One(|options, flag, value| {
-            options.landlock_scope = Some(parse_scopes(&into_string(flag, value)?)?);
+            options.process.landlock_scope = Some(parse_scopes(&into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -2451,7 +2457,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::Bare(|options| {
-            options.seccomp_reports = Some(true);
+            options.process.seccomp_reports = Some(true);
         }),
         ..Flag::DEFAULTS
     },
@@ -2497,7 +2503,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::Bare(|options| {
-            options.cgroup_required = Some(false);
+            options.process.cgroup_required = Some(false);
         }),
         ..Flag::DEFAULTS
     },
@@ -2511,7 +2517,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::Bare(|options| {
-            options.landlock_resolve_unix = Some(false);
+            options.process.landlock_resolve_unix = Some(false);
         }),
         ..Flag::DEFAULTS
     },
@@ -2521,7 +2527,7 @@ pub(super) const FLAGS: &[Flag] = &[
         help: &["Do not report the seccomp filter's refusals"],
         restriction: true,
         take: Take::Bare(|options| {
-            options.seccomp_reports = Some(false);
+            options.process.seccomp_reports = Some(false);
         }),
         ..Flag::DEFAULTS
     },
@@ -2610,7 +2616,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         restriction: true,
         take: Take::Bare(|options| {
-            options.base_env = Some(false);
+            options.process.base_env = Some(false);
         }),
         ..Flag::DEFAULTS
     },
@@ -2683,7 +2689,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Counterpart,
         restriction: true,
         take: Take::Bare(|options| {
-            options.base_env = Some(true);
+            options.process.base_env = Some(true);
         }),
         ..Flag::DEFAULTS
     },
@@ -2700,7 +2706,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Counterpart,
         restriction: true,
         take: Take::Bare(|options| {
-            options.stop_with_caller = Some(false);
+            options.process.stop_with_caller = Some(false);
         }),
         ..Flag::DEFAULTS
     },
