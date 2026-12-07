@@ -81,7 +81,10 @@ pub(crate) struct HardeningPlan {
     /// ABI in the child: the ABI 5 set where a grant names a file right, and
     /// `RESOLVE_UNIX` where the unix-socket restriction applies. Zero when
     /// neither does. A ruleset is built when it is non-zero, grants or none,
-    /// since the unix-socket restriction needs a domain as a scope does.
+    /// since the unix-socket restriction needs a domain as a scope does. Where
+    /// `RESOLVE_UNIX` is all the kernel is left to handle, the child handles
+    /// `REFER` beside it and grants that on the root, so that the domain
+    /// refuses no rename or link across directories.
     pub(crate) landlock_handled: u64,
     /// Landlock network grants; an empty list means the ruleset governs no
     /// network access. A ruleset is built when either grant list is non-empty.

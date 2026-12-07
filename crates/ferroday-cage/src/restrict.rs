@@ -803,7 +803,10 @@ impl RestrictionBuilder {
     /// as under a filesystem grant, the kernel refuses the command `mount`,
     /// `pivot_root` and every other change to its mount tree. A command that
     /// builds a sandbox of its own, `fcage` among them, therefore runs in a
-    /// restriction with it turned off and no filesystem grant.
+    /// restriction with it turned off and no filesystem grant. Renames and
+    /// links between directories are not among what it refuses: with no file
+    /// grant, the domain allows them everywhere but into a grant of
+    /// `RESOLVE_UNIX` from outside it.
     pub fn landlock_resolve_unix(mut self, restrict: bool) -> Self {
         self.hardening.set_resolve_unix(restrict);
         self

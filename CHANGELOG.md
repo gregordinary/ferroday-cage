@@ -1113,6 +1113,16 @@ consumer upgrading can skip it.
 
 ### Fixed
 
+- The unix-socket restriction with no file grant beside it leaves a `rename`
+  or a `link` from one directory into another allowed. Its Landlock domain
+  governed `RESOLVE_UNIX` alone, and the kernel refuses both calls under a
+  domain that governs any filesystem right unless a rule grants them, so each
+  failed with `EXDEV`: under `landlock_resolve_unix(true)`, under the host's
+  own root, and under a `Restriction`'s default, `fcage --restrict` with a
+  seccomp filter and no `--landlock-ro` or `--landlock-rw` among them. The
+  domain grants them on the root. The kernel still refuses to move or link an
+  entry beneath a grant of `FsAccess::RESOLVE_UNIX` from outside it, so a
+  socket outside a grant is not carried under one.
 - A seccomp policy whose refusals are reported, given as a precompiled program
   the kernel's verifier refuses, is refused at build with
   `ConfigError::SeccompInvalid`. Such a program was refused as one that lets

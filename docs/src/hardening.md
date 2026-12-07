@@ -216,6 +216,14 @@ right, so it opens a socket directory without closing the rest of the
 filesystem. In a profile the grant's access letter is `u`, and the setting is
 `resolve-unix` in the `[hardening]` table.
 
+A `rename` or a `link` from one directory into another stays allowed too. The
+kernel refuses both under a Landlock domain that governs any filesystem right,
+unless a rule grants them, so where the unix-socket restriction is the only
+filesystem right in force, the domain grants them on the root. The kernel still
+refuses, with `EXDEV`, to move or link an entry beneath a grant of
+`FsAccess::RESOLVE_UNIX` from outside it. That keeps a socket outside a grant
+from being carried under one and connected to there.
+
 The restriction is off by default: without it, a sandbox's Landlock grants
 leave connecting to a pathname socket unrestricted, as a kernel before ABI 9
 does. The [host's own root](how-the-sandbox-is-built.md#the-hosts-own-root)

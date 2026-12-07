@@ -816,6 +816,123 @@ fn a_restriction_refuses_a_pathname_socket_outside_it_by_default() {
     );
 }
 
+/// Runs `script` under `builder` with python, in `dir`, and says whether it
+/// ended well; `None` where the host has no python to run it with.
+fn runs_python(
+    builder: ferroday_cage::RestrictionBuilder,
+    dir: &Path,
+    script: &str,
+) -> Option<bool> {
+    let Some(python) = ["/usr/bin/python3", "/bin/python3"]
+        .into_iter()
+        .find(|path| Path::new(path).exists())
+    else {
+        common::require::premise_unmet("no python3 on this host to make the calls with");
+        return None;
+    };
+    Some(
+        builder
+            .command(python)
+            .args(["-c", script])
+            .current_dir(dir)
+            .stderr(Stdio::Null)
+            .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+            .build()
+            .expect("a valid restriction configuration")
+            .run()
+            .expect("the restriction launches")
+            .success(),
+    )
+}
+
+#[test]
+fn a_restriction_without_a_file_grant_renames_and_links_across_directories() {
+    if !common::require::seccomp() || !common::landlock_resolve_unix() {
+        return;
+    }
+    // The unix-socket restriction is a filesystem right, and a domain that
+    // handles one refuses a rename or a link from one directory into another
+    // unless a rule grants it. A restriction that grants no file access is to
+    // change which sockets its command reaches and nothing else of the
+    // filesystem, so each of the three goes through as it does unrestricted.
+    let dir = scratch("restrict-reparent");
+    for made in ["from", "into", "from/moved"] {
+        std::fs::create_dir(dir.join(made)).expect("a directory of the test's");
+    }
+    std::fs::write(dir.join("from/file"), b"").expect("a file of the test's");
+    let script = "import os\n\
+                  os.rename('from/file', 'into/file')\n\
+                  os.link('into/file', 'from/link')\n\
+                  os.rename('from/moved', 'into/moved')\n";
+    let Some(moved) = runs_python(Restriction::builder(), &dir, script) else {
+        return;
+    };
+    assert!(
+        moved,
+        "the default restriction renames and links across directories"
+    );
+    for now in ["into/file", "from/link", "into/moved"] {
+        assert!(dir.join(now).exists(), "{now} is where the command put it");
+    }
+}
+
+#[test]
+fn a_restriction_does_not_carry_an_outside_socket_into_a_grant() {
+    use std::os::fd::AsRawFd;
+
+    if !common::require::seccomp() || !common::landlock_resolve_unix() {
+        return;
+    }
+    // What lets a restriction leave renames alone: the kernel refuses to move
+    // or link an entry to where the domain would allow more of it than where it
+    // was. So a socket outside a grant of `RESOLVE_UNIX` cannot be brought
+    // beneath one and connected to there, by its own name, by a link to it, or
+    // by its directory.
+    let dir = scratch("restrict-carry-socket");
+    for made in ["outside", "outside/held", "granted"] {
+        std::fs::create_dir(dir.join(made)).expect("a directory of the test's");
+    }
+    let _listeners: Vec<_> = ["outside", "outside/held"]
+        .into_iter()
+        .map(|beside| {
+            let handle = std::fs::File::open(dir.join(beside)).expect("the directory opens");
+            std::os::unix::net::UnixListener::bind(format!(
+                "/proc/self/fd/{}/sock",
+                handle.as_raw_fd()
+            ))
+            .expect("the socket binds")
+        })
+        .collect();
+    let script = "import os, socket, sys\n\
+                  def reached(path):\n\
+                  \x20   try:\n\
+                  \x20       socket.socket(socket.AF_UNIX).connect(path)\n\
+                  \x20       return True\n\
+                  \x20   except OSError:\n\
+                  \x20       return False\n\
+                  def carried(call):\n\
+                  \x20   try:\n\
+                  \x20       call()\n\
+                  \x20       return True\n\
+                  \x20   except OSError:\n\
+                  \x20       return False\n\
+                  carried(lambda: os.rename('outside/sock', 'granted/sock'))\n\
+                  carried(lambda: os.link('outside/sock', 'granted/link'))\n\
+                  carried(lambda: os.rename('outside/held', 'granted/held'))\n\
+                  carried(lambda: os.symlink('../outside/sock', 'granted/pointer'))\n\
+                  names = ['outside/sock', 'granted/sock', 'granted/link',\n\
+                  \x20        'granted/held/sock', 'granted/pointer']\n\
+                  sys.exit(1 if any(reached(name) for name in names) else 0)\n";
+    let granted = Restriction::builder().landlock_fs(FsAccess::RESOLVE_UNIX, dir.join("granted"));
+    let Some(kept_out) = runs_python(granted, &dir, script) else {
+        return;
+    };
+    assert!(
+        kept_out,
+        "no socket outside the grant is reached, where it is or beneath the grant"
+    );
+}
+
 #[test]
 fn a_scoped_restriction_cannot_read_an_outside_process_environment() {
     if !common::require::seccomp() || !common::landlock_scope() {

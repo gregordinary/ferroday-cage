@@ -748,6 +748,31 @@ fn the_unix_socket_restriction_refuses_a_host_socket_and_admits_a_granted_one() 
     );
 }
 
+#[cfg(feature = "hardening")]
+#[test]
+fn the_unix_socket_restriction_leaves_a_link_across_directories_allowed() {
+    if !common::require::userns() || !common::landlock_resolve_unix() {
+        return;
+    }
+    // The host's own root applies the unix-socket restriction, a filesystem
+    // right, and with no file grant beside it the domain is to refuse nothing
+    // else of the filesystem: a link from one directory into another, which
+    // the kernel refuses under such a domain unless a rule grants it, goes
+    // through. `ln` makes the one call and has no other way to do it.
+    let work = common::scratch_dir("host-root-reparent");
+    for made in ["from", "into"] {
+        std::fs::create_dir(work.join(made)).expect("a directory of the test's");
+    }
+    std::fs::write(work.join("from/file"), b"").expect("a file of the test's");
+    let place = work.to_str().expect("a UTF-8 scratch path");
+    let (ok, printed) = run(
+        Cage::builder().host_rootfs().bind(&work, &work),
+        &format!("ln {place}/from/file {place}/into/link"),
+    );
+    assert!(ok, "{printed}");
+    assert!(work.join("into/link").is_file(), "the link is made");
+}
+
 #[test]
 fn named_nameservers_are_read_through_the_host_s_resolv_conf() {
     if !common::require::userns() {

@@ -196,6 +196,14 @@ impl CageBuilder {
     /// it where the restriction is off allows nothing, and is refused at build
     /// with [`ConfigError::ResolveUnixUnhandled`](crate::ConfigError::ResolveUnixUnhandled).
     ///
+    /// A rename or a link from one directory into another stays allowed as
+    /// well. The kernel refuses both under a domain that governs any
+    /// filesystem right unless a rule grants them, so where this restriction
+    /// is the only filesystem right in force, the domain grants them on the
+    /// root. One case is still refused, with `EXDEV`: moving or linking an
+    /// entry beneath a grant of `RESOLVE_UNIX` from outside it, which is what
+    /// keeps a socket outside a grant from being carried under one.
+    ///
     /// The right needs Landlock ABI 9. A restriction asked for here is refused
     /// at build on an older kernel, or one without the Landlock LSM, with
     /// [`ConfigError::LandlockResolveUnixUnenforceable`](crate::ConfigError::LandlockResolveUnixUnenforceable),

@@ -314,7 +314,8 @@ const _: () = assert!(size_of::<LandlockNetPortAttr>() == 16);
 ///
 /// A rule that fails names its 1-based position, which counts the filesystem
 /// rules first and the network rules after them, the order
-/// [`HardeningPlan::landlock_labels`] names them in.
+/// [`HardeningPlan::landlock_labels`] names them in. The rule the ruleset adds
+/// of its own, for reparenting on the root, is no grant and names none.
 fn apply_landlock(plan: &HardeningPlan) -> Result<(), Failure> {
     // Query the kernel's supported ABI. ENOSYS (or any error) here means the
     // Landlock LSM is unavailable; a requested restriction that cannot apply
@@ -323,7 +324,7 @@ fn apply_landlock(plan: &HardeningPlan) -> Result<(), Failure> {
     let fs_mask = fs_access_for_abi(abi);
     let net_mask = net_access_for_abi(abi);
 
-    let handled_fs = plan.landlock_handled & fs_mask;
+    let mut handled_fs = plan.landlock_handled & fs_mask;
     let handled_net = plan.landlock_net_handled & net_mask;
     let scoped = plan.landlock_scoped & scope_for_abi(abi);
 
@@ -350,6 +351,21 @@ fn apply_landlock(plan: &HardeningPlan) -> Result<(), Failure> {
     // for callers.
     if handled_fs == 0 && handled_net == 0 && scoped == 0 {
         return Ok(());
+    }
+
+    // A domain that handles any filesystem right refuses a rename or a link
+    // from one directory into another, whether or not it handles `REFER`,
+    // unless a rule grants `REFER` on both. Where the unix-socket restriction
+    // is the only filesystem right handled, the domain is there to bound
+    // which sockets the command reaches and nothing else of the filesystem,
+    // so it handles `REFER` too and grants it on the root, below. The kernel
+    // still refuses to move or link an entry to where the domain allows more
+    // of it, so a socket outside a `RESOLVE_UNIX` grant is not carried beneath
+    // one. `REFER` is ABI 2's and `RESOLVE_UNIX` ABI 9's, so a kernel that
+    // kept the one has the other.
+    let reparents_freely = handled_fs == fs_access::RESOLVE_UNIX;
+    if reparents_freely {
+        handled_fs |= fs_access::REFER;
     }
 
     let attr = LandlockRulesetAttr {
@@ -402,6 +418,24 @@ fn apply_landlock(plan: &HardeningPlan) -> Result<(), Failure> {
         let beneath = LandlockPathBeneathAttr {
             allowed_access: allowed,
             parent_fd: target.as_raw_fd(),
+        };
+        add_rule(ruleset.as_fd(), &beneath).map_err(failed)?;
+    }
+
+    if reparents_freely {
+        // No grant of the caller's, so the failure names no position.
+        let failed = |errno| (SetupStep::LandlockAddRule, errno, 0);
+        let root = super::resolve::openat2(
+            CWD,
+            c"/",
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )
+        .map_err(failed)?;
+        let beneath = LandlockPathBeneathAttr {
+            allowed_access: fs_access::REFER,
+            parent_fd: root.as_raw_fd(),
         };
         add_rule(ruleset.as_fd(), &beneath).map_err(failed)?;
     }
