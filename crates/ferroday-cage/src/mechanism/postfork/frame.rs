@@ -52,13 +52,14 @@ use crate::mechanism::bounds::DATA_BUF;
 ///
 /// A write that reports zero bytes on a descriptor that is neither full nor
 /// closed is an anomaly with no progress to make, so it is reported as `EIO`
-/// rather than looped on forever.
+/// rather than looped on forever, and so is one that reports more bytes than
+/// it was given.
 pub(crate) fn write_full(fd: BorrowedFd<'_>, data: &[u8]) -> Result<(), Errno> {
-    let mut written = 0;
-    while written < data.len() {
-        match rustix::io::write(fd, &data[written..]) {
+    let mut rest = data;
+    while !rest.is_empty() {
+        match rustix::io::write(fd, rest) {
             Ok(0) => return Err(Errno::IO),
-            Ok(n) => written += n,
+            Ok(n) => rest = rest.get(n..).ok_or(Errno::IO)?,
             Err(Errno::INTR) => continue,
             Err(errno) => return Err(errno),
         }
@@ -112,10 +113,10 @@ pub(crate) fn read_full_or_eof(fd: BorrowedFd<'_>, buf: &mut [u8]) -> Result<boo
 /// conversation cut off. [`read_full_or_eof`] answers both with `false`.
 pub(crate) fn read_full_or_short(fd: BorrowedFd<'_>, buf: &mut [u8]) -> Result<usize, Errno> {
     let mut read = 0;
-    while read < buf.len() {
-        match rustix::io::read(fd, &mut buf[read..]) {
+    while let Some(rest) = buf.get_mut(read..).filter(|rest| !rest.is_empty()) {
+        match rustix::io::read(fd, rest) {
             Ok(0) => break,
-            Ok(n) => read += n,
+            Ok(n) => read = read.saturating_add(n),
             Err(Errno::INTR) => continue,
             Err(errno) => return Err(errno),
         }
@@ -215,12 +216,14 @@ fn send_runs(
     let mut at = 0;
     while at < size {
         let (start, end) = data_extent(file, at, size)?;
-        if start > at {
-            send_run(stream, RUN_HOLE, start - at)?;
+        let hole = start.saturating_sub(at);
+        if hole > 0 {
+            send_run(stream, RUN_HOLE, hole)?;
         }
-        if end > start {
-            send_run(stream, RUN_DATA, end - start)?;
-            short |= send_range(file, stream, start, end - start, buf)?;
+        let data = end.saturating_sub(start);
+        if data > 0 {
+            send_run(stream, RUN_DATA, data)?;
+            short |= send_range(file, stream, start, data, buf)?;
         }
         at = end;
     }
@@ -263,6 +266,9 @@ fn send_run(stream: BorrowedFd<'_>, tag: u8, len: u64) -> Result<(), StreamFailu
 
 /// Sends `len` bytes of `file` from the offset `at`, padding with zeros where
 /// the file ends first, and answers whether it did.
+///
+/// A read that reports more bytes than it was asked for is `EIO` on the
+/// file's side.
 fn send_range(
     file: BorrowedFd<'_>,
     stream: BorrowedFd<'_>,
@@ -270,33 +276,39 @@ fn send_range(
     len: u64,
     buf: &mut [u8],
 ) -> Result<bool, StreamFailure> {
-    let cap = buf.len();
-    let chunk = |sent: u64| usize::try_from(len - sent).map_or(cap, |left| left.min(cap));
     let mut sent = 0;
     while sent < len {
-        let want = chunk(sent);
+        let chunk = up_to(buf, len.saturating_sub(sent));
         let read = retry_on_intr!(rustix::io::pread(
             file,
-            &mut buf[..want],
+            &mut *chunk,
             at.saturating_add(sent)
         ))
         .map_err(StreamFailure::File)?;
         if read == 0 {
             break;
         }
-        write_full(stream, &buf[..read]).map_err(StreamFailure::Stream)?;
-        sent += read as u64;
+        let data = chunk.get(..read).ok_or(StreamFailure::File(Errno::IO))?;
+        write_full(stream, data).map_err(StreamFailure::Stream)?;
+        sent = sent.saturating_add(read as u64);
     }
     if sent == len {
         return Ok(false);
     }
     buf.fill(0);
     while sent < len {
-        let want = chunk(sent);
-        write_full(stream, &buf[..want]).map_err(StreamFailure::Stream)?;
-        sent += want as u64;
+        let zeros = up_to(buf, len.saturating_sub(sent));
+        write_full(stream, zeros).map_err(StreamFailure::Stream)?;
+        sent = sent.saturating_add(zeros.len() as u64);
     }
     Ok(true)
+}
+
+/// The front of `buf` that `left` more bytes of a transfer fill: the whole of
+/// it where `left` is more than it holds.
+fn up_to(buf: &mut [u8], left: u64) -> &mut [u8] {
+    let len = usize::try_from(left).map_or(buf.len(), |left| left.min(buf.len()));
+    buf.get_mut(..len).unwrap_or_default()
 }
 
 /// Reads the runs [`stream_exact`] sends with [`Holes::Runs`] from `stream`
@@ -323,25 +335,26 @@ pub(crate) fn receive_runs(
         read_full(stream, &mut run).map_err(StreamFailure::Stream)?;
         let [tag, len @ ..] = run;
         let len = u64::from_le_bytes(len);
-        if len == 0 || len > size - at {
-            return Err(StreamFailure::Stream(Errno::INVAL));
-        }
+        let end = match at.checked_add(len) {
+            Some(end) if len > 0 && end <= size => end,
+            _ => return Err(StreamFailure::Stream(Errno::INVAL)),
+        };
         match tag {
             RUN_DATA => {
                 rustix::fs::seek(file, rustix::fs::SeekFrom::Start(at))
                     .map_err(StreamFailure::File)?;
                 let mut left = len;
                 while left > 0 {
-                    let want = usize::try_from(left).map_or(buf.len(), |left| left.min(buf.len()));
-                    read_full(stream, &mut buf[..want]).map_err(StreamFailure::Stream)?;
-                    write_full(file, &buf[..want]).map_err(StreamFailure::File)?;
-                    left -= want as u64;
+                    let chunk = up_to(&mut buf, left);
+                    read_full(stream, chunk).map_err(StreamFailure::Stream)?;
+                    write_full(file, chunk).map_err(StreamFailure::File)?;
+                    left = left.saturating_sub(chunk.len() as u64);
                 }
             }
             RUN_HOLE => {}
             _ => return Err(StreamFailure::Stream(Errno::INVAL)),
         }
-        at += len;
+        at = end;
     }
     rustix::fs::ftruncate(file, size).map_err(StreamFailure::File)
 }
@@ -415,15 +428,15 @@ pub(in crate::mechanism) fn assemble<'b, 'p>(
     buf: &'b mut [u8],
     parts: impl IntoIterator<Item = &'p [u8]>,
 ) -> Result<&'b [u8], Errno> {
-    let mut len = 0;
+    let mut len = 0usize;
     for part in parts {
-        let end = len + part.len();
+        let end = len.checked_add(part.len()).ok_or(Errno::MSGSIZE)?;
         buf.get_mut(len..end)
             .ok_or(Errno::MSGSIZE)?
             .copy_from_slice(part);
         len = end;
     }
-    Ok(&buf[..len])
+    buf.get(..len).ok_or(Errno::MSGSIZE)
 }
 
 /// The length of a header whose name is `name` bytes long and whose blocks
@@ -431,9 +444,9 @@ pub(in crate::mechanism) fn assemble<'b, 'p>(
 /// blocks.
 ///
 /// A caller of [`write_header`] sizes its buffer by this, for the longest name
-/// its frames carry.
+/// its frames carry. A length past `usize` saturates, and no buffer holds it.
 pub(crate) const fn header_len(name: usize, blocks: usize) -> usize {
-    1 + 2 + name + blocks
+    name.saturating_add(blocks).saturating_add(1 + 2)
 }
 
 /// Writes an entry's header in one write: `tag`, `name` behind its `u16`
@@ -471,11 +484,9 @@ pub(crate) fn read_bytes_u16<'b>(fd: BorrowedFd<'_>, buf: &'b mut [u8]) -> Resul
     let mut len = [0u8; 2];
     read_full(fd, &mut len)?;
     let len = usize::from(u16::from_le_bytes(len));
-    if len > buf.len() {
-        return Err(Errno::NAMETOOLONG);
-    }
-    read_full(fd, &mut buf[..len])?;
-    Ok(&buf[..len])
+    let filled = buf.get_mut(..len).ok_or(Errno::NAMETOOLONG)?;
+    read_full(fd, filled)?;
+    Ok(filled)
 }
 
 /// Retries a `rustix` call that was interrupted by a signal.
@@ -606,11 +617,12 @@ impl Meta {
 
     /// Decodes the block [`encode`](Self::encode) writes.
     pub(crate) fn decode(block: [u8; META_LEN]) -> Meta {
+        let [m0, m1, m2, m3, u0, u1, u2, u3, g0, g1, g2, g3, mtime @ ..] = block;
         Meta {
-            mode: u32::from_le_bytes(block[0..4].try_into().expect("four bytes")),
-            uid: u32::from_le_bytes(block[4..8].try_into().expect("four bytes")),
-            gid: u32::from_le_bytes(block[8..12].try_into().expect("four bytes")),
-            mtime: i64::from_le_bytes(block[12..20].try_into().expect("eight bytes")),
+            mode: u32::from_le_bytes([m0, m1, m2, m3]),
+            uid: u32::from_le_bytes([u0, u1, u2, u3]),
+            gid: u32::from_le_bytes([g0, g1, g2, g3]),
+            mtime: i64::from_le_bytes(mtime),
         }
     }
 }
@@ -654,11 +666,14 @@ impl FileMeta {
 
     /// Decodes the block [`encode`](Self::encode) writes.
     pub(crate) fn decode(block: [u8; FILE_META_LEN]) -> FileMeta {
+        let [s0, s1, s2, s3, s4, s5, s6, s7, rest @ ..] = block;
+        let [d0, d1, d2, d3, d4, d5, d6, d7, rest @ ..] = rest;
+        let [i0, i1, i2, i3, i4, i5, i6, i7, nlink @ ..] = rest;
         FileMeta {
-            size: u64::from_le_bytes(block[0..8].try_into().expect("eight bytes")),
-            dev: u64::from_le_bytes(block[8..16].try_into().expect("eight bytes")),
-            ino: u64::from_le_bytes(block[16..24].try_into().expect("eight bytes")),
-            nlink: u64::from_le_bytes(block[24..32].try_into().expect("eight bytes")),
+            size: u64::from_le_bytes([s0, s1, s2, s3, s4, s5, s6, s7]),
+            dev: u64::from_le_bytes([d0, d1, d2, d3, d4, d5, d6, d7]),
+            ino: u64::from_le_bytes([i0, i1, i2, i3, i4, i5, i6, i7]),
+            nlink: u64::from_le_bytes(nlink),
         }
     }
 }
@@ -698,11 +713,13 @@ impl OwnFrame {
 
     /// Decodes the block [`encode`](Self::encode) writes.
     pub(in crate::mechanism) fn decode(block: [u8; OWN_LEN]) -> OwnFrame {
+        let [u0, u1, u2, u3, g0, g1, g2, g3, rest @ ..] = block;
+        let [d0, d1, d2, d3, d4, d5, d6, d7, ino @ ..] = rest;
         OwnFrame {
-            uid: u32::from_le_bytes(block[0..4].try_into().expect("four bytes")),
-            gid: u32::from_le_bytes(block[4..8].try_into().expect("four bytes")),
-            dev: u64::from_le_bytes(block[8..16].try_into().expect("eight bytes")),
-            ino: u64::from_le_bytes(block[16..24].try_into().expect("eight bytes")),
+            uid: u32::from_le_bytes([u0, u1, u2, u3]),
+            gid: u32::from_le_bytes([g0, g1, g2, g3]),
+            dev: u64::from_le_bytes([d0, d1, d2, d3, d4, d5, d6, d7]),
+            ino: u64::from_le_bytes(ino),
         }
     }
 }
