@@ -59,6 +59,8 @@ const _: () = assert_send_sync::<ferroday_cage::Terminal>();
 const _: () = assert_send_sync::<ferroday_cage::Pty>();
 const _: () = assert_send_sync::<ferroday_cage::ExitStatus>();
 const _: () = assert_send_sync::<ferroday_cage::ResourceUsage>();
+const _: () = assert_send_sync::<ferroday_cage::limits::Limit>();
+const _: () = assert_send_sync::<ferroday_cage::limits::Resource>();
 const _: () = assert_send_sync::<ferroday_cage::CgroupLimit>();
 const _: () = assert_send_sync::<ferroday_cage::CgroupRefusal>();
 const _: () = assert_send_sync::<ferroday_cage::ParseCgroupLimitError>();
@@ -113,6 +115,7 @@ const _: () = assert_send_sync::<ferroday_cage::host::Confinement>();
 
 const _: () = assert_send_sync::<ferroday_cage::provision::Provisioned>();
 const _: () = assert_send_sync::<ferroday_cage::provision::ProvisionError>();
+const _: () = assert_send_sync::<ferroday_cage::provision::ProvisionEvent<'_>>();
 const _: () = assert_send_sync::<ferroday_cage::provision::Remove>();
 const _: () = assert_send_sync::<ferroday_cage::provision::CopyIn>();
 const _: () = assert_send_sync::<ferroday_cage::provision::ChangeSet>();
@@ -158,7 +161,7 @@ const _: () = assert_send::<ferroday_cage::provision::Tarball>();
 mod shared {
     use ferroday_cage::provision::digest::{Algorithm, Digest};
     use ferroday_cage::provision::{
-        Available, BuildLayer, FetchError, FetchRequest, HttpFetch, Stream,
+        Available, BuildLayer, FetchError, FetchJob, FetchRequest, HttpFetch, Stream,
     };
 
     use super::*;
@@ -169,6 +172,10 @@ mod shared {
     const _: () = assert_send_sync::<Available>();
     const _: () = assert_send_sync::<FetchError>();
     const _: () = assert_send_sync::<FetchRequest<'_>>();
+    // A batch's job borrows the sink its body goes to, which is `Send` so that
+    // a transport can write each body from a thread of its own. The job is not
+    // `Sync`: no two threads use one job, and a `dyn Write` is not.
+    const _: () = assert_send::<FetchJob<'_>>();
     const _: () = assert_send_sync::<HttpFetch>();
     const _: () = assert_send_sync::<BuildLayer>();
     const _: () = assert_send_sync::<Stream>();
@@ -192,6 +199,11 @@ mod debian {
     const _: () = assert_send_sync::<debian::RepositoryBuilder>();
     const _: () = assert_send_sync::<debian::Pool>();
     const _: () = assert_send_sync::<debian::DebianEvent<'_>>();
+    const _: () = assert_send_sync::<debian::Interpreter>();
+    const _: () = assert_send_sync::<debian::ParsePriorityError>();
+    const _: () = assert_send_sync::<debian::ResolvedArchive>();
+    const _: () = assert_send_sync::<debian::UnheldPin>();
+    const _: () = assert_send_sync::<debian::UnheldReason>();
 
     // `Fetch` requires `Send` so that a provisioner, which owns its transport,
     // can be built on one thread and run on another. Neither is `Sync`: a
@@ -215,6 +227,12 @@ mod alpine {
     const _: () = assert_send_sync::<alpine::KeySet>();
     const _: () = assert_send_sync::<alpine::Repository>();
     const _: () = assert_send_sync::<alpine::RepositoryBuilder>();
+    const _: () = assert_send_sync::<alpine::AlpineEvent<'_>>();
+    const _: () = assert_send_sync::<alpine::Plan>();
+    const _: () = assert_send_sync::<alpine::PlannedPackage>();
+    const _: () = assert_send_sync::<alpine::ResolvedIndex>();
+    const _: () = assert_send_sync::<alpine::UnheldPin>();
+    const _: () = assert_send_sync::<alpine::UnheldReason>();
 
     // Send and not Sync, for the reason the Debian provisioner is: the
     // provisioner owns its transport, and every operation on it takes
@@ -242,6 +260,8 @@ mod gentoo {
     const _: () = assert_send_sync::<gentoo::InstalledPackage>();
     const _: () = assert_send_sync::<gentoo::Plan>();
     const _: () = assert_send_sync::<gentoo::PlannedPackage>();
+    const _: () = assert_send_sync::<gentoo::Expiry>();
+    const _: () = assert_send_sync::<gentoo::GentooEvent<'_>>();
     // The Gentoo layer stages a build layer as the other two do, and its
     // handle is the shared one -- but `Stream` is not shared with it, since
     // nothing runs in a cage during a Gentoo bootstrap, so the assertion sits

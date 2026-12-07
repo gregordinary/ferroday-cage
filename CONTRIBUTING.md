@@ -280,7 +280,9 @@ Two further gates matter when the public API moves:
 - **Auto traits.** `crates/ferroday-cage/tests/auto_traits.rs` pins `Send` and
   `Sync` for every public type, including the ones that deliberately have
   neither. Losing an auto trait is a breaking change. Where a change withdraws
-  one, the assertion and its recorded reason both need updating.
+  one, the assertion and its recorded reason both need updating. A new public
+  type needs one or the other: `tests/stability.rs` reads the API snapshot
+  above and fails on a type the file neither asserts nor records.
 
 - **Command-line parity.** `tools/check-parity.py` records every public builder
   setting against the flag that reaches it, or the reason it has none, and

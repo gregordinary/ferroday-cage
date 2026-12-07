@@ -9,7 +9,7 @@
 //! every public item with its attributes, and the CI `api` job holds it to the
 //! code, so reading it here holds the code to the chapter.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The committed snapshot, which the CI `api` job regenerates and diffs.
 const SNAPSHOT: &str = include_str!("../public-api.txt");
@@ -236,4 +236,185 @@ pub fn alloc::sync::Arc<S>::required(&mut self)
             vec!["defaulted".to_string()],
         )],
     );
+}
+
+/// `tests/auto_traits.rs`, which pins `Send` and `Sync` for every public type.
+const AUTO_TRAITS: &str = include_str!("auto_traits.rs");
+
+/// The path a snapshot line's subject is at, its generics and any `where`
+/// clause dropped.
+fn bare_path(path: &str) -> &str {
+    path.split(['<', ' ']).next().unwrap_or(path)
+}
+
+/// Every type the snapshot defines, by the path it is defined at: the subject
+/// of each `Send` line. The snapshot writes one for every struct, enum and
+/// union, whether or not it is `Send`, and none for a re-export, which it lists
+/// bare at the path it is re-exported to.
+fn defined_types(snapshot: &str) -> BTreeSet<&str> {
+    snapshot
+        .lines()
+        .filter(|line| line.starts_with("impl"))
+        .filter_map(|line| line.split_once("core::marker::Send for "))
+        .map(|(_, path)| bare_path(path))
+        .collect()
+}
+
+/// Every type `auto_traits.rs` asserts an auto trait of, by its full path, and
+/// every name its list of types that deliberately have neither records.
+///
+/// The file names a type through the `use` declarations of the module the
+/// assertion sits in: `use ferroday_cage::provision::debian;` makes
+/// `debian::Plan` name `ferroday_cage::provision::debian::Plan`,
+/// `use ferroday_cage as netstack;` makes `netstack::NetStack` a type at the
+/// crate's root, and a braced list names each of its leaves. A module is a
+/// `mod` line and the `}` that closes it, each at the start of a line.
+fn pinned_types(source: &str) -> (BTreeSet<String>, BTreeSet<&str>) {
+    let root: BTreeMap<String, String> =
+        [("ferroday_cage".to_string(), "ferroday_cage".to_string())].into();
+    let mut names = root.clone();
+    let mut asserted = BTreeSet::new();
+    let mut declaration = String::new();
+    for line in source.lines() {
+        if line.starts_with("mod ") || line == "}" {
+            names = root.clone();
+            continue;
+        }
+        let text = line.trim();
+        if text.starts_with("use ") || !declaration.is_empty() {
+            declaration.push_str(text);
+            declaration.push(' ');
+            if text.ends_with(';') {
+                bind(&declaration, &mut names);
+                declaration.clear();
+            }
+            continue;
+        }
+        let Some((_, argument)) = text.split_once("::<") else {
+            continue;
+        };
+        let argument = argument
+            .rsplit_once(">()")
+            .map_or(argument, |(inner, _)| inner);
+        for path in argument.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':')) {
+            let (head, rest) = path.split_once("::").unwrap_or((path, ""));
+            if let Some(full) = names.get(head) {
+                let full = if rest.is_empty() {
+                    full.clone()
+                } else {
+                    format!("{full}::{rest}")
+                };
+                asserted.insert(full);
+            }
+        }
+    }
+    let recorded = source
+        .split_once("Deliberately neither")
+        .map_or("", |(_, section)| section)
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(bare_path)
+        .collect();
+    (asserted, recorded)
+}
+
+/// Adds the names one `use` declaration of the crate binds to `names`.
+fn bind(declaration: &str, names: &mut BTreeMap<String, String>) {
+    let declaration = declaration
+        .trim()
+        .trim_start_matches("use ")
+        .trim_end_matches(';');
+    let (tree, alias) = match declaration.split_once(" as ") {
+        Some((tree, alias)) => (tree, Some(alias.trim())),
+        None => (declaration, None),
+    };
+    let tree: String = tree.split_whitespace().collect();
+    if !tree.starts_with("ferroday_cage") {
+        return;
+    }
+    if let Some(alias) = alias {
+        names.insert(alias.to_string(), tree);
+    } else if let Some((prefix, list)) = tree.split_once("::{") {
+        for leaf in list
+            .trim_end_matches('}')
+            .split(',')
+            .filter(|leaf| !leaf.is_empty())
+        {
+            names.insert(leaf.to_string(), format!("{prefix}::{leaf}"));
+        }
+    } else {
+        let leaf = tree.rsplit("::").next().unwrap_or(&tree).to_string();
+        names.insert(leaf, tree);
+    }
+}
+
+/// The public types `auto_traits.rs` neither asserts nor records, given its
+/// source and the snapshot.
+fn unpinned<'a>(source: &str, snapshot: &'a str) -> Vec<&'a str> {
+    let (asserted, recorded) = pinned_types(source);
+    defined_types(snapshot)
+        .into_iter()
+        .filter(|path| !asserted.contains(*path))
+        .filter(|path| {
+            !recorded
+                .iter()
+                .any(|name| path.ends_with(&format!("::{name}")))
+        })
+        .collect()
+}
+
+/// CONTRIBUTING says `auto_traits.rs` pins `Send` and `Sync` for every public
+/// type, which nothing makes a new type's author do. Losing an auto trait is a
+/// breaking change the compiler reports only where an assertion asks.
+#[test]
+fn every_public_type_has_its_auto_traits_pinned() {
+    let missing = unpinned(AUTO_TRAITS, SNAPSHOT);
+    assert!(
+        missing.is_empty(),
+        "public types tests/auto_traits.rs neither asserts nor records: {missing:#?}",
+    );
+}
+
+/// The reading above follows each form `auto_traits.rs` names a type in, and
+/// finds a type no form names.
+#[test]
+fn the_reading_resolves_each_form_a_type_is_named_in() {
+    let source = "\
+const _: () = assert_send_sync::<ferroday_cage::Root>();
+
+mod listed {
+    use ferroday_cage::module::{
+        First, Second,
+    };
+
+    use super::*;
+
+    const _: () = assert_send_sync::<First>();
+    const _: () = assert_send::<Holder<Second>>();
+}
+
+mod aliased {
+    use ferroday_cage as aliased;
+    use ferroday_cage::module;
+
+    const _: () = assert_send_sync::<aliased::AtRoot>();
+    const _: () = assert_send_sync::<module::Third<'_>>();
+}
+
+// Deliberately neither `Send` nor `Sync`.
+//
+// - `Borrowing<'a>` borrows what carries no thread bounds.
+";
+    let snapshot = "\
+impl core::marker::Send for ferroday_cage::Root
+impl core::marker::Send for ferroday_cage::module::First
+impl core::marker::Send for ferroday_cage::module::Second
+impl<'a> core::marker::Send for ferroday_cage::module::Third<'a>
+impl core::marker::Send for ferroday_cage::AtRoot
+impl<'a> !core::marker::Send for ferroday_cage::module::Borrowing<'a>
+impl<T> core::marker::Send for ferroday_cage::Missing<T> where T: core::marker::Send
+pub struct ferroday_cage::Reexported
+";
+    assert_eq!(unpinned(source, snapshot), ["ferroday_cage::Missing"]);
 }
