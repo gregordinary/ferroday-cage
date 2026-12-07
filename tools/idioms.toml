@@ -174,7 +174,7 @@ last segment, read for the moment a snapshot service names there and never \
 used to address anything."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/extract.rs"
+path = "crates/ferroday-cage/src/provision/extract/deferred.rs"
 count = 1
 why = """\
 Not a caller's path at all: it undoes the extractor's own join of components \
