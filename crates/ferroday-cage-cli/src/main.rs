@@ -50,6 +50,7 @@ mod forward;
 mod listing;
 mod netstack;
 mod output;
+mod profile;
 mod seccomp;
 mod session;
 mod streams;
@@ -75,8 +76,8 @@ use ferroday_cage::{
     ExitStatus, FsAccess, Hide, IdRange, Identity, IdentityMap, LandlockScope, Limit, Mount,
     NetAccess, NetStack, NetStackBuilder, NetStackError, NetStackHandle, Network, Overlay,
     OverlayMount, Pending, PresentedIdentity, RawMount, ReadOnly, ResolvedCgroup, ResolvedInputs,
-    Resource, RestrictedProfile, Restriction, RestrictionBuilder, Running, SeccompArg,
-    SeccompArgLen, SeccompCompare, SeccompPolicy, SeccompRules, Stdio, Symlink,
+    Resource, Restriction, RestrictionBuilder, Running, SeccompArg, SeccompArgLen, SeccompCompare,
+    SeccompPolicy, SeccompRules, Stdio, Symlink,
 };
 use serde::Deserialize as _;
 
@@ -84,6 +85,7 @@ use crate::events::{EndReason, Event};
 use crate::exit::{
     Diagnostic, Ended, Failure, USAGE, conclude, fail, finish, settle, settled_code, usage_error,
 };
+use crate::profile::{NETSTACK_TABLE, Profile, ProfileFormat, load_profile};
 
 /// What follows a flag's name on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -5954,169 +5956,6 @@ fn duration_of_seconds(name: &str, seconds: f64) -> Result<Duration, String> {
 /// otherwise bound nothing.
 fn stop_with_caller(flag: Option<bool>, profile: Option<bool>) -> bool {
     flag.or(profile).unwrap_or(true)
-}
-
-/// A profile's parser's error, TOML's or JSON's, rendered as the body of one
-/// `fcage:` diagnostic.
-///
-/// The `toml` crate's `Display` ends with a newline of its own, and every
-/// diagnostic here goes out as a line of its own, so formatting one verbatim
-/// leaves a blank line behind the message. Only trailing whitespace is dropped:
-/// a parse diagnostic keeps its span, its caret, and the line breaks between
-/// them, and a single-line refusal -- an `unknown field`, or one of the
-/// restricted policy's -- becomes the one line it reads as.
-///
-/// A parse diagnostic quotes the line it failed on, a refusal quotes the key
-/// it refuses, and a profile is not always its caller's own writing: a raw
-/// escape sequence in one would reach the terminal and drive it. JSON spells a
-/// control character in a key as an escape, which the parser decodes into the
-/// character itself. Every control character but the line breaks between the
-/// diagnostic's own lines is written as the escape `{:?}` gives it, as the
-/// library renders a string an untrusted source supplied.
-fn profile_diagnostic(error: &impl std::fmt::Display) -> String {
-    let mut rendered = String::new();
-    for character in error.to_string().trim_end().chars() {
-        if character.is_control() && character != '\n' {
-            rendered.extend(character.escape_debug());
-        } else {
-            rendered.push(character);
-        }
-    }
-    rendered
-}
-
-/// The key of a profile's network stack table, `[netstack]`.
-///
-/// The table is `fcage`'s own, beside the library's sandbox format. A stack is
-/// an attachment of a launch rather than a setting of its sandbox, so
-/// [`CageBuilder`] has no field for one, and the table holds the stack's own
-/// format, [`NetStackBuilder`]'s.
-const NETSTACK_TABLE: &str = "netstack";
-
-/// A profile as `fcage` loads it.
-struct Profile {
-    /// The sandbox it describes.
-    builder: CageBuilder,
-    /// The network stack its `[netstack]` table configures, which a
-    /// `--netstack` run attaches.
-    stack: Option<NetStackBuilder>,
-    /// What it was written in, which decides what a diagnostic calls that
-    /// table.
-    format: ProfileFormat,
-}
-
-/// The text format a profile is written in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProfileFormat {
-    Toml,
-    Json,
-}
-
-impl ProfileFormat {
-    /// The format of `text`: JSON where its first byte past JSON's whitespace
-    /// is `{`, which no TOML document can begin with, and TOML otherwise.
-    fn of(text: &str) -> ProfileFormat {
-        let first = text
-            .bytes()
-            .find(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'));
-        if first == Some(b'{') {
-            ProfileFormat::Json
-        } else {
-            ProfileFormat::Toml
-        }
-    }
-
-    /// What a diagnostic calls the network stack's settings in this format.
-    const fn netstack(self) -> &'static str {
-        match self {
-            ProfileFormat::Toml => "[netstack] table",
-            ProfileFormat::Json => "\"netstack\" member",
-        }
-    }
-}
-
-/// Loads a profile: the sandbox it describes, and the network stack its
-/// `[netstack]` table configures, where it has one.
-///
-/// A profile is TOML, or JSON in the same schema, which [`ProfileFormat::of`]
-/// tells apart. A JSON document is read into TOML's data model, so everything
-/// after the parse reads both formats alike, and a JSON profile can say only
-/// what a TOML one can: a key stated twice, a `null`, and an integer past
-/// `i64` are refused, as TOML refuses them.
-///
-/// With `restricted`, the profile is deserialized under the library's
-/// [`RestrictedProfile`] policy, which refuses the operations that map host
-/// resources into the sandbox or share a host namespace, and a `[netstack]`
-/// table is refused, since a stack's settings reach the host's loopback and
-/// its listeners; otherwise it is trusted as code-equivalent configuration.
-fn load_profile(path: &Path, restricted: bool) -> Result<Profile, String> {
-    let text = std::fs::read_to_string(path).map_err(|err| {
-        format!(
-            "cannot read profile {}: {}",
-            path.display(),
-            ErrorChain::new(&err)
-        )
-    })?;
-    let format = ProfileFormat::of(&text);
-    let parsed = match format {
-        ProfileFormat::Toml => text.parse::<toml::Table>().map_err(|err| {
-            format!(
-                "cannot parse profile {}: {}",
-                path.display(),
-                profile_diagnostic(&err)
-            )
-        }),
-        ProfileFormat::Json => serde_json::from_str::<toml::Table>(&text).map_err(|err| {
-            format!(
-                "cannot parse profile {} as JSON: {}",
-                path.display(),
-                profile_diagnostic(&err)
-            )
-        }),
-    };
-    let mut table = parsed?;
-    let stack = match table.remove(NETSTACK_TABLE) {
-        None => None,
-        Some(_) if restricted => {
-            return Err(format!(
-                "cannot load profile {}: a restricted profile cannot configure the network \
-                 stack, so its {} is refused",
-                path.display(),
-                format.netstack(),
-            ));
-        }
-        Some(value) => Some(value.try_into::<NetStackBuilder>().map_err(|err| {
-            format!(
-                "cannot load profile {}: in its {}: {}",
-                path.display(),
-                format.netstack(),
-                profile_diagnostic(&err)
-            )
-        })?),
-    };
-    let builder = if restricted {
-        let profile: RestrictedProfile = table.try_into().map_err(|err| {
-            format!(
-                "cannot load profile {}: {}",
-                path.display(),
-                profile_diagnostic(&err)
-            )
-        })?;
-        profile.into_builder()
-    } else {
-        table.try_into().map_err(|err| {
-            format!(
-                "cannot load profile {}: {}",
-                path.display(),
-                profile_diagnostic(&err)
-            )
-        })?
-    };
-    Ok(Profile {
-        builder,
-        stack,
-        format,
-    })
 }
 
 /// Deletes the provisioned rootfs or the overlay upper at `dest`, under the
