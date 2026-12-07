@@ -3,7 +3,9 @@
 //! their `-rule` forms, `--seccomp-errno`'s answers, and how the result joins
 //! the policy a profile or the curated roster sets.
 
-use ferroday_cage::{SeccompArg, SeccompArgLen, SeccompCompare, SeccompPolicy, SeccompRules};
+use ferroday_cage::{
+    SeccompArg, SeccompArgLen, SeccompCompare, SeccompCompareError, SeccompPolicy, SeccompRules,
+};
 
 /// Parses a `--seccomp` value, which selects the curated posture.
 pub(super) fn parse_seccomp(value: &str, curated: &mut bool) -> Result<(), String> {
@@ -105,13 +107,8 @@ fn parse_seccomp_condition(flag: &str, clause: &str) -> Result<SeccompArg, Strin
                 index = Some(parsed);
             }
             "len" => {
-                len = Some(match raw {
-                    "dword" => SeccompArgLen::Dword,
-                    "qword" => SeccompArgLen::Qword,
-                    other => {
-                        return Err(format!("{flag}: len must be dword or qword, not {other:?}"));
-                    }
-                });
+                let parsed = raw.parse::<SeccompArgLen>();
+                len = Some(parsed.map_err(|refusal| format!("{flag}: {refusal}"))?);
             }
             "op" => op = Some(raw.to_string()),
             "value" => value = Some(parse_u64_literal(flag, "value", raw)?),
@@ -125,31 +122,15 @@ fn parse_seccomp_condition(flag: &str, clause: &str) -> Result<SeccompArg, Strin
     let op = op.ok_or_else(|| format!("{flag}: a condition needs op="))?;
     let value = value.ok_or_else(|| format!("{flag}: a condition needs value="))?;
 
-    // The mask belongs to masked-eq alone: required there, rejected elsewhere,
-    // the same rule the profile applies.
-    let compare = match op.as_str() {
-        "masked-eq" => SeccompCompare::MaskedEq(
-            mask.ok_or_else(|| format!("{flag}: op=masked-eq needs mask="))?,
-        ),
-        simple => {
-            if mask.is_some() {
-                return Err(format!("{flag}: mask= is only valid with op=masked-eq"));
-            }
-            match simple {
-                "eq" => SeccompCompare::Eq,
-                "ne" => SeccompCompare::Ne,
-                "ge" => SeccompCompare::Ge,
-                "gt" => SeccompCompare::Gt,
-                "le" => SeccompCompare::Le,
-                "lt" => SeccompCompare::Lt,
-                other => {
-                    return Err(format!(
-                        "{flag}: op must be eq, ne, ge, gt, le, lt, or masked-eq, not {other:?}"
-                    ));
-                }
-            }
+    // The library's reading, which a profile's condition shares. A mask
+    // refusal names the flag's own keys.
+    let compare = SeccompCompare::named(&op, mask).map_err(|refusal| match refusal {
+        SeccompCompareError::MaskMissing => format!("{flag}: op=masked-eq needs mask="),
+        SeccompCompareError::MaskUnwanted => {
+            format!("{flag}: mask= is only valid with op=masked-eq")
         }
-    };
+        other => format!("{flag}: {other}"),
+    })?;
 
     Ok(SeccompArg::new(index, len, compare, value))
 }
@@ -414,12 +395,19 @@ mod tests {
         let refused = |rule: &str| parse_seccomp_rule("--seccomp-deny-rule", rule).unwrap_err();
         assert_eq!(
             refused("ioctl arg=1 len=Dword op=eq value=1"),
-            "--seccomp-deny-rule: len must be dword or qword, not \"Dword\""
+            "--seccomp-deny-rule: unknown argument width \"Dword\", expected one of dword, qword"
         );
-        assert_eq!(
-            refused("ioctl arg=1 len=dword op=EQ value=1"),
-            "--seccomp-deny-rule: op must be eq, ne, ge, gt, le, lt, or masked-eq, not \"EQ\""
-        );
+        // An unknown comparison is refused for its name, a mask or none.
+        for rule in [
+            "ioctl arg=1 len=dword op=EQ value=1",
+            "ioctl arg=1 len=dword op=EQ value=1 mask=3",
+        ] {
+            assert_eq!(
+                refused(rule),
+                "--seccomp-deny-rule: unknown comparison \"EQ\", expected one of eq, ne, ge, \
+                 gt, le, lt, masked-eq"
+            );
+        }
         assert_eq!(
             refused("clone arg=0 len=qword op=masked-eq value=0"),
             "--seccomp-deny-rule: op=masked-eq needs mask="
@@ -441,7 +429,7 @@ mod tests {
             ("clone arg=0 len=qword op=masked-eq value=0", "mask"), // masked-eq needs mask
             ("ioctl arg=9 len=dword op=eq value=1", "0 through 5"), // bad index
             ("ioctl arg=1 len=word op=eq value=1", "dword"), // bad width
-            ("ioctl arg=1 len=dword op=lol value=1", "op must be"), // bad op
+            ("ioctl arg=1 len=dword op=lol value=1", "unknown comparison"), // bad op
             ("ioctl arg=1 len=dword op=eq value=xyz", "number"), // bad value
             ("ioctl arg=1 len=dword eq value=1", "key=value"), // bare token
             (

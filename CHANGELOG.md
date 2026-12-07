@@ -1017,6 +1017,12 @@ consumer upgrading can skip it.
 - `fcage --rlimit` refuses an unknown resource as `unknown resource "NAME",
   expected one of address-space, ...`, the library's `ParseResourceError`,
   where it gave serde's `unknown variant` message (`ferroday-cage-cli`).
+- `fcage --seccomp-allow-rule` and `--seccomp-deny-rule` refuse an unknown
+  `len=` or `op=` in the library's words, `unknown argument width "NAME",
+  expected one of dword, qword` and `unknown comparison "NAME", expected one
+  of eq, ne, ge, gt, le, lt, masked-eq`, and refuse an unknown `op=` for its
+  name where it comes with a `mask=`, where they refused the mask
+  (`ferroday-cage-cli`).
 
 ### Fixed
 
