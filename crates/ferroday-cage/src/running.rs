@@ -1,16 +1,12 @@
 //! The running-sandbox handle: wait, deadline, terminate, kill.
 
-use std::ffi::OsStr;
 use std::fmt;
 use std::net::{SocketAddr, TcpListener};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, epoll};
-use rustix::fs::{FlockOperation, Stat};
 use rustix::io::Errno;
 use rustix::net::SendFlags;
 use rustix::process;
@@ -22,12 +18,12 @@ use crate::error::{ConfigError, Error, ListenRefusal, SetupStep};
 use crate::exec::Exec;
 use crate::mechanism::netns::{self, ListenFailure, Namespaces};
 use crate::mechanism::{
-    self, CONTROL_SIGNAL, CONTROL_TERMINATE, CreatedTarget, LaunchPlan, ManagedPlaceholders,
-    MountOp, STATUS_RECORD_LEN, wait_syscall_error,
+    self, CONTROL_SIGNAL, CONTROL_TERMINATE, CreatedTarget, LaunchPlan, STATUS_RECORD_LEN,
+    wait_syscall_error,
 };
 use crate::observer::{Collect, Observer, Output};
+use crate::placeholder::PlaceholderGuard;
 use crate::poll;
-use crate::provision::rooted::Rooted;
 use crate::status::{ExitStatus, ResourceUsage};
 use crate::terminal::{Pty, Terminal};
 
@@ -1404,203 +1400,6 @@ fn guarded<T>(
     spawned.inspect_err(|_| drop(PlaceholderGuard::new(plan, created, None)))
 }
 
-/// Removes the file-bind targets a launch created in the root, once the
-/// sandbox that bound onto them is gone.
-///
-/// A guard of its own, rather than a [`Drop`] on the handles that carry it,
-/// because a type implementing `Drop` keeps every borrow it holds live until
-/// the end of its scope. [`Running`] borrows the caller's observer, so a `Drop`
-/// there would stop a caller from reading its own observer after waiting — the
-/// ordinary way to collect captured output. The guard borrows nothing, so
-/// dropping it observes nothing.
-///
-/// What it removes is what the setup reported creating, and only once the
-/// supervisor has exited. A bind holds the name it was made over, not only the
-/// file: unlinking the name unmounts every mount on it, in every mount
-/// namespace, the sandbox's nested one included. Removed while the sandbox
-/// runs, a target would take the sandbox's bind with it: its
-/// `/etc/resolv.conf`, or a writable file bind whose later writes would land in
-/// the root instead. With a PID namespace the supervisor's exit is the whole
-/// sandbox's. Without one it is the command's, and a descendant that outlives
-/// the command is beyond the library's reach here as everywhere.
-///
-/// Two sandboxes on one root can share a target: the first creates it, and the
-/// second finds it already there. Each holds a shared lock on it, and a removal
-/// takes an exclusive one first, so the first's teardown leaves a target the
-/// second still holds; see [`remove_placeholder`]. That target then stays in
-/// the root for good, since the second did not create it and removes nothing
-/// it did not create. Without a PID namespace the second holds its lock only
-/// until its command executes, and from then on the first's teardown can
-/// unmount the second's bind.
-#[derive(Default)]
-pub(crate) struct PlaceholderGuard {
-    /// The targets the launch created and the caller side can name.
-    created: Vec<Placeholder>,
-    /// The supervisor, whose exit frees them; `None` where no process of the
-    /// launch is left.
-    supervisor: Option<OwnedFd>,
-}
-
-/// One target a launch created: where it is, which file it is, and whether
-/// creating it replaced an overlay whiteout that removing it puts back.
-struct Placeholder {
-    /// The writable layer it was created in, which [`path`](Self::path) is
-    /// relative to.
-    layer: PathBuf,
-    /// The path, relative to its layer.
-    path: PathBuf,
-    /// The created file's inode number; see [`CreatedTarget`].
-    ino: u64,
-    /// Whether the upper held a whiteout at the path before the launch.
-    whiteout: bool,
-}
-
-impl PlaceholderGuard {
-    /// The guard for the targets `created` reports of a launch of `plan`,
-    /// freed by the exit of `supervisor`, or at once where there is none.
-    pub(crate) fn new(
-        plan: &LaunchPlan,
-        created: &[CreatedTarget],
-        supervisor: Option<BorrowedFd<'_>>,
-    ) -> PlaceholderGuard {
-        PlaceholderGuard::of(&plan.managed_placeholders, &plan.ops, created, supervisor)
-    }
-
-    /// [`new`](Self::new), from the two parts of the plan it reads.
-    ///
-    /// A report names the mount op that created a target, and `managed` says
-    /// which of those the caller side can name in the root's writable layer: a
-    /// target under an earlier mount is that mount's, not the root's. A
-    /// supervisor whose pidfd cannot be duplicated cannot be watched, so its
-    /// targets are kept rather than removed early.
-    pub(crate) fn of(
-        managed: &ManagedPlaceholders,
-        ops: &[MountOp],
-        created: &[CreatedTarget],
-        supervisor: Option<BorrowedFd<'_>>,
-    ) -> PlaceholderGuard {
-        let supervisor = match supervisor.map(|fd| fd.try_clone_to_owned()) {
-            None => None,
-            Some(Ok(fd)) => Some(fd),
-            Some(Err(_)) => return PlaceholderGuard::default(),
-        };
-        let created = created
-            .iter()
-            .filter_map(|target| {
-                let file = ops.get(target.op)?.create_file.as_ref()?;
-                let file = Path::new(OsStr::from_bytes(file.to_bytes()));
-                let managed = managed
-                    .targets
-                    .iter()
-                    .find(|managed| managed.file == file)?;
-                Some(Placeholder {
-                    layer: managed.layer.clone(),
-                    path: managed.path.clone(),
-                    whiteout: managed.whiteout,
-                    ino: target.ino,
-                })
-            })
-            .collect();
-        PlaceholderGuard {
-            created,
-            supervisor,
-        }
-    }
-}
-
-impl Drop for PlaceholderGuard {
-    fn drop(&mut self) {
-        if self.created.is_empty() {
-            return;
-        }
-        if let Some(supervisor) = &self.supervisor
-            && !mechanism::has_exited(supervisor.as_fd())
-        {
-            return;
-        }
-        // One descriptor for each layer, which every path in it is resolved
-        // against; nothing here walks the host's own tree.
-        let mut layers: Vec<(&Path, Option<Rooted>)> = Vec::new();
-        for placeholder in &self.created {
-            let at = match layers
-                .iter()
-                .position(|(layer, _)| *layer == placeholder.layer)
-            {
-                Some(at) => at,
-                None => {
-                    let layer = placeholder.layer.as_path();
-                    layers.push((layer, Rooted::open(layer).ok()));
-                    layers.len() - 1
-                }
-            };
-            let Some(root) = &layers[at].1 else {
-                continue;
-            };
-            remove_placeholder(root, placeholder);
-            // A target created over an overlay whiteout replaced it; the
-            // whiteout goes back once the target is gone. A name still
-            // occupied, by a target that was not removed, refuses the
-            // whiteout, and is left as it is.
-            if placeholder.whiteout {
-                let _ = root.whiteout(&placeholder.path);
-            }
-        }
-    }
-}
-
-/// Removes one target the launch created in the root, if the name still holds
-/// the file it created and no other sandbox is bound onto it.
-///
-/// The path is relative to `root` and is resolved against it by [`Rooted`],
-/// with `openat2` and `RESOLVE_IN_ROOT` — the containment the sandbox stage
-/// gives every mount target, for the same reason. A root filesystem is entitled
-/// to hold an absolute symbolic link (`./etc -> /etc` in an unpacked tarball, an
-/// `/etc/resolv.conf` pointing into a resolver's runtime directory), and
-/// joining the two into one host path would have that link resolve against the
-/// *host's* root on this side of the fork, which is where the unlink would
-/// then land.
-///
-/// Only an empty regular file with the inode number the setup reported is
-/// removed.
-/// The target a launch creates is empty and stays that way: the bind covers it
-/// for the sandbox's whole life, and the mount is confined to the sandbox's own
-/// namespace, so nothing can write through it. Anything else at the name
-/// arrived from elsewhere and belongs to whoever put it there.
-///
-/// The file is opened and locked before it is removed. Every sandbox that binds
-/// onto a regular file holds a shared lock on it: the init for the sandbox's
-/// whole life, and, without a PID namespace, the command process only until it
-/// executes. On a root two sandboxes share, a target this launch created and
-/// the other then bound onto refuses the exclusive lock here while the other
-/// holds it, and stays in the root rather than unmounting the other's bind.
-///
-/// On an overlay the other sandbox's lock is on its overlay's own file, and the
-/// lock here, on the upper's, does not meet it: the file is removed from the
-/// upper. The other sandbox's bind stands on its overlay's entry, which that
-/// removal does not unmount, so it keeps the bind regardless.
-///
-/// Best-effort, like the teardown around it. A failure leaves a file the rootfs
-/// did not ship, which is untidy but not a failure of the launch itself.
-fn remove_placeholder(root: &Rooted, placeholder: &Placeholder) {
-    let ours = |stat: &Stat| Rooted::is_empty_file(stat) && stat.st_ino == placeholder.ino;
-    let Ok(file) = root.reader(&placeholder.path) else {
-        return;
-    };
-    match rustix::fs::fstat(&file) {
-        Ok(stat) if ours(&stat) => {}
-        _ => return,
-    }
-    // A lock on the target itself rather than a lock file, so not
-    // `provision::lock_exclusive`'s to take: it is only tried, through the
-    // descriptor whose inode was just checked, and a refusal is an answer.
-    #[expect(clippy::disallowed_methods)]
-    let unheld = rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive);
-    if unheld.is_err() {
-        return;
-    }
-    let _ = root.remove_if(&placeholder.path, ours);
-}
-
 /// A detached signaling handle for a running sandbox.
 ///
 /// Obtained from [`Running::kill_handle`]; owns duplicated channel ends, so
@@ -2172,114 +1971,31 @@ fn signal_error(errno: Errno) -> Error {
     }
 }
 
+/// Helpers the unit tests of a running sandbox, and of the placeholders its
+/// launch leaves, share: a pidfd standing in for a supervisor.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use std::os::fd::OwnedFd;
+
+    use rustix::process::{self, Pid, PidfdFlags};
+
+    /// A pidfd for `child`, a process this test started.
+    pub(crate) fn pidfd_of(child: &std::process::Child) -> OwnedFd {
+        let pid = Pid::from_raw(i32::try_from(child.id()).expect("a pid fits"))
+            .expect("a process id is not zero");
+        process::pidfd_open(pid, PidfdFlags::empty()).expect("a pidfd")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use ferroday_cage_testkit::fd::readable_by;
     use rustix::pipe::{PipeFlags, pipe_with};
     use rustix::process::{Pid, PidfdFlags};
 
+    use super::fixture::pidfd_of;
     use super::*;
-    use crate::mechanism::{ManagedTarget, MountAction};
     use crate::observer::Progress;
-    use crate::scratch::Scratch;
-
-    /// A pidfd for `child`, a process this test started.
-    fn pidfd_of(child: &std::process::Child) -> OwnedFd {
-        let pid = Pid::from_raw(i32::try_from(child.id()).expect("a pid fits"))
-            .expect("a process id is not zero");
-        process::pidfd_open(pid, PidfdFlags::empty()).expect("a pidfd")
-    }
-
-    #[test]
-    fn a_placeholder_goes_once_its_sandbox_is_gone_and_no_other_holds_it() {
-        // Unlinking a name unmounts every bind onto it, in every mount
-        // namespace, so a target goes only once the supervisor has exited and
-        // no other sandbox holds the shared lock a bind onto it takes, and only
-        // while the name still holds the file the launch created.
-        let dir = Scratch::new("placeholder-guard");
-        std::fs::create_dir(dir.join("etc")).expect("the scratch tree is writable");
-        let target = dir.join("etc/target");
-        let managed = ManagedPlaceholders {
-            targets: vec![ManagedTarget {
-                file: PathBuf::from("etc/target"),
-                layer: dir.path().to_path_buf(),
-                path: PathBuf::from("etc/target"),
-                whiteout: false,
-            }],
-        };
-        let ops = [MountOp {
-            dirs: Vec::new(),
-            create_file: Some(c"etc/target".to_owned()),
-            action: MountAction::Bind {
-                source: c"/etc/hostname".to_owned(),
-                target: c"etc/target".to_owned(),
-                read_only: true,
-            },
-        }];
-        let created_now = |path: &std::path::Path| {
-            let file = rustix::fs::stat(path).expect("the target exists");
-            [CreatedTarget {
-                op: 0,
-                ino: file.st_ino,
-            }]
-        };
-        std::fs::write(&target, b"").expect("the target is creatable");
-        let created = created_now(&target);
-
-        // The supervisor still runs.
-        let mut supervisor = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .expect("a process to stand for the supervisor");
-        let pidfd = pidfd_of(&supervisor);
-        drop(PlaceholderGuard::of(
-            &managed,
-            &ops,
-            &created,
-            Some(pidfd.as_fd()),
-        ));
-        assert!(target.exists(), "removed while the supervisor ran");
-
-        // The supervisor is gone, and another sandbox is bound onto the target.
-        supervisor.kill().expect("the stand-in is killed");
-        supervisor.wait().expect("the stand-in is reaped");
-        let other = std::fs::File::open(&target).expect("the target opens");
-        // The shared lock a sandbox bound onto the target holds, which is
-        // what is under test rather than a lock file.
-        #[expect(clippy::disallowed_methods)]
-        let shared = rustix::fs::flock(&other, FlockOperation::LockShared);
-        shared.expect("the lock is taken");
-        drop(PlaceholderGuard::of(
-            &managed,
-            &ops,
-            &created,
-            Some(pidfd.as_fd()),
-        ));
-        assert!(target.exists(), "removed while another sandbox held it");
-        drop(other);
-
-        // Another file has taken the name: created before the old one went, so
-        // it cannot reuse its inode.
-        std::fs::write(dir.join("etc/replacement"), b"").expect("the scratch tree is writable");
-        std::fs::rename(dir.join("etc/replacement"), &target).expect("the rename succeeds");
-        drop(PlaceholderGuard::of(
-            &managed,
-            &ops,
-            &created,
-            Some(pidfd.as_fd()),
-        ));
-        assert!(target.exists(), "removed a file the launch did not create");
-
-        // The file the launch created, its sandbox gone and nobody holding it.
-        let created = created_now(&target);
-        drop(PlaceholderGuard::of(
-            &managed,
-            &ops,
-            &created,
-            Some(pidfd.as_fd()),
-        ));
-        assert!(!target.exists(), "the launch's own target was left behind");
-    }
 
     /// How many clock ticks a wait may use over the window below while it
     /// blocks. A spinning wait uses the whole window, a hundred and more.

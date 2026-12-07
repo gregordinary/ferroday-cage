@@ -2981,7 +2981,7 @@ fn a_target_created_over_a_whiteout_puts_the_whiteout_back() {
             .expect("the bind creates its target"),
         ino: file.st_ino,
     }];
-    drop(crate::running::PlaceholderGuard::of(
+    drop(crate::placeholder::PlaceholderGuard::of(
         &placeholders,
         &lowering.ops,
         &created,
