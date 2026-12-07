@@ -2,8 +2,11 @@
 //! build, its standard streams, a terminal or a session to serve, the
 //! network stack beside it, and the wait for its end.
 
+mod pending;
 mod resolved;
 mod start;
+
+pub(crate) use pending::DNS_PORT;
 
 use std::ffi::OsString;
 use std::net::SocketAddr;
@@ -14,16 +17,17 @@ use std::time::Duration;
 use ferroday_cage::provision::Provisioned;
 use ferroday_cage::relay::Signals;
 use ferroday_cage::{
-    Cage, CageBuilder, Error, ErrorChain, NetStack, NetStackBuilder, NetStackError, NetStackHandle,
-    Network, Overlay, Pending, Restriction, RestrictionBuilder,
+    Cage, CageBuilder, Error, ErrorChain, NetStack, NetStackBuilder, Network, Overlay, Restriction,
+    RestrictionBuilder,
 };
 
 use crate::args::{CapsChoice, Joining, Options, compose_seccomp};
 use crate::events::{EndReason, Event};
-use crate::exit::{Diagnostic, Failure, conclude, fail, finish, settle, settled_code, usage_error};
+use crate::exit::{Diagnostic, Failure, conclude, fail, finish, usage_error};
 use crate::profile::{Profile, ProfileFormat, load_profile};
 use crate::provisioning::{provision, provisioner};
 use crate::{forward, netstack, output, session, streams, terminal};
+use pending::{Beside, name_the_stacks_nameserver, netstack_builder, run_pending};
 use resolved::{Around, print_resolved_inputs};
 use start::{
     CAGE_STREAMS, RESTRICTION_STREAMS, judge_streams, route_streams, run_on_a_terminal, start,
@@ -704,293 +708,6 @@ fn passed_term(base_env: bool, named: bool, host: Option<OsString>) -> Option<Os
     host.filter(|_| base_env && !named)
 }
 
-/// Composes the native network stack a `--netstack` run attaches: the
-/// `--netstack-*` flags over `base`, the stack a profile's `[netstack]` table
-/// configures or the library's defaults.
-///
-/// As every flag composes with a profile, the rules, the loopback ports and the
-/// publications extend the table's lists, and each other flag replaces the
-/// setting it names.
-fn netstack_builder(options: &Options, base: NetStackBuilder) -> NetStackBuilder {
-    let mut stack = base;
-    if let Some(enabled) = options.netstack_ipv4 {
-        stack = stack.ipv4(enabled);
-    }
-    if let Some(enabled) = options.netstack_ipv6 {
-        stack = stack.ipv6(enabled);
-    }
-    if let Some(enabled) = options.netstack_host_loopback {
-        stack = stack.host_loopback(enabled);
-    }
-    if let Some(enabled) = options.netstack_nameserver {
-        stack = stack.nameserver(enabled);
-    }
-    if let Some(upstream) = options.netstack_upstream {
-        stack = stack.upstream(upstream);
-    }
-    for port in &options.netstack_host_ports {
-        stack = stack.host_loopback_port(*port);
-    }
-    for (host, guest_port) in &options.netstack_publish {
-        stack = stack.publish(*host, *guest_port);
-    }
-    for rule in &options.netstack_allow {
-        stack = stack.allow(rule.clone());
-    }
-    for rule in &options.netstack_deny {
-        stack = stack.deny(rule.clone());
-    }
-    if let Some((network, prefix_len)) = options.netstack_cidr {
-        stack = stack.ipv4_cidr(network, prefix_len);
-    }
-    if let Some((network, prefix_len)) = options.netstack_cidr6 {
-        stack = stack.ipv6_cidr(network, prefix_len);
-    }
-    if let Some(name) = &options.netstack_interface {
-        stack = stack.interface(name);
-    }
-    if let Some(mtu) = options.netstack_mtu {
-        stack = stack.mtu(mtu);
-    }
-    stack
-}
-
-/// Builds and runs a sandbox held at the pending seam: build, hold the command,
-/// attach the native network stack and make the `--forward-loopback`
-/// listeners, then release it, so the network and the listeners are up before
-/// the command's first instruction.
-///
-/// `shown` is which of the stack's reports the run writes, where it writes any.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the parts of one launch, each a field of `Launch`, which hands them over whole"
-)]
-fn run_pending(
-    builder: CageBuilder,
-    stack: Option<NetStack>,
-    shown: Option<netstack::Shown>,
-    publications: &[(SocketAddr, u16)],
-    forwards: Vec<(SocketAddr, forward::Target)>,
-    terminal: bool,
-    timeout: Option<Duration>,
-    kill_after: Duration,
-    relay: streams::StreamRelay,
-) -> ExitCode {
-    // Blocked before the stack's own thread and the forwards' exist, so those
-    // threads inherit the mask and no process-directed signal can be delivered
-    // behind the relay's back. Nothing is allocated for a run without a
-    // terminal.
-    let signals = if terminal {
-        match terminal::HeldSignals::install() {
-            Ok(signals) => Some(signals),
-            Err(error) => return finish(relay, Err(error.into())),
-        }
-    } else {
-        None
-    };
-    // Hold the command at the gate, attach the stack to the sandbox's
-    // namespace and make the listeners on its loopback, then release the
-    // command. A failure drops the pending launch, which tears the sandbox
-    // down.
-    //
-    // With a terminal, the primary comes back here rather than out of
-    // `proceed`: the sandbox allocates the pseudoterminal and sends its primary
-    // before the command reaches the gate, so the stack is attached with the
-    // primary already in hand.
-    let held = start(builder, |cage| {
-        if terminal {
-            cage.spawn_pending_terminal(&terminal::terminal_for_caller())
-                .map(|(pending, pty)| (pending, Some(pty)))
-        } else {
-            cage.spawn_pending().map(|pending| (pending, None))
-        }
-    });
-    let (pending, pty) = match held {
-        Ok(held) => held,
-        Err(failure) => return finish(relay, Err(failure)),
-    };
-    let handle = match stack.map(|stack| stack.attach(&pending)).transpose() {
-        Ok(handle) => handle,
-        Err(error) => return finish(relay, Err(Failure::Fcage(error.into()))),
-    };
-    let mut beside = Beside {
-        handle,
-        ..Beside::default()
-    };
-    if let Err(failure) = beside.start_forwards_and_reports(&pending, forwards, shown) {
-        drop(pending);
-        let _ = beside.stop();
-        return finish(relay, Err(failure));
-    }
-    // A publication that left the port to the kernel is useless until the
-    // caller knows which one it got, so standard error says that one; an event
-    // stream says every one. Said before the command is released, and before a
-    // terminal session takes the caller's terminal into raw mode. A reader
-    // that has gone is told nothing, so the command is not released: dropping
-    // the pending launch tears the sandbox down, and the stack stops with it.
-    let published = beside
-        .handle
-        .as_ref()
-        .map_or_else(Vec::new, |handle| handle.published().to_vec());
-    for ((requested, guest_port), bound) in publications.iter().zip(published) {
-        if output::say_event(&Event::published(*guest_port, bound, requested.port() == 0)).is_err()
-        {
-            drop(pending);
-            // A stack that does not stop cleanly has nowhere left to say so.
-            let _ = beside.stop();
-            return finish(relay, Err(Failure::ReaderGone));
-        }
-    }
-    let running = match pending.proceed() {
-        Ok(running) => running,
-        Err(error) => {
-            let _ = beside.stop();
-            return finish(relay, Err(error.into()));
-        }
-    };
-
-    // The relay when a terminal was allocated, the plain wait otherwise. Both
-    // return the same outcome; only the driving differs.
-    let outcome = supervise(running, |running| match (pty, signals) {
-        (Some(pty), Some(signals)) => {
-            terminal::relay(running, pty, signals, timeout, kill_after).map_err(Failure::from)
-        }
-        _ => wait_with_deadline(running, timeout, kill_after).map_err(Failure::from),
-    });
-    let stopped = beside.stop();
-    let undelivered = settle(relay);
-    // Printed after the stream relays have delivered the command's output, so
-    // it lands after that output, and after the terminal relay has restored the
-    // caller's terminal, so it is not stair-stepped.
-    if let Err(error) = stopped {
-        output::report(format_args!(
-            "fcage: the network stack did not stop cleanly: {}",
-            ErrorChain::new(&error)
-        ));
-    }
-    settled_code(outcome, &undelivered)
-}
-
-/// What a run held at the pending seam starts beside the sandbox: the native
-/// network stack, the forwards, and the threads that write their reports.
-#[derive(Default)]
-struct Beside {
-    /// The attached stack.
-    handle: Option<NetStackHandle>,
-    /// The `--forward-loopback` forwards.
-    forwards: Option<forward::Forwards>,
-    /// The thread handing on the stack's reports, where the run writes any.
-    stack_reports: Option<netstack::StackReports>,
-    /// The thread every report of the run's goes through to standard error,
-    /// where the run writes any.
-    reports: Option<output::Reports>,
-}
-
-impl Beside {
-    /// Starts the forwards `wanted` names and the reporting the run asks for:
-    /// the stack's reports `shown` selects, and the thread both write through.
-    ///
-    /// A failure is the run's, and leaves what had started for
-    /// [`stop`](Self::stop).
-    fn start_forwards_and_reports(
-        &mut self,
-        pending: &Pending<'_>,
-        wanted: Vec<(SocketAddr, forward::Target)>,
-        shown: Option<netstack::Shown>,
-    ) -> Result<(), Failure> {
-        let shown = shown.filter(|_| self.handle.is_some());
-        if wanted.is_empty() && shown.is_none() {
-            return Ok(());
-        }
-        let reporter = self.reporter()?;
-        if let (Some(shown), Some(handle)) = (shown, self.handle.as_mut()) {
-            let taken = handle
-                .take_reports()
-                .expect("a handle just attached still holds its reports");
-            let started =
-                netstack::StackReports::start(taken, shown, reporter.clone()).map_err(|err| {
-                    Failure::Fcage(
-                        format!(
-                            "starting the thread that writes the network stack's reports: {}",
-                            ErrorChain::new(&err)
-                        )
-                        .into(),
-                    )
-                })?;
-            self.stack_reports = Some(started);
-        }
-        if !wanted.is_empty() {
-            self.forwards = Some(forward::Forwards::start(pending, wanted, &reporter)?);
-        }
-        Ok(())
-    }
-
-    /// A reporter writing through the run's reports thread, which this starts
-    /// where nothing has yet.
-    fn reporter(&mut self) -> Result<output::Reporter, Failure> {
-        if let Some(reports) = &self.reports {
-            return Ok(reports.reporter());
-        }
-        let reports = output::Reports::start().map_err(|err| {
-            Failure::Fcage(
-                format!(
-                    "starting the thread that writes the run's reports: {}",
-                    ErrorChain::new(&err)
-                )
-                .into(),
-            )
-        })?;
-        Ok(self.reports.insert(reports).reporter())
-    }
-
-    /// Stops what started, once the sandbox is gone or was never released: the
-    /// forwards first, since nothing reaches their listeners without the
-    /// sandbox, then the stack, and then the reports, once every report of
-    /// both is written. So `fcage`'s own last lines follow them.
-    ///
-    /// A stack that does not stop cleanly is returned rather than reported: it
-    /// loses no data, so it is a warning rather than the run's outcome, for the
-    /// caller to print once the stream relays have delivered the command's
-    /// output.
-    fn stop(self) -> Result<(), NetStackError> {
-        if let Some(forwards) = self.forwards {
-            forwards.stop();
-        }
-        let stopped = self.handle.map(NetStackHandle::stop).transpose();
-        if let Some(stack_reports) = self.stack_reports {
-            stack_reports.finish();
-        }
-        if let Some(reports) = self.reports {
-            reports.finish();
-        }
-        stopped.map(|_| ())
-    }
-}
-
-/// Names the native stack's nameserver in the sandbox's `resolv.conf`, so the
-/// sandbox resolves through the stack.
-///
-/// Nothing is named where the run opts out of the managed `resolv.conf`, names
-/// nameservers of its own, or mounts something of its own at the file.
-/// `--no-managed-mounts` opts out as surely as `--no-resolv-conf` does: its
-/// promise is that the sandbox carries exactly the mounts the command line
-/// names, and this would be one it does not. The builder is asked rather than
-/// the flags, so a profile setting either toggle, or naming nameservers,
-/// governs this as the matching flag does; all of them are applied first. A
-/// stack whose nameserver is off names none, and the sandbox keeps the
-/// `resolv.conf` its root ships.
-fn name_the_stacks_nameserver(builder: CageBuilder, stack: &NetStack) -> CageBuilder {
-    if builder.get_nameservers().is_empty() && builder.get_resolv_conf() {
-        builder.nameservers(stack.nameservers())
-    } else {
-        builder
-    }
-}
-
-/// The port a `resolv.conf` nameserver is queried on: `resolv.conf` names no
-/// port, and the resolver always asks 53.
-pub(crate) const DNS_PORT: u16 = 53;
-
 /// Builds and runs a restriction — the --restrict mode — mapping the outcome
 /// onto the exit status exactly as the sandbox path does.
 fn run_restricted(mut options: Options) -> ExitCode {
@@ -1173,25 +890,14 @@ fn withhold_from_restricted_command() -> Result<(), ExitCode> {
 /// share: the stack the `--netstack-*` flags compose.
 #[cfg(test)]
 pub(crate) mod fixture {
-    use ferroday_cage::{NetStack, NetStackError};
-
-    use super::netstack_builder;
-    use crate::args::Options;
-
-    /// The stack the `--netstack-*` flags in `options` compose with no
-    /// profile beneath them.
-    pub(crate) fn flags_stack(options: &Options) -> Result<NetStack, NetStackError> {
-        netstack_builder(options, NetStack::builder()).build()
-    }
+    pub(crate) use super::pending::fixture::flags_stack;
 }
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
     use ferroday_cage::{DestinationRule, SeccompRules};
 
-    use super::fixture::flags_stack;
     use super::*;
     use crate::args::fixture::{
         is_flag, parse_error, parse_run, restriction_flags_given, rules_of, run_options, sysno,
@@ -1382,47 +1088,6 @@ mod tests {
         let launch = prepared(&["--profile", profile]);
         assert!(launch.stack.is_none());
         assert!(launch.publications.is_empty());
-    }
-
-    #[test]
-    fn each_netstack_toggle_turns_a_profile_s_setting_either_way() {
-        let compose = |base: NetStackBuilder, flags: &[&str]| {
-            let line: Vec<&str> = ["--rootfs", "/r", "--netstack"]
-                .iter()
-                .chain(flags)
-                .chain(&["/bin/true"])
-                .copied()
-                .collect();
-            netstack_builder(&parse_run(&line).expect("a valid command line"), base)
-        };
-        let off = || {
-            NetStack::builder()
-                .ipv4(false)
-                .ipv6(false)
-                .nameserver(false)
-        };
-        let on = compose(
-            off(),
-            &[
-                "--netstack-ipv4",
-                "--netstack-ipv6",
-                "--netstack-nameserver",
-            ],
-        );
-        assert!(on.get_ipv4() && on.get_ipv6() && on.get_nameserver());
-        let mapped = NetStack::builder().host_loopback(true);
-        assert!(!compose(mapped, &["--netstack-no-host-loopback"]).get_host_loopback());
-        // The last of a pair is the one that holds, as for every toggle.
-        let last = compose(
-            NetStack::builder(),
-            &["--netstack-no-nameserver", "--netstack-nameserver"],
-        );
-        assert!(last.get_nameserver());
-        let last = compose(
-            NetStack::builder(),
-            &["--netstack-ipv4", "--netstack-no-ipv4"],
-        );
-        assert!(!last.get_ipv4());
     }
 
     #[test]
@@ -1627,91 +1292,6 @@ mod tests {
             "--netstack",
             "/bin/true"
         ]));
-    }
-
-    #[test]
-    fn every_netstack_setting_the_library_offers_has_a_flag_that_reaches_it() {
-        // The stack the flags describe is composed by `netstack_builder`, so
-        // reading its settings back is what proves a flag reaches the builder
-        // rather than only reaching `Options`.
-        let options = parse_run(&[
-            "--rootfs",
-            "/r",
-            "--netstack",
-            "--netstack-cidr",
-            "192.168.5.0/24",
-            "--netstack-cidr6",
-            "fd11:2233::/64",
-            "--netstack-no-ipv6",
-            "--netstack-interface",
-            "eth9",
-            "--netstack-mtu",
-            "1400",
-            "/bin/true",
-        ])
-        .expect("a valid command line");
-        assert_eq!(
-            options.netstack_cidr6,
-            Some(("fd11:2233::".parse::<Ipv6Addr>().unwrap(), 64))
-        );
-        let composed = netstack_builder(&options, NetStack::builder());
-        assert_eq!(
-            composed.get_ipv4_cidr(),
-            (Ipv4Addr::new(192, 168, 5, 0), 24)
-        );
-        assert_eq!(
-            composed.get_ipv6_cidr(),
-            ("fd11:2233::".parse::<Ipv6Addr>().unwrap(), 64)
-        );
-        assert!(composed.get_ipv4());
-        assert!(!composed.get_ipv6());
-        assert_eq!(composed.get_interface(), "eth9");
-        assert_eq!(composed.get_mtu(), 1400);
-        composed.build().expect("the settings compose a stack");
-
-        // Both protocols off is the one combination the flags can name and the
-        // stack has no answer for, and it is the library that says so.
-        let neither = parse_run(&[
-            "--rootfs",
-            "/r",
-            "--netstack",
-            "--netstack-no-ipv4",
-            "--netstack-no-ipv6",
-            "/bin/true",
-        ])
-        .expect("a valid command line");
-        assert!(flags_stack(&neither).is_err());
-    }
-
-    #[test]
-    fn netstack_names_the_stacks_nameserver_unless_the_run_says_otherwise() {
-        let stack = NetStack::default();
-        let named = |builder: CageBuilder| {
-            name_the_stacks_nameserver(builder, &stack)
-                .get_nameservers()
-                .to_vec()
-        };
-        let base = || Cage::builder().rootfs("/r").command("/bin/true");
-        assert_eq!(named(base()), stack.nameservers());
-        assert_eq!(
-            named(Cage::builder().host_rootfs().command("/bin/true")),
-            stack.nameservers(),
-            "the host's own root takes the file too",
-        );
-        assert!(named(base().resolv_conf(false)).is_empty());
-        assert!(named(base().managed_mounts(false)).is_empty());
-        assert!(named(base().bind_ro("/etc/hosts", "/etc/resolv.conf")).is_empty());
-        let own = [IpAddr::from([192, 0, 2, 53])];
-        assert_eq!(named(base().nameservers(own)), own, "the run's own stand");
-        let off = NetStack::builder()
-            .nameserver(false)
-            .build()
-            .expect("a stack without a nameserver");
-        assert!(
-            name_the_stacks_nameserver(base(), &off)
-                .get_nameservers()
-                .is_empty()
-        );
     }
 
     #[test]
