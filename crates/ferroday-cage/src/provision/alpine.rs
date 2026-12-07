@@ -40,6 +40,7 @@
 
 mod apk;
 mod arch;
+mod archive;
 mod base;
 mod base64;
 mod bootstrap;
@@ -68,7 +69,6 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fmt;
-use std::fs::File;
 use std::io::Seek as _;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -78,7 +78,7 @@ use ferrata::record::Record;
 use ferrotape::{Entry, EntryKind};
 
 use super::cache;
-use super::digest::{self, Algorithm, Digest};
+use super::digest;
 use super::error::ProvisionError;
 use super::extract::{Cancelled, Extraction, Placement};
 use super::identity::Ownership;
@@ -88,11 +88,14 @@ use super::overlay::{AncestorLink, Merged, merged_lookup};
 use super::rooted::Rooted;
 use super::tar::TarReader;
 use super::{
-    Available, BuildLayer, Delegate, Fetch, Fetched, HttpFetch, PackageCache, ProvisionRequest,
-    Provisioner, compose_mirrors, fetch_first, mirror_url, settings,
+    Available, BuildLayer, Delegate, Fetch, HttpFetch, PackageCache, ProvisionRequest, Provisioner,
+    compose_mirrors, settings,
 };
 use crate::{IdMapper, IdentityMap};
 use arch::preflight_foreign;
+#[cfg(any(test, fuzzing))]
+use archive::MAX_CONTROL_SEGMENT;
+use archive::{Acquired, IndexSlot, acquire, index_slots, read_acquired, read_index};
 use base::Base;
 use bootstrap::{Declared, Laid, ScriptSubject};
 use index::Index;
@@ -135,23 +138,6 @@ fn apk_tools_of(index: &Index) -> (Option<String>, bool) {
 /// The default mirror: the Alpine content-delivery front end.
 const DEFAULT_MIRROR: &str = "http://dl-cdn.alpinelinux.org/alpine";
 
-/// The ceiling on an index as it arrives, compressed.
-///
-/// Nothing in an apk repository declares an index's size — there is no signed
-/// release above it to record one — so this is the layer's own number rather
-/// than an archive's, stated through [`FetchRequest::sized`] as every bound on
-/// a fetch is. Alpine's largest published index is `edge/community/x86_64` at around 2.5 MB,
-/// so this is generous by a factor of twenty-five and still the reason a hostile
-/// mirror cannot stream forever.
-const MAX_INDEX_FETCH: u64 = 64 * 1024 * 1024;
-
-/// The ceiling on an index's records, decompressed.
-///
-/// The bound the fetch ceiling above cannot give: gzip is a compression format,
-/// so 2.5 MB on the wire can be gigabytes in hand. Alpine's largest index
-/// decompresses to around 11 MB today.
-const MAX_INDEX_RECORDS: u64 = 128 * 1024 * 1024;
-
 /// The suffix a run-owned package cache takes on the tree it is building.
 const APK_CACHE: &str = ".fcage-apks";
 
@@ -162,15 +148,6 @@ const APK_CACHE: &str = ".fcage-apks";
 /// and what the published minirootfs unpacks to. Stating it keeps the published
 /// directory independent of the caller's umask.
 const ROOTFS_ROOT_MODE: u32 = 0o755;
-
-/// The ceiling on a package's control segment, decompressed and compressed
-/// alike.
-///
-/// `.PKGINFO` and a handful of shell scripts: the largest across the
-/// `alpine-base` closure is 11 KB, from a kilobyte and a half on the wire. The
-/// bound is here because gzip is a compression format and this segment is read
-/// before anything about the package has been authenticated.
-const MAX_CONTROL_SEGMENT: u64 = 16 * 1024 * 1024;
 
 /// An Alpine userland provisioner.
 ///
@@ -1125,39 +1102,6 @@ impl AlpineBuilder {
     }
 }
 
-/// One slot of the index walk: which repository publishes it, and what it
-/// publishes there.
-struct IndexSlot<'a> {
-    /// Which of the configured repositories serves it, as an index into them.
-    origin: usize,
-    /// The release, as that repository requested it.
-    release: &'a str,
-    /// The component published there, or `None` for a repository that publishes
-    /// none — the `<release>/<architecture>` layout.
-    component: Option<&'a str>,
-}
-
-/// The index slots a configuration publishes, in the order they are read.
-///
-/// The slots are the walk [`Alpine::read_indexes`] makes — every repository, and
-/// within it every component it publishes — so slot *i* of a plan is the one
-/// described at *i* here. The correspondence is positional, which is what
-/// [`validate_plan`] holds a caller-supplied plan to and what lets a package
-/// reach the mirror list it is fetched over.
-fn index_slots<'a>(repositories: &'a [Repository], architecture: &str) -> Vec<IndexSlot<'a>> {
-    let mut slots = Vec::new();
-    for (origin, repository) in repositories.iter().enumerate() {
-        for (component, _) in repository.indexes(architecture) {
-            slots.push(IndexSlot {
-                origin,
-                release: repository.release(),
-                component,
-            });
-        }
-    }
-    slots
-}
-
 /// What must hold of a [`Plan`] used as a pin.
 ///
 /// A pin is read as constraints rather than as a manifest, so it needs less of
@@ -1292,123 +1236,6 @@ fn validate_plan(
     Ok(())
 }
 
-/// Fetches, verifies and parses one repository index.
-///
-/// `path` is mirror-relative, and the index comes from the first mirror that
-/// serves it ([`fetch_first`]). A mirror that serves something that does not
-/// verify is fatal rather than a reason to try the next, since what it served
-/// was answered for by the URL that was asked for.
-fn read_index(
-    fetcher: &mut dyn Fetch,
-    repository: &Repository,
-    component: Option<&str>,
-    path: &str,
-    architecture: &str,
-    observer: &mut dyn AlpineObserver,
-) -> Result<(Vec<Record>, ResolvedIndex), AlpineError> {
-    let Fetched { mirror, url, body } = fetch_first(
-        fetcher,
-        &repository.mirrors,
-        path,
-        MAX_INDEX_FETCH,
-        observer,
-        || AlpineError::Cancelled,
-    )?;
-    let (records, signed_by, description) = parse_index(&url, &body, repository, architecture)?;
-    Ok((
-        records,
-        ResolvedIndex {
-            mirror: mirror.to_string(),
-            release: repository.release().to_string(),
-            component: component.map(str::to_string),
-            // Over the container as it arrived, signature segment included, so
-            // the value names the exact bytes whose signature was checked.
-            sha256: Digest::of(Algorithm::Sha256, &body),
-            signed_by,
-            description,
-            // A record built from a live resolution has no document behind it,
-            // so there is nothing to carry. Qualified: this module's own
-            // `Carried` is the installed database's, a different question with
-            // the same name.
-            carried: super::document::Carried::new(),
-        },
-    ))
-}
-
-/// Verifies an index container, holds it to the release and the architecture
-/// it was fetched as, and reads the records it carries.
-///
-/// `url` names where it came from, for the errors.
-fn parse_index(
-    url: &str,
-    bytes: &[u8],
-    repository: &Repository,
-    architecture: &str,
-) -> Result<(Vec<Record>, String, Option<String>), AlpineError> {
-    let mut segments = apk::Segments::new(bytes);
-    // An index is the trust root: nothing above it vouches for it, so its own
-    // signature is what is verified, against this repository's keys and no
-    // other's.
-    let metadata = apk::read_metadata(
-        url,
-        &mut segments,
-        apk::Anchor::Signature(&repository.keys),
-        MAX_INDEX_RECORDS,
-    )?;
-    // Nothing in an index follows its records, and a trailing segment is
-    // covered by no digest the format defines, so it is a refusal rather than a
-    // curiosity.
-    if !segments
-        .at_end()
-        .map_err(|err| AlpineError::unreadable(url, "its end is unreadable", err))?
-    {
-        return Err(AlpineError::container(
-            url,
-            "a segment follows its records, which nothing signed accounts for",
-        ));
-    }
-    let records = metadata
-        .member("APKINDEX")
-        .ok_or_else(|| AlpineError::index(url, "its signed segment carries no APKINDEX member"))?;
-    // Whatever the repository chose to write there: Alpine writes `git
-    // describe` of the tree the index was built from, postmarketOS a timestamp,
-    // and the format defines neither. Alpine's is what binds the index to the
-    // release it was fetched as, since one key signs many releases; the record
-    // keeps what was written, on one line.
-    let description = metadata
-        .member("DESCRIPTION")
-        .and_then(|member| description_of(&member.data));
-    release::check(
-        url,
-        repository.release(),
-        &metadata.signed_by,
-        description.as_deref(),
-    )?;
-    let records = index::parse(url, &records.data)?;
-    if let Some(reason) = index::foreign_to(&records, architecture) {
-        return Err(AlpineError::index(url, reason));
-    }
-    Ok((records, metadata.signed_by, description))
-}
-
-/// An index's `DESCRIPTION` member as a plan records it, or `None` where it
-/// holds nothing but whitespace.
-///
-/// Each run of whitespace in it, a line break included, is one space, and none
-/// leads or trails. A plan document's field is one line, and a member of
-/// several lines would otherwise resolve and then make the plan impossible to
-/// write. `apk` prints the member as it stands where it reports an index it
-/// read, and records it nowhere in the root, so this is the only record of it
-/// there is. No index Alpine or postmarketOS publishes describes itself in
-/// more than one line; a repository of the caller's own may.
-fn description_of(member: &[u8]) -> Option<String> {
-    let description = String::from_utf8_lossy(member)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!description.is_empty()).then_some(description)
-}
-
 layer_observer! {
     observer: AlpineObserver,
     event: AlpineEvent,
@@ -1500,35 +1327,6 @@ impl Observed<'_> {
     pub fn stage_layer(&mut self, upper: impl AsRef<Path>) -> Result<BuildLayer, ProvisionError> {
         self.alpine.stage_layer_reporting(upper.as_ref(), self.sink)
     }
-}
-
-/// One package the cache holds as the plan names it, waiting to be laid down.
-///
-/// What [`read_acquired`] found, without the descriptor it read: [`lay_down`]
-/// opens the entry again and checks it again before it extracts anything from
-/// it. A descriptor held per package from the cache pass to the extraction
-/// would hold a closure's worth at once, and a closure of a thousand packages,
-/// which a postmarketOS image reaches, is past the soft limit of 1024 open files
-/// a process commonly starts with.
-#[derive(Debug)]
-struct Acquired {
-    /// The plan entry it answers, which is where its name, version and
-    /// architecture are checked against what arrived.
-    planned: PlannedPackage,
-    /// What the container says about itself, and where its file tree begins.
-    package: apk::Package,
-    /// The package's entry in the cache, which the extraction opens again and
-    /// the errors name.
-    path: PathBuf,
-    /// The size the record states as `S:`: the index's, which the plan
-    /// records, or the file's length where the index stated none.
-    ///
-    /// The index's rather than the file's because the two can differ for the
-    /// one package. The signature segment is covered by no digest, so a mirror
-    /// can serve another signature over the same control and data segments,
-    /// and the package still answers the plan. Recording the index's, a root
-    /// built twice from one plan records one size whichever mirror served it.
-    size: u64,
 }
 
 /// What must hold before anything is downloaded.
@@ -1762,197 +1560,6 @@ fn joined<T: Clone + PartialEq>(carried: &[T], mine: impl IntoIterator<Item = T>
         }
     }
     all
-}
-
-/// Fetches every package the plan names into the cache and verifies it there.
-///
-/// A cached entry is used only when it reads back as the package the plan names.
-/// That is a stronger check than a Debian pool's, and it has to be: an apk index
-/// publishes no digest of the whole file, so what identifies a package is its
-/// signature, the control identity the index recorded, and the `datahash`
-/// binding its file tree — all of which this reads anyway.
-///
-/// The cache pass, the batch and the walk are [`cache::acquire`]'s. A download
-/// is held to the same read ([`read_acquired`]) before it is published, so the
-/// cache never holds a package that was not checked, and the
-/// [`Acquired`] that check produced is the one the root is laid down from. Each
-/// package is read once, whichever produced it.
-///
-/// Each package is fetched over the mirrors of the repository that serves the
-/// index it came from, walked in configured order, so a package that has rotated
-/// off a live mirror is served by that repository's backstop. The plan's own
-/// record of which mirror served the index is provenance rather than a fetch
-/// instruction; it is the configuration that says where to fetch from.
-fn acquire(
-    fetcher: &mut dyn Fetch,
-    plan: &Plan,
-    repositories: &[Repository],
-    architecture: &str,
-    cache: &Path,
-    observer: &mut dyn AlpineObserver,
-) -> Result<Vec<Acquired>, ProvisionError> {
-    // Positional, and `validate_plan` has already held the plan to it, so a slot
-    // a package names is one this resolves.
-    let slots = index_slots(repositories, architecture);
-
-    // Where each package is: the index it was resolved from, the mirrors of
-    // the repository that publishes it, and its cache entry.
-    let mut sources: Vec<(&ResolvedIndex, &[String], PathBuf)> =
-        Vec::with_capacity(plan.packages.len());
-    for planned in &plan.packages {
-        let index = plan.indexes.get(planned.index).ok_or_else(|| {
-            ProvisionError::from(AlpineError::config(format!(
-                "the plan attributes {} to index {}, and records {}",
-                planned.name,
-                planned.index,
-                plan.indexes.len(),
-            )))
-        })?;
-        let mirrors = slots
-            .get(planned.index)
-            .map(|slot| repositories[slot.origin].mirrors.as_slice())
-            .ok_or_else(|| {
-                ProvisionError::from(AlpineError::config(format!(
-                    "the plan attributes {} to index {}, and the configured repositories \
-                         publish {}",
-                    planned.name,
-                    planned.index,
-                    slots.len(),
-                )))
-            })?;
-        let name = planned.cache_name().ok_or_else(|| {
-            ProvisionError::from(AlpineError::config(format!(
-                "the plan states {:?} with the control identity {:?}, which names no cache \
-                     entry",
-                planned.name, planned.control_identity,
-            )))
-        })?;
-        sources.push((index, mirrors, cache.join(name)));
-    }
-
-    // Each held to the index's `S:`, a length a verified source declared; an
-    // index that states none leaves the download bounded by the fetcher's own
-    // ceiling, which is weaker rather than wrong.
-    let wanted: Vec<cache::Package<'_>> = plan
-        .packages
-        .iter()
-        .zip(&sources)
-        .map(|(planned, (_, mirrors, path))| cache::Package {
-            name: &planned.name,
-            entry: cache::Entry {
-                path,
-                dir: None,
-                size: planned.size,
-            },
-            mirrors,
-        })
-        .collect();
-    cache::acquire(
-        fetcher,
-        &wanted,
-        observer,
-        |observer, package, index, total| {
-            observer.progress(AlpineEvent::Downloading {
-                package,
-                index,
-                total,
-            });
-        },
-        |at, mirror| {
-            mirror_url(
-                &sources[at].0.directory_under(mirror),
-                &format!("{architecture}/{}", plan.packages[at].file_name()),
-            )
-        },
-        |at, file, _| {
-            read_acquired(file, &sources[at].2, &plan.packages[at], architecture)
-                .map(|(held, _)| held)
-        },
-    )
-    .map_err(|failure| failure.into_provision(ProvisionError::from))
-}
-
-/// Reads a cached `.apk` and holds it to the plan entry it answers.
-///
-/// This is the index-to-package binding, and it is the whole of what
-/// authenticates a package: the control identity is recomputed over the bytes
-/// that arrived and compared to the one the plan records — which came out of a
-/// verified index, or out of a plan a caller kept — and the package's own name,
-/// version and architecture are compared to the plan's.
-///
-/// `file` is the package, read from its start, and `path` its entry in the
-/// cache, for the errors. The descriptor is handed back beside what it read, at
-/// the end of the file, for a caller that goes on to extract the file tree:
-/// [`lay_down`] extracts through the descriptor this checked, because a cache
-/// directory is the caller's and written for concurrent writers, so another
-/// open of the name is another file, which this check says nothing about.
-///
-/// The binding is what a signature alone cannot do. A signature says that *some*
-/// package was signed; without the binding a mirror answers a request for
-/// `musl-1.2.5-r23` with a validly signed `musl-1.2.5-r0` and nothing notices.
-/// The package's own signature, meanwhile, adds nothing the identity has not
-/// already fixed, and [`apk::Anchor`] records why it is read rather than
-/// verified.
-fn read_acquired(
-    mut file: File,
-    path: &Path,
-    planned: &PlannedPackage,
-    architecture: &str,
-) -> Result<(Acquired, File), AlpineError> {
-    let subject = planned.file_name();
-    let size = match planned.size {
-        Some(size) => size,
-        None => file
-            .metadata()
-            .map_err(AlpineError::at("measuring a package", path))?
-            .len(),
-    };
-    let package = apk::read_package(
-        &subject,
-        &mut apk::Segments::new(&mut file),
-        MAX_CONTROL_SEGMENT,
-    )?;
-
-    if package.control_identity != planned.control_identity {
-        return Err(AlpineError::Digest {
-            subject,
-            expected: planned.control_identity.clone(),
-            actual: package.control_identity,
-        });
-    }
-    // The identity above already fixes the control segment's bytes, so these
-    // cannot disagree with it unless the plan itself does. They are checked
-    // because a plan is a document a caller may have edited, and a plan whose
-    // fields contradict the package it names should be refused rather than
-    // silently overruled by the digest.
-    let stated = |what: &str, want: &str, got: &str| {
-        AlpineError::config(format!(
-            "the plan names {} at {what} {want:?}, and the package it identifies states \
-                 {got:?}",
-            planned.name,
-        ))
-    };
-    if package.info.name != planned.name {
-        return Err(stated("package", &planned.name, &package.info.name));
-    }
-    if package.info.version != planned.version {
-        return Err(stated("version", &planned.version, &package.info.version));
-    }
-    if !package.info.is_noarch() && package.info.architecture != architecture {
-        return Err(stated(
-            "architecture",
-            architecture,
-            &package.info.architecture,
-        ));
-    }
-
-    let acquired = Acquired {
-        planned: planned.clone(),
-        package,
-        path: path.to_path_buf(),
-        size,
-    };
-    Ok((acquired, file))
 }
 
 /// A resolution: the plan it projects to, and the order apk installs its

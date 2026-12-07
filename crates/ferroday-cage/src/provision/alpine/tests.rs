@@ -2,11 +2,13 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt as _;
 
+use super::archive::fixture::{acquired_at, acquired_from, container_of, planned_from};
 use super::fixtures::{
     canned, postmarketos, provisioned_base, provisioner, publish_index, published,
 };
 use super::*;
 use crate::ErrorChain;
+use crate::provision::digest::Algorithm;
 use crate::provision::fetch::fixture::{Canned, Unreachable};
 use crate::provision::{FetchError, FetchRequest};
 use crate::scratch::Scratch;
@@ -275,37 +277,6 @@ fn an_index_of_another_architecture_is_refused_where_one_was_asked_for() {
                     && reason.contains("\"aarch64\"")
                     && reason.contains("\"x86_64\"")),
         "{err}",
-    );
-}
-
-#[test]
-fn an_index_description_is_recorded_on_one_line() {
-    // A repository of the caller's own may describe an index in several
-    // lines, which a plan document's field cannot carry; the resolution
-    // records it on one rather than becoming a plan no document can hold.
-    assert_eq!(
-        description_of(b"v3.23.5-111-g2a2e55ba802\n").as_deref(),
-        Some("v3.23.5-111-g2a2e55ba802"),
-    );
-    let several = description_of(b"  built by\r\n\n  the caller\tat noon \n")
-        .expect("the member describes something");
-    assert_eq!(several, "built by the caller at noon");
-    assert_eq!(description_of(b" \n\t "), None);
-
-    let mut plan = provisioner(&["busybox"])
-        .build()
-        .expect("the bootstrap configures")
-        .resolve()
-        .expect("busybox resolves");
-    plan.indexes[0].description = Some(several.clone());
-    let document = plan.to_document().expect("the plan is writable");
-    assert_eq!(
-        Plan::parse_document(&document)
-            .expect("the document reads back")
-            .indexes[0]
-            .description
-            .as_deref(),
-        Some(several.as_str()),
     );
 }
 
@@ -630,69 +601,6 @@ fn an_overlay_can_answer_a_name_by_providing_it() {
 }
 
 #[test]
-fn an_overlay_package_is_bound_to_the_index_that_resolved_it() {
-    // The chain closed over two archives, from bytes each of them published:
-    // the postmarketOS index verifies against postmarketOS's key, the plan
-    // records the `C:` that index carries, and the package the mirror serves
-    // is accepted because it recomputes to that identity. Nothing here
-    // consults the package's own signature, which is made by a builder key
-    // no anchor holds.
-    let scratch = Scratch::new("alpine-overlay-binding");
-    let alpine_mirror = scratch.join("alpine");
-    let overlay_mirror = scratch.join("pmos");
-    publish_index(&alpine_mirror, "v3.23/main/x86_64", fixtures::INDEX);
-    publish_index(
-        &overlay_mirror,
-        "v26.06/x86_64",
-        fixtures::POSTMARKETOS_INDEX,
-    );
-
-    let overlay = Repository::builder("v26.06")
-        .mirror(crate::provision::file_url(&overlay_mirror).expect("the path is nameable"))
-        .keys(KeySet::postmarketos())
-        .build()
-        .expect("the repository validates");
-    let plan = Alpine::builder("v3.23")
-        .architecture("x86_64")
-        .mirror(crate::provision::file_url(&alpine_mirror).expect("the path is nameable"))
-        .repository(overlay)
-        .include(["postmarketos-baselayout"])
-        .build()
-        .expect("the bootstrap configures")
-        .resolve()
-        .expect("the closure resolves");
-
-    let planned = plan
-        .packages
-        .iter()
-        .find(|package| package.name == "postmarketos-baselayout")
-        .expect("it was asked for");
-    let path = scratch.join(planned.file_name());
-    cache::seed(&path, fixtures::POSTMARKETOS_BASELAYOUT);
-    let (held, _) = read_acquired(
-        File::open(&path).expect("the package opens"),
-        &path,
-        planned,
-        "x86_64",
-    )
-    .expect("the served package is the one the index named");
-    assert_eq!(held.package.info.name, "postmarketos-baselayout");
-
-    // And the binding is doing real work: the same file refused where the
-    // plan names another version of it.
-    let mut moved = planned.clone();
-    moved.version = "61-r0".to_string();
-    let err = read_acquired(
-        File::open(&path).expect("the package opens"),
-        &path,
-        &moved,
-        "x86_64",
-    )
-    .expect_err("the mirror served a package the plan did not name");
-    assert!(matches!(err, AlpineError::Config { .. }), "{err}");
-}
-
-#[test]
 fn an_overlay_overrides_by_version_rather_than_by_position() {
     // How postmarketOS overrides most Alpine packages it republishes: at a
     // version no Alpine release will reach -- `akms` at `99990.3.0-r1`
@@ -934,31 +842,6 @@ fn a_requested_name_carrying_a_repository_tag_is_refused_where_it_is_named() {
     }
 }
 
-/// A plan entry for a committed package, read out of the package itself.
-///
-/// The identity is recomputed rather than written down so the plan is one
-/// the binding accepts; what the test is about is the record, and a
-/// hand-typed digest would only ever prove that it was typed correctly.
-fn planned_from(container: &[u8], architecture: &str) -> PlannedPackage {
-    let read = apk::read_package(
-        "the fixture",
-        &mut apk::Segments::new(container),
-        MAX_CONTROL_SEGMENT,
-    )
-    .expect("the fixture reads");
-    PlannedPackage {
-        name: read.info.name.clone(),
-        version: read.info.version.clone(),
-        architecture: architecture.to_string(),
-        control_identity: read.control_identity,
-        size: Some(container.len() as u64),
-        installed_size: read.info.installed_size,
-        origin: read.info.origin.clone(),
-        index: 0,
-        carried: crate::provision::document::Carried::new(),
-    }
-}
-
 #[test]
 fn the_database_written_is_the_one_apk_writes() {
     // The whole point of the writer, measured against the tool it has to
@@ -1019,76 +902,6 @@ fn the_database_written_is_the_one_apk_writes() {
         carried,
         ["pre-install", "post-install", "pre-upgrade", "post-upgrade"],
     );
-}
-
-/// An apk container of a package stating `pkginfo`, whose file tree is
-/// `tree`: a signature segment no anchor holds, the control segment, and
-/// the data segment the control segment's `datahash` binds.
-fn container_of(pkginfo: &str, tree: &[u8]) -> Vec<u8> {
-    use ferroday_cage_testkit::compress::gzip;
-    let data = gzip(tree);
-    let pkginfo = format!(
-        "{pkginfo}datahash = {}\n",
-        crate::provision::digest::Algorithm::Sha256.hex_of(&data),
-    );
-    let control = gzip(
-        &ferroday_cage_testkit::tar::Tar::new()
-            .file(".PKGINFO", 0o644, pkginfo.as_bytes())
-            .finish(),
-    );
-    let signature = gzip(
-        &ferroday_cage_testkit::tar::Tar::new()
-            .file(".SIGN.RSA.nobody.rsa.pub", 0o644, &[0; 512])
-            .finish(),
-    );
-    [signature, control, data].concat()
-}
-
-/// `container`, acquired through the cache entry `cache` holds for it.
-fn acquired_from(cache: &Path, container: &[u8]) -> Acquired {
-    let planned = planned_from(container, "x86_64");
-    let path = cache.join(planned.file_name());
-    cache::seed(&path, container);
-    acquired_at(&path, &planned)
-}
-
-/// The x86_64 package at `path`, read as the cache pass reads it, without
-/// the descriptor it was read through.
-fn acquired_at(path: &Path, planned: &PlannedPackage) -> Acquired {
-    let (acquired, _) = read_acquired(
-        File::open(path).expect("the package opens"),
-        path,
-        planned,
-        "x86_64",
-    )
-    .expect("the package answers the plan entry");
-    acquired
-}
-
-#[test]
-fn the_recorded_size_is_the_index_s_and_not_the_file_s() {
-    // The signature segment is covered by no digest, so a package served
-    // with a longer signature still answers the plan; what the database
-    // records is the size the index stated, whichever file was served.
-    let scratch = Scratch::new("alpine-recorded-size");
-    let empty = ferroday_cage_testkit::tar::Tar::new().finish();
-    let container = container_of(
-        "pkgname = tool\npkgver = 1-r0\narch = x86_64\nsize = 1\n",
-        &empty,
-    );
-    let mut planned = planned_from(&container, "x86_64");
-    let path = scratch.join(planned.file_name());
-    cache::seed(&path, &container);
-
-    planned.size = Some(container.len() as u64 + 632);
-    assert_eq!(
-        acquired_at(&path, &planned).size,
-        container.len() as u64 + 632
-    );
-
-    // Where the index stated none, the file's own length is what there is.
-    planned.size = None;
-    assert_eq!(acquired_at(&path, &planned).size, container.len() as u64);
 }
 
 #[test]
@@ -1374,62 +1187,6 @@ fn closure_past_the_limit_installs(dir: &Path) {
             .count(),
         NOFILE_CLOSURE,
         "every package is cached once, and the warm run downloaded nothing",
-    );
-}
-
-#[test]
-fn a_package_that_is_not_the_one_the_plan_names_is_refused() {
-    // The index-to-package binding, which is what makes a per-package
-    // signature worth checking: this package is validly signed by a key the
-    // repository publishes, and it is still not the one that was asked for.
-    let scratch = Scratch::new("alpine-binding");
-    let path = scratch.join("musl-1.2.5-r23.apk");
-    cache::seed(&path, fixtures::MUSL);
-
-    let mut planned = planned_from(fixtures::ALPINE_BASELAYOUT, "x86_64");
-    planned.name = "musl".to_string();
-    planned.version = "1.2.5-r23".to_string();
-    let err = read_acquired(
-        File::open(&path).expect("the package opens"),
-        &path,
-        &planned,
-        "x86_64",
-    )
-    .expect_err("the served package is not the one the plan identified");
-    assert!(matches!(err, AlpineError::Digest { .. }), "{err}");
-
-    // And a plan whose own fields contradict the package it identifies.
-    let mut planned = planned_from(fixtures::MUSL, "x86_64");
-    planned.name = "not-musl".to_string();
-    let err = read_acquired(
-        File::open(&path).expect("the package opens"),
-        &path,
-        &planned,
-        "x86_64",
-    )
-    .expect_err("the plan names a package the container does not");
-    assert!(
-        matches!(&err, AlpineError::Config { reason } if reason.contains("not-musl")),
-        "{err}",
-    );
-}
-
-#[test]
-fn a_package_from_an_unpublished_architecture_is_refused() {
-    let scratch = Scratch::new("alpine-architecture");
-    let path = scratch.join("musl-1.2.5-r23.apk");
-    cache::seed(&path, fixtures::MUSL);
-    let planned = planned_from(fixtures::MUSL, "aarch64");
-    let err = read_acquired(
-        File::open(&path).expect("the package opens"),
-        &path,
-        &planned,
-        "aarch64",
-    )
-    .expect_err("an x86_64 package is not an aarch64 one");
-    assert!(
-        matches!(&err, AlpineError::Config { reason } if reason.contains("architecture")),
-        "{err}",
     );
 }
 
