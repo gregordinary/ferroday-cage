@@ -665,7 +665,7 @@ code = 1
 [[gate]]
 path = "crates/ferroday-cage/src/provision/mod.rs"
 code = 43
-tests = 4
+tests = 5
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/number.rs"

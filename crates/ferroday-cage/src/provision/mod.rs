@@ -1880,7 +1880,8 @@ pub(crate) fn now_epoch() -> Option<i64> {
 ///
 /// The staging name is a hidden sibling of the destination, unique to the call
 /// that made it, so the rename stays within one directory and one filesystem,
-/// and concurrent writers of one destination each stage their own file. That is
+/// and concurrent writers of one destination each stage their own file. It
+/// begins with as much of the destination's name as a name has room for. That is
 /// provisions sharing a package cache, publishers sharing a pool, or two
 /// threads exporting to one archive. A staging name shared between them would
 /// let one writer's rename consume the other's file, publishing a file still
@@ -1926,6 +1927,14 @@ pub(crate) struct Staged {
 /// What every staging file's name ends with.
 #[cfg(feature = "tarball")]
 const PARTIAL: &str = ".partial";
+
+/// The most of a destination's name its staging name repeats: what a name of
+/// the longest kind has room for beside the two dots, the unique digits and
+/// [`PARTIAL`]. A destination may have the longest name there is, and what is
+/// repeated only tells whoever lists the directory what the file was for.
+#[cfg(feature = "tarball")]
+const STAGED_NAME: usize =
+    crate::mechanism::bounds::NAME_MAX - 2 - crate::host::UNIQUE_HEX_DIGITS - PARTIAL.len();
 
 /// The mode a staging file is created at, which the umask can only narrow: no
 /// user but its owner can write it, so bytes read back from it after a check
@@ -1977,6 +1986,8 @@ impl Staged {
         dir: std::os::fd::OwnedFd,
         dest: &Path,
     ) -> io::Result<(Staged, fs::File)> {
+        use std::os::unix::ffi::OsStrExt as _;
+
         use rustix::fs::AtFlags;
 
         let name = dest.file_name().ok_or_else(|| {
@@ -1985,9 +1996,10 @@ impl Staged {
                 format!("{} names no file to stage beside", dest.display()),
             )
         })?;
+        let repeated = &name.as_bytes()[..name.len().min(STAGED_NAME)];
         for _ in 0..STAGE_ATTEMPTS {
             let mut staging = OsString::from(".");
-            staging.push(name);
+            staging.push(std::ffi::OsStr::from_bytes(repeated));
             staging.push(format!(".{}{PARTIAL}", crate::host::unique_hex()));
             let file = fs::File::from(rustix::fs::openat(
                 &dir,
@@ -2179,7 +2191,7 @@ fn still_named(
 }
 
 /// Whether `name` has the shape [`Staged::beside`] gives a staging file: a
-/// dot, the destination's name, a dot and the lowercase hex digits
+/// dot, the destination's name or its beginning, a dot and the lowercase hex digits
 /// [`host::unique_hex`](crate::host::unique_hex) writes, and [`PARTIAL`].
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 fn is_staging_name(name: &[u8]) -> bool {
@@ -2915,6 +2927,31 @@ mod tests {
         drop(file);
         Staged::sweep(&dir);
         assert!(held.path().exists(), "the lock went with the caller's file");
+    }
+
+    /// A destination may have the longest name a directory holds, and its
+    /// staging name is no longer, so it is staged and published as any other.
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    #[test]
+    fn a_destination_with_the_longest_name_is_staged_and_published() {
+        use std::io::Write as _;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let dir = Scratch::for_test("provision", "staged-long-name");
+        for length in [STAGED_NAME, STAGED_NAME + 1, 255] {
+            let dest = dir.join("n".repeat(length));
+            let (staged, mut file) =
+                Staged::beside(&dest).unwrap_or_else(|err| panic!("{length}: {err}"));
+            let name = staged.path().file_name().unwrap().as_bytes();
+            assert!(is_staging_name(name), "{length}");
+            assert!(name.starts_with(b".nnnn"), "{length}");
+            file.write_all(b"payload").unwrap();
+            staged
+                .publish()
+                .unwrap_or_else(|err| panic!("{length}: {err}"));
+            assert_eq!(fs::read(&dest).unwrap(), b"payload", "{length}");
+        }
+        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 3);
     }
 
     /// A destination that names no file has no name to stage beside, and is

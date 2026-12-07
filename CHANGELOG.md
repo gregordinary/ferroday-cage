@@ -1438,6 +1438,9 @@ consumer upgrading can skip it.
 - A symbolic link a layered build carries up from its base keeps the owner and
   group the base holds it at, as a directory it carries does. It was left owned
   by the calling user, which is root inside.
+- `Export::write_to_path`, and every other file the library publishes by
+  rename, accepts a destination whose name is as long as a directory holds. The
+  staging file's own name was longer, and failed with `ENAMETOOLONG`.
 
 ### Internal
 
