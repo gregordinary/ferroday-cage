@@ -39,12 +39,12 @@
 //! ```
 
 mod apk;
+mod base;
 mod base64;
 mod bootstrap;
 mod index;
 mod installed;
 mod keyring;
-mod layer;
 mod pin;
 mod pkginfo;
 mod plan;
@@ -71,11 +71,9 @@ pub use repository::{Repository, RepositoryBuilder};
 use super::{binfmt, cache};
 
 use super::digest::{self, Algorithm, Digest};
+use super::error::ProvisionError;
 use super::extract::{Cancelled, Extraction, Placement};
 use super::identity::Ownership;
-// `super::layer` is the shared one; this module has a `layer` of its own, which
-// reads a provisioned base rather than describing how a cage is rooted on it.
-use super::error::ProvisionError;
 use super::layer::{Rooting, Staging};
 use super::layer_error::layer_error;
 use super::observe::layer_observer;
@@ -87,6 +85,7 @@ use super::{
     ProvisionRequest, Provisioner, Stream, compose_mirrors, fetch_first, mirror_url, settings,
 };
 use crate::{IdMapper, IdentityMap};
+use base::Base;
 use bootstrap::{Declared, Laid, ScriptSubject};
 use ferrata::record::Record;
 use ferrotape::{Entry, EntryKind};
@@ -347,7 +346,7 @@ impl Alpine {
     /// and nothing else about the resolution changes.
     fn resolve_over(
         &mut self,
-        base: Option<&layer::Base>,
+        base: Option<&Base>,
         observer: &mut dyn AlpineObserver,
     ) -> Result<Resolved, AlpineError> {
         if self.world.is_empty() {
@@ -421,14 +420,14 @@ impl Alpine {
     ///
     /// `entry` names the method that needs one, so the refusal says which call
     /// was made rather than only that something was missing.
-    fn read_base_layer(&self, entry: &str) -> Result<layer::Base, AlpineError> {
+    fn read_base_layer(&self, entry: &str) -> Result<Base, AlpineError> {
         let Some(base) = self.base_layer.as_deref() else {
             return Err(AlpineError::config(format!(
                 "{entry} stages over a base root, and none was set with \
                      AlpineBuilder::base_layer",
             )));
         };
-        layer::Base::read(base, &self.architecture)
+        Base::read(base, &self.architecture)
     }
 
     /// The release the primary repository publishes, which is the one the
@@ -1749,7 +1748,7 @@ fn bootstrap_release(
 fn install(
     alpine: &mut Alpine,
     into: &Path,
-    base: Option<&layer::Base>,
+    base: Option<&Base>,
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), ProvisionError> {
     // A plan is the resolution: no index is fetched, which is the whole of what
@@ -1797,10 +1796,10 @@ fn install(
     };
     // Sorted as `apk` writes it, so the merged root's file is one list rather
     // than the base's followed by the increment's.
-    let mut world = joined(base.map_or(&[], layer::Base::world), wanted);
+    let mut world = joined(base.map_or(&[], Base::world), wanted);
     world.sort();
     let sources = joined(
-        base.map_or(&[], layer::Base::repositories),
+        base.map_or(&[], Base::repositories),
         alpine
             .repositories
             .iter()
@@ -1844,7 +1843,7 @@ fn install(
         Some(names) => resolved_order_of(&acquired, names),
         None => install_order(&acquired).map_err(ProvisionError::from)?,
     };
-    let carried = base.map(layer::Base::carried).unwrap_or_default();
+    let carried = base.map(Base::carried).unwrap_or_default();
     let (mut database, subjects) = lay_down(
         into,
         base.map(|base| (base.path(), ownership.clone())),
@@ -1883,7 +1882,7 @@ fn install(
     bootstrap::configure(
         bootstrap::Site {
             staging: into,
-            rooting: Rooting::over(base.map(layer::Base::path)),
+            rooting: Rooting::over(base.map(Base::path)),
             identity_map: &alpine.identity_map,
             id_mapper: alpine.id_mapper.as_ref(),
             source_date_epoch: alpine.source_date_epoch,
@@ -1903,7 +1902,7 @@ fn install(
 /// forced it; a plan reaches here without having been resolved against this
 /// base at all, so the check is made against the plan rather than only inside
 /// the resolution.
-fn refuse_carried(plan: &Plan, base: &layer::Base) -> Result<(), AlpineError> {
+fn refuse_carried(plan: &Plan, base: &Base) -> Result<(), AlpineError> {
     let carried: Vec<&ferrata::Name> = base.records().map(Record::name).collect();
     let doubled: Vec<&str> = plan
         .packages

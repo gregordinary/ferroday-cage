@@ -28,8 +28,8 @@ use ferrata::dependency::Dependency;
 use ferrata::record::Record;
 use ferrata::resolve::{Change, Explanation, Refusal, Request, Resolution, Resolver};
 
+use super::base::Base;
 use super::index::Index;
-use super::layer::Base;
 use super::pin::Pins;
 use super::{AlpineError, DIALECT};
 

@@ -2931,7 +2931,7 @@ fn lay_root(
         .collect();
     let order: Vec<usize> = (0..acquired.len()).collect();
     let carried = match base {
-        Some(base) => layer::Base::read(base, "x86_64")
+        Some(base) => Base::read(base, "x86_64")
             .expect("the base reads")
             .carried(),
         None => Carried::default(),
