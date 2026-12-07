@@ -589,7 +589,7 @@ report name a package and its version bare.
 | What did one resolution refuse, and how does it read? | `provision::gentoo::resolve::Refusals`, `debian::resolve::Refusals` |
 | What does a finished root not keep of the bootstrap that built it? | `provision::debian::bootstrap::clear_run_state`, `alpine::bootstrap::clear_run_state` |
 | Does a dpkg `Status` field mean the package is present and configured? | `provision::debian::bootstrap::is_configured` |
-| Read or rewrite the days a bootstrap's account tools recorded in `/etc/shadow` | `provision::accounts` |
+| Read or rewrite the days a bootstrap's account tools recorded in `/etc/shadow` | `provision::shadow` |
 | Which id does a root's `/etc/passwd` or `/etc/group` give a name? | `provision::accounts::ids` |
 | Where does portage keep its database inside a root? | `provision::gentoo::DB_DIR` |
 | What can a USE flag's name contain, and what does a candidate answer for one? | `provision::gentoo::atom::is_flag`, `atom::use_flag` |

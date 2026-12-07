@@ -87,6 +87,8 @@ mod layer_error;
 mod observe;
 #[cfg(any(feature = "debian", feature = "alpine"))]
 mod settings;
+#[cfg(any(feature = "debian", feature = "alpine"))]
+mod shadow;
 // The overlay upper a layered build installs into, which is a disposal handle
 // rather than anything one userland knows about.
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]

@@ -41,6 +41,7 @@ userland = [
     "observe",
     "openpgp",
     "settings",
+    "shadow",
 ]
 
 # The three formats, which never name each other in code.
@@ -103,6 +104,7 @@ why = "The one rule for a name that becomes a single path component: a signing k
 [[reach]]
 item = "path::parent_of"
 code = 5
+tests = 1
 cost = "copy"
 why = "The directory a cache entry and a layer's upper are named in."
 
@@ -117,6 +119,24 @@ item = "provision::Delegate"
 code = 5
 cost = "copy"
 why = "How a `Debug` rendering names a caller's delegate it cannot render: the layers' builders and observers."
+
+[[reach]]
+item = "provision::accounts::Failure::at"
+code = 1
+cost = "move"
+why = "As above."
+
+[[reach]]
+item = "provision::accounts::MAX_SHADOW"
+tests = 1
+cost = "test"
+why = "The most of such a file that is read, for a test of the date handling."
+
+[[reach]]
+item = "provision::accounts::read_accounts"
+code = 1
+cost = "share"
+why = "An accounts file as the merged view shows it, which the date handling reads as `ids` does."
 
 [[reach]]
 item = "provision::staging::PRIVATE_DIR_MODE"
@@ -162,59 +182,17 @@ cost = "share"
 why = "The account files a root names users and groups in, which extraction reads too."
 
 [[reach]]
-item = "provision::accounts::Dates"
-code = 3
-tests = 2
-cost = "move"
-why = "The password-change dates a bootstrap pins for a reproducible root."
-
-[[reach]]
-item = "provision::accounts::Dates::new"
-tests = 2
-cost = "move"
-why = "As above."
-
-[[reach]]
 item = "provision::accounts::Failure"
-code = 2
+code = 3
 cost = "move"
 why = "An account file that does not read, which `layer_error!` turns into each layer's error."
 
 [[reach]]
-item = "provision::accounts::SECONDS_PER_DAY"
-code = 1
-cost = "move"
-why = "The unit a shadow file counts its dates in."
-
-[[reach]]
-item = "provision::accounts::SHADOW"
-tests = 2
-cost = "move"
-why = "The shadow file the Debian bootstrap's tests write."
-
-[[reach]]
-item = "provision::accounts::account_dates"
-code = 2
-cost = "move"
-why = "Reads a root's password-change dates."
-
-[[reach]]
 item = "provision::accounts::ids"
 code = 2
+tests = 1
 cost = "share"
 why = "A root's own users and groups by name, which extraction reads too."
-
-[[reach]]
-item = "provision::accounts::last_change_day"
-code = 2
-cost = "move"
-why = "The day a bootstrap records as every account's last password change."
-
-[[reach]]
-item = "provision::accounts::redate"
-code = 2
-cost = "move"
-why = "Rewrites a root's password-change dates."
 
 [[reach]]
 item = "provision::compress::Codec"
@@ -260,7 +238,7 @@ why = "The raw LZMA a `.deb` member may be compressed with."
 
 [[reach]]
 item = "provision::containment::OPAQUE"
-tests = 3
+tests = 4
 cost = "test"
 why = "The overlay attribute a test marks a lower directory opaque with."
 
@@ -402,7 +380,7 @@ why = "As above: what the merged view shows."
 
 [[reach]]
 item = "provision::rooted::Rooted"
-code = 10
+code = 11
 cost = "share"
 why = "Confined reads and writes inside a root, which the launch checks use too. Its methods are called on values, so they are this entry."
 
@@ -415,6 +393,7 @@ why = "As above: whether a bootstrap may clear a file."
 [[reach]]
 item = "provision::rooted::Rooted::is_whiteout"
 code = 1
+tests = 1
 cost = "share"
 why = "As above: whether a name is an overlay whiteout."
 
@@ -446,7 +425,7 @@ why = "As for `Merged`."
 
 [[reach]]
 item = "provision::rooted::scratch_tree"
-tests = 2
+tests = 3
 cost = "test"
 why = "A scratch directory opened as a root, for the bootstraps' tests."
 
@@ -633,12 +612,11 @@ tests = 2
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
-code = 30
+code = 31
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/accounts.rs"
-code = 8
-tests = 3
+tests = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/compress.rs"

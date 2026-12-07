@@ -73,6 +73,7 @@ use crate::provision::copyin::{self, Owed, Owner};
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
 use crate::provision::rooted::Rooted;
+use crate::provision::shadow;
 use crate::{IdMapper, IdentityMap};
 
 /// The set the caller asked for, as against the closure it resolved to.
@@ -193,7 +194,7 @@ pub(super) fn configure(
     // What the accounts' dates were before any script ran, so that afterwards
     // the ones the run wrote can be told from the ones it found.
     let found = match site.source_date_epoch {
-        Some(_) => Some(accounts::account_dates(&tree, state.beneath).map_err(AlpineError::from)?),
+        Some(_) => Some(shadow::account_dates(&tree, state.beneath).map_err(AlpineError::from)?),
         None => None,
     };
 
@@ -340,12 +341,12 @@ fn clear_run_state(tree: &Rooted) -> Result<(), AlpineError> {
 ///
 /// busybox's `adduser` writes the day it ran there: it reads the clock and no
 /// `SOURCE_DATE_EPOCH`. Every day the run wrote, and only those, is rewritten,
-/// as [`accounts::redate`] describes, to the epoch's
-/// [`last_change_day`](accounts::last_change_day). A field is a day where it
+/// as [`shadow::redate`] describes, to the epoch's
+/// [`last_change_day`](shadow::last_change_day). A field is a day where it
 /// [holds one](is_day).
-fn date_accounts(tree: &Rooted, found: &accounts::Dates, epoch: i64) -> Result<(), AlpineError> {
-    let day = accounts::last_change_day(epoch);
-    accounts::redate(tree, found, day.as_bytes(), is_day).map_err(AlpineError::from)
+fn date_accounts(tree: &Rooted, found: &shadow::Dates, epoch: i64) -> Result<(), AlpineError> {
+    let day = shadow::last_change_day(epoch);
+    shadow::redate(tree, found, day.as_bytes(), is_day).map_err(AlpineError::from)
 }
 
 /// Whether a last-change field holds a day: a decimal number other than zero.
@@ -1349,9 +1350,9 @@ mod tests {
         assert_eq!(owner("./usr/libexec/replaced"), Some((0, 0, 0o644)));
     }
 
-    /// The accounts `found` in a shadow file, as `accounts::account_dates`
+    /// The accounts `found` in a shadow file, as `shadow::account_dates`
     /// records them.
-    fn found(lines: &[(&str, &str)]) -> accounts::Dates {
+    fn found(lines: &[(&str, &str)]) -> shadow::Dates {
         lines
             .iter()
             .map(|(name, day)| (name.as_bytes().to_vec(), day.as_bytes().to_vec()))
@@ -1360,7 +1361,7 @@ mod tests {
 
     /// Dates the shadow file `after` in a scratch tree as a run that found
     /// `before` and was given `epoch`, and returns what the file then holds.
-    fn date(tag: &str, before: &accounts::Dates, after: &[u8], epoch: i64) -> Vec<u8> {
+    fn date(tag: &str, before: &shadow::Dates, after: &[u8], epoch: i64) -> Vec<u8> {
         let (staging, tree) = scratch_tree("alpine-bootstrap", tag);
         tree.write_mode("etc/shadow", after, 0o640).unwrap();
         date_accounts(&tree, before, epoch).expect("the accounts are dated");

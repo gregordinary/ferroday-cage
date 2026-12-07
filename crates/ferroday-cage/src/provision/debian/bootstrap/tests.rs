@@ -678,11 +678,11 @@ fn the_first_day_of_1970_is_recorded_as_no_date_whatever_wrote_it() {
     // the epoch meant; useradd leaves the field empty for the same day.
     for epoch in [0, 86_399] {
         let (staging, tree) = scratch_tree("bootstrap", "day-zero");
-        for path in accounts::SHADOW {
+        for path in shadow::SHADOW {
             tree.write_mode(path, DAY_ZERO_SHADOW, 0o640).unwrap();
         }
-        date_accounts(&tree, &accounts::Dates::new(), epoch).expect("the accounts are dated");
-        for path in accounts::SHADOW {
+        date_accounts(&tree, &shadow::Dates::new(), epoch).expect("the accounts are dated");
+        for path in shadow::SHADOW {
             assert_eq!(
                 fs::read(staging.join(path)).unwrap(),
                 b"root:*::0:99999:7:::\nsystemd-network:!*:::::::\n_apt:!::0:99999:7:::\n",
@@ -699,7 +699,7 @@ fn a_zero_is_a_date_only_under_the_epoch_whose_day_it_is() {
     let (staging, tree) = scratch_tree("bootstrap", "day-zero-later-epoch");
     tree.write_mode("etc/shadow", DAY_ZERO_SHADOW, 0o640)
         .unwrap();
-    date_accounts(&tree, &accounts::Dates::new(), 86_400).expect("nothing to date");
+    date_accounts(&tree, &shadow::Dates::new(), 86_400).expect("nothing to date");
     assert_eq!(
         fs::read(staging.join("etc/shadow")).unwrap(),
         DAY_ZERO_SHADOW

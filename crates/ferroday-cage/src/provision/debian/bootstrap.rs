@@ -34,11 +34,11 @@ use std::sync::Arc;
 use super::repository::{Repository, Trust};
 use super::{DebianError, DebianEvent, DebianObserver};
 use crate::provision::Stream;
-use crate::provision::accounts;
 use crate::provision::document;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
 use crate::provision::rooted::Rooted;
+use crate::provision::shadow;
 use crate::{IdMapper, IdentityMap};
 
 /// The core packages configured before the rest, in dependency order, so the
@@ -857,15 +857,15 @@ fn verify_installed(tree: &Rooted, selected: &[String]) -> Result<(), DebianErro
 }
 
 /// Each account's last-change day before the scripts run, where an epoch is
-/// given; see [`accounts::account_dates`]. `beneath` is a layered build's
+/// given; see [`shadow::account_dates`]. `beneath` is a layered build's
 /// base.
 fn found_dates(
     epoch: Option<i64>,
     tree: &Rooted,
     beneath: Option<&Rooted>,
-) -> Result<Option<accounts::Dates>, DebianError> {
+) -> Result<Option<shadow::Dates>, DebianError> {
     epoch
-        .map(|_| accounts::account_dates(tree, beneath).map_err(DebianError::from))
+        .map(|_| shadow::account_dates(tree, beneath).map_err(DebianError::from))
         .transpose()
 }
 
@@ -878,15 +878,15 @@ fn found_dates(
 /// a zero demands a new password at the next login. `systemd-sysusers` writes
 /// the epoch's day as it is, zero included. So under such an epoch, a zero the
 /// run wrote is that day, and it is recorded as
-/// [`last_change_day`](accounts::last_change_day) records it. Only the fields
-/// the run wrote are touched, as [`accounts::redate`] describes. Under a later
+/// [`last_change_day`](shadow::last_change_day) records it. Only the fields
+/// the run wrote are touched, as [`shadow::redate`] describes. Under a later
 /// epoch every tool wrote the day itself, and nothing is rewritten.
-fn date_accounts(tree: &Rooted, found: &accounts::Dates, epoch: i64) -> Result<(), DebianError> {
-    if epoch / accounts::SECONDS_PER_DAY != 0 {
+fn date_accounts(tree: &Rooted, found: &shadow::Dates, epoch: i64) -> Result<(), DebianError> {
+    if epoch / shadow::SECONDS_PER_DAY != 0 {
         return Ok(());
     }
-    let day = accounts::last_change_day(epoch);
-    accounts::redate(tree, found, day.as_bytes(), |field| field == b"0").map_err(DebianError::from)
+    let day = shadow::last_change_day(epoch);
+    shadow::redate(tree, found, day.as_bytes(), |field| field == b"0").map_err(DebianError::from)
 }
 
 /// Removes what the configure waves leave that belongs to their run rather
