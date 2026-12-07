@@ -142,9 +142,9 @@ impl Call {
         data[0..4].copy_from_slice(&self.nr.to_ne_bytes());
         data[4..8].copy_from_slice(&self.arch.to_ne_bytes());
         data[8..16].copy_from_slice(&self.instruction_pointer.to_ne_bytes());
-        for (index, arg) in self.args.iter().enumerate() {
-            let at = 16 + 8 * index;
-            data[at..at + 8].copy_from_slice(&arg.to_ne_bytes());
+        let (words, _) = data[16..].as_chunks_mut::<8>();
+        for (word, arg) in words.iter_mut().zip(&self.args) {
+            *word = arg.to_ne_bytes();
         }
         data
     }
@@ -177,7 +177,7 @@ pub(in crate::mechanism) fn execute(program: &[SockFilter], call: &Call) -> Opti
     let mut next = 0usize;
     loop {
         let insn = *program.get(next)?;
-        next += 1;
+        next = next.checked_add(1)?;
         let k = insn.k;
         let operand = if insn.code & more::X != 0 { index } else { k };
         let branch = |taken: bool| usize::from(if taken { insn.jt } else { insn.jf });
@@ -186,9 +186,8 @@ pub(in crate::mechanism) fn execute(program: &[SockFilter], call: &Call) -> Opti
                 if k % 4 != 0 || k >= DATA_LEN {
                     return None;
                 }
-                let at = k as usize;
-                let word = data.get(at..at + 4)?;
-                accumulator = u32::from_ne_bytes([word[0], word[1], word[2], word[3]]);
+                let word = data.get(k as usize..)?.first_chunk::<4>()?;
+                accumulator = u32::from_ne_bytes(*word);
             }
             more::LD_W_LEN => accumulator = DATA_LEN,
             more::LDX_W_LEN => index = DATA_LEN,
@@ -234,7 +233,7 @@ pub(in crate::mechanism) fn execute(program: &[SockFilter], call: &Call) -> Opti
                     more::JSET => accumulator & operand != 0,
                     _ => return None,
                 };
-                next += branch(taken);
+                next = next.checked_add(branch(taken))?;
             }
             bpf::RET_K => return Some(k),
             bpf::RET_A => return Some(accumulator),
