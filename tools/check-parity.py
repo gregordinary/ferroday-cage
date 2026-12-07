@@ -54,7 +54,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 RECORD = REPO / "tools" / "parity.toml"
 SNAPSHOT = REPO / "crates" / "ferroday-cage" / "public-api.txt"
-CLI = REPO / "crates" / "ferroday-cage-cli" / "src" / "main.rs"
+CLI = REPO / "crates" / "ferroday-cage-cli" / "src"
+
+# The CLI's flag table, from its definition to its closing bracket, at any
+# visibility.
+TABLE = re.compile(
+    r"^(?:pub(?:\([^)]*\))? )?const FLAGS: &\[Flag\] = &\[\n(.*?)^\];", re.MULTILINE | re.DOTALL
+)
 
 KINDS = {"code", "positional", "library"}
 
@@ -150,6 +156,27 @@ def by_reference() -> list[str]:
     ]
 
 
+def flag_table() -> tuple[Path, str]:
+    """The file under the CLI's `src` that defines `FLAGS`, and the table's
+    entries.
+
+    The table is found by its definition rather than by the file it sits in, so
+    moving it to another of the CLI's modules, or widening it for a sibling to
+    read, is not a change here. Exactly one definition is expected: with two,
+    the check would be reading one of two answers.
+    """
+    found = [
+        (path, table.group(1))
+        for path in sorted(CLI.rglob("*.rs"))
+        for table in TABLE.finditer(path.read_text(encoding="utf-8"))
+    ]
+    if not found:
+        raise SystemExit(f"{CLI}: no FLAGS table")
+    if len(found) > 1:
+        raise SystemExit(f"{CLI}: a FLAGS table in each of {', '.join(str(path) for path, _ in found)}")
+    return found[0]
+
+
 def flags() -> dict[str, str]:
     """Every long flag the CLI's own table declares, with the invocation that
     takes it: `Launch` for one a launch applies, and otherwise its mode.
@@ -158,17 +185,14 @@ def flags() -> dict[str, str]:
     table's defaults, which are a launch and a refusal: a launch takes a flag
     only when its entry gives it a `take` other than `Refused`.
     """
-    source = CLI.read_text(encoding="utf-8")
-    table = re.search(r"^const FLAGS: &\[Flag\] = &\[\n(.*?)^\];", source, re.MULTILINE | re.DOTALL)
-    if not table:
-        raise SystemExit(f"{CLI}: no FLAGS table")
+    path, table = flag_table()
     found = {}
-    for entry in re.split(r"^    Flag \{\n", table.group(1), flags=re.MULTILINE)[1:]:
+    for entry in re.split(r"^    Flag \{\n", table, flags=re.MULTILINE)[1:]:
         long = re.search(r'^        long: "(--[a-z0-9-]+)"', entry, re.MULTILINE)
         mode = re.search(r"^        mode: Mode::(\w+)", entry, re.MULTILINE)
         take = re.search(r"^        take: Take::(\w+)", entry, re.MULTILINE)
         if not long:
-            raise SystemExit(f"{CLI}: a FLAGS entry names no flag")
+            raise SystemExit(f"{path}: a FLAGS entry names no flag")
         mode = mode.group(1) if mode else "Launch"
         refused = take is None or take.group(1) == "Refused"
         found[long.group(1)] = "Refused" if mode == "Launch" and refused else mode
