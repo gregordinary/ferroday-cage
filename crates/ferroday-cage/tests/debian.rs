@@ -3594,6 +3594,37 @@ fn a_plan_kept_as_a_document_installs_what_the_plan_it_came_from_would_have() {
     }
 }
 
+/// The Debian plan format and the Alpine one are two formats, and the reason
+/// each document names its own: their fields describe different archives, and
+/// a reader that took one for the other would report a plan that was never
+/// resolved.
+///
+/// Needs the Alpine layer beside this one, which a Debian build alone does
+/// not have.
+#[cfg(feature = "alpine")]
+#[test]
+fn the_debian_format_and_the_alpine_one_cannot_be_read_as_each_other() {
+    use ferroday_cage::provision::alpine;
+
+    let debian = Plan::parse_document(
+        "Format: ferroday-cage-plan 3\nKind: whole-root\nSuite: trixie\nArchitecture: amd64\n\n",
+    )
+    .expect("a Debian plan reads there");
+    let alpine = alpine::Plan::parse_document(
+        "Format: ferroday-cage-alpine-plan 2\nKind: whole-root\nRelease: v3.23\n\
+         Architecture: x86_64\n\n",
+    )
+    .expect("an Alpine plan reads there");
+    assert!(
+        alpine::Plan::parse_document(&debian.to_document().unwrap()).is_err(),
+        "a Debian plan is not an Alpine one",
+    );
+    assert!(
+        Plan::parse_document(&alpine.to_document().unwrap()).is_err(),
+        "and an Alpine plan is not a Debian one",
+    );
+}
+
 /// The guide prints a sample plan document. It is only worth printing if it is
 /// what the library actually emits, so it is parsed and re-rendered here rather
 /// than trusted: a change to the format that nobody carried into the guide

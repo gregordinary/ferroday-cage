@@ -806,29 +806,6 @@ Origin: postmarketos-base
         assert!(!document.contains("Size:\n"), "{document}");
     }
 
-    // Needs the Debian layer beside this one, which an Alpine build alone
-    // does not have.
-    #[cfg(feature = "debian")]
-    #[test]
-    fn the_alpine_format_and_the_debian_one_cannot_be_read_as_each_other() {
-        // Two independent formats, and the reason each document names its own:
-        // the fields describe different archives, and a reader that took one for
-        // the other would report a plan that was never resolved.
-        let debian = crate::provision::debian::Plan::parse_document(
-            "Format: ferroday-cage-plan 3\nKind: whole-root\nSuite: trixie\nArchitecture: amd64\n\n",
-        )
-        .expect("a Debian plan reads there");
-        assert!(
-            Plan::parse_document(&debian.to_document().unwrap()).is_err(),
-            "a Debian plan is not an Alpine one",
-        );
-        assert!(
-            crate::provision::debian::Plan::parse_document(&sample().to_document().unwrap())
-                .is_err(),
-            "and an Alpine plan is not a Debian one",
-        );
-    }
-
     #[test]
     fn a_document_from_a_format_this_library_does_not_read_is_refused() {
         // A version 1 document cannot say whether it is a whole root or an
