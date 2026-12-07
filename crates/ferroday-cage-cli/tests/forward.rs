@@ -441,7 +441,9 @@ fn a_target_that_keeps_refusing_is_reported_once() {
             "--",
             "/bin/sh",
             "-c",
-            "for i in 1 2 3; do nc 127.0.0.1 4100 </dev/null; done",
+            // A refusal is a reset, which `nc` exits 1 for where it meets it
+            // while connecting, so the run's status is not the last `nc`'s.
+            "for i in 1 2 3; do nc 127.0.0.1 4100 </dev/null; done; true",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
