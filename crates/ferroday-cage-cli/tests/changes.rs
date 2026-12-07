@@ -8,15 +8,24 @@
 mod common;
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
 
-/// Runs `fcage` with `args` to completion.
+/// How long one run of `fcage` may take before its test fails.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Runs `fcage` with `args` to completion, within [`PATIENCE`].
 fn fcage(args: &[&std::ffi::OsStr]) -> Output {
-    Command::new(FCAGE).args(args).output().expect("fcage runs")
+    let mut command = Command::new(FCAGE);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    common::run_bounded(&mut command, PATIENCE)
 }
 
 /// A lower holding `keep` and `gone`, and an upper that modifies `keep`,

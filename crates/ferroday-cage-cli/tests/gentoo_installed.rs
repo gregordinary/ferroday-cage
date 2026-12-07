@@ -7,10 +7,14 @@
 mod common;
 
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::time::Duration;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
+
+/// How long one run of `fcage` may take before its test fails.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Writes a package database entry with a slot into `root`.
 fn entry(root: &Path, category: &str, pf: &str) {
@@ -19,13 +23,16 @@ fn entry(root: &Path, category: &str, pf: &str) {
     std::fs::write(dir.join("SLOT"), "0\n").expect("SLOT is written");
 }
 
-/// Runs `fcage --gentoo-installed root` to completion.
+/// Runs `fcage --gentoo-installed root` to completion, within [`PATIENCE`].
 fn installed(root: &Path) -> Output {
-    Command::new(FCAGE)
+    let mut command = Command::new(FCAGE);
+    command
         .arg("--gentoo-installed")
         .arg(root)
-        .output()
-        .expect("fcage runs")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    common::run_bounded(&mut command, PATIENCE)
 }
 
 #[test]
