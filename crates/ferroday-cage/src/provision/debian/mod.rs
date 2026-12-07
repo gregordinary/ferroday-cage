@@ -614,18 +614,8 @@ impl Debian {
         // resolution below unnecessary.
         let assume_installed = layer::read_installed_set(&base, &self.architecture)?;
 
-        let suite = self.suite.clone();
         let (config, fetcher) = self.split();
-        // As for a whole root: a plan is the increment, and staging installs it
-        // verbatim.
-        if let Some(plan) = config.plan {
-            let plan = plan.clone();
-            observer.progress(DebianEvent::Resolved { plan: &plan });
-            return Ok(plan);
-        }
-        let architecture = config.architecture.to_string();
-        let (packages, archives) = resolve_delta(&config, &assume_installed, fetcher, observer)?;
-        Ok(Plan::project(&suite, &architecture, &packages, &archives))
+        Ok(resolution(&config, Some(&assume_installed), fetcher, observer)?.into_plan())
     }
 
     /// Stages this provisioner's packages as an increment over the base layer,
@@ -722,25 +712,10 @@ impl Debian {
 
         // Resolve the increment against the base's installed set, download it,
         // extract it into the upper, and configure it through the overlay.
-        // A staging run installs the increment rather than reporting it, so
-        // the archive state goes to the `Resolved` event and no further.
         let (config, fetcher) = self.split();
-        let wanted: Vec<Wanted> = match config.plan {
-            // A plan is the resolution here as it is for a whole root: the
-            // release and the index are never fetched, and what it names is
-            // installed over the base. Reported as the resolved manifest so an
-            // observer sees the same event either way.
-            Some(plan) => {
-                observer.progress(DebianEvent::Resolved { plan });
-                plan.packages.iter().map(Wanted::from_planned).collect()
-            }
-            None => {
-                let (packages, _archives) =
-                    resolve_delta(&config, &assume_installed, fetcher, observer)
-                        .map_err(ProvisionError::from)?;
-                packages.iter().map(Wanted::from_package).collect()
-            }
-        };
+        let wanted = resolution(&config, Some(&assume_installed), fetcher, observer)
+            .map_err(ProvisionError::from)?
+            .wanted();
         // An empty increment — every requested package already in the base, or a
         // plan that names none — takes every step below over no package, and
         // launches no dpkg wave (`configure_delta`). The pre-configure overlay
@@ -1688,22 +1663,8 @@ impl Observed<'_> {
             "Debian::resolve_layer",
         )
         .map_err(DebianError::config)?;
-        let suite = self.debian.suite.clone();
         let (config, fetcher) = self.debian.split();
-        // A plan set with `plan()` *is* the resolution: a bootstrap installs it
-        // verbatim and fetches no index. Resolving afresh here would answer with
-        // a different closure from the one the same value installs, which is the
-        // one thing this is documented not to do -- and the plan is recommended
-        // as a build-cache key, where a key that does not describe what is built
-        // is worse than none.
-        if let Some(plan) = config.plan {
-            let plan = plan.clone();
-            self.sink.progress(DebianEvent::Resolved { plan: &plan });
-            return Ok(plan);
-        }
-        let architecture = config.architecture.to_string();
-        let (packages, archives) = resolve_packages(&config, fetcher, self.sink)?;
-        Ok(Plan::project(&suite, &architecture, &packages, &archives))
+        Ok(resolution(&config, None, fetcher, self.sink)?.into_plan())
     }
 
     /// Resolves a layered build's increment, reporting progress. See
@@ -1747,7 +1708,6 @@ fn bootstrap_suite(
     let &Bootstrap {
         architecture,
         repositories,
-        plan,
         extract_only,
         identity_map,
         id_mapper,
@@ -1755,6 +1715,7 @@ fn bootstrap_suite(
         overlay,
         source_date_epoch,
         // Read by the resolution this delegates to rather than here.
+        plan: _,
         base_priority: _,
         includes: _,
         excludes: _,
@@ -1768,26 +1729,9 @@ fn bootstrap_suite(
             .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
     }
 
-    let packages = match plan {
-        // A plan is the resolution: the release and the index are never
-        // fetched, which is the whole of what this saves. The plan is reported
-        // as the resolved manifest so an observer sees the same event either
-        // way, and it is reported as it stands rather than re-projected.
-        Some(plan) => {
-            observer.progress(DebianEvent::Resolved { plan });
-            plan.packages.iter().map(Wanted::from_planned).collect()
-        }
-        // A bootstrap installs the plan rather than reporting it, so the archive
-        // state goes to the `Resolved` event and no further.
-        None => {
-            let (packages, _archives) =
-                resolve_packages(config, fetcher, observer).map_err(ProvisionError::from)?;
-            packages
-                .iter()
-                .map(Wanted::from_package)
-                .collect::<Vec<_>>()
-        }
-    };
+    let packages = resolution(config, None, fetcher, observer)
+        .map_err(ProvisionError::from)?
+        .wanted();
 
     // The cache disposes of itself when this frame ends, on the failure paths
     // below as on the success path, and so does a private copy taken from it.
@@ -1820,24 +1764,99 @@ fn bootstrap_suite(
     Ok(())
 }
 
-/// Fetches and verifies every repository's release and index, merges the
-/// indexes, and resolves the install closure, downloading nothing.
+/// What a call installs: the plan the builder was given, or a resolution.
+enum Resolution<'p> {
+    /// The plan set with [`DebianBuilder::plan`], installed verbatim.
+    Given(&'p Plan),
+    /// The packages a resolution selected, and the plan they project to.
+    Resolved {
+        /// The selected packages, each with every digest its index records.
+        packages: Vec<Package>,
+        /// The plan they project to.
+        plan: Plan,
+    },
+}
+
+impl Resolution<'_> {
+    /// The plan: the one given, or the one the resolution projects to.
+    fn into_plan(self) -> Plan {
+        match self {
+            Resolution::Given(plan) => plan.clone(),
+            Resolution::Resolved { plan, .. } => plan,
+        }
+    }
+
+    /// The packages to acquire. An install takes its packages from the
+    /// resolution, and the archive state goes to the
+    /// [`Resolved`](DebianEvent::Resolved) event and no further.
+    fn wanted(&self) -> Vec<Wanted> {
+        match self {
+            Resolution::Given(plan) => plan.packages.iter().map(Wanted::from_planned).collect(),
+            Resolution::Resolved { packages, .. } => {
+                packages.iter().map(Wanted::from_package).collect()
+            }
+        }
+    }
+}
+
+/// The resolution a call works from: the plan the builder was given, or the
+/// configured packages resolved over `base`, a layered build's base layer.
 ///
-/// Shared by [`Debian::resolve`] and the full bootstrap, so the plan a caller
-/// previews and the plan a bootstrap installs come from one code path and
-/// cannot drift apart. Each repository's release is verified against that
-/// repository's own keyring and bound to its own suite; freshness is enforced
-/// on each release unless its repository trusts unsigned, waives it, or the
-/// release came from one of its snapshot backstops. The
-/// per-component indexes are tagged with their repository's index and merged,
-/// each name ranked across the union as [`Index::merge`] ranks it, so the
-/// resolved set draws each package from the repository that ships its winning
-/// version. The base system is seeded from the primary's index alone.
-fn resolve_packages(
-    config: &Bootstrap<'_>,
+/// A plan set with [`DebianBuilder::plan`] *is* the resolution: an install
+/// fetches no release and no index, which is the whole of what installing from
+/// one saves, and installs it verbatim; beside a base it is the increment.
+/// Resolving afresh would answer with a different closure from the one the
+/// same value installs, and the plan is recommended as a build-cache key,
+/// where a key that does not describe what is built is worse than none. It is
+/// reported as the resolved manifest, as it stands rather than re-projected,
+/// so an observer sees the same event either way.
+///
+/// One function for every call that resolves, the read halves and the
+/// installs, whole-root and layered, so the plan a caller previews and the
+/// plan a call installs come from one code path and cannot drift apart.
+fn resolution<'p>(
+    config: &Bootstrap<'p>,
+    base: Option<&InstalledSet>,
     fetcher: &mut dyn Fetch,
     observer: &mut dyn DebianObserver,
-) -> Result<(Vec<Package>, Vec<ResolvedArchive>), DebianError> {
+) -> Result<Resolution<'p>, DebianError> {
+    if let Some(plan) = config.plan {
+        observer.progress(DebianEvent::Resolved { plan });
+        return Ok(Resolution::Given(plan));
+    }
+    let (packages, plan) = resolve_over(config, base, fetcher, observer)?;
+    Ok(Resolution::Resolved { packages, plan })
+}
+
+/// Fetches and verifies every repository's release and index, merges the
+/// indexes, and resolves the install closure over `base` where there is one,
+/// downloading nothing; reports the plan the closure projects to through the
+/// [`Resolved`](DebianEvent::Resolved) event, and returns it with the packages.
+///
+/// Each repository's release is verified against that repository's own keyring
+/// and bound to its own suite; freshness is enforced on each release unless its
+/// repository trusts unsigned, waives it, or the release came from one of its
+/// snapshot backstops. The per-component indexes are tagged with their
+/// repository's index and merged, each name ranked across the union as
+/// [`Index::merge`] ranks it, so the resolved set draws each package from the
+/// repository that ships its winning version.
+///
+/// A whole root is seeded with the base system, from the primary's index
+/// alone, and with `apt`. An increment has no such seed: `base`, the base
+/// layer's configured set and the virtuals it provides, supplies both and is
+/// treated as satisfied, so only the delta the base does not already carry is
+/// selected, and the root base and delta make together is held to every
+/// dependency it carries, as [`resolve::resolve_seeded`] describes.
+///
+/// The plan names the primary repository's suite, the one the caller
+/// requested; it always exists, as the builder seeds element zero with the
+/// primary.
+fn resolve_over(
+    config: &Bootstrap<'_>,
+    base: Option<&InstalledSet>,
+    fetcher: &mut dyn Fetch,
+    observer: &mut dyn DebianObserver,
+) -> Result<(Vec<Package>, Plan), DebianError> {
     let (index, archives) = merged_index(
         fetcher,
         config.repositories,
@@ -1848,19 +1867,25 @@ fn resolve_packages(
     )?;
 
     observer.progress(DebianEvent::Resolving);
-    let mut base = index.base_seed(config.base_priority);
-    base.push("apt".to_string());
-    let (packages, refusals) = resolve::resolve(&index, &base, config.includes, config.excludes);
+    let (packages, refusals) = match base {
+        None => {
+            let mut seed = index.base_seed(config.base_priority);
+            seed.push("apt".to_string());
+            resolve::resolve(&index, &seed, config.includes, config.excludes)
+        }
+        Some(installed) => {
+            resolve::resolve_seeded(&index, &[], config.includes, config.excludes, installed)
+        }
+    };
     report_refusals(refusals, observer)?;
 
-    let packages = emit_resolved(
-        config.repositories,
-        config.architecture,
-        packages,
-        &archives,
-        observer,
-    );
-    Ok((packages, archives))
+    let suite = config
+        .repositories
+        .first()
+        .map_or("", |repository| repository.suite.as_str());
+    let plan = Plan::project(suite, config.architecture, &packages, &archives);
+    observer.progress(DebianEvent::Resolved { plan: &plan });
+    Ok((packages, plan))
 }
 
 /// Reports every refusal a resolution collected, then fails with all of them
@@ -1907,60 +1932,15 @@ fn report_refusals(
     })
 }
 
-/// Resolves the increment a layered build installs over its base.
-///
-/// The caller's packages are closed against the merged index while
-/// `assume_installed` — the base layer's configured set, and the virtuals it
-/// provides — is treated as satisfied, so only the delta the base does not
-/// already carry is selected, and the root base and delta make together is
-/// held to every dependency it carries, as [`resolve::resolve_seeded`]
-/// describes. There is no base-system seed and no `apt`: the base supplies
-/// both. This is [`resolve_packages`]'s read-merge-and-report structure with
-/// the priority seed replaced by the base's installed set.
-fn resolve_delta(
-    config: &Bootstrap<'_>,
-    assume_installed: &InstalledSet,
-    fetcher: &mut dyn Fetch,
-    observer: &mut dyn DebianObserver,
-) -> Result<(Vec<Package>, Vec<ResolvedArchive>), DebianError> {
-    let (index, archives) = merged_index(
-        fetcher,
-        config.repositories,
-        config.architecture,
-        config.pin,
-        config.cache_dir,
-        observer,
-    )?;
-
-    observer.progress(DebianEvent::Resolving);
-    let (packages, refusals) = resolve::resolve_seeded(
-        &index,
-        &[],
-        config.includes,
-        config.excludes,
-        assume_installed,
-    );
-    report_refusals(refusals, observer)?;
-
-    let packages = emit_resolved(
-        config.repositories,
-        config.architecture,
-        packages,
-        &archives,
-        observer,
-    );
-    Ok((packages, archives))
-}
-
 /// Fetches and verifies every repository's release and index and merges them
 /// into one package set, downloading no package.
 ///
-/// The fetch-and-merge half of a resolution, shared by the full-bootstrap
-/// [`resolve_packages`] and the layered-build [`resolve_delta`] so both draw
-/// from an identically built and verified index. Each repository's release is
-/// verified against its own keyring and bound to its own suite; the per-component
-/// indexes are tagged with their repository's index and the rank its release
-/// marks itself with, and merged into one ranked set.
+/// The fetch-and-merge half of a resolution, [`resolve_over`]'s, so a whole
+/// root and an increment draw from an identically built and verified index.
+/// Each repository's release is verified against its own keyring and bound to
+/// its own suite; the per-component indexes are tagged with their repository's
+/// index and the rank its release marks itself with, and merged into one
+/// ranked set.
 ///
 /// Where the caller keeps a package cache, `cache_dir`, a release held to
 /// freshness is also held to the newest the cache records its mirror serving
@@ -2054,28 +2034,6 @@ fn merged_index(
     // refuses the resolution rather than being quietly resolved around.
     pins.check(&index)?;
     Ok((index, archives))
-}
-
-/// Projects a resolved package set into a [`Plan`] and reports it through the
-/// [`Resolved`](DebianEvent::Resolved) event, returning the packages unchanged.
-///
-/// The manifest is thus observable inline, without a separate resolve pass, for
-/// both a full bootstrap and a layered build. The suite named is the primary
-/// repository's, the one the caller requested; it always exists, as the builder
-/// seeds element zero with the primary.
-fn emit_resolved(
-    repositories: &[Repository],
-    architecture: &str,
-    packages: Vec<Package>,
-    archives: &[ResolvedArchive],
-    observer: &mut dyn DebianObserver,
-) -> Vec<Package> {
-    let suite = repositories
-        .first()
-        .map_or("", |repository| repository.suite.as_str());
-    let plan = Plan::project(suite, architecture, &packages, archives);
-    observer.progress(DebianEvent::Resolved { plan: &plan });
-    packages
 }
 
 /// Fetches and verifies a repository's release, returning its parsed form.
