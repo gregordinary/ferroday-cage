@@ -8,6 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use smoltcp::wire::{IpAddress, IpEndpoint};
 
 use super::error::NetStackError;
+use super::subnet::{MAX_PREFIX_V4, MAX_PREFIX_V6};
 use super::{nameserver, policy, prefix};
 
 /// The guest interface's MAC address: locally administered and stable, so
@@ -31,17 +32,6 @@ const GATEWAY_HOST_V6: u128 = 0x2;
 const NAMESERVER_HOST_V4: u32 = 3;
 /// The host part of the nameserver's IPv6 address (`::3`).
 const NAMESERVER_HOST_V6: u128 = 0x3;
-
-/// The widest IPv4 prefix that leaves room for the address plan: the
-/// gateway at host 2 and the guest at host 15, below the broadcast address.
-const MAX_PREFIX_V4: u8 = 27;
-/// The widest IPv6 prefix that leaves the address plan a full final byte.
-const MAX_PREFIX_V6: u8 = 120;
-
-/// Written out as 27 and 120 in `NetStackBuilder::ipv4_cidr`'s and
-/// `ipv6_cidr`'s documentation and in the refusals [`PlanV4::of`] and
-/// [`PlanV6::of`] give a prefix past them.
-const _: () = assert!(MAX_PREFIX_V4 == 27 && MAX_PREFIX_V6 == 120);
 
 /// The validated address and interface plan an attachment executes.
 #[derive(Debug, Clone)]
