@@ -12,7 +12,9 @@ use rustix::mount::{MountAttrFlags, MountFlags};
 
 use super::mount::{Bind, Hide, Mount, OverlayMount, RawMount, ReadOnly, Symlink};
 use super::overlay::{ResolvedOverlay, resolve_overlay};
-use super::target::{covers, join_target, rel_cstring, sandbox_path_components, sandbox_target};
+use super::target::{
+    beneath, covers, join_target, rel_cstring, sandbox_path_components, sandbox_target,
+};
 use crate::command::{cstring, embedded_nul};
 use crate::error::{ConfigError, Error};
 use crate::mechanism::{self, Arrival, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan};
@@ -618,11 +620,8 @@ pub(super) fn require_found_hides(ops: &mut [MountOp]) {
                 source,
                 target: over,
                 ..
-            }) => {
-                let rest = &target.as_bytes()[over.as_bytes().len()..];
-                let rest = rest.strip_prefix(b"/").unwrap_or(rest);
-                !rest.is_empty() && found_beneath(source, rest)
-            }
+            }) => beneath(over, target)
+                .is_some_and(|rest| !rest.is_empty() && found_beneath(source, rest)),
             _ => false,
         };
         if let MountAction::Hide { required, .. } = &mut ops[at].action {
@@ -745,10 +744,7 @@ fn brings_writable(op: &MountOp) -> bool {
 /// as the launch resolves a path beneath a bind of it: with `RESOLVE_IN_ROOT`
 /// from the directory, following a link at the leaf. A lookup that fails for
 /// any reason finds nothing.
-fn found_beneath(source: &CStr, relative: &[u8]) -> bool {
-    let Ok(relative) = CString::new(relative) else {
-        return false;
-    };
+fn found_beneath(source: &CStr, relative: &CStr) -> bool {
     let Ok(source) = rustix::fs::open(
         source,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
@@ -758,7 +754,7 @@ fn found_beneath(source: &CStr, relative: &[u8]) -> bool {
     };
     mechanism::resolve::openat2(
         std::os::fd::AsFd::as_fd(&source),
-        &relative,
+        relative,
         OFlags::PATH | OFlags::CLOEXEC,
         Mode::empty(),
         rustix::fs::ResolveFlags::IN_ROOT | rustix::fs::ResolveFlags::NO_MAGICLINKS,

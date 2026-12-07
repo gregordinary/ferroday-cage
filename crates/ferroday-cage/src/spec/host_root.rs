@@ -2,11 +2,11 @@
 //! and its mount targets held to what that root allows, since the launch
 //! creates nothing in the host's tree.
 
-use std::ffi::{CStr, OsStr, OsString};
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::ffi::{CStr, OsStr};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
-use super::target::{covers, join_target, sandbox_path};
+use super::target::{beneath, covers, join_target, sandbox_path};
 use crate::error::{ConfigError, Error};
 use crate::mechanism::{Arrival, MountAction, MountOp};
 
@@ -71,33 +71,32 @@ pub(super) fn settle_host_root_targets(ops: &mut [MountOp]) -> Result<(), Error>
             .rev()
             .filter(|(index, _)| !hides_nothing[*index])
             .find_map(|(_, earlier)| {
-                earlier
-                    .action
-                    .arrival()
-                    .filter(|(over, _)| covers(over, &target))
-                    .map(|(over, arrival)| (over.to_owned(), arrival, &earlier.action))
+                let (over, arrival) = earlier.action.arrival()?;
+                let rest = beneath(over, &target)?;
+                Some((over.to_owned(), rest, arrival, &earlier.action))
             });
         let host_path = match &cover {
             // A fresh filesystem is the sandbox's own, and what is created
             // beneath an overlay lands in its upper, a directory of the
             // caller's: neither is the host's tree.
-            Some((over, Arrival::Fresh | Arrival::Overlay, _)) => {
-                let beneath = |path: &CStr| path != over.as_c_str() && covers(over, path);
+            Some((over, _, Arrival::Fresh | Arrival::Overlay, _)) => {
+                let inside = |path: &CStr| path != over.as_c_str() && covers(over, path);
                 let op = &mut ops[at];
                 op.dirs
-                    .retain(|dir| beneath(&join_target(&dir.parent, &dir.leaf)));
-                if op.create_file.as_deref().is_some_and(|file| !beneath(file)) {
+                    .retain(|dir| inside(&join_target(&dir.parent, &dir.leaf)));
+                if op.create_file.as_deref().is_some_and(|file| !inside(file)) {
                     op.create_file = None;
                 }
                 continue;
             }
-            Some((over, Arrival::Tree, MountAction::Bind { source, .. })) => {
-                let rest = &target.as_bytes()[over.as_bytes().len()..];
-                let mut path = source.as_bytes().to_vec();
-                path.extend_from_slice(rest);
-                Some(PathBuf::from(OsString::from_vec(path)))
+            Some((_, rest, Arrival::Tree, MountAction::Bind { source, .. })) => {
+                let source = Path::new(OsStr::from_bytes(source.as_bytes()));
+                Some(match rest.to_bytes() {
+                    [] => source.to_path_buf(),
+                    rest => source.join(OsStr::from_bytes(rest)),
+                })
             }
-            Some((_, Arrival::Tree, _)) => None,
+            Some((_, _, Arrival::Tree, _)) => None,
             None => Some(sandbox_path(&target)),
         };
         // A hide follows a link at its path, as the launch's lookup does, and

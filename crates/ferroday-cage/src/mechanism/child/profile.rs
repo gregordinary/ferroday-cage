@@ -27,7 +27,7 @@ use super::mount::{
 use super::stack::fd_path;
 use super::targets::{create_mount_dir, hide, hold_file_target, place_file};
 use crate::error::SetupStep;
-use crate::spec::covers;
+use crate::spec::{beneath, covers};
 
 /// The mount profile as the setup executes it: the frozen ops, the new root
 /// their paths are resolved against, and a slot per op, where the setup keeps
@@ -259,13 +259,7 @@ impl Profile<'_> {
             return Some(path);
         };
         let (target, _) = self.ops.get(anchor.op)?.action.arrival()?;
-        if !covers(target, path) {
-            return None;
-        }
-        // What follows the target is its terminator alone, or a slash and the
-        // rest of the path.
-        let rest = path.to_bytes_with_nul().get(target.to_bytes().len()..)?;
-        CStr::from_bytes_with_nul(rest.strip_prefix(b"/").unwrap_or(rest)).ok()
+        beneath(target, path)
     }
 
     /// Calls `f` with the descriptor a path beneath `anchor` is resolved from:

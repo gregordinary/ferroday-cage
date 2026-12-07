@@ -26,7 +26,7 @@ use crate::mechanism::{
 };
 use crate::provision::overlay::{AncestorLink, Merged, merged_lookup};
 use crate::provision::rooted::Rooted;
-use crate::spec::covers;
+use crate::spec::beneath;
 
 /// The host directories a sandbox's root is made of, as far as the mount
 /// targets the launch creates are concerned.
@@ -202,12 +202,13 @@ fn land<'t>(
     mounted: &[(&CStr, Option<usize>)],
     path: &CStr,
 ) -> Option<(&'t TargetLayers, PathBuf)> {
-    let (layers, relative) = match mounted.iter().rev().find(|(over, _)| covers(over, path)) {
+    let (layers, relative) = match mounted
+        .iter()
+        .rev()
+        .find_map(|(over, overlay)| Some((beneath(over, path)?, overlay)))
+    {
         None => (root?, path.to_bytes()),
-        Some((over, Some(at))) => {
-            let rest = &path.to_bytes()[over.to_bytes().len()..];
-            (&overlays[*at], rest.strip_prefix(b"/").unwrap_or(rest))
-        }
+        Some((rest, Some(at))) => (&overlays[*at], rest.to_bytes()),
         Some((_, None)) => return None,
     };
     Some((layers, PathBuf::from(OsStr::from_bytes(relative))))

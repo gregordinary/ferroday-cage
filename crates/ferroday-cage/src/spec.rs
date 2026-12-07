@@ -21,7 +21,7 @@ pub use network::Network;
 #[cfg(feature = "serde")]
 pub use restricted::RestrictedProfile;
 pub use stdio::Stdio;
-pub(crate) use target::{covers, sandbox_path};
+pub(crate) use target::{beneath, covers, sandbox_path};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
