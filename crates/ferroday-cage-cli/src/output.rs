@@ -498,12 +498,7 @@ fn write_reports(mut destination: Destination, events: &Receiver<Event>, dropped
 fn say_dropped(destination: &mut Destination, dropped: &AtomicUsize) {
     let count = dropped.swap(0, Ordering::Relaxed);
     if count > 0 {
-        let plural = if count == 1 { "" } else { "s" };
-        let text = format!(
-            "fcage: dropped {count} report{plural} while {} was not taking them",
-            destination.name()
-        );
-        destination.write(&Event::dropped("fcage", count as u64, text));
+        destination.write(&Event::not_taken(destination.name(), count as u64));
     }
 }
 

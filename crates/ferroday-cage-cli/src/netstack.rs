@@ -89,15 +89,7 @@ fn hand_on(reports: &Reports<NetStackReport>, shown: Shown, reporter: &Reporter)
     }
     let dropped = reports.dropped();
     if dropped > 0 {
-        let plural = if dropped == 1 { "" } else { "s" };
-        reporter.offer(Event::dropped(
-            "network",
-            dropped,
-            format!(
-                "fcage: the network stack dropped {dropped} report{plural} its queue had no room \
-                 for"
-            ),
-        ));
+        reporter.offer(Event::queue_full("network", "the network stack", dropped));
     }
 }
 

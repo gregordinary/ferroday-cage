@@ -201,6 +201,12 @@ pub struct Dropped {
     text: String,
 }
 
+/// `count` reports, in words: "1 report", "3 reports".
+fn reports(count: u64) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{count} report{plural}")
+}
+
 /// `provision`: a provisioning run's progress, or what a command it ran wrote.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -590,8 +596,35 @@ impl Event {
         })
     }
 
+    /// `dropped`: `count` reports `producer`'s queue had no room for, which it
+    /// dropped. `source` names the producer in the event, and `producer` in its
+    /// line: "the seccomp filter", "the network stack".
+    pub fn queue_full(source: &'static str, producer: &str, count: u64) -> Event {
+        Event::dropped(
+            source,
+            count,
+            format!(
+                "fcage: {producer} dropped {} its queue had no room for",
+                reports(count)
+            ),
+        )
+    }
+
+    /// `dropped`: `count` reports `fcage`'s own writer dropped while `reader`
+    /// was not taking them: "standard error", "the connection".
+    pub fn not_taken(reader: &str, count: u64) -> Event {
+        Event::dropped(
+            "fcage",
+            count,
+            format!(
+                "fcage: dropped {} while {reader} was not taking them",
+                reports(count)
+            ),
+        )
+    }
+
     /// `dropped`: `count` of `source`'s reports, as `text` says.
-    pub fn dropped(source: &'static str, count: u64, text: String) -> Event {
+    fn dropped(source: &'static str, count: u64, text: String) -> Event {
         Event::Dropped(Dropped {
             source,
             count,
@@ -1223,6 +1256,51 @@ mod tests {
             Some("fcage: publishing the sandbox's port 8080 on 127.0.0.1:41234")
         );
         assert_eq!(Event::published(8080, address, false).text(), None);
+    }
+
+    #[test]
+    fn a_count_of_dropped_reports_says_whose_they_were_and_how_many() {
+        let said = |event: &Event| {
+            let value: serde_json::Value =
+                serde_json::from_slice(&event.line()).expect("the line is JSON");
+            (
+                value["source"].as_str().expect("a source").to_string(),
+                value["count"].as_u64().expect("a count"),
+                event.text().expect("a line").to_string(),
+            )
+        };
+        assert_eq!(
+            said(&Event::queue_full("seccomp", "the seccomp filter", 1)),
+            (
+                "seccomp".to_string(),
+                1,
+                "fcage: the seccomp filter dropped 1 report its queue had no room for".to_string()
+            )
+        );
+        assert_eq!(
+            said(&Event::queue_full("network", "the network stack", 12)),
+            (
+                "network".to_string(),
+                12,
+                "fcage: the network stack dropped 12 reports its queue had no room for".to_string()
+            )
+        );
+        assert_eq!(
+            said(&Event::not_taken("the connection", 1)),
+            (
+                "fcage".to_string(),
+                1,
+                "fcage: dropped 1 report while the connection was not taking them".to_string()
+            )
+        );
+        assert_eq!(
+            said(&Event::not_taken("standard error", 0)),
+            (
+                "fcage".to_string(),
+                0,
+                "fcage: dropped 0 reports while standard error was not taking them".to_string()
+            )
+        );
     }
 
     /// `error_kind` names every variant of the library's `Error`, each in kebab

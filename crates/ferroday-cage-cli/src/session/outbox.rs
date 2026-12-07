@@ -381,13 +381,7 @@ fn write_lines(stream: &UnixStream, held: &Held) {
 
 /// A `dropped` event for the `count` reports dropped since the last.
 fn dropped(count: usize) -> Vec<u8> {
-    let plural = if count == 1 { "" } else { "s" };
-    let event = Event::dropped(
-        "fcage",
-        count as u64,
-        format!("fcage: dropped {count} report{plural} while the connection was not taking them"),
-    );
-    event.line()
+    Event::not_taken("the connection", count as u64).line()
 }
 
 /// The thread handing an exec's seccomp reports to its connection, which
@@ -457,15 +451,7 @@ fn hand_on(
     }
     let dropped = reports.dropped();
     if dropped > 0 {
-        let plural = if dropped == 1 { "" } else { "s" };
-        let event = Event::dropped(
-            "seccomp",
-            dropped,
-            format!(
-                "fcage: the seccomp filter dropped {dropped} report{plural} its queue had no room \
-                 for"
-            ),
-        );
+        let event = Event::queue_full("seccomp", "the seccomp filter", dropped);
         outbox.deliver(exec_event(&event, id));
     }
     if lingering {

@@ -116,14 +116,6 @@ fn write_all(reports: &Reports<SeccompReport>) {
     }
     let dropped = reports.dropped();
     if dropped > 0 {
-        let plural = if dropped == 1 { "" } else { "s" };
-        output::report_event(&Event::dropped(
-            "seccomp",
-            dropped,
-            format!(
-                "fcage: the seccomp filter dropped {dropped} report{plural} its queue had no room \
-                 for"
-            ),
-        ));
+        output::report_event(&Event::queue_full("seccomp", "the seccomp filter", dropped));
     }
 }
