@@ -21,6 +21,9 @@ pub(crate) fn is_digits(text: impl AsRef<[u8]>) -> bool {
 /// `text` as a decimal number of type `T`, where it is a non-empty run of
 /// ASCII digits and nothing else; `None` otherwise, a value past `T`'s range
 /// included.
+///
+/// For an integer type it allocates nothing, so a forked child reads the
+/// descriptors it holds with it.
 pub(crate) fn digits<T: FromStr>(text: impl AsRef<[u8]>) -> Option<T> {
     let text = text.as_ref();
     if !is_digits(text) {

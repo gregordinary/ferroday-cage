@@ -930,10 +930,10 @@ impl Framing {
 /// digits alone, with no zero before them, since a reader may take one as
 /// octal's, and no more than a signed 64-bit number holds.
 fn content_length(value: &[u8]) -> Option<u64> {
-    if value.len() > 1 && value.starts_with(b"0") || !value.iter().all(u8::is_ascii_digit) {
+    if value.len() > 1 && value.starts_with(b"0") {
         return None;
     }
-    let length = std::str::from_utf8(value).ok()?.parse::<i64>().ok()?;
+    let length = crate::number::digits::<i64>(value)?;
     u64::try_from(length).ok()
 }
 
@@ -1017,13 +1017,8 @@ fn authority_host(authority: &[u8]) -> Option<Host> {
 
 /// Whether `port` is an authority's port: decimal digits, or nothing, as a URI
 /// may write an authority's port (RFC 3986, section 3.2.3).
-///
-/// The crate's answer to whether text is a run of digits,
-/// `number::is_digits`, is built with the provisioners alone, and
-/// the network stack builds without them, so the stack asks the question
-/// itself.
 fn is_port(port: &[u8]) -> bool {
-    port.iter().all(u8::is_ascii_digit)
+    port.is_empty() || crate::number::is_digits(port)
 }
 
 /// Runs the reader over `bytes`, for a fuzz target: it may not panic, a name

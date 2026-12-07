@@ -335,8 +335,9 @@ fn check_format<R: Read + Seek>(
             return false;
         };
         let (major, minor) = (&line[..dot], &line[dot + 1..]);
-        let digits = |part: &[u8]| !part.is_empty() && part.iter().all(u8::is_ascii_digit);
-        digits(major) && digits(minor) && major.iter().skip_while(|digit| **digit == b'0').eq(b"2")
+        number::is_digits(major)
+            && number::is_digits(minor)
+            && major.iter().skip_while(|digit| **digit == b'0').eq(b"2")
     });
     if !format_two {
         return Err(refused(

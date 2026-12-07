@@ -350,7 +350,7 @@ why = "A run of hexadecimal digits: an HTTP chunk size."
 
 [[reach]]
 item = "number::is_digits"
-code = 13
+code = 15
 cost = "copy"
 why = "As for `digits`."
 

@@ -134,18 +134,7 @@ pub(crate) fn sweep_fds_keeping(keep: &[RawFd]) -> Result<(), Errno> {
 /// Parses a `/proc/self/fd` entry name into a descriptor number. Returns
 /// `None` for `.` and `..`.
 fn parse_fd(name: &CStr) -> Option<RawFd> {
-    let bytes = name.to_bytes();
-    if bytes.is_empty() {
-        return None;
-    }
-    let mut value: RawFd = 0;
-    for byte in bytes {
-        if !byte.is_ascii_digit() {
-            return None;
-        }
-        value = value.checked_mul(10)?.checked_add((byte - b'0') as RawFd)?;
-    }
-    Some(value)
+    crate::number::digits(name.to_bytes())
 }
 
 #[cfg(test)]

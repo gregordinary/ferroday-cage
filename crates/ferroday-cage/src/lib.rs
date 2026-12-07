@@ -413,7 +413,6 @@ pub mod fuzzing {
         }
     }
 }
-#[cfg(feature = "tarball")]
 mod number;
 mod observer;
 mod path;
