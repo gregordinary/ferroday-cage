@@ -666,7 +666,7 @@ report name a package and its version bare.
 | What does the single-identity map write? | `idmap::single_identity_lines` |
 | Validate the command a sandbox or a restriction executes | `spec::validate_command`, and `spec::lookup_candidates` for the paths a bare name is executed through |
 | Compose a command's environment over a base, or read a composed one back as variables | `spec::compose_env`, `spec::env_pairs`, which an `Exec` composes over its launch's environment with |
-| Enter a running sandbox, for a further command run in it | `mechanism::child::join_sandbox`, in the launch stage of a launch whose context names the process holding the sandbox's namespaces, which `Running::exec` makes |
+| Enter a running sandbox, for a further command run in it | `mechanism::child::join::join_sandbox`, in the launch stage of a launch whose context names the process holding the sandbox's namespaces, which `Running::exec` makes |
 | Which syscall number, or which errno, does a name spell for a seccomp policy? | `SeccompRules::syscall`, `SeccompRules::errno` |
 | Does a seccomp policy let no call of a syscall run, whatever its arguments? | `SeccompPolicy::never_runs` |
 | Write a classic-BPF seccomp program by hand, or install one | `mechanism::seccomp`: its `bpf` opcodes and offsets, its audit architectures, and `seccomp::install` |
