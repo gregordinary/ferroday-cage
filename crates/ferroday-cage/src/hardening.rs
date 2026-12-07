@@ -4957,6 +4957,27 @@ value = 21523
         assert_eq!(toml::to_string(&reread).unwrap(), written);
     }
 
+    /// An errno with no name, such as 200, is refused where a profile is
+    /// written: a profile names an errno, and could not read a number back.
+    #[test]
+    fn an_errno_with_no_name_is_refused_in_a_written_profile() {
+        use super::{SeccompPolicy, SeccompRules};
+
+        let clone3 = SeccompRules::syscall("clone3").expect("clone3 has a number");
+        let builder = crate::Cage::builder()
+            .rootfs("/srv/rootfs")
+            .command("/bin/sh")
+            .seccomp(SeccompPolicy::Rules(
+                SeccompRules::curated().errno_for(clone3, 200),
+            ));
+        let err = toml::to_string(&builder).expect_err("errno 200 has no name");
+        assert!(
+            err.to_string()
+                .contains("errno 200 has no name a profile can spell"),
+            "{err}"
+        );
+    }
+
     #[test]
     fn an_errno_table_alone_is_a_denylist() {
         let profile = r#"
