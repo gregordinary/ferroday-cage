@@ -477,7 +477,7 @@ fn exports_subordinate_ownership_at_intended_ids() {
     if !common::require::range_map() {
         return;
     }
-    let Some(rootfs) = fixture_rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
 
@@ -533,7 +533,7 @@ fn an_export_through_a_map_the_tree_was_not_built_under_is_refused() {
     if !common::require::range_map() {
         return;
     }
-    let Some(rootfs) = fixture_rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
 
@@ -584,7 +584,7 @@ fn explicit_mapper_exports_and_removes() {
     if !common::require::range_map() {
         return;
     }
-    let Some(rootfs) = fixture_rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
 
@@ -914,7 +914,7 @@ fn exports_a_large_directory_in_sorted_order() {
 /// carries into whatever is made of it, so it is asserted rather than observed.
 #[test]
 fn a_launch_leaves_only_its_mount_points_in_the_exported_tree() {
-    let Some(fixture) = fixture_rootfs() else {
+    let Some(fixture) = common::fixture_rootfs() else {
         return;
     };
     let dir = scratch("residue");
@@ -1031,11 +1031,6 @@ fn a_launch_leaves_only_its_mount_points_in_the_exported_tree() {
     assert_eq!(entry.mode & 0o7777, 0o755);
 
     let _ = provision::remove(&dir);
-}
-
-/// The fixture rootfs, or `None` when the sandbox tests should skip.
-fn fixture_rootfs() -> Option<&'static Path> {
-    common::fixture_rootfs()
 }
 
 /// Copies the shared fixture into `dest`, so a test that launches a sandbox
@@ -1242,7 +1237,7 @@ fn a_copy_lands_a_file_owned_by_a_non_root_target_uid() {
     if !common::require::range_map() {
         return;
     }
-    let Some(fixture) = fixture_rootfs() else {
+    let Some(fixture) = common::fixture_rootfs() else {
         return;
     };
 
@@ -1511,7 +1506,7 @@ fn a_copy_does_not_re_own_a_directory_the_root_already_has() {
     if !common::require::range_map() {
         return;
     }
-    let Some(fixture) = fixture_rootfs() else {
+    let Some(fixture) = common::fixture_rootfs() else {
         return;
     };
 

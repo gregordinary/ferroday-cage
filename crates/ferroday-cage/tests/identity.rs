@@ -20,18 +20,11 @@
 
 mod common;
 
-use std::path::Path;
-
 use ferroday_cage::{Cage, Identity, Network, Output, PresentedIdentity, Terminal};
 // Identity maps and the run-as identity are exercised only by the range-map
 // tests, all of which are gated on the `subid` delegate.
 #[cfg(feature = "subid")]
 use ferroday_cage::{IdRange, IdentityMap};
-
-/// The fixture rootfs, or `None` when the sandbox tests should skip.
-fn rootfs() -> Option<&'static Path> {
-    common::fixture_rootfs()
-}
 
 /// The size of the caller's subordinate uid allocation, when `/etc/subuid`
 /// states it plainly.
@@ -97,7 +90,9 @@ const PRESENTED: PresentedIdentity = PresentedIdentity::ids(1000, 100);
 /// extent its namespace maps is the caller as that identity. Nothing maps 0.
 #[test]
 fn a_presented_identity_is_what_the_command_observes() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let cage = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/sh")
@@ -123,7 +118,9 @@ fn a_presented_identity_is_what_the_command_observes() {
 /// set, though nothing but the presented identity was asked for.
 #[test]
 fn a_presented_identity_holds_no_capability() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let cage = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/sh")
@@ -155,7 +152,9 @@ fn a_presented_identity_holds_no_capability() {
 fn a_presented_identity_owns_and_writes_as_the_caller() {
     use std::os::unix::fs::MetadataExt;
 
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let out = common::scratch_dir("identity-presented-out");
     let cage = Cage::builder()
         .rootfs(rootfs)
@@ -180,7 +179,9 @@ fn a_presented_identity_owns_and_writes_as_the_caller() {
 /// `own` presents the caller as the ids the host knows it by.
 #[test]
 fn own_presents_the_callers_host_ids() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     // The build refuses a presented uid of 0, which the unit tests cover.
     if !common::require::not_root("the caller is root, whose own uid is never presented") {
         return;
@@ -205,7 +206,9 @@ fn own_presents_the_callers_host_ids() {
 /// nothing: the command is that identity either way.
 #[test]
 fn run_as_the_presented_identity_launches() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let cage = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/sh")
@@ -229,7 +232,9 @@ fn run_as_the_presented_identity_launches() {
 fn run_as_the_presented_identity_launches_on_a_terminal() {
     use std::io::Read as _;
 
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let cage = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/sh")
@@ -264,7 +269,9 @@ fn run_as_the_presented_identity_launches_on_a_terminal() {
 fn a_kept_capability_survives_a_presented_identitys_exec() {
     use ferroday_cage::Capability;
 
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let cage = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/sh")
@@ -293,7 +300,9 @@ fn a_kept_capability_survives_a_presented_identitys_exec() {
 /// namespace cannot represent the id.
 #[test]
 fn the_single_map_cannot_chown_to_another_id() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let cage = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/sh")
@@ -318,7 +327,9 @@ fn the_single_map_cannot_chown_to_another_id() {
 #[cfg(feature = "subid")]
 #[test]
 fn a_range_map_makes_chown_to_a_nonroot_id_real() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -347,7 +358,9 @@ fn a_range_map_makes_chown_to_a_nonroot_id_real() {
 #[cfg(feature = "subid")]
 #[test]
 fn ids_outside_the_allocation_stay_unrepresentable() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -372,7 +385,9 @@ fn ids_outside_the_allocation_stay_unrepresentable() {
 #[cfg(feature = "subid")]
 #[test]
 fn run_as_is_the_identity_the_command_observes() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -395,7 +410,9 @@ fn run_as_is_the_identity_the_command_observes() {
 /// the caller's own wherever the caller sets one.
 #[test]
 fn home_follows_the_identity_the_command_runs_as() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let home = |builder: ferroday_cage::CageBuilder| {
         let cage = builder
             .rootfs(rootfs)
@@ -445,7 +462,9 @@ fn home_follows_the_identity_the_command_runs_as() {
 #[cfg(feature = "subid")]
 #[test]
 fn a_delegated_nested_map_reflects_the_sandbox_map() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -491,7 +510,9 @@ fn a_delegated_nested_map_reflects_the_sandbox_map() {
 #[cfg(feature = "subid")]
 #[test]
 fn a_delegated_nested_map_locks_a_read_only_bind() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -524,7 +545,9 @@ fn a_delegated_nested_map_locks_a_read_only_bind() {
 #[cfg(feature = "subid")]
 #[test]
 fn a_delegated_nested_map_works_without_a_pid_namespace() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -627,7 +650,9 @@ fn a_set_user_id_binary_in_the_rootfs_confers_nothing() {
 fn a_command_that_dies_before_the_gate_does_not_hang_the_delegate() {
     use ferroday_cage::{Error, Limit, Resource, SetupStep};
 
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let hard = rustix::process::getrlimit(rustix::process::Resource::Nofile)
         .maximum
         .unwrap_or(u64::MAX);
@@ -666,7 +691,9 @@ fn a_command_that_dies_before_the_gate_does_not_hang_the_delegate() {
 #[cfg(feature = "subid")]
 #[test]
 fn run_as_cannot_write_what_root_owns() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -696,7 +723,9 @@ fn run_as_cannot_write_what_root_owns() {
 #[cfg(feature = "subid")]
 #[test]
 fn run_as_without_kept_caps_holds_no_capabilities() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -734,7 +763,9 @@ fn run_as_without_kept_caps_holds_no_capabilities() {
 #[cfg(feature = "subid")]
 #[test]
 fn run_as_alone_sets_no_new_privileges() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -756,7 +787,9 @@ fn run_as_alone_sets_no_new_privileges() {
 /// about the switch rather than about something the launch always does.
 #[test]
 fn a_launch_without_a_run_as_identity_leaves_no_new_privileges_clear() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let cage = common::shell(rootfs, "grep '^NoNewPrivs' /proc/self/status");
     let output = run_script(&cage);
     let stdout = stdout_of(&output);
@@ -771,7 +804,9 @@ fn a_launch_without_a_run_as_identity_leaves_no_new_privileges_clear() {
 /// hardening control alone.
 #[test]
 fn the_record_s_no_new_privileges_is_the_command_s() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let base = || {
         Cage::builder()
             .rootfs(rootfs)
@@ -837,7 +872,9 @@ fn the_record_s_no_new_privileges_is_the_command_s() {
 /// its own.
 #[test]
 fn a_caller_s_own_no_new_privileges_reaches_the_record() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     std::thread::spawn(move || {
         rustix::thread::set_no_new_privs(true).expect("no-new-privileges can be set");
         let cage = common::shell(rootfs, "grep '^NoNewPrivs' /proc/self/status");
@@ -864,7 +901,9 @@ fn a_caller_s_own_no_new_privileges_reaches_the_record() {
 fn a_kept_capability_survives_the_identity_switch() {
     use ferroday_cage::Capability;
 
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -908,7 +947,9 @@ fn a_kept_capability_survives_the_identity_switch() {
 #[cfg(feature = "subid")]
 #[test]
 fn an_explicit_range_request_launches() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -974,7 +1015,9 @@ fn an_explicit_range_request_launches() {
 #[cfg(feature = "subid")]
 #[test]
 fn run_as_launches_under_the_callers_own_gid_alone() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -1027,7 +1070,9 @@ fn run_as_launches_under_the_callers_own_gid_alone() {
 #[cfg(feature = "subid")]
 #[test]
 fn an_out_of_allocation_range_request_is_refused() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -1074,7 +1119,9 @@ fn an_out_of_allocation_range_request_is_refused() {
 #[cfg(feature = "subid")]
 #[test]
 fn provision_remove_deletes_a_subordinate_owned_tree() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }
@@ -1131,7 +1178,9 @@ fn a_nested_cage_writes_its_own_range_map() {
     // the caller holds CAP_SETUID/CAP_SETGID over its own namespace and the
     // direct mapper needs no delegate.
     if std::env::var_os("FERRODAY_CAGE_NESTED_INNER").is_some() {
-        let Some(rootfs) = rootfs() else { return };
+        let Some(rootfs) = common::fixture_rootfs() else {
+            return;
+        };
         let ranges = |top: u32| {
             vec![
                 ferroday_cage::IdRange {
@@ -1163,7 +1212,9 @@ fn a_nested_cage_writes_its_own_range_map() {
         return;
     }
 
-    let Some(_) = rootfs() else { return };
+    let Some(_) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::range_map() {
         return;
     }

@@ -21,11 +21,6 @@ use ferroday_cage::{
 #[cfg(target_pointer_width = "64")]
 use ferroday_cage::{Restriction, SeccompAction};
 
-/// The fixture rootfs, or `None` when the sandbox tests should skip.
-fn rootfs() -> Option<&'static Path> {
-    common::fixture_rootfs()
-}
-
 /// A busybox TCP round trip over loopback: a listener binds a fixed port and
 /// sends a token, then a client connects and prints what it receives. The token
 /// reaches stdout only when the listener's bind, the client's connect, and the
@@ -62,7 +57,9 @@ const NET_UNGRANTED_PORT: u16 = 50506;
 
 #[test]
 fn landlock_denies_a_path_outside_the_grants() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::landlock() {
         return;
     }
@@ -87,7 +84,9 @@ fn landlock_denies_a_path_outside_the_grants() {
 
 #[test]
 fn landlock_allows_a_granted_path() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::landlock() {
         return;
     }
@@ -110,7 +109,9 @@ fn landlock_allows_a_granted_path() {
 
 #[test]
 fn landlock_covers_a_tmpfs_mount_in_the_pivoted_view() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::landlock() {
         return;
     }
@@ -133,7 +134,9 @@ fn landlock_covers_a_tmpfs_mount_in_the_pivoted_view() {
 
 #[test]
 fn landlock_grants_a_single_file_and_a_device_node() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::landlock() {
         return;
     }
@@ -168,7 +171,9 @@ fn landlock_grants_a_single_file_and_a_device_node() {
 
 #[test]
 fn a_landlock_rule_that_fails_names_its_grant() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::landlock() {
         return;
     }
@@ -201,7 +206,9 @@ fn a_landlock_rule_that_fails_names_its_grant() {
 
 #[test]
 fn the_signal_scope_confines_a_sandbox_sharing_the_host_pid_space() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::landlock_scope() {
         return;
     }
@@ -397,7 +404,9 @@ fn a_landlock_grant_through_a_link_fails_rather_than_follow_it() {
 
 #[test]
 fn landlock_request_without_the_lsm_is_a_setup_error() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     // Only meaningful where Landlock is absent: a requested restriction that
     // cannot apply must surface as an error, never silently succeed.
     if ferroday_cage::host::landlock_abi().is_some() {
@@ -417,7 +426,9 @@ fn landlock_request_without_the_lsm_is_a_setup_error() {
 
 #[test]
 fn landlock_net_allows_a_granted_bind_and_connect() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::landlock_net() {
         return;
     }
@@ -451,7 +462,9 @@ fn landlock_net_allows_a_granted_bind_and_connect() {
 
 #[test]
 fn landlock_net_denies_a_connect_outside_the_grant() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::landlock_net() {
         return;
     }
@@ -494,7 +507,9 @@ fn landlock_net_denies_a_connect_outside_the_grant() {
 
 #[test]
 fn landlock_net_denies_an_ungranted_bind() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::landlock_net() {
         return;
     }
@@ -523,7 +538,9 @@ fn landlock_net_denies_an_ungranted_bind() {
 
 #[test]
 fn curated_seccomp_allows_an_ordinary_command() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::seccomp() {
         return;
     }
@@ -545,7 +562,7 @@ fn curated_seccomp_allows_an_ordinary_command() {
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn a_rule_added_to_the_curated_roster_refuses_its_syscall_beside_the_roster() {
-    let Some(rootfs) = rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
     if !common::require::seccomp() {
@@ -577,7 +594,7 @@ fn a_rule_added_to_the_curated_roster_refuses_its_syscall_beside_the_roster() {
 
 #[test]
 fn curated_seccomp_denies_a_listed_syscall() {
-    let Some(rootfs) = rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
     if !common::require::seccomp() {
@@ -624,7 +641,7 @@ fn curated_seccomp_denies_a_listed_syscall() {
 
 #[test]
 fn curated_seccomp_denies_creating_a_namespace() {
-    let Some(rootfs) = rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
     if !common::require::seccomp() {
@@ -669,7 +686,7 @@ fn curated_seccomp_denies_creating_a_namespace() {
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn a_relaxed_roster_lets_a_command_create_namespaces_and_refuses_the_rest() {
-    let Some(rootfs) = rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
     if !common::require::seccomp() {
@@ -751,7 +768,9 @@ fn an_errno_no_failed_syscall_reports_is_refused_at_build() {
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn a_denied_syscall_kills_the_command() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     if !common::require::seccomp() {
         return;
     }
@@ -788,7 +807,9 @@ fn a_denied_syscall_kills_the_command() {
 /// hardening layer.
 #[test]
 fn dropping_capabilities_empties_every_set() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let output = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/busybox")
@@ -812,7 +833,9 @@ fn dropping_capabilities_empties_every_set() {
 
 #[test]
 fn keeping_a_capability_retains_only_it() {
-    let Some(rootfs) = rootfs() else { return };
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
     let output = Cage::builder()
         .rootfs(rootfs)
         .command("/bin/busybox")
@@ -934,7 +957,7 @@ fn reported_run(
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn a_refused_call_is_reported_and_answered_as_it_is_without_reports() {
-    let Some(rootfs) = rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
     if !common::require::seccomp() {
@@ -997,7 +1020,7 @@ fn a_refused_call_is_reported_and_answered_as_it_is_without_reports() {
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn a_report_carries_the_arguments_its_refusal_was_judged_on() {
-    let Some(rootfs) = rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
     if !common::require::seccomp() {
@@ -1030,7 +1053,7 @@ fn a_report_carries_the_arguments_its_refusal_was_judged_on() {
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn an_answer_of_absence_is_answered_and_not_reported() {
-    let Some(rootfs) = rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
     if !common::require::seccomp() {
@@ -1096,7 +1119,7 @@ fn a_restricted_commands_refusals_are_reported() {
 #[cfg(target_pointer_width = "64")]
 #[allow(unsafe_code)]
 fn a_caller_already_under_a_listener_cannot_have_reports() {
-    let Some(rootfs) = rootfs() else {
+    let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
     if !common::require::seccomp() {
