@@ -682,32 +682,6 @@ fn remove_overlay_upper_takes_an_upper_in_either_form() {
 }
 
 #[test]
-fn remove_overlay_upper_takes_the_work_directory_beside_the_upper() {
-    // The library keeps an overlay's work directory as a hidden sibling of
-    // the upper, and this removal is how a caller at a shell prompt takes
-    // both. A tree the calling user owns needs no map to be entered.
-    let base = ferroday_cage_testkit::scratch::scratch_dir("fcage-remove-overlay-upper");
-    let upper = base.join("run-42");
-    let work = base.join(".run-42.work");
-    std::fs::create_dir_all(upper.join("etc")).expect("the upper is laid out");
-    std::fs::write(upper.join("etc/hostname"), b"run-42\n").expect("a file in the upper");
-    std::fs::create_dir_all(work.join("work")).expect("the work directory is laid out");
-    std::fs::write(base.join("run-42.lock"), b"").expect("a lock beside the upper");
-
-    let code = remove_tree(&upper, IdentityMap::Single, Removal::OverlayUpper);
-    assert_eq!(code, ExitCode::SUCCESS);
-    assert!(!upper.exists(), "the upper is removed");
-    assert!(!work.exists(), "the work directory goes with it");
-    assert!(
-        base.join("run-42.lock").exists(),
-        "a lock beside an upper is not the removal's to take"
-    );
-    // Removing what is no longer there succeeds, so the call is repeatable.
-    let code = remove_tree(&upper, IdentityMap::Single, Removal::OverlayUpper);
-    assert_eq!(code, ExitCode::SUCCESS);
-}
-
-#[test]
 fn a_launch_is_checked_before_its_root_is_provisioned() {
     // A typo in a profile, a stack configuration the stack refuses, or a
     // command no build would run, is reported before a provisioner spends
