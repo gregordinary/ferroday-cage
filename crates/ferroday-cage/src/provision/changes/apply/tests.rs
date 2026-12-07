@@ -197,6 +197,93 @@ fn a_change_the_target_also_made_refuses_the_apply() {
     );
 }
 
+#[test]
+fn a_target_entry_changed_after_the_plan_is_refused_at_the_commit() {
+    // The plan holds each entry the changes touch to the time the run
+    // began, and the commit holds it again just before changing it. An entry
+    // the user changes in between, one a change removes or one it rewrites,
+    // is refused there and left as the user made it.
+    for name in ["removed", "edited"] {
+        let (_scratch, overlay, lower, upper) = layers(&format!("apply-changed-{name}"));
+        write(lower.join(name), "lower\n");
+        let since = after_a_tick();
+        if name == "removed" {
+            if !overlay::whiteout(&upper.join(name)) {
+                return;
+            }
+        } else {
+            write(upper.join(name), "run\n");
+        }
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let apply = changes.apply(&lower).since(since);
+        let plan = apply.plan().unwrap();
+        assert!(plan.refusals.is_empty(), "{name}: {:?}", plan.refusals);
+        let staged = plan.stage(&upper).unwrap();
+        // The user, between the plan and the commit.
+        write(lower.join(name), "user\n");
+        match plan.commit(staged, &upper) {
+            Err(ProvisionError::ApplyIncomplete {
+                applied,
+                path,
+                source,
+                ..
+            }) => {
+                assert!(applied.is_empty(), "{name}: {applied:?}");
+                assert_eq!(path, Path::new(name));
+                let refusal = source
+                    .get_ref()
+                    .and_then(|err| err.downcast_ref::<ApplyRefusal>())
+                    .unwrap_or_else(|| panic!("{name}: {source:?}"));
+                assert_eq!(refusal.reason(), &ApplyRefusalReason::Changed, "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+        assert_eq!(
+            std::fs::read_to_string(lower.join(name)).unwrap(),
+            "user\n",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_name_taken_after_the_plan_is_refused_at_the_commit() {
+    // An entry the changes add goes in at a name the target did not hold
+    // when the plan was made. One the user takes in between is refused at
+    // the commit, and what the user put there stays.
+    let (_scratch, overlay, lower, upper) = layers("apply-taken");
+    let since = after_a_tick();
+    write(upper.join("added"), "run\n");
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let apply = changes.apply(&lower).since(since);
+    let plan = apply.plan().unwrap();
+    assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+    let staged = plan.stage(&upper).unwrap();
+    // The user, between the plan and the commit.
+    write(lower.join("added"), "user\n");
+    match plan.commit(staged, &upper) {
+        Err(ProvisionError::ApplyIncomplete {
+            applied,
+            path,
+            source,
+            ..
+        }) => {
+            assert!(applied.is_empty(), "{applied:?}");
+            assert_eq!(path, Path::new("added"));
+            let refusal = source
+                .get_ref()
+                .and_then(|err| err.downcast_ref::<ApplyRefusal>())
+                .unwrap_or_else(|| panic!("{source:?}"));
+            assert_eq!(refusal.reason(), &ApplyRefusalReason::Occupied);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        std::fs::read_to_string(lower.join("added")).unwrap(),
+        "user\n"
+    );
+}
+
 /// The default protected paths refuse a change at, beneath or above them,
 /// a link standing in for a protected directory included, and an empty
 /// set protects nothing.
