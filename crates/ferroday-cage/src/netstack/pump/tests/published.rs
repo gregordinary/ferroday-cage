@@ -162,7 +162,11 @@ fn a_published_connection_takes_a_local_port_no_flow_to_its_guest_holds() {
     }
 
     let taken: Vec<_> = (49_152..=65_535)
-        .map(|_| engine.free_local_port(guest, gateway))
+        .map(|_| {
+            engine
+                .published
+                .free_local_port(guest, gateway, &engine.flows)
+        })
         .collect();
     let expected: Vec<_> = (49_152..65_535).chain([49_152]).map(Some).collect();
     assert!(
@@ -194,7 +198,7 @@ fn a_listener_is_polled_again_once_its_backoff_runs_out() {
     sent_to_guest(&guest);
 
     let started = std::time::Instant::now();
-    engine.inbound[0].retry_at = started.checked_add(ACCEPT_BACKOFF);
+    engine.published.back_off(0);
     let _peer = std::net::TcpStream::connect(address).expect("the listener takes the connection");
     let (stop, polled) = Stop::new().expect("an eventfd");
     let pump = std::thread::spawn(move || engine.run(&polled));

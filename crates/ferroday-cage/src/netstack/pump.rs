@@ -133,6 +133,125 @@ struct Inbound {
     retry_at: Option<std::time::Instant>,
 }
 
+/// The published ports as the pump serves them, and the local ports their
+/// connections' guest-facing sockets connect from.
+struct PublishedPorts {
+    /// The ports, indexed as their listeners were handed over.
+    ports: Vec<Inbound>,
+    /// Where the search for a free local port for the next published
+    /// connection starts, so successive connections spread over the range.
+    next_local_port: u16,
+}
+
+impl PublishedPorts {
+    /// The ports `listeners` publish under `plan`. The build refused a
+    /// publication whose family is disabled, so each listener finds its guest
+    /// address here.
+    fn new(listeners: Vec<Listener>, plan: &Plan) -> PublishedPorts {
+        let ports = listeners
+            .into_iter()
+            .filter_map(|listener| {
+                let (guest, local) = match listener.bound {
+                    SocketAddr::V4(_) => {
+                        let v4 = plan.v4.as_ref()?;
+                        (IpAddress::from(v4.guest), IpAddress::from(v4.gateway))
+                    }
+                    SocketAddr::V6(_) => {
+                        let v6 = plan.v6.as_ref()?;
+                        (IpAddress::from(v6.guest), IpAddress::from(v6.gateway))
+                    }
+                };
+                Some(Inbound {
+                    socket: listener.socket,
+                    guest: IpEndpoint::new(guest, listener.guest_port),
+                    local,
+                    retry_at: None,
+                })
+            })
+            .collect();
+        PublishedPorts {
+            ports,
+            next_local_port: *LOCAL_PORTS.start(),
+        }
+    }
+
+    /// How many ports there are, each a slot in the poll set.
+    fn count(&self) -> usize {
+        self.ports.len()
+    }
+
+    /// Ends each backoff that has run out at `now`, which returns its listener
+    /// to the poll.
+    fn resume(&mut self, now: std::time::Instant) {
+        for inbound in &mut self.ports {
+            if inbound.retry_at.is_some_and(|at| at <= now) {
+                inbound.retry_at = None;
+            }
+        }
+    }
+
+    /// The listeners to poll, by index: every one not sitting out a backoff,
+    /// which is what keeps a connection it cannot accept from waking the loop.
+    fn interest(&self) -> impl Iterator<Item = (usize, &OwnedFd)> {
+        self.ports
+            .iter()
+            .enumerate()
+            .filter(|(_, inbound)| inbound.retry_at.is_none())
+            .map(|(index, inbound)| (index, &inbound.socket))
+    }
+
+    /// How long from `now` until the nearest backoff runs out.
+    fn next_deadline(&self, now: std::time::Instant) -> Option<Duration> {
+        self.ports
+            .iter()
+            .filter_map(|inbound| inbound.retry_at)
+            .map(|at| at.saturating_duration_since(now))
+            .min()
+    }
+
+    /// Port `index`'s listener.
+    fn listener(&self, index: usize) -> &OwnedFd {
+        &self.ports[index].socket
+    }
+
+    /// Takes port `index`'s listener out of the poll for [`ACCEPT_BACKOFF`].
+    fn back_off(&mut self, index: usize) {
+        self.ports[index].retry_at = std::time::Instant::now().checked_add(ACCEPT_BACKOFF);
+    }
+
+    /// The guest endpoint port `index`'s connections are carried to, and the
+    /// gateway address they arrive from.
+    fn ends(&self, index: usize) -> (IpEndpoint, IpAddress) {
+        (self.ports[index].guest, self.ports[index].local)
+    }
+
+    /// A local port on `local` that none of `flows` toward `guest` is using,
+    /// searched from where the last search stopped.
+    fn free_local_port(
+        &mut self,
+        guest: IpEndpoint,
+        local: IpAddress,
+        flows: &[TcpFlow],
+    ) -> Option<u16> {
+        let span = usize::from(LOCAL_PORTS.end() - LOCAL_PORTS.start()) + 1;
+        for _ in 0..span {
+            let port = self.next_local_port;
+            self.next_local_port = if port == *LOCAL_PORTS.end() {
+                *LOCAL_PORTS.start()
+            } else {
+                port + 1
+            };
+            let taken = flows.iter().any(|flow| {
+                flow.guest == guest && flow.destination == IpEndpoint::new(local, port)
+            });
+            if !taken {
+                return Some(port);
+            }
+        }
+        None
+    }
+}
+
 /// Who a poll slot belongs to.
 ///
 /// An index is into the table its slot's poll set was made from. The set
@@ -167,12 +286,9 @@ struct Engine {
     /// The nameserver, where the configuration serves one.
     nameserver: Option<Nameserver>,
     /// The published ports.
-    inbound: Vec<Inbound>,
+    published: PublishedPorts,
     /// Where each decision about a flow of the guest's is reported.
     reports: Reporter,
-    /// Where the search for a free local port for the next published
-    /// connection starts, so successive connections spread over the range.
-    next_local_port: u16,
     plan: Plan,
     /// The monotonic epoch the interface's clock counts from; wall-clock
     /// jumps must not disturb the stack's timers.
@@ -240,30 +356,7 @@ impl Engine {
         // to see them.
         iface.set_any_ip(true);
 
-        // The build refused a publication whose family is disabled, so each
-        // listener finds its guest address here.
-        let inbound = listeners
-            .into_iter()
-            .filter_map(|listener| {
-                let (guest, local) = match listener.bound {
-                    SocketAddr::V4(_) => {
-                        let v4 = plan.v4.as_ref()?;
-                        (IpAddress::from(v4.guest), IpAddress::from(v4.gateway))
-                    }
-                    SocketAddr::V6(_) => {
-                        let v6 = plan.v6.as_ref()?;
-                        (IpAddress::from(v6.guest), IpAddress::from(v6.gateway))
-                    }
-                };
-                Some(Inbound {
-                    socket: listener.socket,
-                    guest: IpEndpoint::new(guest, listener.guest_port),
-                    local,
-                    retry_at: None,
-                })
-            })
-            .collect();
-
+        let published = PublishedPorts::new(listeners, &plan);
         let frame = device.frame_capacity();
         Ok(Engine {
             device,
@@ -272,9 +365,8 @@ impl Engine {
             flows: Vec::new(),
             udp: UdpTables::new(plan.mtu),
             nameserver: upstream.map(|upstream| Nameserver::new(upstream, plan.mtu)),
-            inbound,
+            published,
             reports,
-            next_local_port: *LOCAL_PORTS.start(),
             plan,
             epoch: std::time::Instant::now(),
             read_buf: vec![0; frame],
@@ -294,12 +386,7 @@ impl Engine {
             // A listener whose backoff has run out is polled again, and stops
             // counting toward the timeout: an elapsed backoff left in place
             // would make every poll return at once.
-            let now_std = std::time::Instant::now();
-            for inbound in &mut self.inbound {
-                if inbound.retry_at.is_some_and(|at| at <= now_std) {
-                    inbound.retry_at = None;
-                }
-            }
+            self.published.resume(std::time::Instant::now());
 
             // Assemble the poll set: the stop, the tap, and every
             // flow whose host socket has an interest right now. A flow
@@ -343,11 +430,9 @@ impl Engine {
             }
             // A listener sitting out its backoff is left out, which is what
             // keeps a connection it cannot accept from waking the loop.
-            for (index, inbound) in self.inbound.iter().enumerate() {
-                if inbound.retry_at.is_none() {
-                    self.owners.push(SlotOwner::Listener(index));
-                    fds.push(PollFd::new(&inbound.socket, PollFlags::IN));
-                }
+            for (index, listener) in self.published.interest() {
+                self.owners.push(SlotOwner::Listener(index));
+                fds.push(PollFd::new(listener, PollFlags::IN));
             }
             debug_assert!(
                 fds.len() <= slots,
@@ -459,13 +544,14 @@ impl Engine {
     fn poll_slots(&self) -> usize {
         2 + self.flows.len()
             + self.udp.flow_count()
-            + self.inbound.len()
+            + self.published.count()
             + self.nameserver.as_ref().map_or(0, Nameserver::socket_count)
     }
 
     /// How long the next poll may sleep: bounded by the interface's own
     /// timers, the nearest TCP establish deadline, the nearest UDP idle expiry,
-    /// and the nameserver's nearest deadline. It does not sleep at all while a
+    /// the nameserver's nearest deadline, and the nearest end of a published
+    /// port's backoff. It does not sleep at all while a
     /// nameserver answer waits for a port socket that has room for it.
     ///
     /// The interface's `poll_delay` already accounts for the TCP sockets'
@@ -514,10 +600,8 @@ impl Engine {
                 tighten(Duration::ZERO);
             }
         }
-        for inbound in &self.inbound {
-            if let Some(at) = inbound.retry_at {
-                tighten(at.saturating_duration_since(now_std));
-            }
+        if let Some(remaining) = self.published.next_deadline(now_std) {
+            tighten(remaining);
         }
         limit.map(crate::poll::timeout)
     }
@@ -715,15 +799,14 @@ impl Engine {
     fn accept(&mut self, index: usize) {
         for _ in 0..ACCEPT_BATCH {
             let accepted = match rustix::net::accept_with(
-                &self.inbound[index].socket,
+                self.published.listener(index),
                 SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
             ) {
                 Ok(accepted) => accepted,
                 Err(Errno::AGAIN) => return,
                 Err(Errno::INTR | Errno::CONNABORTED) => continue,
                 Err(_) => {
-                    self.inbound[index].retry_at =
-                        std::time::Instant::now().checked_add(ACCEPT_BACKOFF);
+                    self.published.back_off(index);
                     return;
                 }
             };
@@ -750,8 +833,11 @@ impl Engine {
         if self.held(true) >= tcp::MAX_PUBLISHED_FLOWS {
             return None;
         }
-        let (guest, local_addr) = (self.inbound[index].guest, self.inbound[index].local);
-        let local = IpEndpoint::new(local_addr, self.free_local_port(guest, local_addr)?);
+        let (guest, local_addr) = self.published.ends(index);
+        let port = self
+            .published
+            .free_local_port(guest, local_addr, &self.flows)?;
+        let local = IpEndpoint::new(local_addr, port);
         let mut socket = tcp::guest_facing_socket();
         socket.connect(self.iface.context(), guest, local).ok()?;
         Some((self.sockets.add(socket), guest, local))
@@ -765,27 +851,6 @@ impl Engine {
             .iter()
             .filter(|flow| !flow.dead && flow.published == published)
             .count()
-    }
-
-    /// A local port on `local` that no flow toward `guest` is using, searched
-    /// from where the last search stopped.
-    fn free_local_port(&mut self, guest: IpEndpoint, local: IpAddress) -> Option<u16> {
-        let span = usize::from(LOCAL_PORTS.end() - LOCAL_PORTS.start()) + 1;
-        for _ in 0..span {
-            let port = self.next_local_port;
-            self.next_local_port = if port == *LOCAL_PORTS.end() {
-                *LOCAL_PORTS.start()
-            } else {
-                port + 1
-            };
-            let taken = self.flows.iter().any(|flow| {
-                flow.guest == guest && flow.destination == IpEndpoint::new(local, port)
-            });
-            if !taken {
-                return Some(port);
-            }
-        }
-        None
     }
 
     /// Admits a UDP datagram by binding a receive socket to its destination
