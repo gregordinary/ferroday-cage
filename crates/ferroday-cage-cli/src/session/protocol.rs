@@ -20,10 +20,25 @@ use serde_json::{Value, json};
 use crate::events::{Bytes, Event, Fault};
 use crate::streams;
 
+/// The longest id a request may carry, in bytes of its string.
+///
+/// The id comes back on the request's response and on every event of its
+/// exec's, and a connection holds it for as long as either may be written, so
+/// a long one would multiply what the connection holds.
+const MAX_ID: usize = 256;
+
+/// Written out as 256 in the session module's documentation.
+const _: () = assert!(MAX_ID == 256);
+
+/// The longest text a refusal carries, in bytes: enough for a message naming a
+/// path as long as the kernel takes one. A refusal quotes the request it
+/// refuses, which can be as long as the server reads.
+const MAX_TEXT: usize = 8 << 10;
+
 /// A request, its shape checked.
 pub(super) struct Request {
-    /// Its id, a number or a string, which its response and its exec's events
-    /// carry back.
+    /// Its id, a number or a string no longer than [`MAX_ID`], which its
+    /// response and its exec's events carry back.
     pub(super) id: Value,
     /// The method it names.
     pub(super) method: String,
@@ -48,6 +63,15 @@ impl Request {
             ));
         };
         let id = match object.remove("id") {
+            Some(Value::String(id)) if id.len() > MAX_ID => {
+                return Err((
+                    Value::Null,
+                    Refusal::new(
+                        "invalid-request",
+                        format!("a request's id is at most {MAX_ID} bytes long"),
+                    ),
+                ));
+            }
             Some(id @ (Value::Number(_) | Value::String(_))) => id,
             _ => {
                 return Err((
@@ -269,8 +293,12 @@ pub(super) struct Refusal {
 }
 
 impl Refusal {
-    /// A refusal with `code`, saying `text`.
-    pub(super) fn new(code: &str, text: String) -> Refusal {
+    /// A refusal with `code`, saying `text`, cut short past [`MAX_TEXT`].
+    pub(super) fn new(code: &str, mut text: String) -> Refusal {
+        if text.len() > MAX_TEXT {
+            text.truncate(text.floor_char_boundary(MAX_TEXT));
+            text.push_str("...");
+        }
         let mut members = serde_json::Map::new();
         members.insert("code".to_string(), json!(code));
         members.insert("text".to_string(), json!(text));
@@ -364,6 +392,44 @@ mod tests {
         ] {
             assert_eq!(id(message), Err((answered_id, json!(code))), "{message}");
         }
+    }
+
+    #[test]
+    fn a_requests_id_is_held_to_its_bound() {
+        let parsed = |id: &str| {
+            let message = json!({"id": id, "method": "hello"}).to_string();
+            Request::parse(message.as_bytes())
+                .map(|request| request.id)
+                .map_err(|(id, refusal)| (id, refusal.members["code"].clone()))
+        };
+        let longest = "i".repeat(MAX_ID);
+        assert_eq!(parsed(&longest), Ok(json!(longest)));
+        // The answer does not carry it back.
+        assert_eq!(
+            parsed(&"i".repeat(MAX_ID + 1)),
+            Err((Value::Null, json!("invalid-request")))
+        );
+    }
+
+    #[test]
+    fn a_refusal_quotes_no_more_than_its_bound_of_what_it_refuses() {
+        // A message that is mostly a member's name, which the refusal quotes,
+        // cut inside a character of it.
+        let member = "\u{e9}".repeat(1 << 20);
+        let message = json!({"id": 1, "method": "hello", member: 1}).to_string();
+        let Err((id, refusal)) = Request::parse(message.as_bytes()) else {
+            panic!("the request has no such member");
+        };
+        assert_eq!(id, json!(1));
+        let response = refusal.response(&id);
+        assert!(response.len() < 2 * MAX_TEXT, "{} bytes", response.len());
+        let response: Value = serde_json::from_slice(&response).expect("the response is JSON");
+        let text = response["error"]["text"].as_str().expect("a text");
+        assert!(
+            text.starts_with("a request has no member \"\u{e9}"),
+            "{text}"
+        );
+        assert!(text.ends_with("\u{e9}..."), "{text}");
     }
 
     #[test]

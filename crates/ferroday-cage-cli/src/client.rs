@@ -149,6 +149,10 @@ fn passed_streams(relay: &mut StreamRelay, inherited: [bool; 3]) -> io::Result<V
 
 /// Sends the `exec` request with `passed` attached, and closes the client's
 /// copies, so a relay's pipe reaches its end once the command closes its own.
+///
+/// A session that closed the connection first is not a failure to send: it has
+/// said why, as it says it to a connection it does not serve, or has ended, and
+/// either is read as its answer.
 fn send_exec(
     stream: &UnixStream,
     params: &ExecParams,
@@ -157,8 +161,17 @@ fn send_exec(
     let params = serde_json::to_value(params).unwrap_or(Value::Null);
     let line = session::line(&json!({"id": EXEC_ID, "method": "exec", "params": params}));
     let fds: Vec<BorrowedFd<'_>> = passed.iter().map(AsFd::as_fd).collect();
-    session::send_message(stream, &line, &fds)
-        .map_err(|error| lost(fault_of("sending the request to the session", &error)))
+    match session::send_message(stream, &line, &fds) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Ok(())
+        }
+        sent => sent.map_err(|error| lost(fault_of("sending the request to the session", &error))),
+    }
 }
 
 /// Waits for the exec's answer, saying its events as they come and forwarding

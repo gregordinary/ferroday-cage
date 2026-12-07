@@ -87,7 +87,9 @@ fcage --events /dev/fd/3 --rootfs ./root -- make test 3>events.jsonl
 `--serve SOCKET` keeps one sandbox for a session. It runs further commands in it, about a
 millisecond each, for the programs that connect to a unix socket at `SOCKET`. A request is
 a line of JSON, and an `exec` passes the command's standard streams as descriptors. A
-process outside `fcage`'s own user namespace, as every sandbox's is, is refused:
+process outside `fcage`'s own user namespace, as every sandbox's is, is refused. So is a
+connection past the 96 a session serves at once. A connection whose client does not read
+what it is sent is closed, which ends the command it is running:
 
 ```sh
 fcage --serve "$XDG_RUNTIME_DIR/build.sock" --host-rootfs --bind ~/project ~/project &

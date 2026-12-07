@@ -343,6 +343,10 @@ pub fn stdout_status(subject: &str, written: io::Result<()>) -> u8 {
 /// `fcage` hold.
 pub const QUEUED_REPORTS: usize = 64;
 
+/// Written out as 64 in the session module's documentation, and in the guide's
+/// userspace-networking chapter.
+const _: () = assert!(QUEUED_REPORTS == 64);
+
 /// A thread of `fcage`'s own that writes events for threads that must not wait
 /// on their reader, and the [`Reporter`] they hand them to.
 ///

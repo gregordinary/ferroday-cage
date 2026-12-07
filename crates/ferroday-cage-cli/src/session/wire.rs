@@ -24,6 +24,9 @@ use rustix::net::{
 /// fits with room for its environment.
 const MAX_MESSAGE: usize = 8 << 20;
 
+/// Written out as eight mebibytes in the session module's documentation.
+const _: () = assert!(MAX_MESSAGE == 8 * 1024 * 1024);
+
 /// How much of a connection's input one peek looks at for a message's end.
 const PEEK: usize = 64 << 10;
 

@@ -323,6 +323,21 @@ consumer upgrading can skip it.
 - An allow name rule admits no address on the host's own networks on a host with
   an interface whose name is not UTF-8, where the files listing its routes and
   IPv6 addresses went unread.
+- A connection to an `fcage --serve` session that does not read what it is sent
+  no longer costs the session a thread, a socket and what it held for the rest
+  of the session, and no response or `started` event is dropped on a connection
+  that stays open, whose client then waited for it forever. Past what its
+  socket takes, a connection holds at most 256 messages and a mebibyte of them,
+  and one that would pass either bound ends the connection, and with it the
+  exec it is running. Ending a connection, for any reason, gives back all the
+  session held for it at once, whatever its client does. A line is written at
+  once where the socket takes it, so a client that reads is never taken for one
+  that does not. The session serves at most 96 connections at once and answers
+  one past that with the error `too-many-connections`; a connection has one
+  `stop` waiting and is refused another as `busy`; a request's `id` is at most
+  256 bytes long, and the text of a refusal at most 8 KiB. `fcage --exec` says
+  why a session closed its connection where that came before the request was
+  sent.
 
 ### Added
 

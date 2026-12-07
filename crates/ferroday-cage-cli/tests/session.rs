@@ -18,7 +18,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use serde_json::{Value, json};
@@ -172,9 +172,41 @@ impl Server {
 
     /// Sends the server `signal`.
     fn signal(&self, signal: rustix::process::Signal) {
+        rustix::process::kill_process(self.pid(), signal).expect("the server is signalled");
+    }
+
+    /// The server's own process.
+    fn pid(&self) -> rustix::process::Pid {
         let child = self.child.as_ref().expect("the server runs");
-        let pid = rustix::process::Pid::from_raw(child.id() as i32).expect("a pid");
-        rustix::process::kill_process(pid, signal).expect("the server is signalled");
+        rustix::process::Pid::from_raw(child.id() as i32).expect("a pid")
+    }
+
+    /// How many threads the server's process holds, and how many descriptors.
+    fn holds(&self) -> (usize, usize) {
+        let pid = self.pid().as_raw_nonzero();
+        let count = |what: &str| {
+            std::fs::read_dir(format!("/proc/{pid}/{what}"))
+                .expect("the server's process is readable")
+                .count()
+        };
+        (count("task"), count("fd"))
+    }
+
+    /// Waits until the server holds what `base` says, and no more, failing the
+    /// test past [`PATIENCE`].
+    fn settles_to(&self, base: (usize, usize), what: &str) {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let holds = self.holds();
+            if holds == base {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{what}: the server holds {holds:?} threads and descriptors, not {base:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -235,6 +267,28 @@ impl Client {
     fn call(&mut self, request: &Value) -> (Vec<Value>, Value) {
         self.send(request);
         self.response(request["id"].as_u64().expect("a numeric id"))
+    }
+
+    /// Sends requests without reading what they are answered with, until the
+    /// server ends the connection, failing the test where it has not within
+    /// [`PATIENCE`].
+    fn flood(&mut self) {
+        self.stream
+            .set_write_timeout(Some(PATIENCE))
+            .expect("a write timeout");
+        let requests = b"{\"id\":1,\"method\":\"hello\"}\n".repeat(64);
+        let error = loop {
+            if let Err(error) = self.stream.write_all(&requests) {
+                break error;
+            }
+        };
+        assert!(
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+            ),
+            "the server did not end a connection its client does not read: {error}"
+        );
     }
 }
 
@@ -542,6 +596,242 @@ fn a_closed_connection_ends_its_exec() {
     // The session goes on serving.
     let (_, hello) = server.connect().call(&json!({"id": 1, "method": "hello"}));
     assert_eq!(hello["result"]["protocol"], 1, "{hello}");
+}
+
+#[test]
+fn a_client_that_stops_reading_loses_its_connection_and_costs_the_session_nothing() {
+    let Some(server) = Server::start("fcage-session-unread", &[]) else {
+        return;
+    };
+    // One client that reads, connected throughout, so what is compared is the
+    // server's own as it serves.
+    let mut reading = server.connect();
+    let (_, hello) = reading.call(&json!({"id": 1, "method": "hello"}));
+    assert_eq!(hello["result"]["protocol"], 1, "{hello}");
+    let base = server.holds();
+
+    // More of them than the session serves at once, each holding its end of
+    // the connection open and reading nothing: what the server held of each,
+    // and its place, is given back all the same.
+    let mut unread = Vec::new();
+    for _ in 0..100 {
+        let mut client = server.connect();
+        client.flood();
+        unread.push(client);
+    }
+    server.settles_to(base, "with every client that stopped reading still there");
+    let (_, hello) = reading.call(&json!({"id": 2, "method": "hello"}));
+    assert_eq!(hello["result"]["protocol"], 1, "{hello}");
+
+    // What was written before the end is what the client was owed first, whole
+    // and in order, and then the end: no answer in the middle is missing.
+    for client in &mut unread {
+        let mut answers = 0;
+        let mut line = String::new();
+        while matches!(client.reader.read_line(&mut line), Ok(read) if read > 0) {
+            if !line.ends_with('\n') {
+                break;
+            }
+            let answer: Value = serde_json::from_str(&line).expect("each message is JSON");
+            assert_eq!(answer["result"]["protocol"], 1, "{answer}");
+            answers += 1;
+            line.clear();
+        }
+        assert!(answers > 0, "the client was answered before it was cut off");
+    }
+
+    // And an exec such a client was running ends with its connection.
+    let mut client = server.connect();
+    client.send(
+        &json!({"id": 1, "method": "exec", "params": {"command": "/bin/sleep", "args": ["1000"]}}),
+    );
+    let started = client.next().expect("started");
+    let pid = started["pid"].as_u64().expect("a pid") as u32;
+    client.flood();
+    assert!(
+        ferroday_cage_testkit::process::wait_gone(pid, PATIENCE),
+        "the exec ends with its connection"
+    );
+    server.settles_to(base, "with its exec ended");
+}
+
+/// How many requests [`send_unread`] sends: fewer than the messages the session
+/// holds for a client that has not read them.
+const UNREAD: u64 = 250;
+
+/// Sends [`UNREAD`] requests, whose answers come to more than the socket holds,
+/// each quoting the method it names, and fewer than the session holds besides.
+/// The session's writer is then waiting for the client to read.
+fn send_unread(client: &mut Client) {
+    let method = "m".repeat(2048);
+    for id in 0..UNREAD {
+        client.send(&json!({"id": id, "method": method}));
+    }
+}
+
+#[test]
+fn a_client_that_shuts_its_sending_side_is_answered_however_late_it_reads() {
+    let Some(server) = Server::start("fcage-session-half-closed", &[]) else {
+        return;
+    };
+    let mut reading = server.connect();
+    reading.call(&json!({"id": 1, "method": "hello"}));
+    let base = server.holds();
+
+    let mut client = server.connect();
+    send_unread(&mut client);
+    client
+        .stream
+        .shutdown(std::net::Shutdown::Write)
+        .expect("the client's side shuts");
+    // The session goes on serving meanwhile.
+    let (_, done) =
+        reading.call(&json!({"id": 2, "method": "exec", "params": {"command": "/bin/true"}}));
+    assert_eq!(done["result"]["code"], 0, "{done}");
+    for id in 0..UNREAD {
+        let (_, answer) = client.response(id);
+        assert_eq!(answer["error"]["code"], "method-not-found", "{answer}");
+    }
+    assert_eq!(
+        client.next(),
+        None,
+        "the connection ends once it is answered"
+    );
+    server.settles_to(base, "with every request of the client's answered");
+
+    // One that goes without reading is not waited on either.
+    let mut client = server.connect();
+    send_unread(&mut client);
+    client
+        .stream
+        .shutdown(std::net::Shutdown::Write)
+        .expect("the client's side shuts");
+    drop(client);
+    server.settles_to(base, "with the client gone");
+}
+
+#[test]
+fn a_client_that_breaks_the_protocol_and_does_not_read_is_not_waited_on() {
+    let Some(server) = Server::start("fcage-session-broken", &[]) else {
+        return;
+    };
+    let mut reading = server.connect();
+    reading.call(&json!({"id": 1, "method": "hello"}));
+    let base = server.holds();
+
+    // Its answers fill the socket and wait in the session, and then a
+    // descriptor arrives inside a message.
+    let mut client = server.connect();
+    send_unread(&mut client);
+    client.stream.write_all(b"{\"id\": 1, ").expect("sent");
+    let (_read_end, write_end) = pipe();
+    send_fds(
+        &client.stream,
+        b"\"method\": \"hello\"}\n",
+        &[write_end.as_fd()],
+    );
+    server.settles_to(base, "with the client still there");
+}
+
+#[test]
+fn a_connection_past_the_bound_is_told_so_and_one_that_ends_gives_its_place_back() {
+    const BOUND: usize = 96;
+    let Some(mut server) = Server::start("fcage-session-bound", &[]) else {
+        return;
+    };
+    let mut held: Vec<Client> = (0..BOUND)
+        .map(|_| {
+            let mut client = server.connect();
+            let (_, hello) = client.call(&json!({"id": 1, "method": "hello"}));
+            assert_eq!(hello["result"]["protocol"], 1, "{hello}");
+            client
+        })
+        .collect();
+    for _ in 0..3 {
+        let mut past = server.connect();
+        let refused = past.next().expect("an answer");
+        assert_eq!(
+            refused["error"]["code"], "too-many-connections",
+            "{refused}"
+        );
+        assert_eq!(refused["id"], Value::Null);
+        assert_eq!(past.next(), None, "the connection is closed");
+    }
+    let output = common::run_bounded(
+        client(&server, &["/bin/true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(125), "{stderr}");
+    assert!(stderr.contains("96 connections at once"), "{stderr}");
+    let warning = server.wait_for("warning");
+    assert!(
+        warning["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("96 served at once")),
+        "{warning}"
+    );
+
+    // A client that leaves gives its place to the next.
+    drop(held.pop());
+    let deadline = Instant::now() + PATIENCE;
+    let mut taken = loop {
+        let mut client = server.connect();
+        let _ = client
+            .stream
+            .write_all(b"{\"id\":1,\"method\":\"hello\"}\n");
+        let answer = client.next().expect("an answer");
+        if answer["result"]["protocol"] == 1 {
+            break client;
+        }
+        assert!(Instant::now() < deadline, "no place was given back");
+    };
+    taken.call(&json!({"id": 2, "method": "hello"}));
+
+    server.signal(rustix::process::Signal::TERM);
+    drop(held);
+    let (_, stderr, events) = server.finish();
+    let warnings = kinds(&events)
+        .into_iter()
+        .filter(|kind| *kind == "warning")
+        .count();
+    assert!(
+        warnings <= 2,
+        "each run of refusals is reported once: {events:?} {stderr}"
+    );
+}
+
+#[test]
+fn a_connection_has_one_stop_waiting() {
+    let Some(server) = Server::start("fcage-session-one-stop", &["--kill-after", "1"]) else {
+        return;
+    };
+    // A command that ignores its termination holds the sandbox up for the
+    // grace, and the stop with it.
+    let mut running = server.connect();
+    let (read_end, write_end) = pipe();
+    let request = json!({"id": 1, "method": "exec", "params": {
+        "command": "/bin/sh",
+        "args": ["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"],
+        "stdout": "passed",
+    }});
+    running.send_with(&request, &[write_end.as_fd()]);
+    drop(write_end);
+    assert!(
+        common::readable_by(&read_end, Instant::now() + PATIENCE),
+        "the command never said it was ready"
+    );
+
+    let mut stopping = server.connect();
+    stopping.send(&json!({"id": 7, "method": "stop"}));
+    let (_, again) = stopping.call(&json!({"id": 8, "method": "stop"}));
+    assert_eq!(again["error"]["code"], "busy", "{again}");
+    let (_, stopped) = stopping.response(7);
+    assert_eq!(stopped["result"], json!({}), "{stopped}");
+    assert_eq!(stopping.next(), None, "no further stop was held");
 }
 
 #[test]
