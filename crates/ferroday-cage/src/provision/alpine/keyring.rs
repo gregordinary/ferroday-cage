@@ -81,13 +81,13 @@ const ALPINE_KEY_PREFIX: &str = alpine_key_prefix!();
 /// publishes it under.
 ///
 /// The stem produces the file name and the contents both, so the two cannot
-/// drift apart: a stem naming a file this directory does not hold fails to
+/// drift apart: a stem naming a file `keyring/` does not hold fails to
 /// compile.
 macro_rules! alpine_key {
     ($stem:literal) => {
         Bundled {
             name: concat!(alpine_key_prefix!(), $stem, ".rsa.pub"),
-            pem: include_str!(concat!(alpine_key_prefix!(), $stem, ".rsa.pub")),
+            pem: include_str!(concat!("keyring/", alpine_key_prefix!(), $stem, ".rsa.pub")),
         }
     };
 }
@@ -151,7 +151,7 @@ pub(super) const ALPINE: &[(&str, &[Bundled])] = &[
 /// publishes.
 const POSTMARKETOS: Bundled = Bundled {
     name: "build.postmarketos.org.rsa.pub",
-    pem: include_str!("build.postmarketos.org.rsa.pub"),
+    pem: include_str!("keyring/build.postmarketos.org.rsa.pub"),
 };
 
 /// The signing keys a repository's indexes are verified against.
