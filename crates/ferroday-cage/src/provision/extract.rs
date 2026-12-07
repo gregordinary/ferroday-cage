@@ -656,7 +656,7 @@ mod prefix_tests {
 // with an extractor writes.
 #[cfg(test)]
 mod mode_tests {
-    use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
     use ferroday_cage_testkit::tar::Tar;
 
@@ -709,6 +709,26 @@ mod mode_tests {
             assert!(found.file_type().is_fifo(), "{name}");
             assert_eq!(found.permissions().mode() & 0o7777, mode, "{name}");
         }
+    }
+
+    #[test]
+    fn a_named_pipe_takes_its_entrys_time() {
+        // The time is set through the descriptor the mode is given through,
+        // after the mode, so the pipe ends with the time the entry states.
+        let root = Scratch::for_test("extract", "fifo-time");
+        let mut tar = Tar::new().stamped(1_234_567_890);
+        tar.fifo("pipe", 0o640);
+        extract_archive(
+            &mut TarReader::in_memory(&tar.finish()[..]),
+            &root,
+            &mut |_, _| Ok(Placement::Write),
+            &mut || false,
+        )
+        .expect("the pipe extracts");
+
+        let found = std::fs::symlink_metadata(root.join("pipe")).expect("the pipe is laid");
+        assert!(found.file_type().is_fifo());
+        assert_eq!(found.mtime(), 1_234_567_890);
     }
 }
 
@@ -1045,6 +1065,42 @@ mod list_tests {
             .permissions()
             .mode()
             & 0o7777
+    }
+
+    #[test]
+    fn a_list_whose_mask_the_mode_does_not_show_gives_the_group_its_mask() {
+        // A file, a named pipe and a directory are each given their mode
+        // first and their list after it, and a list sets the mode's group
+        // bits to its mask. So an entry whose mode shows its owning group
+        // less than its list's mask ends with the mask as the group's bits.
+        let root = Scratch::for_test("extract", "mask-over-mode");
+        if !xattr::holds_acls(&root) {
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("this filesystem holds no POSIX access control lists");
+            return;
+        }
+        let mut tar = Tar::new();
+        let list = pax_record(b"SCHILY.xattr.system.posix_acl_access", masked(0));
+        pax(&mut tar, &list);
+        tar.file("file", 0o640, b"listed\n");
+        pax(&mut tar, &list);
+        tar.fifo("pipe", 0o640);
+        pax(
+            &mut tar,
+            &pax_record(b"SCHILY.xattr.system.posix_acl_access", masked_dir(0)),
+        );
+        tar.dir("dir", 0o750);
+        extract_archive(
+            &mut TarReader::in_memory(&tar.finish()[..]),
+            &root,
+            &mut |_, _| Ok(Placement::Write),
+            &mut || false,
+        )
+        .expect("the archive extracts");
+
+        assert_eq!(mode_of(&root.join("file")), 0o660);
+        assert_eq!(mode_of(&root.join("pipe")), 0o660);
+        assert_eq!(mode_of(&root.join("dir")), 0o770);
     }
 
     #[test]
