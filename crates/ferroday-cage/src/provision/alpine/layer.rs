@@ -340,20 +340,23 @@ impl Base {
             records.entry(*record.identity()).or_insert(record);
         }
         // What each package watches, in the order its identity first appears,
-        // and every path once.
+        // and every path once, both by the identity rather than by a spelling
+        // of it: one identity has several, since what follows its digest is
+        // passed over.
         let mut watching: Vec<(&Record, Vec<&str>)> = Vec::new();
-        let mut slot: HashMap<&str, usize> = HashMap::new();
-        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        let mut slot: HashMap<Identity, usize> = HashMap::new();
+        let mut seen: HashSet<(Identity, &str)> = HashSet::new();
         for line in watched.lines().filter(|line| !line.trim().is_empty()) {
             // A line is the package's control identity, then the paths it
             // watches: the same identity its record opens with, which is how
             // `apk` finds the record the line belongs to.
-            let (identity, patterns) = line.split_once(' ').unwrap_or((line, ""));
-            let Some(&record) = Identity::read(identity).and_then(|read| records.get(&read)) else {
+            let (spelled, patterns) = line.split_once(' ').unwrap_or((line, ""));
+            let Some(&record) = Identity::read(spelled).and_then(|read| records.get(&read)) else {
                 return Err(self.refusal(format!(
-                    "its triggers file names {identity:?}, which no record in its database carries",
+                    "its triggers file names {spelled:?}, which no record in its database carries",
                 )));
             };
+            let identity = *record.identity();
             let at = *slot.entry(identity).or_insert_with(|| {
                 watching.push((record, Vec::new()));
                 watching.len() - 1
@@ -960,6 +963,9 @@ mod tests {
             watched.push_str(&format!("{identity} /bin\n"));
         }
         watched.push_str(&format!("{identity} /usr/bin /bin\n"));
+        // Another spelling of the identity: what follows the digest is passed
+        // over, as it is in a record.
+        watched.push_str(&format!("{identity}again /bin /sbin\n"));
         let dir = root(
             "many-lines",
             &[
@@ -977,7 +983,7 @@ mod tests {
             panic!("one package, one subject: {}", subjects.len());
         };
         assert_eq!(subject.name, name);
-        assert_eq!(subject.triggers, ["/bin", "/usr/bin"]);
+        assert_eq!(subject.triggers, ["/bin", "/usr/bin", "/sbin"]);
         let [(ScriptKind::Trigger, Cow::Borrowed(script))] = &subject.scripts[..] else {
             panic!("the script is borrowed from the archive read");
         };

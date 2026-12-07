@@ -1354,6 +1354,8 @@ consumer upgrading can skip it.
   base package whose status stanza states no version, and the increment's
   replacement for one. The first was dropped, leaving the dependency unmet, and
   the second went from under the packages needing it.
+- A base's `triggers` file naming one package by two spellings of its identity
+  runs the package's trigger once over an Alpine increment, where it ran twice.
 
 ### Internal
 
