@@ -557,7 +557,7 @@ report name a package and its version bare.
 | Read an entry's extended attributes, or restate an access control list or a file capability for the other side of an identity map | `provision::xattr::read_all`, `file_acl::Acl::map_ids_partial`, which leaves out an entry the map cannot name (`xattr::narrowed`, a mode, where no list can be given at all), `xattr::capability_mapped` |
 | Does this extended attribute hold an access control list, and take one off an entry that inherited it | `provision::xattr::is_list`, `xattr::remove_list` |
 | Is this attribute value an access control list the kernel stores and libacl passes, and what is wrong with it if not? Read or write one as the text a `SCHILY.acl.*` record holds | `file_acl::xattr::decode`, its `DecodeError`, and `xattr::encode`; `file_acl::text::parse`, `Parsed::resolve_partial` for a name the root has no account for, and `text::write` |
-| Which list does an archive entry's records give it, in the root's own ids and names? | `provision::extract::ListIds::stated`, over ferrotape's `AclRecords`, held as `extract::ListRecords` |
+| Which list does an archive entry's records give it, in the root's own ids and names? | `provision::extract::lists::ListIds::stated`, over ferrotape's `AclRecords`, held as `lists::ListRecords` |
 | Open the regular file a walk just inspected, refusing whatever took its name | `provision::containment::open_typed_file` |
 | Do something to an entry as its owner, where its mode denies its owner that | `provision::containment::as_owner` |
 | Open a named pipe just created, to set its metadata through a descriptor, or set the mode of a socket just created | `provision::containment::open_created_fifo`, `containment::chmod_created_socket` |
