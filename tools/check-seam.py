@@ -34,16 +34,20 @@ How a reach is read. Every path the userland side spells is resolved to the item
 it names: a `use` tree, grouped or aliased; a `crate::`, `super::`, `self::` or
 `$crate::` path; and a path that starts from a name a `use` bound or from a child
 module. Resolution follows `use` bindings, so a reach through a re-export counts
-as a reach of the item re-exported; it follows a glob import to the names it
-brings in; and it knows a test module's `super::` from its file's. A reach is
-public when `crates/ferroday-cage/public-api.txt` lists the item at its own path
-or at the path a `pub use` re-exports it to. Public reaches are counted but not
-recorded.
+as a reach of the item re-exported; it follows a glob import to the names the
+imported module binds with a `use`; and it knows a test module's `super::` from
+its file's. A reach is public when `crates/ferroday-cage/public-api.txt` lists
+the item at its own path or at the path a `pub use` re-exports it to. Public
+reaches are counted but not recorded. Each run first holds the resolver to the
+cases in `CASES`, and refuses to count anything when one of them comes out
+wrong.
 
 What it cannot see. A method called on a value, and a field, are not paths, and
 reading text cannot tell whose they are. A reach of that kind is a cost all the
 same; the type it belongs to is recorded here, and the compiler is what lists
-its members.
+its members. Nor does a glob import reach the items its module defines, only the
+names that module binds: a reach through one is a bare name, which reading text
+cannot place.
 
 Counts are of spellings, as a reviewer reads them: each path is one reach,
 whether it names a type, a function or an associated function. A count is kept
@@ -80,7 +84,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from rekey import Entry, Rekeying, moves, rekeyed  # noqa: E402
-from rust_source import code, strip_comments  # noqa: E402
+from rust_source import code, code_of, strip_comments  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
 RECORD = REPO / "tools" / "seam.toml"
@@ -311,9 +315,10 @@ def api_paths() -> set[str]:
     return set(re.findall(r"\bferroday_cage::([A-Za-z_][\w]*(?:::[A-Za-z_]\w*)*)", text))
 
 
-def read_tree(sources: list[Source]) -> Tree:
-    """Every module, every name a `use` binds, and every public path."""
-    tree = Tree(public=api_paths())
+def read_tree(sources: list[Source], public: set[str] | None = None) -> Tree:
+    """Every module, every name a `use` binds, and every public path: the API
+    snapshot's, unless `public` names them."""
+    tree = Tree(public=api_paths() if public is None else public)
     tree.modules.add(())
     for source in sources:
         tree.modules.add(source.module)
@@ -562,7 +567,159 @@ def recorded(entries: list[dict], key: str) -> dict[str, Counter]:
     }
 
 
+# Each case: a crate's files by module, the module whose reaches are read, and
+# the keys it must resolve to, in its code and in the whole file, with the
+# modules it imports whole. A re-export's key is marked. The census is only as
+# good as this reading, and a reading that goes wrong reports "unchanged".
+CASES = [
+    (
+        "a use tree, grouped and aliased, and the paths through its names",
+        {
+            "a": "pub struct B;\npub fn free() {}\npub mod child { pub fn deep() {} }\n",
+            "u": """
+                use crate::{a::{self, B as C}};
+                use super::a::child;
+                fn f() { let _ = C::new(); a::free(); child::deep(); }
+            """,
+        },
+        "u",
+        ["a::B", "a::B::new", "a::child::deep", "a::free"],
+        ["a::B", "a::B::new", "a::child::deep", "a::free"],
+        [],
+    ),
+    (
+        "rooted paths: the crate, super, self, and $crate in a macro",
+        {
+            "a": "pub fn free() {}\n",
+            "p": "pub fn here() {}\npub mod q;\n",
+            "p::q": """
+                macro_rules! m { () => { $crate::a::free() } }
+                fn f() { crate::a::free(); super::here(); self::g(); }
+                fn g() {}
+            """,
+        },
+        "p::q",
+        ["a::free", "a::free", "p::here", "p::q::g"],
+        ["a::free", "a::free", "p::here", "p::q::g"],
+        [],
+    ),
+    (
+        "a path through a re-export reaches the item re-exported",
+        {
+            "a": "pub struct B;\n",
+            "r": "pub use crate::a::B;\n",
+            "u": "use crate::r;\nfn f() { let _ = r::B::new(); }\n",
+        },
+        "u",
+        ["a::B::new"],
+        ["a::B::new"],
+        [],
+    ),
+    (
+        "the re-export itself is marked",
+        {"a": "pub struct B;\n", "r": "pub use crate::a::B;\n"},
+        "r",
+        ["a::B (re-export)"],
+        ["a::B (re-export)"],
+        [],
+    ),
+    (
+        "a glob import, followed to the names its module binds",
+        {
+            "a": "pub struct B;\n",
+            "r": "pub use crate::a::B;\n",
+            "g": "use crate::r::*;\nfn f() { let _ = B::new(); }\n",
+        },
+        "g",
+        ["a::B::new"],
+        ["a::B::new"],
+        ["r"],
+    ),
+    (
+        # Which is why a glob import across the seam is refused rather than read.
+        "a glob import does not reach the items its module defines",
+        {
+            "a": "pub struct B;\n",
+            "g": "use crate::a::*;\nfn f() { let _ = B::new(); }\n",
+        },
+        "g",
+        [],
+        [],
+        ["a"],
+    ),
+    (
+        "a test module's own imports and super, counted apart",
+        {
+            "a": "pub struct B;\n",
+            "u": """
+                use crate::a::B;
+                fn f() {}
+                #[cfg(test)]
+                mod tests {
+                    use super::B;
+                    fn t() { super::f(); let _ = B::new(); }
+                }
+            """,
+        },
+        "u",
+        ["a::B"],
+        ["a::B", "a::B", "a::B::new", "u::f"],
+        [],
+    ),
+    (
+        "a literal, a doc string and a method call are not paths",
+        {
+            "a": "pub struct B;\n",
+            "u": """
+                use crate::a::B;
+                #[doc = "[B](a::B)"]
+                fn f(x: B) { let _ = "crate::a::B"; x.method(); }
+            """,
+        },
+        "u",
+        ["a::B"],
+        ["a::B"],
+        [],
+    ),
+]
+
+
+def self_test() -> list[str]:
+    """Every case the resolver reads wrong, described; and the public reading,
+    which follows a re-export to the path the snapshot lists."""
+    import textwrap
+
+    failures = []
+    for name, files, reader, code_keys, all_keys, globs in CASES:
+        sources = []
+        for module, text in {"": "", **files}.items():
+            text = textwrap.dedent(text).strip("\n") + "\n"
+            path = Path(f"<{name}: {module or 'crate'}>")
+            parts = tuple(module.split("::")) if module else ()
+            sources.append(Source(path, parts, strip_comments(text)[0], code_of(text, path)))
+        tree = read_tree(sources, public={"r::B"})
+        source = next(s for s in sources if "::".join(s.module) == reader)
+        for kind, expected in (("code", code_keys), ("all", all_keys)):
+            found, imported = reaches_in(tree, source, source.texts()[kind])
+            got = sorted(r.key() + (" (re-export)" if r.reexport else "") for r in found)
+            if got != expected:
+                failures.append(f"{name}: {kind} reaches {got}, expected {expected}")
+            if imported != globs:
+                failures.append(f"{name}: {kind} imports {imported} whole, expected {globs}")
+        if name.startswith("the re-export") and not (
+            tree.is_public(("a",), "B", None) and not tree.is_public(("a",), "free", None)
+        ):
+            failures.append(f"{name}: an item listed at its re-export reads as not public")
+    return failures
+
+
 def main() -> int:
+    problems = self_test()
+    if problems:
+        print("The resolver reads cases it must read wrong:", file=sys.stderr)
+        for problem in problems:
+            print(f"    {problem}", file=sys.stderr)
+        return 1
     pairs, rest = moves(sys.argv[1:])
     if rest:
         print(__doc__, file=sys.stderr)
