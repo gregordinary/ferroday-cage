@@ -171,20 +171,7 @@ fn seek_to_member<R: Read + Seek>(
     let length = deb.seek(SeekFrom::End(0)).map_err(io)?;
     deb.rewind().map_err(io)?;
 
-    let mut magic = [0u8; AR_MAGIC.len()];
-    deb.read_exact(&mut magic).map_err(|err| match err.kind() {
-        io::ErrorKind::UnexpectedEof => {
-            refused(path, 0, "the .deb is shorter than an ar archive's magic")
-        }
-        _ => io(err),
-    })?;
-    if magic != AR_MAGIC {
-        return Err(refused(
-            path,
-            0,
-            "the .deb is not an ar archive: its magic is wrong",
-        ));
-    }
+    read_ar_magic(path, deb)?;
 
     // Which member comes next: `None` for `debian-binary`.
     let mut next: Option<Member> = None;
@@ -206,63 +193,10 @@ fn seek_to_member<R: Read + Seek>(
             ));
         }
 
-        let mut header = [0u8; AR_HEADER];
-        deb.read_exact(&mut header).map_err(io)?;
-        if &header[58..60] != b"`\n" {
-            return Err(refused(
-                path,
-                offset,
-                "a member header of the .deb's ar container lacks its magic",
-            ));
-        }
-        let name = ar_name(&header[0..16]);
-        let size: u64 = number::digits(ascii_field(&header[48..58])).ok_or_else(|| {
-            refused(
-                path,
-                offset,
-                "a member size in the .deb's ar container is not a number",
-            )
-        })?;
+        let (name, size) = read_member_header(path, deb, offset)?;
 
         // The suffix of the member wanted, where this is it.
-        let found = match next {
-            None if name == "debian-binary" => None,
-            None => {
-                return Err(refused(
-                    path,
-                    offset,
-                    format!(
-                        "the .deb's first member is {name:?}, where the format requires \
-                         debian-binary"
-                    ),
-                ));
-            }
-            // Reserved for members a reader passes over.
-            Some(_) if name.starts_with('_') => None,
-            Some(member) => {
-                let suffix = name.strip_prefix(member.stem()).ok_or_else(|| {
-                    refused(
-                        path,
-                        offset,
-                        format!(
-                            "the .deb holds {name:?} where its {} belongs",
-                            member.stem()
-                        ),
-                    )
-                })?;
-                let Some(suffix) = member.suffixes().iter().find(|known| **known == suffix) else {
-                    return Err(refused(
-                        path,
-                        offset,
-                        format!(
-                            "the .deb's member {name:?} names a compression this reader does \
-                             not decode"
-                        ),
-                    ));
-                };
-                (member == wanted).then_some(*suffix)
-            }
-        };
+        let found = member_suffix(path, offset, next, &name, wanted)?;
         if let Some(limit) = limit.filter(|limit| found.is_some() && size > *limit) {
             return Err(refused(
                 path,
@@ -308,6 +242,106 @@ fn seek_to_member<R: Read + Seek>(
         length,
         format!("the .deb has no {missing} member"),
     ))
+}
+
+/// Reads the magic an `ar` archive opens with from `deb`, refusing a `.deb`
+/// that does not open with it.
+fn read_ar_magic<R: Read>(path: &Path, deb: &mut R) -> Result<(), ProvisionError> {
+    let mut magic = [0u8; AR_MAGIC.len()];
+    deb.read_exact(&mut magic).map_err(|err| match err.kind() {
+        io::ErrorKind::UnexpectedEof => {
+            refused(path, 0, "the .deb is shorter than an ar archive's magic")
+        }
+        _ => ProvisionError::io("reading", path, err),
+    })?;
+    if magic != AR_MAGIC {
+        return Err(refused(
+            path,
+            0,
+            "the .deb is not an ar archive: its magic is wrong",
+        ));
+    }
+    Ok(())
+}
+
+/// Reads the member header at `offset` from `deb`, returning the member's name
+/// and the size it declares. A header without its magic, or whose size is not
+/// a number, is refused at `offset`.
+fn read_member_header<R: Read>(
+    path: &Path,
+    deb: &mut R,
+    offset: u64,
+) -> Result<(String, u64), ProvisionError> {
+    let mut header = [0u8; AR_HEADER];
+    deb.read_exact(&mut header)
+        .map_err(ProvisionError::at("reading", path))?;
+    if &header[58..60] != b"`\n" {
+        return Err(refused(
+            path,
+            offset,
+            "a member header of the .deb's ar container lacks its magic",
+        ));
+    }
+    let name = ar_name(&header[0..16]);
+    let size: u64 = number::digits(ascii_field(&header[48..58])).ok_or_else(|| {
+        refused(
+            path,
+            offset,
+            "a member size in the .deb's ar container is not a number",
+        )
+    })?;
+    Ok((name, size))
+}
+
+/// The compression suffix of the member `name` at `offset` where it is
+/// `wanted`, `None` where it is a member passed over, and a refusal where it
+/// is out of the order dpkg-deb holds the members to. `next` is the member
+/// that comes next, `None` for `debian-binary`.
+fn member_suffix(
+    path: &Path,
+    offset: u64,
+    next: Option<Member>,
+    name: &str,
+    wanted: Member,
+) -> Result<Option<&'static str>, ProvisionError> {
+    Ok(match next {
+        None if name == "debian-binary" => None,
+        None => {
+            return Err(refused(
+                path,
+                offset,
+                format!(
+                    "the .deb's first member is {name:?}, where the format requires \
+                     debian-binary"
+                ),
+            ));
+        }
+        // Reserved for members a reader passes over.
+        Some(_) if name.starts_with('_') => None,
+        Some(member) => {
+            let suffix = name.strip_prefix(member.stem()).ok_or_else(|| {
+                refused(
+                    path,
+                    offset,
+                    format!(
+                        "the .deb holds {name:?} where its {} belongs",
+                        member.stem()
+                    ),
+                )
+            })?;
+            let Some(suffix) = member.suffixes().iter().find(|known| **known == suffix) else {
+                return Err(refused(
+                    path,
+                    offset,
+                    format!(
+                        "the .deb's member {name:?} names a compression this reader does \
+                         not decode"
+                    ),
+                ));
+            };
+            (member == wanted).then_some(*suffix)
+        }
+    })
 }
 
 /// Refuses a `.deb` whose `debian-binary` member, `size` bytes at `at`, does
