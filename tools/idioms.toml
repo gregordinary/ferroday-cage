@@ -720,6 +720,46 @@ count = 1
 why = "The answer."
 
 [[idiom]]
+name = "a read held to a bound by hand"
+# A reader taken to one byte past a bound: the byte past is what tells a reader
+# of exactly the bound from a longer one, so the shape is the bound's `+ 1`,
+# spelled either way.
+pattern = '\.take\((?:[^()]|\([^()]*\))*?(?:\+ 1|\.saturating_add\(1\))\)'
+answer = """\
+`provision::read_within`, for a reader read to its end, which answers `None` \
+past the bound and leaves the refusal's words to its caller. A read cut at the \
+bound instead answers from part of what was there, as the vocabulary's rule \
+for a small file of the host's says a read must not."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/provision.rs"
+count = 1
+why = "The answer."
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/provision/debian/deb.rs"
+count = 1
+why = """\
+A package's control archive, streamed through a tar reader rather than read to \
+its end. The byte past the ceiling makes an archive the ceiling cuts end \
+inside a block, where the tar reader refuses it, and nothing is held whole."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/provision/http/wire.rs"
+count = 1
+why = """\
+One line of a response, read through its newline with `read_until` rather \
+than to the end of the reader. The byte past the cap tells a line exactly at \
+the cap from one that overruns it."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage-cli/src/input.rs"
+count = 1
+why = """\
+`fcage`'s own documents, read in a crate of their own: `read_within` is the \
+library's, and private to it."""
+
+[[idiom]]
 name = "an OS failure's error built in a closure"
 # A `map_err` whose closure hands its cause to an error's `io`. The binding is
 # matched by a name, so a closure that drops its cause (`|_|`) and reports
