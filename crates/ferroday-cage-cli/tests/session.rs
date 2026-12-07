@@ -1462,6 +1462,119 @@ fn a_client_says_what_a_launch_says() {
     assert!(stderr.contains("no session serves there"), "{stderr}");
 }
 
+/// Set inside the sandbox to make [`probe_session_impostor`] listen rather than
+/// return: the path it listens at there.
+const IMPOSTOR: &str = "FCAGE_TEST_SESSION_IMPOSTOR";
+
+/// Inside the sandbox: listens where a session's socket is looked for, as a
+/// session that anyone may connect to, and prints what the first client to
+/// connect sends.
+#[test]
+fn probe_session_impostor() {
+    let Some(path) = std::env::var_os(IMPOSTOR) else {
+        return;
+    };
+    let listener = std::os::unix::net::UnixListener::bind(&path).expect("the impostor binds");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777))
+        .expect("the socket is opened to everyone");
+    println!();
+    println!("probe listens");
+    let (mut stream, _) = listener.accept().expect("a client connects");
+    let mut sent = Vec::new();
+    let _ = stream.read_to_end(&mut sent);
+    println!("probe was sent {} bytes", sent.len());
+}
+
+/// Starts an impostor of a session in a sandbox with `args`, its socket in
+/// `directory`, has a client ask it for a command, and answers the client's
+/// status and standard error, the impostor having been sent nothing.
+fn exec_at_an_impostor(directory: &Path, args: &[&str]) -> (Option<i32>, String) {
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let mut impostor = common::spawn_grouped(
+        Command::new(FCAGE)
+            .arg("--host-rootfs")
+            .args(args)
+            .arg("--bind")
+            .arg(directory)
+            .arg("/tmp/s")
+            .arg("--ro-bind")
+            .arg(&exe)
+            .arg("/tmp/probe")
+            .args(["--setenv", IMPOSTOR, "/tmp/s/s.sock", "--", "/tmp/probe"])
+            .args(common::rerun_args("probe_session_impostor"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let mut said = BufReader::new(impostor.stdout.take().expect("the output is piped"));
+    let mut line = String::new();
+    while line != "probe listens\n" {
+        line.clear();
+        let read = said
+            .read_line(&mut line)
+            .expect("the impostor's output reads");
+        if read == 0 {
+            let output = common::finish_bounded(impostor, PATIENCE);
+            panic!("the impostor did not listen: {output:?}");
+        }
+    }
+    let output = common::run_bounded(
+        Command::new(FCAGE)
+            .arg("--exec")
+            .arg(directory.join("s.sock"))
+            .arg("/bin/true")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    let mut rest = String::new();
+    said.read_to_string(&mut rest)
+        .expect("the impostor's output reads");
+    assert!(rest.contains("probe was sent 0 bytes"), "{rest}");
+    common::finish_bounded(impostor, PATIENCE);
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn a_client_passes_nothing_to_a_server_inside_a_sandbox() {
+    if !common::require::userns() {
+        return;
+    }
+    // A sandbox whose directory holds the socket's can put a socket of its own
+    // there. Its uid is the caller's own, as the kernel reports it, so the
+    // namespace is what tells it from a session.
+    let directory = socket_directory("fcage-session-impostor");
+    let (code, stderr) = exec_at_an_impostor(&directory, &[]);
+    assert_eq!(code, Some(125), "{stderr}");
+    assert!(stderr.contains("another user namespace"), "{stderr}");
+}
+
+#[test]
+fn a_client_passes_nothing_to_another_users_server() {
+    if !common::require::userns() || !common::require::range_map() {
+        return;
+    }
+    // Run as another identity of the caller's subordinate allocation, the
+    // impostor's uid is not the caller's.
+    let directory = socket_directory("fcage-session-other-user");
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o777))
+        .expect("the directory is opened to everyone");
+    let (code, stderr) = exec_at_an_impostor(
+        &directory,
+        &["--identity-map", "subordinate", "--run-as", "1000:1000"],
+    );
+    assert_eq!(code, Some(125), "{stderr}");
+    let user = rustix::process::geteuid().as_raw();
+    assert!(
+        stderr.contains("serves there") && stderr.contains(&format!("is uid {user}")),
+        "{stderr}"
+    );
+}
+
 /// A server a test is done with and did not finish: asked to end, as a signal
 /// asks it, and collected, so no session outlives its test.
 impl Drop for Server {

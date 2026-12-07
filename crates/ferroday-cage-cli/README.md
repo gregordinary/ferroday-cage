@@ -97,7 +97,8 @@ fcage --serve "$XDG_RUNTIME_DIR/build.sock" --host-rootfs --bind ~/project ~/pro
 
 `--exec SOCKET` runs one command in that sandbox from a shell. The command gets the
 client's own standard streams, and the client exits as the command did. A `^C` reaches the
-command, and the client's end ends it:
+command, and the client's end ends it. The client passes its streams only to a server that
+your own user runs, in its own user namespace:
 
 ```sh
 fcage --exec "$XDG_RUNTIME_DIR/build.sock" --chdir ~/project -- cargo test

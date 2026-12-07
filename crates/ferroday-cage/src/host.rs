@@ -518,14 +518,15 @@ fn cgroup_directory(membership: &[u8], mountinfo: &[u8]) -> Option<PathBuf> {
            is not told apart here, and a socket it can reach is one it can use."
 )]
 ///
-/// The peer is the process that called `connect`. The kernel names it most
-/// exactly from Linux 6.11, by a pidfd and the namespace the pidfd's process
-/// runs in. From Linux 6.5 the namespace is read through `/proc` by the pid
-/// that pidfd's process holds, and counts only where that process still runs
-/// once it has been read. Before 6.5 the pid is `SO_PEERCRED`'s, opened as a
-/// pidfd and read the same way, which leaves a window between the connection
-/// and the check: a peer that exited in it can have its pid taken by another
-/// process, which is then the one asked about.
+/// The peer is the process that called `connect`, or, where `socket` is the end
+/// that did, the one that called `listen`, so either end can ask. The kernel
+/// names it most exactly from Linux 6.11, by a pidfd and the namespace the
+/// pidfd's process runs in. From Linux 6.5 the namespace is read through
+/// `/proc` by the pid that pidfd's process holds, and counts only where that
+/// process still runs once it has been read. Before 6.5 the pid is
+/// `SO_PEERCRED`'s, opened as a pidfd and read the same way, which leaves a
+/// window between the connection and the check: a peer that exited in it can
+/// have its pid taken by another process, which is then the one asked about.
 ///
 /// # Errors
 ///
@@ -538,6 +539,28 @@ fn cgroup_directory(membership: &[u8], mountinfo: &[u8]) -> Option<PathBuf> {
 pub fn peer_in_own_user_namespace(socket: impl AsFd) -> std::io::Result<bool> {
     let own = crate::mechanism::peer::UserNamespace::own()?;
     Ok(crate::mechanism::peer::of_peer(socket.as_fd())? == own)
+}
+
+/// The effective uid of the process at the other end of `socket`, a connected
+/// unix socket, as `SO_PEERCRED` reports it.
+///
+/// For a program that connects to a socket whose server it must know before it
+/// trusts it with something, such as descriptors of its own. The uid is the one
+/// the process had when it called `connect`, or, where `socket` is the end that
+/// did, when the other called `listen`.
+///
+/// The uid is as this process's user namespace numbers it, which is not enough
+/// to place the peer: a sandbox's process reports the uid its sandbox maps it
+/// from, the caller's own by default, and a uid this namespace's map does not
+/// hold reads as the overflow uid. [`peer_in_own_user_namespace`] says whether
+/// the uid is one of this namespace's own. A socket with no such peer, one that
+/// is not connected or not a unix one, reads as `u32::MAX`, which is no one's.
+///
+/// # Errors
+///
+/// The OS error where `socket` is not a socket.
+pub fn peer_uid(socket: impl AsFd) -> std::io::Result<u32> {
+    Ok(crate::mechanism::sys::socket_peer_uid(socket.as_fd())?)
 }
 
 /// The procfs entries the kernel keeps as permanently empty directories for

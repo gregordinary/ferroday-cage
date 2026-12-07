@@ -22,6 +22,9 @@
 //! command reaches the socket only where a bind exposes its directory and the
 //! sandbox's Landlock rules let it connect to a socket it did not create.
 //!
+//! `fcage --exec` asks the same of the server before it passes it anything: the
+//! process that listens is its own user's, and in its own user namespace.
+//!
 //! # The protocol
 //!
 //! Each message is one JSON object on a line of its own, as the event stream

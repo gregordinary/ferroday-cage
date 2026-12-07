@@ -588,19 +588,30 @@ unsafe fn getsockopt<T>(socket: BorrowedFd<'_>, option: usize, value: &mut T) ->
     .map_err(errno)
 }
 
-/// The pid `SO_PEERCRED` gives the process that connected `socket`'s other
-/// end, as the caller's PID namespace numbers it, or `None` where the process
-/// has no pid there.
+/// The credentials `SO_PEERCRED` gives the process that connected `socket`'s
+/// other end, or that listened for it.
 ///
 /// Issued here rather than through rustix, whose `UCred` holds the pid as a
 /// `Pid`, a type with no value for the 0 the kernel reports for a process the
 /// caller's PID namespace cannot see.
-pub(crate) fn socket_peer_pid(socket: BorrowedFd<'_>) -> Result<Option<Pid>, Errno> {
+fn socket_peer_credentials(socket: BorrowedFd<'_>) -> Result<Ucred, Errno> {
     let mut cred = Ucred::default();
     // SAFETY: `SO_PEERCRED` writes a `struct ucred`, which `Ucred` is, and any
     // bits are valid for its three integers.
     unsafe { getsockopt(socket, SO_PEERCRED, &mut cred) }?;
-    Ok(Pid::from_raw(cred.pid))
+    Ok(cred)
+}
+
+/// The pid of [`socket_peer_credentials`], as the caller's PID namespace
+/// numbers it, or `None` where the process has no pid there.
+pub(crate) fn socket_peer_pid(socket: BorrowedFd<'_>) -> Result<Option<Pid>, Errno> {
+    Ok(Pid::from_raw(socket_peer_credentials(socket)?.pid))
+}
+
+/// The effective uid of [`socket_peer_credentials`], as the caller's user
+/// namespace numbers it: the overflow uid where its map does not hold it.
+pub(crate) fn socket_peer_uid(socket: BorrowedFd<'_>) -> Result<u32, Errno> {
+    Ok(socket_peer_credentials(socket)?.uid)
 }
 
 /// A pidfd for the process that connected `socket`'s other end, through

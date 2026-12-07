@@ -272,6 +272,33 @@ mod tests {
     }
 
     #[test]
+    fn the_connecting_end_reads_the_process_that_listens() {
+        // This process listens, and connects to itself from a socket of its
+        // own, so each end's peer is this process. What the connecting end is
+        // told is the listener's, as the kernel recorded it at `listen`.
+        let (_scratch, _listener, address) = listening("listening-peer");
+        let socket =
+            rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).expect("a socket");
+        rustix::net::connect(&socket, &address).expect("the socket connects");
+        let own = UserNamespace::own().expect("the own namespace reads");
+        for (name, reading) in READINGS {
+            let read = reading(socket.as_fd());
+            if kernel_reads(name, &read) {
+                assert_eq!(read.expect(name), own, "{name}");
+            }
+        }
+        assert_eq!(
+            sys::socket_peer_uid(socket.as_fd()),
+            Ok(rustix::process::geteuid().as_raw())
+        );
+        // A socket that nothing connected names no one.
+        let unconnected =
+            rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).expect("a socket");
+        assert!(of_peer(unconnected.as_fd()).is_err());
+        assert_eq!(sys::socket_peer_uid(unconnected.as_fd()), Ok(u32::MAX));
+    }
+
+    #[test]
     fn a_peer_in_a_namespace_of_its_own_reads_as_another() {
         if !ferroday_cage_testkit::require::userns() {
             return;

@@ -343,6 +343,14 @@ consumer upgrading can skip it.
   signals that end the session: 32 of a connection's requests are served at a
   time. A session with no descriptor left to take a connection with asks again
   every 250 ms rather than without pause.
+- `fcage --exec` passes the command's streams only to a server its own user
+  runs, in its own user namespace, and otherwise refuses it and exits 125. Root
+  is held to it too: a root client does not use another user's session. It
+  passed them to whatever listened at the path, another user's process or a
+  sandbox's among them.
+- `host::peer_uid` answers the effective uid of the process at the other end of
+  a unix socket, for a program that connects to a server it must know, beside
+  `host::peer_in_own_user_namespace`, which either end of a connection can ask.
 
 ### Added
 

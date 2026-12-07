@@ -2,7 +2,12 @@
 //! holds, with this process's standard streams as its own.
 //!
 //! The client connects to the session's socket, sends one `exec` request with
-//! its standard streams passed as descriptors, and waits for the answer. The
+//! its standard streams passed as descriptors, and waits for the answer. It
+//! passes them only to a server of its own user, in its own user namespace, as
+//! the server serves only such a client; see [`session`]. Whatever listens at
+//! a path is otherwise handed the client's input, its output and its terminal:
+//! another user's process, where the path names a directory others write, or a
+//! sandbox's, where one is bound into it. The
 //! command reads the client's input and writes its output with nothing between
 //! them, as a launch's command does. A stream that is a file is relayed through
 //! a pipe instead, for the reason [`streams`] gives, and the session refuses
@@ -15,8 +20,9 @@
 //! it.
 //!
 //! The client exits as the command did, with 124 where its timeout expired,
-//! and with 125 for a failure of its own: a session it cannot reach, an exec
-//! the session refuses, or a connection that ends before the answer. Its death
+//! and with 125 for a failure of its own: a session it cannot reach, a server
+//! it passes nothing to, an exec the session refuses, or a connection that ends
+//! before the answer. Its death
 //! closes the connection, and the session then ends the command: `SIGTERM`,
 //! and a kill past the grace.
 //!
@@ -106,7 +112,8 @@ pub fn run(call: Call) -> ExitCode {
 
 /// Connects to the session's socket at `path`, through a descriptor of its
 /// directory, as the server binds it, so a path longer than a socket's address
-/// is reached all the same.
+/// is reached all the same. A server the client passes nothing to is refused;
+/// see [`check_server`].
 fn connect(path: &Path) -> Result<UnixStream, Fault> {
     let refused = |what: &str| Fault::plain("fcage", format!("--exec {}: {what}", path.display()));
     let (parent, name) = session::place(path)
@@ -131,7 +138,47 @@ fn connect(path: &Path) -> Result<UnixStream, Fault> {
             &io::Error::from(errno),
         ),
     })?;
-    Ok(UnixStream::from(socket))
+    let stream = UnixStream::from(socket);
+    check_server(path, &stream)?;
+    Ok(stream)
+}
+
+/// Refuses a server of another user's, or in another user namespace than the
+/// client's.
+///
+/// The server holds its clients to the same: its socket is its user's alone, in
+/// a directory only that user writes, and it asks each client's user namespace.
+/// Root reaches any socket, and is held to this as any user is: a root client's
+/// streams are the more worth keeping from a server another user runs.
+fn check_server(path: &Path, stream: &UnixStream) -> Result<(), Fault> {
+    let refused =
+        |what: String| Fault::plain("fcage", format!("--exec {}: {what}", path.display()));
+    let unread = |error: &io::Error| {
+        fault_of(
+            &format!(
+                "--exec {}: asking which process serves there",
+                path.display()
+            ),
+            error,
+        )
+    };
+    let user = rustix::process::geteuid().as_raw();
+    let serving = ferroday_cage::host::peer_uid(stream).map_err(|error| unread(&error))?;
+    if serving != user {
+        return Err(refused(format!(
+            "uid {serving} serves there, and fcage's user is uid {user}; a session is used by the \
+             user that serves it, since its server is passed the client's standard streams"
+        )));
+    }
+    match ferroday_cage::host::peer_in_own_user_namespace(stream) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(refused(
+            "the process that serves there runs in another user namespace, as a sandbox's process \
+             does, and is passed nothing"
+                .to_string(),
+        )),
+        Err(error) => Err(unread(&error)),
+    }
 }
 
 /// The descriptors the request passes, in stream order: each relayed stream's
