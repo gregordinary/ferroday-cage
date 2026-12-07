@@ -1,7 +1,8 @@
 //! The `poll` discipline: how a loop states its timeout, from a duration or a
-//! deadline, and how it stops watching a channel it is finished with.
+//! deadline, how it stops watching a channel it is finished with, and how
+//! another thread tells it to stop.
 //!
-//! Both answers are subtle enough to be worth stating once. The running
+//! Each answer is subtle enough to be worth stating once. The running
 //! handle's pump, the supervisor loop, the network stack's pump, and the
 //! terminal relay each block in `poll` with a deadline and each retire channels
 //! as they close.
@@ -23,8 +24,15 @@
 //! polls only those. The supervisor loop has one retiring channel, the control
 //! socket, and the terminal relay one, the caller's input; each sits at one end
 //! of its array, so retiring it shortens the slice.
+//!
+//! # A stop is a write
+//!
+//! A thread that polls until its owner tells it to stop polls the descriptor
+//! a [`Stop`] writes to. The network stack's pump stops on one, and so does
+//! the thread that watches for `SIGINT` while an
+//! [`Interrupt`](crate::provision::Interrupt) is held. Closing a descriptor is
+//! no stop, since a forked copy of it outlives the close ([`Stop`]).
 
-#[cfg(feature = "netstack")]
 use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
@@ -55,24 +63,23 @@ pub(crate) fn until(deadline: Instant) -> Timespec {
     timeout(deadline.saturating_duration_since(Instant::now()))
 }
 
-/// What stops a pump: an eventfd the pump polls, which its handle writes to.
+/// What tells a thread that polls in a loop to stop: an eventfd the thread
+/// polls, which its owner writes to.
 ///
-/// The signal is a write rather than the close of the handle's descriptor. A
+/// The signal is a write rather than the close of the owner's descriptor. A
 /// fork copies the caller's whole descriptor table, so a process the caller
-/// forks while the stack runs holds a copy of the handle's descriptor: another
+/// forks while the thread runs holds a copy of the owner's descriptor: another
 /// launch's stage until it sweeps its inherited descriptors, a child of the
-/// caller's own until it executes. A close reaches the pump only once every
-/// copy has closed, and a stop, or a dropped handle, would wait on the pump for
+/// caller's own until it executes. A close reaches the thread only once every
+/// copy has closed, and an owner that joins the thread would wait on it for
 /// that long. A write reaches it at once. Unlike a write to a pipe whose reader
-/// has gone, a write to an eventfd raises no `SIGPIPE` where the pump has
+/// has gone, a write to an eventfd raises no `SIGPIPE` where the thread has
 /// already exited on its own.
-#[cfg(feature = "netstack")]
 #[derive(Debug)]
 pub(crate) struct Stop(OwnedFd);
 
-#[cfg(feature = "netstack")]
 impl Stop {
-    /// A stop, and the descriptor the pump it stops polls.
+    /// A stop, and the descriptor the thread it stops polls.
     pub(crate) fn new() -> std::io::Result<(Stop, OwnedFd)> {
         let flags = rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK;
         let stop = rustix::event::eventfd(0, flags)?;
@@ -80,8 +87,8 @@ impl Stop {
         Ok((Stop(stop), polled))
     }
 
-    /// Tells the pump to stop. Telling it again, or once it has exited, does
-    /// nothing more.
+    /// Tells the thread to stop. Telling it again, or once it has exited,
+    /// does nothing more.
     pub(crate) fn send(&self) {
         // The counter the write adds to would take some 2^64 sends to fill,
         // which is the one way the write can fail.

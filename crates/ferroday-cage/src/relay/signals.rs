@@ -18,13 +18,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{JoinHandle, ThreadId};
 
-use rustix::event::{EventfdFlags, PollFd, PollFlags};
+use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::process::Signal;
 
 use super::RelayError;
 use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::sys::{self, How, SigSet};
+use crate::poll;
 
 /// The signals a relay reads as data rather than letting the kernel act on.
 ///
@@ -394,8 +395,8 @@ pub struct Interrupt {
 struct Held {
     /// Whether a `SIGINT` has arrived, which the watching thread sets.
     requested: Arc<AtomicBool>,
-    /// The eventfd that stops the watching thread when written.
-    stop: OwnedFd,
+    /// What stops the watching thread.
+    stop: poll::Stop,
     /// The watching thread, joined when the hold ends.
     watcher: Option<JoinHandle<()>>,
     /// Whether the holding thread blocked `SIGINT` before the hold, in which
@@ -448,8 +449,7 @@ impl Interrupt {
     /// reads it.
     fn watch(interrupt: &SigSet, was_blocked: bool) -> io::Result<Held> {
         let signals = sys::signalfd(interrupt)?;
-        let stop = rustix::event::eventfd(0, EventfdFlags::CLOEXEC)?;
-        let stopped = stop.try_clone()?;
+        let (stop, stopped) = poll::Stop::new()?;
         let requested = Arc::new(AtomicBool::new(false));
         let watcher = std::thread::Builder::new()
             .name("interrupt".to_string())
@@ -472,9 +472,7 @@ impl Drop for Interrupt {
         let Some(held) = &mut self.held else {
             return;
         };
-        // An eventfd write fails only on an overflow a single write cannot
-        // reach.
-        let _ = rustix::io::write(&held.stop, &1u64.to_ne_bytes());
+        held.stop.send();
         if let Some(watcher) = held.watcher.take() {
             let _ = watcher.join();
         }
@@ -765,7 +763,7 @@ mod tests {
         if std::env::var_os(COPIED_STOP).is_some() {
             let interrupt = Interrupt::hold().expect("the hold is taken");
             let held = interrupt.held.as_ref().expect("SIGINT is not ignored");
-            let copy = held.stop.try_clone().expect("the eventfd duplicates");
+            let copy = held.stop.duplicate().expect("the eventfd duplicates");
             drop(interrupt);
             drop(copy);
             return;
