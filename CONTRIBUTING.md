@@ -513,6 +513,7 @@ report name a package and its version bare.
 | Resolve a path the kernel keeps inside a tree, retrying a raced walk | `mechanism::resolve::openat2` |
 | Open a directory inside a tree being provisioned | `provision::containment::open_dir`, or `containment::open_dir_path` after a fork |
 | Open the directory one name of a held directory holds, never through a link | `provision::containment::open_child_dir`, after a fork as well |
+| Open the directory a change set's path names, however deep | `provision::changes::apply::resolve`, a chain of `containment::open_child_dir`, since such a path can be longer than `PATH_MAX`, which `containment::open_dir` refuses |
 | Create the missing directories of a chain inside a tree | `provision::containment::create_dirs` |
 | Create the missing directories on the host above a tree a sandbox writes, owner-only | `provision::create_private_dirs`, at `provision::PRIVATE_DIR_MODE`, which a launch's overlay layers take a level at a time |
 | Replace whatever holds a name in a tree with a new entry, an empty directory included | `provision::containment::replacing`, over `containment::remove_at`, and `containment::link_replacing` for a hard link, to which a name already holding its target is done |

@@ -1221,6 +1221,12 @@ fn copy_buffered(
 /// The directory `path`, relative to `top`, opened by descriptor one component
 /// at a time, never through a symbolic link: `ELOOP` or `ENOTDIR` where a
 /// component is a link or not a directory.
+///
+/// A chain of [`containment::open_child_dir`] rather than one
+/// [`containment::open_dir`], because a change's path can be longer than
+/// `PATH_MAX`, which one `openat2` refuses: the reader lists an upper however
+/// deeply it nests, and every change it lists must apply. For every other path
+/// a change set can hold, the two refuse the same ones.
 pub(super) fn resolve(top: BorrowedFd<'_>, path: &Path) -> Result<OwnedFd, Errno> {
     let mut dir = fs::openat(
         top,
