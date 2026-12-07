@@ -181,6 +181,114 @@ mod tests {
         assert_eq!(names, [&b"user.aaa"[..], &b"user.zzz"[..]]);
     }
 
+    /// Appends `bytes` as the child writes a byte string: its length in two
+    /// bytes, then the bytes.
+    fn put_bytes_u16(frame: &mut Vec<u8>, bytes: &[u8]) {
+        frame.extend_from_slice(&u16::try_from(bytes.len()).unwrap().to_le_bytes());
+        frame.extend_from_slice(bytes);
+    }
+
+    /// What every entry's frame starts with: its name, mode, owner, group and
+    /// modification time.
+    const HEAD: (&[u8], u32, u32, u32, i64) = (
+        b"name",
+        0o100_644,
+        0x0102_0304,
+        0x0506_0708,
+        -0x0102_0304_0506_0708,
+    );
+
+    /// Appends [`HEAD`] as the child writes it.
+    fn put_head(frame: &mut Vec<u8>) {
+        let (name, mode, uid, gid, mtime) = HEAD;
+        put_bytes_u16(frame, name);
+        frame.extend_from_slice(&mode.to_le_bytes());
+        frame.extend_from_slice(&uid.to_le_bytes());
+        frame.extend_from_slice(&gid.to_le_bytes());
+        frame.extend_from_slice(&mtime.to_le_bytes());
+    }
+
+    /// The head `meta` was read with, to compare with [`HEAD`].
+    fn head(meta: &Meta) -> (&[u8], u32, u32, u32, i64) {
+        (&meta.name, meta.mode, meta.uid, meta.gid, meta.mtime)
+    }
+
+    /// Each frame's fields are read in the order, width and byte order the
+    /// child writes them: every value below reads as another in any other.
+    /// A trailing byte is left unread after each.
+    #[test]
+    fn each_frame_reads_its_fields_as_the_child_writes_them() {
+        // A file: the head, its size, device, inode and link count, then its
+        // attributes.
+        let mut frame = Vec::new();
+        put_head(&mut frame);
+        for wide in [
+            0x1112_1314_1516_1718u64,
+            0x2122_2324_2526_2728,
+            0x3132_3334_3536_3738,
+            0x4142_4344_4546_4748,
+        ] {
+            frame.extend_from_slice(&wide.to_le_bytes());
+        }
+        frame.extend_from_slice(&1u16.to_le_bytes());
+        put_bytes_u16(&mut frame, b"user.note");
+        frame.extend_from_slice(&4u32.to_le_bytes());
+        frame.extend_from_slice(b"kept");
+        frame.push(0xee);
+        let mut reader = &frame[..];
+        let file = read_meta(&mut reader, true).unwrap();
+        assert_eq!(head(&file), HEAD);
+        assert_eq!(
+            (file.size, file.dev, file.ino, file.nlink),
+            (
+                0x1112_1314_1516_1718,
+                0x2122_2324_2526_2728,
+                0x3132_3334_3536_3738,
+                0x4142_4344_4546_4748,
+            )
+        );
+        assert_eq!(file.xattrs, [(b"user.note".to_vec(), b"kept".to_vec())]);
+        assert!(file.link_target.is_empty());
+        assert_eq!(reader, [0xee]);
+
+        // A directory: the head, then its attributes, here none.
+        let mut frame = Vec::new();
+        put_head(&mut frame);
+        frame.extend_from_slice(&0u16.to_le_bytes());
+        frame.push(0xee);
+        let mut reader = &frame[..];
+        let dir = read_meta(&mut reader, false).unwrap();
+        assert_eq!(head(&dir), HEAD);
+        assert_eq!((dir.size, dir.dev, dir.ino, dir.nlink), (0, 0, 0, 0));
+        assert!(dir.xattrs.is_empty());
+        assert_eq!(reader, [0xee]);
+
+        // A link: the head, then its target.
+        let mut frame = Vec::new();
+        put_head(&mut frame);
+        put_bytes_u16(&mut frame, b"../target");
+        frame.push(0xee);
+        let mut reader = &frame[..];
+        let link = read_symlink(&mut reader).unwrap();
+        assert_eq!(head(&link), HEAD);
+        assert_eq!(link.link_target, b"../target");
+        assert!(link.xattrs.is_empty());
+        assert_eq!(reader, [0xee]);
+
+        // A failure: the step, the errno, and the entry's name.
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&0x5152_5354u32.to_le_bytes());
+        frame.extend_from_slice(&(-0x6162_6364i32).to_le_bytes());
+        put_bytes_u16(&mut frame, b"entry");
+        frame.push(0xee);
+        let mut reader = &frame[..];
+        assert_eq!(
+            read_error(&mut reader).unwrap(),
+            (0x5152_5354, -0x6162_6364, b"entry".to_vec())
+        );
+        assert_eq!(reader, [0xee]);
+    }
+
     #[test]
     fn attributes_the_host_assigns_are_left_out() {
         // A label, a measurement, and an overlay's bookkeeping describe the
