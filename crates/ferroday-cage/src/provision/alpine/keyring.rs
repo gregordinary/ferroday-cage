@@ -50,7 +50,7 @@ use std::fmt;
 
 use irongall::rsa::PublicKey;
 
-use super::AlpineError;
+use super::error::AlpineError;
 
 /// One key of the bundle: the file name a signature spells it by, and the PEM
 /// the crate ships.

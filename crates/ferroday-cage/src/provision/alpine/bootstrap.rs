@@ -63,18 +63,17 @@ use std::sync::Arc;
 
 use rustix::fs::Stat;
 
+use super::error::AlpineError;
 use super::installed::{DB_DIR, Database, EXEC_DIR};
 use super::repository::Repository;
-use super::{AlpineError, AlpineEvent, AlpineObserver};
+use super::{AlpineEvent, AlpineObserver};
 
-use crate::number;
-use crate::provision::accounts;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
 use crate::provision::reown::{self, Owed, Owner};
 use crate::provision::rooted::Rooted;
-use crate::provision::shadow;
-use crate::{IdMapper, IdentityMap};
+use crate::provision::{accounts, shadow};
+use crate::{IdMapper, IdentityMap, number};
 
 /// The set the caller asked for, as against the closure it resolved to.
 pub(super) const WORLD: &str = "etc/apk/world";

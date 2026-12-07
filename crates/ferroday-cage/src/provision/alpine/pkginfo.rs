@@ -39,8 +39,9 @@ use std::collections::HashMap;
 
 use ferrata::dependency::Dependency;
 
+use super::DIALECT;
+use super::error::AlpineError;
 use super::index::NOARCH;
-use super::{AlpineError, DIALECT};
 use crate::number;
 use crate::provision::digest::Algorithm;
 

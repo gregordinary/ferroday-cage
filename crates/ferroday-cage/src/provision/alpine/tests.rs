@@ -4,8 +4,8 @@ use std::os::unix::fs::PermissionsExt as _;
 
 use super::*;
 use crate::ErrorChain;
-use crate::provision::FetchRequest;
 use crate::provision::fetch::fixture::{Canned, Unreachable};
+use crate::provision::{FetchError, FetchRequest};
 use crate::scratch::Scratch;
 
 /// A transport that refuses one mirror's URLs the way the built-in client
@@ -3551,56 +3551,6 @@ fn a_link_that_is_not_to_a_directory_collides_with_a_directory_either_way() {
             Some("directory".to_string())
         ),
     );
-}
-
-#[test]
-fn a_collision_reads_as_what_it_is() {
-    let file = AlpineError::Collision {
-        owner: "one".to_string(),
-        claimant: "two".to_string(),
-        path: "usr/bin/tool".to_string(),
-        directory: None,
-    };
-    assert!(file.to_string().contains("neither declares"), "{file}");
-    let kinds = AlpineError::Collision {
-        owner: "one".to_string(),
-        claimant: "two".to_string(),
-        path: "usr/lib/thing".to_string(),
-        directory: Some("two".to_string()),
-    };
-    assert_eq!(
-        kinds.to_string(),
-        "two ships \"usr/lib/thing\" as a directory and one as an entry that is not one, \
-             which no replaces settles",
-    );
-    let itself = AlpineError::Collision {
-        owner: "one".to_string(),
-        claimant: "one".to_string(),
-        path: "usr/lib/thing".to_string(),
-        directory: Some("one".to_string()),
-    };
-    assert_eq!(
-        itself.to_string(),
-        "one ships \"usr/lib/thing\" both as a directory and as an entry that is not one",
-    );
-}
-
-#[test]
-fn a_collision_quotes_the_path_its_archives_named() {
-    // The path is an archive entry's name, which nothing vouches for, so a
-    // control character in it reaches the rendering escaped.
-    let path = format!("usr/lib/{}", crate::failure::hostile::TEXT);
-    // Two files, two kinds of entry, and one package shipping both kinds:
-    // each of the three renderings.
-    for (claimant, directory) in [("two", None), ("two", Some("two")), ("one", Some("one"))] {
-        let collision = AlpineError::Collision {
-            owner: "one".to_string(),
-            claimant: claimant.to_string(),
-            path: path.clone(),
-            directory: directory.map(str::to_string),
-        };
-        crate::failure::hostile::assert_escaped(&collision.to_string());
-    }
 }
 
 #[test]

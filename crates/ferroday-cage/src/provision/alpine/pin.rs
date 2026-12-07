@@ -25,9 +25,10 @@ use ferrata::record::Record;
 use ferrata::resolve::{Refusal, RefusalKind};
 use ferrata::version::Version;
 
+use super::DIALECT;
+use super::error::AlpineError;
 use super::index::{self, Index};
 use super::plan::Plan;
-use super::{AlpineError, DIALECT};
 
 /// The versions and identities a pin holds a resolution to, keyed by package
 /// name.

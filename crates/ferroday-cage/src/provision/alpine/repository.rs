@@ -25,11 +25,10 @@
 use crate::provision::mirror_url;
 use std::fmt;
 
-use super::AlpineError;
+use super::error::AlpineError;
 use super::keyring::KeySet;
-use crate::provision::compose_mirrors;
-use crate::provision::coordinate;
 use crate::provision::coordinate::Nesting;
+use crate::provision::{compose_mirrors, coordinate};
 
 /// The file an apk repository publishes its catalogue as.
 const INDEX_NAME: &str = "APKINDEX.tar.gz";

@@ -37,7 +37,8 @@ use std::fmt;
 
 use ferrata::record::Record;
 
-use super::{AlpineError, DIALECT};
+use super::DIALECT;
+use super::error::AlpineError;
 use crate::provision::Available;
 
 /// The architecture value a package carries when it belongs to every

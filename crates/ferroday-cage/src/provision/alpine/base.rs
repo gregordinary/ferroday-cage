@@ -34,8 +34,9 @@ use ferrata::record::{Identity, Record};
 
 use super::apk::Member;
 use super::bootstrap::{ARCH, REPOSITORIES, ScriptKind, ScriptSubject, WORLD};
+use super::error::AlpineError;
 use super::installed::{Carried, DB_DIR, Existing};
-use super::{AlpineError, DIALECT, apk};
+use super::{DIALECT, apk};
 use crate::ErrorChain;
 use crate::provision::rooted::Rooted;
 

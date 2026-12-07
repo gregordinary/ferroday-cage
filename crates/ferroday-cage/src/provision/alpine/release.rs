@@ -57,7 +57,8 @@
 //! wrote; neither is bound, and an `https://` transport is what keeps a
 //! substitution off the path there.
 
-use super::{AlpineError, keyring};
+use super::error::AlpineError;
+use super::keyring;
 use crate::number;
 
 /// The release the development branch is published as.

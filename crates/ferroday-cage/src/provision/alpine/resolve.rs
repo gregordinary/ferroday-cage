@@ -28,10 +28,11 @@ use ferrata::dependency::Dependency;
 use ferrata::record::Record;
 use ferrata::resolve::{Change, Explanation, Refusal, Request, Resolution, Resolver};
 
+use super::DIALECT;
 use super::base::Base;
+use super::error::AlpineError;
 use super::index::Index;
 use super::pin::Pins;
-use super::{AlpineError, DIALECT};
 
 /// Resolves `world`, the names a provisioner includes, over `index`, with
 /// `excludes` and `pins` withheld, over the root `base` where there is one.

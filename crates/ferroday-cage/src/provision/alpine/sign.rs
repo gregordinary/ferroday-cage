@@ -54,9 +54,9 @@
 
 use irongall::hash::{Digest, HashFunction, Sha1};
 
-use super::AlpineError;
 use super::apk::Member;
 use super::base64;
+use super::error::AlpineError;
 use super::keyring::KeySet;
 
 /// The prefix every signature member's name carries.

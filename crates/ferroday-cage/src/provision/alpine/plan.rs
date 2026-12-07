@@ -16,8 +16,9 @@ use std::borrow::Cow;
 
 use ferrata::record::Record;
 
+use super::DIALECT;
+use super::error::AlpineError;
 use super::index::{self, NOARCH};
-use super::{AlpineError, DIALECT};
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::document::{self, Carried, Draft};
 use crate::provision::mirror_url;

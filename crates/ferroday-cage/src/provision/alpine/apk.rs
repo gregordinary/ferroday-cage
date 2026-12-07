@@ -26,7 +26,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 
 use flate2::bufread::GzDecoder;
 
-use super::AlpineError;
+use super::error::AlpineError;
 use super::keyring::KeySet;
 use super::sign::Signatures;
 use crate::ErrorChain;

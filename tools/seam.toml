@@ -502,17 +502,17 @@ why = "As above."
 # Code outside the userland side that names an item inside it.
 
 [[reverse]]
-item = "provision::alpine::AlpineError"
+item = "provision::alpine::error::AlpineError"
 tests = 3
 why = "The error-convention tests in `failure.rs`, which hold each layer's error to the crate's rules."
 
 [[reverse]]
-item = "provision::alpine::AlpineError::io"
+item = "provision::alpine::error::AlpineError::io"
 tests = 1
 why = "As above."
 
 [[reverse]]
-item = "provision::alpine::AlpineError::unreadable"
+item = "provision::alpine::error::AlpineError::unreadable"
 tests = 1
 why = "As above."
 
