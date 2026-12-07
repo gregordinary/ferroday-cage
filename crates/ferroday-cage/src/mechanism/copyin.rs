@@ -109,10 +109,10 @@ use rustix::io::Errno;
 use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType};
 
 use super::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
-use super::child::MapFailure;
 use super::frame::{self, Meta, OwnFrame, StreamFailure};
 use super::gate::ChildMap;
-use super::process::Forked;
+use super::postfork::child::MapFailure;
+use super::postfork::process::Forked;
 use super::sys::{self, PidfdFork};
 use crate::idmap::IdMapError;
 use crate::path;
@@ -468,7 +468,7 @@ fn copy_child(
     // The gate is kept: unlike the export's, it is also the channel the
     // outcome record goes back on.
     let keep = [stream.as_raw_fd(), gate.as_raw_fd()];
-    if let Err(failure) = super::child::enter_mapped_namespace(
+    if let Err(failure) = super::postfork::child::enter_mapped_namespace(
         &keep,
         rustix::thread::UnshareFlags::empty(),
         map.duty(),

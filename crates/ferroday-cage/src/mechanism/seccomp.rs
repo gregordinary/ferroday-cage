@@ -1588,7 +1588,7 @@ pub(crate) fn installable() -> bool {
 /// `sweep_fds_keeping` states. That close is not what is asked, so a sweep
 /// that fails, as one does where `/proc` is not mounted, changes no answer.
 fn install_in_probe() -> i32 {
-    let _ = super::child::sweep_fds_keeping(&[]);
+    let _ = super::postfork::child::sweep_fds_keeping(&[]);
     let installed = rustix::thread::set_no_new_privs(true).is_ok()
         && install(NetworkFilter::Namespace.program()).is_ok();
     if installed { 0 } else { 1 }
@@ -1616,7 +1616,7 @@ pub(crate) fn listener_installable() -> bool {
 #[cfg(feature = "hardening")]
 fn install_listening_in_probe() -> i32 {
     const ALLOW_ALL: [SockFilter; 1] = [stmt(bpf::RET_K, RET_ALLOW)];
-    let _ = super::child::sweep_fds_keeping(&[]);
+    let _ = super::postfork::child::sweep_fds_keeping(&[]);
     let installed = rustix::thread::set_no_new_privs(true).is_ok()
         && install_with(&ALLOW_ALL, FILTER_FLAG_NEW_LISTENER).is_ok();
     if installed { 0 } else { 1 }

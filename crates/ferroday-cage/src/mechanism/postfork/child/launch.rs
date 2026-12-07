@@ -14,7 +14,6 @@ use rustix::process::{self, Pid, PidfdFlags};
 use rustix::thread;
 
 use super::super::frame;
-use super::super::protocol::report;
 use super::super::sys::{self, SigSet};
 use super::command::stage_command;
 use super::descriptors::{hold_closed_streams, sweep_fds};
@@ -30,6 +29,7 @@ use super::userns::{
 };
 use super::{Context, Failure};
 use crate::error::SetupStep;
+use crate::mechanism::protocol::report;
 
 /// Stage A: the launch stage, forked directly from the caller.
 ///

@@ -23,7 +23,7 @@
 //! [`Pending::listen`](crate::Pending::listen) hands a caller.
 //!
 //! The fork may happen while other caller threads hold locks, so the helper
-//! runs under the constraints [`child`](super::child) documents: everything it
+//! runs under the constraints [`child`](super::postfork::child) documents: everything it
 //! needs is marshaled before the fork, and it allocates nothing, takes no
 //! lock, and never panics. A failure travels back as one outcome record naming
 //! the step in the caller's own vocabulary, and the caller turns it into its
@@ -38,8 +38,8 @@ use rustix::ioctl;
 use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
 use rustix::thread::LinkNameSpaceType;
 
-use super::child::sweep_fds_keeping;
 use super::frame::{self, RECORD_DONE, RECORD_LEN};
+use super::postfork::child::sweep_fds_keeping;
 use super::sys::{self, PidfdFork};
 use crate::wire::wire_enum;
 
@@ -133,7 +133,7 @@ pub(crate) enum HelperFailure {
 /// # Safety
 ///
 /// `work` runs in the forked helper, under the post-fork discipline
-/// [`child`](super::child) states: it allocates nothing, takes no lock, calls no
+/// [`child`](super::postfork::child) states: it allocates nothing, takes no lock, calls no
 /// libc, and does not panic. It may use no descriptor of the caller's: the
 /// helper sweeps every one but the namespaces and its socket before it joins.
 pub(crate) unsafe fn in_network_namespace(

@@ -19,7 +19,7 @@ use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags, StatxFlags};
 use rustix::io::Errno;
 use rustix::mount;
 
-use super::super::{MountAction, MountOp, latest_cover, resolve};
+use super::super::resolve;
 use super::mount::{
     attach, bind, clone_tree, links_to, mount_fresh, mount_overlay_at, open_in_root,
     read_only_in_place,
@@ -27,6 +27,7 @@ use super::mount::{
 use super::stack::fd_path;
 use super::targets::{create_mount_dir, hide, hold_file_target, place_file};
 use crate::error::SetupStep;
+use crate::mechanism::{MountAction, MountOp, latest_cover};
 use crate::spec::{beneath, covers};
 
 /// The mount profile as the setup executes it: the frozen ops, the new root
@@ -774,8 +775,8 @@ mod tests {
 
     use super::*;
     use crate::mechanism::bounds::LINK_BUF;
-    use crate::mechanism::child::fixture::open_root;
-    use crate::mechanism::child::userns::{HOST_PROCFS, MapDuty, enter_mapped_namespace};
+    use crate::mechanism::postfork::child::fixture::open_root;
+    use crate::mechanism::postfork::child::userns::{HOST_PROCFS, MapDuty, enter_mapped_namespace};
     use crate::mechanism::{FreshFs, sys};
     use crate::provision::containment;
     use crate::scratch::Scratch;

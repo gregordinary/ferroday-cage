@@ -21,7 +21,7 @@
 //!   holds its terminator.
 //!
 //! Everything after the fork runs in a child process under the constraints
-//! documented in [`child`].
+//! documented in [`child`](postfork::child).
 //! Every syscall the stages make themselves is issued with inline assembly,
 //! through rustix's `linux_raw` backend or, for the calls rustix keeps to its
 //! runtime module and those it does not wrap, the `syscalls` crate: [`sys`]
@@ -40,7 +40,7 @@
 //! the copy holds.
 //!
 //! A launch forks a short-lived stage that creates the namespaces and forks
-//! the sandbox's long-lived processes (see [`child`] for the full process
+//! the sandbox's long-lived processes (see [`child`](postfork::child) for the full process
 //! tree). Four channels connect the caller to them, all created here before
 //! the fork, and all above the standard streams' numbers (see
 //! [`above_stdio`]):
@@ -70,7 +70,7 @@
 //! [`stop_with_caller`]: crate::CageBuilder::stop_with_caller
 //! [`read_report`]: protocol::read_report
 //! [`encode_status`]: protocol::encode_status
-//! [`above_stdio`]: process::above_stdio
+//! [`above_stdio`]: postfork::process::above_stdio
 //! [`OwnedFd`]: std::os::fd::OwnedFd
 
 #![allow(unsafe_code)]
@@ -111,18 +111,12 @@ compile_error!(
 
 pub(crate) mod bounds;
 mod cgroup;
-mod child;
 mod copyin;
 mod diagnose;
 #[cfg(feature = "tarball")]
 mod export;
 mod foreground;
-pub(crate) mod frame;
 mod gate;
-#[cfg(feature = "hardening")]
-mod harden;
-#[cfg(feature = "hardening")]
-pub(crate) mod landlock;
 mod launch;
 #[cfg(feature = "hardening")]
 mod listener;
@@ -130,14 +124,12 @@ pub(crate) mod netns;
 mod overlay;
 pub(crate) mod peer;
 mod plan;
-mod process;
+mod postfork;
+
 mod procfs;
 mod protocol;
 mod remove;
-pub(crate) mod resolve;
 pub(crate) mod seccomp;
-pub(crate) mod sys;
-
 pub(crate) use cgroup::{JoinProbe, probe_cgroup_join};
 pub(crate) use copyin::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_OWN, COPY_SYMLINK,
@@ -151,8 +143,6 @@ pub(crate) use export::{
 };
 pub(crate) use foreground::Foreground;
 pub(crate) use gate::ChildMap;
-#[cfg(feature = "hardening")]
-pub(crate) use harden::probe_landlock_abi;
 pub(crate) use launch::{Launched, PendingLaunch, spawn, spawn_pending};
 pub(crate) use overlay::{
     MAX_LOWERS, OverlayProbe, overlay_work_dir, overlay_work_name, probe_overlay_mount,
@@ -170,10 +160,15 @@ pub(crate) use plan::{
 pub(crate) use plan::{
     HardeningPlan, LandlockNetRule, LandlockRule, ReportedFilter, SeccompReports,
 };
-pub(crate) use process::{
+#[cfg(feature = "hardening")]
+pub(crate) use postfork::harden::probe_landlock_abi;
+#[cfg(feature = "hardening")]
+pub(crate) use postfork::landlock;
+pub(crate) use postfork::process::{
     Forked, STDERR_FILENO, above_stdio, await_exit, exits_within, has_exited, is_running,
     reap_via_pidfd,
 };
+pub(crate) use postfork::{frame, resolve, sys};
 pub(crate) use procfs::{ProcfsProbe, probe_procfs_mount};
 pub(crate) use protocol::{
     CONTROL_SIGNAL, CONTROL_TERMINATE, CreatedTarget, STATUS_RECORD_LEN, decode_status,

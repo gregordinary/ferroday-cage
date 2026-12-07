@@ -46,7 +46,7 @@ use rustix::net::{
     SendAncillaryMessage, SendFlags,
 };
 
-use super::bounds::DATA_BUF;
+use crate::mechanism::bounds::DATA_BUF;
 
 /// Writes `data` in full, looping over short writes and retrying `EINTR`.
 ///
@@ -411,7 +411,7 @@ pub(crate) fn write_bytes_u16(fd: BorrowedFd<'_>, data: &[u8]) -> Result<(), Err
 /// Parts that do not fit are `EMSGSIZE`, and nothing is returned to send. Each
 /// caller sizes `buf` for the longest frame it writes and refuses anything
 /// longer before it gets here, so a frame is never sent short.
-pub(super) fn assemble<'b, 'p>(
+pub(in crate::mechanism) fn assemble<'b, 'p>(
     buf: &'b mut [u8],
     parts: impl IntoIterator<Item = &'p [u8]>,
 ) -> Result<&'b [u8], Errno> {
@@ -625,7 +625,7 @@ impl Meta {
 /// | 16..24 | Its inode number |
 /// | 24..32 | Its link count |
 #[cfg(feature = "tarball")]
-pub(super) const FILE_META_LEN: usize = 32;
+pub(in crate::mechanism) const FILE_META_LEN: usize = 32;
 
 /// What an export's file frame states after the file's [`Meta`]: its size, and
 /// what tells its links apart from other files.
@@ -643,7 +643,7 @@ pub(crate) struct FileMeta {
 #[cfg(feature = "tarball")]
 impl FileMeta {
     /// Encodes the block [`FILE_META_LEN`] lays out.
-    pub(super) fn encode(&self) -> [u8; FILE_META_LEN] {
+    pub(in crate::mechanism) fn encode(&self) -> [u8; FILE_META_LEN] {
         let mut block = [0u8; FILE_META_LEN];
         block[0..8].copy_from_slice(&self.size.to_le_bytes());
         block[8..16].copy_from_slice(&self.dev.to_le_bytes());
@@ -697,7 +697,7 @@ impl OwnFrame {
     }
 
     /// Decodes the block [`encode`](Self::encode) writes.
-    pub(super) fn decode(block: [u8; OWN_LEN]) -> OwnFrame {
+    pub(in crate::mechanism) fn decode(block: [u8; OWN_LEN]) -> OwnFrame {
         OwnFrame {
             uid: u32::from_le_bytes(block[0..4].try_into().expect("four bytes")),
             gid: u32::from_le_bytes(block[4..8].try_into().expect("four bytes")),

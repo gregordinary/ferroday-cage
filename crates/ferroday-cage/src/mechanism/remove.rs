@@ -36,10 +36,10 @@ use rustix::fs::{self, AtFlags, Mode, OFlags, RawDir, SeekFrom};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
-use super::child::{MapDuty, MapFailure, StackBuf};
 use super::frame;
 use super::gate::ChildMap;
-use super::process::Forked;
+use super::postfork::child::{MapDuty, MapFailure, StackBuf};
+use super::postfork::process::Forked;
 use super::sys::{self, PidfdFork};
 use crate::idmap::IdMapError;
 use crate::provision::containment;
@@ -215,7 +215,7 @@ fn removal_child(gate: BorrowedFd<'_>, parent: &CStr, leaf: &CStr, duty: MapDuty
     };
 
     // The gate is kept: the outcome record travels back on it.
-    if let Err(failure) = super::child::enter_mapped_namespace(
+    if let Err(failure) = super::postfork::child::enter_mapped_namespace(
         &[gate.as_raw_fd()],
         rustix::thread::UnshareFlags::empty(),
         duty,
@@ -628,7 +628,7 @@ mod tests {
     /// mount shows.
     #[test]
     fn a_mount_at_or_in_the_tree_is_never_crossed() {
-        use super::super::child::{HOST_PROCFS, MapDuty};
+        use super::super::postfork::child::{HOST_PROCFS, MapDuty};
         use rustix::mount::{self, MountPropagationFlags};
         use rustix::thread::UnshareFlags;
 
@@ -652,8 +652,13 @@ mod tests {
                 uid_line: &uid_line,
                 gid_line: &gid_line,
             };
-            if super::super::child::enter_mapped_namespace(&[], UnshareFlags::NEWNS, duty, None)
-                .is_err()
+            if super::super::postfork::child::enter_mapped_namespace(
+                &[],
+                UnshareFlags::NEWNS,
+                duty,
+                None,
+            )
+            .is_err()
                 || mount::mount_change(
                     c"/",
                     MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,

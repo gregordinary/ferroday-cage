@@ -14,10 +14,10 @@ use rustix::fs::{self, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::thread;
 
-use super::super::JoinTarget;
 use super::Failure;
 use super::stack::StackPath;
 use crate::error::SetupStep;
+use crate::mechanism::JoinTarget;
 
 /// Moves this process into the sandbox's leaf cgroup through its
 /// `cgroup.procs`, where `0` names the writing process.
@@ -192,7 +192,7 @@ mod tests {
     use rustix::thread::UnshareFlags;
 
     use super::*;
-    use crate::mechanism::child::userns::{HOST_PROCFS, MapDuty, enter_mapped_namespace};
+    use crate::mechanism::postfork::child::userns::{HOST_PROCFS, MapDuty, enter_mapped_namespace};
     use crate::mechanism::sys;
 
     /// Enters `target`'s namespaces of `namespaces` through `/proc/<pid>/ns`,

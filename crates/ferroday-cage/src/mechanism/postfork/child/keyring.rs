@@ -13,7 +13,8 @@ use rustix::io::Errno;
 use rustix::thread;
 use syscalls::Sysno;
 
-use super::super::{LaunchPlan, seccomp, sys};
+use super::super::sys;
+use crate::mechanism::{LaunchPlan, seccomp};
 
 /// `KEYCTL_JOIN_SESSION_KEYRING`: replace the session keyring, with a fresh
 /// anonymous one when the name argument is null.

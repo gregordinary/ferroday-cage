@@ -45,10 +45,10 @@ use rustix::thread::{CapabilitiesSecureBits, CapabilitySet, CapabilitySets};
 use syscalls::Sysno;
 
 use super::landlock::{fs_access, fs_access_for_abi, net_access_for_abi, scope_for_abi};
-use super::plan::HardeningPlan;
-use super::seccomp;
 use super::sys::errno;
 use crate::error::SetupStep;
+use crate::mechanism::plan::HardeningPlan;
+use crate::mechanism::seccomp;
 
 /// A failed hardening step: the step, the errno, and the 1-based position of
 /// the Landlock rule it was adding, zero when the step has no rule.
@@ -158,7 +158,7 @@ pub(super) fn apply_post_switch(
 /// channel until the listener arrives, so the caller is gone, and a refused
 /// call after that waits until the sandbox is ended.
 fn install_reporting(
-    program: &[super::SockFilter],
+    program: &[crate::mechanism::SockFilter],
     arch: u32,
     channel: Option<BorrowedFd<'_>>,
 ) -> Result<(), Failure> {
@@ -168,8 +168,12 @@ fn install_reporting(
     }
     let listener = seccomp::install_listening(program)
         .map_err(|errno| (SetupStep::InstallSeccompListener, errno, 0))?;
-    super::frame::send_with_fd(channel, &[super::protocol::LISTENER_BYTE], listener.as_fd())
-        .map_err(|errno| (SetupStep::HandOverSeccompListener, errno, 0))?;
+    super::frame::send_with_fd(
+        channel,
+        &[crate::mechanism::protocol::LISTENER_BYTE],
+        listener.as_fd(),
+    )
+    .map_err(|errno| (SetupStep::HandOverSeccompListener, errno, 0))?;
     // Left open: it is close-on-exec, so the exec closes it, and an exit closes
     // it on any failure after. A `close` here would be one more call for the
     // filter to judge, and one more report where it refused it.

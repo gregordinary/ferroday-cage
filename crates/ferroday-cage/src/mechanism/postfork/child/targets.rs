@@ -18,11 +18,11 @@ use rustix::mount::{self, UnmountFlags};
 use rustix::thread;
 
 use super::super::frame;
-use super::super::protocol::report_created;
 use super::mount::{attach, attach_tree, empty_tmpfs, open_in_root, open_in_root_with};
 use super::profile::{Target, is_directory, open_target};
 use super::stack::fd_path;
 use crate::error::SetupStep;
+use crate::mechanism::protocol::report_created;
 
 /// Creates one mount-target directory at exactly `mode`, leaving an existing
 /// entry — directory or symlink — untouched.
@@ -321,7 +321,7 @@ mod tests {
     use rustix::pipe::PipeFlags;
 
     use super::*;
-    use crate::mechanism::child::fixture::open_root;
+    use crate::mechanism::postfork::child::fixture::open_root;
     use crate::scratch::Scratch;
 
     /// The mode of an entry, without following a symbolic link.

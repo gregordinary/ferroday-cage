@@ -13,13 +13,13 @@ use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::process::{self, Pid, Signal, WaitOptions, WaitStatus};
 
-use super::super::protocol::{
+use super::super::{process::STDERR_FILENO, sys};
+use super::Context;
+use super::signals::{drain_signals, ignore_outside_signals, ignore_sigpipe};
+use crate::mechanism::protocol::{
     CONTROL_END, CONTROL_SIGNAL, CONTROL_TERMINATE, STATUS_DUMPED, STATUS_EXITED, STATUS_SIGNALED,
     encode_status,
 };
-use super::super::{STDERR_FILENO, sys};
-use super::Context;
-use super::signals::{drain_signals, ignore_outside_signals, ignore_sigpipe};
 
 /// Who the supervisor is relative to the sandbox.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -146,7 +146,7 @@ enum Watch {
 /// the command shares the caller's process group, a stop of it is the
 /// caller's job control, and the supervisor does not ask about stops.
 ///
-/// [`take_process_group`]: crate::mechanism::child::session::take_process_group
+/// [`take_process_group`]: crate::mechanism::postfork::child::session::take_process_group
 pub(super) fn supervise(
     context: &Context<'_>,
     exit: Option<BorrowedFd<'_>>,

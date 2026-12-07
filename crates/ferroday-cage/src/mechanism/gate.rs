@@ -11,10 +11,11 @@ use std::os::fd::BorrowedFd;
 use rustix::io::Errno;
 use rustix::process::Pid;
 
+use super::frame;
 use super::frame::RECORD_LEN;
-use super::process::Forked;
+use super::postfork::child;
+use super::postfork::process::Forked;
 use super::protocol::{MAP_GO_BYTE, MAP_READY_BYTE};
-use super::{child, frame};
 use crate::idmap::{IdMapper, ResolvedMap};
 
 /// How a forked helper child's identity map is established.

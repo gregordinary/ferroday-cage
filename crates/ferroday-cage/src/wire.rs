@@ -119,11 +119,11 @@ macro_rules! wire_enum {
             }
         }
 
-        impl From<crate::mechanism::child::MapStep> for $name {
+        impl From<crate::mechanism::postfork::child::MapStep> for $name {
             /// This helper's own name for a step of the shared map sequence,
             /// one for one.
-            fn from(step: crate::mechanism::child::MapStep) -> $name {
-                use crate::mechanism::child::MapStep;
+            fn from(step: crate::mechanism::postfork::child::MapStep) -> $name {
+                use crate::mechanism::postfork::child::MapStep;
 
                 match step {
                     MapStep::ResetSignals => $name::ResetSignals,

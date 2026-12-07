@@ -1,7 +1,7 @@
 //! Landlock's kernel interface: the access rights and the scopes a ruleset can
 //! handle, and which of them each ABI version defines.
 //!
-//! As [`seccomp`](super::seccomp) is for the filters, this is the vocabulary
+//! As [`seccomp`](crate::mechanism::seccomp) is for the filters, this is the vocabulary
 //! the rulesets are written in, named here rather than taken from a binding.
 //! The hardening layer lowers a request to these bits, and the command stage
 //! masks them to the running kernel's ABI before it builds a ruleset from them.

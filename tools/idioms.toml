@@ -60,7 +60,7 @@ the walk, meaning "ask again"; a caller that takes it for a failure reports a \
 tree as unusable, or fails a launch, because something moved underneath it."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/resolve.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/resolve.rs"
 count = 1
 why = "The answer."
 
@@ -76,7 +76,7 @@ anywhere on the host races a `..` step of the walk, which a launch with a \
 mount target such as `etc/resolv.conf -> ../run/...` meets in ordinary use."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/resolve.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/resolve.rs"
 count = 1
 why = "The answer: the one direct call, inside the retry."
 
@@ -327,7 +327,7 @@ Writing arbitrary bytes into a stack buffer as a `CStr`, post-fork: the refusal 
 is about what a `CStr` can hold rather than about what a path may name."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/child/stack.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/child/stack.rs"
 count = 1
 why = """\
 `StackBuf::push`, which builds the launch stages' `/proc` paths, and an \
@@ -520,7 +520,7 @@ as the anomaly it is. Its byte-level readers and writers serve any descriptor, \
 not only the framed protocol between a helper child and its caller."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/frame.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/frame.rs"
 count = 1
 why = "The answer."
 
@@ -631,7 +631,7 @@ right is stated once, in the masks those read, so a caller asking whether a \
 right is enforced cannot disagree with the build that refuses it."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/landlock.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/landlock.rs"
 count = 6
 why = """\
 The answer's own table: `fs_access_for_abi`, `net_access_for_abi` and \

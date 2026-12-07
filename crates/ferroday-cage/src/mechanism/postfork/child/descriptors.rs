@@ -13,8 +13,8 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, RawFd};
 use rustix::fs::{Mode, OFlags, RawDir};
 use rustix::io::Errno;
 
-use super::super::STDERR_FILENO;
 use super::Context;
+use crate::mechanism::STDERR_FILENO;
 
 /// Holds each standard stream number the caller left closed with a
 /// close-on-exec copy of the null descriptor, so that nothing a stage creates
@@ -43,7 +43,7 @@ use super::Context;
 ///
 /// Post-fork safe: raw syscalls only.
 ///
-/// [`supervisor_hygiene`]: crate::mechanism::child::supervisor::supervisor_hygiene
+/// [`supervisor_hygiene`]: crate::mechanism::postfork::child::supervisor::supervisor_hygiene
 pub(super) fn hold_closed_streams(null: BorrowedFd<'_>) -> Result<(), Errno> {
     loop {
         match rustix::io::fcntl_dupfd_cloexec(null, 0) {

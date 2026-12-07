@@ -480,7 +480,7 @@ pub(crate) unsafe fn sigprocmask(how: How, set: Option<&SigSet>) -> Result<SigSe
 /// what the signal would do, on a thread of the caller's that must not be left
 /// with the block: the kernel lets a background process group take a terminal's
 /// foreground without raising `SIGTTOU` only while the caller blocks or ignores
-/// it, which [`Foreground`](super::Foreground) relies on. A signal of the set
+/// it, which [`Foreground`](crate::mechanism::Foreground) relies on. A signal of the set
 /// that arrives meanwhile is delivered as the mask comes back, as it would have
 /// been without the block.
 pub(crate) fn with_blocked<T>(signals: &SigSet, call: impl FnOnce() -> T) -> Result<T, Errno> {
@@ -1054,7 +1054,7 @@ mod tests {
                 assert_eq!(status.exit_status(), Some(42));
                 // The pidfd still names that child, exited and collected,
                 // rather than whatever takes its pid next.
-                assert!(super::super::has_exited(forked.pidfd()));
+                assert!(super::super::process::has_exited(forked.pidfd()));
                 assert_eq!(forked.reap(), Err(Errno::CHILD));
                 // A kill reaches nothing: not that child, which is gone, nor a
                 // process that has taken its pid since.
@@ -1072,7 +1072,7 @@ mod tests {
                 };
                 forked.kill();
                 assert!(
-                    !super::super::has_exited(bystander.pidfd()),
+                    !super::super::process::has_exited(bystander.pidfd()),
                     "the kill reached a process that was not its target"
                 );
                 bystander.kill();
@@ -1124,8 +1124,10 @@ mod tests {
         // runs allocates, and must find no lock that another thread of the
         // harness held at the fork.
         let output = ferroday_cage_testkit::process::run_bounded(
-            ferroday_cage_testkit::process::rerun("mechanism::sys::tests::probe_unwinding_child")
-                .env(UNWIND, "1"),
+            ferroday_cage_testkit::process::rerun(
+                "mechanism::postfork::sys::tests::probe_unwinding_child",
+            )
+            .env(UNWIND, "1"),
             std::time::Duration::from_secs(60),
         );
         let stdout = String::from_utf8_lossy(&output.stdout);

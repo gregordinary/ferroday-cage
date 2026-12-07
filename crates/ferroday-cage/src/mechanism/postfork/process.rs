@@ -38,7 +38,7 @@ pub(crate) struct Forked {
     /// The process's pid, for a delegate.
     pid: Pid,
     /// The process's pidfd, for everything else.
-    pub(super) pidfd: OwnedFd,
+    pub(in crate::mechanism) pidfd: OwnedFd,
 }
 
 impl Forked {
@@ -128,7 +128,7 @@ pub(crate) const STDERR_FILENO: RawFd = 2;
 /// Otherwise, without a PID namespace or in a launch joining a running
 /// sandbox, the launch stage stays outside as the command's parent and is
 /// reaped by the handle once the status arrives, so it is returned.
-pub(super) fn reap_after(inside: bool, stage: Forked) -> Option<Forked> {
+pub(in crate::mechanism) fn reap_after(inside: bool, stage: Forked) -> Option<Forked> {
     if inside {
         let _ = stage.reap();
         None

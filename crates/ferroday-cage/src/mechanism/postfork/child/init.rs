@@ -9,7 +9,6 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
 use rustix::process::{self, Pid, PidfdFlags, Signal, WaitOptions};
 
-use super::super::protocol::{report, report_held};
 use super::super::{frame, sys};
 use super::Context;
 use super::command::{await_proceed, exec_command};
@@ -19,6 +18,7 @@ use super::signals::{SUPERVISOR_MASK, replace_mask, watch_children};
 use super::supervisor::{Role, supervise, supervisor_hygiene};
 use super::userns::{NestedSeam, delegate_nested_map, nested_seam};
 use crate::error::SetupStep;
+use crate::mechanism::protocol::{report, report_held};
 
 /// Stage init: PID 1 of the new PID namespace. Leaves the caller's session or
 /// process group, sets the sandbox up, forks the command as PID 2 once the

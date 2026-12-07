@@ -249,7 +249,7 @@ mod tests {
     use rustix::thread::UnshareFlags;
 
     use super::*;
-    use crate::mechanism::child::userns::{
+    use crate::mechanism::postfork::child::userns::{
         HOST_PROCFS, MapDuty, MapFailure, MapStep, enter_mapped_namespace,
     };
 

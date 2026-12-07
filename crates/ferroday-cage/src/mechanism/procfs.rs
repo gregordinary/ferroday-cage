@@ -16,7 +16,7 @@
 //! mounts a procfs as the launch's [`MountAction::Procfs`] step does: the same
 //! [`FRESH_PROCFS`], made through the same mount API calls. The children keep
 //! the post-fork discipline the launch stages keep (see
-//! [`child`](super::child)).
+//! [`child`](super::postfork::child)).
 //!
 //! [`MountAction::Procfs`]: super::MountAction::Procfs
 
@@ -27,8 +27,8 @@ use rustix::io::Errno;
 use rustix::mount::{self, MountAttrFlags, MountPropagationFlags};
 use rustix::thread::UnshareFlags;
 
-use super::child::{HOST_PROCFS, MapDuty, attach, enter_mapped_namespace, fresh_mount};
 use super::plan::FreshFs;
+use super::postfork::child::{HOST_PROCFS, MapDuty, attach, enter_mapped_namespace, fresh_mount};
 use super::sys;
 
 /// The outcome of the procfs probe.
@@ -93,7 +93,7 @@ fn classify(code: Option<i32>) -> ProcfsProbe {
 /// The probe child: unshares the three namespaces, maps itself, and forks the
 /// grandchild that tries the mount, answering with the grandchild's code.
 ///
-/// Runs under the post-fork constraints of [`child`](super::child).
+/// Runs under the post-fork constraints of [`child`](super::postfork::child).
 fn probe_child(uid_line: &[u8], gid_line: &[u8]) -> i32 {
     // A procfs belongs to the PID namespace of the process that mounts it, and
     // mounting one takes `CAP_SYS_ADMIN` over that namespace's owner. Only a

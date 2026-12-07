@@ -19,11 +19,12 @@ use rustix::io::Errno;
 use rustix::mount::{self, MountFlags};
 use syscalls::Sysno;
 
-use super::super::bounds::LINK_BUF;
-use super::super::overlay::{OverlayLayers, mount_overlay};
-use super::super::{FreshFs, FsParam, OverlayPlan, resolve, sys};
+use super::super::{resolve, sys};
 use super::stack::fd_path;
 use crate::error::SetupStep;
+use crate::mechanism::bounds::LINK_BUF;
+use crate::mechanism::overlay::{OverlayLayers, mount_overlay};
+use crate::mechanism::{FreshFs, FsParam, OverlayPlan};
 use crate::provision::containment;
 
 /// Mounts the filesystem instance `fs` describes onto the directory `target`
@@ -468,7 +469,7 @@ pub(super) fn open_in_root_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mechanism::child::fixture::open_root;
+    use crate::mechanism::postfork::child::fixture::open_root;
 
     #[test]
     fn a_remount_carries_the_locked_flags_forward() {

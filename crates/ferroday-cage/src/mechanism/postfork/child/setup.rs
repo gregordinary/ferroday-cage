@@ -14,8 +14,6 @@ use rustix::mount::{self, MountPropagationFlags, UnmountFlags};
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use rustix::process;
 
-use super::super::overlay::{OverlayLayers, mount_overlay};
-use super::super::{MountAction, RootPlan};
 use super::mount::{
     attach, clone_tree, mount_empty_root, mount_host_root, nosuid_root, open_frozen,
     read_only_mount,
@@ -24,6 +22,8 @@ use super::profile::{Profile, execute_op, hold_name, is_directory};
 use super::userns::{ensure_procfs, nested_procfs_op};
 use super::{Context, Failure};
 use crate::error::SetupStep;
+use crate::mechanism::overlay::{OverlayLayers, mount_overlay};
+use crate::mechanism::{MountAction, RootPlan};
 
 /// The sandbox setup sequence: the identity-dependent namespace
 /// configuration through the root swap. The identity map itself is already

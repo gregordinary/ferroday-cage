@@ -13,8 +13,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use rustix::io::Errno;
 use rustix::process;
 
-use super::super::protocol::{report, report_held};
-use super::super::{STDERR_FILENO, StdioPlan, frame, seccomp, sys};
+use super::super::{frame, process::STDERR_FILENO, sys};
 use super::keyring::admit_filter_install;
 use super::session::{open_terminal, start_own_session};
 use super::setup::setup_sandbox;
@@ -22,6 +21,8 @@ use super::signals::withhold_image;
 use super::userns::enter_nested_namespace;
 use super::{Context, Failure};
 use crate::error::SetupStep;
+use crate::mechanism::protocol::{report, report_held};
+use crate::mechanism::{StdioPlan, seccomp};
 
 /// Stage command, supervised from outside by the launch stage: setup and exec
 /// in one process. In a container without a PID namespace the setup is the
@@ -196,7 +197,7 @@ pub(super) fn exec_command(
     // switch exists.
     #[cfg(feature = "hardening")]
     if let Err((step, errno, detail)) =
-        crate::mechanism::harden::apply_pre_switch(&context.plan.hardening)
+        crate::mechanism::postfork::harden::apply_pre_switch(&context.plan.hardening)
     {
         report(context.report_fd, step, errno, detail);
         sys::exit_group(127)
@@ -208,7 +209,7 @@ pub(super) fn exec_command(
     }
 
     #[cfg(feature = "hardening")]
-    if let Err((step, errno, detail)) = crate::mechanism::harden::apply_post_switch(
+    if let Err((step, errno, detail)) = crate::mechanism::postfork::harden::apply_post_switch(
         &context.plan.hardening,
         context.listener_channel_fd,
     ) {
@@ -324,7 +325,7 @@ fn apply_rlimits(context: &Context<'_>) -> Result<(), Failure> {
 /// and the exec closes it: the command finds the stream closed, as the caller
 /// had it, and no channel of the launch's in its place.
 ///
-/// [`hold_closed_streams`]: crate::mechanism::child::descriptors::hold_closed_streams
+/// [`hold_closed_streams`]: crate::mechanism::postfork::child::descriptors::hold_closed_streams
 fn wire_stdio(context: &Context<'_>, terminal: Option<BorrowedFd<'_>>) -> Result<(), Errno> {
     /// The descriptor a stream's plan names, or `None` where it names no
     /// destination and the launch leaves the inherited one in place.

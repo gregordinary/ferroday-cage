@@ -20,7 +20,7 @@
 //! throwaway child that unshares a user and mount namespace, single-identity-
 //! maps it, and mounts. The child touches no allocator or lock and only issues
 //! raw syscalls before it exits, the same discipline the launch stages keep
-//! (see [`child`](super::child)).
+//! (see [`child`](super::postfork::child)).
 //!
 //! The probe answers only the mount question. Whether the upper layer's
 //! filesystem can record an overlay's metadata — the `user.*` xattr support
@@ -39,7 +39,7 @@ use rustix::io::Errno;
 use rustix::mount::{self, MountFlags, MountPropagationFlags, UnmountFlags};
 use rustix::thread::UnshareFlags;
 
-use super::child::{
+use super::postfork::child::{
     HOST_PROCFS, MapDuty, StackBuf, attach_over_root, empty_tmpfs, enter_mapped_namespace, fd_path,
     open_frozen,
 };
@@ -98,7 +98,7 @@ fn classify(code: Option<i32>) -> OverlayProbe {
 /// The probe child: unshare a user and mount namespace, single-identity-map it,
 /// and mount the overlay. Returns the exit code the parent classifies.
 ///
-/// Runs under the post-fork constraints of [`child`](super::child): raw
+/// Runs under the post-fork constraints of [`child`](super::postfork::child): raw
 /// syscalls over frozen data, no allocation, no panic.
 fn probe_child(lower: &CStr, upper: &CStr, work: &CStr, uid_line: &[u8], gid_line: &[u8]) -> i32 {
     // A user and mount namespace of the child's own under the single-identity

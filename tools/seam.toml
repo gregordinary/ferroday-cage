@@ -79,13 +79,13 @@ cost = "test"
 why = "Where a layered build's overlay keeps its work directory, for a test that removes one."
 
 [[reach]]
-item = "mechanism::sys::Disposition"
+item = "mechanism::postfork::sys::Disposition"
 tests = 1
 cost = "test"
 why = "A cache test that needs `SIGXFSZ` ignored."
 
 [[reach]]
-item = "mechanism::sys::set_disposition"
+item = "mechanism::postfork::sys::set_disposition"
 tests = 1
 cost = "test"
 why = "As above."

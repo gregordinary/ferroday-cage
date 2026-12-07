@@ -101,103 +101,107 @@ mod targets;
 mod userns;
 
 pub(crate) use descriptors::sweep_fds_keeping;
-pub(super) use launch::stage_a;
-pub(super) use mount::{attach, attach_over_root, empty_tmpfs, fresh_mount, open_frozen};
-pub(super) use profile::MountSlot;
-pub(super) use signals::reset_signals;
-pub(super) use stack::{StackBuf, fd_path};
-pub(super) use userns::{HOST_PROCFS, MapDuty, MapFailure, MapStep, enter_mapped_namespace};
+pub(in crate::mechanism) use launch::stage_a;
+pub(in crate::mechanism) use mount::{
+    attach, attach_over_root, empty_tmpfs, fresh_mount, open_frozen,
+};
+pub(in crate::mechanism) use profile::MountSlot;
+pub(in crate::mechanism) use signals::reset_signals;
+pub(in crate::mechanism) use stack::{StackBuf, fd_path};
+pub(in crate::mechanism) use userns::{
+    HOST_PROCFS, MapDuty, MapFailure, MapStep, enter_mapped_namespace,
+};
 
 use std::os::fd::BorrowedFd;
 
 use rustix::io::Errno;
 
-use super::plan::{JoinTarget, LaunchPlan};
 use crate::error::SetupStep;
+use crate::mechanism::plan::{JoinTarget, LaunchPlan};
 
 /// Everything the stages touch: the frozen plan plus the pointer arrays,
 /// identity-map lines, and channel descriptors assembled by the caller
 /// immediately before the fork.
-pub(super) struct Context<'a> {
-    pub(super) plan: &'a LaunchPlan,
+pub(in crate::mechanism) struct Context<'a> {
+    pub(in crate::mechanism) plan: &'a LaunchPlan,
     /// NUL-terminated `argv` pointer array over `plan.program` and
     /// `plan.args`.
-    pub(super) argv: &'a [*const u8],
+    pub(in crate::mechanism) argv: &'a [*const u8],
     /// NUL-terminated `envp` pointer array over `plan.env`.
-    pub(super) envp: &'a [*const u8],
+    pub(in crate::mechanism) envp: &'a [*const u8],
     /// The single-identity uid map line, `0 <euid> 1`; empty for a range
     /// map, which is written by the caller's delegate instead.
-    pub(super) uid_line: &'a [u8],
+    pub(in crate::mechanism) uid_line: &'a [u8],
     /// The single-identity gid map line, `0 <egid> 1`; empty for a range
     /// map.
-    pub(super) gid_line: &'a [u8],
+    pub(in crate::mechanism) gid_line: &'a [u8],
     /// Write end of the report pipe.
-    pub(super) report_fd: BorrowedFd<'a>,
+    pub(in crate::mechanism) report_fd: BorrowedFd<'a>,
     /// Write end of the status pipe.
-    pub(super) status_fd: BorrowedFd<'a>,
+    pub(in crate::mechanism) status_fd: BorrowedFd<'a>,
     /// Sandbox end of the control socket.
-    pub(super) control_fd: BorrowedFd<'a>,
+    pub(in crate::mechanism) control_fd: BorrowedFd<'a>,
     /// The shared `/dev/null` descriptor: the null stdin disposition, the
     /// placeholders [`hold_closed_streams`] holds closed standard numbers
     /// with, and the supervisor's own stdio.
     ///
-    /// [`hold_closed_streams`]: crate::mechanism::child::descriptors::hold_closed_streams
-    pub(super) null_fd: BorrowedFd<'a>,
+    /// [`hold_closed_streams`]: crate::mechanism::postfork::child::descriptors::hold_closed_streams
+    pub(in crate::mechanism) null_fd: BorrowedFd<'a>,
     /// Write end of the captured standard output, when observing.
-    pub(super) capture_stdout_fd: Option<BorrowedFd<'a>>,
+    pub(in crate::mechanism) capture_stdout_fd: Option<BorrowedFd<'a>>,
     /// Write end of the captured standard error, when observing.
-    pub(super) capture_stderr_fd: Option<BorrowedFd<'a>>,
+    pub(in crate::mechanism) capture_stderr_fd: Option<BorrowedFd<'a>>,
     /// Read end of the proceed pipe, when the launch is gated: the command
     /// stage blocks on it before `execve` until the caller releases it, the
     /// window in which a userspace network stack is attached.
-    pub(super) proceed_fd: Option<BorrowedFd<'a>>,
+    pub(in crate::mechanism) proceed_fd: Option<BorrowedFd<'a>>,
     /// Stage A's end of the map gate, when a delegate writes the map: stage
     /// A signals ready on it after unsharing and blocks until the caller's
     /// delegate has established the identity map.
-    pub(super) map_gate_fd: Option<BorrowedFd<'a>>,
+    pub(in crate::mechanism) map_gate_fd: Option<BorrowedFd<'a>>,
     /// The caller-supplied standard input, when the plan names one: kept
     /// through the descriptor sweep and duplicated onto the command's file
     /// descriptor 0 alongside the capture pipes.
-    pub(super) stdin_fd: Option<BorrowedFd<'a>>,
+    pub(in crate::mechanism) stdin_fd: Option<BorrowedFd<'a>>,
     /// The caller-supplied standard output, when the plan names one, on the
     /// same terms as [`stdin_fd`](Self::stdin_fd).
-    pub(super) stdout_fd: Option<BorrowedFd<'a>>,
+    pub(in crate::mechanism) stdout_fd: Option<BorrowedFd<'a>>,
     /// The caller-supplied standard error, when the plan names one.
-    pub(super) stderr_fd: Option<BorrowedFd<'a>>,
+    pub(in crate::mechanism) stderr_fd: Option<BorrowedFd<'a>>,
     /// The pseudoterminal to allocate, when this is a terminal launch: the first
     /// process of the sandbox proper allocates it once the root is in place,
     /// makes it the session's controlling terminal, and the command wires its
     /// replica onto all three standard streams.
-    pub(super) terminal: Option<&'a crate::terminal::Terminal>,
+    pub(in crate::mechanism) terminal: Option<&'a crate::terminal::Terminal>,
     /// The sandbox end of the terminal channel, when this is a terminal launch:
     /// the primary of the pseudoterminal goes back to the caller over it.
-    pub(super) terminal_channel_fd: Option<BorrowedFd<'a>>,
+    pub(in crate::mechanism) terminal_channel_fd: Option<BorrowedFd<'a>>,
     /// The sandbox end of the listener channel, where a seccomp filter's
     /// refusals are reported: the command stage sends the filter's listener
     /// back over it. Every other process of the launch closes its copy, so the
     /// caller reads end-of-file where the command stage fails first.
-    pub(super) listener_channel_fd: Option<BorrowedFd<'a>>,
+    pub(in crate::mechanism) listener_channel_fd: Option<BorrowedFd<'a>>,
     /// Whether the init makes its process group the foreground of the caller's
     /// terminal, standard input: the caller decided at the launch that it
-    /// lends the terminal, as [`Foreground`](super::Foreground) describes.
-    pub(super) take_foreground: bool,
+    /// lends the terminal, as [`Foreground`](crate::mechanism::Foreground) describes.
+    pub(in crate::mechanism) take_foreground: bool,
     /// One slot per op of the mount profile, allocated by the caller, where the
     /// setup keeps the descriptor of what an op mounted while a later step
     /// resolves a path beneath it, and a hidden directory's tmpfs until the
     /// profile is in place and the tmpfs is made read-only. The caller's copy
     /// stays empty.
-    pub(super) mounts: &'a [MountSlot],
+    pub(in crate::mechanism) mounts: &'a [MountSlot],
     /// The `cgroup.procs` of the sandbox's leaf cgroup, when the launch has a
     /// cgroup: the launch stage writes itself into it before anything else.
-    pub(super) cgroup_procs_fd: Option<BorrowedFd<'a>>,
+    pub(in crate::mechanism) cgroup_procs_fd: Option<BorrowedFd<'a>>,
     /// The process that holds a running sandbox's namespaces, when this
     /// launch is a further command joining that sandbox rather than a sandbox
     /// of its own: its init, or without a PID namespace the launch stage that
     /// supervises its first command from outside. The launch stage joins those
     /// namespaces in place of creating its own; see [`join_sandbox`].
     ///
-    /// [`join_sandbox`]: crate::mechanism::child::join::join_sandbox
-    pub(super) join: Option<JoinTarget<'a>>,
+    /// [`join_sandbox`]: crate::mechanism::postfork::child::join::join_sandbox
+    pub(in crate::mechanism) join: Option<JoinTarget<'a>>,
 }
 
 impl Context<'_> {
@@ -225,10 +229,12 @@ impl Context<'_> {
     /// the stage of a container's first command without a PID namespace; see
     /// [`withhold_stage`].
     ///
-    /// [`withhold_stage`]: crate::mechanism::child::signals::withhold_stage
+    /// [`withhold_stage`]: crate::mechanism::postfork::child::signals::withhold_stage
     fn holds_sandbox(&self) -> bool {
-        matches!(self.plan.confinement, super::Confinement::Container)
-            && !self.joins()
+        matches!(
+            self.plan.confinement,
+            crate::mechanism::Confinement::Container
+        ) && !self.joins()
             && !self.plan.pid_namespace
     }
 }

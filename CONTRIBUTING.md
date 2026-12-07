@@ -468,9 +468,9 @@ therefore replaces the crate page with that line's metadata.
   belongs to its module and that module's children, `pub(super)` reaches the
   parent's subtree where that is narrower than the crate, `pub(in crate::path)`
   reaches the subtree of an ancestor further out than the parent, `pub(crate)`
-  reaches the crate, and `pub` other crates. An item of `mechanism::child`'s
-  children that the rest of `mechanism` uses is `pub(in crate::mechanism)`,
-  for example. In a child of the crate root the parent's subtree is the crate,
+  reaches the crate, and `pub` other crates. An item of
+  `mechanism::postfork::child`'s children that the rest of `mechanism` uses is
+  `pub(in crate::mechanism)`, for example. In a child of the crate root the parent's subtree is the crate,
   so an item its siblings use is `pub(crate)`. A visibility states who may
   depend on an item, wherever its file sits, so one wider than its uses claims
   a dependency nothing has.
@@ -561,7 +561,7 @@ report name a package and its version bare.
 | Read a symbolic link's target into a buffer, telling whether all of it fit | `provision::containment::read_link`, after a fork as well, into a buffer of `mechanism::bounds::LINK_BUF`; each caller refuses a target that fills it |
 | Rename an entry where nothing holds the new name | `provision::containment::rename_noreplace`, after a fork as well, which looks the name up first where a filesystem refuses `RENAME_NOREPLACE` |
 | Name an entry as a path, for a call that takes only a path | `provision::containment::held_path` for the entry a descriptor holds, its `/proc/self/fd` entry; `provision::walk::by_path` for an entry of a held directory, that directory's entry followed by the name |
-| Which mount is an entry of a held directory reached through? | `provision::changes::apply::mount_id`, which an apply holds every entry it changes to the target's own by. After a fork, `mechanism::child::profile` asks of the descriptors it holds, `Identity` and `directory_above` |
+| Which mount is an entry of a held directory reached through? | `provision::changes::apply::mount_id`, which an apply holds every entry it changes to the target's own by. After a fork, `mechanism::postfork::child::profile` asks of the descriptors it holds, `Identity` and `directory_above` |
 | By what names does a tree hold a directory, with no link among them? | `provision::containment::real_path`, for a directory that is opened again once its links may have moved |
 | Open the directory a change set's path names, however deep | `provision::changes::entry::resolve`, a chain of `containment::open_child_dir`, since such a path can be longer than `PATH_MAX`, which `containment::open_dir` refuses |
 | Create the missing directories of a chain inside a tree | `provision::containment::create_dirs` |
@@ -660,7 +660,7 @@ report name a package and its version bare.
 | Has a process exited, or wait until it has, through its pidfd | `mechanism::has_exited`, `mechanism::is_running` where only a process known to run counts, `mechanism::exits_within` for a bounded wait, `mechanism::await_exit`, and `reap_via_pidfd` to collect a child of the caller's own |
 | Fork a helper child and signal or reap it whatever else in the caller reaps | `mechanism::sys::fork_with_pidfd`, which hands back a `mechanism::Forked`, or `mechanism::sys::probe` for a probe whose exit code is its answer |
 | Run a forked child's path, ending the child should it unwind | `mechanism::sys::in_child`, around every child branch of a fork |
-| Write a forked child's own identity map, or take the child into a mapped user namespace of its own | `mechanism::child::userns::establish_map`, and `child::enter_mapped_namespace` for the whole entry, other namespaces beside it included |
+| Write a forked child's own identity map, or take the child into a mapped user namespace of its own | `mechanism::postfork::child::userns::establish_map`, and `child::enter_mapped_namespace` for the whole entry, other namespaces beside it included |
 | Keep a descriptor the launch creates off the standard streams' numbers | `mechanism::above_stdio` in the caller, and in the sandbox's processes the launch stage's `child::hold_closed_streams`, which holds each number the caller left closed before any stage creates a descriptor |
 | Do work in a sandbox's network namespace and get one descriptor back | `mechanism::netns::in_network_namespace`, after `netns::Namespaces::of` |
 | Open a socket in the family of the address it connects to or binds | `mechanism::netns::socket_for` |
@@ -701,7 +701,7 @@ report name a package and its version bare.
 | Which id is an id on the other side of an identity map's extents? | `idmap::outside_id` from inside to the host and `idmap::inside_id` back, over `IdRange::outside_of` and `IdRange::inside_of`; `idmap::maps_inside_id`. A provisioning child asks them through `provision::identity::Translation`, which refuses an unmapped id with the path that carries it |
 | Lower the command a sandbox, a restriction or an `Exec` runs: check it, compose its environment over a base, find the paths a bare name is executed through, and marshal its arguments | `command::CommandRequest::lower`, and `lower_optional` for a sandbox built without a command |
 | Read a composed environment back as variables | `command::env_pairs`, which an `Exec` composes over its launch's environment with |
-| Enter a running sandbox, for a further command run in it | `mechanism::child::join::join_sandbox`, in the launch stage of a launch whose context names the process holding the sandbox's namespaces, which `Running::exec` makes |
+| Enter a running sandbox, for a further command run in it | `mechanism::postfork::child::join::join_sandbox`, in the launch stage of a launch whose context names the process holding the sandbox's namespaces, which `Running::exec` makes |
 | Which syscall number, or which errno, does a name spell for a seccomp policy? | `SeccompRules::syscall`, `SeccompRules::errno` |
 | Does a seccomp policy let no call of a syscall run, whatever its arguments? | `SeccompPolicy::never_runs` |
 | Write a classic-BPF seccomp program by hand, or install one | `mechanism::seccomp`, where every program the crate writes by hand is, the prologues a compiled policy carries among them: its `stmt` and `jump`, its `bpf` opcodes and offsets, its audit architectures, and `seccomp::install` |
@@ -722,7 +722,7 @@ report name a package and its version bare.
 | Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::sandbox_target`, and `spec::sandbox_path` back |
 | Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::claims_resolv_conf` and `spec::claims_target` |
 | Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |
-| Make a file of the launch's own, empty or holding given bytes, to mount over a target | `mechanism::child::targets::own_file`, which a hidden file and a placed one share |
+| Make a file of the launch's own, empty or holding given bytes, to mount over a target | `mechanism::postfork::child::targets::own_file`, which a hidden file and a placed one share |
 | Does the network stack carry the guest's traffic over this transport to this destination, and if not, why not? | `NetStack::forwards`, over `netstack::policy::host_target`, which settles the refusals no rule lifts, naming which as a `FlowRefusal`, and then asks `netstack::policy::Policy::decide` of the address, the names pinned at it and the aliases they were reached through, which names the rule that decided |
 | Do the destination rules admit a question the stack's nameserver would relay? | `netstack::policy::Policy::decide_question` |
 | Is what the guest sends on a TCP flow held to the destination rules, and do the rules admit a server it asks for? | `netstack::policy::Policy::hold`, `Policy::decide_servers` |

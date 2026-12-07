@@ -8,7 +8,7 @@
 //! so whether a launch could join is a move to attempt. This forks a throwaway
 //! child of the caller, in the caller's cgroup as a launch stage is, that makes
 //! the same write and exits. The child keeps the post-fork discipline the
-//! launch stages keep (see [`child`](super::child)).
+//! launch stages keep (see [`child`](super::postfork::child)).
 
 use std::os::fd::{AsRawFd, BorrowedFd};
 
@@ -55,15 +55,15 @@ pub(crate) fn probe_cgroup_join(procs: BorrowedFd<'_>) -> JoinProbe {
 /// errno where the kernel refused it. Every errno fits in the code's eight
 /// bits.
 ///
-/// Runs under the post-fork constraints of [`child`](super::child).
+/// Runs under the post-fork constraints of [`child`](super::postfork::child).
 fn join_child(procs: BorrowedFd<'_>) -> i32 {
     // A handler of the caller's must not run in this copy of it.
-    if super::child::reset_signals(&sys::SigSet::empty()).is_err() {
+    if super::postfork::child::reset_signals(&sys::SigSet::empty()).is_err() {
         return EXIT_SETUP_FAILED;
     }
     // The caller's descriptors are closed for every forked child's reason,
     // which `sweep_fds_keeping` states; the probe needs only the cgroup's.
-    if super::child::sweep_fds_keeping(&[procs.as_raw_fd()]).is_err() {
+    if super::postfork::child::sweep_fds_keeping(&[procs.as_raw_fd()]).is_err() {
         return EXIT_SETUP_FAILED;
     }
     match rustix::io::write(procs, b"0") {
