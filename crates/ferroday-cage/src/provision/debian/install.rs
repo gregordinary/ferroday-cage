@@ -1,0 +1,740 @@
+//! A Debian run. [`preflight`] holds what must be true before anything is
+//! fetched; [`resolution`] is what every call works from, the builder's plan or
+//! a resolution, which the read calls answer with too; and [`install`] is the
+//! one body a bootstrap and a layered build share: it acquires the packages,
+//! extracts them into the tree, and configures them.
+
+use std::path::Path;
+
+use super::super::error::ProvisionError;
+use super::super::extract::{Extraction, Placement};
+use super::super::identity::Ownership;
+use super::super::rooted::Rooted;
+use super::super::{Fetch, PackageCache, cache};
+use super::archive::{Wanted, acquire_debs, merged_index, private_copy, verify_deb};
+use super::base::{Base, InstalledSet};
+use super::bootstrap::{Installable, StatOverride};
+use super::error::DebianError;
+use super::event::{DebianEvent, DebianObserver};
+use super::index::Package;
+use super::plan::Plan;
+use super::{Bootstrap, DEB_CACHE, arch, bootstrap, deb, resolve};
+
+/// The mode a bootstrapped rootfs's own root directory takes.
+///
+/// The mode `base-files` ships `/` as, applied to the tree being assembled
+/// rather than read off whichever package was extracted last; see
+/// [`extract_packages`].
+const ROOTFS_ROOT_MODE: u32 = 0o755;
+
+/// The checks a call that runs the target's binaries makes before anything is
+/// fetched, the same fail-early posture for a whole root and an increment: the
+/// host must be able to run the target's binaries, and the identity map must
+/// be establishable. An extract-only call runs nothing and makes neither.
+pub(super) fn preflight(config: &Bootstrap<'_>) -> Result<(), ProvisionError> {
+    if config.extract_only {
+        return Ok(());
+    }
+    arch::preflight_foreign(&arch::host_architecture(), config.architecture)
+        .map_err(ProvisionError::from)?;
+    crate::provision::preflight::sandbox_preflight(config.identity_map, config.id_mapper)
+        .map_err(|reason| ProvisionError::from(DebianError::config(reason)))
+}
+
+/// Resolve or take the plan, acquire every package, lay the packages down, and
+/// configure them.
+///
+/// `into` is the tree being written, a whole root for a bootstrap or the
+/// overlay upper for a layered build, and `base` is the configured root beneath
+/// it where there is one. One body serves both, so a layered build differs from
+/// a bootstrap in what it resolves against and where its waves are rooted, and
+/// in nothing else.
+///
+/// An increment with nothing in it, every package asked for already in the
+/// base or a plan that names none, takes every step over no package, and its
+/// configure runs no dpkg wave. The pre-configure overlay is still the
+/// caller's configuration of the build root, the root keeps the mode a rootfs
+/// root has, and what a run does not keep is cleared: whether the packages
+/// asked for were already in the base is no reason for the root to differ.
+pub(super) fn install(
+    into: &Path,
+    base: Option<&Base>,
+    config: &Bootstrap<'_>,
+    fetcher: &mut dyn Fetch,
+    observer: &mut dyn DebianObserver,
+) -> Result<(), ProvisionError> {
+    let &Bootstrap {
+        architecture,
+        repositories,
+        extract_only,
+        identity_map,
+        id_mapper,
+        cache_dir,
+        overlay,
+        source_date_epoch,
+        // Read by the resolution this delegates to rather than here.
+        plan: _,
+        base_priority: _,
+        includes: _,
+        excludes: _,
+        pin: _,
+    } = config;
+    let packages = resolution(config, base.map(Base::installed), fetcher, observer)
+        .map_err(ProvisionError::from)?
+        .wanted();
+
+    // The cache, the caller's shared one or a sibling of the tree, disposes of
+    // itself when this frame ends, on the failure paths below as on the
+    // success path, and so does a private copy taken from it.
+    let archives = PackageCache::beside(into, cache_dir, DEB_CACHE)?;
+    let installables = acquire_debs(fetcher, repositories, &packages, archives.path(), observer)?;
+    let private = private_copy(into, cache_dir, &installables)?;
+    let installing = private.as_ref().unwrap_or(&archives).path();
+    let statoverride = extract_packages(
+        into,
+        base.map(|base| (base.path(), Ownership::new(identity_map, id_mapper))),
+        architecture,
+        &installables,
+        installing,
+        observer,
+    )?;
+    if extract_only {
+        return Ok(());
+    }
+
+    let env = maintainer_env(source_date_epoch);
+    let wave = bootstrap::Configure {
+        archives_host: installing,
+        installables: &installables,
+        statoverride: &statoverride,
+        identity_map,
+        id_mapper,
+        env: &env,
+        source_date_epoch,
+    };
+    bootstrap::configure(
+        into,
+        base.map(Base::path),
+        &wave,
+        repositories,
+        overlay,
+        observer,
+    )
+    .map_err(ProvisionError::from)?;
+    // The read-only archives bind left an empty mount point in the tree.
+    // Removed as the empty directory it is: anything else at the name is not
+    // the launch's to take.
+    let _ = std::fs::remove_dir(into.join(bootstrap::ARCHIVES.trim_start_matches('/')));
+    Ok(())
+}
+
+/// What a call installs: the plan the builder was given, or a resolution.
+pub(super) enum Resolution<'p> {
+    /// The plan set with [`DebianBuilder::plan`], installed verbatim.
+    ///
+    /// [`DebianBuilder::plan`]: crate::provision::debian::DebianBuilder::plan
+    Given(&'p Plan),
+    /// The packages a resolution selected, and the plan they project to.
+    Resolved {
+        /// The selected packages, each with every digest its index records.
+        packages: Vec<Package>,
+        /// The plan they project to.
+        plan: Plan,
+    },
+}
+
+impl Resolution<'_> {
+    /// The plan: the one given, or the one the resolution projects to.
+    pub(super) fn into_plan(self) -> Plan {
+        match self {
+            Resolution::Given(plan) => plan.clone(),
+            Resolution::Resolved { plan, .. } => plan,
+        }
+    }
+
+    /// The packages to acquire. An install takes its packages from the
+    /// resolution, and the archive state goes to the
+    /// [`Resolved`](DebianEvent::Resolved) event and no further.
+    fn wanted(&self) -> Vec<Wanted> {
+        match self {
+            Resolution::Given(plan) => plan.packages.iter().map(Wanted::from_planned).collect(),
+            Resolution::Resolved { packages, .. } => {
+                packages.iter().map(Wanted::from_package).collect()
+            }
+        }
+    }
+}
+
+/// The resolution a call works from: the plan the builder was given, or the
+/// configured packages resolved over `base`, a layered build's base layer.
+///
+/// A plan set with [`DebianBuilder::plan`] *is* the resolution: an install
+/// fetches no release and no index, which is the whole of what installing from
+/// one saves, and installs it verbatim; beside a base it is the increment.
+/// Resolving afresh would answer with a different closure from the one the
+/// same value installs, and the plan is recommended as a build-cache key,
+/// where a key that does not describe what is built is worse than none. It is
+/// reported as the resolved manifest, as it stands rather than re-projected,
+/// so an observer sees the same event either way.
+///
+/// One function for every call that resolves, the read halves and the
+/// installs, whole-root and layered, so the plan a caller previews and the
+/// plan a call installs come from one code path and cannot drift apart.
+///
+/// [`DebianBuilder::plan`]: crate::provision::debian::DebianBuilder::plan
+pub(super) fn resolution<'p>(
+    config: &Bootstrap<'p>,
+    base: Option<&InstalledSet>,
+    fetcher: &mut dyn Fetch,
+    observer: &mut dyn DebianObserver,
+) -> Result<Resolution<'p>, DebianError> {
+    if let Some(plan) = config.plan {
+        observer.progress(DebianEvent::Resolved { plan });
+        return Ok(Resolution::Given(plan));
+    }
+    let (packages, plan) = resolve_over(config, base, fetcher, observer)?;
+    Ok(Resolution::Resolved { packages, plan })
+}
+
+/// Fetches and verifies every repository's release and index, merges the
+/// indexes, and resolves the install closure over `base` where there is one,
+/// downloading nothing; reports the plan the closure projects to through the
+/// [`Resolved`](DebianEvent::Resolved) event, and returns it with the packages.
+///
+/// Each repository's release is verified against that repository's own keyring
+/// and bound to its own suite; freshness is enforced on each release unless its
+/// repository trusts unsigned, waives it, or the release came from one of its
+/// snapshot backstops. The per-component indexes are tagged with their
+/// repository's index and merged, each name ranked across the union as
+/// [`Index::merge`] ranks it, so the resolved set draws each package from the
+/// repository that ships its winning version.
+///
+/// A whole root is seeded with the base system, from the primary's index
+/// alone, and with `apt`. An increment has no such seed: `base`, the base
+/// layer's configured set and the virtuals it provides, supplies both and is
+/// treated as satisfied, so only the delta the base does not already carry is
+/// selected, and the root base and delta make together is held to every
+/// dependency it carries, as [`resolve::resolve_seeded`] describes.
+///
+/// The plan names the primary repository's suite, the one the caller
+/// requested; it always exists, as the builder seeds element zero with the
+/// primary.
+///
+/// [`Index::merge`]: crate::provision::debian::index::Index::merge
+fn resolve_over(
+    config: &Bootstrap<'_>,
+    base: Option<&InstalledSet>,
+    fetcher: &mut dyn Fetch,
+    observer: &mut dyn DebianObserver,
+) -> Result<(Vec<Package>, Plan), DebianError> {
+    let (index, archives) = merged_index(
+        fetcher,
+        config.repositories,
+        config.architecture,
+        config.pin,
+        config.cache_dir,
+        observer,
+    )?;
+
+    observer.progress(DebianEvent::Resolving);
+    let (packages, refusals) = match base {
+        None => {
+            let mut seed = index.base_seed(config.base_priority);
+            seed.push("apt".to_string());
+            resolve::resolve(&index, &seed, config.includes, config.excludes)
+        }
+        Some(installed) => {
+            resolve::resolve_seeded(&index, &[], config.includes, config.excludes, installed)
+        }
+    };
+    report_refusals(refusals, observer)?;
+
+    let suite = config
+        .repositories
+        .first()
+        .map_or("", |repository| repository.suite.as_str());
+    let plan = Plan::project(suite, config.architecture, &packages, &archives);
+    observer.progress(DebianEvent::Resolved { plan: &plan });
+    Ok((packages, plan))
+}
+
+/// Reports every refusal a resolution collected, then fails with all of them
+/// named. A resolution that refused nothing returns `Ok` and reports nothing.
+///
+/// The two halves are both the point. The events let a caller watching progress
+/// see each refusal as its own item, which is what a list a user has to correct
+/// wants to be; the error carries the same set as one sentence, for the caller
+/// who only ever sees the failure. Neither is a summary of the other.
+///
+/// A resolution that refused the pin fails with [`DebianError::Pin`] instead,
+/// naming every package the pin could not be held to, as a pin the archives
+/// cannot supply fails before the resolution starts. Every refusal, the pin's
+/// and the rest, is still reported as an event.
+fn report_refusals(
+    refusals: resolve::Refusals,
+    observer: &mut dyn DebianObserver,
+) -> Result<(), DebianError> {
+    if refusals.is_empty() {
+        return Ok(());
+    }
+    for refusal in refusals.iter() {
+        observer.progress(DebianEvent::Unsatisfiable {
+            requirement: refusal.requirement(),
+            required_by: refusal.required_by(),
+            reason: &refusal.reason(),
+        });
+    }
+    for conflict in refusals.conflicts() {
+        observer.progress(DebianEvent::Conflict {
+            relation: &conflict.relation,
+            stated_by: &conflict.stated_by,
+            stated_in_base: conflict.stated_in_base,
+            against: &conflict.against,
+            against_in_base: conflict.against_in_base,
+        });
+    }
+    let unheld = refusals.unheld();
+    if !unheld.is_empty() {
+        return Err(DebianError::Pin { unheld });
+    }
+    Err(DebianError::Resolve {
+        reason: refusals.describe(),
+    })
+}
+
+/// Lays every package's files into `staging`, returning the derived
+/// [`StatOverride`]: one record per file a package ships with non-root
+/// ownership. A whole root gets the merged-usr farm first and an empty dpkg
+/// database last.
+///
+/// The statoverride is not written here: dpkg rejects one naming `root` until
+/// `base-passwd` has created `/etc/passwd`, so configuration writes it after
+/// the base-passwd wave. An extract-only rootfs, which never configures, does
+/// not carry it.
+///
+/// An increment is extracted into an overlay upper, where the base's own dpkg
+/// database, seen through the overlay, is left untouched, so no empty database
+/// is written over it. `over` is that base, and the base decides the layout:
+/// every entry is placed through it
+/// ([`Extraction::over`]), so a package shipping a legacy top-level path lands
+/// in `usr` exactly where the base's merged-usr links send it, and no farm is
+/// laid into the upper. A farm there would shadow whatever the base holds at
+/// those names, a base that keeps `/bin` a directory included. The base comes
+/// with the identity map the upper is owned through, which a directory the
+/// extraction carries up from it is given the base's ownership through.
+fn extract_packages(
+    staging: &Path,
+    over: Option<(&Path, Ownership)>,
+    architecture: &str,
+    installables: &[Installable],
+    archives_host: &Path,
+    observer: &mut dyn DebianObserver,
+) -> Result<StatOverride, ProvisionError> {
+    let whole = over.is_none();
+    if whole {
+        create_merged_usr(staging, architecture)?;
+    }
+    let (over, ownership) = over.unzip();
+
+    // Every `.deb` ships a `./` entry, so the tree being assembled would
+    // otherwise take the mode and modification time of whichever package
+    // happened to be extracted last. A rootfs root is `0755`, the mode
+    // `base-files` itself ships, and stating it keeps the published directory
+    // independent of both the package set and the caller's umask.
+    let mut extraction = Extraction::new(staging)?
+        .root_mode(ROOTFS_ROOT_MODE)
+        .over(over)?
+        .owned_through(ownership.unwrap_or_default());
+    let mut statoverride = StatOverride::default();
+    // A statoverride record is one newline-terminated line; a path component
+    // carrying an embedded newline would split into a second, forged record
+    // (a setuid grant on an unrelated path, say). A conforming .deb never
+    // ships such a path, and the signed digest chain keeps a mirror from
+    // forging one, so this is defense in depth for an unreachable case: reject
+    // rather than emit a line the framing cannot be trusted to contain.
+    let mut malformed: Option<(&str, Vec<Vec<u8>>)> = None;
+    for installable in installables {
+        // A package boundary again: the staging tree is discarded wholesale by
+        // `ensure` when this returns an error, so a partial layout is not a
+        // hazard.
+        if observer.cancelled() {
+            return Err(ProvisionError::Cancelled);
+        }
+        observer.progress(DebianEvent::Extracting {
+            package: &installable.name,
+        });
+        let filename = installable
+            .deb_path
+            .rsplit('/')
+            .next()
+            .expect("the deb path has a file name");
+        let path = archives_host.join(filename);
+        let mut file = cache::open_own_entry(&path)
+            .map_err(|err| ProvisionError::io("reading the package", &path, err))?;
+        // Re-verify against the digest the package was acquired under, rather
+        // than trust the bytes on disk: the download and this read are separate
+        // steps. The file read here is the one every dpkg wave reads later,
+        // in a directory only this run writes (see `private_copy`), so this is
+        // also the check that covers dpkg's read.
+        //
+        // Streamed, and the extraction that follows streams too, so installing a
+        // kernel package costs the memory of installing a shell script — the
+        // property the download and `Pool::publish` both keep, held to here as
+        // well. `extract_deb` rewinds before it seeks to the data member, so the
+        // digest pass leaving the file at its end costs nothing.
+        verify_deb(
+            &mut file,
+            &path,
+            &path.display().to_string(),
+            &installable.digests,
+        )
+        .map_err(ProvisionError::from)?;
+        deb::extract_deb(
+            &path,
+            &mut file,
+            &mut extraction,
+            &mut |entry, components| {
+                if entry.uid() != 0 || entry.gid() != 0 {
+                    if components
+                        .iter()
+                        .any(|component| component.contains(&b'\n'))
+                    {
+                        malformed.get_or_insert_with(|| (&installable.name, components.to_vec()));
+                        return Ok(Placement::Write);
+                    }
+                    statoverride.record(entry.mode(), absolute_path(components));
+                }
+                // A `.deb`'s files are dpkg's to arbitrate, and this hook only
+                // records ownership as they go past, so every entry is written.
+                Ok(Placement::Write)
+            },
+            &mut || observer.cancelled(),
+        )?;
+    }
+    if let Some((package, components)) = malformed {
+        return Err(ProvisionError::from(DebianError::MalformedEntry {
+            package: package.to_string(),
+            path: absolute_path(&components),
+        }));
+    }
+    extraction.finalize(staging)?;
+    if whole {
+        init_dpkg_database(staging)?;
+    }
+    Ok(statoverride)
+}
+
+/// Creates the merged-usr symlink farm for `architecture` in `staging`.
+fn create_merged_usr(staging: &Path, architecture: &str) -> Result<(), ProvisionError> {
+    for dir in arch::merged_usr_dirs(architecture) {
+        let target = staging.join("usr").join(dir);
+        std::fs::create_dir_all(&target)
+            .map_err(|err| ProvisionError::io("creating", &target, err))?;
+        let link = staging.join(dir);
+        if !arch::exists(&link) {
+            std::os::unix::fs::symlink(format!("usr/{dir}"), &link)
+                .map_err(|err| ProvisionError::io("linking", &link, err))?;
+        }
+    }
+    Ok(())
+}
+
+/// Initializes the dpkg database: empty `status` and `available`, and the
+/// working directories dpkg expects.
+///
+/// It runs after every package's files are laid down, so a package is free to
+/// have shipped any of these paths, a symbolic link out of the tree among
+/// them. Every step therefore goes through [`Rooted`]:
+/// a link resolves inside the tree, as it does for dpkg reading it from inside
+/// the sandbox, and a name already taken is left as the package laid it.
+fn init_dpkg_database(staging: &Path) -> Result<(), ProvisionError> {
+    let tree = Rooted::open(staging)
+        .map_err(|err| ProvisionError::io("opening the tree", staging, err))?;
+    for dir in ["var/lib/dpkg/info", "var/lib/dpkg/updates"] {
+        tree.create_dir_all(dir)
+            .map_err(|err| ProvisionError::io("creating", tree.path(dir), err))?;
+    }
+    for file in ["var/lib/dpkg/status", "var/lib/dpkg/available"] {
+        let taken = tree
+            .exists(file)
+            .map_err(|err| ProvisionError::io("inspecting", tree.path(file), err))?;
+        if !taken {
+            tree.write(file, b"")
+                .map_err(|err| ProvisionError::io("writing", tree.path(file), err))?;
+        }
+    }
+    Ok(())
+}
+
+/// The maintainer-script environment: non-interactive, deterministic locale
+/// and timezone, and the caller's `SOURCE_DATE_EPOCH` where one was set.
+fn maintainer_env(source_date_epoch: Option<i64>) -> Vec<(String, String)> {
+    let mut env: Vec<(String, String)> = [
+        ("DEBIAN_FRONTEND", "noninteractive"),
+        ("DEBCONF_NONINTERACTIVE_SEEN", "true"),
+        ("LC_ALL", "C.UTF-8"),
+        ("TZ", "UTC"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (name.to_string(), value.to_string()))
+    .collect();
+    if let Some(epoch) = source_date_epoch {
+        env.push(("SOURCE_DATE_EPOCH".to_string(), epoch.to_string()));
+    }
+    env
+}
+
+/// Joins path components into an absolute path for a statoverride line.
+///
+/// Components are lossily decoded as UTF-8. Debian policy requires package
+/// paths to be UTF-8, so a conforming archive round-trips exactly; a
+/// non-UTF-8 path would be mangled here, which dpkg then rejects at
+/// configuration rather than mis-applying an override.
+fn absolute_path(components: &[Vec<u8>]) -> String {
+    let mut path = String::from("/");
+    for (i, component) in components.iter().enumerate() {
+        if i > 0 {
+            path.push('/');
+        }
+        path.push_str(&String::from_utf8_lossy(component));
+    }
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provision::debian::archive::fixture::{data_tar, deb_of, installables};
+    use crate::provision::debian::{Debian, Silent};
+    use crate::scratch::Scratch;
+
+    #[test]
+    fn a_source_date_epoch_reaches_the_maintainer_scripts_only_when_set() {
+        let named = |env: &[(String, String)]| {
+            env.iter()
+                .find(|(name, _)| name == "SOURCE_DATE_EPOCH")
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(named(&maintainer_env(None)), None);
+        assert_eq!(
+            named(&maintainer_env(Some(1_700_000_000))).as_deref(),
+            Some("1700000000"),
+        );
+
+        let mut debian = Debian::builder("trixie")
+            .source_date_epoch(1_700_000_000)
+            .build()
+            .expect("the builder validates");
+        let (config, _) = debian.split();
+        assert_eq!(config.source_date_epoch, Some(1_700_000_000));
+    }
+
+    #[test]
+    fn two_packages_shipping_one_owned_path_derive_one_statoverride_record() {
+        // dpkg treats two records for one path as an unrecoverable fatal error,
+        // and a closure reaches that honestly: a package that `Replaces` files
+        // of another without conflicting with it ships a path the other ships
+        // too, and both are selected, and tar permits one data.tar to list a
+        // path twice besides. Both shapes are here, and both have to collapse.
+        let dir = Scratch::new("statoverride-duplicate");
+        let archives = dir.join("archives");
+        let staging = dir.join("staging");
+        std::fs::create_dir_all(&staging).expect("the staging tree is creatable");
+
+        let first = deb_of(&data_tar(&[("./usr/sbin/helper", 0o2755, 0, 42)]));
+        let second = deb_of(&data_tar(&[
+            // The same path a second package already shipped, at another mode.
+            ("./usr/sbin/helper", 0o4755, 0, 42),
+            // And a path this one lists twice within its own data member.
+            ("./usr/bin/tool", 0o2755, 0, 42),
+            ("./usr/bin/tool", 0o755, 0, 42),
+        ]));
+        let install = installables(&archives, &[("first", first), ("second", second)]);
+
+        let overrides = extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent)
+            .expect("both packages extract");
+
+        // One record per path, each carrying the mode of the file that survived
+        // — the last entry to describe it, which is the extraction's own rule.
+        assert_eq!(
+            overrides.render(),
+            "root root 755 /usr/bin/tool\nroot root 4755 /usr/sbin/helper\n",
+        );
+    }
+
+    #[test]
+    fn an_unrepresentable_path_is_refused_naming_its_package_with_its_control_characters_escaped() {
+        // The path is the package's own spelling, and the newline that makes
+        // it unrepresentable in a statoverride record is a control character
+        // the refusal would otherwise write to the terminal raw, beside
+        // whatever else the path carries.
+        let hostile = crate::failure::hostile::TEXT;
+        let dir = Scratch::new("malformed-entry");
+        let archives = dir.join("archives");
+        let staging = dir.join("staging");
+        std::fs::create_dir_all(&staging).expect("the staging tree is creatable");
+        let path = format!("./usr/sbin/{hostile}\nhelper");
+        let shipped = deb_of(&data_tar(&[(path.as_str(), 0o4755, 0, 42)]));
+        let install = installables(&archives, &[("shipper", shipped)]);
+
+        let Err(ProvisionError::Other { source }) =
+            extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent)
+        else {
+            panic!("the path is refused");
+        };
+        let refused = source
+            .downcast_ref::<DebianError>()
+            .expect("the refusal is the layer's own");
+        assert!(
+            matches!(refused, DebianError::MalformedEntry { package, .. } if package == "shipper"),
+            "{refused:?}",
+        );
+        crate::failure::hostile::assert_escaped(&crate::ErrorChain::new(refused).to_string());
+    }
+
+    #[test]
+    fn an_increment_takes_its_layout_from_the_base_it_is_staged_over() {
+        // A whole root is given the merged-usr farm; an increment is not, since
+        // its base already decides what `/bin` is. Over a merged-usr base the
+        // package's `bin/` entry goes through the base's link, carried up into
+        // the upper. Over a base that keeps `/bin` a directory, it merges with
+        // that directory, where a farm in the upper would have hidden it behind
+        // a link.
+        let dir = Scratch::new("layered-layout");
+        let archives = dir.join("archives");
+        let tool = deb_of(&data_tar(&[("./bin/tool", 0o755, 0, 0)]));
+        let install = installables(&archives, &[("tool", tool)]);
+
+        let merged = dir.join("merged-base");
+        std::fs::create_dir_all(merged.join("usr/bin")).expect("the base is laid out");
+        std::os::unix::fs::symlink("usr/bin", merged.join("bin")).expect("a link");
+        let upper = dir.join("upper-merged");
+        std::fs::create_dir_all(&upper).expect("the upper is creatable");
+        extract_packages(
+            &upper,
+            Some((&merged, Ownership::default())),
+            "amd64",
+            &install,
+            &archives,
+            &mut Silent,
+        )
+        .expect("the increment extracts");
+        assert!(upper.join("usr/bin/tool").is_file());
+        assert_eq!(
+            std::fs::read_link(upper.join("bin")).expect("the base's link is carried up"),
+            Path::new("usr/bin"),
+        );
+        assert!(
+            std::fs::symlink_metadata(upper.join("lib")).is_err(),
+            "no farm is laid into the upper",
+        );
+
+        let split = dir.join("split-base");
+        std::fs::create_dir_all(split.join("bin")).expect("the base is laid out");
+        std::fs::create_dir_all(split.join("usr/bin")).expect("the base is laid out");
+        let upper = dir.join("upper-split");
+        std::fs::create_dir_all(&upper).expect("the upper is creatable");
+        extract_packages(
+            &upper,
+            Some((&split, Ownership::default())),
+            "amd64",
+            &install,
+            &archives,
+            &mut Silent,
+        )
+        .expect("the increment extracts");
+        assert!(
+            std::fs::symlink_metadata(upper.join("bin"))
+                .expect("the upper holds the directory")
+                .is_dir(),
+            "a directory that merges with the base's own",
+        );
+        assert!(upper.join("bin/tool").is_file());
+        assert!(!upper.join("usr/bin/tool").exists());
+    }
+
+    #[test]
+    fn the_rootfs_root_takes_the_bootstrap_s_mode_and_not_a_package_s() {
+        // Every `.deb` ships a `./` entry, so a tree assembled from several
+        // would otherwise take the mode of whichever was extracted last — an
+        // arbitrary choice among packages that describe their own contents and
+        // say nothing about the tree being assembled from them. A package
+        // shipping `./` as 0700 would leave a rootfs the caller has to chmod
+        // before anything can traverse it.
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = Scratch::new("rootfs-root-mode");
+        let archives = dir.join("archives");
+        let staging = dir.join("staging");
+        std::fs::create_dir_all(&staging).expect("the staging tree is creatable");
+
+        let closed = deb_of(&data_tar(&[
+            ("./", 0o700, 0, 0),
+            ("./usr/bin/x", 0o755, 0, 0),
+        ]));
+        let install = installables(&archives, &[("closed", closed)]);
+        extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent)
+            .expect("the package extracts");
+
+        let mode = std::fs::metadata(&staging).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, ROOTFS_ROOT_MODE, "the package chose the root's mode");
+    }
+
+    #[test]
+    fn a_package_cannot_redirect_the_dpkg_database_out_of_the_tree() {
+        // The database is initialized after every package's files are down, so
+        // a package is free to have shipped its paths, a link out of the tree
+        // among them. Both shapes: the status file itself, and the directory
+        // the database lives in.
+        let dir = Scratch::new("dpkg-database-links");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let target = outside.join("created-by-the-bootstrap");
+
+        let mut status = ferroday_cage_testkit::tar::Tar::new();
+        status
+            .dir("./var/", 0o755)
+            .dir("./var/lib/", 0o755)
+            .dir("./var/lib/dpkg/", 0o755)
+            .symlink("./var/lib/dpkg/status", target.to_str().unwrap());
+        let mut database = ferroday_cage_testkit::tar::Tar::new();
+        database
+            .dir("./var/", 0o755)
+            .dir("./var/lib/", 0o755)
+            .symlink("./var/lib/dpkg", outside.to_str().unwrap());
+
+        let stage = |tag: &str, data: &[u8]| {
+            let archives = dir.join(format!("{tag}-archives"));
+            let staging = dir.join(format!("{tag}-staging"));
+            std::fs::create_dir_all(&staging).unwrap();
+            let install = installables(&archives, &[("hostile", deb_of(data))]);
+            let outcome =
+                extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent);
+            assert!(
+                ferroday_cage_testkit::scratch::entries(&outside).is_empty(),
+                "{tag}: the bootstrap wrote outside the tree: {:?}",
+                ferroday_cage_testkit::scratch::entries(&outside),
+            );
+            (staging, outcome)
+        };
+
+        // A name the package took is left as the package laid it: the link
+        // resolves inside the tree, which is what it means to dpkg reading it
+        // from inside the sandbox, and nothing is written through it.
+        let (staging, outcome) = stage("status", &status.finish());
+        outcome.expect("the tree is staged");
+        assert!(
+            std::fs::symlink_metadata(staging.join("var/lib/dpkg/status"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(staging.join("var/lib/dpkg/available").is_file());
+
+        // A database directory that resolves, inside the tree, to nothing is a
+        // tree dpkg could not use either, and the staging fails rather than
+        // creating the directory anywhere else.
+        let (_, outcome) = stage("database", &database.finish());
+        assert!(outcome.is_err(), "the dangling database is refused");
+    }
+}

@@ -533,11 +533,9 @@ const DPKG_STDERR_KEPT: usize = 64 * 1024;
 /// follows on its own line, indented by one space.
 ///
 /// dpkg translates this message, so reading it is sound only because the wave's
-/// locale is this library's to set rather than a caller's: [`maintainer_env`]
-/// pins `LC_ALL=C.UTF-8` and is internal, so no caller can put dpkg into a
-/// locale that renders the line otherwise.
-///
-/// [`maintainer_env`]: super::maintainer_env
+/// locale is this library's to set rather than a caller's:
+/// `install::maintainer_env` pins `LC_ALL=C.UTF-8` and is internal, so no
+/// caller can put dpkg into a locale that renders the line otherwise.
 const DPKG_ERROR_LIST: &str = "Errors were encountered while processing:";
 
 /// The packages dpkg named under [`DPKG_ERROR_LIST`], in the order it listed

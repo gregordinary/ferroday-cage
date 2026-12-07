@@ -33,18 +33,16 @@ use crate::provision::openpgp::{Keyring, MAX_SIGNED_DOCUMENT_BYTES};
 /// Fetches and verifies every repository's release and index and merges them
 /// into one package set, downloading no package.
 ///
-/// The fetch-and-merge half of a resolution, [`resolve_over`]'s, so a whole
-/// root and an increment draw from an identically built and verified index.
-/// Each repository's release is verified against its own keyring and bound to
-/// its own suite; the per-component indexes are tagged with their repository's
-/// index and the rank its release marks itself with, and merged into one
-/// ranked set.
+/// The fetch-and-merge half of a resolution, `install::resolve_over`'s, so a
+/// whole root and an increment draw from an identically built and verified
+/// index. Each repository's release is verified against its own keyring and
+/// bound to its own suite; the per-component indexes are tagged with their
+/// repository's index and the rank its release marks itself with, and merged
+/// into one ranked set.
 ///
 /// Where the caller keeps a package cache, `cache_dir`, a release held to
 /// freshness is also held to the newest the cache records its mirror serving
 /// for the suite ([`release::Newest`]), and recorded there where it is newer.
-///
-/// [`resolve_over`]: crate::provision::debian::resolve_over
 pub(super) fn merged_index(
     fetcher: &mut dyn Fetch,
     repositories: &[Repository],

@@ -227,7 +227,7 @@ the segments of what results are taken one at a time, as RFC 3986 removes the \
 dot segments among them."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/debian.rs"
+path = "crates/ferroday-cage/src/provision/debian/install.rs"
 count = 1
 why = """\
 The file name of a `.deb` path the bootstrap composed itself, from the \
