@@ -1046,6 +1046,100 @@ mod tests {
         }
     }
 
+    /// A file's, a directory's and a link's frame open with the tag, the name
+    /// after its length, and the entry's mode, owner, group and modification
+    /// time, and a file's then carries its size, device, inode and link count,
+    /// each little-endian at the width the parent reads it at. A link's
+    /// target follows after its length.
+    ///
+    /// Every field holds a value whose bytes read as no other field's: the
+    /// times are set apart, the file is linked twice and is not a power of
+    /// two long, and where the caller belongs to a second group the file is
+    /// given it, so its owner and its group differ.
+    #[test]
+    fn a_header_carries_each_field_at_its_width_in_order() {
+        let dir = Scratch::new("export-header");
+        std::fs::create_dir_all(dir.join("tree/sub")).unwrap();
+        std::fs::write(dir.join("tree/file"), vec![b'x'; 0x0102]).unwrap();
+        std::fs::hard_link(dir.join("tree/file"), dir.join("tree/again")).unwrap();
+        std::os::unix::fs::symlink("file", dir.join("tree/link")).unwrap();
+        let tree = fs::open(
+            dir.join("tree"),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        for (name, seconds) in [
+            (c"file", 0x0A0B_0C0D),
+            (c"sub", 0x1A1B_1C1D),
+            (c"link", 0x2A2B_2C2D),
+        ] {
+            let stamp = fs::Timespec {
+                tv_sec: seconds,
+                tv_nsec: 0,
+            };
+            let stamps = fs::Timestamps {
+                last_access: stamp,
+                last_modification: stamp,
+            };
+            fs::utimensat(&tree, name, &stamps, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+        }
+        let own = rustix::process::getegid();
+        if let Some(other) = rustix::process::getgroups()
+            .unwrap()
+            .into_iter()
+            .find(|group| *group != own)
+        {
+            fs::chownat(&tree, c"file", None, Some(other), AtFlags::empty()).unwrap();
+        }
+
+        // What the walker emits for `name`, which the parent skips.
+        let emitted = |name: &CStr| {
+            let stream = stream_into(&dir);
+            let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
+            frame::write_full(write.as_fd(), &[REPLY_SKIP]).unwrap();
+            let (mut names, mut order) = (vec![0u8; 4096], vec![0u32; 16]);
+            let arena = Arena {
+                names: &mut names,
+                order: &mut order,
+            };
+            Walker::new(stream.as_fd(), read.as_fd(), true)
+                .visit_entry(tree.as_fd(), name, 0, arena)
+                .expect("the entry is visited");
+            written(&dir)
+        };
+        // The header `name`'s stat makes, field by field at the frame's widths.
+        #[allow(clippy::unnecessary_cast)]
+        let header = |tag: u8, name: &CStr| {
+            let stat = fs::statat(&tree, name, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+            let mut bytes = vec![tag];
+            bytes.extend_from_slice(&(name.to_bytes().len() as u16).to_le_bytes());
+            bytes.extend_from_slice(name.to_bytes());
+            bytes.extend_from_slice(&(stat.st_mode as u32).to_le_bytes());
+            bytes.extend_from_slice(&(stat.st_uid as u32).to_le_bytes());
+            bytes.extend_from_slice(&(stat.st_gid as u32).to_le_bytes());
+            bytes.extend_from_slice(&(stat.st_mtime as i64).to_le_bytes());
+            if tag == FRAME_FILE {
+                bytes.extend_from_slice(&(stat.st_size as u64).to_le_bytes());
+                bytes.extend_from_slice(&(stat.st_dev as u64).to_le_bytes());
+                bytes.extend_from_slice(&(stat.st_ino as u64).to_le_bytes());
+                bytes.extend_from_slice(&(stat.st_nlink as u64).to_le_bytes());
+            }
+            bytes
+        };
+
+        let file = emitted(c"file");
+        let expected = header(FRAME_FILE, c"file");
+        assert_eq!(file[..expected.len()], expected[..]);
+        let sub = emitted(c"sub");
+        let expected = header(FRAME_DIR, c"sub");
+        assert_eq!(sub[..expected.len()], expected[..]);
+        let mut expected = header(FRAME_SYMLINK, c"link");
+        expected.extend_from_slice(&4u16.to_le_bytes());
+        expected.extend_from_slice(b"file");
+        assert_eq!(emitted(c"link"), expected);
+    }
+
     /// A directory with more entries than the arena holds is refused before
     /// anything of it is emitted, rather than walked out of order.
     #[test]

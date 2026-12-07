@@ -1057,6 +1057,90 @@ mod tests {
         );
     }
 
+    /// A file's, a directory's and a link's frame open with the tag, the name
+    /// after its length, and the entry's mode, its owner and group as the map
+    /// reads them backwards, and its modification time, each little-endian at
+    /// the width the child reads it at; a file's size and a link's target
+    /// follow.
+    ///
+    /// Every field holds a value whose bytes read as no other field's: the map
+    /// gives the caller's uid and gid different inside ids, the times are set
+    /// apart, and the file is not a power of two long.
+    #[test]
+    fn a_header_is_written_field_by_field() {
+        let dir = Scratch::new("copyin-header");
+        let source = dir.join("source");
+        std::fs::create_dir_all(source.join("sub")).unwrap();
+        std::fs::write(source.join("file"), vec![b'x'; 0x0102]).unwrap();
+        std::os::unix::fs::symlink("file", source.join("link")).unwrap();
+        let tree = open_source(&source).unwrap();
+        for (name, seconds) in [
+            (c"file", 0x0A0B_0C0D),
+            (c"sub", 0x1A1B_1C1D),
+            (c"link", 0x2A2B_2C2D),
+        ] {
+            let stamp = fs::Timespec {
+                tv_sec: seconds,
+                tv_nsec: 0,
+            };
+            let stamps = fs::Timestamps {
+                last_access: stamp,
+                last_modification: stamp,
+            };
+            fs::utimensat(&tree, name, &stamps, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+        }
+        let extent = |inside, outside| {
+            vec![IdRange {
+                inside,
+                outside,
+                count: 1,
+            }]
+        };
+        let map = crate::ResolvedMap::new(
+            extent(7, rustix::process::geteuid().as_raw()),
+            extent(9, rustix::process::getegid().as_raw()),
+        );
+        let ids = Translation::of(&crate::mechanism::ChildMap::Delegated {
+            mapper: &crate::DirectMapper::new(),
+            map: &map,
+        });
+
+        let (frames, stream) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
+        let drained = std::thread::spawn(move || {
+            let mut frames_read = Vec::new();
+            io::copy(&mut std::fs::File::from(frames), &mut frames_read).unwrap();
+            frames_read
+        });
+        walk(stream.as_fd(), open_source(&source).unwrap(), &source, &ids)
+            .expect("the walk succeeds");
+        drop(stream);
+        let frames = drained.join().expect("the frames are read");
+
+        // The header `name`'s stat makes, field by field at the frame's widths.
+        #[allow(clippy::unnecessary_cast)]
+        let header = |tag: u8, name: &CStr| {
+            let stat = fs::statat(&tree, name, AtFlags::SYMLINK_NOFOLLOW).unwrap();
+            let mut bytes = vec![tag];
+            bytes.extend_from_slice(&(name.to_bytes().len() as u16).to_le_bytes());
+            bytes.extend_from_slice(name.to_bytes());
+            bytes.extend_from_slice(&(stat.st_mode as u32).to_le_bytes());
+            bytes.extend_from_slice(&7u32.to_le_bytes());
+            bytes.extend_from_slice(&9u32.to_le_bytes());
+            bytes.extend_from_slice(&(stat.st_mtime as i64).to_le_bytes());
+            bytes
+        };
+        let holds = |expected: &[u8]| frames.windows(expected.len()).any(|at| at == expected);
+
+        let mut file = header(COPY_FILE, c"file");
+        file.extend_from_slice(&0x0102u64.to_le_bytes());
+        assert!(holds(&file), "{frames:?}");
+        assert!(holds(&header(COPY_DIR, c"sub")), "{frames:?}");
+        let mut link = header(COPY_SYMLINK, c"link");
+        link.extend_from_slice(&4u16.to_le_bytes());
+        link.extend_from_slice(b"file");
+        assert!(holds(&link), "{frames:?}");
+    }
+
     /// Walks the tree at `source` on a thread whose stack is `stack` bytes, and
     /// answers what the walk did, its frames read and dropped.
     fn walked_on(stack: usize, source: &Path) -> Result<CopyReport, ProvisionError> {

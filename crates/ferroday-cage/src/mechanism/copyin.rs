@@ -1371,6 +1371,29 @@ mod tests {
         ));
     }
 
+    /// A frame's name and metadata block are read as the parent writes them:
+    /// the name after its length, then the mode, the owner, the group and the
+    /// modification time, each little-endian at its width. Every field holds a
+    /// value whose bytes read as no other field's.
+    #[test]
+    fn a_header_is_read_field_by_field() {
+        let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&5u16.to_le_bytes());
+        frame.extend_from_slice(b"entry");
+        frame.extend_from_slice(&0x0001_81A4u32.to_le_bytes());
+        frame.extend_from_slice(&0x0203_0405u32.to_le_bytes());
+        frame.extend_from_slice(&0x0607_0809u32.to_le_bytes());
+        frame.extend_from_slice(&0x0A0B_0C0D_0E0F_1011i64.to_le_bytes());
+        frame::write_full(write.as_fd(), &frame).unwrap();
+        let (name, meta) = read_named(read.as_fd()).expect("the header reads");
+        assert_eq!(name.component().ok(), Some(c"entry"));
+        assert_eq!(
+            (meta.mode, meta.uid, meta.gid, meta.mtime),
+            (0x0001_81A4, 0x0203_0405, 0x0607_0809, 0x0A0B_0C0D_0E0F_1011),
+        );
+    }
+
     /// A record naming no step at all is not read as a step: the success
     /// record decodes as success, and anything else as a malformed record.
     #[test]
