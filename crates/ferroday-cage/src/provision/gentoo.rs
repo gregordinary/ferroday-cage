@@ -78,6 +78,7 @@ mod error;
 mod event;
 mod gpkg;
 mod index;
+mod install;
 mod installed;
 mod keyring;
 mod plan;
@@ -97,10 +98,8 @@ pub use keyring::CertificateHorizon;
 pub use plan::{Plan, PlannedPackage};
 pub use stage3::{Stage3, Variants};
 
-use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::File;
-use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -109,12 +108,9 @@ use super::error::ProvisionError;
 use super::layer::{BuildLayer, Staging};
 use super::observe::layer_observer;
 use super::openpgp::Keyring;
-use super::rooted::Rooted;
-use super::{
-    Delegate, Fetch, Fetched, PackageCache, ProvisionRequest, Provisioner, Tarball, cache,
-    compress, fetch_first, mirror_url, no_mirror, walk_mirrors,
-};
+use super::{Delegate, Fetch, PackageCache, ProvisionRequest, Provisioner, Tarball, cache};
 use crate::IdentityMap;
+use install::cached_or_fetched;
 use stage3::{Resolution, kept_digests};
 
 /// The archive the layer reads unless the caller names another.
@@ -128,25 +124,6 @@ const DEFAULT_MIRROR: &str = "http://distfiles.gentoo.org";
 /// a live archive never approaches this; what it bounds is a mirror replaying a
 /// correctly signed document long after it stopped being current.
 const DEFAULT_MAX_POINTER_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-
-/// The ceiling on a binary-package index, which declares no size of its own.
-///
-/// The largest binhost's index decompresses to 21 MB, `amd64`'s `x86-64` when
-/// this was measured, and this is three times that, room for the archive to
-/// grow. It applies to the plain and the compressed form alike -- for the
-/// compressed one, to the decompressed stream too, since that is what a
-/// decompression bomb inflates. An index past it is refused rather than read
-/// as far as the ceiling.
-///
-/// Nothing signs the index, so this is also what bounds the memory an index
-/// can make a run spend before any signature is consulted. Reading one holds
-/// its text and the records parsed out of it, and a record holds its own
-/// text and a few words, so that is a small multiple of this however a mirror
-/// lays the text out. A resolution against it holds the builds it chooses, the
-/// atoms they state and the refusals it meets, each held to a bound of the
-/// resolver's own, and the text the refusals name is held to one too, since one
-/// blocker matching many builds is named again in each refusal it makes.
-const MAX_INDEX_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The ceiling on a binary package's metadata archive, which the container
 /// declares no length for until its Manifest has been read.
@@ -165,10 +142,6 @@ const MAX_METADATA_BYTES: u64 = 16 * 1024 * 1024;
 /// of thousands; this is an order above that, and it bounds what a container
 /// whose length passed the index's `SIZE` can still make the merge spend.
 const MAX_CONTENTS_ENTRIES: usize = 1_000_000;
-
-/// The suffix of the cache binary packages are downloaded into when the caller
-/// named no directory of their own.
-const PACKAGE_CACHE: &str = ".fcage-binpkgs";
 
 /// Where portage keeps its database inside a root.
 ///
@@ -195,33 +168,6 @@ pub(super) const COUNTER_FILE: &str = "COUNTER";
 /// [`installed`] reads it back to tell which build a replayed plan finds the
 /// root already holding.
 pub(super) const BINPKGMD5_FILE: &str = "BINPKGMD5";
-
-/// The metadata file in which a package states the phase functions its ebuild
-/// defines, space-separated without their `pkg_` or `src_` prefix.
-const DEFINED_PHASES_FILE: &str = "DEFINED_PHASES";
-
-/// The ceiling on one binary package, over and above the size the index
-/// published for it.
-///
-/// The index's own `SIZE` bounds the download, and for an understated one that
-/// is enough: the fetch stops short and fails closed. An *overstated* one only
-/// relaxes the bound, because a transport caps at the smaller of the declared
-/// size and its own ceiling — so an index declaring `SIZE:
-/// 18446744073709551615` for each of a hundred packages buys whatever the
-/// transport's ceiling is, a hundred times over, before anything is verified.
-///
-/// Nothing signs the index, ever, which puts the binary-package path
-/// permanently where a build-id pin puts the stage3 path: holding a number no
-/// signature stands behind. `MAX_STAGE3_BYTES` is that path's answer and this
-/// is this one's.
-///
-/// The value is this layer's judgement rather than a measurement of the
-/// archive. What it has to be is smaller than the transport's own ceiling —
-/// the bundled client's is 2 GiB, and a bound above it would never bind — and
-/// larger than any package the archive publishes. A stage3 is a whole base
-/// system at 796 MB, and this is above that, so a single package reaching it
-/// would be a bound to raise rather than a package to refuse.
-const MAX_PACKAGE_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// The suffix of the cache a run downloads into when the caller named no
 /// directory of their own.
@@ -477,100 +423,9 @@ impl Gentoo {
     pub fn resolve_packages(&mut self, root: impl AsRef<Path>) -> Result<Plan, GentooError> {
         self.observe(&mut Silent).resolve_packages(root)
     }
+}
 
-    /// The resolution, with somewhere to report to.
-    ///
-    /// Shared by [`resolve_packages`](Self::resolve_packages) and the install
-    /// wave, so the answer a caller previews and the answer a run installs come
-    /// from one code path -- and, since both reach it with an observer, say the
-    /// same things about how they got there. A preview taken through
-    /// [`Gentoo::observe`] sees every [`GentooEvent::Conflict`],
-    /// [`GentooEvent::DependencyCycle`] and [`GentooEvent::Occupied`] the
-    /// resolution met, which is the half a preview is for.
-    fn resolve_install(
-        &mut self,
-        installed: &Installed,
-        to: Reporting<'_>,
-    ) -> Result<Plan, GentooError> {
-        to.progress(GentooEvent::Database {
-            packages: installed.len(),
-            skipped: installed.skipped(),
-        });
-        // A plan is a caller saying what to install, so there is nothing to
-        // resolve and no index to fetch. What the root already holds as the
-        // build the plan names is not installed again, as a resolution would
-        // not install it; the rest is held to the root once the containers say
-        // what they are, which only the install wave reads.
-        if let Some(plan) = &self.plan {
-            let mut replay = plan.clone();
-            replay.packages = resolve::missing(installed, &plan.packages);
-            return Ok(replay);
-        }
-        let Some(binhost) = self.binhost.clone() else {
-            return Err(GentooError::config(
-                "no binhost sub-architecture was named; call GentooBuilder::binhost with one of \
-                 the trees the architecture publishes, such as \"x86-64\"",
-            ));
-        };
-        if self.install.is_empty() {
-            return Err(GentooError::config(
-                "no package was asked for; call GentooBuilder::install with an atom such as \
-                 \"dev-vcs/git\"",
-            ));
-        }
-        let index = self.read_index(to)?;
-        to.progress(GentooEvent::Index {
-            builds: index.records().len(),
-            skipped: index.skipped(),
-            generated: index.preamble().generated,
-        });
-        let (resolved, refusals) =
-            resolve::resolve(&index, installed, &self.install, &self.prefer_use);
-        for cycle in &resolved.cycles {
-            to.progress(GentooEvent::DependencyCycle { packages: cycle });
-        }
-        if !refusals.is_empty() {
-            return Err(refused(&refusals, to));
-        }
-        Ok(Plan::project(
-            &self.architecture,
-            &binhost,
-            index.preamble().generated,
-            &resolved.packages,
-        ))
-    }
-
-    /// Fetches and parses the binary-package index.
-    fn read_index(&mut self, to: Reporting<'_>) -> Result<index::Index, GentooError> {
-        let Some(binhost) = self.binhost.clone() else {
-            return Err(GentooError::config(
-                "no binhost sub-architecture was named; call GentooBuilder::binhost with one of \
-                 the trees the architecture publishes, such as \"x86-64\"",
-            ));
-        };
-        let directory = index::directory(&self.architecture, &binhost);
-        // The compressed form first and the plain one behind it, each walked
-        // across every mirror: a mirror that publishes only the plain form is a
-        // mirror to fall back to rather than one to give up on. This is the
-        // walk rule one level up from the mirrors, which is why it is the same
-        // call.
-        walk_mirrors(
-            &index::NAMES,
-            |name| {
-                let Fetched { url, body, .. } = fetch_first(
-                    &mut self.fetcher,
-                    &self.mirrors,
-                    &format!("{directory}/{name}"),
-                    MAX_INDEX_BYTES,
-                    to,
-                    || GentooError::Cancelled,
-                )?;
-                read_index_body(&url, body, MAX_INDEX_BYTES)
-            },
-            || GentooError::Fetch(no_mirror(&directory)),
-        )
-    }
-
+impl Gentoo {
     /// Resolves the configured variant to a build, and that build to the digest
     /// its bytes will be held to.
     ///
@@ -598,85 +453,6 @@ impl Gentoo {
     pub fn resolve(&mut self) -> Result<Stage3, GentooError> {
         self.observe(&mut Silent).resolve()
     }
-}
-
-/// Reads a fetched index body into a parsed index, refusing one that
-/// decompresses to more than `limit` bytes.
-///
-/// The compression is selected from the bytes rather than from the file name,
-/// so the plain form and the compressed one go through one path — and a mirror
-/// serving one under the other's name is read for what it is rather than for
-/// what it is called. Only gzip and plain text are read, because that is all
-/// the archive publishes this document as, on every architecture. Nothing signs
-/// the index, so a body in another format is refused before its decoder runs
-/// rather than handed to one this document never needs.
-///
-/// The decompressed stream is bounded as well as the fetch: the fetch's ceiling
-/// bounds what arrived, and this one bounds what that inflates to, which is the
-/// only place a decompression bomb could spend anything. A stream past the
-/// ceiling is refused rather than cut at it. A cut index parses perfectly as a
-/// smaller archive, and its own package count cannot be relied on to notice,
-/// since the count is optional and the mirror's to write.
-///
-/// What arrived is let go once it is decompressed, and the text once it is
-/// parsed, so what reading an index holds at once is its text and the records
-/// parsed out of it.
-fn read_index_body(url: &str, served: Vec<u8>, limit: u64) -> Result<index::Index, GentooError> {
-    let refused = match compress::Codec::of(&served) {
-        compress::Codec::Gzip | compress::Codec::Plain => None,
-        compress::Codec::Xz => Some("xz"),
-        compress::Codec::Zstd => Some("zstd"),
-    };
-    if let Some(codec) = refused {
-        return Err(GentooError::index(
-            url,
-            format!(
-                "is compressed with {codec}, and the archive publishes the index only as gzip or \
-                 as plain text"
-            ),
-        ));
-    }
-    let bytes = compress::inflate(&served, limit).map_err(|refused| match refused {
-        compress::Inflate::Undecodable(err) => GentooError::Index {
-            subject: url.to_string(),
-            reason: "does not decompress".to_string(),
-            source: Some(err),
-        },
-        compress::Inflate::Overlong => GentooError::index(
-            url,
-            format!("holds more than the {limit} bytes this layer reads of an index"),
-        ),
-    })?;
-    drop(served);
-    // Lossy rather than strict: the index is fifteen thousand stanzas of which
-    // this layer reads a dozen fields, and one package's description holding a
-    // byte sequence that is not UTF-8 is not a reason to refuse the archive.
-    // Every field this layer acts on is held to its own grammar afterwards.
-    let text = String::from_utf8(bytes)
-        .unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned());
-    let parsed = index::Index::parse(&text);
-    drop(text);
-    if parsed.records().is_empty() {
-        return Err(GentooError::index(
-            url,
-            "names no package this layer can act on",
-        ));
-    }
-    // The index's own count against what arrived. Not a security property --
-    // the count is in the same unsigned document as the stanzas, so a mirror
-    // composing one composes both -- but a plain-text index cut short otherwise
-    // parses perfectly and resolves against a silently smaller archive, and
-    // this is the only thing that would notice.
-    let read = (parsed.records().len() + parsed.skipped()) as u64;
-    if let Some(declared) = parsed.preamble().declared
-        && read < declared
-    {
-        return Err(GentooError::index(
-            url,
-            format!("states that it holds {declared} packages and carries {read}"),
-        ));
-    }
-    Ok(parsed)
 }
 
 impl Provisioner for Gentoo {
@@ -895,360 +671,6 @@ impl Gentoo {
         self.install_wave(upper, Some(&base), to)?;
         Ok(staging.finish())
     }
-
-    /// Installs the configured atoms into `root`, merging each package and
-    /// registering its database entry.
-    ///
-    /// `over` is the base an increment is staged over, where this is a layered
-    /// build: resolution then describes the merged view rather than the upper
-    /// alone, because that is what a package manager inside the finished
-    /// sandbox sees.
-    ///
-    /// Cancellation is consulted between packages, between batches of
-    /// downloads, and while a package the batch did not deliver is downloaded.
-    /// A wave installing a hundred packages is the longest thing this layer
-    /// does, and a check that ran only around it would answer a caller who
-    /// asked to stop once all of it had arrived.
-    fn install_wave(
-        &mut self,
-        root: &Path,
-        over: Option<&Path>,
-        to: Reporting<'_>,
-    ) -> Result<(), ProvisionError> {
-        let installed = match over {
-            Some(base) => installed::merged(base, root)?,
-            None => installed::installed(root)?,
-        };
-        let plan = self.resolve_install(&installed, to)?;
-        to.progress(GentooEvent::Planned {
-            packages: plan.packages.len(),
-            bytes: planned_bytes(&plan.packages),
-        });
-        // The resolution is one document and the downloads are not, so a caller
-        // who cancelled during it is not committed to them by having asked what
-        // would be installed.
-        stop_if_cancelled(to)?;
-        if plan.packages.is_empty() {
-            return Ok(());
-        }
-
-        let cache = PackageCache::beside(root, self.cache_dir.as_deref(), PACKAGE_CACHE)?;
-        let directory = index::directory(&self.architecture, &plan.binhost);
-        // A layered build's database entries are written into the upper over
-        // the base, so a directory one creates never hides a link the base
-        // holds.
-        let below = over
-            .map(|base| Rooted::open(base).map_err(GentooError::at("opening the base", base)))
-            .transpose()?;
-        let rooted = Rooted::open(root)
-            .and_then(|rooted| rooted.over(below.as_ref()))
-            .map_err(GentooError::at("opening the root", root))?;
-        // The merge ordinal continues the root's own sequence, and for a
-        // layered build that sequence is the base's: an increment that started
-        // again at one would give two packages the same ordinal, and the
-        // database could no longer say which was merged first. Portage
-        // continues from the greater of its counter file and every ordinal its
-        // database records, so a counter file removed or rolled back does not
-        // reissue one, and so does this.
-        let mut counter = vdb::counter_of(root, &rooted)?;
-        if let (Some(base), Some(below)) = (over, &below) {
-            counter = counter.max(vdb::counter_of(base, below)?);
-        }
-        counter = counter.max(installed.last_counter());
-        // What every package merged here must be built for: the targets the
-        // root's own packages were built for. A root whose database states none
-        // takes the first package's, which is what its database states once
-        // that package is registered.
-        let mut targets = installed.targets();
-        // Every ordinal the wave stamps, settled before anything is merged. The
-        // counter is read out of a root this crate does not own, so it can
-        // stand anywhere, and a wave that ran out of ordinals part way would
-        // leave a root holding half of what was asked for.
-        let Some(last) = counter.checked_add(plan.packages.len() as u64) else {
-            return Err(GentooError::database(
-                root,
-                format!(
-                    "its merge counter stands at {counter}, and {} more merges would carry it \
-                     past the largest value it can hold",
-                    plan.packages.len(),
-                ),
-            )
-            .into());
-        };
-        // The cache pass, before anything is fetched: the paths a merge will
-        // read, and which of them are not there yet.
-        //
-        // This flow is the layer's own rather than `cache::acquire`'s, which
-        // checks each entry before announcing and fetching what is missing.
-        // Here the check is the merge's: a container is held to the targets
-        // the root's packages were built for, which the wave settles as it
-        // goes, so it is verified as it is merged, and one that does not
-        // verify there is fetched again. Nothing is announced,
-        // since this layer has no download event. Each entry's directory is
-        // resolved without following a link and held for the one use made of
-        // it, and the entry is downloaded into it and read from it, refusing a
-        // link at the entry itself. Held for the wave instead, they would be a
-        // descriptor per package, and a desktop's closure is past the soft limit
-        // of 1024 open files a process commonly starts with. So the chain is
-        // resolved again for the next use, and a link put on it meanwhile is
-        // refused there.
-        let cached: Vec<PathBuf> = plan
-            .packages
-            .iter()
-            .map(|planned| cache_entry(cache.path(), &directory, planned))
-            .collect();
-        let mut missing: Vec<(&PlannedPackage, &Path)> = Vec::new();
-        for (planned, path) in plan.packages.iter().zip(&cached) {
-            let dir = entry_dir(&cache, path)?;
-            let held = path.file_name().is_some_and(|name| {
-                rustix::fs::statat(&dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok()
-            });
-            if !held {
-                missing.push((planned, path));
-            }
-        }
-
-        // Fetched several at a time first, each from the first mirror, which is
-        // the one the walk would ask first too; what does not arrive the merge
-        // below fetches, and a container the check refuses ends the run, as the
-        // walk would once it fetched it again. A container the batch publishes has passed
-        // the check a merge holds it to, and the merge reads it again through a
-        // descriptor of its own, which is what keeps the batch's descriptors to
-        // one batch's worth, its entries' directories among them.
-        if let Some(mirror) = self.mirrors.first() {
-            let keyring = &self.keyring;
-            let targets = &targets;
-            for batch in missing.chunks(cache::BATCH) {
-                let dirs = batch
-                    .iter()
-                    .map(|(_, path)| entry_dir(&cache, path))
-                    .collect::<Result<Vec<OwnedFd>, ProvisionError>>()?;
-                let jobs: Vec<cache::Job<'_>> = batch
-                    .iter()
-                    .zip(&dirs)
-                    .map(|((planned, path), dir)| cache::Job {
-                        url: mirror_url(mirror, &format!("{directory}/{}", planned.path)),
-                        entry: package_entry(path, dir.as_fd(), planned),
-                    })
-                    .collect();
-                cache::prefetch(self.fetcher.as_mut(), &jobs, to, |job, file| {
-                    let (planned, path) = batch[job];
-                    gpkg::Package::read(file, path, planned, targets, keyring).map(drop)
-                })
-                .map_err(|failure| failure.into_provision(ProvisionError::from))?;
-            }
-        }
-
-        // A replayed plan was resolved against another root -- normally an
-        // older stage3 -- so its builds are held to this one before any is
-        // merged, with the checks a resolution holds its own choices to. Each
-        // build is judged by what its verified metadata says it is, the
-        // database entry its merge would write, which the read has already held
-        // the plan's own record to. A root that states no target takes the
-        // first build's here rather than at its merge, so a plan naming two
-        // targets is refused before anything is merged.
-        if self.plan.is_some() {
-            let mut arriving = Vec::with_capacity(plan.packages.len());
-            for (planned, cached) in plan.packages.iter().zip(&cached) {
-                stop_if_cancelled(to)?;
-                let dir = entry_dir(&cache, cached)?;
-                let entry = package_entry(cached, dir.as_fd(), planned);
-                let package = self.package(&directory, planned, entry, &targets, to)?;
-                if targets.is_empty() {
-                    targets.insert(package.chost().to_string());
-                }
-                let files: BTreeMap<&str, &[u8]> = package.metadata_files().collect();
-                let (described, requires) =
-                    InstalledPackage::from_metadata(&planned.name, &planned.version, |name| {
-                        files.get(name).copied()
-                    })
-                    .map_err(|reason| GentooError::Container {
-                        subject: cached.display().to_string(),
-                        reason,
-                    })?;
-                arriving.push(resolve::Arriving {
-                    package: described,
-                    build_id: planned.build_id,
-                    requires,
-                });
-            }
-            let refusals = resolve::admit(&installed, arriving);
-            if !refusals.is_empty() {
-                return Err(refused(&refusals, to).into());
-            }
-        }
-
-        // `last` is `counter` plus a non-empty plan's length, so the first
-        // ordinal does not overflow either.
-        let ordinals = counter + 1..=last;
-        for ((planned, cached), ordinal) in plan.packages.iter().zip(&cached).zip(ordinals) {
-            stop_if_cancelled(to)?;
-            let dir = entry_dir(&cache, cached)?;
-            let entry = package_entry(cached, dir.as_fd(), planned);
-            let package = self.package(&directory, planned, entry, &targets, to)?;
-            to.progress(GentooEvent::Merging {
-                package: &planned.name,
-                version: &planned.version,
-            });
-            let replaced = vdb::merge(
-                root,
-                over,
-                &rooted,
-                cached,
-                &package,
-                planned,
-                ordinal,
-                &mut || to.cancelled(),
-            )?;
-            if !replaced.is_empty() {
-                to.progress(GentooEvent::Replaced {
-                    package: &planned.name,
-                    version: &planned.version,
-                    paths: &replaced,
-                });
-            }
-            let defined = package
-                .metadata_files()
-                .find(|(name, _)| *name == DEFINED_PHASES_FILE)
-                .map_or(&[][..], |(_, bytes)| bytes);
-            let phases = merge_phases_defined(defined);
-            if !phases.is_empty() {
-                to.progress(GentooEvent::PhasesNotRun {
-                    package: &planned.name,
-                    version: &planned.version,
-                    phases: &phases,
-                });
-            }
-            if targets.is_empty() {
-                targets.insert(package.chost().to_string());
-            }
-        }
-        Ok(())
-    }
-
-    /// The verified container `planned` names: the one the cache holds at
-    /// `entry`, or the one the mirrors publish under `directory`, downloaded
-    /// into the cache there. It is held to `targets`, the `CHOST`s the root's
-    /// own packages were built for.
-    fn package(
-        &mut self,
-        directory: &str,
-        planned: &PlannedPackage,
-        entry: cache::Entry<'_>,
-        targets: &BTreeSet<String>,
-        to: Reporting<'_>,
-    ) -> Result<gpkg::Package, ProvisionError> {
-        let keyring = &self.keyring;
-        let cached = entry.path;
-        cached_or_fetched(
-            self.fetcher.as_mut(),
-            &self.mirrors,
-            &format!("{directory}/{}", planned.path),
-            entry,
-            to,
-            |file, _| gpkg::Package::read(file, cached, planned, targets, keyring),
-        )
-    }
-}
-
-/// The cache entry a binary package fills, bounded by the length the index
-/// published for it *and* by [`MAX_PACKAGE_BYTES`].
-///
-/// Both, because the index's number can be wrong in both directions and only
-/// one of them fails closed. Understated, it stops the download short and the
-/// container fails its digest. Overstated, it merely relaxes the bound — a
-/// transport caps at the smaller of the declared size and its own ceiling — so
-/// a hostile or damaged index buys whatever that ceiling is, once per package.
-/// Nothing signs the index, so this layer keeps a ceiling of its own and the
-/// smaller of the two wins.
-fn package_entry<'a>(
-    path: &'a Path,
-    dir: std::os::fd::BorrowedFd<'a>,
-    planned: &PlannedPackage,
-) -> cache::Entry<'a> {
-    cache::Entry {
-        path,
-        dir: Some(dir),
-        size: Some(planned.size.min(MAX_PACKAGE_BYTES)),
-    }
-}
-
-/// The directory the cache entry at `path` is in, created where it is missing
-/// and held as its chain was resolved, without following a link
-/// ([`cache::create_within`]).
-fn entry_dir(cache: &PackageCache, path: &Path) -> Result<OwnedFd, ProvisionError> {
-    cache::create_within(cache.path(), crate::path::parent_of(path))
-}
-
-/// Where the cache under `cache` holds the container `planned` names, which
-/// `directory` publishes.
-///
-/// At the path the archive publishes it under, binhost directory included:
-/// `releases/<arch>/binpackages/<generation>/<binhost>/<category>/<name>/<file>`.
-/// The binhost-relative path alone is not an identity. Two binhosts of one
-/// architecture publish builds of a package under one relative path, every
-/// `Manifest` is signed by the same key, and a build id is a small counter each
-/// binhost keeps for itself. So `x86-64` and `x86-64-v3` publish distinct
-/// containers that pass the signature, identity and target checks under each
-/// other's name. Only the MD5 and build time a plan records tell them apart,
-/// and a cache keyed by that name alone would hold one binhost's build where
-/// the other's is asked for, refusing and fetching it again at every switch.
-///
-/// `planned.path` came out of an index or a plan document and passed
-/// `coordinate::check` either way, and `directory` is composed of coordinates
-/// checked at build time, so the result names something under the cache and
-/// nothing else.
-fn cache_entry(cache: &Path, directory: &str, planned: &PlannedPackage) -> PathBuf {
-    cache.join(directory).join(&planned.path)
-}
-
-/// What the cache holds at `entry`, verified; or, where it holds nothing that
-/// verifies, what the mirror walk fetches into it, verified before it is
-/// published there.
-///
-/// The one rule both of this layer's caches keep. A cache entry is bytes on a
-/// disk this crate does not own, so it is verified on the read rather than
-/// trusted for having been verified once. One that does not verify is not the
-/// archive's file, or not the one asked for: a body a crash cut short,
-/// something put there by hand, or a build another record names. It is a
-/// download waiting to happen rather than a refusal, so the mirror walk fetches
-/// the entry again, through [`cache::download`] and the same `verify`, and
-/// publishes what verifies by renaming it over the entry. The entry is left
-/// where nothing verifies: what is refused for one record may be another's
-/// valid build. A fresh download that does not verify is a refusal, and is
-/// never published.
-///
-/// `suffix` is the entry's path below a mirror. `verify` reads the file from its
-/// start and hands back what the caller goes on with, the descriptor it read
-/// through among it, so what is extracted or merged is what was verified.
-fn cached_or_fetched<T>(
-    fetcher: &mut dyn Fetch,
-    mirrors: &[String],
-    suffix: &str,
-    entry: cache::Entry<'_>,
-    to: Reporting<'_>,
-    mut verify: impl FnMut(File, Reporting<'_>) -> Result<T, GentooError>,
-) -> Result<T, ProvisionError> {
-    // Anything at the name that is not a regular file, a link or a pipe, is not
-    // the archive's file either, and the download publishes over it by renaming.
-    if let Ok(file) = entry.open_own() {
-        // Verifying is a long read of a complete file in a cache that outlives
-        // the run, so stopping ahead of it costs nothing.
-        stop_if_cancelled(to)?;
-        if let Ok(verified) = verify(file, to) {
-            return Ok(verified);
-        }
-    }
-    cache::download(
-        fetcher,
-        mirrors,
-        |mirror| mirror_url(mirror, suffix),
-        entry,
-        to,
-        |file, _, to| verify(file, to),
-        || no_mirror(suffix),
-    )
-    .map_err(|failure| failure.into_provision(ProvisionError::from))
 }
 
 /// Holds a tarball to the SHA-512 the signed document recorded, reading `file`
@@ -1269,76 +691,6 @@ fn verify(mut file: File, tarball: &Path, expected: &Digest) -> Result<File, Gen
         });
     }
     Ok(file)
-}
-
-/// The phase functions portage runs as it merges a binary package, without
-/// their `pkg_` prefix, in the order it runs them, which a merge here does not.
-const MERGE_PHASES: [&str; 3] = ["setup", "preinst", "postinst"];
-
-/// The phases among [`MERGE_PHASES`] that a package's `DEFINED_PHASES`
-/// metadata file names.
-fn merge_phases_defined(defined: &[u8]) -> Vec<&'static str> {
-    let named: Vec<&[u8]> = defined
-        .split(u8::is_ascii_whitespace)
-        .filter(|word| !word.is_empty())
-        .collect();
-    MERGE_PHASES
-        .into_iter()
-        .filter(|phase| named.contains(&phase.as_bytes()))
-        .collect()
-}
-
-/// What a plan's packages weigh on the wire in total.
-///
-/// Saturating, because the figures are a mirror's own: `SIZE` is read as a
-/// `u64` and nothing bounds a sum of them, so an index publishing two packages
-/// at the largest one overflows the total — a panic in a debug build and a
-/// wrapped figure in a release one, from a number that only ever reaches a
-/// progress event. Reported as the largest total there is, which says exactly
-/// as much as the arithmetic could.
-fn planned_bytes(packages: &[PlannedPackage]) -> u64 {
-    packages
-        .iter()
-        .map(|package| package.size)
-        .fold(0, u64::saturating_add)
-}
-
-/// Reports every refusal a resolution or a replayed plan met, each as its own
-/// event, and returns the failure they come to.
-///
-/// Every one rather than the first, so a caller fixing an install list or a
-/// plan sees the whole of what stands in the way.
-fn refused(refusals: &resolve::Refusals, to: Reporting<'_>) -> GentooError {
-    for unmet in &refusals.unsatisfied {
-        to.progress(GentooEvent::Unsatisfiable {
-            atom: &unmet.atom,
-            wanted_by: &unmet.wanted_by,
-            reason: &unmet.reason,
-        });
-    }
-    for conflict in &refusals.conflicts {
-        to.progress(GentooEvent::Conflict {
-            atom: &conflict.atom,
-            stated_by: &conflict.stated_by,
-            stated_in_root: conflict.stated_in_root,
-            blocks: &conflict.blocks,
-            installed: conflict.installed,
-        });
-    }
-    for taken in &refusals.occupied {
-        to.progress(GentooEvent::Occupied {
-            package: &taken.name,
-            slot: &taken.slot,
-            held: &taken.held,
-            second: &taken.second,
-            installed: taken.installed,
-            atom: &taken.atom,
-            wanted_by: &taken.wanted_by,
-        });
-    }
-    GentooError::Resolve {
-        reason: refusals.describe(),
-    }
 }
 
 layer_observer! {

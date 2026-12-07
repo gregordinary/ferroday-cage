@@ -121,7 +121,7 @@ pub(super) struct Record {
     /// Where each text field ends in [`text`](Self::text).
     ///
     /// Thirty-two bits, since a record is part of an index held to
-    /// [`MAX_INDEX_BYTES`](super::MAX_INDEX_BYTES).
+    /// `install::MAX_INDEX_BYTES`.
     ends: [u32; Text::COUNT],
     /// Which build of that version this is, from `BUILD_ID`.
     pub build_id: u64,

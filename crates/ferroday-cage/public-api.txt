@@ -964,7 +964,6 @@ impl ferroday_cage::provision::gentoo::Gentoo
 pub fn ferroday_cage::provision::gentoo::Gentoo::architecture(&self) -> &str
 pub fn ferroday_cage::provision::gentoo::Gentoo::keyring_horizon(&self) -> alloc::vec::Vec<ferroday_cage::provision::gentoo::CertificateHorizon>
 pub fn ferroday_cage::provision::gentoo::Gentoo::packages(&mut self) -> core::result::Result<ferroday_cage::provision::gentoo::Catalogue, ferroday_cage::provision::gentoo::GentooError>
-pub fn ferroday_cage::provision::gentoo::Gentoo::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::gentoo::Stage3, ferroday_cage::provision::gentoo::GentooError>
 pub fn ferroday_cage::provision::gentoo::Gentoo::resolve_packages(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::gentoo::Plan, ferroday_cage::provision::gentoo::GentooError>
 pub fn ferroday_cage::provision::gentoo::Gentoo::variants(&mut self) -> core::result::Result<ferroday_cage::provision::gentoo::Variants, ferroday_cage::provision::gentoo::GentooError>
 impl ferroday_cage::provision::gentoo::Gentoo
@@ -972,6 +971,8 @@ pub fn ferroday_cage::provision::gentoo::Gentoo::builder(impl core::convert::Int
 impl ferroday_cage::provision::gentoo::Gentoo
 pub fn ferroday_cage::provision::gentoo::Gentoo::observe<'o>(&'o mut self, &'o mut dyn ferroday_cage::provision::gentoo::GentooObserver) -> ferroday_cage::provision::gentoo::Observed<'o>
 pub fn ferroday_cage::provision::gentoo::Gentoo::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
+impl ferroday_cage::provision::gentoo::Gentoo
+pub fn ferroday_cage::provision::gentoo::Gentoo::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::gentoo::Stage3, ferroday_cage::provision::gentoo::GentooError>
 impl core::fmt::Debug for ferroday_cage::provision::gentoo::Gentoo
 pub fn ferroday_cage::provision::gentoo::Gentoo::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl ferroday_cage::provision::Provisioner for ferroday_cage::provision::gentoo::Gentoo
