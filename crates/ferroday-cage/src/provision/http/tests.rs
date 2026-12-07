@@ -610,6 +610,64 @@ fn a_304_is_read_as_carrying_no_body() {
     assert!(matches!(err, FetchError::Status { code: 304, .. }), "{err}");
 }
 
+/// Answers `answer` to a first fetch and a body to a second on the same
+/// fetcher, and checks that the second took a connection of its own: the
+/// first answer's connection was not held, framed though it was.
+fn the_connection_is_dropped(answer: &[u8]) -> FetchError {
+    let answer = answer.to_vec();
+    let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst".to_vec();
+    let served = Serving::answering(move |answered| {
+        Some(if answered == 0 {
+            answer.clone()
+        } else {
+            ok.clone()
+        })
+    });
+    let mut fetcher = HttpFetch::new().timeouts(Duration::from_secs(5), Duration::from_secs(5));
+    let err = fetcher
+        .fetch(&FetchRequest::new(&served.url), &mut Vec::new())
+        .expect_err("the first answer is a refusal");
+    fetch_repeatedly(&mut fetcher, &served.url, 1, b"first");
+    assert_eq!(served.connections(), 2, "the refusal cost its connection");
+    drop(fetcher);
+    err
+}
+
+#[test]
+fn a_content_coded_answer_with_a_framed_page_leaves_the_connection_reusable() {
+    // The coded body is this mirror's failure, not the connection's: its
+    // page is read off as a refusal's is.
+    let err = the_connection_survives(
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 4\r\n\r\nabcd",
+    );
+    assert!(matches!(err, FetchError::Io { .. }), "{err:?}");
+}
+
+#[test]
+fn an_answer_that_leaves_nothing_to_read_past_costs_its_connection() {
+    // A redirect naming no location, a protocol switch, and a fresh
+    // connection's `408` are each the fetch's answer, and the connection
+    // each came on is not held for the next request, framed as each is.
+    let err = the_connection_is_dropped(b"HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\r\n");
+    assert!(
+        matches!(err, FetchError::Status { code: 302, .. }),
+        "{err:?}"
+    );
+    let err = the_connection_is_dropped(
+        b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(
+        matches!(err, FetchError::Status { code: 101, .. }),
+        "{err:?}"
+    );
+    let err =
+        the_connection_is_dropped(b"HTTP/1.1 408 Request Timeout\r\nContent-Length: 0\r\n\r\n");
+    assert!(
+        matches!(err, FetchError::Status { code: 408, .. }),
+        "{err:?}"
+    );
+}
+
 #[test]
 fn a_408_on_a_reused_connection_is_retried_on_a_fresh_one() {
     // A server closing a connection it held idle may send a `408` nobody
@@ -1172,6 +1230,36 @@ fn serving_and_recording(response: Vec<u8>) -> (String, std::thread::JoinHandle<
         lines
     });
     (url, served)
+}
+
+#[test]
+fn a_request_names_its_host_and_port_and_asks_for_the_resources_own_bytes() {
+    // The request as it goes out, whole: the host with the port the URL
+    // names, since it is not 80, and no `Connection:` header, which keeps
+    // HTTP/1.1's own default of a persistent connection.
+    let (url, served) = serving_and_recording(
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok".to_vec(),
+    );
+    let authority = url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.strip_suffix("/x"))
+        .expect("the server's URL")
+        .to_string();
+    let mut sink = Vec::new();
+    HttpFetch::new()
+        .fetch(&FetchRequest::new(&url), &mut sink)
+        .expect("the fetch answers");
+    assert_eq!(sink, b"ok");
+    assert_eq!(
+        served.join().expect("the server thread ends"),
+        [
+            "GET /x HTTP/1.1".to_string(),
+            format!("Host: {authority}"),
+            "User-Agent: ferroday-cage".to_string(),
+            "Accept: */*".to_string(),
+            "Accept-Encoding: identity".to_string(),
+        ],
+    );
 }
 
 #[test]
