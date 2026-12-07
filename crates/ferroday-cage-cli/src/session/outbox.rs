@@ -470,6 +470,7 @@ fn hand_on(
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, BufReader, Read as _};
+    use std::net::Shutdown;
 
     use serde_json::json;
 
@@ -678,6 +679,13 @@ mod tests {
     fn a_client_that_has_gone_ends_its_connection() {
         let (client, server) = connection();
         let outbox = Outbox::start(&server).expect("the writer starts");
+        // Shut rather than dropped: a test beside this one that forks copies
+        // the descriptor into its child until the child executes, and the
+        // write fails only once no copy is left, where a shutdown fails it at
+        // once.
+        client
+            .shutdown(Shutdown::Both)
+            .expect("the client's side shuts");
         drop(client);
         outbox.deliver(b"1\n".to_vec());
         wait_until("the failed write ends the connection", || outbox.closed());
