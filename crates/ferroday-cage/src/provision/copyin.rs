@@ -40,7 +40,7 @@ use crate::mechanism::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_SYMLINK, CopyFailure,
     start_copy_in,
 };
-use crate::{IdentityMap, path};
+use crate::{IdentityMap, file_capability, path};
 
 /// Copies a host directory tree into a rootfs, with each entry created under
 /// the identity map the rootfs is owned through.
@@ -840,7 +840,7 @@ fn judge(
                     }
                 }
             }
-        } else if is(xattr::CAPABILITY) {
+        } else if is(file_capability::NAME) {
             match xattr::capability_mapped(&value, |id| ids.maps_uid(id)) {
                 Restated::Value(value) => Ok(value),
                 Restated::Unmapped => Err(AttributeSkip::UnmappedId),
@@ -1505,8 +1505,8 @@ mod tests {
         frames.extend_from_slice(b"elf");
         let plain = capability(2, None);
         frames.extend_from_slice(&1u16.to_le_bytes());
-        frames.extend_from_slice(&(xattr::CAPABILITY.to_bytes().len() as u16).to_le_bytes());
-        frames.extend_from_slice(xattr::CAPABILITY.to_bytes());
+        frames.extend_from_slice(&(file_capability::NAME.to_bytes().len() as u16).to_le_bytes());
+        frames.extend_from_slice(file_capability::NAME.to_bytes());
         frames.extend_from_slice(&(plain.len() as u32).to_le_bytes());
         frames.extend_from_slice(&plain);
         frames.push(COPY_END);
@@ -1517,7 +1517,7 @@ mod tests {
         child.finish().expect("the child gives the capability");
 
         let held = |path: &Path| {
-            let name = xattr::CAPABILITY.to_str().expect("the name is text");
+            let name = file_capability::NAME.to_str().expect("the name is text");
             ferroday_cage_testkit::xattr::get(path, name).expect("the file holds a capability")
         };
         let caller = rustix::process::geteuid().as_raw();

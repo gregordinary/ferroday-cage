@@ -825,3 +825,18 @@ The network namespace helper's configuration, which runs after the helper's \
 fork but belongs to the tap it configures, beside the request views it fills \
 in. It denies the same lints, and the shared pattern keeps the two lists \
 equal."""
+
+[[idiom]]
+name = "a file capability's layout"
+pattern = '"security\.capability"|0xFF00_0000'
+answer = """\
+`file_capability::FileCapability::decode`, which holds a `security.capability` \
+value to a revision and a length the kernel stores and reads its effective \
+flag, its permitted set and its root, with `file_capability::NAME` for the \
+attribute's name. The host probe and the provisioners each decoded the value \
+once, and the two readings were kept alike by hand."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/file_capability.rs"
+count = 2
+why = "The answer: the attribute's name and the revision field's mask."

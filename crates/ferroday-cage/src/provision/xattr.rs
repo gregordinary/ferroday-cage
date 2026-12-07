@@ -33,28 +33,17 @@ use std::os::fd::BorrowedFd;
 use file_acl::Acl;
 use rustix::io::Errno;
 
+use crate::file_capability::FileCapability;
+
 /// The attribute holding an entry's POSIX access control list.
 pub(super) const ACCESS_ACL: &CStr = c"system.posix_acl_access";
 
 /// The attribute holding the list a directory's new entries inherit.
 pub(super) const DEFAULT_ACL: &CStr = c"system.posix_acl_default";
 
-/// The attribute holding a file's capabilities.
-pub(super) const CAPABILITY: &CStr = c"security.capability";
-
 /// How many times a listing or a value is read again after it grew between
 /// asking its size and reading it.
 const XATTR_ATTEMPTS: u32 = 3;
-
-/// The revision field of a capability value, and the two revisions the kernel
-/// accepts: the plain form, and the namespaced form that names its root.
-const VFS_CAP_REVISION_MASK: u32 = 0xFF00_0000;
-const VFS_CAP_REVISION_2: u32 = 0x0200_0000;
-const VFS_CAP_REVISION_3: u32 = 0x0300_0000;
-
-/// The length of each revision's value.
-const VFS_CAP_V2_LEN: usize = 20;
-const VFS_CAP_V3_LEN: usize = 24;
 
 /// Whether the attribute `name` holds a POSIX access control list: an entry's
 /// own, or the default a directory's new entries inherit.
@@ -254,26 +243,15 @@ pub(super) enum Restated {
 /// its root, which `uid` reads across the map. Any other revision, the
 /// obsolete first one among them, is one the kernel refuses to store.
 pub(super) fn capability_mapped(value: &[u8], uid: impl Fn(u32) -> Option<u32>) -> Restated {
-    let Some(magic) = value.first_chunk::<4>() else {
+    let Some(held) = FileCapability::decode(value) else {
         return Restated::Malformed;
     };
-    match (
-        u32::from_le_bytes(*magic) & VFS_CAP_REVISION_MASK,
-        value.len(),
-    ) {
-        (VFS_CAP_REVISION_2, VFS_CAP_V2_LEN) => Restated::Value(value.to_vec()),
-        (VFS_CAP_REVISION_3, VFS_CAP_V3_LEN) => {
-            let root = u32::from_le_bytes([value[20], value[21], value[22], value[23]]);
-            match uid(root) {
-                Some(root) => {
-                    let mut restated = value.to_vec();
-                    restated[20..24].copy_from_slice(&root.to_le_bytes());
-                    Restated::Value(restated)
-                }
-                None => Restated::Unmapped,
-            }
-        }
-        _ => Restated::Malformed,
+    match held.root() {
+        None => Restated::Value(value.to_vec()),
+        Some(root) => match uid(root) {
+            Some(root) => Restated::Value(held.rooted_at(root)),
+            None => Restated::Unmapped,
+        },
     }
 }
 
@@ -282,6 +260,7 @@ mod tests {
     use file_acl::{Entry, Perm, Qualifier};
 
     use super::*;
+    use crate::file_capability;
 
     /// A list from `(qualifier, permission bits)` pairs.
     fn list(entries: &[(Qualifier, u16)]) -> Acl {
@@ -328,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_capability_is_restated_with_its_root_read_through_the_translation() {
-        let mut plain = VFS_CAP_REVISION_2.to_le_bytes().to_vec();
+        let mut plain = file_capability::REVISION_2.to_le_bytes().to_vec();
         plain.extend_from_slice(&[0x00, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         let unmapped = |_: u32| None;
         assert_eq!(
@@ -337,7 +316,7 @@ mod tests {
             "the plain form names no root",
         );
 
-        let mut rooted = VFS_CAP_REVISION_3.to_le_bytes().to_vec();
+        let mut rooted = file_capability::REVISION_3.to_le_bytes().to_vec();
         rooted[0] = 1; // the effective flag
         rooted.extend_from_slice(&[0x00, 0x20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         rooted.extend_from_slice(&100_000u32.to_le_bytes());

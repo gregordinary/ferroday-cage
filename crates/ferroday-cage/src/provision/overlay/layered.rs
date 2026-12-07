@@ -13,6 +13,7 @@ use rustix::io::Errno;
 use rustix::process::Uid;
 
 use super::{OPAQUE, is_opaque, is_whiteout};
+use crate::file_capability;
 use crate::mechanism::bounds::LINK_BUF;
 use crate::provision::containment::{
     CREATION_MODE, MAX_FOLLOWS, Made, as_owner, held_path, host_assigned_xattr, make_dir,
@@ -413,7 +414,7 @@ fn carry_xattrs(below: BorrowedFd<'_>, leaf: &CStr, upper: BorrowedFd<'_>) -> Re
     };
     let mut carried = [false; ACLS.len()];
     for (name, value) in xattr::read_all(Holder::Fd(lower.as_fd()))? {
-        if host_assigned_xattr(&name) || name == xattr::CAPABILITY.to_bytes() {
+        if host_assigned_xattr(&name) || name == file_capability::NAME.to_bytes() {
             continue;
         }
         let Ok(name) = CString::new(name) else {

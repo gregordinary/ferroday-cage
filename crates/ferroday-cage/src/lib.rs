@@ -259,6 +259,7 @@ mod command;
 mod error;
 mod exec;
 mod failure;
+mod file_capability;
 // The guide's Rust blocks, compiled as doctests of this crate. Every feature is
 // named because the guide documents the whole library, and the module is a
 // test-time one either way: `doctest` collects the blocks, `test` runs the

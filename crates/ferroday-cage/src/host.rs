@@ -1271,26 +1271,6 @@ enum HelperPrivilege {
     None,
 }
 
-/// The `VFS_CAP_FLAGS_EFFECTIVE` bit of a `security.capability` attribute's
-/// magic word: the file's capabilities are raised in the effective set at exec,
-/// rather than merely permitted for a program that raises them itself.
-#[cfg(feature = "subid")]
-const VFS_CAP_FLAGS_EFFECTIVE: u32 = 0x0000_0001;
-
-/// The revision field of that word, and the two revisions the kernel reports.
-/// The provisioners read the attribute by the same constants, in a module only
-/// their features build.
-#[cfg(feature = "subid")]
-const VFS_CAP_REVISION_MASK: u32 = 0xFF00_0000;
-/// The plain form: the file's capabilities are its exec's in the reader's own
-/// user namespace.
-#[cfg(feature = "subid")]
-const VFS_CAP_REVISION_2: u32 = 0x0200_0000;
-/// The namespaced form, which names the root of the user namespace its
-/// capabilities count in.
-#[cfg(feature = "subid")]
-const VFS_CAP_REVISION_3: u32 = 0x0300_0000;
-
 /// Determines a helper's privilege: the setuid bit, or the needed capability
 /// in its `security.capability` extended attribute. Podman's probe accepts
 /// either, and so does this one; a mode check alone would misreport
@@ -1310,7 +1290,7 @@ fn helper_privilege(
     }
 
     let mut buf = [0u8; 40];
-    let Ok(len) = rustix::fs::getxattr(path, "security.capability", &mut buf[..]) else {
+    let Ok(len) = rustix::fs::getxattr(path, crate::file_capability::NAME, &mut buf[..]) else {
         return HelperPrivilege::None;
     };
     file_capability_privilege(&buf[..len], capability)
@@ -1319,45 +1299,30 @@ fn helper_privilege(
 /// What a helper's `security.capability` attribute grants it, for a helper
 /// that needs `capability`.
 ///
-/// The attribute is a little-endian magic/version word, then two words each of
-/// the permitted and inheritable masks, and in the namespaced form the uid of a
-/// user namespace's root. `CAP_SETUID` and `CAP_SETGID` both live in the low
-/// words, and the permitted one is the attribute's second `u32`.
-///
 /// The kernel reports a capability that counts in the reader's user namespace
 /// in the plain form, whichever it is stored in, and one that counts only in
 /// another in the namespaced form, with that namespace's root. Executed here,
-/// a helper carrying the second is granted nothing. Neither the obsolete first
-/// revision nor a value of another length is one the kernel reports.
+/// a helper carrying the second is granted nothing, and so is one carrying a
+/// value the kernel does not report.
 #[cfg(feature = "subid")]
 fn file_capability_privilege(
     attribute: &[u8],
     capability: rustix::thread::CapabilitySet,
 ) -> HelperPrivilege {
-    let (words, _) = attribute.as_chunks::<4>();
-    let words: Vec<u32> = words.iter().map(|word| u32::from_le_bytes(*word)).collect();
-    let (magic, permitted_low) = match (words.as_slice(), attribute.len()) {
-        (&[magic, permitted_low, _, _, _], 20)
-            if magic & VFS_CAP_REVISION_MASK == VFS_CAP_REVISION_2 =>
-        {
-            (magic, permitted_low)
-        }
-        (&[magic, permitted_low, _, _, _, 0], 24)
-            if magic & VFS_CAP_REVISION_MASK == VFS_CAP_REVISION_3 =>
-        {
-            (magic, permitted_low)
-        }
-        _ => return HelperPrivilege::None,
+    let Some(held) = crate::file_capability::FileCapability::decode(attribute) else {
+        return HelperPrivilege::None;
     };
-    // The effective bit rides in the magic word. Without it the capability is
-    // permitted but not raised at exec, so a helper that is not itself
-    // capability-aware — and `newuidmap` is not — runs without it and fails.
-    // Reporting such a helper as privileged would have the probe name no
-    // blocker where there is one.
-    if magic & VFS_CAP_FLAGS_EFFECTIVE == 0 {
+    if held.root().is_some_and(|root| root != 0) {
         return HelperPrivilege::None;
     }
-    if u64::from(permitted_low) & capability.bits() == 0 {
+    // Without the effective flag the capability is permitted but not raised
+    // at exec, so a helper that is not itself capability-aware — and
+    // `newuidmap` is not — runs without it and fails. Reporting such a helper
+    // as privileged would have the probe name no blocker where there is one.
+    if !held.effective() {
+        return HelperPrivilege::None;
+    }
+    if u64::from(held.permitted_low()) & capability.bits() == 0 {
         return HelperPrivilege::None;
     }
     HelperPrivilege::FileCaps
@@ -1404,6 +1369,8 @@ fn find_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "subid")]
+    use crate::file_capability;
     use crate::scratch::Scratch;
 
     #[test]
@@ -1690,11 +1657,11 @@ mod tests {
     #[cfg(feature = "subid")]
     fn capability_attribute(effective: bool, permitted_low: u32) -> Vec<u8> {
         let flags = if effective {
-            VFS_CAP_FLAGS_EFFECTIVE
+            file_capability::FLAGS_EFFECTIVE
         } else {
             0
         };
-        let magic = VFS_CAP_REVISION_2 | flags;
+        let magic = file_capability::REVISION_2 | flags;
         [magic, permitted_low, 0, 0, 0]
             .iter()
             .flat_map(|word| word.to_le_bytes())
@@ -1753,8 +1720,9 @@ mod tests {
         let plain = capability_attribute(true, setuid);
         let rooted = |root: u32| {
             let mut attribute = plain.clone();
-            attribute[..4]
-                .copy_from_slice(&(VFS_CAP_REVISION_3 | VFS_CAP_FLAGS_EFFECTIVE).to_le_bytes());
+            attribute[..4].copy_from_slice(
+                &(file_capability::REVISION_3 | file_capability::FLAGS_EFFECTIVE).to_le_bytes(),
+            );
             attribute.extend(root.to_le_bytes());
             attribute
         };
@@ -1767,11 +1735,12 @@ mod tests {
         // length is not its revision's.
         let revised = |revision: u32| {
             let mut attribute = plain.clone();
-            attribute[..4].copy_from_slice(&(revision | VFS_CAP_FLAGS_EFFECTIVE).to_le_bytes());
+            attribute[..4]
+                .copy_from_slice(&(revision | file_capability::FLAGS_EFFECTIVE).to_le_bytes());
             attribute
         };
         assert_eq!(
-            privilege(&revised(VFS_CAP_REVISION_2)),
+            privilege(&revised(file_capability::REVISION_2)),
             HelperPrivilege::FileCaps
         );
         assert_eq!(privilege(&revised(0x0100_0000)), HelperPrivilege::None);
@@ -1781,7 +1750,7 @@ mod tests {
         );
         assert_eq!(privilege(&revised(0x0400_0000)), HelperPrivilege::None);
         assert_eq!(
-            privilege(&revised(VFS_CAP_REVISION_3)),
+            privilege(&revised(file_capability::REVISION_3)),
             HelperPrivilege::None
         );
         assert_eq!(privilege(&plain[..12]), HelperPrivilege::None);

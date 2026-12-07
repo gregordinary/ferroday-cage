@@ -1698,6 +1698,9 @@ consumer upgrading can skip it.
   the last one it made, rather than resolving the chain again.
 - A fuzz target, `http_response`, reads its input as the responses of an HTTP
   mirror, redirects included.
+- One decoder of a `security.capability` value, `file_capability::FileCapability`,
+  serves the host probe's privilege check and the provisioners' restating of a
+  capability's root, each of which decoded the value itself.
 
 ## [0.6.0] - 2026-11-13
 
