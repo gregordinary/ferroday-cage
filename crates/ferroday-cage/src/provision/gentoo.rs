@@ -270,7 +270,7 @@ const STAGE3_CACHE: &str = ".fcage-stage3";
 /// drift check can compare it byte for byte with what Gentoo publishes. What
 /// the layer trusts of it is [`RELEASE_CERTIFICATES`], and that is Gentoo's
 /// own rule rather than a selection made here.
-const EMBEDDED_KEYRING: &[u8] = include_bytes!("keyring/service-keys.gpg");
+const EMBEDDED_KEYRING: &[u8] = include_bytes!("gentoo/keyring/service-keys.gpg");
 
 /// The certificates of [`EMBEDDED_KEYRING`] whose signatures vouch for what
 /// this layer reads, by primary fingerprint: Gentoo's release certificates.

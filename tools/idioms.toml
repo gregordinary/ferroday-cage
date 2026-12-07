@@ -234,7 +234,7 @@ The file name of a `.deb` path the bootstrap composed itself, from the \
 archive directory it creates and a package's digest."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/gentoo/mod.rs"
+path = "crates/ferroday-cage/src/provision/gentoo.rs"
 count = 1
 why = """\
 The file name at the end of an archive-relative path, which a signed pointer \
@@ -545,7 +545,7 @@ the layer will not find them, so resolution would report a populated root as \
 empty and install every dependency it already had."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/gentoo/mod.rs"
+path = "crates/ferroday-cage/src/provision/gentoo.rs"
 count = 1
 why = "The answer."
 
