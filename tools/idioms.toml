@@ -793,7 +793,7 @@ The export child's walk, after the fork: it reads each directory with \
 `Dir` allocates its buffer."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/remove.rs"
+path = "crates/ferroday-cage/src/mechanism/remove/child.rs"
 count = 2
 why = """\
 The removal child's two passes over a directory, after the fork: each \
