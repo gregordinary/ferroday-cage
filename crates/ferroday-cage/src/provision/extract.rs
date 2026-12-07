@@ -927,6 +927,21 @@ mod alias_tests {
             assert_eq!(mode_of(&root.join("x/d")), 0o750, "run {run}");
         }
     }
+
+    #[test]
+    fn a_directory_entry_takes_the_place_of_a_file_with_its_own_mode() {
+        // A file at the name is not a directory, nor a link to one, so the
+        // directory entry replaces it, and the directory it makes is given the
+        // entry's mode as one made at a free name is.
+        let mut tar = Tar::new();
+        tar.file("d", 0o644, b"a file in the way")
+            .dir("d/", 0o751)
+            .file("d/f", 0o644, b"beneath");
+        let root = extracted(&tar, "dir-replaces-file");
+        assert!(std::fs::symlink_metadata(root.join("d")).unwrap().is_dir());
+        assert_eq!(mode_of(&root.join("d")), 0o751);
+        assert_eq!(std::fs::read(root.join("d/f")).unwrap(), b"beneath");
+    }
 }
 
 // What a refusal says about an entry whose name is the archive's own text.

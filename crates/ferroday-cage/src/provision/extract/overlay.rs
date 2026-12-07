@@ -545,6 +545,50 @@ mod tests {
     }
 
     #[test]
+    fn an_overlay_directory_keeps_the_mode_of_one_the_root_holds() {
+        // The overlay describes the files it carries, so a directory a package
+        // already made is merged into and keeps its own mode, while one the
+        // overlay makes is given the source's.
+        let base = Scratch::for_test("overlay", "existing-mode");
+        let root = base.join("root");
+        let source = base.join("source");
+        fs::create_dir_all(root.join("etc")).unwrap();
+        fs::set_permissions(root.join("etc"), fs::Permissions::from_mode(0o751)).unwrap();
+        fs::create_dir_all(source.join("etc")).unwrap();
+        fs::create_dir_all(source.join("opt")).unwrap();
+        fs::write(source.join("etc/motd"), b"hello\n").unwrap();
+        fs::set_permissions(source.join("etc"), fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(source.join("opt"), fs::Permissions::from_mode(0o711)).unwrap();
+
+        overlay_tree(&root, &source, None).expect("the overlay applies");
+
+        assert_eq!(mode_of(&root.join("etc")), 0o751);
+        assert_eq!(fs::read(root.join("etc/motd")).unwrap(), b"hello\n");
+        assert_eq!(mode_of(&root.join("opt")), 0o711);
+    }
+
+    #[test]
+    fn an_overlay_directory_replaces_a_file_the_root_holds_at_its_name() {
+        // Anything at the name that is not a directory, or a link the root
+        // resolves to one, is replaced, and the directory that takes its place
+        // is the overlay's, with the source's mode.
+        let base = Scratch::for_test("overlay", "replaces-file");
+        let root = base.join("root");
+        let source = base.join("source");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("srv"), b"a file in the way\n").unwrap();
+        fs::create_dir_all(source.join("srv")).unwrap();
+        fs::write(source.join("srv/index"), b"served\n").unwrap();
+        fs::set_permissions(source.join("srv"), fs::Permissions::from_mode(0o751)).unwrap();
+
+        overlay_tree(&root, &source, None).expect("the overlay applies");
+
+        assert!(fs::symlink_metadata(root.join("srv")).unwrap().is_dir());
+        assert_eq!(mode_of(&root.join("srv")), 0o751);
+        assert_eq!(fs::read(root.join("srv/index")).unwrap(), b"served\n");
+    }
+
+    #[test]
     fn overlay_replaces_a_package_conffile() {
         // A file a package already unpacked is overwritten by the overlay's,
         // which is how a shipped conffile is overridden.
