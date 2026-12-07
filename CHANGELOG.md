@@ -1441,6 +1441,8 @@ consumer upgrading can skip it.
 - `Export::write_to_path`, and every other file the library publishes by
   rename, accepts a destination whose name is as long as a directory holds. The
   staging file's own name was longer, and failed with `ENAMETOOLONG`.
+- A Gentoo binary package whose image names an entry with more than one slash
+  after `image` is merged, rather than refused as naming an absolute path.
 
 ### Internal
 

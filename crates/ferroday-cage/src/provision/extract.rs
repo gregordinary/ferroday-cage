@@ -910,16 +910,21 @@ fn open_root(path: &Path) -> Result<OwnedFd, ProvisionError> {
 /// The part of `path` below `prefix`, or `None` where it is not under it.
 ///
 /// The prefix names a directory, so a path that merely begins with those bytes
-/// is not under it: `image2/x` is not inside `image/`. The prefix's own entry
-/// — `image/`, or `image` — yields the empty path, which the caller tells from
-/// a path below the prefix and skips: the wrapper describes the extraction root
-/// it was unpacked into, and that root is the caller's.
+/// is not under it: `image2/x` is not inside `image/`. A path is under it
+/// however many slashes separate the two, as it is to everything that resolves
+/// one. The prefix's own entry — `image/`, or `image` — yields the empty path,
+/// which the caller tells from a path below the prefix and skips: the wrapper
+/// describes the extraction root it was unpacked into, and that root is the
+/// caller's.
 fn strip_prefix<'p>(path: &'p [u8], prefix: &[u8]) -> Option<&'p [u8]> {
     let prefix = prefix.strip_suffix(b"/").unwrap_or(prefix);
     let rest = path.strip_prefix(prefix)?;
     match rest.first() {
         None => Some(rest),
-        Some(b'/') => Some(&rest[1..]),
+        Some(b'/') => {
+            let below = rest.iter().position(|byte| *byte != b'/');
+            Some(&rest[below.unwrap_or(rest.len())..])
+        }
         Some(_) => None,
     }
 }
@@ -2427,6 +2432,44 @@ mod prefix_tests {
 
     #[cfg(feature = "gentoo")]
     #[test]
+    fn a_wrapper_separated_by_more_than_one_slash_is_stripped_whole() {
+        // `image//usr/bin/git` is `image/usr/bin/git` to whatever opens it. Less
+        // one slash it read as an absolute path, which an entry is refused for.
+        let root = Scratch::for_test("extract", "wrapper-slashes");
+        let mut tar = ferroday_cage_testkit::tar::Tar::new();
+        tar.file("image//usr/bin/git", 0o755, b"binary\n")
+            .hardlink("image///usr/bin/git-upload-pack", "image//usr/bin/git")
+            .file("image2//usr/bin/other", 0o755, b"outside\n");
+        let mut extraction = Extraction::new(&root)
+            .expect("the root opens")
+            .under(b"image/");
+        extraction
+            .extract(
+                &mut TarReader::in_memory(&tar.finish()[..]),
+                &mut |_, _| Ok(Placement::Write),
+                &mut || false,
+            )
+            .expect("the image extracts");
+        extraction
+            .finalize(&root)
+            .expect("the extraction finalizes");
+        for name in ["git", "git-upload-pack"] {
+            assert_eq!(
+                fs::read(root.join("usr/bin").join(name)).unwrap(),
+                b"binary\n",
+            );
+        }
+        assert!(!root.join("usr/bin/other").exists());
+
+        assert_eq!(strip_prefix(b"image", b"image/"), Some(&b""[..]));
+        assert_eq!(strip_prefix(b"image//", b"image/"), Some(&b""[..]));
+        assert_eq!(strip_prefix(b"image///a//b", b"image"), Some(&b"a//b"[..]));
+        assert_eq!(strip_prefix(b"image2/a", b"image/"), None);
+        assert_eq!(strip_prefix(b"/image/a", b"image/"), None);
+    }
+
+    #[cfg(feature = "gentoo")]
+    #[test]
     fn a_wrapper_directory_does_not_become_the_extraction_roots_metadata() {
         // The wrapper describes the directory the archive was built in, not the
         // root it is unpacked into -- and the root belongs to the caller, who
@@ -2438,7 +2481,7 @@ mod prefix_tests {
 
         // Every spelling of the wrapper, the dot-component ones included,
         // which strip to a path that is not empty until it is validated.
-        for wrapper in ["image/", "image", "image/.", "image/./"] {
+        for wrapper in ["image/", "image", "image/.", "image/./", "image//"] {
             let mut tar = ferroday_cage_testkit::tar::Tar::new();
             tar.entry(wrapper, b'5', 0o700, 0, 0, "", b"").file(
                 "image/usr/bin/git",
