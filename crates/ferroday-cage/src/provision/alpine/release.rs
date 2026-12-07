@@ -58,7 +58,7 @@
 //! substitution off the path there.
 
 use super::{AlpineError, keyring};
-use crate::provision::number;
+use crate::number;
 
 /// The release the development branch is published as.
 const EDGE: &str = "edge";

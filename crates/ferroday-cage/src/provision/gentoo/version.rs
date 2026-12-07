@@ -53,7 +53,7 @@
 
 use std::cmp::Ordering;
 
-use crate::provision::number;
+use crate::number;
 
 /// The suffixes the format defines, in ascending order.
 ///

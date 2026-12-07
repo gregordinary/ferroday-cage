@@ -94,7 +94,7 @@
 //! agreeing with the first buys nothing the first does not already give, and
 //! BLAKE2B is not otherwise in this crate.
 
-use crate::provision::number;
+use crate::number;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::Path;

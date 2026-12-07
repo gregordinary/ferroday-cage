@@ -192,7 +192,7 @@ pub(super) fn ids(
         else {
             continue;
         };
-        let Some(id) = super::number::digits::<u32>(id) else {
+        let Some(id) = crate::number::digits::<u32>(id) else {
             continue;
         };
         ids.entry(name.to_vec()).or_insert(id);

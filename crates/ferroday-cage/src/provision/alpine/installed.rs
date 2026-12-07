@@ -53,7 +53,7 @@ use super::DIALECT;
 use super::apk::ScriptKind;
 use super::pkginfo::PkgInfo;
 use super::sign;
-use crate::provision::number;
+use crate::number;
 use ferrotape::{Header, Timestamp, Writer};
 
 /// The uid, gid and mode a directory has when its record states none.

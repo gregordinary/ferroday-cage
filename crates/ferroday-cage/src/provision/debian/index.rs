@@ -8,7 +8,7 @@
 //! written in as well; [`Index`] is the package set built from a `Packages`
 //! file, deduplicated to the highest version of each name.
 
-use crate::provision::number;
+use crate::number;
 use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::HashMap;

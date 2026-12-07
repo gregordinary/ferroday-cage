@@ -1019,7 +1019,7 @@ fn authority_host(authority: &[u8]) -> Option<Host> {
 /// may write an authority's port (RFC 3986, section 3.2.3).
 ///
 /// The crate's answer to whether text is a run of digits,
-/// `provision::number::is_digits`, is built with the provisioners alone, and
+/// `number::is_digits`, is built with the provisioners alone, and
 /// the network stack builds without them, so the stack asks the question
 /// itself.
 fn is_port(port: &[u8]) -> bool {

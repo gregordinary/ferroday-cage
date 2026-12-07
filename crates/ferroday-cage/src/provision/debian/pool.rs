@@ -1376,7 +1376,7 @@ fn pool_path(component: &str, name: &str, version: &str, architecture: &str) -> 
 /// index names.
 fn filename_version(version: &str) -> &str {
     match version.split_once(':') {
-        Some((epoch, rest)) if crate::provision::number::is_digits(epoch) => rest,
+        Some((epoch, rest)) if crate::number::is_digits(epoch) => rest,
         _ => version,
     }
 }

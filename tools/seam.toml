@@ -377,25 +377,25 @@ cost = "move"
 why = "The clock a signature's or a release's freshness is judged against."
 
 [[reach]]
-item = "provision::number::compare_digit_runs"
+item = "number::compare_digit_runs"
 code = 4
 cost = "move"
 why = "Portage's digit-run order, for Gentoo versions."
 
 [[reach]]
-item = "provision::number::digits"
+item = "number::digits"
 code = 26
 cost = "copy"
 why = "The decimal reader every format goes through."
 
 [[reach]]
-item = "provision::number::digits_in"
+item = "number::digits_in"
 code = 1
 cost = "move"
 why = "A run of hexadecimal digits: an HTTP chunk size."
 
 [[reach]]
-item = "provision::number::is_digits"
+item = "number::is_digits"
 code = 13
 cost = "copy"
 why = "As for `digits`."
@@ -646,6 +646,11 @@ code = 7
 tests = 10
 
 [[gate]]
+path = "crates/ferroday-cage/src/number.rs"
+code = 2
+tests = 2
+
+[[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
 code = 44
 tests = 5
@@ -671,11 +676,6 @@ tests = 9
 [[gate]]
 path = "crates/ferroday-cage/src/provision/identity.rs"
 code = 1
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/number.rs"
-code = 2
-tests = 2
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/rooted.rs"

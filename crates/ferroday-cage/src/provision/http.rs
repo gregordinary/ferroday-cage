@@ -1185,7 +1185,7 @@ fn parse_http_url(url: &str) -> Result<HttpUrl, String> {
     // port zero is none a connection is made to.
     let port = |port: &str| match port {
         "" => Ok(80),
-        port => match super::number::digits(port) {
+        port => match crate::number::digits(port) {
             Some(0) => Err(bad("the port is zero")),
             Some(port) => Ok(port),
             None => Err(bad("the port is not a number")),
@@ -1341,7 +1341,7 @@ fn read_status<R: BufRead>(reader: &mut R) -> io::Result<Status> {
     let code = words
         .next()
         .filter(|code| code.len() == 3)
-        .and_then(super::number::digits)
+        .and_then(crate::number::digits)
         .ok_or_else(malformed)?;
     Ok(Status { version, code })
 }
@@ -1447,7 +1447,7 @@ fn read_headers<R: BufRead>(reader: &mut R) -> io::Result<Headers> {
             // body's extent unknown. Reading such a response to end of
             // stream would turn a truncation into a short, successful body,
             // so it is refused instead.
-            let length = super::number::digits::<u64>(value).ok_or_else(|| {
+            let length = crate::number::digits::<u64>(value).ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "malformed Content-Length")
             })?;
             if headers.content_length.is_some_and(|first| first != length) {
@@ -1655,7 +1655,7 @@ fn read_chunked<R: BufRead>(reader: &mut R, sink: &mut dyn Write) -> io::Result<
         // such padding.
         let size = stated.split(';').next().unwrap_or("").trim_end_matches(OWS);
         let size =
-            super::number::digits_in(size, 16).ok_or_else(|| malformed("malformed chunk size"))?;
+            crate::number::digits_in(size, 16).ok_or_else(|| malformed("malformed chunk size"))?;
         overhead = (overhead + stated.len() as u64)
             .saturating_sub(size.saturating_mul(2).saturating_add(CHUNK_LINE_FREE));
         if overhead > MAX_CHUNK_OVERHEAD {

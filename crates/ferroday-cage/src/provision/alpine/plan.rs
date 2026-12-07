@@ -626,7 +626,7 @@ impl PlannedPackage {
         // being dropped: the digest is what decides whether the bytes are the
         // package, and a missing bound is a weaker fetch rather than a wrong
         // one.
-        let number = |letter: u8| crate::provision::number::digits(record.field(letter)?);
+        let number = |letter: u8| crate::number::digits(record.field(letter)?);
         let architecture = if record.architecture() == Some(NOARCH.as_bytes()) {
             NOARCH
         } else {

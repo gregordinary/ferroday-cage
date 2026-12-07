@@ -31,8 +31,8 @@
 //! `Valid-Until` analogue, and it is inside the signature.
 
 use super::GentooError;
+use crate::number;
 use crate::provision::coordinate::{self, Nesting};
-use crate::provision::number;
 
 /// The suffix every published stage3 carries. Checked rather than assumed: the
 /// build id is read back out of the file name, and the name has to end in

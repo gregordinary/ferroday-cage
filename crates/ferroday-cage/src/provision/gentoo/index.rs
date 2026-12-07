@@ -35,7 +35,7 @@
 //! `.sig`, `Manifest` or `.DIGESTS` is published beside it — so a timestamp it
 //! carries says when a mirror claims it was generated and not when it was.
 
-use crate::provision::number;
+use crate::number;
 use std::borrow::Cow;
 
 use super::atom::{self, Dependency};

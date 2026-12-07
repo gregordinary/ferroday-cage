@@ -22,8 +22,8 @@ use std::path::Path;
 use super::super::ProvisionError;
 use super::super::compress;
 use super::super::extract::{Cancelled, Extraction, OnEntry};
-use super::super::number;
 use super::super::tar::{self, TarReader};
+use crate::number;
 use crate::path::{self, LeadingSlash};
 use ferrotape::EntryKind;
 

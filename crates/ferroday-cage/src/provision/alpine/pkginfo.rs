@@ -41,8 +41,8 @@ use ferrata::dependency::Dependency;
 
 use super::index::NOARCH;
 use super::{AlpineError, DIALECT};
+use crate::number;
 use crate::provision::digest::Algorithm;
-use crate::provision::number;
 
 /// The separator between a key and its value: one space either side, which is
 /// what `abuild` writes and what `apk` splits on.

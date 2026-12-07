@@ -8,7 +8,7 @@
 //! SHA-512, or both — so every fetch below the release is checked against
 //! digests that chain back to the signature.
 
-use crate::provision::number;
+use crate::number;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, Read as _};
