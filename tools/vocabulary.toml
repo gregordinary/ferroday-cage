@@ -1,0 +1,46 @@
+# The names the shared vocabulary writes that are not the workspace's.
+#
+# `CONTRIBUTING.md`'s shared vocabulary answers each question with the item
+# that answers it, written as code. `tools/check-vocabulary.py` holds every
+# such name to the crates' source, so that a move or a rename cannot leave a
+# row naming what is no longer there. A name that starts with a dependency's
+# crate, or with `std`, is another crate's by its spelling. Every other name
+# the source does not hold is listed here, by whose it is, exactly as the
+# answer writes it.
+#
+# The check fails on a name an answer writes that neither the workspace nor
+# this file accounts for. It fails on an entry here that no answer writes, and
+# on one the workspace holds after all, so a row that changes takes its entry
+# with it.
+#
+# An entry is not a way to quiet the check for an item of the workspace's own:
+# name that where it is. The one item of its own a row may need recorded is one
+# a macro's expansion declares, which the source does not spell as an item.
+
+[[outside]]
+whose = "the kernel's, by the name its headers give it"
+names = ["EACCES", "PATH_MAX", "RENAME_NOREPLACE"]
+
+[[outside]]
+whose = "the standard library's"
+names = ["Debug", "Display", "FromStr", "map_err"]
+
+[[outside]]
+whose = "file-acl's, written after the crate has been named in full"
+names = ["DecodeError", "Parsed::resolve_partial", "text::write", "xattr::encode"]
+
+[[outside]]
+whose = "ferrotape's"
+names = ["AclRecords", "Writer"]
+
+[[outside]]
+whose = "ferrata's"
+names = ["Dialect::for_release", "Dialect::version"]
+
+[[outside]]
+whose = "portage's: a file of a Gentoo root's package database, and the Python call that reads it"
+names = ["COUNTER", "int()"]
+
+[[outside]]
+whose = "an environment variable's"
+names = ["FERRODAY_CAGE_BLESS", "TERM"]

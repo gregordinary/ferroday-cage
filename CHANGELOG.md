@@ -1685,6 +1685,12 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- `tools/check-vocabulary.py` holds every name an answer of the contributing
+  guide's shared vocabulary writes as code to the crates' source, and runs in
+  CI. `tools/vocabulary.toml` records the names that are not the workspace's.
+  Four rows named an item at a path it had moved from, and name it where it is.
+  The seam check's reading of a crate's modules is `tools/rust_modules.py`,
+  which both checks resolve paths through.
 - The vendored Gentoo service keyring is refreshed to the bytes
   `qa-reports.gentoo.org` publishes. Gentoo extended two of its infrastructure
   keys, whose expiry had passed on 2026-11-26, to 2028-11-25; no key was added

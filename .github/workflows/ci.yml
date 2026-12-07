@@ -67,6 +67,14 @@ jobs:
         # flag that reaches it or the reason it has none, and this fails on any
         # difference.
         run: python3 tools/check-parity.py
+      - name: Shared vocabulary
+        # CONTRIBUTING.md's shared vocabulary answers each question with the
+        # item that answers it, and a contributor searches it before writing a
+        # helper. A move or a rename that leaves a row behind sends the next
+        # reader to a name that is not there. This holds every name an answer
+        # writes to the crates' source, tools/vocabulary.toml recording the
+        # names that are not the workspace's, and fails on any it cannot place.
+        run: python3 tools/check-vocabulary.py
       - name: Check (default features)
         run: cargo check --workspace --all-targets
       - name: Enable the sandbox facilities

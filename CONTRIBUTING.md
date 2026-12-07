@@ -330,6 +330,13 @@ Two further gates matter when the public API moves:
   chapter](https://gregordinary.github.io/ferroday-cage/stability.html) records
   how the userlands version with the library.
 
+- **The shared vocabulary.** `tools/check-vocabulary.py` holds every name an
+  answer of [the shared vocabulary](#the-shared-vocabulary) writes as code to
+  the crates' source, so a move or a rename that leaves a row behind fails.
+  Name the item where it is now. A name that is not the workspace's, the
+  kernel's or a dependency's written without its crate, is recorded in
+  `tools/vocabulary.toml` with whose it is.
+
 A reader of input the library does not trust lands with a fuzz target in
 `fuzz/`. What a sandbox sends the network stack is such input, and so is an
 archive or an index a provisioner reads before anything verifies it. A target
@@ -675,7 +682,7 @@ report name a package and its version bare.
 | Fork a helper child and signal or reap it whatever else in the caller reaps | `mechanism::sys::fork_with_pidfd`, which hands back a `mechanism::Forked`, or `mechanism::sys::probe` for a probe whose exit code is its answer |
 | Run a forked child's path, ending the child should it unwind | `mechanism::sys::in_child`, around every child branch of a fork |
 | Write a forked child's own identity map, or take the child into a mapped user namespace of its own | `mechanism::postfork::child::userns::establish_map`, and `child::enter_mapped_namespace` for the whole entry, other namespaces beside it included |
-| Keep a descriptor the launch creates off the standard streams' numbers | `mechanism::above_stdio` in the caller, and in the sandbox's processes the launch stage's `child::hold_closed_streams`, which holds each number the caller left closed before any stage creates a descriptor |
+| Keep a descriptor the launch creates off the standard streams' numbers | `mechanism::above_stdio` in the caller, and in the sandbox's processes the launch stage's `child::descriptors::hold_closed_streams`, which holds each number the caller left closed before any stage creates a descriptor |
 | Do work in a sandbox's network namespace and get one descriptor back | `mechanism::netns::in_network_namespace`, after `netns::Namespaces::of` |
 | Open a socket in the family of the address it connects to or binds | `mechanism::netns::socket_for` |
 | Report a `syscalls` errno as the rustix one the crate speaks | `mechanism::sys::errno` |
@@ -733,8 +740,8 @@ report name a package and its version bare.
 | Read a raw mount's flags as `mount(2)` acts on them | `mechanism::raw_mount_flags` |
 | Is this path at or under a mount target the launch froze, and where beneath it? | `spec::covers`, and `spec::beneath` for the part of the path beneath the target |
 | Which earlier mount op does a path lie in, as the launch resolves it? | `mechanism::latest_cover`, the latest op whose mount covers the path of those a caller admits, before the fork and after |
-| Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::sandbox_target`, and `spec::sandbox_path` back |
-| Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::claims_resolv_conf` and `spec::claims_target` |
+| Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::target::sandbox_target`, and `spec::sandbox_path` back |
+| Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::lowering::claims_resolv_conf` and `lowering::claims_target` |
 | Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |
 | Make a file of the launch's own, empty or holding given bytes, to mount over a target | `mechanism::postfork::child::targets::own_file`, which a hidden file and a placed one share |
 | Does the network stack carry the guest's traffic over this transport to this destination, and if not, why not? | `NetStack::forwards`, over `netstack::policy::host_target`, which settles the refusals no rule lifts, naming which as a `FlowRefusal`, and then asks `netstack::policy::Policy::decide` of the address, the names pinned at it and the aliases they were reached through, which names the rule that decided |
@@ -822,6 +829,13 @@ Two guards hold the table to the code, and each covers what the other cannot:
 
 Neither guard decides anything. What they buy is that a second answer is
 *chosen*, in a diff a reviewer can see.
+
+A third holds the table itself. `tools/check-vocabulary.py` reads every name an
+answer writes as code and fails on one the crates' source does not hold, unless
+`tools/vocabulary.toml` records it as another's: the kernel's, the standard
+library's, a dependency's written without its crate. It fails on a question
+asked twice. It cannot tell whether a path that exists is the right answer to
+its question, which stays a reviewer's to read.
 
 ## Commit messages
 
