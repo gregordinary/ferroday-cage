@@ -1435,6 +1435,9 @@ consumer upgrading can skip it.
   before a directory still to be opened through it, failing the extraction. A
   directory named through a link that a later entry points elsewhere keeps the
   mode and time its entry states.
+- A symbolic link a layered build carries up from its base keeps the owner and
+  group the base holds it at, as a directory it carries does. It was left owned
+  by the calling user, which is root inside.
 
 ### Internal
 

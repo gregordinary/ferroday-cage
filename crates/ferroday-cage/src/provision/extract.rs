@@ -465,8 +465,8 @@ struct Tree<'a> {
     root: BorrowedFd<'a>,
     /// The base, read and never written. See [`Extraction::over`].
     lower: Option<BorrowedFd<'a>>,
-    /// The ownership the directories carried up from the base are owed, which
-    /// the calling user cannot give them, recorded for the walk's caller to give
+    /// The ownership the entries carried up from the base are owed, which the
+    /// calling user cannot give them, recorded for the walk's caller to give
     /// through the map once its writes are done.
     owed: &'a RefCell<Vec<Owed>>,
     /// The ids an entry's access control list names, read across the map.
@@ -503,8 +503,8 @@ pub(crate) struct Extraction {
     /// The directory inside the archive that stands for the extraction root,
     /// where the archive wraps its tree in one.
     under: Option<Vec<u8>>,
-    /// The ownership the directories carried up from the base are owed, given
-    /// by [`finalize`](Self::finalize).
+    /// The ownership the entries carried up from the base are owed, given by
+    /// [`finalize`](Self::finalize).
     owed: RefCell<Vec<Owed>>,
     /// The identity map the root is owned through, which that ownership is
     /// given through. See [`owned_through`](Self::owned_through).
@@ -555,7 +555,8 @@ impl Extraction {
     /// A directory the base holds and the archive only implies keeps what the
     /// overlay's own copy-up keeps: the base's extended attributes, POSIX access
     /// control lists among them, its mode and modification time, and its owner
-    /// and group. The calling user cannot give a directory another id's
+    /// and group. So does a link of the base's that an entry is placed through,
+    /// its target and time beside them. The calling user cannot give a directory another id's
     /// ownership, so [`finalize`](Self::finalize) gives it from inside the map
     /// [`owned_through`](Self::owned_through) names. Under the single-identity
     /// map an id other than the caller's cannot be represented at all, and a
@@ -575,8 +576,8 @@ impl Extraction {
         Ok(self)
     }
 
-    /// Names the identity map the root is owned through, which the ownership a
-    /// directory carried up from the base is owed is given through.
+    /// Names the identity map the root is owned through, which the ownership an
+    /// entry carried up from the base is owed is given through.
     ///
     /// Unset, the single-identity map, which is what a layer that runs nothing
     /// in a sandbox writes under. Only an extraction [`over`](Self::over) a base
@@ -768,7 +769,7 @@ impl Extraction {
 
     /// Applies the deferred directory metadata and consumes the extraction.
     ///
-    /// Last of all, a directory carried up from the base is given the owner and
+    /// Last of all, an entry carried up from the base is given the owner and
     /// group the base holds it at, from a child re-entered into the map the root
     /// is owned through ([`reown`]). That waits for every entry, as a mode does:
     /// a directory given to another id could refuse the calling user the
@@ -988,9 +989,14 @@ fn open_parent(
     let parent = &components[..components.len() - 1];
     let mut lower = None;
     if let Some(base) = tree.lower {
-        let walked = containment::copy_up(tree.root, base, parent, CONTAINMENT, &mut |made| {
-            place_made(made, dir_meta, tree.owed)
-        });
+        let walked = containment::copy_up(
+            tree.root,
+            base,
+            parent,
+            CONTAINMENT,
+            &mut |made| place_made(made, dir_meta),
+            &mut tree.owed.borrow_mut(),
+        );
         match walked {
             Ok(Reached::Directory(found)) => lower = found,
             Ok(Reached::Short) => {}
@@ -998,7 +1004,7 @@ fn open_parent(
         }
     }
     let dir = containment::create_dirs(tree.root, parent, CONTAINMENT, &mut |made| {
-        place_made(made, dir_meta, tree.owed)
+        place_made(made, dir_meta)
     })
     .map_err(|errno| parent_error(errno, entry_path))?;
     Ok(Parent { dir, lower })
@@ -1014,17 +1020,8 @@ fn open_parent(
 /// base keeps the base's mode and modification time, which is what the merged
 /// view showed before the root held it, and those wait for the deferred pass:
 /// the base's mode may refuse the writes still to come, and a directory's time
-/// moves as its contents are written. The base's owner and group, where they
-/// are not the ones the carry gave it, are recorded in `owed` for the caller to
-/// give once its writes are done.
-fn place_made(
-    made: Made<'_>,
-    dir_meta: &mut DeferredDirs,
-    owed: &RefCell<Vec<Owed>>,
-) -> Result<(), Errno> {
-    if let Some(record) = containment::owed(&made)? {
-        owed.borrow_mut().push(record);
-    }
+/// moves as its contents are written.
+fn place_made(made: Made<'_>, dir_meta: &mut DeferredDirs) -> Result<(), Errno> {
     match made.copied {
         Some(stat) => dir_meta.carry(
             &rustix::fs::fstat(made.dir)?,
@@ -1101,9 +1098,15 @@ fn prepare_dir(
     let Some(base) = tree.lower else {
         return Ok(());
     };
-    match containment::copy_up(tree.root, base, components, CONTAINMENT, &mut |made| {
-        place_made(made, dir_meta, tree.owed)
-    }) {
+    let walked = containment::copy_up(
+        tree.root,
+        base,
+        components,
+        CONTAINMENT,
+        &mut |made| place_made(made, dir_meta),
+        &mut tree.owed.borrow_mut(),
+    );
+    match walked {
         Ok(_) | Err(Errno::NOTDIR) => Ok(()),
         Err(errno) => Err(parent_error(errno, entry_path)),
     }
@@ -1821,7 +1824,7 @@ fn bytes_to_path(bytes: &[u8]) -> PathBuf {
 /// process between two dpkg or apk waves, writing as the calling user, whom the
 /// bootstrap's identity map already presents as root, so what it lays in needs
 /// no child re-entered into the map. It can lay into an upper over a base, which
-/// a `CopyIn` never writes into, and only a directory it carries up from that
+/// a `CopyIn` never writes into, and only an entry it carries up from that
 /// base is re-owned through the map. It stamps what it writes with the time of
 /// writing, as the rest of a bootstrap does; an export's `clamp_mtime` is what
 /// makes the root reproducible, where a `CopyIn` carries the source's times
@@ -4026,11 +4029,12 @@ mod layered_tests {
     }
 
     /// The proof that matters for ownership: a base whose directory a range map
-    /// chowned to a group of its own, an increment extracted beneath it, and the
-    /// merged view a build sandbox is rooted on.
+    /// chowned to a group of its own and whose link to it to a user, an
+    /// increment extracted beneath both, and the merged view a build sandbox is
+    /// rooted on.
     #[cfg(all(feature = "subid", any(feature = "debian", feature = "alpine")))]
     #[test]
-    fn a_carried_directory_keeps_the_bases_owner_and_group_under_a_range_map() {
+    fn a_carried_entry_keeps_the_bases_owner_and_group_under_a_range_map() {
         use super::overlay_tree;
         use crate::IdentityMap;
         use crate::provision::identity::Ownership;
@@ -4057,15 +4061,18 @@ mod layered_tests {
             .expect("cp runs");
         assert!(copied.success());
         fs::create_dir_all(base.join("var/mail")).unwrap();
+        symlink("mail", base.join("var/post")).unwrap();
         // `root:mail 2775`, as Debian ships `/var/mail`. Only the map can name
         // the group, and only root of it can keep the set-group-ID bit on it.
+        // The link to it is another owner's altogether.
         let chowned = crate::Cage::builder()
             .rootfs(fixture)
             .bind(&base, "/work")
             .command("/bin/sh")
             .args([
                 "-c",
-                "chown 0:8 /work/var/mail && chmod 2775 /work/var/mail",
+                "chown 0:8 /work/var/mail && chmod 2775 /work/var/mail \
+                 && chown -h 8:8 /work/var/post",
             ])
             .identity_map(IdentityMap::Subordinate)
             .build()
@@ -4085,13 +4092,28 @@ mod layered_tests {
             (meta.uid(), meta.gid(), meta.mode() & 0o7777)
         };
         let expected = (held.uid(), held.gid(), 0o2775);
+        let link_owner = |tree: &Path| {
+            let meta = fs::symlink_metadata(tree.join("var/post")).unwrap();
+            assert!(meta.is_symlink());
+            (meta.uid(), meta.gid())
+        };
+        let held_link = link_owner(&base);
+        assert_ne!(
+            held_link.0,
+            rustix::process::geteuid().as_raw(),
+            "the base holds the link at a user the caller is not",
+        );
 
         // Each way the host side carries a directory up: an extraction, a
         // contained write, and a caller's overlay laid into the upper.
         let upper = scratch.join("upper");
         fs::create_dir(&upper).unwrap();
         let mut tar = Tar::new();
-        tar.file("var/mail/note", 0o644, b"a note\n");
+        tar.file("var/mail/note", 0o644, b"a note\n").file(
+            "var/post/linked",
+            0o644,
+            b"through the link\n",
+        );
         let mut extraction = Extraction::new(&upper)
             .unwrap()
             .over(Some(&base))
@@ -4108,6 +4130,7 @@ mod layered_tests {
             .finalize(&upper)
             .expect("the extraction finishes");
         assert_eq!(owner_of(&upper.join("var/mail")), expected, "extracted");
+        assert_eq!(link_owner(&upper), held_link, "extracted");
 
         let written = scratch.join("written");
         fs::create_dir(&written).unwrap();
@@ -4117,29 +4140,34 @@ mod layered_tests {
             .over(Some(&below))
             .unwrap()
             .owned_through(ownership.clone())
-            .write("var/mail/note", b"a note\n")
+            .write("var/post/note", b"a note\n")
             .expect("the write lands");
         assert_eq!(owner_of(&written.join("var/mail")), expected, "written");
+        assert_eq!(link_owner(&written), held_link, "written");
 
         let laid = scratch.join("laid");
         fs::create_dir(&laid).unwrap();
         let source = scratch.join("source");
-        fs::create_dir_all(source.join("var/mail")).unwrap();
-        fs::write(source.join("var/mail/note"), b"a note\n").unwrap();
+        fs::create_dir_all(source.join("var/post")).unwrap();
+        fs::write(source.join("var/post/note"), b"a note\n").unwrap();
         overlay_tree(&laid, &source, Some((&base, &ownership))).expect("the overlay lays in");
         assert_eq!(owner_of(&laid.join("var/mail")), expected, "laid in");
+        assert_eq!(link_owner(&laid), held_link, "laid in");
 
         // The merged view, as the kernel shows it to a sandbox rooted on it.
         let output = crate::Cage::builder()
             .overlay_rootfs(&base, &upper)
             .command("/bin/sh")
-            .args(["-c", "stat -c '%u:%g %a' /var/mail"])
+            .args([
+                "-c",
+                "stat -c '%u:%g %a' /var/mail && stat -c '%u:%g' /var/post",
+            ])
             .identity_map(IdentityMap::Subordinate)
             .build()
             .expect("the sandbox configuration is valid")
             .output()
             .expect("the sandbox runs");
-        assert_eq!(String::from_utf8_lossy(&output.stdout), "0:8 2775\n");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "0:8 2775\n8:8\n");
 
         // The single-identity map has no group but the caller's, so there the
         // directory is carried at the caller's own.

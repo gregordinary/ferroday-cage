@@ -854,15 +854,11 @@ impl Rooted {
     /// [`containment::create_dirs`] is the walk, preceded over a base by
     /// [`containment::copy_up`]; what is here is the mode this side leaves a
     /// directory at. It is recorded in `chain` with a descriptor of the
-    /// directory just made, as is the ownership a directory carried up from the
+    /// directory just made, as is the ownership an entry carried up from the
     /// base is owed, for the caller to [`settle`](Self::settle) once its write
     /// is in.
     fn create_dirs(&self, components: &[&[u8]], chain: &mut Chain) -> Result<OwnedFd, Errno> {
         let mut made = |made: containment::Made<'_>| {
-            #[cfg(feature = "tarball")]
-            if let Some(record) = containment::owed(&made)? {
-                chain.owed.push(record);
-            }
             let mode = made.copied.map_or(DIR_MODE, |below| below.st_mode & 0o7777);
             #[cfg(feature = "tarball")]
             let modified = made.copied.map(containment::modified);
@@ -883,6 +879,7 @@ impl Rooted {
                 components,
                 ResolveFlags::IN_ROOT,
                 &mut made,
+                &mut chain.owed,
             )?;
         }
         containment::create_dirs(
@@ -910,7 +907,7 @@ enum Parents<'o> {
 struct Chain {
     /// Each directory made, in the order it was made.
     dirs: Vec<MadeDir>,
-    /// The ownership the directories carried up from a base are owed.
+    /// The ownership the entries carried up from a base are owed.
     owed: Vec<Owed>,
 }
 

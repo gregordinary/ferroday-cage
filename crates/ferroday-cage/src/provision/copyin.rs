@@ -16,7 +16,7 @@
 //!
 //! The same child also gives an owner to entries a tree already holds, for a
 //! provisioner that laid them down as the calling user: [`reown`], which a
-//! layered build gives the directories it carried up from its base, and the
+//! layered build gives the entries it carried up from its base, and the
 //! Alpine layer the entries a package states another owner for.
 
 use std::collections::HashMap;
@@ -430,10 +430,10 @@ fn copy_in_inner(
 /// A provisioner lays a tree down as the calling user, who can create an entry
 /// owned by nobody else, so an owner only the tree's identity map can express is
 /// recorded here and given afterwards. Two steps owe one. A layered build
-/// carries a base's directory up into its upper, where the base holds it at the
-/// owner its packages and scripts gave it, as the overlay's own copy-up would
-/// have kept. And the Alpine layer gives an entry a package states another
-/// owner for that owner, once the package's pre-install has created it.
+/// carries a base's directory or link up into its upper, where the base holds
+/// it at the owner its packages and scripts gave it, as the overlay's own
+/// copy-up would have kept. And the Alpine layer gives an entry a package states
+/// another owner for that owner, once the package's pre-install has created it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Owed {
     /// Where the entry is, slash-joined from the tree's root, which the in-map
@@ -453,8 +453,8 @@ pub(crate) struct Owed {
 /// they are stated on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Owner {
-    /// As the host stores them, which is how a carried directory's base holds
-    /// it. Read back through the map to the ids they mean inside the tree, as a
+    /// As the host stores them, which is how a carried entry's base holds it.
+    /// Read back through the map to the ids they mean inside the tree, as a
     /// copy reads a source tree's (see [`Translation`]). An id the map has no
     /// inside id for cannot be set from inside it either, so the entry keeps
     /// the owner it has: under the single-identity map, that is every id but

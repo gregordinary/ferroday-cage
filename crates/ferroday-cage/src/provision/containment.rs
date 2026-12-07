@@ -59,10 +59,11 @@
 //! that view holds along it, so the kernel's own resolution in the upper then
 //! goes where it would go in the mounted overlay.
 //!
-//! A directory it carries up keeps what the overlay's own copy-up keeps: the
-//! extended attributes, which the walk gives it, and the mode, time, owner and
-//! group, which the caller states. Ownership is the one part the calling user
-//! cannot give, so the caller hands what is [`owed`] to the copy-in child,
+//! An entry it carries up keeps what the overlay's own copy-up keeps: a
+//! directory's extended attributes, which the walk gives it, and its mode and
+//! time, which the caller states; a link's target and time; and the owner and
+//! group of either. Ownership is the one part the calling user cannot give, so
+//! the walk records what is owed and the caller hands it to the copy-in child,
 //! which sets it from inside the tree's identity map.
 
 use std::ffi::{CStr, CString};
@@ -255,11 +256,10 @@ pub(super) struct Made<'a> {
     /// put at the name since.
     pub(super) dir: BorrowedFd<'a>,
     /// The lower layer's directory this one stands in for, where [`copy_up`]
-    /// made it to carry one up. Its mode, modification time, owner, and group
-    /// are the ones the merged view showed before the upper held anything
-    /// there. The walk has already given the new directory the lower one's
-    /// extended attributes; the rest are the caller's to state, the ownership
-    /// through [`owed`].
+    /// made it to carry one up. Its mode and modification time are the ones the
+    /// merged view showed before the upper held anything there, and the
+    /// caller's to state. The walk has already given the new directory the lower
+    /// one's extended attributes, and recorded the ownership it is owed.
     pub(super) copied: Option<&'a Stat>,
 }
 
@@ -459,7 +459,7 @@ pub(super) fn is_opaque(dir: BorrowedFd<'_>) -> Result<bool, Errno> {
 }
 
 #[cfg(feature = "tarball")]
-pub(super) use layered::{Reached, child_is_opaque, copy_up, mark_opaque, modified, owed};
+pub(super) use layered::{Reached, child_is_opaque, copy_up, mark_opaque, modified};
 
 /// Whether an extended attribute is one the host holding a tree assigns, rather
 /// than one the tree carries.
@@ -636,11 +636,12 @@ mod layered {
     /// lower's is. A directory only the lower holds is created in the upper,
     /// given the lower one's extended attributes ([`carry_xattrs`]), and handed
     /// to `made` with the lower's own [`Stat`], so the caller can give it the
-    /// mode, time, and ownership the merged view showed. A symbolic link only
-    /// the lower holds is copied into the upper verbatim, with the lower's
-    /// modification time, and followed; a link the upper holds is followed as
-    /// it stands. Following one splices its target into the rest of the walk,
-    /// as path resolution does.
+    /// mode and time the merged view showed. A symbolic link only the lower
+    /// holds is copied into the upper verbatim, with the lower's modification
+    /// time, and followed; a link the upper holds is followed as it stands.
+    /// Following one splices its target into the rest of the walk, as path
+    /// resolution does. The owner and group of what is carried, where the copy
+    /// was not given them, are recorded in `owed` ([`owes`]).
     ///
     /// After the walk the upper resolves the chain, by itself, to where the merged
     /// view does, so the caller's own kernel-contained resolution and
@@ -686,6 +687,7 @@ mod layered {
         components: &[C],
         containment: ResolveFlags,
         made: &mut dyn FnMut(Made<'_>) -> Result<(), Errno>,
+        owed: &mut Vec<Owed>,
     ) -> Result<Reached, Errno> {
         let mut stack = vec![Level {
             name: Vec::new(),
@@ -743,11 +745,11 @@ mod layered {
                     };
                     match FileType::from_raw_mode(stat.st_mode) {
                         FileType::Directory => {
-                            let level = carry_dir(&stack, name, &leaf, &stat, made)?;
+                            let level = carry_dir(&stack, name, &leaf, &stat, made, owed)?;
                             stack.push(level);
                             continue;
                         }
-                        FileType::Symlink => carry_link(top, &leaf, &stat)?,
+                        FileType::Symlink => carry_link(&stack, &name, &leaf, &stat, owed)?,
                         _ if is_whiteout(&stat) => return Ok(Reached::Short),
                         _ => return Err(Errno::NOTDIR),
                     }
@@ -845,6 +847,7 @@ mod layered {
         leaf: &CStr,
         stat: &Stat,
         made: &mut dyn FnMut(Made<'_>) -> Result<(), Errno>,
+        owed: &mut Vec<Owed>,
     ) -> Result<Level, Errno> {
         let top = stack.last().expect("the anchor's level is never popped");
         let below = top
@@ -862,6 +865,7 @@ mod layered {
         // entries are never touched by a mode.
         rustix::fs::fchmod(&dir, Mode::from_raw_mode(super::CREATION_MODE))?;
         let path = level_path(stack, &name);
+        owed.extend(owes(&path, stat, &rustix::fs::fstat(&dir)?));
         made(Made {
             path: &path,
             dir: dir.as_fd(),
@@ -938,44 +942,47 @@ mod layered {
         Ok(())
     }
 
-    /// The ownership the directory a carry made is owed, where the lower's
-    /// directory it stands in for is held at an owner or a group the new one
-    /// was not given.
+    /// The ownership the entry a carry made at `path`, which `upper` describes,
+    /// is owed, where the lower's entry it stands in for is held at an owner or
+    /// a group the new one was not given.
     ///
-    /// The carry is the calling user's, so the new directory belongs to the
+    /// The carry is the calling user's, so the new entry belongs to the
     /// caller's own ids, or to its parent's group where the parent is
-    /// set-group-ID. A lower directory at the same two ids is owed nothing, and
-    /// that is every directory of a base built under the single-identity map.
-    /// The record names the new directory by its device and inode too, so the
+    /// set-group-ID. A lower entry at the same two ids is owed nothing, and
+    /// that is every entry of a base built under the single-identity map.
+    /// The record names the new entry by its device and inode too, so the
     /// owner reaches it and nothing that takes its name before it is given.
-    pub(in crate::provision) fn owed(made: &Made<'_>) -> Result<Option<Owed>, Errno> {
-        let Some(lower) = made.copied else {
-            return Ok(None);
-        };
-        let upper = rustix::fs::fstat(made.dir)?;
-        if (upper.st_uid, upper.st_gid) == (lower.st_uid, lower.st_gid) {
-            return Ok(None);
-        }
-        Ok(Some(Owed {
-            path: made.path.to_vec(),
+    fn owes(path: &[u8], lower: &Stat, upper: &Stat) -> Option<Owed> {
+        let given = (upper.st_uid, upper.st_gid) == (lower.st_uid, lower.st_gid);
+        (!given).then(|| Owed {
+            path: path.to_vec(),
             owner: Owner::Host {
                 uid: lower.st_uid,
                 gid: lower.st_gid,
             },
             dev: upper.st_dev,
             ino: upper.st_ino,
-        }))
+        })
     }
 
     /// Copies the lower's symbolic link at `leaf` into the upper, and returns its
     /// target.
-    fn carry_link(top: &Level, leaf: &CStr, stat: &Stat) -> Result<CString, Errno> {
+    fn carry_link(
+        stack: &[Level],
+        name: &[u8],
+        leaf: &CStr,
+        stat: &Stat,
+        owed: &mut Vec<Owed>,
+    ) -> Result<CString, Errno> {
+        let top = stack.last().expect("the anchor's level is never popped");
         let below = top
             .lower
             .as_ref()
             .expect("a link is carried up only from a lower the overlay shows");
         let target = rustix::fs::readlinkat(below.as_fd(), leaf, Vec::new())?;
         rustix::fs::symlinkat(&target, top.upper.as_fd(), leaf)?;
+        let made = rustix::fs::statat(top.upper.as_fd(), leaf, AtFlags::SYMLINK_NOFOLLOW)?;
+        owed.extend(owes(&level_path(stack, name), stat, &made));
         let modified = modified(stat);
         rustix::fs::utimensat(
             top.upper.as_fd(),
