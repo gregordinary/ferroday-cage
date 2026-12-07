@@ -785,7 +785,7 @@ caller resolves entries against, or opens `.` again for its own, and leaves \
 the two names out again."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/export.rs"
+path = "crates/ferroday-cage/src/mechanism/export/child.rs"
 count = 1
 why = """\
 The export child's walk, after the fork: it reads each directory with \
