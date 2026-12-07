@@ -132,6 +132,13 @@ const SESSION_TX: usize = 16 * 1024;
 /// ring. An answer past it is dropped.
 const MAX_OUTBOX: usize = 64;
 
+/// The most datagrams one pass reads from an exchange's socket in search of its
+/// answer. One is the answer, and any other is the upstream's, for another
+/// query; without a bound, an upstream that sends those faster than they are
+/// read would keep the pump reading them and nothing else. What is left is
+/// read on the next pass, which the socket wakes the pump for.
+const ANSWER_BATCH: usize = 8;
+
 /// The longest message a DNS length prefix can state, and so the longest
 /// answer the nameserver reads.
 const MAX_MESSAGE: usize = u16::MAX as usize;
@@ -934,7 +941,7 @@ fn open_stream(upstream: SocketAddr) -> Result<OwnedFd, Errno> {
 }
 
 /// Reads a datagram exchange's socket for the answer to the query sent under
-/// `id`.
+/// `id`, at most [`ANSWER_BATCH`] datagrams of it.
 ///
 /// A datagram that is not that answer, one under another id, is passed over:
 /// the socket is connected, so it can only be the upstream's, answering
@@ -942,7 +949,7 @@ fn open_stream(upstream: SocketAddr) -> Result<OwnedFd, Errno> {
 /// (`ECONNREFUSED`, from an ICMP port-unreachable) or any other error fails the
 /// exchange.
 fn read_datagram(host: &OwnedFd, id: u16, scratch: &mut [u8]) -> Outcome {
-    loop {
+    for _ in 0..ANSWER_BATCH {
         match rustix::net::recv(host, &mut *scratch, RecvFlags::empty()) {
             Ok((len, _)) => {
                 let answer = &scratch[..len.min(scratch.len())];
@@ -950,11 +957,12 @@ fn read_datagram(host: &OwnedFd, id: u16, scratch: &mut [u8]) -> Outcome {
                     return Outcome::Answered(answer.to_vec());
                 }
             }
-            Err(Errno::AGAIN) => return Outcome::Waiting { moved: false },
+            Err(Errno::AGAIN) => break,
             Err(Errno::INTR) => {}
             Err(_) => return Outcome::Failed,
         }
     }
+    Outcome::Waiting { moved: false }
 }
 
 /// Moves a stream exchange on: the rest of its query up, then as much of its
@@ -1171,6 +1179,26 @@ mod tests {
             Outcome::Answered(got) => assert_eq!(got, answer),
             _ => panic!("the answer under the query's id is taken"),
         }
+    }
+
+    #[test]
+    fn a_pass_reads_a_bounded_number_of_datagrams_in_search_of_its_answer() {
+        let (host, upstream) = upstream_pair(SocketType::DGRAM);
+        let query = query_under(0x4242);
+        let mut scratch = vec![0; MAX_MESSAGE];
+        let stray = answer_to(&query_under(0x4243), 0);
+        for _ in 0..ANSWER_BATCH {
+            rustix::net::send(&upstream, &stray, SendFlags::empty()).unwrap();
+        }
+        rustix::net::send(&upstream, &answer_to(&query, 0), SendFlags::empty()).unwrap();
+        assert!(matches!(
+            read_datagram(&host, 0x4242, &mut scratch),
+            Outcome::Waiting { moved: false }
+        ));
+        assert!(matches!(
+            read_datagram(&host, 0x4242, &mut scratch),
+            Outcome::Answered(_)
+        ));
     }
 
     #[test]

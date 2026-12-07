@@ -1207,6 +1207,9 @@ consumer upgrading can skip it.
 - The network stack closes a guest's connection to its nameserver at once where
   the guest ended it within a query, rather than holding one of the 16 it serves
   for 30 seconds.
+- The network stack's nameserver reads at most eight datagrams of an upstream's
+  in one pass in search of an answer, so one that sends others without end
+  cannot hold up the sandbox's other traffic or the stack's stop.
 
 ### Internal
 
