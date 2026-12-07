@@ -278,7 +278,7 @@ pub(crate) const CONTROL_SIGNAL: u8 = b'S';
 ///
 /// The caller sends it where it holds the control socket but not the
 /// supervisor's pidfd, which is the one other way to end a launch: a launch
-/// whose pidfd did not arrive; see `mechanism::end_unreceived`.
+/// whose pidfd did not arrive; see `mechanism::launch::end_unreceived`.
 pub(super) const CONTROL_END: u8 = b'E';
 
 /// The payload byte the primary rides on over the terminal channel. Its value

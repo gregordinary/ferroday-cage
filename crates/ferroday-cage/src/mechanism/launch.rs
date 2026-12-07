@@ -1,0 +1,1141 @@
+//! The caller's side of a launch.
+//!
+//! [`spawn`] launches a sandbox and returns once its command is executing.
+//! [`spawn_pending`] returns with the command held at the gate before its
+//! `execve`, as a [`PendingLaunch`], for a caller that attaches something to
+//! the sandbox first. Both fork the launch stage with the launch's channels
+//! ([`fork_launch`]), have a range map established through its delegate, and
+//! read the report pipe until it settles. A launch that fails after the fork is
+//! torn down before the error is returned.
+
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+
+use rustix::io::Errno;
+use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
+use rustix::pipe::{self, PipeFlags};
+use rustix::process;
+use rustix::process::Signal;
+
+use super::diagnose::{Labels, setup_error, spawn_error, wait_syscall_error};
+use super::foreground::Foreground;
+use super::gate::{GateFailure, Gated, abandon_gated_child, drive_map_gate};
+#[cfg(feature = "hardening")]
+use super::listener;
+#[cfg(feature = "hardening")]
+use super::plan::SeccompReports;
+use super::plan::{IdentityPlan, JoinTarget, LaunchPlan, StdioPlan};
+use super::protocol::{
+    CONTROL_END, CreatedTarget, PROCEED_BYTE, Report, TERMINAL_BYTE, read_report,
+};
+use super::sys::PidfdFork;
+use super::{Forked, above_stdio, await_exit, child, frame, reap_after, sys};
+use crate::Network;
+use crate::error::Error;
+use crate::observer::Progress;
+use crate::terminal::Terminal;
+
+/// Refuses a launch that would hand the command a directory as a standard
+/// stream.
+///
+/// A directory descriptor is a path as well as a stream: `/proc/self/fd/N` and
+/// `openat(N, "..")` walk from it through the host's filesystem, past any root
+/// the sandbox swapped in, and nothing in the default posture stands in the
+/// way. No program reads its input from a directory or writes its output to
+/// one, so the refusal takes nothing a command could use.
+///
+/// Checked at the launch rather than at build, because
+/// [`Inherit`](StdioPlan::Inherit) hands over whatever the caller's own
+/// descriptor names at the moment of the fork. A stream the launch replaces is
+/// not examined: a terminal launch replaces all three, and capture replaces the
+/// output pair.
+fn refuse_directory_streams(plan: &LaunchPlan, observe: bool, terminal: bool) -> Result<(), Error> {
+    if terminal {
+        return Ok(());
+    }
+    refuse_directory("standard input", &plan.stdin, rustix::stdio::stdin())?;
+    if !observe {
+        refuse_directory("standard output", &plan.stdout, rustix::stdio::stdout())?;
+        refuse_directory("standard error", &plan.stderr, rustix::stdio::stderr())?;
+    }
+    Ok(())
+}
+
+/// One stream's half of [`refuse_directory_streams`]. `own` is the caller's
+/// descriptor at the stream's number, which [`Inherit`](StdioPlan::Inherit)
+/// hands over.
+///
+/// A closed descriptor hands the command nothing, so it passes.
+fn refuse_directory(
+    stream: &'static str,
+    disposition: &StdioPlan,
+    own: BorrowedFd<'_>,
+) -> Result<(), Error> {
+    let handed = match disposition {
+        StdioPlan::Null => return Ok(()),
+        StdioPlan::Inherit => own,
+        StdioPlan::Fd(fd) => fd.as_fd(),
+    };
+    match rustix::fs::fstat(handed) {
+        Ok(stat)
+            if rustix::fs::FileType::from_raw_mode(stat.st_mode)
+                == rustix::fs::FileType::Directory =>
+        {
+            Err(Error::StreamIsDirectory { stream })
+        }
+        Ok(_) | Err(Errno::BADF) => Ok(()),
+        Err(errno) => Err(spawn_error(errno)),
+    }
+}
+
+/// A launched sandbox, as handed to the running-sandbox handle: the command
+/// is executing and these are the caller's ends of its channels.
+pub(crate) struct Launched {
+    /// Pidfd of the supervisor: the sandbox init inside the PID namespace,
+    /// or the command process itself without one. The kill handle.
+    pub(crate) pidfd: OwnedFd,
+    /// The supervisor's host pid, informational.
+    pub(crate) pid: u32,
+    /// Caller end of the control socket.
+    pub(crate) control: OwnedFd,
+    /// Read end of the status pipe.
+    pub(crate) status: OwnedFd,
+    /// Read end of the command's captured standard output, when observing.
+    pub(crate) stdout: Option<OwnedFd>,
+    /// Read end of the command's captured standard error, when observing.
+    pub(crate) stderr: Option<OwnedFd>,
+    /// The launch stage, for the handle to reap after the status arrives.
+    /// `None` with a PID namespace, where the launch stage is reaped at spawn
+    /// time and the init is not the caller's child process. Reaped through its
+    /// pidfd so the deferred reap targets exactly this process and cannot alias
+    /// a pid a concurrent reaper freed and the OS recycled.
+    pub(crate) reap: Option<Forked>,
+    /// The caller's terminal, where the launch lent the sandbox its
+    /// foreground, for the handle to hand back.
+    pub(crate) foreground: Option<Foreground>,
+    /// The receiving end of the seccomp filter's reports, where they are made.
+    #[cfg(feature = "hardening")]
+    pub(crate) seccomp_reports: Option<SeccompReports>,
+}
+
+/// The caller's ends of a freshly forked launch: the launch stage and every
+/// channel the caller keeps, returned by [`fork_launch`] in the parent.
+struct ParentSide {
+    /// The launch stage (stage A), forked directly from the caller.
+    stage: Forked,
+    /// Caller end of the control socket.
+    host_sock: OwnedFd,
+    /// Read end of the report pipe.
+    report_read: OwnedFd,
+    /// Read end of the status pipe.
+    status_read: OwnedFd,
+    /// Read end of the captured standard output, when observing.
+    stdout: Option<OwnedFd>,
+    /// Read end of the captured standard error, when observing.
+    stderr: Option<OwnedFd>,
+    /// Write end of the proceed pipe, present only for a gated launch: a
+    /// write releases the gated command, a close abandons it.
+    proceed_write: Option<OwnedFd>,
+    /// Caller end of the map gate, present only for a range-mapped launch:
+    /// stage A signals ready on it after unsharing, the caller applies the
+    /// map against stage A's pid, and the go byte releases the stage.
+    map_gate: Option<OwnedFd>,
+    /// Caller end of the terminal channel, present only for a terminal launch:
+    /// the sandbox sends the primary of the pseudoterminal it allocated over
+    /// it, and [`receive_primary`] takes it.
+    terminal: Option<OwnedFd>,
+    /// Caller end of the listener channel, present only where a seccomp
+    /// filter's refusals are reported: the command stage sends the filter's
+    /// listener over it before it executes the command.
+    #[cfg(feature = "hardening")]
+    listener: Option<OwnedFd>,
+    /// The caller's terminal, where the launch lends the sandbox its
+    /// foreground. Dropped with the rest of this on a launch that fails, which
+    /// hands the foreground back.
+    foreground: Option<Foreground>,
+}
+
+/// Marshals the launch data, creates the launch channels, and forks the
+/// launch stage.
+///
+/// In the child this never returns: it constructs the [`child::Context`] and
+/// runs [`child::stage_a`], which ends in `execve` or `exit_group`. In the
+/// parent it returns the caller's ends of the channels. A `gated` launch
+/// additionally carries a proceed pipe, whose read end the command stage
+/// blocks on before `execve`; a `terminal` launch additionally carries the
+/// terminal channel, over which the sandbox sends the primary of the
+/// pseudoterminal it allocates for itself.
+///
+/// The caller's terminal is lent to the sandbox here, as [`Foreground`]
+/// decides, and the decision travels to the init in the context.
+///
+/// `join` names the process that holds a running sandbox's namespaces, where
+/// the launch is a further command joining that sandbox: the launch stage
+/// joins them rather than creating its own, and no map gate is made, since the
+/// namespace it joins is mapped already.
+fn fork_launch(
+    plan: &LaunchPlan,
+    observe: bool,
+    gated: bool,
+    terminal: Option<&Terminal>,
+    cgroup_procs: Option<BorrowedFd<'_>>,
+    join: Option<JoinTarget<'_>>,
+) -> Result<ParentSide, Error> {
+    // Every launch that builds or joins a sandbox writes an identity map in a
+    // stage forked from here; see `idmap::caller_undumpable`.
+    if plan.nested.is_some() && crate::idmap::caller_undumpable() {
+        return Err(Error::NotDumpable);
+    }
+    refuse_directory_streams(plan, observe, terminal.is_some())?;
+    let foreground = Foreground::lend(plan, observe, terminal.is_some())?;
+
+    // Pre-fork marshaling, caller side. The pointer arrays and identity-map
+    // lines are the last pieces the sandbox stages need; they are assembled
+    // here, where allocation is still permitted, and only read after the
+    // fork.
+    let mut argv: Vec<*const u8> = Vec::with_capacity(plan.args.len() + 2);
+    argv.push(plan.program.as_ptr().cast());
+    argv.extend(plan.args.iter().map(|arg| arg.as_ptr().cast::<u8>()));
+    argv.push(std::ptr::null());
+    let mut envp: Vec<*const u8> = Vec::with_capacity(plan.env.len() + 1);
+    envp.extend(plan.env.iter().map(|entry| entry.as_ptr().cast::<u8>()));
+    envp.push(std::ptr::null());
+
+    // The single-identity map lines, formatted here where the euid and egid
+    // are still the caller's. A range-mapped launch writes no lines; its map
+    // goes through the delegate against the gated stage.
+    let (uid_line, gid_line) = match &plan.identity {
+        IdentityPlan::Single => crate::idmap::single_identity_lines(),
+        IdentityPlan::Ranged { .. } => (Vec::new(), Vec::new()),
+    };
+
+    // Both ends of every channel are kept off the standard streams' numbers,
+    // the caller's as well as the sandbox's; see `above_stdio`.
+    let pair = |(mut first, mut second): (OwnedFd, OwnedFd)| {
+        above_stdio(&mut first)?;
+        above_stdio(&mut second)?;
+        Ok((first, second))
+    };
+    let pipe = || pipe::pipe_with(PipeFlags::CLOEXEC).and_then(pair);
+    // Seqpacket keeps each message whole: the pidfd delivery and each control
+    // request on the control socket, ready and go on the map gate, and the
+    // primary on the terminal channel.
+    let seqpacket = || {
+        rustix::net::socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .and_then(pair)
+    };
+
+    let (report_read, report_write) = pipe().map_err(spawn_error)?;
+    let (status_read, status_write) = pipe().map_err(spawn_error)?;
+    let (host_sock, cage_sock) = seqpacket().map_err(spawn_error)?;
+    // The map gate, created only when a delegate writes the map: one
+    // seqpacket pair carries ready out and go back, the shape the control
+    // socket already set. A joining launch establishes no map of its own.
+    let map_gate = if plan.identity.is_ranged() && join.is_none() {
+        Some(seqpacket().map_err(spawn_error)?)
+    } else {
+        None
+    };
+    // One descriptor serves the null stdin disposition, the placeholders the
+    // launch stage holds closed standard numbers with, and the supervisor's
+    // own stdio; opened read-write so it fits all three.
+    let mut null = rustix::fs::open(
+        c"/dev/null",
+        rustix::fs::OFlags::RDWR | rustix::fs::OFlags::CLOEXEC,
+        rustix::fs::Mode::empty(),
+    )
+    .map_err(spawn_error)?;
+    above_stdio(&mut null).map_err(spawn_error)?;
+    let (stdout_pipe, stderr_pipe) = if observe {
+        (
+            Some(pipe().map_err(spawn_error)?),
+            Some(pipe().map_err(spawn_error)?),
+        )
+    } else {
+        (None, None)
+    };
+    // The proceed pipe exists only for a gated launch.
+    let proceed = if gated {
+        Some(pipe().map_err(spawn_error)?)
+    } else {
+        None
+    };
+    // The terminal channel exists only for a terminal launch. The
+    // pseudoterminal itself is allocated inside the sandbox, from the
+    // `/dev/ptmx` the sandbox sees, so its replica is a node the command can
+    // name; only the primary crosses back.
+    let terminal_channel = if terminal.is_some() {
+        Some(seqpacket().map_err(spawn_error)?)
+    } else {
+        None
+    };
+    // The listener channel exists only where a seccomp filter's refusals are
+    // reported. The command stage makes the listener as it installs the
+    // filter, and the listener crosses back before the command runs.
+    #[cfg(feature = "hardening")]
+    let listener_channel = if plan.hardening.reported.is_some() {
+        Some(seqpacket().map_err(spawn_error)?)
+    } else {
+        None
+    };
+    #[cfg(not(feature = "hardening"))]
+    let listener_channel: Option<(OwnedFd, OwnedFd)> = None;
+
+    // One slot per mount op, where the setup keeps what an op mounted while it
+    // still needs it, allocated here because the child cannot allocate.
+    let mounts: Vec<child::MountSlot> = plan.ops.iter().map(|_| Default::default()).collect();
+
+    // SAFETY: the child-process branch only constructs a struct of references
+    // on its own stack and runs `child::stage_a`, which performs raw rustix
+    // syscalls over the data frozen above — no allocation, no locking, no
+    // libc — and never returns: every path ends in `execve` or `exit_group`.
+    match unsafe { sys::fork_with_pidfd() } {
+        Err(errno) => Err(spawn_error(errno)),
+        Ok(PidfdFork::Child) => sys::in_child(|| {
+            let context = child::Context {
+                plan,
+                argv: &argv,
+                envp: &envp,
+                uid_line: &uid_line,
+                gid_line: &gid_line,
+                report_fd: report_write.as_fd(),
+                status_fd: status_write.as_fd(),
+                control_fd: cage_sock.as_fd(),
+                null_fd: null.as_fd(),
+                capture_stdout_fd: stdout_pipe.as_ref().map(|(_, write)| write.as_fd()),
+                capture_stderr_fd: stderr_pipe.as_ref().map(|(_, write)| write.as_fd()),
+                proceed_fd: proceed.as_ref().map(|(read, _)| read.as_fd()),
+                map_gate_fd: map_gate.as_ref().map(|(_, stage)| stage.as_fd()),
+                stdin_fd: plan.stdin.caller_fd(),
+                stdout_fd: plan.stdout.caller_fd(),
+                stderr_fd: plan.stderr.caller_fd(),
+                terminal,
+                terminal_channel_fd: terminal_channel
+                    .as_ref()
+                    .map(|(_, sandbox)| sandbox.as_fd()),
+                listener_channel_fd: listener_channel
+                    .as_ref()
+                    .map(|(_, sandbox)| sandbox.as_fd()),
+                take_foreground: foreground.is_some(),
+                mounts: &mounts,
+                cgroup_procs_fd: cgroup_procs,
+                join,
+            };
+            child::stage_a(&context)
+        }),
+        Ok(PidfdFork::ParentOf(mut stage_a)) => {
+            // The pidfd the fork opened, kept off a standard number where a
+            // number above them is free; see `above_stdio`.
+            let _ = above_stdio(&mut stage_a.pidfd);
+            // Close the caller's copies of the sandbox-side ends: from here
+            // on, end-of-file on each read side means the sandbox's copies
+            // are gone.
+            drop(report_write);
+            drop(status_write);
+            drop(cage_sock);
+            drop(null);
+            let stdout = stdout_pipe.map(|(read, write)| {
+                drop(write);
+                read
+            });
+            let stderr = stderr_pipe.map(|(read, write)| {
+                drop(write);
+                read
+            });
+            let proceed_write = proceed.map(|(read, write)| {
+                drop(read);
+                write
+            });
+            let map_gate = map_gate.map(|(caller, stage)| {
+                drop(stage);
+                caller
+            });
+            let terminal = terminal_channel.map(|(caller, sandbox)| {
+                drop(sandbox);
+                caller
+            });
+            #[cfg(feature = "hardening")]
+            let listener = listener_channel.map(|(caller, sandbox)| {
+                drop(sandbox);
+                caller
+            });
+            Ok(ParentSide {
+                stage: stage_a,
+                host_sock,
+                report_read,
+                status_read,
+                stdout,
+                stderr,
+                proceed_write,
+                map_gate,
+                terminal,
+                #[cfg(feature = "hardening")]
+                listener,
+                foreground,
+            })
+        }
+    }
+}
+
+/// Receives the primary of the sandbox's pseudoterminal over the terminal
+/// channel.
+///
+/// `None` when the channel hung up without one: every process that could have
+/// sent it is gone, having failed first, and the report pipe says which step.
+fn receive_primary(channel: &OwnedFd) -> Result<Option<OwnedFd>, Error> {
+    receive_tagged(channel, TERMINAL_BYTE)
+}
+
+/// Receives the descriptor a channel of the launch's own carries on one
+/// message of the payload byte `tag`.
+///
+/// `None` when the channel hung up without one: every process that could have
+/// sent it is gone, having failed first, and the report pipe says which step.
+/// Anything but that one message is a broken protocol.
+pub(super) fn receive_tagged(channel: &OwnedFd, tag: u8) -> Result<Option<OwnedFd>, Error> {
+    let mut payload = [0u8; 1];
+    let (bytes, received) =
+        frame::recv_with_fd(channel.as_fd(), &mut payload).map_err(wait_syscall_error)?;
+    match (bytes, received) {
+        (0, _) => Ok(None),
+        (1, Some(mut received)) if payload[0] == tag => {
+            // Kept off a standard number where a number above them is free;
+            // see `above_stdio`.
+            let _ = above_stdio(&mut received);
+            Ok(Some(received))
+        }
+        _ => Err(wait_syscall_error(Errno::PROTO)),
+    }
+}
+
+/// Starts the thread that serves a reporting filter's listener, where `plan`'s
+/// refusals are reported, before the launch forks; see
+/// [`listener::prepare`].
+#[cfg(feature = "hardening")]
+fn prepare_listener(
+    plan: &LaunchPlan,
+) -> Result<(Option<listener::Awaiting>, Option<SeccompReports>), Error> {
+    match &plan.hardening.reported {
+        Some(reported) => {
+            let (awaiting, reports) =
+                listener::prepare(reported).map_err(|source| Error::Spawn { source })?;
+            Ok((Some(awaiting), Some(reports)))
+        }
+        None => Ok((None, None)),
+    }
+}
+
+/// Hands a waiting listener thread the caller's end of the listener channel the
+/// launch just made.
+#[cfg(feature = "hardening")]
+fn hand_listener(listening: Option<listener::Awaiting>, parent: &mut ParentSide) {
+    if let (Some(listening), Some(channel)) = (listening, parent.listener.take()) {
+        listening.hand(channel);
+    }
+}
+
+/// Establishes a range-mapped launch's identity map through its delegate.
+///
+/// A no-op for the single-identity tier, which carries no gate. For a range
+/// tier, [`drive_map_gate`] waits for stage A's ready byte (sent once it has
+/// unshared and swept), applies the resolved map against stage A's pid, and
+/// releases the stage with the go byte.
+///
+/// Anything short of that ends stage A through [`abandon_gated_child`]. If
+/// stage A exited before signalling ready, the report pipe holds the true cause
+/// and is read for it. If the delegate failed, its own error is returned: the
+/// delegate ran caller-side, so the better diagnostic is already in hand.
+/// Either way stage A had not forked anything yet, so nothing else of the
+/// launch exists.
+///
+/// The wait for the ready byte has no deadline, deliberately, like the launch's
+/// other reads of its own stages: [`read_report`] and [`receive_supervisor`].
+/// Every end they wait on belongs to a process this launch created, which sends
+/// what is awaited or exits, and its exit closes the end. Only a stage blocked
+/// in the kernel holds one open, a mount against an unresponsive server for
+/// instance, and the launch then waits as long as that mount does.
+fn establish_identity_map(plan: &LaunchPlan, parent: &ParentSide) -> Result<(), Error> {
+    let Some(gate) = &parent.map_gate else {
+        return Ok(());
+    };
+    let IdentityPlan::Ranged { mapper, map } = &plan.identity else {
+        // fork_launch creates the gate only for a ranged plan.
+        return Ok(());
+    };
+
+    // The map is written against stage A: the process that unshared, so the
+    // process whose /proc map files name the new namespace.
+    let failure = match drive_map_gate(gate.as_fd(), parent.stage.pid(), mapper.as_ref(), map) {
+        Ok(Gated::Released) => return Ok(()),
+        failure => failure,
+    };
+    // Stage A is gone, or blocked at the gate in an unmapped namespace, and in
+    // neither case has it forked anything. A record it wrote before it exited
+    // stays in the report pipe.
+    abandon_gated_child(&parent.stage);
+    Err(match failure {
+        // Stage A exited before reaching the gate, the one way it ends one
+        // without a ready byte, since it reports through the report pipe and
+        // never on the gate. The pipe holds the step that failed, and no
+        // target, since nothing that creates one had been forked.
+        Ok(_) => match read_report(&parent.report_read, &mut Vec::new(), 0) {
+            Ok(Report::SetupFailed {
+                step,
+                errno,
+                detail,
+            }) => setup_error(step, errno, detail, Labels::of(plan)),
+            Ok(Report::ExecSucceeded | Report::Held) => Error::SupervisorLost,
+            Err(err) => err,
+        },
+        Err(GateFailure::Io(errno)) => wait_syscall_error(errno),
+        // The delegate's error supersedes stage A's report record.
+        Err(GateFailure::Map(err)) => Error::IdentityMap(err),
+    })
+}
+
+/// Ends a launch this side is giving up on: kills the supervisor and the launch
+/// stage, reaps the stage, and waits for the supervisor to exit.
+///
+/// With a PID namespace the supervisor is the init, whose exit takes every
+/// process of the sandbox with it; without one it is the command process. Once
+/// this returns, the targets the setup reported creating are bound by no
+/// process of this launch, which is what lets the caller remove them.
+fn abort_launch(stage: &Forked, supervisor: &OwnedFd) {
+    let _ = process::pidfd_send_signal(supervisor, Signal::KILL);
+    stage.kill();
+    let _ = stage.reap();
+    let _ = await_exit(supervisor.as_fd());
+}
+
+/// Launches the sandbox and blocks until the command is executing.
+///
+/// Returns once the report pipe settles: end-of-file means every setup step
+/// succeeded and `execve` replaced the command process's image, and a failure
+/// record means a step failed and is returned as the typed error. A terminal
+/// launch returns the caller's end of the pseudoterminal beside the launched
+/// sandbox; every other launch returns `None` for it.
+///
+/// `created` receives the file-bind targets the setup reported creating. After
+/// success they are the running sandbox's, free once its supervisor has exited.
+/// After an error it holds them only where the supervisor is known to have
+/// exited, so what it holds then is free at once: a launch whose supervisor was
+/// never published may have left a process running that this side cannot name,
+/// and one whose init's pidfd did not arrive has an end this side cannot wait
+/// for, and the targets of either are left where they are.
+///
+/// `join` names the process holding a running sandbox's namespaces, where the
+/// launch is a further command joining it; see [`fork_launch`]. The launch
+/// stage then supervises the command from outside, as it does without a PID
+/// namespace, and the handle anchors on the command.
+pub(crate) fn spawn(
+    plan: &LaunchPlan,
+    observe: bool,
+    terminal: Option<&Terminal>,
+    cgroup_procs: Option<BorrowedFd<'_>>,
+    join: Option<JoinTarget<'_>>,
+    progress: &mut dyn FnMut(Progress),
+    created: &mut Vec<CreatedTarget>,
+) -> Result<(Launched, Option<OwnedFd>), Error> {
+    progress(Progress::Launching);
+    #[cfg(feature = "hardening")]
+    let (listening, seccomp_reports) = prepare_listener(plan)?;
+    let mut parent = fork_launch(plan, observe, false, terminal, cgroup_procs, join)?;
+    #[cfg(feature = "hardening")]
+    hand_listener(listening, &mut parent);
+    // A range map is established before the supervisor is published, so a
+    // published sandbox always has a fully mapped user namespace.
+    establish_identity_map(plan, &parent)?;
+    let received = receive_supervisor(&parent.host_sock);
+    if let Ok(publication) = &received
+        && let Some(foreground) = &mut parent.foreground
+    {
+        foreground.lent_to(publication.pid());
+    }
+    if let Ok(Publication::Received(..)) = &received {
+        progress(Progress::Supervised);
+    }
+    let report = read_report(&parent.report_read, created, plan.ops.len());
+
+    match (report, received) {
+        // The command is running and the supervisor is published. A terminal
+        // launch's primary was sent before the command was forked, so it is
+        // already waiting on the channel.
+        (Ok(Report::ExecSucceeded), Ok(Publication::Received(pidfd, pid))) => {
+            let primary = match &parent.terminal {
+                Some(channel) => match receive_primary(channel) {
+                    Ok(Some(primary)) => Some(primary),
+                    // The command runs on a terminal nobody holds. That is a
+                    // defect in this library rather than a state to hand out,
+                    // so the sandbox is torn down with it.
+                    outcome => {
+                        abort_launch(&parent.stage, &pidfd);
+                        return Err(match outcome {
+                            Err(err) => err,
+                            _ => wait_syscall_error(Errno::PROTO),
+                        });
+                    }
+                },
+                None => None,
+            };
+            progress(Progress::Executing);
+            Ok((
+                Launched {
+                    pidfd,
+                    pid,
+                    control: parent.host_sock,
+                    status: parent.status_read,
+                    stdout: parent.stdout,
+                    stderr: parent.stderr,
+                    reap: reap_after(plan.pid_namespace && join.is_none(), parent.stage),
+                    foreground: parent.foreground,
+                    #[cfg(feature = "hardening")]
+                    seccomp_reports,
+                },
+                primary,
+            ))
+        }
+        // A setup step failed. Every stage at or below the failure has
+        // exited, and a supervisor above it exits as soon as it observes the
+        // exit, so the launch stage is reapable and the supervisor's exit is
+        // near.
+        (
+            Ok(Report::SetupFailed {
+                step,
+                errno,
+                detail,
+            }),
+            received,
+        ) => {
+            match &received {
+                Ok(Publication::Received(pidfd, _)) => {
+                    let _ = parent.stage.reap();
+                    let _ = await_exit(pidfd.as_fd());
+                }
+                // A supervisor this process cannot wait for is asked to end
+                // too, in case it has not observed the failure yet.
+                Ok(Publication::Unreceived(_)) => {
+                    end_unreceived(&parent.stage, &parent.host_sock, plan, created);
+                }
+                // Unpublished, the supervisor is the launch stage's to have
+                // ended, which it does before reporting its own failure, so
+                // every process of the launch is gone.
+                Err(_) => {
+                    parent.stage.kill();
+                    let _ = parent.stage.reap();
+                }
+            }
+            Err(setup_error(step, errno, detail, Labels::of(plan)))
+        }
+        // The report pipe reached end-of-file, so every setup step succeeded,
+        // but the supervisor is not in hand. Either the launch stage exited
+        // before sending it, leaving whatever it forked to run on, or this
+        // process could not receive it, and the launch is ended.
+        (Ok(Report::ExecSucceeded), received) => {
+            give_up(&parent.stage, &parent.host_sock, &received, plan, created);
+            Err(match received {
+                Err(err) => err,
+                Ok(_) => Error::SupervisorUnreceived,
+            })
+        }
+        // An ungated launch holds no command at a gate, so a held record is a
+        // broken protocol, as an unreadable report is. Unsupervisable; tear the
+        // launch down rather than leave it running blind.
+        (Ok(Report::Held), received) => {
+            give_up(&parent.stage, &parent.host_sock, &received, plan, created);
+            Err(wait_syscall_error(Errno::PROTO))
+        }
+        (Err(err), received) => {
+            give_up(&parent.stage, &parent.host_sock, &received, plan, created);
+            Err(err)
+        }
+    }
+}
+
+/// Tears down a launch that will not be handed out, keeping in `created` only
+/// what is free once it is gone.
+///
+/// With the supervisor's pidfd in hand, [`abort_launch`] ends the whole launch.
+/// With only the control socket, [`end_unreceived`] does. With neither, only
+/// the launch stage can be reached, and a process it forked may run on.
+///
+/// A gated launch's caller drops its proceed pipe first, so that a command held
+/// at the gate is released into failing rather than left waiting there.
+fn give_up(
+    stage: &Forked,
+    control: &OwnedFd,
+    received: &Result<Publication, Error>,
+    plan: &LaunchPlan,
+    created: &mut Vec<CreatedTarget>,
+) {
+    match received {
+        Ok(Publication::Received(pidfd, _)) => abort_launch(stage, pidfd),
+        Ok(Publication::Unreceived(_)) => end_unreceived(stage, control, plan, created),
+        Err(_) => {
+            stage.kill();
+            let _ = stage.reap();
+            created.clear();
+        }
+    }
+}
+
+/// Ends a launch whose supervisor was published but whose pidfd this process
+/// could not receive, keeping in `created` only what is free once it returns.
+///
+/// The supervisor runs and supervises, and the control socket is the one
+/// channel to it left, so [`CONTROL_END`] asks it to end
+/// the sandbox, as a hangup does under
+/// [`stop_with_caller`](crate::CageBuilder::stop_with_caller). The init exits,
+/// and its exit ends every process of the namespace. Without a PID namespace
+/// the supervisor is the launch stage itself, which kills the command,
+/// collects it and exits, and so is not killed here: killed, it would leave
+/// the command running with no supervisor at all. A supervisor still busy
+/// with the launch acts on the request once it supervises, and a gated
+/// command reaches that point only once its proceed pipe has closed, which is
+/// why the gated caller drops it first.
+///
+/// The launch stage is then reaped. Without a PID namespace that is the
+/// supervisor's exit, so every target is free; with one, the init's exit
+/// cannot be awaited without its pidfd, and the targets are left where they
+/// are.
+fn end_unreceived(
+    stage: &Forked,
+    control: &OwnedFd,
+    plan: &LaunchPlan,
+    created: &mut Vec<CreatedTarget>,
+) {
+    // A supervisor already gone answers `EPIPE`, which ends nothing more.
+    let _ = rustix::net::send(control, &[CONTROL_END], SendFlags::NOSIGNAL);
+    let _ = stage.reap();
+    if plan.pid_namespace {
+        created.clear();
+    }
+}
+
+/// A launched sandbox held at the gate before `execve`, the seam at which a
+/// caller attaches a userspace network stack to the sandbox's network
+/// namespace.
+///
+/// Every setup step is behind the command, and the supervisor is published, so
+/// [`netns_pid`] is a live process and a valid target for `/proc/<pid>/ns/net`;
+/// the command has not yet run. [`proceed`] releases it, and dropping the
+/// handle without proceeding tears the launch down through [`abandon`].
+///
+/// [`netns_pid`]: PendingLaunch::netns_pid
+/// [`proceed`]: PendingLaunch::proceed
+/// [`abandon`]: PendingLaunch::abandon
+pub(crate) struct PendingLaunch {
+    /// The launch stage, reaped at proceed or abandon.
+    stage: Forked,
+    /// Pidfd of the supervisor: the kill handle, and the process whose
+    /// network namespace a stack attaches to.
+    pidfd: OwnedFd,
+    /// The supervisor's host pid, in every sandbox namespace.
+    pid: u32,
+    /// Caller end of the control socket.
+    host_sock: OwnedFd,
+    /// Read end of the report pipe, read again once the command is released.
+    report_read: OwnedFd,
+    /// Read end of the status pipe.
+    status_read: OwnedFd,
+    /// Read end of the captured standard output, when observing.
+    stdout: Option<OwnedFd>,
+    /// Read end of the captured standard error, when observing.
+    stderr: Option<OwnedFd>,
+    /// Write end of the proceed pipe: a write releases the command.
+    proceed_write: OwnedFd,
+    /// Whether the sandbox has its own PID namespace, deciding the reap.
+    pid_namespace: bool,
+    /// The network the sandbox was built with, which decides whether it has a
+    /// network namespace of its own and a loopback up in it.
+    network: Network,
+    /// The caller's terminal, where the launch lent the sandbox its
+    /// foreground. Handed to the running handle at proceed, and handed back
+    /// when the launch fails or is abandoned.
+    foreground: Option<Foreground>,
+    /// The mount labels, for naming a setup step that fails after release.
+    op_labels: Vec<String>,
+    /// The command label, for naming an exec step that fails after release.
+    exec_label: String,
+    /// The resource-limit labels, for naming an rlimit step that fails after
+    /// release.
+    rlimit_labels: Vec<String>,
+    /// The Landlock rule labels, for naming a rule the command stage fails to
+    /// add after release.
+    #[cfg(feature = "hardening")]
+    landlock_labels: Vec<String>,
+    /// The handled mask of the launch's Landlock network grants, zero where it
+    /// has none, for a network stack attaching to it to check against the
+    /// kernel.
+    #[cfg(all(feature = "hardening", feature = "netstack"))]
+    landlock_net_handled: u64,
+    /// The receiving end of the seccomp filter's reports, where they are made:
+    /// the listener thread waits for the listener the command stage sends once
+    /// it is released.
+    #[cfg(feature = "hardening")]
+    seccomp_reports: Option<SeccompReports>,
+}
+
+/// Launches the sandbox but holds the command at the gate before `execve`,
+/// returning once the command is there.
+///
+/// The command says it is held only with every step ahead of the gate behind
+/// it: the sandbox's namespaces and mounts are in place, and a terminal's
+/// primary is sent. A setup failure before that (a denied `unshare`, a refused
+/// mount) surfaces here as the typed error; one after it (the command's nested
+/// user namespace, the identity switch, the hardening, the exec) is deferred to
+/// [`PendingLaunch::proceed`], where the report is read again.
+///
+/// With a PID namespace the init supervises the held command, except under a
+/// range map. There the init is the delegate for the command's nested identity
+/// map, and waits at that map's gate, which the command reaches only once it
+/// is released; it supervises from then on.
+///
+/// `created` as for [`spawn`]. Every target is reported before the command is
+/// held, so a pending launch has them all.
+pub(crate) fn spawn_pending(
+    plan: &LaunchPlan,
+    observe: bool,
+    terminal: Option<&Terminal>,
+    cgroup_procs: Option<BorrowedFd<'_>>,
+    progress: &mut dyn FnMut(Progress),
+    created: &mut Vec<CreatedTarget>,
+) -> Result<(PendingLaunch, Option<OwnedFd>), Error> {
+    progress(Progress::Launching);
+    #[cfg(feature = "hardening")]
+    let (listening, seccomp_reports) = prepare_listener(plan)?;
+    let mut parent = fork_launch(plan, observe, true, terminal, cgroup_procs, None)?;
+    #[cfg(feature = "hardening")]
+    hand_listener(listening, &mut parent);
+    // The map precedes the supervisor's publication, so by the time the
+    // caller holds a Pending, /proc/<pid>/ns/user is fully mapped — the
+    // ordering the network stack's helper relies on when it enters the
+    // namespace.
+    establish_identity_map(plan, &parent)?;
+    let proceed_write = parent
+        .proceed_write
+        .take()
+        .expect("a gated launch carries a proceed pipe");
+
+    let (pidfd, pid) = match receive_supervisor(&parent.host_sock) {
+        Ok(Publication::Received(pidfd, pid)) => (pidfd, pid),
+        // Not in hand. The record says why where a setup step failed, and the
+        // launch is torn down either way. The proceed pipe goes first, so a
+        // command held at its gate, or on its way there, fails at it rather
+        // than waiting on a pipe whose only write end is this function's.
+        received => {
+            drop(proceed_write);
+            if let Ok(publication) = &received
+                && let Some(foreground) = &mut parent.foreground
+            {
+                foreground.lent_to(publication.pid());
+            }
+            let failed = match read_report(&parent.report_read, created, plan.ops.len()) {
+                Ok(Report::SetupFailed {
+                    step,
+                    errno,
+                    detail,
+                }) => Some(setup_error(step, errno, detail, Labels::of(plan))),
+                _ => None,
+            };
+            match &received {
+                // The supervisor was never published because a setup step
+                // failed before the command was forked, or because the launch
+                // stage failed to publish it and ended what it had forked
+                // before saying so. Every process of the launch is gone, and
+                // with them whatever held its targets.
+                Err(_) if failed.is_some() => {
+                    parent.stage.kill();
+                    let _ = parent.stage.reap();
+                }
+                _ => give_up(&parent.stage, &parent.host_sock, &received, plan, created),
+            }
+            return Err(match (failed, received) {
+                (Some(err), _) | (None, Err(err)) => err,
+                (None, Ok(_)) => Error::SupervisorUnreceived,
+            });
+        }
+    };
+    if let Some(foreground) = &mut parent.foreground {
+        foreground.lent_to(pid);
+    }
+    progress(Progress::Supervised);
+
+    match read_report(&parent.report_read, created, plan.ops.len()) {
+        Ok(Report::Held) => {}
+        // With the proceed pipe still open no command has been released, so a
+        // failure is a step before the gate, and the supervisor exits on it.
+        Ok(Report::SetupFailed {
+            step,
+            errno,
+            detail,
+        }) => {
+            let _ = parent.stage.reap();
+            let _ = await_exit(pidfd.as_fd());
+            return Err(setup_error(step, errno, detail, Labels::of(plan)));
+        }
+        // Every process of the launch let go of the report without a word: the
+        // command never reached its gate, and nothing says why.
+        Ok(Report::ExecSucceeded) => {
+            abort_launch(&parent.stage, &pidfd);
+            return Err(Error::SupervisorLost);
+        }
+        Err(err) => {
+            abort_launch(&parent.stage, &pidfd);
+            return Err(err);
+        }
+    }
+
+    // The primary was sent before the command reached its gate, so a held
+    // launch's is already waiting on the channel. Nothing writes to the
+    // terminal while the launch is held, and the caller attaches its network
+    // stack and proceeds with the primary already in hand.
+    let primary = match &parent.terminal {
+        Some(channel) => match receive_primary(channel) {
+            Ok(Some(primary)) => Some(primary),
+            outcome => {
+                abort_launch(&parent.stage, &pidfd);
+                return Err(match outcome {
+                    Err(err) => err,
+                    _ => wait_syscall_error(Errno::PROTO),
+                });
+            }
+        },
+        None => None,
+    };
+    Ok((
+        PendingLaunch {
+            stage: parent.stage,
+            pidfd,
+            pid,
+            host_sock: parent.host_sock,
+            report_read: parent.report_read,
+            status_read: parent.status_read,
+            stdout: parent.stdout,
+            stderr: parent.stderr,
+            proceed_write,
+            pid_namespace: plan.pid_namespace,
+            network: plan.network,
+            foreground: parent.foreground,
+            op_labels: plan.op_labels.clone(),
+            exec_label: plan.exec_label.clone(),
+            rlimit_labels: plan.rlimit_labels.clone(),
+            #[cfg(feature = "hardening")]
+            landlock_labels: plan.hardening.landlock_labels.clone(),
+            #[cfg(all(feature = "hardening", feature = "netstack"))]
+            landlock_net_handled: plan.hardening.landlock_net_handled,
+            #[cfg(feature = "hardening")]
+            seccomp_reports,
+        },
+        primary,
+    ))
+}
+
+impl PendingLaunch {
+    /// The supervisor's host pid: a process in the sandbox's network
+    /// namespace, the target for `/proc/<pid>/ns/net`.
+    pub(crate) fn netns_pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// The network the sandbox was built with.
+    pub(crate) fn network(&self) -> Network {
+        self.network
+    }
+
+    /// The handled mask of the launch's Landlock network grants, zero where it
+    /// has none.
+    #[cfg(all(feature = "hardening", feature = "netstack"))]
+    pub(crate) fn landlock_net_handled(&self) -> u64 {
+        self.landlock_net_handled
+    }
+
+    /// The supervisor's pidfd.
+    pub(crate) fn supervisor(&self) -> BorrowedFd<'_> {
+        self.pidfd.as_fd()
+    }
+
+    /// Releases the gated command and blocks until it is executing, returning
+    /// the launched sandbox or the typed setup error.
+    ///
+    /// Once this returns an error, the supervisor has exited.
+    pub(crate) fn proceed(self, progress: &mut dyn FnMut(Progress)) -> Result<Launched, Error> {
+        // Release the command: any byte is the go signal. A failed write means
+        // the command process is already gone; the report read below reports
+        // the true outcome.
+        let _ = frame::retry_on_intr!(rustix::io::write(&self.proceed_write, &[PROCEED_BYTE]));
+        drop(self.proceed_write);
+
+        // Every created target was reported before the command was held, so a
+        // record naming one now is a broken protocol.
+        match read_report(&self.report_read, &mut Vec::new(), 0) {
+            Ok(Report::ExecSucceeded) => {
+                progress(Progress::Executing);
+                Ok(Launched {
+                    pidfd: self.pidfd,
+                    pid: self.pid,
+                    control: self.host_sock,
+                    status: self.status_read,
+                    stdout: self.stdout,
+                    stderr: self.stderr,
+                    reap: reap_after(self.pid_namespace, self.stage),
+                    foreground: self.foreground,
+                    #[cfg(feature = "hardening")]
+                    seccomp_reports: self.seccomp_reports,
+                })
+            }
+            Ok(Report::SetupFailed {
+                step,
+                errno,
+                detail,
+            }) => {
+                let _ = self.stage.reap();
+                let _ = await_exit(self.pidfd.as_fd());
+                // Assembled field by field rather than from `&self`: the
+                // proceed pipe was moved out of `self` above, so `self` as a
+                // whole can no longer be borrowed — which is what a helper
+                // taking `&self` would need. `Labels::of` does not apply
+                // either; it reads a plan, and this side holds only the labels
+                // the plan was built with.
+                Err(setup_error(
+                    step,
+                    errno,
+                    detail,
+                    Labels {
+                        ops: &self.op_labels,
+                        exec: &self.exec_label,
+                        rlimits: &self.rlimit_labels,
+                        // The cgroup is joined before the launch is held, so
+                        // no step after release names it.
+                        cgroup_parent: None,
+                        #[cfg(feature = "hardening")]
+                        landlock: &self.landlock_labels,
+                    },
+                ))
+            }
+            Ok(Report::Held) => {
+                abort_launch(&self.stage, &self.pidfd);
+                Err(wait_syscall_error(Errno::PROTO))
+            }
+            Err(err) => {
+                abort_launch(&self.stage, &self.pidfd);
+                Err(err)
+            }
+        }
+    }
+
+    /// Tears the pending launch down: kills the supervisor, reaps the launch
+    /// stage, and waits for the supervisor to exit. The gated command ends with
+    /// its supervisor — with a PID namespace the kernel tears the namespace
+    /// down, and without one the supervisor pidfd is the command process
+    /// itself.
+    pub(crate) fn abandon(self) {
+        abort_launch(&self.stage, &self.pidfd);
+    }
+}
+
+/// What the launch stage's publication of the supervisor delivered to this
+/// process.
+enum Publication {
+    /// The supervisor's pidfd and its host pid.
+    Received(OwnedFd, u32),
+    /// The supervisor's host pid alone. The stage published the supervisor,
+    /// which runs and supervises, but its pidfd did not arrive: the kernel
+    /// installs a descriptor passed over a socket only where the receiver has
+    /// a number free for it under `RLIMIT_NOFILE` and the system's file limit,
+    /// and where no security module refuses it, and otherwise delivers the
+    /// message without it. The control socket is then the one way left to
+    /// reach the supervisor; see [`end_unreceived`].
+    Unreceived(u32),
+}
+
+impl Publication {
+    /// The supervisor's host pid.
+    fn pid(&self) -> u32 {
+        match self {
+            Publication::Received(_, pid) | Publication::Unreceived(pid) => *pid,
+        }
+    }
+}
+
+/// Receives the supervisor's pidfd and host pid from the launch stage.
+///
+/// The stage sends one seqpacket message: the pid as four little-endian
+/// bytes, with the pidfd attached as `SCM_RIGHTS` ancillary data. A closed
+/// socket without the message means the stage exited before publishing, and
+/// is [`Error::SupervisorLost`]. A whole message without the pidfd means the
+/// stage published it and this process could not receive it, which is
+/// [`Publication::Unreceived`].
+fn receive_supervisor(sock: &OwnedFd) -> Result<Publication, Error> {
+    let mut payload = [0u8; 4];
+    let (bytes, pidfd) =
+        frame::recv_with_fd(sock.as_fd(), &mut payload).map_err(wait_syscall_error)?;
+    if bytes != payload.len() {
+        // A short message means the stage died before publishing the
+        // supervisor. A descriptor a truncated message still carried is
+        // dropped with it here.
+        return Err(Error::SupervisorLost);
+    }
+    let pid = u32::from_le_bytes(payload);
+    Ok(match pidfd {
+        Some(mut pidfd) => {
+            // Kept off a standard number where a number above them is free;
+            // see `above_stdio`.
+            let _ = above_stdio(&mut pidfd);
+            Publication::Received(pidfd, pid)
+        }
+        None => Publication::Unreceived(pid),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    #[test]
+    fn a_directory_is_refused_on_every_stream_that_hands_one_over() {
+        let dir = crate::scratch::Scratch::new("stream-directory");
+        let directory = || -> OwnedFd {
+            std::fs::File::open(&*dir)
+                .expect("the scratch directory opens")
+                .into()
+        };
+        let file = || -> OwnedFd {
+            let path = dir.join("file");
+            std::fs::write(&path, b"").expect("the scratch file is writable");
+            std::fs::File::open(path)
+                .expect("the scratch file opens")
+                .into()
+        };
+
+        // Inherited, the caller's own descriptor at the stream's number is what
+        // the command receives; supplied, the descriptor given.
+        let own = directory();
+        assert!(matches!(
+            refuse_directory("standard input", &StdioPlan::Inherit, own.as_fd()),
+            Err(Error::StreamIsDirectory {
+                stream: "standard input"
+            })
+        ));
+        let supplied = StdioPlan::Fd(Arc::new(directory()));
+        let unrelated = file();
+        assert!(matches!(
+            refuse_directory("standard output", &supplied, unrelated.as_fd()),
+            Err(Error::StreamIsDirectory {
+                stream: "standard output"
+            })
+        ));
+
+        // A null stream hands nothing over, whatever the caller holds, and a
+        // file is a stream like any other.
+        assert!(refuse_directory("standard error", &StdioPlan::Null, own.as_fd()).is_ok());
+        assert!(refuse_directory("standard input", &StdioPlan::Inherit, unrelated.as_fd()).is_ok());
+        let file = StdioPlan::Fd(Arc::new(file()));
+        assert!(refuse_directory("standard error", &file, own.as_fd()).is_ok());
+    }
+}

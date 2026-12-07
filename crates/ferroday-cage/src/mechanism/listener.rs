@@ -146,7 +146,7 @@ pub(crate) fn prepare(
                 return;
             };
             let Ok(Some(listener)) =
-                super::receive_tagged(&channel, super::protocol::LISTENER_BYTE)
+                super::launch::receive_tagged(&channel, super::protocol::LISTENER_BYTE)
             else {
                 return;
             };
