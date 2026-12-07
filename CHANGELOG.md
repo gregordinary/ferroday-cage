@@ -1077,6 +1077,10 @@ consumer upgrading can skip it.
   `own_cgroup` answered `None`, and `fcage --host-report` named no cgroup, every
   restriction with a cgroup was refused with `CgroupReach::MountTableUnread`,
   and a refused procfs mount was reported without the mounts covering it.
+- `host::own_cgroup` finds a cgroup whose name is not UTF-8, as the owner of
+  a delegated cgroup can name one. `/proc/self/cgroup` was read as text, so in
+  such a cgroup `own_cgroup` answered `None`, and `fcage --host-report` named
+  no cgroup.
 
 ### Internal
 

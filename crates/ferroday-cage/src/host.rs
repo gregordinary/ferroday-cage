@@ -468,7 +468,7 @@ pub fn cgroup_blocker(
 /// [`CageBuilder::cgroup_parent`]: crate::CageBuilder::cgroup_parent
 /// [`CgroupRefusal::ParentHoldsProcesses`]: crate::CgroupRefusal::ParentHoldsProcesses
 pub fn own_cgroup() -> Option<PathBuf> {
-    let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    let membership = std::fs::read("/proc/self/cgroup").ok()?;
     let mountinfo = mount_table()?;
     cgroup_directory(&membership, &mountinfo)
 }
@@ -476,13 +476,20 @@ pub fn own_cgroup() -> Option<PathBuf> {
 /// Where the cgroup `membership`, a `/proc/self/cgroup`, names in the cgroup
 /// v2 hierarchy lies in `mountinfo`, a `/proc/self/mountinfo` table: beneath
 /// the first cgroup v2 mount whose root holds it.
-fn cgroup_directory(membership: &str, mountinfo: &[u8]) -> Option<PathBuf> {
+///
+/// Both are read as bytes. A cgroup is named by whoever creates it, the owner
+/// of a delegated one among them, and the kernel writes its path into
+/// `membership` as it stands, so a name that is not UTF-8 is a name like any
+/// other.
+fn cgroup_directory(membership: &[u8], mountinfo: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+
     // The unified hierarchy's line has hierarchy id 0 and no controller list.
-    let own = Path::new(
+    let own = Path::new(std::ffi::OsStr::from_bytes(
         membership
-            .lines()
-            .find_map(|line| line.strip_prefix("0::"))?,
-    );
+            .split(|&byte| byte == b'\n')
+            .find_map(|line| line.strip_prefix(b"0::"))?,
+    ));
     cgroup2_mounts(mountinfo).find_map(|entry| {
         let beneath = own.strip_prefix(&entry.root).ok()?;
         Some(match beneath.as_os_str().is_empty() {
@@ -1328,7 +1335,9 @@ mod tests {
     fn a_process_s_cgroup_lies_beneath_the_cgroup2_mount_that_holds_it() {
         let table = "24 30 0:22 / /sys rw,nosuid - sysfs sysfs rw\n\
                      31 24 0:27 / /sys/fs/cgroup rw,nosuid shared:9 - cgroup2 cgroup2 rw\n";
-        let at = |membership: &str, table: &str| cgroup_directory(membership, table.as_bytes());
+        let at = |membership: &str, table: &str| {
+            cgroup_directory(membership.as_bytes(), table.as_bytes())
+        };
         assert_eq!(
             at("0::/user.slice/run-r1.scope\n", table),
             Some(PathBuf::from("/sys/fs/cgroup/user.slice/run-r1.scope"))
@@ -1368,7 +1377,7 @@ mod tests {
             .collect();
         assert_eq!(cgroup2, [PathBuf::from("/sys/fs/cgroup")]);
         assert_eq!(
-            cgroup_directory("0::/user.slice/run-r1.scope\n", UNREADABLE_AS_TEXT),
+            cgroup_directory(b"0::/user.slice/run-r1.scope\n", UNREADABLE_AS_TEXT),
             Some(PathBuf::from("/sys/fs/cgroup/user.slice/run-r1.scope"))
         );
         assert_eq!(
@@ -1388,6 +1397,24 @@ mod tests {
             Path::new(std::ffi::OsStr::from_bytes(b"/mnt/\xfe x"))
         );
         assert_eq!(fuse.fstype, b"fuse.\xfd");
+    }
+
+    #[test]
+    fn a_cgroup_whose_name_is_not_utf8_lies_beneath_its_mount() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let table = b"31 24 0:27 / /sys/fs/cgroup rw,nosuid shared:9 - cgroup2 cgroup2 rw\n";
+        assert_eq!(
+            cgroup_directory(b"0::/user.slice/not-utf8-\xff/leaf\n", table),
+            Some(PathBuf::from(std::ffi::OsStr::from_bytes(
+                b"/sys/fs/cgroup/user.slice/not-utf8-\xff/leaf"
+            )))
+        );
+        // A v1 hierarchy's line that is not UTF-8 is passed over like another.
+        assert_eq!(
+            cgroup_directory(b"1:name=\xfe:/x\n0::/a\n", table),
+            Some(PathBuf::from("/sys/fs/cgroup/a"))
+        );
     }
 
     #[test]

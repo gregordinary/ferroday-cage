@@ -1543,3 +1543,51 @@ fn probe_mount_table() {
     }
     println!("table done");
 }
+
+/// Set, in a rerun of [`probe_own_cgroup`], to the cgroup the probe moves
+/// itself into before it asks [`host::own_cgroup`] where it runs.
+const OWN_CGROUP_PROBE: &str = "FERRODAY_CAGE_TEST_OWN_CGROUP";
+
+/// [`host::own_cgroup`] finds a cgroup whose name is not UTF-8, which
+/// `/proc/self/cgroup` writes as it stands. A cgroup is named by whoever
+/// creates it, so a delegated cgroup's owner can name one so.
+#[test]
+fn a_cgroup_whose_name_is_not_utf8_is_found() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let Some(parent) = delegated() else {
+        return;
+    };
+    let cgroup = parent.join(OsStr::from_bytes(b"fcage-test-not-utf8-\xff"));
+    std::fs::create_dir(&cgroup).expect("the delegated cgroup takes a child");
+    let output = common::run_bounded(
+        common::rerun("probe_own_cgroup").env(OWN_CGROUP_PROBE, &cgroup),
+        Duration::from_secs(30),
+    );
+    remove_once_empty(&cgroup, Duration::from_secs(10));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("own found"),
+        "{:?}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// The probe [`a_cgroup_whose_name_is_not_utf8_is_found`] reruns: moves into
+/// the cgroup [`OWN_CGROUP_PROBE`] names, then reports whether
+/// [`host::own_cgroup`] names it.
+#[test]
+fn probe_own_cgroup() {
+    let Some(cgroup) = std::env::var_os(OWN_CGROUP_PROBE).map(PathBuf::from) else {
+        return;
+    };
+    // The harness has begun a line of its own naming the test.
+    println!();
+    std::fs::write(cgroup.join("cgroup.procs"), "0").expect("the probe moves into the cgroup");
+    match host::own_cgroup() {
+        Some(own) if own == cgroup => println!("own found"),
+        other => println!("own {other:?}"),
+    }
+}
