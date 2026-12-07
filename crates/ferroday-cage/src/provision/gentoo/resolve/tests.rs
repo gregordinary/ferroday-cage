@@ -1,6 +1,6 @@
 use super::refusal::Conflict;
 use super::*;
-use crate::provision::gentoo::plan::Plan;
+use crate::provision::gentoo::plan::{Plan, PlannedPackage};
 use crate::provision::gentoo::{atom, index};
 
 /// The fixture archive every test below resolves against.
