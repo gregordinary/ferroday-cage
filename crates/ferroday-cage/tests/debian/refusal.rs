@@ -110,7 +110,7 @@ fn the_unsigned_path_is_refused_without_trust_unsigned() {
 }
 
 #[test]
-fn hermetic_rejects_an_escaping_deb_entry() {
+fn rejects_an_escaping_deb_entry() {
     // A package whose data.tar tries to write outside the root is refused by
     // the hardened extractor, and nothing is published.
     let dir = common::scratch_dir("debian-hostile");
@@ -139,7 +139,7 @@ fn hermetic_rejects_an_escaping_deb_entry() {
 }
 
 #[test]
-fn hermetic_rejects_a_digest_mismatch() {
+fn rejects_a_digest_mismatch() {
     // The index records a digest; a package whose bytes do not match it is
     // rejected rather than installed.
     let dir = common::scratch_dir("debian-mismatch");
@@ -182,7 +182,7 @@ fn hermetic_rejects_a_digest_mismatch() {
 }
 
 #[test]
-fn hermetic_stops_a_package_at_the_size_the_index_recorded() {
+fn stops_a_package_at_the_size_the_index_recorded() {
     // The index records what the package weighs, so a mirror serving more is
     // serving something else. The download stops at that bound rather than
     // spending disk on the whole of it and discovering the substitution at the

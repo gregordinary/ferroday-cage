@@ -10,7 +10,7 @@ use super::common::deb_repo::{Pkg, Tar, deb, write_repo};
 use crate::{Watching, at_version, common, payload};
 
 #[test]
-fn hermetic_resolve_layer_omits_the_base_packages() {
+fn resolve_layer_omits_the_base_packages() {
     // A layered resolution treats the base's configured set as satisfied and
     // returns only the increment. The base's dpkg status lists `base` and
     // `libdep` installed; resolving an include that depends on `libdep` yields
@@ -96,7 +96,7 @@ fn hermetic_resolve_layer_omits_the_base_packages() {
 }
 
 #[test]
-fn hermetic_resolve_layer_requires_a_configured_base() {
+fn resolve_layer_requires_a_configured_base() {
     // A base layer that is not a configured bootstrap — no status database, or an
     // empty one from an extract-only tree — is refused rather than treated as an
     // empty base, which would draw the whole base system into the increment.
@@ -131,7 +131,7 @@ fn hermetic_resolve_layer_requires_a_configured_base() {
 }
 
 #[test]
-fn hermetic_resolve_layer_holds_the_merged_root_to_every_dependency() {
+fn resolve_layer_holds_the_merged_root_to_every_dependency() {
     // The base has libcore 1.0 configured. app-new needs 2.0, so the layer
     // upgrades libcore, and the upgrade replaces the 1.0 that app-old needs
     // exactly: no plan installs both, whichever the install list names first.
@@ -201,7 +201,7 @@ fn hermetic_resolve_layer_holds_the_merged_root_to_every_dependency() {
 }
 
 #[test]
-fn hermetic_stage_layer_empty_increment_stages_without_configuring() {
+fn stage_layer_empty_increment_stages_without_configuring() {
     // When every requested package is already in the base, the increment is
     // empty: stage_layer installs nothing, launches no dpkg wave, and returns a
     // build layer whose upper holds only the pre-configure overlay. This
@@ -293,7 +293,7 @@ fn hermetic_stage_layer_empty_increment_stages_without_configuring() {
 }
 
 #[test]
-fn hermetic_a_plan_is_the_increment_a_layered_build_installs() {
+fn a_plan_is_the_increment_a_layered_build_installs() {
     // A plan set alongside a base layer describes the increment. The layered
     // path read no plan at all and `plan()` forbids `include()`, so the seed was
     // empty: `stage_layer` returned a build layer over an empty upper having
@@ -389,7 +389,7 @@ fn hermetic_a_plan_is_the_increment_a_layered_build_installs() {
 }
 
 #[test]
-fn hermetic_a_failed_stage_layer_disposes_of_the_upper_it_created() {
+fn a_failed_stage_layer_disposes_of_the_upper_it_created() {
     // stage_layer creates the upper before it resolves, and a failure hands the
     // caller no BuildLayer to drop — so the upper it created has to go with the
     // failure, or a partly-installed increment (and the download cache beside

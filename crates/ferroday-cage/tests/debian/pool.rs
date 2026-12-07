@@ -22,7 +22,7 @@ fn trixie_pool(dir: &Path) -> Pool {
 }
 
 #[test]
-fn hermetic_published_pool_is_consumable_by_the_provisioner() {
+fn published_pool_is_consumable_by_the_provisioner() {
     // Pool::publish writes a dists/-structured trusted pool from a freshly-built
     // .deb; the provisioner then resolves and extracts against it as an
     // additional repository. The round-trip proves the writer's output parses
@@ -114,7 +114,7 @@ fn hermetic_published_pool_is_consumable_by_the_provisioner() {
 }
 
 #[test]
-fn hermetic_a_second_component_does_not_retire_the_first() {
+fn a_second_component_does_not_retire_the_first() {
     // A pool's release names the sections a reader may resolve, and a reader
     // consults it before it knows which digests to ask for. So publishing a
     // second component into one suite has to leave the first named: the index
@@ -237,7 +237,7 @@ fn hermetic_a_second_component_does_not_retire_the_first() {
 }
 
 #[test]
-fn hermetic_empty_published_pool_is_a_valid_repository() {
+fn empty_published_pool_is_a_valid_repository() {
     // A pool published with no .debs is a valid, empty repository: its Release
     // declares the architecture and component, so the provisioner's release
     // check passes and the empty package set contributes nothing. This is the
@@ -281,7 +281,7 @@ fn hermetic_empty_published_pool_is_a_valid_repository() {
 }
 
 #[test]
-fn hermetic_published_pool_keeps_the_highest_version_across_calls() {
+fn published_pool_keeps_the_highest_version_across_calls() {
     // Pool::publish is incremental and idempotent: publishing a higher version
     // supersedes a lower one, and re-publishing the lower one afterward does not
     // regress the index. The resolver draws the highest version, matching the
@@ -348,7 +348,7 @@ fn hermetic_published_pool_keeps_the_highest_version_across_calls() {
 }
 
 #[test]
-fn hermetic_concurrent_publishes_keep_every_package() {
+fn concurrent_publishes_keep_every_package() {
     // Publishing rebuilds the index from what the pool already holds, so
     // concurrent publishes that each started from the same prior index would
     // silently drop each other's packages. Every package a publish reported as
@@ -403,7 +403,7 @@ fn hermetic_concurrent_publishes_keep_every_package() {
 }
 
 #[test]
-fn hermetic_a_published_release_keeps_resolving_after_later_publishes() {
+fn a_published_release_keeps_resolving_after_later_publishes() {
     // The property that lets a pipeline resolve against the pool while other
     // components publish into it: a reader holding a Release resolves the
     // indexes that Release described, however many publishes land afterward.
@@ -476,7 +476,7 @@ fn hermetic_a_published_release_keeps_resolving_after_later_publishes() {
 }
 
 #[test]
-fn hermetic_republishing_identical_bytes_does_not_rewrite_the_pool_file() {
+fn republishing_identical_bytes_does_not_rewrite_the_pool_file() {
     // Copying identical bytes over themselves would be the only routine rewrite
     // of a file a reader may be fetching, so an unchanged .deb is left alone.
     let dir = common::scratch_dir("debian-pool-idempotent");
@@ -536,7 +536,7 @@ fn published_fields(pool: &Path, package: &str) -> (String, u64, String) {
 }
 
 #[test]
-fn hermetic_rewriting_a_source_deb_does_not_change_the_pool() {
+fn rewriting_a_source_deb_does_not_change_the_pool() {
     // The pool's copy is its own inode, never an alias of the caller's file. A
     // clone shares storage and nothing else, and the streamed fallback shares
     // nothing at all, so a caller that rewrites its .deb in place cannot change
@@ -599,7 +599,7 @@ fn hermetic_rewriting_a_source_deb_does_not_change_the_pool() {
 }
 
 #[test]
-fn hermetic_republishing_changed_bytes_replaces_the_file_and_its_digest() {
+fn republishing_changed_bytes_replaces_the_file_and_its_digest() {
     // The documented republish case: the archive layout stores one version at
     // one path, so different bytes at the same version replace what is there.
     // The index must follow the file rather than go on describing what the file
@@ -644,7 +644,7 @@ fn hermetic_republishing_changed_bytes_replaces_the_file_and_its_digest() {
 }
 
 #[test]
-fn hermetic_a_version_sharing_a_pool_path_never_replaces_the_file_the_index_names() {
+fn a_version_sharing_a_pool_path_never_replaces_the_file_the_index_names() {
     // The archive layout drops the epoch, so `1:1.0-1` and `1.0-1` are stored
     // at one path. The index keeps the higher, and the file at that path must
     // be the one its digest names, whichever publish brings each version and
@@ -704,7 +704,7 @@ fn hermetic_a_version_sharing_a_pool_path_never_replaces_the_file_the_index_name
 }
 
 #[test]
-fn hermetic_a_pool_file_another_index_names_keeps_its_bytes() {
+fn a_pool_file_another_index_names_keeps_its_bytes() {
     // Every architecture's index names an `Architecture: all` package at one
     // path, and so does every suite publishing it into one component. A publish
     // replacing that file with other bytes would leave the other indexes naming
@@ -921,7 +921,7 @@ fn publish_beside(
 }
 
 #[test]
-fn hermetic_a_pipe_or_link_at_a_pool_file_is_replaced_rather_than_read() {
+fn a_pipe_or_link_at_a_pool_file_is_replaced_rather_than_read() {
     // A republish reads the file the pool already holds at a package's name,
     // and the copy of each index it already holds under its digest, to decide
     // whether to write them again. Neither name is the pool's to trust blindly:
@@ -983,7 +983,7 @@ fn hermetic_a_pipe_or_link_at_a_pool_file_is_replaced_rather_than_read() {
 }
 
 #[test]
-fn hermetic_a_pipe_at_the_index_a_publish_merges_into_fails_it_promptly() {
+fn a_pipe_at_the_index_a_publish_merges_into_fails_it_promptly() {
     // A publish merges into the index the pool already holds, so it cannot go on
     // without reading it: one it skipped would drop every package published
     // before. A named pipe there fails the publish, naming the index, instead of
@@ -1004,7 +1004,7 @@ fn hermetic_a_pipe_at_the_index_a_publish_merges_into_fails_it_promptly() {
 }
 
 #[test]
-fn hermetic_a_pipe_or_link_offered_as_a_deb_is_refused_without_being_read() {
+fn a_pipe_or_link_offered_as_a_deb_is_refused_without_being_read() {
     // A pipeline publishes what its build sandbox left in a directory the
     // sandbox could write. A named pipe there called `x.deb` would hold the
     // publish forever on its open, and a link called `x.deb` would have the
@@ -1048,7 +1048,7 @@ fn hermetic_a_pipe_or_link_offered_as_a_deb_is_refused_without_being_read() {
 }
 
 #[test]
-fn hermetic_a_link_at_another_components_index_is_not_named() {
+fn a_link_at_another_components_index_is_not_named() {
     // Each publish rescans the suite and names every index it holds, so the
     // scan reads indexes this publish did not write. A link at one of them is
     // looked at rather than followed: the release names only the files the
@@ -1101,7 +1101,7 @@ fn files_under(dir: &Path) -> Vec<String> {
 }
 
 #[test]
-fn hermetic_a_deb_cannot_choose_where_in_the_pool_it_is_written() {
+fn a_deb_cannot_choose_where_in_the_pool_it_is_written() {
     // The pool path a `.deb` is stored at is derived from the package's own
     // control stanza, and `Path::join` does not normalize: a `..` in the name
     // survives into the syscall and the kernel resolves it, so a publish would
@@ -1169,7 +1169,7 @@ fn hermetic_a_deb_cannot_choose_where_in_the_pool_it_is_written() {
 }
 
 #[test]
-fn hermetic_a_deb_cannot_write_its_own_index_entry() {
+fn a_deb_cannot_write_its_own_index_entry() {
     // A pool entry is the control file verbatim with Filename, Size, and SHA256
     // appended, and a deb822 reader resolves a field by its first occurrence. A
     // control file carrying one of those would shadow the archive's value: the

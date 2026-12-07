@@ -10,7 +10,7 @@ use super::common::delegate::{Asked, Scripted};
 use crate::common;
 
 #[test]
-fn hermetic_extract_only_bootstrap() {
+fn extract_only_bootstrap() {
     // A self-contained file:// repository, no network and no signature, so
     // the whole acquisition and extraction pipeline runs in CI.
     let dir = common::scratch_dir("debian-hermetic");
@@ -63,7 +63,7 @@ fn hermetic_extract_only_bootstrap() {
 }
 
 #[test]
-fn hermetic_a_bootstrap_establishes_its_map_through_the_callers_delegate() {
+fn a_bootstrap_establishes_its_map_through_the_callers_delegate() {
     // A range map only a site-specific delegate can establish is one the
     // bundled chain cannot, so every place a bootstrap establishes the map has
     // to ask the caller's delegate: the preflight before any download, and the
@@ -166,7 +166,7 @@ fn hermetic_a_bootstrap_establishes_its_map_through_the_callers_delegate() {
 }
 
 #[test]
-fn hermetic_resolve_reports_the_plan_without_downloading() {
+fn resolve_reports_the_plan_without_downloading() {
     // resolve() fetches and verifies the release and index and resolves the
     // closure, but downloads no package. Proven by deleting the pool .debs
     // after building the repository: resolve() must still succeed, reading only
@@ -230,7 +230,7 @@ fn hermetic_resolve_reports_the_plan_without_downloading() {
 }
 
 #[test]
-fn hermetic_two_repositories_merge_and_fetch_origin_correctly() {
+fn two_repositories_merge_and_fetch_origin_correctly() {
     // A primary mirror plus an additional trusted file:// repository shipping a
     // custom package. The custom package lives only in the second repository's
     // pool and depends on a library that lives only in the primary; a full
@@ -305,7 +305,7 @@ fn hermetic_two_repositories_merge_and_fetch_origin_correctly() {
 }
 
 #[test]
-fn hermetic_resolved_event_reports_the_bootstrap_plan() {
+fn resolved_event_reports_the_bootstrap_plan() {
     // A full bootstrap emits DebianEvent::Resolved once the closure is resolved
     // and before the first download, carrying the same plan a standalone
     // resolve() reports. Captured through a progress sink over an extract-only
@@ -360,7 +360,7 @@ fn hermetic_resolved_event_reports_the_bootstrap_plan() {
 }
 
 #[test]
-fn hermetic_mirror_fallback_serves_a_missing_primary() {
+fn mirror_fallback_serves_a_missing_primary() {
     // The primary mirror points at a directory that does not exist, so every
     // fetch 404s there and falls through to the backstop, which serves the whole
     // repository. A successful bootstrap proves the ordered-URL failover.
@@ -397,7 +397,7 @@ fn hermetic_mirror_fallback_serves_a_missing_primary() {
 }
 
 #[test]
-fn hermetic_a_failed_bootstrap_leaves_no_package_cache_behind() {
+fn a_failed_bootstrap_leaves_no_package_cache_behind() {
     // Without a cache directory the packages are downloaded into a sibling of
     // the staging tree — a sibling because an extracted package's entries land
     // under the staging root, so a cache beneath it could be overwritten before

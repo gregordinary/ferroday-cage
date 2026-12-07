@@ -22,7 +22,7 @@ fn payload_holding(contents: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn hermetic_a_pin_selects_its_version_where_the_archive_offers_a_higher_one() {
+fn a_pin_selects_its_version_where_the_archive_offers_a_higher_one() {
     // What a pin is for: the archive has published since the plan was taken and
     // still offers both versions, as a snapshot mirror does. The unpinned
     // resolution takes the newer one and the pinned resolution does not, from
@@ -94,7 +94,7 @@ fn live_resolve(mut debian: Debian) -> Plan {
 }
 
 #[test]
-fn hermetic_a_pin_the_archive_has_moved_past_names_what_it_offers() {
+fn a_pin_the_archive_has_moved_past_names_what_it_offers() {
     // The archive replaced the version rather than keeping both, which is what
     // an ordinary suite does. The pin cannot be held, and the refusal says what
     // is there instead rather than only that something is missing.
@@ -158,7 +158,7 @@ fn hermetic_a_pin_the_archive_has_moved_past_names_what_it_offers() {
 }
 
 #[test]
-fn hermetic_a_pin_holds_the_archive_half_and_lets_a_local_build_float() {
+fn a_pin_holds_the_archive_half_and_lets_a_local_build_float() {
     // The shape a pin exists for. The archive half of a build is fixed by a
     // committed document; the half the build compiles for itself is published
     // to a local repository and pinned by nothing, because a compile that is
@@ -257,7 +257,7 @@ fn hermetic_a_pin_holds_the_archive_half_and_lets_a_local_build_float() {
 }
 
 #[test]
-fn hermetic_one_version_published_twice_over_different_bytes_is_refused() {
+fn one_version_published_twice_over_different_bytes_is_refused() {
     // The version matches and the bytes do not, which is the event a recorded
     // digest exists to catch. Nothing else in the resolution notices: the
     // archive's own index is internally consistent and its release signs it.
@@ -303,7 +303,7 @@ fn hermetic_one_version_published_twice_over_different_bytes_is_refused() {
 }
 
 #[test]
-fn hermetic_a_pin_composes_with_the_selection_a_plan_contradicts() {
+fn a_pin_composes_with_the_selection_a_plan_contradicts() {
     // The whole of what separates a pin from a plan: a plan names every package
     // to install, so include() has nothing to add and is refused; a pin names
     // the versions a selection resolves to and says nothing about what is
@@ -384,7 +384,7 @@ fn backports_repository(dir: &Path, suite: &str, packages: &[Pkg]) -> Repository
 }
 
 #[test]
-fn hermetic_a_pin_refuses_a_release_that_does_not_offer_the_pinned_version() {
+fn a_pin_refuses_a_release_that_does_not_offer_the_pinned_version() {
     // The pin holds the kernel at the version trixie offers, and the install
     // list asks for it from backports, which offers a newer one. Taking
     // backports' version would resolve the kernel around its pin, and taking
@@ -442,7 +442,7 @@ fn hermetic_a_pin_refuses_a_release_that_does_not_offer_the_pinned_version() {
 }
 
 #[test]
-fn hermetic_a_pin_holds_a_dependency_a_release_switches() {
+fn a_pin_holds_a_dependency_a_release_switches() {
     // `app/trixie-backports` needs a libfoo only backports offers, which the
     // switch to the release would take. The pin holds libfoo at trixie's
     // version, so the resolution refuses the pin, naming who needed what.
@@ -507,7 +507,7 @@ fn hermetic_a_pin_holds_a_dependency_a_release_switches() {
 }
 
 #[test]
-fn hermetic_a_pin_holds_what_a_layer_upgrades_over_its_base() {
+fn a_pin_holds_what_a_layer_upgrades_over_its_base() {
     // The base holds libfoo1 1.0-1, the pin holds trixie's 1.0-2, and a
     // security release ranked like trixie offers 1.0-2+deb13u1. An increment
     // needing 1.0-2 or newer upgrades libfoo1, and the upgrade is the pinned
