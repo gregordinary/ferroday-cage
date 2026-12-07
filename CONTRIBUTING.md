@@ -693,7 +693,8 @@ report name a package and its version bare.
 | Can this caller write a range map directly, without a delegate? | `idmap::direct_write_refusal`, over `idmap::effective_capabilities`, which `DirectMapper` asks of a request and `host::range_map_blocker` of no extent at all |
 | Is a gid map the caller's own gid alone, under which no group list can be set? | `idmap::is_own_gid_alone` |
 | Can a child of this process write an identity map, or does the caller's dumpability refuse it? | `idmap::caller_undumpable`, which a launch asks before it forks, and a provisioning child through `provision::identity::ChildMapSource::ensure_writable` |
-| What does the single-identity map write? | `idmap::single_identity_lines` |
+| What does the single-identity map hold, and what does it write? | `idmap::single_identity_extents`, and `idmap::single_identity_lines` for its map files' text |
+| Which id is an id on the other side of an identity map's extents? | `idmap::outside_id` from inside to the host and `idmap::inside_id` back, over `IdRange::outside_of` and `IdRange::inside_of`; `idmap::maps_inside_id`. A provisioning child asks them through `provision::identity::Translation`, which refuses an unmapped id with the path that carries it |
 | Lower the command a sandbox, a restriction or an `Exec` runs: check it, compose its environment over a base, find the paths a bare name is executed through, and marshal its arguments | `command::CommandRequest::lower`, and `lower_optional` for a sandbox built without a command |
 | Read a composed environment back as variables | `command::env_pairs`, which an `Exec` composes over its launch's environment with |
 | Enter a running sandbox, for a further command run in it | `mechanism::child::join::join_sandbox`, in the launch stage of a launch whose context names the process holding the sandbox's namespaces, which `Running::exec` makes |

@@ -47,7 +47,7 @@ pub use presented::{ParsePresentedIdentityError, PresentedIdentity};
 pub use subid::SubidMapper;
 #[cfg(feature = "subid")]
 pub(crate) use subid::{AllocationUnusable, probe_allocation};
-pub(crate) use text::{format_map, reflect_inside, single_identity_lines};
+pub(crate) use text::{format_map, reflect_inside, single_identity_extents, single_identity_lines};
 
 use std::fmt;
 use std::io;
@@ -161,6 +161,27 @@ pub struct IdRange {
     pub outside: u32,
     /// How many consecutive ids the extent covers.
     pub count: u32,
+}
+
+impl IdRange {
+    /// The host id this extent maps the inside id `inside` to, or `None` where
+    /// its inside ids do not hold `inside`.
+    ///
+    /// Checked rather than widened: an id past `u32::MAX` on either side is not
+    /// one the kernel names, so an extent running past it maps nothing there.
+    /// Validation refuses such an extent; this holds for any.
+    pub(crate) fn outside_of(&self, inside: u32) -> Option<u32> {
+        let offset = inside.checked_sub(self.inside)?;
+        (offset < self.count).then(|| self.outside.checked_add(offset))?
+    }
+
+    /// The inside id this extent maps the host id `outside` to, or `None` where
+    /// its host ids do not hold `outside`; [`outside_of`](Self::outside_of)
+    /// read the other way.
+    pub(crate) fn inside_of(&self, outside: u32) -> Option<u32> {
+        let offset = outside.checked_sub(self.outside)?;
+        (offset < self.count).then(|| self.inside.checked_add(offset))?
+    }
 }
 
 /// The identity the command executes as inside the sandbox.
@@ -511,10 +532,13 @@ pub(crate) fn maps_inside_id(ranges: &[IdRange], id: u32) -> bool {
 /// The host id the extents map the inside id `id` to, from the first extent
 /// whose inside range holds it, or `None` where none does.
 pub(crate) fn outside_id(ranges: &[IdRange], id: u32) -> Option<u32> {
-    ranges.iter().find_map(|range| {
-        let offset = id.checked_sub(range.inside)?;
-        (offset < range.count).then(|| range.outside.checked_add(offset))?
-    })
+    ranges.iter().find_map(|range| range.outside_of(id))
+}
+
+/// The inside id the extents map the host id `id` to, from the first extent
+/// whose host ids hold it, or `None` where none does.
+pub(crate) fn inside_id(ranges: &[IdRange], id: u32) -> Option<u32> {
+    ranges.iter().find_map(|range| range.inside_of(id))
 }
 
 /// Whether a gid map is the caller's own gid alone: one extent, of one id,
@@ -681,6 +705,18 @@ mod tests {
         assert_eq!(outside_id(&ranges, 65537), None);
         // An extent running past the host's id space maps nothing there.
         assert_eq!(outside_id(&[range(0, u32::MAX, 2)], 1), None);
+    }
+
+    #[test]
+    fn a_host_id_maps_to_the_inside_id_its_extent_gives_it() {
+        let ranges = [range(0, 1000, 1), range(1, 100000, 65536)];
+        assert_eq!(inside_id(&ranges, 1000), Some(0));
+        assert_eq!(inside_id(&ranges, 100000), Some(1));
+        assert_eq!(inside_id(&ranges, 165535), Some(65536));
+        assert_eq!(inside_id(&ranges, 165536), None);
+        assert_eq!(inside_id(&ranges, 999), None);
+        // An extent running past the sandbox's id space maps nothing there.
+        assert_eq!(inside_id(&[range(u32::MAX, 0, 2)], 1), None);
     }
 
     #[test]

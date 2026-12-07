@@ -198,16 +198,10 @@ impl Translation {
             // The one-id map the child writes itself: the calling user is root
             // inside and nothing else is mapped.
             ChildMap::SelfMap { .. } => {
-                let one = |outside| {
-                    vec![IdRange {
-                        inside: 0,
-                        outside,
-                        count: 1,
-                    }]
-                };
+                let (uid, gid) = crate::idmap::single_identity_extents();
                 Translation {
-                    uid: one(rustix::process::geteuid().as_raw()),
-                    gid: one(rustix::process::getegid().as_raw()),
+                    uid: vec![uid],
+                    gid: vec![gid],
                 }
             }
             ChildMap::Delegated { map, .. } => Translation {
@@ -229,70 +223,35 @@ impl Translation {
 
     /// The inside uid a host uid stands for, where the map has one.
     pub(super) fn maps_uid(&self, host: u32) -> Option<u32> {
-        located(&self.uid, host).and_then(|mapped| u32::try_from(mapped).ok())
+        crate::idmap::inside_id(&self.uid, host)
     }
 
     /// The inside gid a host gid stands for, where the map has one.
     pub(super) fn maps_gid(&self, host: u32) -> Option<u32> {
-        located(&self.gid, host).and_then(|mapped| u32::try_from(mapped).ok())
+        crate::idmap::inside_id(&self.gid, host)
     }
 
     /// Whether the map holds the inside uid `inside`.
     pub(super) fn holds_uid(&self, inside: u32) -> bool {
-        holds(&self.uid, inside)
+        crate::idmap::maps_inside_id(&self.uid, inside)
     }
 
     /// The host uid the inside uid `inside` is, where the map holds it.
     #[cfg(feature = "tarball")]
     pub(super) fn host_uid(&self, inside: u32) -> Option<u32> {
-        on_host(&self.uid, inside)
+        crate::idmap::outside_id(&self.uid, inside)
     }
 
     /// The host gid the inside gid `inside` is, where the map holds it.
     #[cfg(feature = "tarball")]
     pub(super) fn host_gid(&self, inside: u32) -> Option<u32> {
-        on_host(&self.gid, inside)
+        crate::idmap::outside_id(&self.gid, inside)
     }
 
     /// Whether the map holds the inside gid `inside`.
     pub(super) fn holds_gid(&self, inside: u32) -> bool {
-        holds(&self.gid, inside)
+        crate::idmap::maps_inside_id(&self.gid, inside)
     }
-}
-
-/// The inside id the extent covering `host` maps it to, widened so it cannot
-/// wrap; `None` where no extent covers it.
-fn located(extents: &[IdRange], host: u32) -> Option<u64> {
-    extents.iter().find_map(|extent| {
-        let outside = u64::from(extent.outside);
-        let end = outside + u64::from(extent.count);
-        (u64::from(host) >= outside && u64::from(host) < end)
-            .then(|| u64::from(extent.inside) + (u64::from(host) - outside))
-    })
-}
-
-/// The host id the extent covering the inside id `inside` maps it to, `None`
-/// where no extent covers it or the id it maps to is past what the kernel
-/// names.
-#[cfg(feature = "tarball")]
-fn on_host(extents: &[IdRange], inside: u32) -> Option<u32> {
-    extents.iter().find_map(|extent| {
-        let start = u64::from(extent.inside);
-        let id = u64::from(inside);
-        (start..start + u64::from(extent.count))
-            .contains(&id)
-            .then(|| u64::from(extent.outside) + (id - start))
-            .and_then(|host| u32::try_from(host).ok())
-    })
-}
-
-/// Whether an extent maps the inside id `inside` to a host id, so that a
-/// `chown` to it from inside the map can succeed.
-fn holds(extents: &[IdRange], inside: u32) -> bool {
-    extents.iter().any(|extent| {
-        let start = u64::from(extent.inside);
-        (start..start + u64::from(extent.count)).contains(&u64::from(inside))
-    })
 }
 
 /// Finds the inside id `host` falls to, refusing one no extent covers.
@@ -300,31 +259,14 @@ fn holds(extents: &[IdRange], inside: u32) -> bool {
 /// A host id outside every extent is one the rootfs cannot hold, and the copy
 /// says so with the path that carries it rather than letting the child fail
 /// with an `EINVAL` naming nothing.
-///
-/// The whole calculation runs in `u64`, so it holds for any extent. A map is
-/// validated when it is resolved, which refuses an extent whose end passes
-/// `u32::MAX`, so none reaches here today. An id is only an id once it fits
-/// back in the width the kernel names it in.
 fn inside(extents: &[IdRange], host: u32, which: &str, path: &Path) -> Result<u32, ProvisionError> {
-    let refuse = |reason: String| {
-        Err(ProvisionError::EntryRefused {
-            path: path.to_path_buf(),
-            reason,
-        })
-    };
-    match located(extents, host) {
-        Some(mapped) => match u32::try_from(mapped) {
-            Ok(inside) => Ok(inside),
-            Err(_) => refuse(format!(
-                "the source entry's {which} {host} maps to {mapped}, which is past the largest \
-                 id the kernel names",
-            )),
-        },
-        None => refuse(format!(
+    crate::idmap::inside_id(extents, host).ok_or_else(|| ProvisionError::EntryRefused {
+        path: path.to_path_buf(),
+        reason: format!(
             "the source entry's {which} {host} is outside the identity map, so the rootfs \
              has no id for it",
-        )),
-    }
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -485,9 +427,10 @@ mod tests {
     #[test]
     fn a_mapped_id_that_would_not_fit_a_u32_is_refused_rather_than_wrapped() {
         // An extent is three `u32`s, so `inside + count` can pass `u32::MAX`.
-        // Computed in `u32` the sum wraps in a release build and panics in a
-        // debug one; computed in `u64` it is simply an id the kernel cannot
-        // name, and the copy says so with the path that carries it.
+        // Computed unchecked the sum wraps in a release build and panics in a
+        // debug one; checked, an id past `u32::MAX` is not one the kernel
+        // names, so the extent maps nothing there and the copy refuses the
+        // host id as one no extent covers, with the path that carries it.
         let extents = [IdRange {
             inside: u32::MAX - 1,
             outside: 1_000,
@@ -498,7 +441,8 @@ mod tests {
         assert_eq!(inside(&extents, 1_001, "uid", path).unwrap(), u32::MAX);
         let err = inside(&extents, 1_002, "gid", path).unwrap_err();
         assert!(
-            err.to_string().contains("largest id the kernel names"),
+            err.to_string()
+                .contains("gid 1002 is outside the identity map"),
             "{err}",
         );
     }

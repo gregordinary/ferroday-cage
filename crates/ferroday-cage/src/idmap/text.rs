@@ -1,12 +1,26 @@
 //! Identity maps as the kernel's map files spell them ([`format_map`]), and the
 //! two the library composes itself: the single-identity map
-//! ([`single_identity_lines`]), and the map of a namespace nested inside
-//! another ([`reflect_inside`]).
+//! ([`single_identity_extents`], and [`single_identity_lines`] as its text),
+//! and the map of a namespace nested inside another ([`reflect_inside`]).
 
 use super::IdRange;
 
+/// The single-identity map's uid and gid extents, in that order: root inside
+/// as the caller's effective uid and gid outside, and no other id.
+pub(crate) fn single_identity_extents() -> (IdRange, IdRange) {
+    let one = |outside| IdRange {
+        inside: 0,
+        outside,
+        count: 1,
+    };
+    (
+        one(rustix::process::geteuid().as_raw()),
+        one(rustix::process::getegid().as_raw()),
+    )
+}
+
 /// The single-identity map's `uid_map` and `gid_map` contents, in that order:
-/// root inside as the caller's effective uid and gid outside.
+/// [`single_identity_extents`] as the map files spell them.
 ///
 /// The kernel's one-id exception admits exactly this map, naming the writer's
 /// own effective ids. A child that writes it has unshared by then, and its
@@ -14,17 +28,8 @@ use super::IdRange;
 /// before the fork, where the ids are still the caller's, and the child only
 /// writes them.
 pub(crate) fn single_identity_lines() -> (Vec<u8>, Vec<u8>) {
-    let line = |outside| {
-        format_map(&[IdRange {
-            inside: 0,
-            outside,
-            count: 1,
-        }])
-    };
-    (
-        line(rustix::process::geteuid().as_raw()),
-        line(rustix::process::getegid().as_raw()),
-    )
+    let (uid, gid) = single_identity_extents();
+    (format_map(&[uid]), format_map(&[gid]))
 }
 
 /// Formats an extent list as the kernel map-file text: one `inside outside

@@ -719,6 +719,11 @@ fn canonical_rootfs(rootfs: &Path) -> Result<PathBuf, Error> {
 /// as, where `inside` is its uid inside: the caller's effective uid, which the
 /// single-identity map maps its one id to, or the host id a range map's extent
 /// gives it.
+///
+/// The single map's answer ignores `inside` rather than reading it through
+/// [`idmap::outside_id`]: there `inside` is root or a presented uid, which the
+/// command's nested map sends to the single map's one id, so the command is the
+/// caller on the host whichever it is.
 fn command_host_uid(identity: &IdentityPlan, inside: u32) -> Option<u32> {
     match identity {
         IdentityPlan::Single => Some(rustix::process::geteuid().as_raw()),
