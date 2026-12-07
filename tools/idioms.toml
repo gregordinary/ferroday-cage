@@ -673,7 +673,7 @@ network stack's tap both raise an interface with it, and the tap passes its \
 tun flags to `TUNSETIFF` through the same view."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/netns.rs"
+path = "crates/ferroday-cage/src/mechanism/netns/child.rs"
 count = 2
 why = """\
 The answer: the opcode's definition, and its one use in \
