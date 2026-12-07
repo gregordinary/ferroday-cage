@@ -1150,21 +1150,13 @@ fn project_hardening(plan: &LaunchPlan) -> ResolvedHardening {
             seccomp_instructions: plan.hardening.seccomp.as_ref().map(Vec::len),
             seccomp_reports: plan.hardening.reported.is_some(),
             keep_capabilities: plan.hardening.keep_caps,
-            landlock_abi: requests_landlock(&plan.hardening)
+            landlock_abi: plan
+                .hardening
+                .requests_landlock()
                 .then(crate::mechanism::probe_landlock_abi)
                 .flatten(),
         }
     }
-}
-
-/// Whether a hardening plan asks anything of Landlock: a grant of either kind,
-/// a scope, or the unix-socket restriction.
-#[cfg(feature = "hardening")]
-fn requests_landlock(plan: &crate::mechanism::HardeningPlan) -> bool {
-    !plan.landlock.is_empty()
-        || !plan.landlock_net.is_empty()
-        || plan.landlock_scoped != 0
-        || plan.landlock_handled != 0
 }
 
 /// Projects one internal mount action onto the public shape.

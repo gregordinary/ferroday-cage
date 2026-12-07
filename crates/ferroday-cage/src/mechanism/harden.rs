@@ -95,11 +95,7 @@ pub(super) fn apply_pre_switch(plan: &HardeningPlan) -> Result<(), Failure> {
     // set-user-ID file cannot regain privilege across the exec.
     rustix::thread::set_no_new_privs(true).map_err(|errno| (SetupStep::SetNoNewPrivs, errno, 0))?;
 
-    if !plan.landlock.is_empty()
-        || !plan.landlock_net.is_empty()
-        || plan.landlock_scoped != 0
-        || plan.landlock_handled != 0
-    {
+    if plan.requests_landlock() {
         apply_landlock(plan)?;
     }
 

@@ -145,12 +145,21 @@ impl HardeningPlan {
     /// already forces a non-empty plan. Checking it keeps the invariant
     /// enforced by the code rather than by that coupling.
     pub(crate) fn is_empty(&self) -> bool {
-        self.landlock.is_empty()
-            && self.landlock_net.is_empty()
-            && self.landlock_scoped == 0
-            && self.landlock_handled == 0
+        !self.requests_landlock()
             && self.seccomp.is_none()
             && self.keep_caps.is_none()
             && !self.set_securebits
+    }
+
+    /// Whether the plan asks anything of Landlock: a grant of either kind, a
+    /// scope, or the unix-socket restriction. The command stage builds a
+    /// ruleset where it does, and a resolved-inputs record reports the
+    /// kernel's ABI where it does. It allocates nothing, and is safe after
+    /// the fork.
+    pub(crate) fn requests_landlock(&self) -> bool {
+        !self.landlock.is_empty()
+            || !self.landlock_net.is_empty()
+            || self.landlock_scoped != 0
+            || self.landlock_handled != 0
     }
 }
