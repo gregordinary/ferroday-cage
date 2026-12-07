@@ -1540,6 +1540,8 @@ consumer upgrading can skip it.
 - An extraction looks up the users and groups an access control list names
   through the descriptors it holds of the root and the base, rather than
   resolving their paths again.
+- The walk that creates a chain of directories answers with the descriptor of
+  the last one it made, rather than resolving the chain again.
 
 ## [0.6.0] - 2026-11-13
 

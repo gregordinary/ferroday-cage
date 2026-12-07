@@ -264,7 +264,8 @@ pub(super) struct Made<'a> {
 }
 
 /// Opens `components` beneath `anchor` as a directory, creating the missing
-/// links of the chain.
+/// links of the chain. The descriptor is for resolving from and creating in:
+/// one of a directory that was there is `O_PATH`.
 ///
 /// The chain that exists is resolved from the anchor rather than descended
 /// into, so an in-tree symbolic link mid-path — a merged-usr alias — keeps
@@ -298,8 +299,7 @@ pub(super) fn create_dirs<C: AsRef<[u8]>>(
     containment: ResolveFlags,
     made: &mut dyn FnMut(Made<'_>) -> Result<(), Errno>,
 ) -> Result<OwnedFd, Errno> {
-    let full = joined(components)?;
-    match open_dir_path(anchor, &full, OFlags::PATH, containment) {
+    match open_dir(anchor, components, OFlags::PATH, containment) {
         Ok(fd) => return Ok(fd),
         Err(Errno::NOENT) => {}
         Err(errno) => return Err(errno),
@@ -359,7 +359,9 @@ pub(super) fn create_dirs<C: AsRef<[u8]>>(
             Err(errno) => return Err(errno),
         };
     }
-    open_dir_path(anchor, &full, OFlags::PATH, containment)
+    // The last directory itself, as it was made or met, rather than what its
+    // path names by now.
+    Ok(parent)
 }
 
 /// Creates the directory `leaf` in `parent` at [`CREATION_MODE`] and opens the
@@ -1284,6 +1286,46 @@ mod tests {
                 rustix::fs::fchmod(&dir, Mode::from_raw_mode(0o755)).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn a_created_chain_ends_at_the_directory_it_made() {
+        // What is answered is the directory made, held since it was, so what a
+        // racer puts at its name afterwards is never written into in its place.
+        let root = Scratch::for_test("containment", "created-chain");
+        let fd = open_dir(
+            rustix::fs::CWD,
+            &[root.as_os_str().as_encoded_bytes()],
+            OFlags::PATH,
+            ResolveFlags::empty(),
+        )
+        .unwrap();
+        let identity = |fd: BorrowedFd<'_>| {
+            let stat = rustix::fs::fstat(fd).unwrap();
+            (stat.st_dev, stat.st_ino)
+        };
+        let mut made = None;
+        let opened = create_dirs(
+            fd.as_fd(),
+            &["a", "b"],
+            ResolveFlags::IN_ROOT,
+            &mut |each| {
+                if each.path == b"a/b" {
+                    made = Some(identity(each.dir));
+                    std::fs::rename(root.join("a/b"), root.join("aside")).unwrap();
+                    std::fs::create_dir(root.join("a/b")).unwrap();
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(Some(identity(opened.as_fd())), made);
+        // One already there is answered as it stands.
+        let there = create_dirs(fd.as_fd(), &["a", "b"], ResolveFlags::IN_ROOT, &mut |_| {
+            panic!("the chain is there")
+        })
+        .unwrap();
+        assert_ne!(Some(identity(there.as_fd())), made);
     }
 
     #[test]
