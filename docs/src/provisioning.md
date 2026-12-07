@@ -872,7 +872,21 @@ applied as recorded, so whoever it denies stays denied.
 
 A list the destination's filesystem cannot hold is given as its narrowing. The
 owning group then keeps what the list gave it, rather than the mask the mode's
-group bits show. No other extended attribute is applied. A capability needs a
+group bits show. No other extended attribute is applied.
+
+A member whose mode and access list disagree is refused with
+`ProvisionError::EntryRefused`: its permission bits differ from those the list
+stands for, the owner's, the mask's or else the owning group's, and everyone
+else's. Linux keeps the two in step on every file, so no archive written from a
+Linux tree holds one, an export or GNU `tar --acls` included. Readers part ways
+on one: GNU `tar` gives the member its list and the mode the list stands for,
+and a `bsdtar` built without list support keeps the list's owner, group and
+other entries and drops the rest. `Tarball::list_disagreement` answers it
+otherwise: `ListDisagreement::LeaveListOut` lays the member down with no list
+and no more than the mode and the list's narrowing both allow, and
+`ListDisagreement::ListWins` gives it the list as GNU `tar` does.
+`fcage --tar-list-disagreement` takes `leave-list-out` or `list-wins` for
+`--provision-tar`. The Debian, Alpine and Gentoo layers refuse one. A capability needs a
 privilege the extraction does not hold.
 
 Extraction imposes no size or entry-count quota. Where the archive comes from an

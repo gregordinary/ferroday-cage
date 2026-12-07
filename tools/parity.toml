@@ -756,6 +756,10 @@ flags = ["--links-leading-out"]
 name = "Tarball"
 path = "ferroday_cage::provision::Tarball"
 
+[[builder.setting]]
+name = "list_disagreement"
+flags = ["--tar-list-disagreement"]
+
 # The values the launch builder takes. Each is configured by settings of its
 # own before it is handed over, and `fcage` spells those inside the flag that
 # hands it over.

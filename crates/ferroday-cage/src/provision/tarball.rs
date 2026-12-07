@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::error::ProvisionError;
-use super::extract::{Placement, extract_archive};
+use super::extract::{ListDisagreement, Placement, extract_archive};
 use super::tar::{self, TarReader};
 use super::{ProvisionEvent, ProvisionRequest, Provisioner, compress};
 use ferrotape::Level;
@@ -131,7 +131,9 @@ enum Source {
 ///   has a host id. An entry naming anyone else is left out of its list, and
 ///   the rest is applied as recorded, so whoever it denies stays denied. A
 ///   list the filesystem cannot hold is given as its narrowing: the owning
-///   group keeps what the list gave it rather than the mask its mode shows. No
+///   group keeps what the list gave it rather than the mask its mode shows. A
+///   member whose mode and access list disagree is refused, unless
+///   [`list_disagreement`](Self::list_disagreement) answers it otherwise. No
 ///   other attribute is applied.
 /// - A later entry for the same path replaces the earlier one, as with
 ///   tar itself. A sparse member, in GNU's old form or any of its pax
@@ -163,6 +165,8 @@ pub struct Tarball {
     source: Source,
     /// The level the archive is read at.
     level: Level,
+    /// What a member whose mode and access list disagree is given.
+    list_disagreement: ListDisagreement,
 }
 
 impl Tarball {
@@ -174,6 +178,7 @@ impl Tarball {
         Tarball {
             source: Source::Path(path.as_ref().to_path_buf()),
             level: Level::Compatible,
+            list_disagreement: ListDisagreement::Refuse,
         }
     }
 
@@ -207,7 +212,24 @@ impl Tarball {
         Tarball {
             source: Source::Reader(Some(Box::new(reader))),
             level: Level::Compatible,
+            list_disagreement: ListDisagreement::Refuse,
         }
+    }
+
+    /// Answers a member whose mode and access control list disagree as
+    /// `answer` says, where the default refuses it.
+    ///
+    /// A member disagrees where its permission bits differ from those its
+    /// access list stands for: its owner's, its mask's or else its owning
+    /// group's, and everyone else's. No archive written from a Linux tree holds
+    /// one, the kernel keeping the two in step on every file, so the default
+    /// refuses one as an archive stating two answers.
+    /// [`ListDisagreement::ListWins`] reads it as GNU tar `--acls` does, and
+    /// [`ListDisagreement::LeaveListOut`] lays it down with no more than both
+    /// allow.
+    pub fn list_disagreement(mut self, answer: ListDisagreement) -> Self {
+        self.list_disagreement = answer;
+        self
     }
 
     /// A provisioner for the archive `file` holds, read from its start.
@@ -228,6 +250,7 @@ impl Tarball {
         Tarball {
             source: Source::File(Some(file), path.into()),
             level: Level::Strict,
+            list_disagreement: ListDisagreement::Refuse,
         }
     }
 }
@@ -304,6 +327,7 @@ impl Provisioner for Tarball {
         let outcome = extract_archive(
             &mut archive,
             request.staging(),
+            self.list_disagreement,
             &mut |_, components| {
                 let mut path = PathBuf::new();
                 for component in components {

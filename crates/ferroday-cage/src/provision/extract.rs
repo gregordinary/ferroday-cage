@@ -58,6 +58,7 @@ use super::reown::{Owed, reown};
 use super::tar::TarReader;
 use deferred::{DeferredDirs, DirMeta, apply_dir_meta, apply_meta_fd};
 use entries::{extract_dir, extract_fifo, extract_file, extract_hardlink, extract_symlink};
+pub use lists::ListDisagreement;
 use lists::{Held, ListIds};
 use place::{entry_refused, entry_unsafe, open_root, validate_path};
 
@@ -168,6 +169,8 @@ pub(crate) struct Extraction {
     ownership: Ownership,
     /// The extraction root's path, which names it in a failure.
     root: PathBuf,
+    /// What a member whose mode and access list disagree is given.
+    list_disagreement: ListDisagreement,
 }
 
 impl Extraction {
@@ -183,7 +186,15 @@ impl Extraction {
             owed: RefCell::new(Vec::new()),
             ownership: Ownership::default(),
             root: root.to_path_buf(),
+            list_disagreement: ListDisagreement::default(),
         })
+    }
+
+    /// Answers a member whose mode and access list disagree as `answer` says,
+    /// where it is refused otherwise.
+    pub(crate) fn list_disagreement(mut self, answer: ListDisagreement) -> Extraction {
+        self.list_disagreement = answer;
+        self
     }
 
     /// Treats the extraction root as an overlay upper over `lower`, where one
@@ -314,7 +325,7 @@ impl Extraction {
             dir: dir.as_fd(),
             path,
         });
-        let lists = ListIds::new(&self.ownership, root, lower);
+        let lists = ListIds::new(&self.ownership, root, lower, self.list_disagreement);
         let tree = Tree {
             root: root.dir,
             lower: lower.map(|lower| lower.dir),
@@ -447,7 +458,7 @@ impl Extraction {
             dir: dir.as_fd(),
             path,
         });
-        let lists = ListIds::new(&self.ownership, held, lower);
+        let lists = ListIds::new(&self.ownership, held, lower, self.list_disagreement);
         apply_dir_meta(self.root_fd.as_fd(), self.dir_meta, &lists)?;
         if let Some(meta) = self.root_meta {
             apply_meta_fd(self.root_fd.as_fd(), &meta, &lists, root)?;
@@ -456,16 +467,18 @@ impl Extraction {
     }
 }
 
-/// Extracts every entry of `archive` into the directory at `root`, reporting
-/// each entry through `on_entry` and asking `cancelled` as
+/// Extracts every entry of `archive` into the directory at `root`, a member
+/// whose mode and access list disagree answered as `disagreement` says,
+/// reporting each entry through `on_entry` and asking `cancelled` as
 /// [`Extraction::extract`] does.
 pub(crate) fn extract_archive<R: Read>(
     archive: &mut TarReader<R>,
     root: &Path,
+    disagreement: ListDisagreement,
     on_entry: &mut OnEntry<'_>,
     cancelled: &mut Cancelled<'_>,
 ) -> Result<(), ProvisionError> {
-    let mut extraction = Extraction::new(root)?;
+    let mut extraction = Extraction::new(root)?.list_disagreement(disagreement);
     extraction.extract(archive, on_entry, cancelled)?;
     extraction.finalize(root)
 }
@@ -660,7 +673,7 @@ mod mode_tests {
 
     use ferroday_cage_testkit::tar::Tar;
 
-    use super::{Placement, TarReader, extract_archive};
+    use super::{ListDisagreement, Placement, TarReader, extract_archive};
     use crate::scratch::Scratch;
 
     #[test]
@@ -675,6 +688,7 @@ mod mode_tests {
         let err = extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -699,6 +713,7 @@ mod mode_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -721,6 +736,7 @@ mod mode_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -737,7 +753,7 @@ mod mode_tests {
 mod cancel_tests {
     use ferroday_cage_testkit::tar::Tar;
 
-    use super::{CANCEL_EVERY, Placement, TarReader, extract_archive};
+    use super::{CANCEL_EVERY, ListDisagreement, Placement, TarReader, extract_archive};
     use crate::provision::ProvisionError;
     use crate::scratch::Scratch;
 
@@ -760,6 +776,7 @@ mod cancel_tests {
         let outcome = extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| {
                 shown += 1;
                 Ok(placement)
@@ -827,7 +844,7 @@ mod cancel_tests {
 mod data_tests {
     use ferroday_cage_testkit::tar::Tar;
 
-    use super::{DATA_BUFFER, Placement, TarReader, extract_archive};
+    use super::{DATA_BUFFER, ListDisagreement, Placement, TarReader, extract_archive};
     use crate::scratch::Scratch;
 
     #[test]
@@ -857,6 +874,7 @@ mod data_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |entry, _| {
                 Ok(if entry.path() == b"skipped" {
                     Placement::Skip
@@ -894,7 +912,7 @@ mod alias_tests {
 
     use ferroday_cage_testkit::tar::Tar;
 
-    use super::{Placement, TarReader, extract_archive};
+    use super::{ListDisagreement, Placement, TarReader, extract_archive};
     use crate::scratch::Scratch;
 
     fn extracted(tar: &Tar, name: &str) -> Scratch {
@@ -902,6 +920,7 @@ mod alias_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -969,7 +988,7 @@ mod alias_tests {
 mod naming_tests {
     use ferroday_cage_testkit::tar::Tar;
 
-    use super::{Placement, TarReader, extract_archive};
+    use super::{ListDisagreement, Placement, TarReader, extract_archive};
     use crate::ErrorChain;
     use crate::failure::hostile;
     use crate::scratch::Scratch;
@@ -996,6 +1015,7 @@ mod naming_tests {
             let err = extract_archive(
                 &mut TarReader::in_memory(&archive.finish()[..]),
                 &root,
+                ListDisagreement::Refuse,
                 &mut |_, _| Ok(Placement::Write),
                 &mut || false,
             )
@@ -1009,7 +1029,7 @@ mod naming_tests {
 // rather than leaving the mode to stand for them.
 #[cfg(test)]
 mod list_tests {
-    use super::{Placement, ProvisionError, TarReader, extract_archive};
+    use super::{ListDisagreement, Placement, ProvisionError, TarReader, extract_archive};
     use crate::scratch::Scratch;
     use ferroday_cage_testkit::tar::{Tar, pax_record};
     use ferrotape::Level;
@@ -1073,6 +1093,8 @@ mod list_tests {
         // first and their list after it, and a list sets the mode's group
         // bits to its mask. So an entry whose mode shows its owning group
         // less than its list's mask ends with the mask as the group's bits.
+        // Such an entry's mode and list disagree, which the default refuses;
+        // the list wins here, as GNU tar gives it.
         let root = Scratch::for_test("extract", "mask-over-mode");
         if !xattr::holds_acls(&root) {
             ferroday_cage_testkit::require::FILESYSTEM
@@ -1093,6 +1115,7 @@ mod list_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::ListWins,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -1142,6 +1165,7 @@ mod list_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -1185,6 +1209,7 @@ mod list_tests {
         let err = extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -1208,6 +1233,7 @@ mod list_tests {
         match extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         ) {
@@ -1262,6 +1288,7 @@ mod list_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]).with_level(Level::Compatible),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -1290,6 +1317,66 @@ mod list_tests {
                 (0x20, 0, NONE),
             ])),
         );
+    }
+
+    /// A member whose mode and access list disagree is refused by default, and
+    /// otherwise answered as asked: with no more than both allow and no list,
+    /// or with its list and the mode the list stands for, as GNU tar `--acls`
+    /// gives it. The list stands for 0660 and narrows to 0640; the mode is 0604.
+    #[test]
+    fn a_member_whose_mode_and_list_disagree_is_answered_as_asked() {
+        let root = Scratch::for_test("extract", "list-disagreement");
+        if !xattr::holds_acls(&root) {
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("this filesystem holds no POSIX access control lists");
+            return;
+        }
+        let archive = || {
+            let mut tar = Tar::new();
+            pax(
+                &mut tar,
+                &pax_record(
+                    b"SCHILY.acl.access",
+                    b"user::rw-\ngroup::r--\nmask::rw-\nother::---\n",
+                ),
+            );
+            tar.file("f", 0o604, b"x");
+            tar.finish()
+        };
+        let extract = |answer: ListDisagreement| {
+            let into = root.join(format!("{answer:?}"));
+            std::fs::create_dir(&into).expect("the root is creatable");
+            let outcome = extract_archive(
+                &mut TarReader::in_memory(&archive()[..]).with_level(Level::Compatible),
+                &into,
+                answer,
+                &mut |_, _| Ok(Placement::Write),
+                &mut || false,
+            );
+            (into.join("f"), outcome)
+        };
+
+        match extract(ListDisagreement::Refuse) {
+            (_, Err(ProvisionError::EntryRefused { path, reason })) => {
+                assert_eq!(path, Path::new("f"));
+                assert!(reason.contains("604") && reason.contains("660"), "{reason}");
+            }
+            (_, other) => panic!("expected the entry refused, got {other:?}"),
+        }
+
+        let (left_out, outcome) = extract(ListDisagreement::LeaveListOut);
+        outcome.expect("the member is laid down without its list");
+        assert_eq!(
+            mode_of(&left_out),
+            0o600,
+            "what the mode and the narrowing both allow"
+        );
+        assert_eq!(xattr::get(&left_out, "system.posix_acl_access"), None);
+
+        let (list_wins, outcome) = extract(ListDisagreement::ListWins);
+        outcome.expect("the member is given its list");
+        assert_eq!(mode_of(&list_wins), 0o660, "the mode the list stands for");
+        assert!(xattr::get(&list_wins, "system.posix_acl_access").is_some());
     }
 
     #[test]
@@ -1323,6 +1410,7 @@ mod list_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -1355,6 +1443,7 @@ mod list_tests {
             let err = extract_archive(
                 &mut TarReader::in_memory(&tar.finish()[..]),
                 &root,
+                ListDisagreement::Refuse,
                 &mut |_, _| Ok(Placement::Write),
                 &mut || false,
             )
@@ -1381,6 +1470,7 @@ mod list_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |entry, _| {
                 Ok(if entry.path() == b"skipped" {
                     Placement::Skip
@@ -1435,6 +1525,7 @@ mod list_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -1462,6 +1553,7 @@ mod list_tests {
         match extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &Scratch::for_test("extract", test),
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         ) {
@@ -1503,6 +1595,7 @@ mod list_tests {
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &root,
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         )
@@ -1570,6 +1663,7 @@ mod list_tests {
         let outcome = extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
             &Scratch::for_test("extract", "text-longest"),
+            ListDisagreement::Refuse,
             &mut |_, _| Ok(Placement::Write),
             &mut || false,
         );

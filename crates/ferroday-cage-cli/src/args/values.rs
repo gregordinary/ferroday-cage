@@ -194,6 +194,23 @@ where
         .map_err(|error| format!("{flag}: {error}"))
 }
 
+/// Parses what `--tar-list-disagreement` gives a member whose mode and access
+/// control list disagree.
+pub(super) fn parse_list_disagreement(
+    flag: &str,
+    value: &str,
+) -> Result<ferroday_cage::provision::ListDisagreement, String> {
+    use ferroday_cage::provision::ListDisagreement;
+    match value {
+        "refuse" => Ok(ListDisagreement::Refuse),
+        "leave-list-out" => Ok(ListDisagreement::LeaveListOut),
+        "list-wins" => Ok(ListDisagreement::ListWins),
+        _ => Err(format!(
+            "{flag} takes refuse, leave-list-out or list-wins, not {value:?}"
+        )),
+    }
+}
+
 /// Parses an interface MTU for `--netstack-mtu`.
 pub(super) fn parse_mtu(value: &str) -> Result<u16, String> {
     number::<u16>(value).ok_or_else(|| format!("--netstack-mtu: {value:?} is not a valid MTU"))

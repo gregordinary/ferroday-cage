@@ -120,6 +120,8 @@ pub(crate) struct Options {
     /// The `--reveal` paths, in the order given.
     pub(crate) reveal: Vec<PathBuf>,
     pub(crate) provision_tar: Option<PathBuf>,
+    /// `--tar-list-disagreement`.
+    pub(crate) tar_list_disagreement: Option<ferroday_cage::provision::ListDisagreement>,
     pub(crate) provision_debian: Option<String>,
     pub(crate) debian_arch: Option<String>,
     pub(crate) debian_mirror: Option<String>,
@@ -730,6 +732,9 @@ fn launch_invocation(
     {
         return Err(format!("{only} requires --rootfs to name the destination"));
     }
+    if options.provision_tar.is_none() && options.tar_list_disagreement.is_some() {
+        return Err("--tar-list-disagreement requires --provision-tar".to_string());
+    }
     if options.provision_debian.is_none() && family_given(&applied, DEBIAN_FLAGS) {
         return Err("the --debian-* options require --provision-debian".to_string());
     }
@@ -1056,6 +1061,7 @@ pub(crate) mod fixture {
             | "--seccomp-deny-rule" => &["ptrace"],
             "--seccomp-errno" => &["ptrace=EPERM"],
             "--keep-caps" => &["chown"],
+            "--tar-list-disagreement" => &["refuse"],
             _ => match flag.arity() {
                 Arity::Bare => &[],
                 Arity::One => &["/srv/x"],

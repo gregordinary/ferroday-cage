@@ -1292,6 +1292,17 @@ impl core::marker::Unpin for ferroday_cage::provision::FetchError
 impl core::marker::UnsafeUnpin for ferroday_cage::provision::FetchError
 impl !core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::FetchError
 impl !core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::FetchError
+#[non_exhaustive] pub enum ferroday_cage::provision::ListDisagreement
+pub ferroday_cage::provision::ListDisagreement::LeaveListOut
+pub ferroday_cage::provision::ListDisagreement::ListWins
+pub ferroday_cage::provision::ListDisagreement::Refuse
+impl core::marker::Freeze for ferroday_cage::provision::ListDisagreement
+impl core::marker::Send for ferroday_cage::provision::ListDisagreement
+impl core::marker::Sync for ferroday_cage::provision::ListDisagreement
+impl core::marker::Unpin for ferroday_cage::provision::ListDisagreement
+impl core::marker::UnsafeUnpin for ferroday_cage::provision::ListDisagreement
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::ListDisagreement
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::ListDisagreement
 #[non_exhaustive] pub enum ferroday_cage::provision::PlanKind
 pub ferroday_cage::provision::PlanKind::Increment
 pub ferroday_cage::provision::PlanKind::WholeRoot
@@ -1738,6 +1749,7 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::SkippedE
 pub struct ferroday_cage::provision::Tarball
 impl ferroday_cage::provision::Tarball
 pub fn ferroday_cage::provision::Tarball::from_reader(impl std::io::Read + core::marker::Send + 'static) -> Self
+pub fn ferroday_cage::provision::Tarball::list_disagreement(self, ferroday_cage::provision::ListDisagreement) -> Self
 pub fn ferroday_cage::provision::Tarball::new(impl core::convert::AsRef<std::path::Path>) -> Self
 impl core::fmt::Debug for ferroday_cage::provision::Tarball
 pub fn ferroday_cage::provision::Tarball::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result

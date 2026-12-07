@@ -2857,6 +2857,49 @@ fn a_number_on_the_command_line_takes_no_leading_plus() {
 }
 
 #[test]
+fn a_tarball_takes_its_answer_to_a_member_whose_mode_and_list_disagree() {
+    use ferroday_cage::provision::ListDisagreement;
+    let line = |value: &str| {
+        [
+            "--rootfs",
+            "/roots/r",
+            "--provision-tar",
+            "/a.tar",
+            "--tar-list-disagreement",
+            value,
+            "--",
+            "/bin/true",
+        ]
+        .map(str::to_string)
+    };
+    let answer = |value: &str| {
+        let line = line(value);
+        let line: Vec<&str> = line.iter().map(String::as_str).collect();
+        run_options(&line).tar_list_disagreement
+    };
+    assert_eq!(answer("refuse"), Some(ListDisagreement::Refuse));
+    assert_eq!(
+        answer("leave-list-out"),
+        Some(ListDisagreement::LeaveListOut)
+    );
+    assert_eq!(answer("list-wins"), Some(ListDisagreement::ListWins));
+    let error = parse_error(&line("gnu").iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(
+        error.contains("--tar-list-disagreement") && error.contains("\"gnu\""),
+        "{error}"
+    );
+    let error = parse_error(&[
+        "--rootfs",
+        "/roots/r",
+        "--tar-list-disagreement",
+        "refuse",
+        "--",
+        "/bin/true",
+    ]);
+    assert!(error.contains("requires --provision-tar"), "{error}");
+}
+
+#[test]
 fn a_source_date_epoch_before_1970_is_a_usage_error() {
     // The bootstraps refuse a negative date when they are built, which made
     // a mistyped flag a bootstrap that could not be built, exit 125. A

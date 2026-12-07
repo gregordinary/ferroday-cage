@@ -16,10 +16,11 @@ use super::seccomp::{parse_seccomp, parse_seccomp_errno, parse_seccomp_names, pa
 use super::values::check_env_name;
 use super::values::{
     fetchable_mirror, parse_alpine_keys, parse_alpine_repository, parse_caps, parse_cgroup_limit,
-    parse_destination_rule, parse_epoch, parse_host_address, parse_identity_map, parse_mtu,
-    parse_pointer_age, parse_port, parse_priority, parse_raw_mount, parse_repository, parse_rlimit,
-    parse_run_as, parse_scopes, parse_seconds, parse_since, parse_source_date_epoch, parse_stdin,
-    parse_subnet, parse_upstream, protected_name, relative_value, tree_value,
+    parse_destination_rule, parse_epoch, parse_host_address, parse_identity_map,
+    parse_list_disagreement, parse_mtu, parse_pointer_age, parse_port, parse_priority,
+    parse_raw_mount, parse_repository, parse_rlimit, parse_run_as, parse_scopes, parse_seconds,
+    parse_since, parse_source_date_epoch, parse_stdin, parse_subnet, parse_upstream,
+    protected_name, relative_value, tree_value,
 };
 use super::{CapsChoice, Options, extend_comma, into_string, set_profile};
 use crate::forward;
@@ -321,6 +322,23 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         take: Take::One(|options, _flag, value| {
             options.provision_tar = Some(PathBuf::from(value));
+            Ok(())
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--tar-list-disagreement",
+        section: Section::Provisioning,
+        placeholder: "ANSWER",
+        help: &[
+            "What --provision-tar gives a member whose mode and",
+            "access control list disagree: refuse (the default),",
+            "leave-list-out (no more than both allow), or",
+            "list-wins (the list, as GNU tar --acls)",
+        ],
+        take: Take::One(|options, flag, value| {
+            options.tar_list_disagreement =
+                Some(parse_list_disagreement(flag, &into_string(flag, value)?)?);
             Ok(())
         }),
         ..Flag::DEFAULTS

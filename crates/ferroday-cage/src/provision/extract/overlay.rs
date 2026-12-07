@@ -23,7 +23,7 @@ use super::super::reown::reown;
 use super::super::walk::SourceLevel;
 use super::super::xattr;
 use super::deferred::{DeferredDirs, DirMeta, apply_dir_meta};
-use super::lists::{Held, ListIds};
+use super::lists::{Held, ListDisagreement, ListIds};
 use super::place::{
     Placed, bytes_to_path, component_cstr, create_replacing, join, open_parent, open_root,
     own_path, place_dir, prepare_dir, refuse_superseding_a_base_directory,
@@ -113,6 +113,9 @@ pub(crate) fn overlay_tree(
             dir: dir.as_fd(),
             path,
         }),
+        // A tree's mode and lists are read from one inode, which the kernel
+        // keeps in step, so they never disagree.
+        ListDisagreement::Refuse,
     );
     let tree = Tree {
         root: root_fd.as_fd(),

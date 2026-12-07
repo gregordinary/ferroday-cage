@@ -47,6 +47,36 @@ impl ListRecords {
     }
 }
 
+/// What an extraction does with a member whose mode and access control list
+/// disagree: whose permission bits differ from the bits the list stands for,
+/// its owner's, its mask's or else its owning group's, and everyone else's.
+///
+/// Linux keeps the two in step on every file, so an archive written from a
+/// Linux tree, by an [`Export`](crate::provision::Export) or by GNU tar,
+/// holds no such member, and one that does was written by a tool that set
+/// them apart. Readers answer it differently: GNU tar `--acls` gives the
+/// member its list and the mode the list stands for, and a bsdtar built
+/// without list support keeps the list's owner, group and other entries and
+/// drops the rest. Set on a [`Tarball`](crate::provision::Tarball); the
+/// userland layers keep the default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ListDisagreement {
+    /// Refuse the member, as [`ProvisionError::EntryRefused`] naming the two
+    /// modes. The default: the archive states two answers, and neither is the
+    /// one to guess.
+    #[default]
+    Refuse,
+    /// Lay the member down without its access list, its permission bits those
+    /// its mode and its list's narrowing both allow, so no one is given more
+    /// than either says. A directory's default list, which governs what is
+    /// made in it rather than the directory itself, is still given.
+    LeaveListOut,
+    /// Give the member its access list, and the mode the list stands for, as
+    /// GNU tar `--acls` does.
+    ListWins,
+}
+
 /// The ids the access control lists an archive records name, read across the
 /// map the root is owned through, resolved the first time a list names one.
 ///
@@ -80,6 +110,8 @@ pub(super) struct ListIds<'a> {
     /// read from: an archive can carry many entries whose lists name
     /// accounts, and each file can be sixteen mebibytes.
     accounts: RefCell<Option<(Versions, Rc<Accounts>)>>,
+    /// What a member whose mode and access list disagree is given.
+    disagreement: ListDisagreement,
 }
 
 /// A directory the extraction holds open, and the path that names it in a
@@ -121,6 +153,7 @@ impl ListIds<'_> {
         ownership: &'a Ownership,
         root: Held<'a>,
         lower: Option<Held<'a>>,
+        disagreement: ListDisagreement,
     ) -> ListIds<'a> {
         ListIds {
             ownership,
@@ -129,6 +162,7 @@ impl ListIds<'_> {
             lower,
             trees: OnceCell::new(),
             accounts: RefCell::new(None),
+            disagreement,
         }
     }
 
@@ -281,6 +315,9 @@ type AccountIds = HashMap<Vec<u8>, u32>;
 /// default list is given as its narrowing where the map cannot be resolved, so
 /// what the directory's new entries inherit is no more open than the archive
 /// recorded; a filesystem without lists holds no default at all.
+///
+/// An access list whose bits disagree with `mode`'s is answered as
+/// [`ListDisagreement`] says, before anything is given.
 pub(super) fn apply_lists(
     fd: BorrowedFd<'_>,
     mode: u32,
@@ -293,6 +330,25 @@ pub(super) fn apply_lists(
         |errno: Errno| ProvisionError::io("setting the access control list of", path, errno.into());
     match lists.stated(access, path)? {
         Stated::Nothing => {}
+        Stated::List(acl) if acl.mode_bits() != mode & 0o777 => match lists.disagreement {
+            ListDisagreement::Refuse => {
+                return Err(ProvisionError::EntryRefused {
+                    path: path.to_path_buf(),
+                    reason: format!(
+                        "its mode's permission bits are {:03o} and its access control list's \
+                         are {:03o}; the archive states two answers",
+                        mode & 0o777,
+                        acl.mode_bits(),
+                    ),
+                });
+            }
+            ListDisagreement::LeaveListOut => {
+                let bits = mode & xattr::narrowed(&acl, mode) & 0o777;
+                rustix::fs::fchmod(fd, Mode::from_raw_mode((mode & !0o777) | bits))
+                    .map_err(setting)?;
+            }
+            ListDisagreement::ListWins => give_access_list(fd, &acl, mode, lists, path)?,
+        },
         Stated::List(acl) => give_access_list(fd, &acl, mode, lists, path)?,
     }
     let Some(default) = default else {

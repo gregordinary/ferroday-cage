@@ -1101,6 +1101,15 @@ consumer upgrading can skip it.
   `ferroday-cage-plan 3` and `ferroday-cage-alpine-plan 2`, and a document in an
   earlier format is refused; resolve the plan again to write one in the new
   format.
+- **Breaking.** An archive member whose mode and access control list disagree,
+  its permission bits differing from those the list stands for, is refused with
+  `ProvisionError::EntryRefused`, where it was given the list and the mode the
+  list stands for. No archive written from a Linux tree holds one.
+  `Tarball::list_disagreement` takes the new `provision::ListDisagreement`:
+  `LeaveListOut` lays the member down without its list, with no more than the
+  mode and the list's narrowing both allow, and `ListWins` gives it the list as
+  GNU tar `--acls` does. `fcage --tar-list-disagreement` sets it for
+  `--provision-tar` (`ferroday-cage-cli`).
 
 ### Fixed
 

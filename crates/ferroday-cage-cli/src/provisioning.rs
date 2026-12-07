@@ -68,7 +68,11 @@ pub(crate) enum Selected {
 /// bootstrap spends minutes on a root that would then go unused.
 pub(crate) fn provisioner(options: &Options) -> Result<Option<Selected>, ExitCode> {
     if let Some(tarball) = &options.provision_tar {
-        return Ok(Some(Selected::Tarball(Tarball::new(tarball))));
+        let mut tarball = Tarball::new(tarball);
+        if let Some(answer) = options.tar_list_disagreement {
+            tarball = tarball.list_disagreement(answer);
+        }
+        return Ok(Some(Selected::Tarball(tarball)));
     }
     if let Some(suite) = &options.provision_debian {
         return Ok(Some(Selected::Debian(debian_provisioner(suite, options)?)));

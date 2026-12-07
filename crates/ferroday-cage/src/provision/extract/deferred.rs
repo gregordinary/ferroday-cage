@@ -256,7 +256,7 @@ mod tests {
 
     use super::super::super::error::ProvisionError;
     use super::super::super::identity::Ownership;
-    use super::super::lists::{Held, ListIds};
+    use super::super::lists::{Held, ListDisagreement, ListIds};
     use super::{DeferredDirs, DirMeta, apply_dir_meta, apply_meta_fd};
     use crate::scratch::Scratch;
 
@@ -279,6 +279,7 @@ mod tests {
                 path: &root,
             },
             None,
+            ListDisagreement::Refuse,
         );
         let err = apply_meta_fd(held.as_fd(), &DirMeta::of(0o755, Some(0)), &lists, &root)
             .expect_err("a path-only descriptor takes no mode");
@@ -321,6 +322,7 @@ mod tests {
                 path: &root,
             },
             None,
+            ListDisagreement::Refuse,
         );
 
         let shut = std::fs::Permissions::from_mode(0o000);

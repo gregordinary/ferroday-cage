@@ -156,6 +156,8 @@ const _: () = assert_send_sync::<ferroday_cage::provision::ExportKind>();
 // provisioning takes `&mut self` — the same shape as `Debian` below.
 #[cfg(feature = "tarball")]
 const _: () = assert_send::<ferroday_cage::provision::Tarball>();
+#[cfg(feature = "tarball")]
+const _: () = assert_send_sync::<ferroday_cage::provision::ListDisagreement>();
 
 // ---------------------------------------------------------------------------
 // What every userland provisioner shares: the transport seam, the overlay upper

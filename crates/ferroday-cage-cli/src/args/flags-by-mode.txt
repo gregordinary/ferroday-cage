@@ -16,7 +16,7 @@ accepted as Run
     --profile
     --restricted-profile
 refused: "--rootfs, --empty-rootfs, --host-rootfs, --overlay-lower, --profile, --restricted-profile, or --restrict is required"
-    every other flag (119)
+    every other flag (120)
 refused: "-- cannot be used with {flag}"
     --gentoo-variants
     --gentoo-packages
@@ -84,7 +84,7 @@ the same answers as the section above
 
 == fcage {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (162)
+    every other flag (163)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -104,6 +104,8 @@ accepted as Run
 refused: "--rootfs and {flag} are alternatives"
     --empty-rootfs
     --host-rootfs
+refused: "{flag} requires --provision-tar"
+    --tar-list-disagreement
 refused: "the --debian-* options require --provision-debian"
     --debian-arch
     --debian-mirror
@@ -218,7 +220,7 @@ the same answers as the section above
 
 == fcage --rootfs /roots/a {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (162)
+    every other flag (163)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -240,6 +242,8 @@ refused: "--rootfs and {flag} are alternatives"
     --host-rootfs
 refused: "{flag} and --provision-debian are mutually exclusive"
     --provision-tar
+refused: "{flag} requires --provision-tar"
+    --tar-list-disagreement
 refused: "--provision-debian and {flag} are mutually exclusive"
     --provision-alpine
     --provision-gentoo
@@ -335,7 +339,7 @@ the same answers as the section above
 
 == fcage --rootfs /roots/a --provision-debian trixie {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (162)
+    every other flag (163)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -358,6 +362,8 @@ refused: "--rootfs and {flag} are alternatives"
 refused: "{flag} and --provision-alpine are mutually exclusive"
     --provision-tar
     --provision-debian
+refused: "{flag} requires --provision-tar"
+    --tar-list-disagreement
 refused: "the --debian-* options require --provision-debian"
     --debian-arch
     --debian-mirror
@@ -456,7 +462,7 @@ the same answers as the section above
 
 == fcage --rootfs /roots/a --provision-alpine v3.23 {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (162)
+    every other flag (163)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -480,6 +486,8 @@ refused: "{flag} and --provision-gentoo are mutually exclusive"
     --provision-tar
     --provision-debian
     --provision-alpine
+refused: "{flag} requires --provision-tar"
+    --tar-list-disagreement
 refused: "the --debian-* options require --provision-debian"
     --debian-arch
     --debian-mirror
@@ -581,7 +589,7 @@ the same answers as the section above
 
 == fcage --rootfs /roots/a --provision-gentoo amd64 --gentoo-variant openrc {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (162)
+    every other flag (163)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -601,6 +609,8 @@ accepted as Run
 refused: "--rootfs and {flag} are alternatives"
     --empty-rootfs
     --host-rootfs
+refused: "{flag} requires --provision-tar"
+    --tar-list-disagreement
 refused: "the --debian-* options require --provision-debian"
     --debian-arch
     --debian-mirror
@@ -699,7 +709,7 @@ the same answers as the section above
 
 == fcage --rootfs /roots/a --netstack {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (162)
+    every other flag (163)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -715,7 +725,7 @@ refused: "unrecognized option {typo}\nTry 'fcage --tmp'."
 
 == fcage --restrict --landlock-ro /usr {flag} -- true
 refused: "{flag} cannot be used with --restrict"
-    every other flag (112)
+    every other flag (113)
 refused: "--restrict cannot be used with {flag}"
     --gentoo-variants
     --gentoo-packages
@@ -789,7 +799,7 @@ the same answers as the section above
 
 == fcage --restrict --landlock-ro /usr {typo} -- true
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
-    every other flag (162)
+    every other flag (163)
 refused: "unrecognized option {typo}"
     --keep-lock
     --export-to
@@ -805,7 +815,7 @@ refused: "unrecognized option {typo}\nTry 'fcage --tmp'."
 
 == fcage --remove-rootfs /roots/a {flag}
 refused: "{flag} cannot be used with --remove-rootfs"
-    every other flag (163)
+    every other flag (164)
 accepted as Remove
     --remove-rootfs
     --keep-lock
@@ -825,7 +835,7 @@ refused: "--print-resolved cannot be used with --remove-rootfs"
 
 == fcage {flag} --remove-rootfs /roots/a
 refused: "{flag} cannot be used with --remove-rootfs"
-    every other flag (153)
+    every other flag (154)
 refused: "--remove-rootfs cannot be used with {flag}"
     --gentoo-variants
     --gentoo-packages
@@ -856,7 +866,7 @@ refused: "--print-resolved cannot be used with --remove-rootfs"
 
 == fcage --remove-rootfs /roots/a {typo}
 refused: "{typo} cannot be used with --remove-rootfs"
-    every other flag (168)
+    every other flag (169)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --remove-rootfs
     --keep-lock
@@ -865,7 +875,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --remove-overlay-upper /roots/a {flag}
 refused: "{flag} cannot be used with --remove-overlay-upper"
-    every other flag (163)
+    every other flag (164)
 refused: "--remove-overlay-upper and {flag} are alternatives"
     --remove-rootfs
 refused: "{flag} cannot be used with --remove-overlay-upper, which leaves any lock beside the upper in place"
@@ -886,7 +896,7 @@ refused: "--print-resolved cannot be used with --remove-overlay-upper"
 
 == fcage {flag} --remove-overlay-upper /roots/a
 refused: "{flag} cannot be used with --remove-overlay-upper"
-    every other flag (153)
+    every other flag (154)
 refused: "--remove-overlay-upper cannot be used with {flag}"
     --gentoo-variants
     --gentoo-packages
@@ -918,7 +928,7 @@ refused: "--print-resolved cannot be used with --remove-overlay-upper"
 
 == fcage --remove-overlay-upper /roots/a {typo}
 refused: "{typo} cannot be used with --remove-overlay-upper"
-    every other flag (168)
+    every other flag (169)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --remove-rootfs
     --keep-lock
@@ -927,7 +937,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --export-rootfs /roots/a {flag}
 refused: "{flag} cannot be used with --export-rootfs"
-    every other flag (163)
+    every other flag (164)
 accepted as Export
     --export-rootfs
     --export-to
@@ -946,7 +956,7 @@ refused: "--print-resolved cannot be used with --export-rootfs"
 
 == fcage {flag} --export-rootfs /roots/a
 refused: "{flag} cannot be used with --export-rootfs"
-    every other flag (152)
+    every other flag (153)
 refused: "--export-rootfs cannot be used with {flag}"
     --gentoo-variants
     --gentoo-packages
@@ -977,7 +987,7 @@ refused: "--print-resolved cannot be used with --export-rootfs"
 
 == fcage --export-rootfs /roots/a {typo}
 refused: "{typo} cannot be used with --export-rootfs"
-    every other flag (168)
+    every other flag (169)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --export-rootfs
     --export-to
@@ -986,7 +996,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --changes /upper --overlay-lower /lower {flag}
 refused: "{flag} cannot be used with --changes"
-    every other flag (165)
+    every other flag (166)
 accepted as Changes
     --changes
     --overlay-lower
@@ -1003,7 +1013,7 @@ refused: "--print-resolved cannot be used with --changes"
 
 == fcage {flag} --changes /upper --overlay-lower /lower
 refused: "{flag} cannot be used with --changes"
-    every other flag (154)
+    every other flag (155)
 refused: "--changes cannot be used with {flag}"
     --gentoo-variants
     --gentoo-packages
@@ -1032,7 +1042,7 @@ refused: "--print-resolved cannot be used with --changes"
 
 == fcage --changes /upper --overlay-lower /lower {typo}
 refused: "{typo} cannot be used with --changes"
-    every other flag (169)
+    every other flag (170)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --changes
     --overlay-lower
@@ -1040,7 +1050,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --apply-changes /upper --overlay-lower /lower --to /dest {flag}
 refused: "{flag} cannot be used with --apply-changes"
-    every other flag (157)
+    every other flag (158)
 accepted as ApplyChanges
     --apply-changes
     --to
@@ -1066,7 +1076,7 @@ refused: "--print-resolved cannot be used with --apply-changes"
 
 == fcage {flag} --apply-changes /upper --overlay-lower /lower --to /dest
 refused: "{flag} cannot be used with --apply-changes"
-    every other flag (146)
+    every other flag (147)
 refused: "--apply-changes cannot be used with {flag}"
     --gentoo-variants
     --gentoo-packages
@@ -1104,7 +1114,7 @@ refused: "--print-resolved cannot be used with --apply-changes"
 
 == fcage --apply-changes /upper --overlay-lower /lower --to /dest {typo}
 refused: "{typo} cannot be used with --apply-changes"
-    every other flag (162)
+    every other flag (163)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --apply-changes
     --to
@@ -1119,7 +1129,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --exec /run/session {flag} -- true
 refused: "{flag} cannot be used with --exec"
-    every other flag (159)
+    every other flag (160)
 accepted as Exec
     --path-lookup
     --setenv
@@ -1141,7 +1151,7 @@ refused: "--print-resolved cannot be used with --exec"
 
 == fcage {flag} --exec /run/session -- true
 refused: "{flag} cannot be used with --exec"
-    every other flag (148)
+    every other flag (149)
 refused: "--exec cannot be used with {flag}"
     --gentoo-variants
     --gentoo-packages
@@ -1175,7 +1185,7 @@ refused: "--print-resolved cannot be used with --exec"
 
 == fcage --exec /run/session {typo} -- true
 refused: "{typo} cannot be used with --exec"
-    every other flag (163)
+    every other flag (164)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --path-lookup
     --setenv
@@ -1189,7 +1199,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --gentoo-variants amd64 {flag}
 refused: "{flag} cannot be used with --gentoo-variants"
-    every other flag (162)
+    every other flag (163)
 refused: "unrecognized option {flag}\nTry 'fcage --gentoo-variants'."
     --gentoo-variant
 accepted as GentooVariants
@@ -1210,7 +1220,7 @@ refused: "--print-resolved cannot be used with --gentoo-variants"
 
 == fcage {flag} --gentoo-variants amd64
 refused: "{flag} cannot be used with --gentoo-variants"
-    every other flag (151)
+    every other flag (152)
 refused: "unrecognized option {flag}\nTry 'fcage --gentoo-variants'."
     --gentoo-variant
 accepted as GentooVariants
@@ -1243,7 +1253,7 @@ refused: "--print-resolved cannot be used with --gentoo-variants"
 
 == fcage --gentoo-variants amd64 {typo}
 refused: "{typo} cannot be used with --gentoo-variants"
-    every other flag (167)
+    every other flag (168)
 refused: "unrecognized option {typo}\nTry 'fcage --gentoo-variants'."
     --gentoo-variant
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
@@ -1254,7 +1264,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --gentoo-packages amd64 --gentoo-binhost x86-64 {flag}
 refused: "{flag} cannot be used with --gentoo-packages"
-    every other flag (163)
+    every other flag (164)
 accepted as GentooPackages
     --gentoo-binhost
     --gentoo-mirror
@@ -1273,7 +1283,7 @@ refused: "--print-resolved cannot be used with --gentoo-packages"
 
 == fcage {flag} --gentoo-packages amd64 --gentoo-binhost x86-64
 refused: "{flag} cannot be used with --gentoo-packages"
-    every other flag (152)
+    every other flag (153)
 accepted as GentooPackages
     --gentoo-binhost
     --gentoo-mirror
@@ -1304,7 +1314,7 @@ refused: "--print-resolved cannot be used with --gentoo-packages"
 
 == fcage --gentoo-packages amd64 --gentoo-binhost x86-64 {typo}
 refused: "{typo} cannot be used with --gentoo-packages"
-    every other flag (168)
+    every other flag (169)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --gentoo-binhost
     --gentoo-mirror
@@ -1313,7 +1323,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --gentoo-installed /roots/a {flag}
 refused: "{flag} cannot be used with --gentoo-installed"
-    every other flag (165)
+    every other flag (166)
 refused: "unrecognized option {flag}\nTry 'fcage --gentoo-installed'."
     --gentoo-install
 accepted as GentooInstalled
@@ -1331,7 +1341,7 @@ refused: "--print-resolved cannot be used with --gentoo-installed"
 
 == fcage {flag} --gentoo-installed /roots/a
 refused: "{flag} cannot be used with --gentoo-installed"
-    every other flag (154)
+    every other flag (155)
 refused: "unrecognized option {flag}\nTry 'fcage --gentoo-installed'."
     --gentoo-install
 refused: "--gentoo-installed cannot be used with {flag}"
@@ -1361,7 +1371,7 @@ refused: "--print-resolved cannot be used with --gentoo-installed"
 
 == fcage --gentoo-installed /roots/a {typo}
 refused: "{typo} cannot be used with --gentoo-installed"
-    every other flag (170)
+    every other flag (171)
 refused: "unrecognized option {typo}\nTry 'fcage --gentoo-installed'."
     --gentoo-install
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
@@ -1369,7 +1379,7 @@ refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
 
 == fcage --gentoo-keyring-horizon {flag}
 refused: "{flag} cannot be used with --gentoo-keyring-horizon"
-    every other flag (166)
+    every other flag (167)
 accepted as GentooKeyring
     --gentoo-keyring-horizon
 refused: "--timeout cannot be used with --gentoo-keyring-horizon"
@@ -1385,7 +1395,7 @@ refused: "--print-resolved cannot be used with --gentoo-keyring-horizon"
 
 == fcage {flag} --gentoo-keyring-horizon
 refused: "{flag} cannot be used with --gentoo-keyring-horizon"
-    every other flag (155)
+    every other flag (156)
 refused: "--gentoo-keyring-horizon cannot be used with {flag}"
     --gentoo-variants
     --gentoo-packages
@@ -1413,13 +1423,13 @@ refused: "--print-resolved cannot be used with --gentoo-keyring-horizon"
 
 == fcage --gentoo-keyring-horizon {typo}
 refused: "{typo} cannot be used with --gentoo-keyring-horizon"
-    every other flag (171)
+    every other flag (172)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --gentoo-keyring-horizon
 
 == fcage --debian-keyring-horizon {flag}
 refused: "{flag} cannot be used with --debian-keyring-horizon"
-    every other flag (165)
+    every other flag (166)
 accepted as DebianKeyring
     --debian-keyring
     --debian-keyring-horizon
@@ -1436,7 +1446,7 @@ refused: "--print-resolved cannot be used with --debian-keyring-horizon"
 
 == fcage {flag} --debian-keyring-horizon
 refused: "{flag} cannot be used with --debian-keyring-horizon"
-    every other flag (154)
+    every other flag (155)
 accepted as DebianKeyring
     --debian-keyring
     --debian-keyring-horizon
@@ -1465,14 +1475,14 @@ refused: "--print-resolved cannot be used with --debian-keyring-horizon"
 
 == fcage --debian-keyring-horizon {typo}
 refused: "{typo} cannot be used with --debian-keyring-horizon"
-    every other flag (170)
+    every other flag (171)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --debian-keyring
     --debian-keyring-horizon
 
 == fcage --host-report {flag}
 refused: "{flag} cannot be used with --host-report"
-    every other flag (166)
+    every other flag (167)
 refused: "--timeout cannot be used with --host-report"
     --kill-after
 refused: "--seccomp cannot be used with --host-report"
@@ -1488,7 +1498,7 @@ refused: "--print-resolved cannot be used with --host-report"
 
 == fcage {flag} --host-report
 refused: "{flag} cannot be used with --host-report"
-    every other flag (155)
+    every other flag (156)
 refused: "--host-report cannot be used with {flag}"
     --gentoo-variants
     --gentoo-packages
@@ -1516,18 +1526,18 @@ refused: "--print-resolved cannot be used with --host-report"
 
 == fcage --host-report {typo}
 refused: "{typo} cannot be used with --host-report"
-    every other flag (170)
+    every other flag (171)
 refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
     --host-report
     --json
 
 == fcage --help {flag}
 accepted as Help
-    every other flag (172)
+    every other flag (173)
 
 == fcage {flag} --help
 accepted as Help
-    every other flag (161)
+    every other flag (162)
 refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
     --keep-lock
 refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
@@ -1546,15 +1556,15 @@ accepted as Version
 
 == fcage --help {typo}
 accepted as Help
-    every other flag (172)
+    every other flag (173)
 
 == fcage --version {flag}
 accepted as Version
-    every other flag (172)
+    every other flag (173)
 
 == fcage {flag} --version
 accepted as Version
-    every other flag (161)
+    every other flag (162)
 refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
     --keep-lock
 refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
@@ -1573,4 +1583,4 @@ accepted as Help
 
 == fcage --version {typo}
 accepted as Version
-    every other flag (172)
+    every other flag (173)

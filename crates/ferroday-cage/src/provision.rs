@@ -129,6 +129,8 @@ pub use copyin::{AttributeSkip, CopyIn, CopyReport, SkippedAttribute, SkippedEnt
 pub use error::ProvisionError;
 #[cfg(feature = "tarball")]
 pub use export::{Export, ExportEntry, ExportKind, export_tar};
+#[cfg(feature = "tarball")]
+pub use extract::ListDisagreement;
 #[cfg(feature = "debian")]
 pub(crate) use fetch::fetch_bounded;
 #[cfg(feature = "gentoo")]
