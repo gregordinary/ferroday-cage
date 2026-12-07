@@ -4334,6 +4334,24 @@ fn bring_up_loopback() -> Result<(), Errno> {
         .map_err(|(_, errno)| errno)
 }
 
+/// Helpers the unit tests of the post-fork stages' modules share.
+#[cfg(test)]
+mod fixture {
+    use std::os::fd::OwnedFd;
+
+    use rustix::fs::{self, Mode, OFlags};
+
+    /// Opens a directory the way the sandbox stage holds its new root.
+    pub(super) fn open_root(path: &std::path::Path) -> OwnedFd {
+        fs::open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .expect("the scratch directory opens")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -4341,6 +4359,7 @@ mod tests {
     use rustix::pipe::PipeFlags;
     use rustix::thread::UnshareFlags;
 
+    use super::fixture::open_root;
     use super::*;
     use crate::scratch::Scratch;
 
@@ -4382,16 +4401,6 @@ mod tests {
             remount_flags(StatVfsMountFlags::RDONLY, MountFlags::NOSUID),
             MountFlags::BIND | MountFlags::NOSUID | MountFlags::RDONLY,
         );
-    }
-
-    /// Opens a directory the way the sandbox stage holds its new root.
-    fn open_root(path: &std::path::Path) -> OwnedFd {
-        fs::open(
-            path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .expect("the scratch directory opens")
     }
 
     /// The mode of an entry, without following a symbolic link.
