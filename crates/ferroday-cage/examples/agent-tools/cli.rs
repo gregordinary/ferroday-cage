@@ -9,7 +9,8 @@ use std::time::Duration;
 use ferroday_cage::{DestinationRule, SeccompRules};
 
 use super::common::{flag_value, into_string, string_value, value_for};
-use crate::{Posture, Settle, git};
+use crate::posture::Posture;
+use crate::{Settle, git};
 
 /// The loopback port the stand-in service answers on, unless `--port` says
 /// otherwise. The port is the sandbox's own, so it collides with nothing on
