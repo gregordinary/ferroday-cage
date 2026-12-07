@@ -1331,8 +1331,8 @@ fn an_oversized_chunk_is_capped_not_buffered() {
 #[test]
 fn an_oversized_chunk_terminator_is_rejected() {
     // A chunk body is followed by an unbounded run of bytes where the bare
-    // CRLF terminator belongs. The decoder refuses it at the line cap
-    // rather than buffering without bound.
+    // CRLF terminator belongs. The decoder refuses it at the first two rather
+    // than buffering without bound.
     let mut body = Vec::new();
     body.extend_from_slice(b"4\r\nWiki"); // one 4-byte chunk...
     body.extend_from_slice(&vec![b'x'; MAX_LINE + 10]); // ...then no terminator
@@ -1351,6 +1351,95 @@ fn a_non_crlf_chunk_terminator_is_rejected() {
     let mut out = Vec::new();
     let err = read_chunked(&mut reader, &mut out).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    // A run of line ends is not the one line end, and a stream that stops
+    // before it has not ended the chunk.
+    for body in ["4\r\nWiki\r\r\n0\r\n\r\n", "4\r\nWiki\n0\r\n\r\n"] {
+        let err = read_chunked(&mut BufReader::new(body.as_bytes()), &mut Vec::new()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{body:?}");
+    }
+    for body in ["", "4", "4\r", "4\r\nWi", "4\r\nWiki", "4\r\nWiki\r"] {
+        let err = read_chunked(&mut BufReader::new(body.as_bytes()), &mut Vec::new()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof, "{body:?}");
+    }
+}
+
+#[test]
+fn a_chunks_size_is_a_line_that_ends_in_crlf() {
+    // A reader that takes a bare LF for the end of the line and one that takes
+    // it for part of an extension find the chunk beginning in two places.
+    for body in [
+        "4\nWiki\r\n0\r\n\r\n",
+        "4;name=value\nWiki\r\n0\r\n\r\n",
+        "4;a\rb\r\nWiki\r\n0\r\n\r\n",
+        "4\r\r\nWiki\r\n0\r\n\r\n",
+        " 4\r\nWiki\r\n0\r\n\r\n",
+        "4\u{a0}\r\nWiki\r\n0\r\n\r\n",
+    ] {
+        let err = read_chunked(&mut BufReader::new(body.as_bytes()), &mut Vec::new()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{body:?}");
+    }
+    // A size its server padded is read, and so is one before an extension set
+    // off by whitespace.
+    for body in [
+        "4   \r\nWiki\r\n0\r\n\r\n",
+        "0004 ; name=value\r\nWiki\r\n0\r\n\r\n",
+    ] {
+        let mut out = Vec::new();
+        read_chunked(&mut BufReader::new(body.as_bytes()), &mut out)
+            .unwrap_or_else(|err| panic!("{body:?}: {err}"));
+        assert_eq!(out, b"Wiki", "{body:?}");
+    }
+}
+
+#[test]
+fn what_frames_a_chunked_body_is_held_to_the_body_it_frames() {
+    /// A chunked body of `chunks` chunks of `size` bytes, each stated by
+    /// `line` with `{}` as the size.
+    fn body(chunks: usize, size: usize, line: &str) -> Vec<u8> {
+        let mut body = Vec::new();
+        for _ in 0..chunks {
+            body.extend_from_slice(line.replace("{}", &format!("{size:x}")).as_bytes());
+            body.extend_from_slice(b"\r\n");
+            body.extend(std::iter::repeat_n(b'x', size));
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(b"0\r\n\r\n");
+        body
+    }
+    // A byte of body for each line, in an extension or in leading zeros: the
+    // cap on the body counts the byte and not what carried it.
+    let padding = "p".repeat(MAX_LINE - 64);
+    for line in [
+        format!("{{}};{padding}"),
+        format!("{}{{}}", "0".repeat(MAX_LINE - 64)),
+    ] {
+        let stream = body(1024, 1, &line);
+        let mut reader = &stream[..];
+        let err = read_chunked(&mut reader, &mut Vec::new()).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let read = stream.len() - reader.len();
+        assert!(read <= 3 * MAX_LINE, "{read} bytes were read for nothing");
+    }
+
+    // What servers send is under it however long the body: a signature on
+    // each chunk, a short extension on small ones, and chunks of one byte.
+    let signed = format!("{{}};chunk-signature={}", "0".repeat(64));
+    for (chunks, size, line) in [
+        (4096, 8192, signed.as_str()),
+        (100_000, 1, "{};ieof"),
+        (100_000, 1, "{}"),
+        (10_000, 16, "{};name=\"a value of some length\""),
+    ] {
+        let mut out = Vec::new();
+        read_chunked(&mut &body(chunks, size, line)[..], &mut out)
+            .unwrap_or_else(|err| panic!("{line}: {err}"));
+        assert_eq!(out.len(), chunks * size, "{line}");
+    }
+    // One long extension is under it too.
+    let line = format!("{{}};note={}", "n".repeat(8 * 1024));
+    let mut out = Vec::new();
+    read_chunked(&mut &body(1, 1, &line)[..], &mut out).unwrap();
+    assert_eq!(out, b"x");
 }
 
 #[test]

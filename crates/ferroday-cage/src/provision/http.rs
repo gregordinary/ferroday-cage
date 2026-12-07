@@ -1508,14 +1508,61 @@ fn read_sized<R: Read>(reader: &mut R, length: u64, sink: &mut dyn Write) -> io:
     Ok(())
 }
 
+/// What the line stating a chunk's size may hold before it counts against
+/// [`MAX_CHUNK_OVERHEAD`]: room for the digits of any size a chunk has, padded
+/// as some servers pad one, and for a short extension.
+const CHUNK_LINE_FREE: u64 = 16;
+
+/// The most that a chunked body's size lines may hold, over the whole body,
+/// past what its chunks account for.
+///
+/// A chunk accounts for [`CHUNK_LINE_FREE`] bytes of its own line and for twice
+/// its size, so a server that signs each chunk in an extension spends none of
+/// this, and neither does one that sends small chunks. What does is padding: a
+/// line of [`MAX_LINE`] for each byte of body, in extensions or in the leading
+/// zeros of a size, is sixteen thousand times the body, read and discarded
+/// where the cap on the body counts none of it.
+const MAX_CHUNK_OVERHEAD: u64 = 16 * 1024;
+
 /// Decodes a chunked transfer-encoded body into `sink`.
+///
+/// The lines a chunk is framed by end in CRLF and nothing else: the bare LF a
+/// head's line may end in is not one RFC 9112 lets a recipient take for the end
+/// of a chunk's, and a reader that took one for part of an extension would find
+/// the chunk beginning somewhere else. What an extension says is not read, and
+/// what it costs is counted ([`MAX_CHUNK_OVERHEAD`]).
 fn read_chunked<R: BufRead>(reader: &mut R, sink: &mut dyn Write) -> io::Result<()> {
+    let malformed = |reason: &str| io::Error::new(io::ErrorKind::InvalidData, reason.to_string());
+    let cut_short = || {
+        io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "the body ended inside its chunked framing",
+        )
+    };
+    let mut overhead = 0u64;
     loop {
         let mut line = String::new();
         read_line_limited(reader, &mut line)?;
-        // The chunk size is hex, before any `;`-delimited extension.
-        let size = super::number::digits_in(line.trim().split(';').next().unwrap_or("").trim(), 16)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "malformed chunk size"))?;
+        if !line.ends_with('\n') {
+            return Err(cut_short());
+        }
+        let stated = line
+            .strip_suffix("\r\n")
+            .filter(|stated| !stated.contains(['\r', '\0']))
+            .ok_or_else(|| malformed("a chunk's size is not a line of its own"))?;
+        // The chunk size is hex, before any `;`-delimited extension. A server
+        // may pad it, and the whitespace an extension may begin with reads as
+        // such padding.
+        let size = stated.split(';').next().unwrap_or("").trim_end_matches(OWS);
+        let size =
+            super::number::digits_in(size, 16).ok_or_else(|| malformed("malformed chunk size"))?;
+        overhead = (overhead + stated.len() as u64)
+            .saturating_sub(size.saturating_mul(2).saturating_add(CHUNK_LINE_FREE));
+        if overhead > MAX_CHUNK_OVERHEAD {
+            return Err(malformed(
+                "the body's chunks are framed in more bytes than they hold",
+            ));
+        }
         if size == 0 {
             // The last chunk is followed by the trailer section, which is part
             // of this response and not of the next one.
@@ -1531,18 +1578,15 @@ fn read_chunked<R: BufRead>(reader: &mut R, sink: &mut dyn Write) -> io::Result<
                 "the chunk ended before its declared size",
             ));
         }
-        // Each chunk body is followed by a bare CRLF. Read it through the
-        // length cap, not a bare `read_line`: a hostile mirror could otherwise
-        // stream unbounded data where the terminator belongs, growing this
-        // buffer without limit while each read returns promptly enough that the
-        // per-read timeout never fires.
-        let mut terminator = String::new();
-        read_line_limited(reader, &mut terminator)?;
-        if !terminator.trim_end_matches(['\r', '\n']).is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "a chunk was not terminated by a bare CRLF",
-            ));
+        // Each chunk body is followed by a bare CRLF, which is all that is read
+        // of what stands where it belongs.
+        let mut terminator = [0u8; 2];
+        match reader.read_exact(&mut terminator) {
+            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Err(cut_short()),
+            read => read?,
+        }
+        if terminator != *b"\r\n" {
+            return Err(malformed("a chunk was not terminated by a bare CRLF"));
         }
     }
 }

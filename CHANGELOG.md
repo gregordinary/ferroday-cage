@@ -392,6 +392,11 @@ consumer upgrading can skip it.
   nothing but whitespace continues the field before it, where it ended the head
   and left the fields after it to be read as the body. The refusal is the
   mirror's, as every transport failure is, and its connection is not kept.
+- `HttpFetch` holds a chunked response to the framing its body accounts for.
+  The bytes of chunk extensions, and of a size's leading zeros, counted against
+  no ceiling, so a hostile mirror could have a fetch read thousands of times
+  the size it was held to. A size line or a chunk that does not end in CRLF is
+  refused.
 
 ### Added
 
