@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
+use super::super::base::InstalledSet;
 use super::super::index::{DepAtom, Dependency, Package};
-use super::super::layer::InstalledSet;
 use super::super::pin::UnheldPin;
 use super::add;
 use super::candidates::{Candidates, available_providers};

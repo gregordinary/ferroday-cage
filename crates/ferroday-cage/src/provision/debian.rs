@@ -39,12 +39,12 @@
 //! ```
 
 mod arch;
+mod base;
 mod bootstrap;
 mod deb;
 mod digests;
 mod index;
 mod keyring;
-mod layer;
 mod pin;
 mod plan;
 mod pool;
@@ -84,10 +84,10 @@ use super::{
 use crate::provision::digest::{Algorithm, Digest};
 use crate::status::ExitStatus;
 use crate::{IdMapper, IdentityMap};
+use base::{Base, InstalledSet};
 use bootstrap::{Installable, StatOverride};
 use digests::Digests;
 use index::{Index, Package};
-use layer::{Base, InstalledSet};
 use pin::Pins;
 
 /// The suffix a run-owned `.deb` cache takes on the tree it is building.

@@ -181,7 +181,7 @@ fn order(c: u8) -> i32 {
 /// is read, a plan stating one is refused
 /// ([`PlannedPackage::unaddressable`](super::plan::PlannedPackage::unaddressable)),
 /// a base layer's status database stating one is read as stating none
-/// ([`read_installed_set`](super::layer::read_installed_set)), and the pool
+/// ([`read_installed_set`](super::base::read_installed_set)), and the pool
 /// refuses a `.deb` whose control file states one
 /// ([`checked_version`](super::pool::checked_version)).
 ///

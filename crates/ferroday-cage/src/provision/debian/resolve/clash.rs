@@ -6,8 +6,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use super::super::base::Installed;
 use super::super::index::{Clash, Package, Provided};
-use super::super::layer::Installed;
 use super::candidates::Candidates;
 use super::refusal::Conflict;
 use super::satisfy::{answers, kept};

@@ -6,8 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use super::super::base::{InstalledSet, Supply};
 use super::super::index::{DepAtom, Dependency, Index, Package};
-use super::super::layer::{InstalledSet, Supply};
 use super::super::version::Constraint;
 
 /// Whether `package` answers `atom` by its own name: its architecture

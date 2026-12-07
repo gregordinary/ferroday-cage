@@ -116,8 +116,8 @@ pub(crate) use refusal::{Refusal, Refusals};
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
+use super::base::InstalledSet;
 use super::index::{DepAtom, Dependency, Index, Package, Qualifier};
-use super::layer::InstalledSet;
 use candidates::{Candidates, first_available_provider};
 use clash::{Member, clashes, fits, root_conflicts, stated};
 use group::{describe_merged, merged_satisfies, render_group, replacements, resolve_group};

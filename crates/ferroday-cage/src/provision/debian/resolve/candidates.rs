@@ -7,8 +7,8 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::super::base::InstalledSet;
 use super::super::index::{DepAtom, Dependency, Index, Package};
-use super::super::layer::InstalledSet;
 use super::satisfy::{answers_by_name, base_satisfies, provides_satisfies};
 
 /// Which version each name resolves to in one resolution.
