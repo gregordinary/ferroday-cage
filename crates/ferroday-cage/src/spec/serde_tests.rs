@@ -1,7 +1,10 @@
+use std::path::Path;
+
 use super::fixture::FakeMapper;
 #[cfg(feature = "hardening")]
 use super::fixture::{EVERY_KEY_PROFILE, EXPECTED_PROFILE_KEYS, OTHER_FORM_PROFILES, profile_keys};
 use super::*;
+use crate::cgroup::CgroupLimit;
 
 /// A value of the wrong type for a type a profile writes as text is
 /// refused naming what was expected: a presented identity and a

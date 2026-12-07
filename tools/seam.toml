@@ -685,5 +685,5 @@ path = "crates/ferroday-cage/src/provision/xattr.rs"
 code = 1
 
 [[gate]]
-path = "crates/ferroday-cage/src/spec.rs"
+path = "crates/ferroday-cage/src/spec/builder.rs"
 code = 1
