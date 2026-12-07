@@ -17,8 +17,8 @@
 //!   two socket options that name a unix socket's peer process and the pidfd
 //!   request for its user namespace ([`sys`]), and the interface-flag `ioctl`s
 //!   that bring a namespace's loopback up;
-//! - one unchecked conversion: a C string formatted into a fixed buffer that
-//!   holds its terminator.
+//! - one unchecked conversion: every signal number, those a libc reserves
+//!   among them, for the reset of their dispositions after a fork.
 //!
 //! Everything after the fork runs in a child process under the constraints
 //! documented in [`child`](postfork::child).

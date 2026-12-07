@@ -74,9 +74,9 @@ pub(super) fn supervisor_hygiene(context: &Context<'_>, role: Role) {
         // to.
         let caller = [context.stdin_fd, context.stdout_fd, context.stderr_fd]
             .map(|fd| fd.map_or(-1 as RawFd, |fd| fd.as_raw_fd()));
-        for index in 0..caller.len() {
-            let fd = caller[index];
-            if fd > STDERR_FILENO && !caller[..index].contains(&fd) {
+        for (index, &fd) in caller.iter().enumerate() {
+            let earlier = caller.get(..index).unwrap_or_default();
+            if fd > STDERR_FILENO && !earlier.contains(&fd) {
                 rustix::io::close(fd);
             }
         }
@@ -173,22 +173,28 @@ pub(super) fn supervise(
             PollFd::new(&children, PollFlags::IN),
             PollFd::new(&children, PollFlags::IN),
         ];
-        let mut live = 1;
-        if let (true, Some(exit)) = (watch_exit, &exit) {
-            watched[live] = Watch::Exit;
-            fds[live] = PollFd::new(exit, PollFlags::IN);
-            live += 1;
+        let mut live: usize = 1;
+        if let (true, Some(exit)) = (watch_exit, &exit)
+            && let (Some(slot), Some(fd)) = (watched.get_mut(live), fds.get_mut(live))
+        {
+            *slot = Watch::Exit;
+            *fd = PollFd::new(exit, PollFlags::IN);
+            live = live.saturating_add(1);
         }
-        if watch_control {
-            watched[live] = Watch::Control;
-            fds[live] = PollFd::new(&context.control_fd, PollFlags::IN);
-            live += 1;
+        if watch_control && let (Some(slot), Some(fd)) = (watched.get_mut(live), fds.get_mut(live))
+        {
+            *slot = Watch::Control;
+            *fd = PollFd::new(&context.control_fd, PollFlags::IN);
+            live = live.saturating_add(1);
         }
         // Terminating with no command of its own, the sandbox's other processes
         // are no children of this one, so nothing wakes it as they end: it
         // looks again at an interval instead.
         let timeout = terminating.then(|| crate::poll::timeout(ALONE_INTERVAL));
-        match rustix::event::poll(&mut fds[..live], timeout.as_ref()) {
+        let Some(polled) = fds.get_mut(..live) else {
+            sys::exit_group(127)
+        };
+        match rustix::event::poll(polled, timeout.as_ref()) {
             Ok(_) => {}
             Err(Errno::INTR) => continue,
             // An unpollable descriptor set has no recovery; exit visibly.
@@ -196,8 +202,9 @@ pub(super) fn supervise(
             Err(_) => sys::exit_group(127),
         }
         let ready = |watch: Watch| {
-            watched[..live]
+            watched
                 .iter()
+                .take(live)
                 .zip(&fds)
                 .any(|(&slot, fd)| slot == watch && !fd.revents().is_empty())
         };

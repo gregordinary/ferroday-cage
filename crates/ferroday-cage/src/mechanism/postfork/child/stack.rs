@@ -38,32 +38,35 @@ impl<const N: usize> StackBuf<N> {
     /// of their own; anything else is dropped whole. Every caller appends
     /// literals and digits, which always pass.
     pub(in crate::mechanism) fn push(&mut self, bytes: &[u8]) {
-        if self.len + bytes.len() >= self.buf.len() || bytes.contains(&0) {
-            self.dropped = true;
-            return;
-        }
-        for &byte in bytes {
-            self.buf[self.len] = byte;
-            self.len += 1;
+        // Room is kept for the terminating NUL after the bytes.
+        let end = self
+            .len
+            .checked_add(bytes.len())
+            .filter(|end| *end < self.buf.len() && !bytes.contains(&0));
+        match end.and_then(|end| Some((end, self.buf.get_mut(self.len..end)?))) {
+            Some((end, slot)) => {
+                slot.copy_from_slice(bytes);
+                self.len = end;
+            }
+            None => self.dropped = true,
         }
     }
 
     /// Appends a value in decimal.
     pub(in crate::mechanism) fn push_decimal(&mut self, mut value: u32) {
-        // The widest u32 is ten digits, emitted least-significant first and
-        // reversed into the buffer.
+        // The widest u32 is ten digits, filled from the end, least significant
+        // first; `start` is where the most significant one is.
         let mut digits = [0u8; 10];
-        let mut count = 0;
-        loop {
-            digits[count] = b'0' + (value % 10) as u8;
+        let mut start = digits.len();
+        for slot in digits.iter_mut().rev() {
+            *slot = b'0'.saturating_add((value % 10) as u8);
             value /= 10;
-            count += 1;
+            start = start.saturating_sub(1);
             if value == 0 {
                 break;
             }
         }
-        digits[..count].reverse();
-        self.push(&digits[..count]);
+        self.push(digits.get(start..).unwrap_or_default());
     }
 
     /// Appends the `/proc/self/fd` path that names `fd`.
@@ -79,10 +82,10 @@ impl<const N: usize> StackBuf<N> {
     }
 
     pub(in crate::mechanism) fn as_cstr(&self) -> &CStr {
-        // SAFETY: the buffer is zero-initialized, `push` never lets `len` reach
-        // the final byte, and it appends no NUL, so the slice holds exactly one
-        // NUL, at the end.
-        unsafe { CStr::from_bytes_with_nul_unchecked(&self.buf[..self.len + 1]) }
+        // The buffer is zero-initialized, `push` never lets `len` reach the
+        // final byte, and it appends no NUL, so the first NUL is the one after
+        // the bytes.
+        CStr::from_bytes_until_nul(&self.buf).unwrap_or_default()
     }
 }
 

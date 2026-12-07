@@ -368,9 +368,8 @@ fn anchors_after(ops: &[MountOp], index: usize, after: usize) -> bool {
     let Some((target, _)) = ops.get(index).and_then(|op| op.action.arrival()) else {
         return false;
     };
-    ops.get(after + 1..)
-        .unwrap_or_default()
-        .iter()
+    ops.iter()
+        .skip(after.saturating_add(1))
         .any(|later| covers(target, later.action.anchored_path()))
 }
 
@@ -722,7 +721,7 @@ fn hold_directories(
         if count == MAX_HELD_DIRECTORIES {
             return Err(held(Errno::LOOP));
         }
-        count += 1;
+        count = count.saturating_add(1);
         dir = up;
     }
     for climbs in (0..count).rev() {
