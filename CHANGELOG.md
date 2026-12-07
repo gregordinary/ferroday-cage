@@ -1520,6 +1520,9 @@ consumer upgrading can skip it.
 - A decompressor's stream ends at its first failure. A read after a refusal
   answered the end of the stream for a gzip member whose checksum did not match,
   and an xz stream's compressed bytes as though they had been decoded.
+- An extraction looks up the users and groups an access control list names
+  through the descriptors it holds of the root and the base, rather than
+  resolving their paths again.
 
 ## [0.6.0] - 2026-11-13
 

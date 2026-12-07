@@ -268,13 +268,33 @@ struct ListIds<'a> {
     ownership: &'a Ownership,
     resolved: OnceCell<Option<Translation>>,
     /// The extraction root, which a list's names are looked up in.
-    root: &'a Path,
+    root: Held<'a>,
     /// The base the root is an overlay upper over, where it is one.
-    lower: Option<&'a Path>,
+    lower: Option<Held<'a>>,
+    /// The two opened as trees, the first time a list names an account.
+    trees: OnceCell<(Rooted, Option<Rooted>)>,
     /// The accounts last read, and the versions of the two files they were
     /// read from: an archive can carry many entries whose lists name
     /// accounts, and each file can be sixteen mebibytes.
     accounts: RefCell<Option<(Versions, Rc<Accounts>)>>,
+}
+
+/// A directory the extraction holds open, and the path that names it in a
+/// failure. Everything asked of the directory is asked through the descriptor,
+/// so it is asked of the tree being written, whatever its path names by then.
+#[derive(Clone, Copy)]
+struct Held<'a> {
+    dir: BorrowedFd<'a>,
+    path: &'a Path,
+}
+
+impl Held<'_> {
+    /// The directory as a contained tree.
+    fn tree(&self) -> Result<Rooted, ProvisionError> {
+        let dir = rustix::io::fcntl_dupfd_cloexec(self.dir, 0)
+            .map_err(|errno| ProvisionError::io("opening", self.path, errno.into()))?;
+        Ok(Rooted::held(dir, self.path))
+    }
 }
 
 /// The id each user name, and each group name, is given in a root.
@@ -294,12 +314,13 @@ enum Stated {
 }
 
 impl ListIds<'_> {
-    fn new<'a>(ownership: &'a Ownership, root: &'a Path, lower: Option<&'a Path>) -> ListIds<'a> {
+    fn new<'a>(ownership: &'a Ownership, root: Held<'a>, lower: Option<Held<'a>>) -> ListIds<'a> {
         ListIds {
             ownership,
             resolved: OnceCell::new(),
             root,
             lower,
+            trees: OnceCell::new(),
             accounts: RefCell::new(None),
         }
     }
@@ -410,27 +431,23 @@ impl ListIds<'_> {
     /// Read again only where either file is not the version last read, which
     /// an archive that carries the files changes when it writes them.
     fn accounts(&self) -> Result<Rc<Accounts>, ProvisionError> {
-        let reading = |op: &'static str, path: &Path| {
-            let path = path.to_path_buf();
-            move |err: io::Error| ProvisionError::io(op, &path, err)
-        };
-        let tree = Rooted::open(self.root).map_err(reading("opening", self.root))?;
-        let beneath = self
-            .lower
-            .map(|lower| Rooted::open(lower).map_err(reading("opening", lower)))
-            .transpose()?;
+        if self.trees.get().is_none() {
+            let beneath = self.lower.map(|lower| lower.tree()).transpose()?;
+            let _ = self.trees.set((self.root.tree()?, beneath));
+        }
+        let (tree, beneath) = self.trees.get().expect("the trees were just set");
         let failed = |failure: accounts::Failure| {
             ProvisionError::io(failure.op, &failure.path, failure.source)
         };
         let [passwd, group] = accounts::ACCOUNTS;
-        let version = |file: &str| accounts::version(&tree, beneath.as_ref(), file).map_err(failed);
+        let version = |file: &str| accounts::version(tree, beneath.as_ref(), file).map_err(failed);
         let versions = [version(passwd)?, version(group)?];
         if let Some((read, accounts)) = &*self.accounts.borrow()
             && *read == versions
         {
             return Ok(Rc::clone(accounts));
         }
-        let ids = |file: &str| accounts::ids(&tree, beneath.as_ref(), file).map_err(failed);
+        let ids = |file: &str| accounts::ids(tree, beneath.as_ref(), file).map_err(failed);
         let accounts = Rc::new((ids(passwd)?, ids(group)?));
         *self.accounts.borrow_mut() = Some((versions, Rc::clone(&accounts)));
         Ok(accounts)
@@ -468,8 +485,9 @@ struct Tree<'a> {
 pub(crate) struct Extraction {
     /// The extraction root, opened once; every operation resolves beneath it.
     root_fd: OwnedFd,
-    /// The base the root is an overlay upper over, where it is one.
-    lower_fd: Option<OwnedFd>,
+    /// The base the root is an overlay upper over, where it is one, opened once
+    /// as the root is, and its path.
+    lower: Option<(OwnedFd, PathBuf)>,
     /// Deferred directory metadata, keyed by the directory itself. A later
     /// directory entry for a directory replaces an earlier one, so the last
     /// archive to describe a directory wins. Implied directories (created for
@@ -491,11 +509,8 @@ pub(crate) struct Extraction {
     /// The identity map the root is owned through, which that ownership is
     /// given through. See [`owned_through`](Self::owned_through).
     ownership: Ownership,
-    /// The extraction root's path, where a list's names are looked up
-    /// ([`ListIds`]).
+    /// The extraction root's path, which names it in a failure.
     root: PathBuf,
-    /// The base's path, where there is one.
-    lower: Option<PathBuf>,
 }
 
 impl Extraction {
@@ -503,7 +518,7 @@ impl Extraction {
     pub(crate) fn new(root: &Path) -> Result<Extraction, ProvisionError> {
         Ok(Extraction {
             root_fd: open_root(root)?,
-            lower_fd: None,
+            lower: None,
             dir_meta: DeferredDirs::default(),
             root_meta: None,
             root_mode_fixed: false,
@@ -511,7 +526,6 @@ impl Extraction {
             owed: RefCell::new(Vec::new()),
             ownership: Ownership::default(),
             root: root.to_path_buf(),
-            lower: None,
         })
     }
 
@@ -556,8 +570,7 @@ impl Extraction {
     #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
     pub(crate) fn over(mut self, lower: Option<&Path>) -> Result<Extraction, ProvisionError> {
         if let Some(lower) = lower {
-            self.lower_fd = Some(open_root(lower)?);
-            self.lower = Some(lower.to_path_buf());
+            self.lower = Some((open_root(lower)?, lower.to_path_buf()));
         }
         Ok(self)
     }
@@ -633,10 +646,18 @@ impl Extraction {
         on_entry: &mut OnEntry<'_>,
         cancelled: &mut Cancelled<'_>,
     ) -> Result<(), ProvisionError> {
-        let lists = ListIds::new(&self.ownership, &self.root, self.lower.as_deref());
+        let root = Held {
+            dir: self.root_fd.as_fd(),
+            path: &self.root,
+        };
+        let lower = self.lower.as_ref().map(|(dir, path)| Held {
+            dir: dir.as_fd(),
+            path,
+        });
+        let lists = ListIds::new(&self.ownership, root, lower);
         let tree = Tree {
-            root: self.root_fd.as_fd(),
-            lower: self.lower_fd.as_ref().map(AsFd::as_fd),
+            root: root.dir,
+            lower: lower.map(|lower| lower.dir),
             owed: &self.owed,
             lists: &lists,
         };
@@ -756,7 +777,15 @@ impl Extraction {
     /// `root` names the extraction root in an error, and is where that child
     /// opens it.
     pub(crate) fn finalize(self, root: &Path) -> Result<(), ProvisionError> {
-        let lists = ListIds::new(&self.ownership, &self.root, self.lower.as_deref());
+        let held = Held {
+            dir: self.root_fd.as_fd(),
+            path: &self.root,
+        };
+        let lower = self.lower.as_ref().map(|(dir, path)| Held {
+            dir: dir.as_fd(),
+            path,
+        });
+        let lists = ListIds::new(&self.ownership, held, lower);
         apply_dir_meta(self.root_fd.as_fd(), self.dir_meta, &lists)?;
         if let Some(meta) = self.root_meta {
             apply_meta_fd(self.root_fd.as_fd(), &meta, &lists, root)?;
@@ -1817,7 +1846,17 @@ pub(crate) fn overlay_tree(
     let source_fd = open_root(source)?;
     let owed = RefCell::new(Vec::new());
     let ownership = over.map_or_else(Ownership::default, |(_, ownership)| ownership.clone());
-    let lists = ListIds::new(&ownership, root, over.map(|(lower, _)| lower));
+    let lists = ListIds::new(
+        &ownership,
+        Held {
+            dir: root_fd.as_fd(),
+            path: root,
+        },
+        over.zip(lower_fd.as_ref()).map(|((path, _), dir)| Held {
+            dir: dir.as_fd(),
+            path,
+        }),
+    );
     let tree = Tree {
         root: root_fd.as_fd(),
         lower: lower_fd.as_ref().map(AsFd::as_fd),
@@ -3339,6 +3378,64 @@ mod layered_tests {
         }
         found.sort();
         found
+    }
+
+    #[test]
+    fn a_lists_names_are_the_accounts_of_the_trees_the_extraction_holds() {
+        // The trees are opened once and everything is written and read through
+        // what was opened. A path that names another directory by the time an
+        // entry's list names an account answers nothing about the root.
+        use ferroday_cage_testkit::tar::pax_record;
+
+        for swapped in ["upper", "base"] {
+            let scratch = Scratch::for_test("layered", "held-accounts");
+            if !xattr::holds_acls(&scratch) {
+                ferroday_cage_testkit::require::FILESYSTEM
+                    .skip("this filesystem holds no POSIX access control lists");
+                return;
+            }
+            let (upper, base) = (scratch.join("upper"), scratch.join("base"));
+            for tree in [&upper, &base] {
+                fs::create_dir_all(tree.join("etc")).unwrap();
+            }
+            fs::write(
+                scratch.join(swapped).join("etc/passwd"),
+                b"admin:x:0:0::/root:/bin/sh\n",
+            )
+            .unwrap();
+            let text: &[u8] = b"user::rw-\nuser:admin:rw-\ngroup::---\nmask::rw-\nother::---\n";
+            let value = xattr::acl(&[
+                (0x01, 6, NO_ID),
+                (0x02, 6, 0),
+                (0x04, 0, NO_ID),
+                (0x10, 6, NO_ID),
+                (0x20, 0, NO_ID),
+            ]);
+            let records = [
+                pax_record(b"SCHILY.xattr.system.posix_acl_access", value),
+                pax_record(b"SCHILY.acl.access", text),
+            ]
+            .concat();
+            let mut tar = Tar::new();
+            tar.header(b"pax", b'x', 0o644, records.len() as u64, 0, b"")
+                .body(&records);
+            tar.file("named", 0o660, b"x");
+
+            let mut extraction = Extraction::new(&upper).unwrap().over(Some(&base)).unwrap();
+            let aside = scratch.join("aside");
+            fs::rename(scratch.join(swapped), &aside).unwrap();
+            fs::create_dir(scratch.join(swapped)).unwrap();
+            extraction
+                .extract(
+                    &mut TarReader::in_memory(&tar.finish()[..]),
+                    &mut |_, _| Ok(Placement::Write),
+                    &mut || false,
+                )
+                .unwrap_or_else(|err| panic!("{swapped}: {err}"));
+            extraction
+                .finalize(&upper)
+                .unwrap_or_else(|err| panic!("{swapped}: {err}"));
+        }
     }
 
     #[test]
