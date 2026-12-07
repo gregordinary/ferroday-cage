@@ -151,15 +151,15 @@ pub(crate) use overlay::{
 #[cfg(feature = "hardening")]
 pub use plan::SockFilter;
 pub(crate) use plan::{
-    Arrival, Confinement, Cover, FreshFs, FsParam, IdentityPlan, JoinTarget, LaunchPlan,
-    MS_REMOUNT, ManagedPlaceholders, ManagedTarget, MountAction, MountDir, MountOp, NestedMap,
-    NestedPlan, OverlayPlan, PresentPlan, RlimitPlan, RootPlan, RunAsPlan, StdioPlan, latest_cover,
-    raw_mount_flags,
+    Arrival, Confinement, FreshFs, FsParam, IdentityPlan, JoinTarget, LaunchPlan, MS_REMOUNT,
+    ManagedPlaceholders, ManagedTarget, MountAction, MountDir, MountOp, NestedMap, NestedPlan,
+    OverlayPlan, PresentPlan, RlimitPlan, RootPlan, RunAsPlan, StdioPlan, raw_mount_flags,
 };
 #[cfg(feature = "hardening")]
 pub(crate) use plan::{
     HardeningPlan, LandlockNetRule, LandlockRule, ReportedFilter, SeccompReports,
 };
+pub(crate) use postfork::cover::{Cover, latest_cover};
 #[cfg(feature = "hardening")]
 pub(crate) use postfork::harden::probe_landlock_abi;
 #[cfg(feature = "hardening")]
