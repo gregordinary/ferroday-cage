@@ -1,27 +1,9 @@
 use std::fs;
 
 use super::*;
+use crate::provision::debian::repository::fixture::signed_repo;
 use crate::provision::rooted::scratch_tree;
 use crate::scratch::Scratch;
-
-/// A signed repository over the given mirror, suite, and components.
-fn signed_repo(
-    mirror: &str,
-    suite: &str,
-    components: &[&str],
-    keyring: &[u8],
-    name: Option<&str>,
-) -> Repository {
-    Repository {
-        mirrors: vec![mirror.to_string()],
-        suite: suite.to_string(),
-        components: components.iter().map(|c| c.to_string()).collect(),
-        trust: Trust::Signed(keyring.to_vec()),
-        allow_stale: false,
-        snapshots: Vec::new(),
-        name: name.map(str::to_string),
-    }
-}
 
 /// An increment's upper over a base, each a scratch tree, the base holding
 /// `base_files` and the upper `upper_files` as the extraction left them,

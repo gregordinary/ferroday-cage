@@ -620,6 +620,31 @@ pub(crate) fn validate_distinct_entries(repositories: &[Repository]) -> Result<(
     Ok(())
 }
 
+/// Repositories for the layer's unit tests.
+#[cfg(test)]
+pub(super) mod fixture {
+    use super::{Repository, Trust};
+
+    /// A signed repository over the given mirror, suite, and components.
+    pub(in crate::provision::debian) fn signed_repo(
+        mirror: &str,
+        suite: &str,
+        components: &[&str],
+        keyring: &[u8],
+        name: Option<&str>,
+    ) -> Repository {
+        Repository {
+            mirrors: vec![mirror.to_string()],
+            suite: suite.to_string(),
+            components: components.iter().map(|c| c.to_string()).collect(),
+            trust: Trust::Signed(keyring.to_vec()),
+            allow_stale: false,
+            snapshots: Vec::new(),
+            name: name.map(str::to_string),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
