@@ -12,13 +12,14 @@ mod host_report;
 mod remove;
 
 pub(crate) use changes::{
-    ChangesArgs, apply_changes, apply_changes_invocation, changes_invocation, list_changes,
+    ApplyChangesRequest, ChangesArgs, ChangesRequest, apply_changes_invocation, changes_invocation,
 };
-pub(crate) use exec::exec_invocation;
-pub(crate) use export::{ExportArgs, export_invocation, export_rootfs};
+pub(crate) use exec::{ExecRequest, exec_invocation};
+pub(crate) use export::{ExportArgs, ExportRequest, export_invocation};
 pub(crate) use gentoo::{
-    ListingArgs, gentoo_installed, gentoo_installed_invocation, gentoo_keyring_horizon,
-    gentoo_packages, gentoo_packages_invocation, gentoo_variants, gentoo_variants_invocation,
+    GentooInstalledRequest, GentooPackagesRequest, GentooVariantsRequest, ListingArgs,
+    gentoo_installed_invocation, gentoo_keyring_horizon, gentoo_packages_invocation,
+    gentoo_variants_invocation,
 };
-pub(crate) use host_report::{host_report, host_report_invocation};
-pub(crate) use remove::{Removal, RemovalArgs, removal_invocation, remove_tree};
+pub(crate) use host_report::{HostReportRequest, host_report_invocation};
+pub(crate) use remove::{Removal, RemovalArgs, RemoveRequest, removal_invocation};

@@ -4,7 +4,7 @@
 //! work directory.
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ferroday_cage::IdentityMap;
@@ -52,6 +52,15 @@ impl RemovalArgs {
     }
 }
 
+/// What `--remove-rootfs` and `--remove-overlay-upper` ask for: the tree,
+/// the identity map it was written under, and what the tree is.
+pub(crate) struct RemoveRequest {
+    pub(crate) dest: PathBuf,
+    pub(crate) map: IdentityMap,
+    /// What the tree at `dest` is, which decides what goes with it.
+    pub(crate) removal: Removal,
+}
+
 /// A `--remove-rootfs` or `--remove-overlay-upper` invocation, from the
 /// options its command line gave.
 ///
@@ -88,7 +97,7 @@ pub(crate) fn removal_invocation(options: Options) -> Result<Invocation, String>
         }
         Removal::OverlayUpper => Removal::OverlayUpper,
     };
-    Ok(Invocation::Remove { dest, map, removal })
+    Ok(Invocation::Remove(RemoveRequest { dest, map, removal }))
 }
 
 /// The tree a removal flag names, refusing a value that names none.
@@ -113,32 +122,35 @@ fn removal_target(flag: &str, value: OsString) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
-/// Deletes the provisioned rootfs or the overlay upper at `dest`, under the
-/// identity map it was written under.
-///
-/// A tree a range-mapped sandbox wrote carries subordinate ownership that a
-/// plain `rm -rf` cannot delete; the library re-enters the same map to remove
-/// it. A failure exits 125, the code every other setup failure uses: nothing
-/// ran, so there is no command status to report.
-///
-/// A rootfs removal's `remove_lock` carries `--keep-lock` through to the
-/// library's own setting. Deleting `<dest>.lock` is right for the published
-/// rootfs this command is usually named on, and a deletion outside what the
-/// caller named for a `dest` that merely holds such trees, which is a
-/// distinction only the caller can make. An overlay upper's removal is
-/// [`Remove::overlay_upper`](ferroday_cage::provision::Remove::overlay_upper),
-/// which takes the work directory the library manages beside the upper with
-/// it.
-pub(crate) fn remove_tree(dest: &Path, map: IdentityMap, removal: Removal) -> ExitCode {
-    use ferroday_cage::provision::Remove;
+impl RemoveRequest {
+    /// Deletes the provisioned rootfs or the overlay upper at `dest`, under the
+    /// identity map it was written under.
+    ///
+    /// A tree a range-mapped sandbox wrote carries subordinate ownership that a
+    /// plain `rm -rf` cannot delete; the library re-enters the same map to
+    /// remove it. A failure exits 125, the code every other setup failure uses:
+    /// nothing ran, so there is no command status to report.
+    ///
+    /// A rootfs removal's `remove_lock` carries `--keep-lock` through to the
+    /// library's own setting. Deleting `<dest>.lock` is right for the published
+    /// rootfs this command is usually named on, and a deletion outside what the
+    /// caller named for a `dest` that merely holds such trees, which is a
+    /// distinction only the caller can make. An overlay upper's removal is
+    /// [`Remove::overlay_upper`](ferroday_cage::provision::Remove::overlay_upper),
+    /// which takes the work directory the library manages beside the upper with
+    /// it.
+    pub(crate) fn run(self) -> ExitCode {
+        use ferroday_cage::provision::Remove;
 
-    let remove = match removal {
-        Removal::Rootfs { remove_lock } => Remove::new(dest).remove_lock(remove_lock),
-        Removal::OverlayUpper => Remove::overlay_upper(dest),
-    };
-    match remove.identity_map(map).run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => fail(error),
+        let RemoveRequest { dest, map, removal } = self;
+        let remove = match removal {
+            Removal::Rootfs { remove_lock } => Remove::new(&dest).remove_lock(remove_lock),
+            Removal::OverlayUpper => Remove::overlay_upper(&dest),
+        };
+        match remove.identity_map(map).run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(error),
+        }
     }
 }
 
@@ -161,7 +173,12 @@ mod tests {
         std::fs::create_dir_all(work.join("work")).expect("the work directory is laid out");
         std::fs::write(base.join("run-42.lock"), b"").expect("a lock beside the upper");
 
-        let code = remove_tree(&upper, IdentityMap::Single, Removal::OverlayUpper);
+        let code = RemoveRequest {
+            dest: upper.clone(),
+            map: IdentityMap::Single,
+            removal: Removal::OverlayUpper,
+        }
+        .run();
         assert_eq!(code, ExitCode::SUCCESS);
         assert!(!upper.exists(), "the upper is removed");
         assert!(!work.exists(), "the work directory goes with it");
@@ -170,7 +187,12 @@ mod tests {
             "a lock beside an upper is not the removal's to take"
         );
         // Removing what is no longer there succeeds, so the call is repeatable.
-        let code = remove_tree(&upper, IdentityMap::Single, Removal::OverlayUpper);
+        let code = RemoveRequest {
+            dest: upper.clone(),
+            map: IdentityMap::Single,
+            removal: Removal::OverlayUpper,
+        }
+        .run();
         assert_eq!(code, ExitCode::SUCCESS);
     }
 }

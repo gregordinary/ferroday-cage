@@ -4,11 +4,23 @@
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::process::ExitCode;
 
 use ferroday_cage::Stdio;
 
 use crate::args::{Invocation, Options};
+use crate::launch::open_event_stream;
 use crate::{client, events, session};
+
+/// What `--exec` asks for: the call to a session's socket, and where the run
+/// says what it says.
+pub(crate) struct ExecRequest {
+    pub(crate) call: Box<client::Call>,
+    /// `--events`: where the run says what it says, in place of standard
+    /// error.
+    pub(crate) events: Option<PathBuf>,
+}
 
 /// An `--exec` invocation, from the options its command line gave.
 ///
@@ -51,8 +63,20 @@ pub(crate) fn exec_invocation(options: Options) -> Result<Invocation, String> {
         timeout: options.timeout.map(|timeout| timeout.as_secs_f64()),
         kill_after: options.kill_after.map(|grace| grace.as_secs_f64()),
     };
-    Ok(Invocation::Exec {
+    Ok(Invocation::Exec(ExecRequest {
         call: Box::new(client::Call { socket, params }),
         events: options.events,
-    })
+    }))
+}
+
+impl ExecRequest {
+    /// Runs the call in the session's sandbox, saying what the run says on
+    /// the event stream where one is named.
+    pub(crate) fn run(self) -> ExitCode {
+        let ExecRequest { call, events } = self;
+        match open_event_stream(events.as_deref()) {
+            Ok(()) => client::run(*call),
+            Err(code) => code,
+        }
+    }
 }

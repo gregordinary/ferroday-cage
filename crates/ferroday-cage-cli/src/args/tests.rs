@@ -1,13 +1,15 @@
 use std::path::Path;
 
-use ferroday_cage::provision::ProvisionError;
-use ferroday_cage::{Cage, IdRange, ResolvedCgroup, SeccompRules};
+use ferroday_cage::provision::{Protected, ProvisionError};
+use ferroday_cage::{Cage, IdRange, Overlay, ResolvedCgroup, SeccompRules};
 
 use super::fixture::{parse_args, parse_error, rules_of, run_options, sysno};
 use super::flags::Section;
 use super::values::{parse_identity_map, parse_seconds};
 use super::*;
+use crate::client;
 use crate::launch::fixture::flags_stack;
+use crate::modes::Removal;
 
 #[test]
 fn a_misspelled_flag_suggests_the_one_it_was_meant_to_be() {
@@ -145,7 +147,7 @@ fn a_mode_flag_after_another_flags_value_still_chooses_the_mode() {
     let invocation = parse_args(&["--export-to", "/tmp/out", "--export-rootfs", "/roots/a"])
         .expect("the export parses");
     assert!(
-        matches!(invocation, Invocation::Export { .. }),
+        matches!(invocation, Invocation::Export(_)),
         "the invocation is an export",
     );
 }
@@ -360,18 +362,20 @@ fn the_gentoo_binhost_listings_are_modes_of_their_own() {
     match parse_args(&["--gentoo-packages", "amd64", "--gentoo-binhost", "x86-64"])
         .expect("the listing parses")
     {
-        Invocation::GentooPackages {
+        Invocation::GentooPackages(GentooPackagesRequest {
             architecture,
             binhost,
             ..
-        } => {
+        }) => {
             assert_eq!(architecture, "amd64");
             assert_eq!(binhost, "x86-64");
         }
         _ => panic!("expected a binhost listing"),
     }
     match parse_args(&["--gentoo-installed=/roots/gentoo"]).expect("the listing parses") {
-        Invocation::GentooInstalled { root } => assert_eq!(root, Path::new("/roots/gentoo")),
+        Invocation::GentooInstalled(GentooInstalledRequest { root }) => {
+            assert_eq!(root, Path::new("/roots/gentoo"))
+        }
         _ => panic!("expected an installed listing"),
     }
     // A flag belonging to a launch is a conflict rather than something the
@@ -480,12 +484,12 @@ fn the_gentoo_listings_are_modes_of_their_own() {
     ])
     .expect("the listing parses")
     {
-        Invocation::GentooVariants {
+        Invocation::GentooVariants(GentooVariantsRequest {
             architecture,
             mirror,
             fallbacks,
             max_pointer_age,
-        } => {
+        }) => {
             assert_eq!(architecture, "arm64");
             assert_eq!(mirror.as_deref(), Some("http://mirror.invalid/gentoo"));
             assert_eq!(fallbacks, ["http://backup.invalid/gentoo"]);
@@ -499,9 +503,9 @@ fn the_gentoo_listings_are_modes_of_their_own() {
     // the other would not. A backstop given alone backs the default archive
     // rather than replacing it, so nothing names the primary here.
     let listing = |args: &[&str]| match parse_args(args).expect("the listing parses") {
-        Invocation::GentooVariants {
+        Invocation::GentooVariants(GentooVariantsRequest {
             mirror, fallbacks, ..
-        } => (mirror, fallbacks),
+        }) => (mirror, fallbacks),
         _ => panic!("expected a variant listing"),
     };
     assert_eq!(
@@ -544,7 +548,7 @@ fn the_gentoo_listings_are_modes_of_their_own() {
 fn the_host_report_takes_only_json_and_print_resolved_rides_a_launch() {
     assert!(matches!(
         parse_args(&["--host-report"]).expect("the report parses"),
-        Invocation::HostReport { json: false },
+        Invocation::HostReport(HostReportRequest { json: false }),
     ));
     // A launch flag alongside the report is a usage error rather than a
     // setting with no effect.
@@ -571,7 +575,7 @@ fn json_is_taken_by_every_listing_and_refused_by_a_launch_that_lists_nothing() {
     for args in [["--host-report", "--json"], ["--json", "--host-report"]] {
         assert!(matches!(
             parse_args(&args).expect("the report parses"),
-            Invocation::HostReport { json: true },
+            Invocation::HostReport(HostReportRequest { json: true }),
         ));
     }
     assert!(matches!(
@@ -583,7 +587,7 @@ fn json_is_taken_by_every_listing_and_refused_by_a_launch_that_lists_nothing() {
             "--json"
         ])
         .expect("the listing parses"),
-        Invocation::Changes { json: true, .. },
+        Invocation::Changes(ChangesRequest { json: true, .. }),
     ));
     assert!(matches!(
         parse_args(&[
@@ -596,7 +600,7 @@ fn json_is_taken_by_every_listing_and_refused_by_a_launch_that_lists_nothing() {
             "/roots/l",
         ])
         .expect("the apply parses"),
-        Invocation::ApplyChanges { json: true, .. },
+        Invocation::ApplyChanges(ApplyChangesRequest { json: true, .. }),
     ));
     let options = run_options(&["--print-resolved", "--json", "--host-rootfs", "/bin/true"]);
     assert!(options.print_resolved && options.json);
@@ -824,7 +828,7 @@ fn remove_rootfs_takes_the_identity_map_the_tree_was_written_under() {
         ["--remove-rootfs", "/roots/a", "--identity-map=single"].as_slice(),
     ] {
         match parse_args(args).expect("the removal should parse") {
-            Invocation::Remove { map, .. } => assert_eq!(map, IdentityMap::Single),
+            Invocation::Remove(RemoveRequest { map, .. }) => assert_eq!(map, IdentityMap::Single),
             _ => panic!("expected a removal for {args:?}"),
         }
     }
@@ -949,7 +953,7 @@ fn a_value_that_is_a_flags_spelling_is_written_joined() {
     // The escape hatch the refusal names, so a path that really is spelled
     // like a flag stays reachable.
     match parse_args(&["--remove-rootfs=--identity-map"]).expect("the removal should parse") {
-        Invocation::Remove { dest, .. } => {
+        Invocation::Remove(RemoveRequest { dest, .. }) => {
             assert_eq!(dest, PathBuf::from("--identity-map"));
         }
         _ => panic!("expected a removal"),
@@ -996,12 +1000,12 @@ fn remove_rootfs_requires_a_destination() {
 /// The export an argument list parses to, panicking if it is anything else.
 fn parse_export_args(args: &[&str]) -> (PathBuf, Option<PathBuf>, IdentityMap, Option<i64>) {
     match parse_args(args).expect("the export should parse") {
-        Invocation::Export {
+        Invocation::Export(ExportRequest {
             source,
             dest,
             map,
             clamp_mtime,
-        } => (source, dest, map, clamp_mtime),
+        }) => (source, dest, map, clamp_mtime),
         _ => panic!("expected an export for {args:?}"),
     }
 }
@@ -1554,7 +1558,7 @@ fn a_change_listing_and_an_application_take_their_flags_as_given() {
     // given under the last upper named, the protections in the order given
     // after the library's defaults unless --no-protection drops those, and
     // --since read as seconds since the epoch.
-    let Invocation::Changes { overlay, json } = parse_args(&[
+    let Invocation::Changes(ChangesRequest { overlay, json }) = parse_args(&[
         "--overlay-lower",
         "/roots/base",
         "--changes",
@@ -1583,7 +1587,7 @@ fn a_change_listing_and_an_application_take_their_flags_as_given() {
         ];
         args.extend_from_slice(given);
         match parse_args(&args).expect("the application parses") {
-            Invocation::ApplyChanges {
+            Invocation::ApplyChanges(ApplyChangesRequest {
                 overlay,
                 to,
                 protected,
@@ -1591,7 +1595,7 @@ fn a_change_listing_and_an_application_take_their_flags_as_given() {
                 since,
                 links_leading_out,
                 json,
-            } => (overlay, to, protected, only, since, links_leading_out, json),
+            }) => (overlay, to, protected, only, since, links_leading_out, json),
             _ => panic!("expected an application of {args:?}"),
         }
     };
@@ -2158,7 +2162,7 @@ fn a_session_parses_with_a_provisioner_and_without_a_profile() {
 /// The call an `--exec` command line parses to, with its event stream.
 fn exec_call(args: &[&str]) -> (client::Call, Option<PathBuf>) {
     match parse_args(args).expect("the client's command line parses") {
-        Invocation::Exec { call, events } => (*call, events),
+        Invocation::Exec(ExecRequest { call, events }) => (*call, events),
         _ => panic!("{args:?} is not a client's command line"),
     }
 }
@@ -2513,7 +2517,7 @@ fn remove_rootfs_takes_a_destination_in_either_form() {
         ["--remove-rootfs=/var/lib/roots/trixie"].as_slice(),
     ] {
         match parse_args(args).expect("the removal should parse") {
-            Invocation::Remove { dest, map, removal } => {
+            Invocation::Remove(RemoveRequest { dest, map, removal }) => {
                 assert_eq!(dest, PathBuf::from("/var/lib/roots/trixie"));
                 assert_eq!(
                     map,
@@ -2542,7 +2546,7 @@ fn keep_lock_spares_the_sibling_the_caller_never_named() {
         ["--keep-lock", "--remove-rootfs", "/roots/cache"].as_slice(),
     ] {
         match parse_args(args).expect("the removal should parse") {
-            Invocation::Remove { removal, .. } => assert_eq!(
+            Invocation::Remove(RemoveRequest { removal, .. }) => assert_eq!(
                 removal,
                 Removal::Rootfs { remove_lock: false },
                 "--keep-lock should leave the sibling for {args:?}"
@@ -2566,7 +2570,7 @@ fn remove_overlay_upper_takes_an_upper_in_either_form() {
         .as_slice(),
     ] {
         match parse_args(args).expect("the removal should parse") {
-            Invocation::Remove { dest, removal, .. } => {
+            Invocation::Remove(RemoveRequest { dest, removal, .. }) => {
                 assert_eq!(dest, PathBuf::from("/var/cache/run-42"));
                 assert_eq!(removal, Removal::OverlayUpper, "{args:?}");
             }
@@ -2576,7 +2580,7 @@ fn remove_overlay_upper_takes_an_upper_in_either_form() {
     match parse_args(&["--remove-overlay-upper", "/up", "--identity-map=single"])
         .expect("the removal should parse")
     {
-        Invocation::Remove { map, .. } => assert_eq!(map, IdentityMap::Single),
+        Invocation::Remove(RemoveRequest { map, .. }) => assert_eq!(map, IdentityMap::Single),
         _ => panic!("expected a removal"),
     }
 }
@@ -2869,16 +2873,16 @@ enum Giving {
 fn invocation_name(invocation: &Invocation) -> &'static str {
     match invocation {
         Invocation::Run(_) => "Run",
-        Invocation::Remove { .. } => "Remove",
-        Invocation::GentooVariants { .. } => "GentooVariants",
-        Invocation::GentooPackages { .. } => "GentooPackages",
-        Invocation::GentooInstalled { .. } => "GentooInstalled",
+        Invocation::Remove(_) => "Remove",
+        Invocation::GentooVariants(_) => "GentooVariants",
+        Invocation::GentooPackages(_) => "GentooPackages",
+        Invocation::GentooInstalled(_) => "GentooInstalled",
         Invocation::GentooKeyring => "GentooKeyring",
-        Invocation::HostReport { .. } => "HostReport",
-        Invocation::Export { .. } => "Export",
-        Invocation::Changes { .. } => "Changes",
-        Invocation::ApplyChanges { .. } => "ApplyChanges",
-        Invocation::Exec { .. } => "Exec",
+        Invocation::HostReport(_) => "HostReport",
+        Invocation::Export(_) => "Export",
+        Invocation::Changes(_) => "Changes",
+        Invocation::ApplyChanges(_) => "ApplyChanges",
+        Invocation::Exec(_) => "Exec",
         Invocation::Help => "Help",
         Invocation::Version => "Version",
     }

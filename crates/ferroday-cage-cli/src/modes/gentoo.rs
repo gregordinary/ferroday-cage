@@ -4,7 +4,7 @@
 //! `--gentoo-keyring-horizon`, what the vendored keyring's release
 //! certificates can still be trusted to do, and until when.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::args::{Invocation, Options};
@@ -23,6 +23,19 @@ use crate::provisioning::gentoo_archive;
 pub(crate) struct ListingArgs {
     pub(crate) architecture: Option<String>,
     pub(crate) installed: Option<PathBuf>,
+}
+
+/// What `--gentoo-variants` asks for: the architecture, and the archive its
+/// variants are read from.
+pub(crate) struct GentooVariantsRequest {
+    pub(crate) architecture: String,
+    /// The archive to read, or `None` for the library's default.
+    ///
+    /// Kept apart from the backstops, as a provisioning run keeps them, so
+    /// that the two flags mean the same thing in both modes.
+    pub(crate) mirror: Option<String>,
+    pub(crate) fallbacks: Vec<String>,
+    pub(crate) max_pointer_age: Option<Option<u64>>,
 }
 
 /// A `--gentoo-variants` invocation, from the options its command line gave.
@@ -44,12 +57,23 @@ pub(crate) fn gentoo_variants_invocation(options: Options) -> Result<Invocation,
         .listing
         .architecture
         .ok_or_else(|| "--gentoo-variants requires a value".to_string())?;
-    Ok(Invocation::GentooVariants {
+    Ok(Invocation::GentooVariants(GentooVariantsRequest {
         architecture,
         mirror: options.gentoo_mirror,
         fallbacks: options.gentoo_mirror_fallback,
         max_pointer_age: options.gentoo_max_pointer_age,
-    })
+    }))
+}
+
+/// What `--gentoo-packages` asks for: the architecture and its
+/// sub-architecture tree, and the archive they are read from.
+pub(crate) struct GentooPackagesRequest {
+    pub(crate) architecture: String,
+    /// The sub-architecture tree, which has no default: nothing signed
+    /// enumerates them.
+    pub(crate) binhost: String,
+    pub(crate) mirror: Option<String>,
+    pub(crate) fallbacks: Vec<String>,
 }
 
 /// A `--gentoo-packages` invocation, from the options its command line gave.
@@ -71,12 +95,18 @@ pub(crate) fn gentoo_packages_invocation(options: Options) -> Result<Invocation,
          nothing signed enumerates the trees, so there is no default"
             .to_string()
     })?;
-    Ok(Invocation::GentooPackages {
+    Ok(Invocation::GentooPackages(GentooPackagesRequest {
         architecture,
         binhost,
         mirror: options.gentoo_mirror,
         fallbacks: options.gentoo_mirror_fallback,
-    })
+    }))
+}
+
+/// What `--gentoo-installed` asks for: the root whose package database is
+/// read.
+pub(crate) struct GentooInstalledRequest {
+    pub(crate) root: PathBuf,
 }
 
 /// A `--gentoo-installed` invocation, from the options its command line gave.
@@ -85,128 +115,143 @@ pub(crate) fn gentoo_packages_invocation(options: Options) -> Result<Invocation,
 /// a path and no other flag.
 pub(crate) fn gentoo_installed_invocation(options: Options) -> Result<Invocation, String> {
     match options.listing.installed {
-        Some(root) => Ok(Invocation::GentooInstalled { root }),
+        Some(root) => Ok(Invocation::GentooInstalled(GentooInstalledRequest { root })),
         None => Err("--gentoo-installed requires a value".to_string()),
     }
 }
 
-/// Prints the stage3 variants an architecture publishes, from the signed
-/// enumeration.
-pub(crate) fn gentoo_variants(
-    architecture: &str,
-    mirror: Option<&str>,
-    fallbacks: &[String],
-    max_pointer_age: Option<Option<u64>>,
-) -> ExitCode {
-    let builder = gentoo_archive(architecture, mirror, fallbacks, max_pointer_age);
-    let mut gentoo = match builder.build() {
-        Ok(gentoo) => gentoo,
-        Err(error) => return fail(error),
-    };
-    let variants = match gentoo.variants() {
-        Ok(variants) => variants,
-        Err(error) => return fail(error),
-    };
-    // The build id belongs beside the variant rather than in a heading: a
-    // sub-architecture is built on its own cadence, so one document routinely
-    // points different variants at different builds.
-    output::print_stdout("the variant listing", |out| {
-        for variant in variants.names() {
-            let build = variants.build_id(variant).unwrap_or("");
-            let size = variants.size(variant).unwrap_or(0);
-            writeln!(out, "{variant}\t{build}\t{size}")?;
-        }
-        Ok(())
-    })
+impl GentooVariantsRequest {
+    /// Prints the stage3 variants an architecture publishes, from the signed
+    /// enumeration.
+    pub(crate) fn run(self) -> ExitCode {
+        let GentooVariantsRequest {
+            architecture,
+            mirror,
+            fallbacks,
+            max_pointer_age,
+        } = self;
+        let builder = gentoo_archive(
+            &architecture,
+            mirror.as_deref(),
+            &fallbacks,
+            max_pointer_age,
+        );
+        let mut gentoo = match builder.build() {
+            Ok(gentoo) => gentoo,
+            Err(error) => return fail(error),
+        };
+        let variants = match gentoo.variants() {
+            Ok(variants) => variants,
+            Err(error) => return fail(error),
+        };
+        // The build id belongs beside the variant rather than in a heading: a
+        // sub-architecture is built on its own cadence, so one document routinely
+        // points different variants at different builds.
+        output::print_stdout("the variant listing", |out| {
+            for variant in variants.names() {
+                let build = variants.build_id(variant).unwrap_or("");
+                let size = variants.size(variant).unwrap_or(0);
+                writeln!(out, "{variant}\t{build}\t{size}")?;
+            }
+            Ok(())
+        })
+    }
 }
 
-/// Prints what the binhost publishes: every package name and its versions.
-pub(crate) fn gentoo_packages(
-    architecture: &str,
-    binhost: &str,
-    mirror: Option<&str>,
-    fallbacks: &[String],
-) -> ExitCode {
-    let builder = gentoo_archive(architecture, mirror, fallbacks, None).binhost(binhost);
-    let mut gentoo = match builder.build() {
-        Ok(gentoo) => gentoo,
-        Err(error) => return fail(error),
-    };
-    let catalogue = match gentoo.packages() {
-        Ok(catalogue) => catalogue,
-        Err(error) => return fail(error),
-    };
-    // One line per package, its versions after it: a name is what a caller
-    // writes in an atom, and the versions are what tells them whether the one
-    // they meant is on offer.
-    output::print_stdout("the package listing", |out| {
-        for name in catalogue.names() {
-            let versions: Vec<&str> = catalogue.versions(name).collect();
-            writeln!(out, "{name}\t{}", versions.join(" "))?;
-        }
-        Ok(())
-    })
+impl GentooPackagesRequest {
+    /// Prints what the binhost publishes: every package name and its versions.
+    pub(crate) fn run(self) -> ExitCode {
+        let GentooPackagesRequest {
+            architecture,
+            binhost,
+            mirror,
+            fallbacks,
+        } = self;
+        let builder =
+            gentoo_archive(&architecture, mirror.as_deref(), &fallbacks, None).binhost(&binhost);
+        let mut gentoo = match builder.build() {
+            Ok(gentoo) => gentoo,
+            Err(error) => return fail(error),
+        };
+        let catalogue = match gentoo.packages() {
+            Ok(catalogue) => catalogue,
+            Err(error) => return fail(error),
+        };
+        // One line per package, its versions after it: a name is what a caller
+        // writes in an atom, and the versions are what tells them whether the one
+        // they meant is on offer.
+        output::print_stdout("the package listing", |out| {
+            for name in catalogue.names() {
+                let versions: Vec<&str> = catalogue.versions(name).collect();
+                writeln!(out, "{name}\t{}", versions.join(" "))?;
+            }
+            Ok(())
+        })
+    }
 }
 
-/// Prints what the Gentoo root at `root` already has installed.
-///
-/// An empty listing is reported on stderr rather than left as silence. The
-/// library answers "no packages" for a root whose `/var/db/pkg` is absent,
-/// which is a true answer about a directory that is not there and also exactly
-/// what a mistyped path or a root of some other distribution produces. The
-/// listing itself stays on stdout and the exit stays 0, because nothing failed;
-/// what the note adds is that the reader learns the answer was empty rather
-/// than inferring it from a blank screen. Entries the database holds that name
-/// no package are left out of the listing, and their count is reported on
-/// stderr the same way.
-pub(crate) fn gentoo_installed(root: &Path) -> ExitCode {
-    let installed = match ferroday_cage::provision::gentoo::installed(root) {
-        Ok(installed) => installed,
-        Err(error) => return fail(error),
-    };
-    // Said before the listing, so a reader that has gone stops it there.
-    if installed.skipped() > 0
-        && output::say(format_args!(
-            "fcage: {} entries of the package database at {} name no package, and are not \
-             listed",
-            installed.skipped(),
-            root.display(),
-        ))
-        .is_err()
-    {
-        return ExitCode::from(output::broken_pipe());
-    }
-    // Where entries were left out, the database is there and holds entries, so
-    // the note says that none of them names a package rather than that it is
-    // empty or absent.
-    let said = match (installed.is_empty(), installed.skipped()) {
-        (false, _) => Ok(()),
-        (true, 0) => output::say(format_args!(
-            "fcage: no packages are installed at {}: its package database is empty or \
-             absent, and an absent one is what a root that is not a Gentoo root looks like",
-            root.display(),
-        )),
-        (true, _) => output::say(format_args!(
-            "fcage: no packages are installed at {}: no entry of its package database names one",
-            root.display(),
-        )),
-    };
-    if said.is_err() {
-        return ExitCode::from(output::broken_pipe());
-    }
-    output::print_stdout("the installed listing", |out| {
-        for package in installed.packages() {
-            writeln!(
-                out,
-                "{}-{}\t{}\t{}",
-                package.name(),
-                package.version(),
-                package.slot(),
-                package.use_flags().collect::<Vec<_>>().join(" "),
-            )?;
+impl GentooInstalledRequest {
+    /// Prints what the Gentoo root at `root` already has installed.
+    ///
+    /// An empty listing is reported on stderr rather than left as silence. The
+    /// library answers "no packages" for a root whose `/var/db/pkg` is absent,
+    /// which is a true answer about a directory that is not there and also
+    /// exactly what a mistyped path or a root of some other distribution
+    /// produces. The listing itself stays on stdout and the exit stays 0,
+    /// because nothing failed; what the note adds is that the reader learns the
+    /// answer was empty rather than inferring it from a blank screen. Entries
+    /// the database holds that name no package are left out of the listing, and
+    /// their count is reported on stderr the same way.
+    pub(crate) fn run(self) -> ExitCode {
+        let GentooInstalledRequest { root } = self;
+        let installed = match ferroday_cage::provision::gentoo::installed(&root) {
+            Ok(installed) => installed,
+            Err(error) => return fail(error),
+        };
+        // Said before the listing, so a reader that has gone stops it there.
+        if installed.skipped() > 0
+            && output::say(format_args!(
+                "fcage: {} entries of the package database at {} name no package, and are not \
+                 listed",
+                installed.skipped(),
+                root.display(),
+            ))
+            .is_err()
+        {
+            return ExitCode::from(output::broken_pipe());
         }
-        Ok(())
-    })
+        // Where entries were left out, the database is there and holds entries, so
+        // the note says that none of them names a package rather than that it is
+        // empty or absent.
+        let said = match (installed.is_empty(), installed.skipped()) {
+            (false, _) => Ok(()),
+            (true, 0) => output::say(format_args!(
+                "fcage: no packages are installed at {}: its package database is empty or \
+                 absent, and an absent one is what a root that is not a Gentoo root looks like",
+                root.display(),
+            )),
+            (true, _) => output::say(format_args!(
+                "fcage: no packages are installed at {}: no entry of its package database names one",
+                root.display(),
+            )),
+        };
+        if said.is_err() {
+            return ExitCode::from(output::broken_pipe());
+        }
+        output::print_stdout("the installed listing", |out| {
+            for package in installed.packages() {
+                writeln!(
+                    out,
+                    "{}-{}\t{}\t{}",
+                    package.name(),
+                    package.version(),
+                    package.slot(),
+                    package.use_flags().collect::<Vec<_>>().join(" "),
+                )?;
+            }
+            Ok(())
+        })
+    }
 }
 
 /// Prints what each Gentoo release certificate the vendored keyring trusts can

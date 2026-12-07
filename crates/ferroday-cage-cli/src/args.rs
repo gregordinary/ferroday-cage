@@ -21,21 +21,21 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ferroday_cage::provision::Protected;
 use ferroday_cage::provision::debian::{Priority, Repository};
 use ferroday_cage::{
     Capability, CgroupLimit, DestinationRule, FsAccess, Identity, IdentityMap, LandlockScope,
-    Limit, Mount, NetAccess, Network, Overlay, PresentedIdentity, Resource, SeccompArg,
-    SeccompPolicy, Stdio,
+    Limit, Mount, NetAccess, Network, PresentedIdentity, Resource, SeccompArg, SeccompPolicy,
+    Stdio,
 };
 
+use crate::forward;
 use crate::modes::{
-    ChangesArgs, ExportArgs, ListingArgs, Removal, RemovalArgs, apply_changes_invocation,
-    changes_invocation, exec_invocation, export_invocation, gentoo_installed_invocation,
-    gentoo_packages_invocation, gentoo_variants_invocation, host_report_invocation,
-    removal_invocation,
+    ApplyChangesRequest, ChangesArgs, ChangesRequest, ExecRequest, ExportArgs, ExportRequest,
+    GentooInstalledRequest, GentooPackagesRequest, GentooVariantsRequest, HostReportRequest,
+    ListingArgs, RemovalArgs, RemoveRequest, apply_changes_invocation, changes_invocation,
+    exec_invocation, export_invocation, gentoo_installed_invocation, gentoo_packages_invocation,
+    gentoo_variants_invocation, host_report_invocation, removal_invocation,
 };
-use crate::{client, forward};
 use flags::{Arity, FLAGS, Flag, Mode, Take};
 use help::{mode_conflict, unrecognized_option};
 use seccomp::assemble_seccomp;
@@ -46,89 +46,27 @@ pub(crate) enum Invocation {
     Run(Box<Options>),
     /// Delete a provisioned rootfs or an overlay upper, under the identity map
     /// it was written under.
-    Remove {
-        dest: PathBuf,
-        map: IdentityMap,
-        /// What the tree at `dest` is, which decides what goes with it.
-        removal: Removal,
-    },
+    Remove(RemoveRequest),
     /// Print the stage3 variants an architecture publishes.
-    GentooVariants {
-        architecture: String,
-        /// The archive to read, or `None` for the library's default.
-        ///
-        /// Kept apart from the backstops, as a provisioning run keeps them, so
-        /// that the two flags mean the same thing in both modes.
-        mirror: Option<String>,
-        fallbacks: Vec<String>,
-        max_pointer_age: Option<Option<u64>>,
-    },
+    GentooVariants(GentooVariantsRequest),
     /// Print what the binhost publishes for an architecture.
-    GentooPackages {
-        architecture: String,
-        /// The sub-architecture tree, which has no default: nothing signed
-        /// enumerates them.
-        binhost: String,
-        mirror: Option<String>,
-        fallbacks: Vec<String>,
-    },
+    GentooPackages(GentooPackagesRequest),
     /// Print what a Gentoo root already has installed, from its own database.
-    GentooInstalled {
-        root: PathBuf,
-    },
+    GentooInstalled(GentooInstalledRequest),
     /// Print what each Gentoo release certificate the vendored keyring trusts
     /// can still be trusted to do, and until when.
     GentooKeyring,
     /// Print what this host offers a sandbox.
-    HostReport {
-        /// Whether the report is printed as JSON rather than TOML.
-        json: bool,
-    },
+    HostReport(HostReportRequest),
     /// Write a provisioned rootfs to a tar archive, under the identity map it
     /// was written under.
-    Export {
-        source: PathBuf,
-        /// Where the archive goes; standard output when absent.
-        dest: Option<PathBuf>,
-        map: IdentityMap,
-        /// The `SOURCE_DATE_EPOCH` ceiling that makes the archive
-        /// byte-reproducible, when given.
-        clamp_mtime: Option<i64>,
-    },
+    Export(ExportRequest),
     /// Print what a run wrote through an overlay.
-    Changes {
-        /// The overlay whose upper and lowers are read.
-        overlay: Overlay,
-        /// Whether the listing is printed as JSON rather than as text.
-        json: bool,
-    },
+    Changes(ChangesRequest),
     /// Write what a run wrote through an overlay into a tree.
-    ApplyChanges {
-        overlay: Overlay,
-        /// The tree written into.
-        to: PathBuf,
-        /// The protected paths: the library's defaults and the caller's, or
-        /// the caller's alone.
-        protected: Vec<Protected>,
-        /// The paths whose changes are applied, with what lies beneath them;
-        /// every change where empty.
-        only: Vec<PathBuf>,
-        /// The reference time, where one was given.
-        since: Option<std::time::SystemTime>,
-        /// Whether a symbolic link leading out of the tree is written rather
-        /// than refused.
-        links_leading_out: bool,
-        /// Whether what the apply wrote or refused is printed as JSON rather
-        /// than as text.
-        json: bool,
-    },
+    ApplyChanges(ApplyChangesRequest),
     /// Run a command in the sandbox a session holds.
-    Exec {
-        call: Box<client::Call>,
-        /// `--events`: where the run says what it says, in place of standard
-        /// error.
-        events: Option<PathBuf>,
-    },
+    Exec(ExecRequest),
     Help,
     Version,
 }

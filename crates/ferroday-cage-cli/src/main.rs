@@ -65,11 +65,8 @@ use std::process::ExitCode;
 
 use crate::args::{Invocation, parse, usage};
 use crate::exit::usage_error;
-use crate::launch::{open_event_stream, run};
-use crate::modes::{
-    apply_changes, export_rootfs, gentoo_installed, gentoo_keyring_horizon, gentoo_packages,
-    gentoo_variants, host_report, list_changes, remove_tree,
-};
+use crate::launch::run;
+use crate::modes::gentoo_keyring_horizon;
 
 fn main() -> ExitCode {
     match parse(std::env::args_os().skip(1)) {
@@ -88,55 +85,16 @@ fn main() -> ExitCode {
             )
         }),
         Ok(Invocation::Run(options)) => run(*options),
-        Ok(Invocation::Exec { call, events }) => match open_event_stream(events.as_deref()) {
-            Ok(()) => client::run(*call),
-            Err(code) => code,
-        },
-        Ok(Invocation::Remove { dest, map, removal }) => remove_tree(&dest, map, removal),
-        Ok(Invocation::GentooVariants {
-            architecture,
-            mirror,
-            fallbacks,
-            max_pointer_age,
-        }) => gentoo_variants(
-            &architecture,
-            mirror.as_deref(),
-            &fallbacks,
-            max_pointer_age,
-        ),
-        Ok(Invocation::GentooPackages {
-            architecture,
-            binhost,
-            mirror,
-            fallbacks,
-        }) => gentoo_packages(&architecture, &binhost, mirror.as_deref(), &fallbacks),
-        Ok(Invocation::GentooInstalled { root }) => gentoo_installed(&root),
+        Ok(Invocation::Exec(request)) => request.run(),
+        Ok(Invocation::Remove(request)) => request.run(),
+        Ok(Invocation::GentooVariants(request)) => request.run(),
+        Ok(Invocation::GentooPackages(request)) => request.run(),
+        Ok(Invocation::GentooInstalled(request)) => request.run(),
         Ok(Invocation::GentooKeyring) => gentoo_keyring_horizon(),
-        Ok(Invocation::HostReport { json }) => host_report(json),
-        Ok(Invocation::Export {
-            source,
-            dest,
-            map,
-            clamp_mtime,
-        }) => export_rootfs(&source, dest.as_deref(), map, clamp_mtime),
-        Ok(Invocation::Changes { overlay, json }) => list_changes(&overlay, json),
-        Ok(Invocation::ApplyChanges {
-            overlay,
-            to,
-            protected,
-            only,
-            since,
-            links_leading_out,
-            json,
-        }) => apply_changes(
-            &overlay,
-            &to,
-            protected,
-            only,
-            since,
-            links_leading_out,
-            json,
-        ),
+        Ok(Invocation::HostReport(request)) => request.run(),
+        Ok(Invocation::Export(request)) => request.run(),
+        Ok(Invocation::Changes(request)) => request.run(),
+        Ok(Invocation::ApplyChanges(request)) => request.run(),
         Err(message) => usage_error(format_args!("{message}")),
     }
 }
