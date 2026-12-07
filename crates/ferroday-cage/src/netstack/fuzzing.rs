@@ -1,0 +1,26 @@
+//! The stack's readers of guest input, for the fuzz targets alone, and for
+//! the crate's test that runs every target over the committed fixtures.
+
+/// Reads `message` as the stack's nameserver reads a guest's DNS message,
+/// and writes every reply it can write to it.
+pub fn dns_query(message: &[u8]) {
+    super::dns::exercise(message);
+}
+
+/// Reads a ClientHello's body as the stack reads a TCP flow's first bytes,
+/// in one record and in records of the size `input`'s first byte gives.
+pub fn client_hello(input: &[u8]) {
+    super::server_name::exercise_client_hello(input);
+}
+
+/// Reads `bytes` as the stack reads a TCP flow's first bytes, as a request
+/// head where they begin one.
+pub fn http_head(bytes: &[u8]) {
+    super::server_name::exercise_http_head(bytes);
+}
+
+/// Reads `input` as the stack reads both sides of a held TCP flow, the
+/// guest's requests and the host's answers to those that ask to leave HTTP.
+pub fn held_stream(input: &[u8]) {
+    super::held_stream::exercise(input);
+}
