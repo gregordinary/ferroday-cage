@@ -16,7 +16,7 @@ pub(crate) use help::{mode_conflict, usage};
 pub(crate) use seccomp::{Joining, compose_seccomp};
 pub(crate) use values::{
     AlpineKeys, AlpineRepositorySpec, check_env_name, duration_of_seconds, parse_epoch,
-    parse_identity_map, parse_seconds, parse_stdin, relative_value, tree_value,
+    parse_seconds, parse_stdin, relative_value, tree_value,
 };
 
 use std::ffi::{OsStr, OsString};
@@ -34,9 +34,9 @@ use ferroday_cage::{
 };
 
 use crate::modes::{
-    ListingArgs, Removal, gentoo_installed_invocation, gentoo_packages_invocation,
-    gentoo_variants_invocation, host_report_invocation, parse_apply_changes, parse_changes,
-    parse_exec, parse_export, parse_removal,
+    ExportArgs, ListingArgs, Removal, RemovalArgs, export_invocation, gentoo_installed_invocation,
+    gentoo_packages_invocation, gentoo_variants_invocation, host_report_invocation,
+    parse_apply_changes, parse_changes, parse_exec, removal_invocation,
 };
 use crate::{client, forward};
 use flags::{FLAGS, Flag, Mode, Take};
@@ -311,6 +311,10 @@ pub(crate) struct Options {
     pub(crate) forwards: Vec<(SocketAddr, forward::Target)>,
     /// What the Gentoo listings take of their own.
     pub(crate) listing: ListingArgs,
+    /// What a removal takes of its own.
+    pub(crate) removal: RemovalArgs,
+    /// What an export takes of its own.
+    pub(crate) export: ExportArgs,
 }
 
 /// The capability posture requested on the command line.
@@ -435,8 +439,6 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
     // than being silently accepted and then ignored by a removal that never
     // reads it.
     let mode = match selected_mode(&args) {
-        Some(Mode::Remove) => return parse_removal(args),
-        Some(Mode::Export) => return parse_export(args),
         Some(Mode::Changes) => return parse_changes(args),
         Some(Mode::ApplyChanges) => return parse_apply_changes(args),
         Some(Mode::Exec) => return parse_exec(args),
@@ -456,7 +458,9 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         // no network to reach.
         Mode::GentooKeyring => Ok(Invocation::GentooKeyring),
         Mode::HostReport => host_report_invocation(options),
-        Mode::Remove | Mode::Export | Mode::Changes | Mode::ApplyChanges | Mode::Exec => {
+        Mode::Remove => removal_invocation(options),
+        Mode::Export => export_invocation(options),
+        Mode::Changes | Mode::ApplyChanges | Mode::Exec => {
             unreachable!("each has a parser of its own, called above")
         }
     }
@@ -1040,7 +1044,7 @@ fn extend_comma(target: &mut Vec<String>, value: &str) {
 }
 
 /// Splits `--flag=value` syntax, preserving non-UTF-8 values.
-pub(crate) fn flag_value(arg: &OsStr, prefix: &[u8]) -> Option<OsString> {
+fn flag_value(arg: &OsStr, prefix: &[u8]) -> Option<OsString> {
     arg.as_bytes()
         .strip_prefix(prefix)
         .map(|value| OsString::from_vec(value.to_vec()))

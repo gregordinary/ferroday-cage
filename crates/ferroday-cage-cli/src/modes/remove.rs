@@ -3,16 +3,13 @@
 //! system's lock file unless `--keep-lock` declines it, and an overlay upper's
 //! work directory.
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ferroday_cage::IdentityMap;
 
-use crate::args::{
-    Arity, Invocation, flag_value, help_or_version, into_string, mode_conflict, mode_value,
-    parse_identity_map, tree_value, value_for,
-};
+use crate::args::{Invocation, Options, tree_value};
 use crate::exit::fail;
 
 /// What a removal deletes, besides the tree it is named.
@@ -25,89 +22,60 @@ pub(crate) enum Removal {
     OverlayUpper,
 }
 
-/// The flags that select a removal, each with what it removes. Exactly one
-/// names the tree.
-const REMOVALS: [(&str, Removal); 2] = [
-    ("--remove-rootfs", Removal::Rootfs { remove_lock: true }),
-    ("--remove-overlay-upper", Removal::OverlayUpper),
-];
-
-/// The removal flag `arg` is, in either form, with the value it carries when
-/// it is written joined.
-fn removal_flag(arg: &OsStr) -> Option<(&'static str, Removal, Option<OsString>)> {
-    REMOVALS.into_iter().find_map(|(flag, removal)| {
-        if arg == flag {
-            return Some((flag, removal, None));
-        }
-        let joined = flag_value(arg, format!("{flag}=").as_bytes())?;
-        Some((flag, removal, Some(joined)))
-    })
+/// What a removal takes of its own: the tree, with the flag that named it and
+/// what it removes, and whether `--keep-lock` spares a rootfs's lock.
+///
+/// The identity map the tree was written under is a launch's flag, meaning the
+/// same in both, and is read from the options a launch reads it from.
+#[derive(Default)]
+pub(crate) struct RemovalArgs {
+    target: Option<(&'static str, Removal, PathBuf)>,
+    pub(crate) keep_lock: bool,
 }
 
-/// Parses a `--remove-rootfs` or `--remove-overlay-upper` command line,
-/// excluding the program name.
+impl RemovalArgs {
+    /// Records the tree `flag` names, refusing one the other removal flag
+    /// named. Exactly one of them names the tree.
+    pub(crate) fn target(
+        &mut self,
+        flag: &'static str,
+        removal: Removal,
+        value: OsString,
+    ) -> Result<(), String> {
+        if let Some((named, _, _)) = self.target
+            && named != flag
+        {
+            return Err(format!("{named} and {flag} are alternatives"));
+        }
+        self.target = Some((flag, removal, removal_target(flag, value)?));
+        Ok(())
+    }
+}
+
+/// A `--remove-rootfs` or `--remove-overlay-upper` invocation, from the
+/// options its command line gave.
 ///
 /// A removal takes the tree, the identity map it was written under, and for a
 /// rootfs whether the lock sibling goes with it. Every other flag configures a
 /// launch that does not happen here, so naming one is a usage error rather than
 /// a setting with no effect. So is `--keep-lock` beside an overlay upper, whose
 /// removal never takes a lock.
-pub(crate) fn parse_removal(args: Vec<OsString>) -> Result<Invocation, String> {
-    if let Some(answer) = help_or_version(&args) {
-        return Ok(answer);
-    }
-    // Named in a refusal: the flag that selected the mode, wherever it sits.
-    let mode = args
-        .iter()
-        .find_map(|arg| removal_flag(arg))
-        .map_or("--remove-rootfs", |(flag, _, _)| flag);
-    let mut target: Option<(&'static str, Removal, PathBuf)> = None;
+pub(crate) fn removal_invocation(options: Options) -> Result<Invocation, String> {
+    let RemovalArgs { target, keep_lock } = options.removal;
+    // The walk established that a removal flag is present, so this is a guard
+    // rather than a live path: the only value-taking flag here would reject a
+    // removal flag as a map spelling before reaching it. It stays a usage
+    // error rather than an `expect` because what upholds it is the shape of
+    // the argument vector, not an invariant of this module.
+    let (flag, removal, dest) =
+        target.ok_or_else(|| "--remove-rootfs requires a value".to_string())?;
     // The same default the library's own removal carries: a tree written by a
     // bundled-delegate sandbox is the case that needs the escalation at all.
-    let mut map = IdentityMap::Subordinate;
+    let map = options.identity_map.unwrap_or(IdentityMap::Subordinate);
     // The library's default is to take the lock. Provisioning wrote
     // `<dest>.lock`, so for the published rootfs `--remove-rootfs` is named on,
     // the two round-trip together; `--keep-lock` is for the `dest` that merely
     // holds such trees.
-    let mut keep_lock = false;
-    let mut args = args.into_iter();
-
-    while let Some(arg) = args.next() {
-        if let Some((flag, removal, joined)) = removal_flag(&arg) {
-            let dest = match joined {
-                Some(value) => value,
-                None => value_for(flag, "a value", Arity::One, &mut args)?,
-            };
-            if let Some((named, _, _)) = target
-                && named != flag
-            {
-                return Err(format!("{named} and {flag} are alternatives"));
-            }
-            target = Some((flag, removal, removal_target(flag, dest)?));
-        } else if let Some(value) = mode_value("--identity-map", &arg, &mut args)? {
-            map = parse_identity_map("--identity-map", &into_string("--identity-map", value)?)?;
-        } else if arg == "--keep-lock" {
-            keep_lock = true;
-        } else {
-            return Err(mode_conflict(
-                &arg,
-                mode,
-                &[
-                    "--remove-rootfs",
-                    "--remove-overlay-upper",
-                    "--identity-map",
-                    "--keep-lock",
-                ],
-            ));
-        }
-    }
-
-    // The caller established that a removal flag is present, so this is a
-    // guard rather than a live path: the only value-taking flag here would
-    // reject a removal flag as a map spelling before reaching it. It stays a
-    // usage error rather than an `expect` because what upholds it is the shape
-    // of the argument vector, not an invariant of this module.
-    let (flag, removal, dest) = target.ok_or_else(|| format!("{mode} requires a value"))?;
     let removal = match removal {
         Removal::Rootfs { .. } => Removal::Rootfs {
             remove_lock: !keep_lock,

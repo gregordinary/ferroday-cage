@@ -15,13 +15,14 @@ use super::seccomp::{parse_seccomp, parse_seccomp_errno, parse_seccomp_names, pa
 use super::values::check_env_name;
 use super::values::{
     fetchable_mirror, parse_alpine_keys, parse_alpine_repository, parse_caps, parse_cgroup_limit,
-    parse_cidr, parse_cidr6, parse_destination_rule, parse_host_address, parse_identity_map,
-    parse_mtu, parse_pointer_age, parse_port, parse_priority, parse_raw_mount, parse_repository,
-    parse_rlimit, parse_run_as, parse_scopes, parse_seconds, parse_source_date_epoch, parse_stdin,
-    parse_upstream, tree_value,
+    parse_cidr, parse_cidr6, parse_destination_rule, parse_epoch, parse_host_address,
+    parse_identity_map, parse_mtu, parse_pointer_age, parse_port, parse_priority, parse_raw_mount,
+    parse_repository, parse_rlimit, parse_run_as, parse_scopes, parse_seconds,
+    parse_source_date_epoch, parse_stdin, parse_upstream, tree_value,
 };
 use super::{CapsChoice, Options, extend_comma, into_string, set_profile};
 use crate::forward;
+use crate::modes::Removal;
 
 /// What follows a flag's name on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1123,7 +1124,12 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Remove],
         selects: true,
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            // The lock is the default; `--keep-lock` decides at the end.
+            options
+                .removal
+                .target(flag, Removal::Rootfs { remove_lock: true }, value)
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1136,7 +1142,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "DIR.lock is an unrelated file the command never named",
         ],
         modes: &[Mode::Remove],
-        take: Take::Refused(Arity::Bare),
+        take: Take::Bare(|options| options.removal.keep_lock = true),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1154,7 +1160,9 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Remove],
         selects: true,
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.removal.target(flag, Removal::OverlayUpper, value)
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1172,7 +1180,10 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Export],
         selects: true,
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.export.source = Some(tree_value(flag, value)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1185,7 +1196,10 @@ pub(super) const FLAGS: &[Flag] = &[
             "a temporary file; writing one to a terminal is refused",
         ],
         modes: &[Mode::Export],
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, _, value| {
+            options.export.dest = Some(PathBuf::from(value));
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1198,7 +1212,10 @@ pub(super) const FLAGS: &[Flag] = &[
             "is byte-reproducible given the tree",
         ],
         modes: &[Mode::Export],
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.export.clamp_mtime = Some(parse_epoch(flag, &into_string(flag, value)?)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {

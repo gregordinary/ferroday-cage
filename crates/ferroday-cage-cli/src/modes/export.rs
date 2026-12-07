@@ -2,73 +2,50 @@
 //! archive, in a file or on standard output, under the identity map the
 //! tree was written under and a modification-time ceiling.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ferroday_cage::provision::ProvisionError;
 use ferroday_cage::{ErrorChain, IdentityMap};
 
-use crate::args::{
-    Invocation, help_or_version, into_string, mode_conflict, mode_value, parse_epoch,
-    parse_identity_map, tree_value,
-};
+use crate::args::{Invocation, Options};
 use crate::exit::{USAGE, fail};
 use crate::output;
 
-/// Parses an `--export-rootfs` command line, excluding the program name.
+/// What an export takes of its own: the tree to read, where to write it, and
+/// the modification-time ceiling.
+///
+/// The identity map the tree was written under is a launch's flag, meaning the
+/// same in both, and is read from the options a launch reads it from.
+#[derive(Default)]
+pub(crate) struct ExportArgs {
+    pub(crate) source: Option<PathBuf>,
+    pub(crate) dest: Option<PathBuf>,
+    pub(crate) clamp_mtime: Option<i64>,
+}
+
+/// An `--export-rootfs` invocation, from the options its command line gave.
 ///
 /// An export takes the tree to read, where to write it, the identity map the
 /// tree was written under, and the modification-time ceiling. As with a
 /// removal, every other flag configures a launch that does not happen here, so
-/// naming one is a usage error rather than a setting with no effect — and
-/// parsing the mode separately is what keeps that true of a flag added to a
-/// launch later, since the vocabulary is closed by exhaustion rather than by a
-/// list kept in step by hand.
-pub(crate) fn parse_export(args: Vec<OsString>) -> Result<Invocation, String> {
-    if let Some(answer) = help_or_version(&args) {
-        return Ok(answer);
-    }
-    let mut source: Option<PathBuf> = None;
-    let mut dest: Option<PathBuf> = None;
-    // The map a bundled-delegate sandbox writes under, as removal defaults to.
-    let mut map = IdentityMap::Subordinate;
-    let mut clamp_mtime: Option<i64> = None;
-    let mut args = args.into_iter();
-
-    while let Some(arg) = args.next() {
-        if let Some(value) = mode_value("--export-rootfs", &arg, &mut args)? {
-            source = Some(tree_value("--export-rootfs", value)?);
-        } else if let Some(value) = mode_value("--export-to", &arg, &mut args)? {
-            dest = Some(PathBuf::from(value));
-        } else if let Some(value) = mode_value("--identity-map", &arg, &mut args)? {
-            map = parse_identity_map("--identity-map", &into_string("--identity-map", value)?)?;
-        } else if let Some(value) = mode_value("--clamp-mtime", &arg, &mut args)? {
-            clamp_mtime = Some(parse_epoch(
-                "--clamp-mtime",
-                &into_string("--clamp-mtime", value)?,
-            )?);
-        } else {
-            return Err(mode_conflict(
-                &arg,
-                "--export-rootfs",
-                &[
-                    "--export-rootfs",
-                    "--export-to",
-                    "--identity-map",
-                    "--clamp-mtime",
-                ],
-            ));
-        }
-    }
-
-    // As for a removal, the caller established that the flag is present, so
+/// naming one is a usage error rather than a setting with no effect, and the
+/// table's `modes` is what keeps that true of a flag added to a launch later.
+pub(crate) fn export_invocation(options: Options) -> Result<Invocation, String> {
+    let ExportArgs {
+        source,
+        dest,
+        clamp_mtime,
+    } = options.export;
+    // As for a removal, the walk established that the flag is present, so
     // this is a guard rather than a live path.
     let source = source.ok_or_else(|| "--export-rootfs requires a value".to_string())?;
     Ok(Invocation::Export {
         source,
         dest,
-        map,
+        // The map a bundled-delegate sandbox writes under, as removal defaults
+        // to.
+        map: options.identity_map.unwrap_or(IdentityMap::Subordinate),
         clamp_mtime,
     })
 }

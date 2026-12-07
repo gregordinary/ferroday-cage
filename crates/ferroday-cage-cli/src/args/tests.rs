@@ -5,6 +5,7 @@ use ferroday_cage::{Cage, IdRange, ResolvedCgroup, SeccompRules};
 
 use super::fixture::{parse_args, parse_error, parse_run, rules_of, run_options, sysno};
 use super::flags::Section;
+use super::values::parse_identity_map;
 use super::*;
 use crate::launch::fixture::flags_stack;
 

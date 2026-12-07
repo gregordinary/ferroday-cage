@@ -266,7 +266,7 @@ pub(super) fn parse_raw_mount(spec: &str) -> Result<RawMount, String> {
 
 /// Parses an identity-map selector: `single`, `subordinate`, or the explicit
 /// range form `uid=IN:OUT:COUNT[,...] gid=IN:OUT:COUNT[,...]`.
-pub(crate) fn parse_identity_map(flag: &str, spec: &str) -> Result<IdentityMap, String> {
+pub(super) fn parse_identity_map(flag: &str, spec: &str) -> Result<IdentityMap, String> {
     match spec.trim() {
         "single" => return Ok(IdentityMap::Single),
         "subordinate" => return Ok(IdentityMap::Subordinate),

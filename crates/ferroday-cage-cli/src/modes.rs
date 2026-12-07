@@ -12,10 +12,10 @@ mod remove;
 
 pub(crate) use changes::{apply_changes, list_changes, parse_apply_changes, parse_changes};
 pub(crate) use exec::parse_exec;
-pub(crate) use export::{export_rootfs, parse_export};
+pub(crate) use export::{ExportArgs, export_invocation, export_rootfs};
 pub(crate) use gentoo::{
     ListingArgs, gentoo_installed, gentoo_installed_invocation, gentoo_keyring_horizon,
     gentoo_packages, gentoo_packages_invocation, gentoo_variants, gentoo_variants_invocation,
 };
 pub(crate) use host_report::{host_report, host_report_invocation};
-pub(crate) use remove::{Removal, parse_removal, remove_tree};
+pub(crate) use remove::{Removal, RemovalArgs, removal_invocation, remove_tree};
