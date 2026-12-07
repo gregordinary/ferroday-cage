@@ -296,44 +296,45 @@ fn fork_launch(
     // still needs it, allocated here because the child cannot allocate.
     let mounts: Vec<child::MountSlot> = plan.ops.iter().map(|_| Default::default()).collect();
 
-    // SAFETY: the child-process branch only constructs a struct of references
-    // on its own stack and runs `child::stage_a`, which performs raw rustix
-    // syscalls over the data frozen above — no allocation, no locking, no
-    // libc — and never returns: every path ends in `execve` or `exit_group`.
+    // The stages' context, assembled before the fork, so that nothing of this
+    // module runs in the child but the call into the stages.
+    let context = child::Context {
+        plan,
+        argv: &argv,
+        envp: &envp,
+        uid_line: &uid_line,
+        gid_line: &gid_line,
+        report_fd: report_write.as_fd(),
+        status_fd: status_write.as_fd(),
+        control_fd: cage_sock.as_fd(),
+        null_fd: null.as_fd(),
+        capture_stdout_fd: stdout_pipe.as_ref().map(|(_, write)| write.as_fd()),
+        capture_stderr_fd: stderr_pipe.as_ref().map(|(_, write)| write.as_fd()),
+        proceed_fd: proceed.as_ref().map(|(read, _)| read.as_fd()),
+        map_gate_fd: map_gate.as_ref().map(|(_, stage)| stage.as_fd()),
+        stdin_fd: plan.stdin.caller_fd(),
+        stdout_fd: plan.stdout.caller_fd(),
+        stderr_fd: plan.stderr.caller_fd(),
+        terminal,
+        terminal_channel_fd: terminal_channel
+            .as_ref()
+            .map(|(_, sandbox)| sandbox.as_fd()),
+        listener_channel_fd: listener_channel
+            .as_ref()
+            .map(|(_, sandbox)| sandbox.as_fd()),
+        take_foreground: foreground.is_some(),
+        mounts: &mounts,
+        cgroup_procs_fd: cgroup_procs,
+        join,
+    };
+
+    // SAFETY: the child-process branch runs `child::stage_a` over the context
+    // assembled above, which performs raw rustix syscalls over the data frozen
+    // before the fork — no allocation, no locking, no libc — and never
+    // returns: every path ends in `execve` or `exit_group`.
     match unsafe { sys::fork_with_pidfd() } {
         Err(errno) => Err(spawn_error(errno)),
-        Ok(PidfdFork::Child) => sys::in_child(|| {
-            let context = child::Context {
-                plan,
-                argv: &argv,
-                envp: &envp,
-                uid_line: &uid_line,
-                gid_line: &gid_line,
-                report_fd: report_write.as_fd(),
-                status_fd: status_write.as_fd(),
-                control_fd: cage_sock.as_fd(),
-                null_fd: null.as_fd(),
-                capture_stdout_fd: stdout_pipe.as_ref().map(|(_, write)| write.as_fd()),
-                capture_stderr_fd: stderr_pipe.as_ref().map(|(_, write)| write.as_fd()),
-                proceed_fd: proceed.as_ref().map(|(read, _)| read.as_fd()),
-                map_gate_fd: map_gate.as_ref().map(|(_, stage)| stage.as_fd()),
-                stdin_fd: plan.stdin.caller_fd(),
-                stdout_fd: plan.stdout.caller_fd(),
-                stderr_fd: plan.stderr.caller_fd(),
-                terminal,
-                terminal_channel_fd: terminal_channel
-                    .as_ref()
-                    .map(|(_, sandbox)| sandbox.as_fd()),
-                listener_channel_fd: listener_channel
-                    .as_ref()
-                    .map(|(_, sandbox)| sandbox.as_fd()),
-                take_foreground: foreground.is_some(),
-                mounts: &mounts,
-                cgroup_procs_fd: cgroup_procs,
-                join,
-            };
-            child::stage_a(&context)
-        }),
+        Ok(PidfdFork::Child) => sys::in_child(|| child::stage_a(&context)),
         Ok(PidfdFork::ParentOf(mut stage_a)) => {
             // The pidfd the fork opened, kept off a standard number where a
             // number above them is free; see `above_stdio`.
