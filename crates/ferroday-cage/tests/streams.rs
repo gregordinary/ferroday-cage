@@ -319,6 +319,56 @@ fn a_caller_descriptor_does_not_survive_the_exec_at_its_own_number() {
     );
 }
 
+/// The supervisor holds no copy of a descriptor the caller gave the command:
+/// it lets go of it before it settles in to supervise, so the caller's resource
+/// is not held for the sandbox's lifetime.
+#[test]
+fn the_supervisor_lets_go_of_a_caller_descriptor() {
+    use std::os::fd::{AsFd, AsRawFd};
+    use std::time::{Duration, Instant};
+
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let (_reader, writer) = std::io::pipe().expect("a pipe");
+    // Above the standard streams' numbers, which the supervisor points at
+    // `/dev/null` whatever they held, so only its closing of a caller's
+    // descriptor lets go of this one.
+    let writer = {
+        let duplicate = duplicate_above(writer.as_fd(), 20);
+        drop(writer);
+        duplicate
+    };
+    let pipe = std::fs::read_link(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+        .expect("the pipe's link reads");
+    let cage = Cage::builder()
+        .rootfs(rootfs)
+        .stdout(Stdio::from_fd(writer))
+        .command("/bin/sleep")
+        .arg("86399")
+        .build()
+        .expect("a valid sandbox configuration");
+    let mut running = cage.spawn().expect("the sandbox launches");
+
+    // The launch settles once the supervisor has closed its copy of the report
+    // pipe, a step ahead of the caller's descriptor, so it is given a moment.
+    let holds = || {
+        std::fs::read_dir(format!("/proc/{}/fd", running.pid()))
+            .expect("the supervisor's descriptors list")
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .any(|target| target == pipe)
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut held = holds();
+    while held && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+        held = holds();
+    }
+    running.kill().expect("the kill is delivered");
+    let _ = running.wait();
+    assert!(!held, "the supervisor holds the caller's descriptor");
+}
+
 #[test]
 fn a_shared_stdin_descriptor_serves_repeated_launches() {
     let Some(rootfs) = common::fixture_rootfs() else {
