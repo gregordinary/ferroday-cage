@@ -71,7 +71,7 @@ fn upper_is_opaque(dir: BorrowedFd<'_>, readable: bool) -> Result<bool, Errno> {
 /// walk would go where the overlay does not. So is an owner outside the
 /// group of a set-group-ID directory, whose mode the kernel would not give
 /// back whole.
-pub(super) fn unreadable_is_opaque(dir: BorrowedFd<'_>, caller: Uid) -> Result<bool, Errno> {
+fn unreadable_is_opaque(dir: BorrowedFd<'_>, caller: Uid) -> Result<bool, Errno> {
     if !xattr::lists(&held_path(dir), OPAQUE).map_err(|_| Errno::ACCESS)? {
         return Ok(false);
     }
@@ -505,4 +505,86 @@ fn level_path(stack: &[Level], name: &[u8]) -> Vec<u8> {
     }
     path.extend_from_slice(name);
     path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::Scratch;
+
+    #[test]
+    fn a_marker_another_owner_keeps_to_itself_is_not_guessed() {
+        // The owner alone can come to read the value. To anyone else the name
+        // is what there is, and a directory without it is known not to be
+        // marked.
+        if !ferroday_cage_testkit::require::not_root(
+            "the test needs a caller other than root, whom a directory's mode does not bind",
+        ) {
+            return;
+        }
+        let scratch = Scratch::for_test("containment", "unreadable-marker");
+        if !ferroday_cage_testkit::require::OVERLAY.holds(
+            ferroday_cage_testkit::xattr::holds_user_attributes(&scratch),
+            "this filesystem holds no user. attributes",
+        ) {
+            return;
+        }
+        let caller = rustix::process::geteuid();
+        let other = rustix::process::Uid::from_raw(caller.as_raw() + 1);
+        for (name, value) in [("plain", None), ("x", Some(b"x")), ("opaque", Some(b"y"))] {
+            let path = scratch.join(name);
+            std::fs::create_dir(&path).unwrap();
+            if let Some(value) = value {
+                rustix::fs::setxattr(&path, OPAQUE, value, rustix::fs::XattrFlags::empty())
+                    .unwrap();
+            }
+            for mode in [0o311, 0o000] {
+                let mode_of = || {
+                    let stat = rustix::fs::stat(&path).unwrap();
+                    stat.st_mode & 0o7777
+                };
+                let dir = open_dir(
+                    rustix::fs::CWD,
+                    &[path.as_os_str().as_encoded_bytes()],
+                    OFlags::RDONLY,
+                    ResolveFlags::empty(),
+                )
+                .unwrap();
+                rustix::fs::fchmod(&dir, Mode::from_raw_mode(mode)).unwrap();
+                assert_eq!(
+                    open_dir(
+                        rustix::fs::CWD,
+                        &[path.as_os_str().as_encoded_bytes()],
+                        OFlags::RDONLY,
+                        ResolveFlags::empty(),
+                    )
+                    .err(),
+                    Some(Errno::ACCESS),
+                );
+                let held = open_dir(
+                    rustix::fs::CWD,
+                    &[path.as_os_str().as_encoded_bytes()],
+                    OFlags::PATH,
+                    ResolveFlags::empty(),
+                )
+                .unwrap();
+                assert_eq!(
+                    unreadable_is_opaque(held.as_fd(), caller),
+                    Ok(value == Some(b"y")),
+                    "{name} {mode:o}",
+                );
+                assert_eq!(mode_of(), mode, "{name}: the mode is given back");
+                assert_eq!(
+                    unreadable_is_opaque(held.as_fd(), other),
+                    match value {
+                        None => Ok(false),
+                        Some(_) => Err(Errno::ACCESS),
+                    },
+                    "{name} {mode:o}",
+                );
+                assert_eq!(mode_of(), mode, "{name}");
+                rustix::fs::fchmod(&dir, Mode::from_raw_mode(0o755)).unwrap();
+            }
+        }
+    }
 }
