@@ -1164,6 +1164,58 @@ fn read_line_limited<R: BufRead>(reader: &mut R, line: &mut String) -> io::Resul
     Ok(read)
 }
 
+/// Reads one line of a response's head or of a trailer section, without its
+/// line terminator. `part` names what it is read from, in a failure.
+///
+/// The terminator is CRLF, or a bare LF, which RFC 9112 section 2.2 has a
+/// recipient take for one and a script that writes its own head sends. Nothing
+/// else is taken off the line. Whitespace a line ends with is the line's, and a
+/// line of nothing but whitespace is not the blank line that ends a section.
+///
+/// A CR or a NUL anywhere else in the line is refused, as RFC 9110 section 5.5
+/// has it: two readers that disagree on whether a CR ends the line disagree on
+/// where the head ends, and so on where the next response begins.
+fn read_head_line<R: BufRead>(reader: &mut R, part: &str) -> io::Result<String> {
+    let mut line = String::new();
+    read_line_limited(reader, &mut line)?;
+    let Some(text) = line.strip_suffix('\n') else {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            format!("the response ended inside the {part}"),
+        ));
+    };
+    let text = text.strip_suffix('\r').unwrap_or(text);
+    if text.contains(['\r', '\0']) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the {part} holds a bare CR or a NUL"),
+        ));
+    }
+    line.truncate(text.len());
+    Ok(line)
+}
+
+/// The whitespace a field line may hold around its value, RFC 9110's `OWS`,
+/// and nothing a Unicode reading of whitespace adds to it.
+const OWS: [char; 2] = [' ', '\t'];
+
+/// Whether `name` is a field name: a non-empty token (RFC 9110 section 5.6.2).
+fn is_field_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+/// The members of a comma-separated list a field's value holds, empty ones left
+/// out (RFC 9110 section 5.6.1.2).
+fn tokens(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(',')
+        .map(|member| member.trim_matches(OWS))
+        .filter(|member| !member.is_empty())
+}
+
 /// A response's status line.
 #[derive(Debug, PartialEq, Eq)]
 struct Status {
@@ -1179,15 +1231,16 @@ struct Status {
 /// server's greeting for a response — the digest chain makes that harmless, but
 /// a mirror URL pointed at the wrong port then fails somewhere further on
 /// instead of saying what it found. The version itself is acted on in one
-/// place: whether the connection can be held for another request.
+/// place: whether the connection can be held for another request. The code is
+/// three digits and nothing else, since whether a body follows turns on it.
 fn read_status<R: BufRead>(reader: &mut R) -> io::Result<Status> {
-    let mut line = String::new();
-    read_line_limited(reader, &mut line)?;
+    let line = read_head_line(reader, "status line")?;
     let malformed = || io::Error::new(io::ErrorKind::InvalidData, "malformed status line");
     let mut words = line.split_whitespace();
     let version = words.next().and_then(parse_version).ok_or_else(malformed)?;
     let code = words
         .next()
+        .filter(|code| code.len() == 3)
         .and_then(super::number::digits)
         .ok_or_else(malformed)?;
     Ok(Status { version, code })
@@ -1210,8 +1263,8 @@ fn parse_version(token: &str) -> Option<(u8, u8)> {
     }
 }
 
-/// Reads a field section, handing each field line to `field` and stopping at
-/// the blank line that ends it. `section` names it in a failure.
+/// Reads a field section, handing each field's name and value to `field` and
+/// stopping at the blank line that ends it. `section` names it in a failure.
 ///
 /// A response has two: the headers, and the trailer section that follows a
 /// chunked body. They are the same grammar and carry the same hazards, so they
@@ -1222,6 +1275,12 @@ fn parse_version(token: &str) -> Option<(u8, u8)> {
 /// response — and is refused rather than read as a complete section with no
 /// framing, which would deliver an empty body as a successful fetch.
 ///
+/// A line that is no field line is refused rather than passed over: one without
+/// a colon, or with anything but a token for its name, whitespace before the
+/// colon included. RFC 9112 section 5.1 allows none there. A reader that passed
+/// over `Content-Length : 5`, and one that read it, would frame two bodies from
+/// one response. The value is handed on without the whitespace around it.
+///
 /// A line beginning with a space or a tab continues the field before it, the
 /// obsolete line folding RFC 9112 section 5.2 has a recipient replace with a
 /// space before reading the value. Read as a field of its own, a folded line
@@ -1231,120 +1290,123 @@ fn parse_version(token: &str) -> Option<(u8, u8)> {
 fn read_field_section<R: BufRead>(
     reader: &mut R,
     section: &str,
-    mut field: impl FnMut(&str) -> io::Result<()>,
+    mut field: impl FnMut(&str, &str) -> io::Result<()>,
 ) -> io::Result<()> {
     let malformed = |reason: &str| io::Error::new(io::ErrorKind::InvalidData, reason.to_string());
+    let mut complete = |line: &str| match line.split_once(':') {
+        Some((name, value)) if is_field_name(name) => field(name, value.trim_matches(OWS)),
+        _ => Err(malformed(&format!(
+            "the {section} holds a line that is no field line"
+        ))),
+    };
     // The field line read last, held until the next line shows whether it is
     // continued.
     let mut held: Option<String> = None;
     for _ in 0..MAX_HEADERS {
-        let mut line = String::new();
-        if read_line_limited(reader, &mut line)? == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::UnexpectedEof,
-                format!("the response ended inside the {section} section"),
-            ));
-        }
-        let line = line.trim_end();
-        if line.starts_with([' ', '\t']) {
+        let line = read_head_line(reader, section)?;
+        if line.starts_with(OWS) {
             let Some(continued) = held.as_mut() else {
                 return Err(malformed(&format!(
-                    "the {section} section begins with a continuation line"
+                    "the {section} begins with a continuation line"
                 )));
             };
             continued.push(' ');
-            continued.push_str(line.trim_start());
+            continued.push_str(line.trim_matches(OWS));
             if continued.len() > MAX_LINE {
                 return Err(malformed(&format!(
-                    "a folded {section} line exceeded the length cap"
+                    "a folded line of the {section} exceeded the length cap"
                 )));
             }
             continue;
         }
-        if let Some(complete) = held.take() {
-            field(&complete)?;
+        if let Some(held) = held.take() {
+            complete(&held)?;
         }
         if line.is_empty() {
             return Ok(());
         }
-        held = Some(line.to_string());
+        held = Some(line);
     }
     // More field lines than the cap without a blank separator: a hostile or
     // broken mirror, refused rather than read on.
     Err(io::Error::new(
         io::ErrorKind::InvalidData,
-        format!("the response sent more {section} lines than the cap"),
+        format!("the response sent more lines in the {section} than the cap"),
     ))
 }
 
 /// Reads the response headers up to the blank separator line.
 fn read_headers<R: BufRead>(reader: &mut R) -> io::Result<Headers> {
     let mut headers = Headers::default();
-    read_field_section(reader, "header", |line| {
-        if let Some((name, value)) = line.split_once(':') {
-            let (name, value) = (name.trim(), value.trim());
-            if name.eq_ignore_ascii_case("content-length") {
-                // Content-Length is framing, not decoration: a value that does
-                // not parse, or a repeat that contradicts the first, leaves the
-                // body's extent unknown. Reading such a response to end of
-                // stream would turn a truncation into a short, successful body,
-                // so it is refused instead.
-                let length = super::number::digits::<u64>(value).ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "malformed Content-Length")
-                })?;
-                if headers.content_length.is_some_and(|first| first != length) {
+    // Whether the response carries a Transfer-Encoding at all.
+    let mut coded = false;
+    read_field_section(reader, "header section", |name, value| {
+        if name.eq_ignore_ascii_case("content-length") {
+            // Content-Length is framing, not decoration: a value that does
+            // not parse, or a repeat that contradicts the first, leaves the
+            // body's extent unknown. Reading such a response to end of
+            // stream would turn a truncation into a short, successful body,
+            // so it is refused instead.
+            let length = super::number::digits::<u64>(value).ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "malformed Content-Length")
+            })?;
+            if headers.content_length.is_some_and(|first| first != length) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the response repeated Content-Length with a different value",
+                ));
+            }
+            headers.content_length = Some(length);
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            // A list of codings, which repeated field lines extend. This
+            // client offers to read none but `chunked`, and a server may
+            // apply no other unless offered. Any other coding, or `chunked`
+            // twice, leaves the body unreadable here, so it is refused
+            // rather than handed on as the resource. Matched by token: a
+            // substring match would take `notchunked` for the one coding
+            // that is understood.
+            coded = true;
+            for coding in tokens(value) {
+                if !coding.eq_ignore_ascii_case("chunked") || headers.chunked {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,
-                        "the response repeated Content-Length with a different value",
+                        "the response applied a transfer coding other than one chunked \
+                         coding, which this client does not read",
                     ));
                 }
-                headers.content_length = Some(length);
-            } else if name.eq_ignore_ascii_case("transfer-encoding") {
-                // A list of codings, which repeated field lines extend. This
-                // client offers to read none but `chunked`, and a server may
-                // apply no other unless offered. Any other coding, or `chunked`
-                // twice, leaves the body unreadable here, so it is refused
-                // rather than handed on as the resource. Matched by token: a
-                // substring match would take `notchunked` for the one coding
-                // that is understood.
-                for coding in value.split(',').map(str::trim).filter(|c| !c.is_empty()) {
-                    if !coding.eq_ignore_ascii_case("chunked") || headers.chunked {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "the response applied a transfer coding other than one chunked \
-                             coding, which this client does not read",
-                        ));
-                    }
-                    headers.chunked = true;
-                }
-            } else if name.eq_ignore_ascii_case("location") {
-                headers.location = Some(value.to_string());
-            } else if name.eq_ignore_ascii_case("content-encoding") {
-                // A list of codings, which repeated field lines extend. Only the
-                // first one that is not `identity` is kept: one is enough to
-                // say the body is not the resource's own bytes.
-                if headers.content_coding.is_none() {
-                    headers.content_coding = value
-                        .split(',')
-                        .map(str::trim)
-                        .find(|coding| {
-                            !coding.is_empty() && !coding.eq_ignore_ascii_case("identity")
-                        })
-                        .map(str::to_string);
-                }
-            } else if name.eq_ignore_ascii_case("connection")
-                && value
-                    .split(',')
-                    .any(|token| token.trim().eq_ignore_ascii_case("close"))
-            {
-                // The peer will close after this response, so the connection is
-                // not one to hold for the next request. A comma-separated list
-                // is legal here and `close` may be anywhere in it.
-                headers.close = true;
+                headers.chunked = true;
             }
+        } else if name.eq_ignore_ascii_case("location") {
+            headers.location = Some(value.to_string());
+        } else if name.eq_ignore_ascii_case("content-encoding") {
+            // A list of codings, which repeated field lines extend. Only the
+            // first one that is not `identity` is kept: one is enough to
+            // say the body is not the resource's own bytes.
+            if headers.content_coding.is_none() {
+                headers.content_coding = tokens(value)
+                    .find(|coding| !coding.eq_ignore_ascii_case("identity"))
+                    .map(str::to_string);
+            }
+        } else if name.eq_ignore_ascii_case("connection")
+            && tokens(value).any(|token| token.eq_ignore_ascii_case("close"))
+        {
+            // The peer will close after this response, so the connection is
+            // not one to hold for the next request. A comma-separated list
+            // is legal here and `close` may be anywhere in it.
+            headers.close = true;
         }
         Ok(())
     })?;
+    // A Transfer-Encoding says that something other than a Content-Length frames
+    // the body, whatever it names. One that names no coding says nothing about
+    // what does, and reading on by a Content-Length beside it, or to end of
+    // stream, would be a guess.
+    if coded && !headers.chunked {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "the response carried a Transfer-Encoding that names no transfer coding",
+        ));
+    }
     // Two framings in one response are two answers to where the body ends.
     // This client would take the chunked one, as it is required to, but an
     // intermediary that took the other disagrees about where the *next*
@@ -1374,7 +1436,7 @@ fn read_headers<R: BufRead>(reader: &mut R) -> io::Result<Headers> {
 /// the fields that would matter — framing above all — are not allowed to appear
 /// in a trailer.
 fn read_trailers<R: BufRead>(reader: &mut R) -> io::Result<()> {
-    read_field_section(reader, "trailer", |_| Ok(()))
+    read_field_section(reader, "trailer section", |_, _| Ok(()))
 }
 
 /// Reads off the body of a response that is not the resource, a redirect or a

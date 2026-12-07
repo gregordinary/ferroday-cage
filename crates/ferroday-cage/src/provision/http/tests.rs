@@ -1673,6 +1673,10 @@ fn only_an_http_status_line_is_read_as_one() {
         &b"HTTP/1.10 200 OK\r\n"[..],
         // A non-ASCII first token must be refused, not panicked on.
         "\u{e9}\u{e9}\u{e9} 200 OK\r\n".as_bytes(),
+        // A code is three digits: whether a body follows turns on it, and a
+        // reader that took `0204` for another status would look for one.
+        &b"HTTP/1.1 0204 No Content\r\n"[..],
+        &b"HTTP/1.1 20 OK\r\n"[..],
     ] {
         let err = read_status(&mut { line }).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{line:?}");
@@ -1710,6 +1714,7 @@ fn an_unusable_content_length_is_rejected() {
         "Content-Length: 9\r\nContent-Length: 10\r\n\r\n", // contradictory
         "Content-Length: +9\r\n\r\n",                      // a sign
         "Content-Length:\r\n\r\n",                         // empty
+        "Content-Length: 9\u{a0}\r\n\r\n",                 // not OWS
     ] {
         let mut reader = BufReader::new(body.as_bytes());
         let err = read_headers(&mut reader).unwrap_err();
@@ -1751,6 +1756,13 @@ fn transfer_codings_are_read_as_a_list_of_tokens() {
         "Transfer-Encoding: notchunked\r\n\r\n",
         "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
         "Transfer-Encoding: identity\r\n\r\n",
+        // A field that names no coding at all still says that a
+        // Content-Length does not frame the body, and not what does.
+        "Transfer-Encoding:\r\n\r\n",
+        "Transfer-Encoding: ,\r\nContent-Length: 5\r\n\r\n",
+        // The whitespace around a token is a space or a tab, and U+00A0 is
+        // no part of one.
+        "Transfer-Encoding: \u{a0}chunked\r\n\r\n",
     ] {
         let mut reader = BufReader::new(body.as_bytes());
         let err = read_headers(&mut reader).unwrap_err();
@@ -1780,6 +1792,127 @@ fn a_folded_field_line_continues_the_field_before_it() {
     let mut reader = BufReader::new(" Content-Length: 9\r\n\r\n".as_bytes());
     let err = read_headers(&mut reader).unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn a_line_of_whitespace_continues_a_field_rather_than_ending_the_section() {
+    // Only a line holding nothing at all ends a section. Taken for one, the
+    // line of spaces here left the Content-Length after it to be read as the
+    // body, which a response framed by it does not begin with.
+    for blank in [" ", "   ", "\t", " \t "] {
+        let body = format!("X-Note: first\r\n{blank}\r\nContent-Length: 9\r\n\r\nWikipedia");
+        let mut reader = BufReader::new(body.as_bytes());
+        let headers = read_headers(&mut reader).unwrap_or_else(|err| panic!("{blank:?}: {err}"));
+        assert_eq!(headers.content_length, Some(9), "{blank:?}");
+        let mut rest = String::new();
+        reader.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "Wikipedia", "{blank:?}");
+    }
+    // Nor does one of what Unicode calls whitespace and HTTP does not, which
+    // begins no continuation either.
+    for blank in ["\u{b}", "\u{c}", "\u{85}", "\u{a0}"] {
+        let body = format!("X-Note: first\r\n{blank}\r\nContent-Length: 9\r\n\r\nWikipedia");
+        let err = read_headers(&mut BufReader::new(body.as_bytes())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{blank:?}");
+    }
+}
+
+#[test]
+fn a_line_that_is_no_field_line_is_refused() {
+    // Each of these is a line one reader of the response passes over and
+    // another reads as framing, so it is refused wherever it stands: a
+    // connection held past it would serve the next request from a place the
+    // two disagree about.
+    for line in [
+        "Content-Length : 5",
+        "Content-Length\t: 5",
+        "Content Length: 5",
+        "Content-Length",
+        "no colon at all",
+        ": no name",
+        "Content-L\u{e9}ngth: 5",
+        "(Content-Length): 5",
+    ] {
+        let section = format!("X-Note: first\r\n{line}\r\n\r\n");
+        let err = read_headers(&mut BufReader::new(section.as_bytes())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{line:?}");
+        let err = read_trailers(&mut BufReader::new(section.as_bytes())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{line:?}");
+    }
+    // A field with no value is a field line, and so is one whose name holds
+    // any character of a token.
+    let section = "X-Empty:\r\nX-1_!#$%&'*+.^`|~:v\r\nContent-Length:9\r\n\r\n";
+    let headers = read_headers(&mut BufReader::new(section.as_bytes())).unwrap();
+    assert_eq!(headers.content_length, Some(9));
+}
+
+#[test]
+fn a_head_holding_a_bare_cr_or_a_nul_is_refused() {
+    // A reader that takes a bare CR for the end of a line reads another head
+    // from these bytes than one that does not.
+    for section in [
+        "X-Note: first\r\n\r\r\nContent-Length: 9\r\n\r\n",
+        "X-Note: first\rContent-Length: 9\r\n\r\n",
+        "X-Note: first\r\r\n\r\n",
+        "X-Note: fi\0rst\r\n\r\n",
+    ] {
+        let err = read_headers(&mut BufReader::new(section.as_bytes())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{section:?}");
+    }
+    let err = read_status(&mut &b"HTTP/1.1 200 OK\r\r\n"[..]).unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn a_head_cut_short_inside_its_last_line_is_rejected() {
+    // The blank line ends the head once its terminator has arrived. Taken as
+    // whole without it, a response cut there is an empty body, or none, where
+    // a length or an end of stream frames it.
+    for section in ["Content-Length: 0\r\n\r", "Content-Length: 0\r\n "] {
+        let err = read_headers(&mut BufReader::new(section.as_bytes())).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof, "{section:?}");
+    }
+    for line in [&b""[..], b"HTTP/1.1 200 OK", b"HTTP/1.1 200 OK\r"] {
+        let err = read_status(&mut { line }).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof, "{line:?}");
+    }
+}
+
+#[test]
+fn a_head_of_bare_line_feeds_is_read() {
+    // RFC 9112 section 2.2 has a recipient take a bare LF for a line's end,
+    // and a script that writes its own head sends one.
+    let response = b"HTTP/1.1 200 OK\nX-Note: a\n b\nContent-Length: 5\n\nfirst".to_vec();
+    let served = Serving::new(response);
+    let mut fetcher = HttpFetch::new();
+    fetch_repeatedly(&mut fetcher, &served.url, 2, b"first");
+    assert_eq!(served.connections(), 1);
+    drop(fetcher);
+}
+
+#[test]
+fn a_malformed_head_fails_the_fetch_and_costs_its_connection() {
+    // Which of two readings the peer meant is not for this client to guess,
+    // so the request fails as this mirror's failure, and nothing more is read
+    // from a connection the next response's place on is in doubt.
+    for head in [
+        "HTTP/1.1 200 OK\r\nContent-Length : 5\r\n\r\nfirst",
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nTransfer-Encoding:\r\n\r\nfirst",
+        "HTTP/1.1 404 Not Found\r\nContent-Length: 5\r\nnot a field\r\n\r\nfirst",
+    ] {
+        let served = Serving::new(head.as_bytes().to_vec());
+        let mut fetcher = HttpFetch::new();
+        let mut out = Vec::new();
+        let err = fetcher
+            .fetch(&FetchRequest::new(&served.url), &mut out)
+            .expect_err("the head is refused");
+        assert!(matches!(err, FetchError::Io { .. }), "{head:?}: {err:?}");
+        assert!(err.is_failover(), "{head:?}: {err}");
+        assert!(out.is_empty(), "{head:?}");
+        assert!(fetcher.idle.is_none(), "{head:?}");
+        assert_eq!(served.connections(), 1, "{head:?}");
+        drop(fetcher);
+    }
 }
 
 #[test]

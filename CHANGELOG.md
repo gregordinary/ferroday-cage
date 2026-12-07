@@ -385,6 +385,13 @@ consumer upgrading can skip it.
   planted at the name in a shared cache let a superseded release through for a
   suite that states no `Valid-Until`. A run writes its own records at a mode no
   other user can write, so a record it left is never refused.
+- `HttpFetch` refuses a response whose head another reader would frame
+  differently: whitespace before a field's colon, a line without a colon or
+  with a name that is not a token, a bare CR or a NUL, a `Transfer-Encoding`
+  that names no coding, and a status code of other than three digits. A line of
+  nothing but whitespace continues the field before it, where it ended the head
+  and left the fields after it to be read as the body. The refusal is the
+  mirror's, as every transport failure is, and its connection is not kept.
 
 ### Added
 
