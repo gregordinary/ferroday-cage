@@ -518,6 +518,14 @@ pub(crate) struct LaunchPlan {
     /// The mount profile, lowered into frozen ops the sandbox stage executes
     /// in order between binding the rootfs and pivoting into it.
     pub(crate) ops: Vec<MountOp>,
+    /// Whether the command carries the mount filter: its profile rests on a
+    /// name in a tree the command can write, and the caller left the filter
+    /// on.
+    ///
+    /// Settled at build rather than read from [`ops`](Self::ops), which a
+    /// further command's plan empties: what the sandbox's mounts rest on holds
+    /// every command run in it.
+    pub(crate) mount_filter: bool,
     /// Caller-side labels parallel to `ops`, naming each mount in a setup
     /// error. Never touched by the sandbox stages.
     pub(crate) op_labels: Vec<String>,

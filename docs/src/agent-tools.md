@@ -192,6 +192,12 @@ among them. A tool that builds a sandbox of its own, such as a browser under
 test, needs some of them. The [seccomp
 section](hardening.md#seccomp-syscall-filters) lists the roster.
 
+The paths hidden and made read-only in the working tree also put the command under
+[the mount filter](how-the-sandbox-is-built.md#the-mount-filter), whatever is
+relaxed. It can be given namespaces of its own, but no mount namespace, so a
+browser's sandbox works and a `bwrap` one does not. Its refusals are not among
+those [reported](#a-refusal-and-a-rerun-past-it).
+
 A read-only mount refuses a write, and does not refuse a connection to a socket.
 A hidden path covers only the places it names. So a pathname socket anywhere else
 in view, such as one in the working tree, accepts the command's connection.

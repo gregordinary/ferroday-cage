@@ -276,7 +276,12 @@ impl Symlink {
 /// the hide: the entry was moved or removed since, and one moved is under a
 /// name the hide does not reach.
 ///
+/// The command cannot move the entry itself, which is a mount point in the mount
+/// namespace it runs in. In a tree the command can write, the launch keeps it in
+/// that namespace, unless [`CageBuilder::mount_filter`] says otherwise.
+///
 /// [`CageBuilder::hide`]: crate::spec::CageBuilder::hide
+/// [`CageBuilder::mount_filter`]: crate::spec::CageBuilder::mount_filter
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 #[cfg_attr(
@@ -330,6 +335,11 @@ impl Hide {
 /// failure to hold one is
 /// [`SetupStep::HoldReadOnlyName`](crate::SetupStep::HoldReadOnlyName).
 ///
+/// The kernel holds a mount point's name only from the mount namespace the mount
+/// is in, so the launch keeps the command in it: wherever a path is made
+/// read-only, the command changes no mount and enters no other mount namespace,
+/// unless [`CageBuilder::mount_filter`] says otherwise.
+///
 /// The path must exist when the sequence reaches it, or the launch fails at
 /// [`SetupStep::OpenMountTarget`](crate::SetupStep::OpenMountTarget): a path
 /// left writable because it was missing is one the command could create. A
@@ -339,6 +349,7 @@ impl Hide {
 /// reached through one holds only as long as the link does.
 ///
 /// [`CageBuilder::bind_ro`]: crate::spec::CageBuilder::bind_ro
+/// [`CageBuilder::mount_filter`]: crate::spec::CageBuilder::mount_filter
 /// [`CageBuilder::read_only`]: crate::spec::CageBuilder::read_only
 #[derive(Debug, Clone)]
 #[non_exhaustive]

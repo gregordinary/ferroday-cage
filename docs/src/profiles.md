@@ -50,6 +50,9 @@ nameservers = ["10.0.2.3"]  # default none; the sandbox's resolv.conf names
                             # these, at most three, under any network
 managed-mounts = true       # default true; false establishes none of the four
                             # above, nor any managed mount a later release adds
+mount-filter = true         # default true; false lets the command replace the
+                            # names its mounts rest on, and build a sandbox
+                            # of its own
 base-env = true             # default true; false gives the command exactly the
                             # [env] table, with no PATH or HOME underneath
 stop-with-caller = false    # default false; true for a sandbox started with
@@ -184,6 +187,12 @@ profile. The `kind` selects which fields the entry carries:
 - `kind = "read-only"` makes `target` read-only where it stands, mounts beneath
   it included from Linux 5.12, and holds its name: the directories above it, up
   to the nearest mount, cannot be renamed or removed. The `target` must exist.
+
+A path made read-only, one hidden in a writable tree, and any mount inside a
+writable bind also keep the command in the sandbox's mount namespace, where their
+names hold, unless `mount-filter = false`. A command under [the mount
+filter](how-the-sandbox-is-built.md#the-mount-filter) mounts nothing and builds no
+sandbox that needs a mount namespace.
 
 Every kind shares one array so that their relative order is expressible. It
 matters whenever a mount covers a path an earlier one established: declaring a

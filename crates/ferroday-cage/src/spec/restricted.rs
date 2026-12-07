@@ -59,6 +59,9 @@ use crate::error::ConfigError;
 ///   consumer root the sandbox on the host's own root: the managed `/proc`,
 ///   `/dev` and `/tmp` are what cover the host's there, and its default hides
 ///   are managed mounts too.
+/// - the mount filter turned off (`mount-filter = false`). It keeps the names
+///   the sandbox's mounts rest on from the command, those of the consumer's own
+///   mounts included, where it adds some inside a tree the command can write.
 /// - the host PID namespace (`pid-namespace = false`). The managed `/proc` is
 ///   then the host's own, bound in read-write, through which the command can
 ///   read and signal every host process of its user.
@@ -242,6 +245,9 @@ impl CageBuilder {
             // Addresses written into a file of the launch's own, which maps
             // nothing of the host in.
             nameservers: _,
+            // Examined below: it holds the consumer's own mounts as much as the
+            // profile's.
+            mount_filter,
             // Opting out of the base environment removes variables, which
             // reaches no host resource the profile could not already reach.
             base_env: _,
@@ -305,6 +311,7 @@ impl CageBuilder {
                 operation: "a path the host's root hides taken back (reveal)",
             });
         }
+        // Each of these is a protection that stands unless it is turned off.
         // Turning a managed mount off reads as removing a mount, and on a
         // rootfs it does. On the host's own root, which a consumer can choose
         // after loading, the managed `/proc`, `/dev` and `/tmp` are what cover
@@ -321,6 +328,13 @@ impl CageBuilder {
             ),
             (mount_dev, "the managed /dev turned off (mount-dev = false)"),
             (mount_tmp, "the managed /tmp turned off (mount-tmp = false)"),
+            // The filter keeps the names the sandbox's mounts rest on from the
+            // command, and the mounts that rest on one are as likely the
+            // consumer's own, added after loading, as the profile's.
+            (
+                mount_filter,
+                "the mount filter turned off (mount-filter = false)",
+            ),
         ] {
             if *toggle == Some(false) {
                 return Err(ConfigError::ProfileOperationForbidden { operation });
@@ -472,6 +486,10 @@ mod tests {
         (
             "mount-tmp = false\n",
             "the managed /tmp turned off (mount-tmp = false)",
+        ),
+        (
+            "mount-filter = false\n",
+            "the mount filter turned off (mount-filter = false)",
         ),
         ("pid-namespace = false\n", "the host PID namespace"),
         (

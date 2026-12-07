@@ -1,18 +1,20 @@
 //! The seccomp filters the launch installs, and the classic-BPF vocabulary
 //! they are written in.
 //!
-//! Four kinds of program reach the kernel through [`install`]: a caller's
+//! Five kinds of program reach the kernel through [`install`]: a caller's
 //! hardening policy, compiled at build time by the `hardening` layer; the
 //! [`NetworkFilter`], which a launch carries wherever its sandbox has a network
 //! namespace of its own or its command is held to Landlock's network rights;
 //! [`PROCESS_FILTER`], which a launch carries where the Landlock signal scope
 //! holds a command sharing the PID namespace of processes outside the sandbox;
-//! and [`KEYRING_FILTER`], which a launch carries where it cannot give the
-//! sandbox a session keyring of its own. This module states the last three
-//! outright. The opcodes, the `seccomp_data` offsets, the audit architectures,
-//! and the answers below are the one vocabulary all four are written in. They
-//! are named here rather than taken from a binding, so the crate's raw BPF is
-//! self-contained and reviewable.
+//! [`MOUNT_FILTER`], which a launch carries where its profile rests on a name in
+//! a tree the command can write; and [`KEYRING_FILTER`], which a launch carries
+//! where it cannot give the sandbox a session keyring of its own. This module
+//! states the last four outright, the mount filter in a module of its own. The
+//! opcodes, the `seccomp_data` offsets, the audit architectures, and the answers
+//! below are the one vocabulary all five are written in. They are named here
+//! rather than taken from a binding, so the crate's raw BPF is self-contained
+//! and reviewable.
 
 #[cfg(feature = "hardening")]
 use std::os::fd::{FromRawFd, OwnedFd, RawFd};
@@ -23,6 +25,10 @@ use syscalls::Sysno;
 
 use super::plan::{LaunchPlan, SockFilter};
 use super::sys::{self, errno};
+
+mod mount;
+
+pub(crate) use mount::{MOUNT_FILTER, MOUNT_FILTER_REFUSALS, installs_mount_filter};
 
 /// Classic-BPF opcodes and `seccomp_data` field offsets.
 pub(crate) mod bpf {
@@ -35,13 +41,11 @@ pub(crate) mod bpf {
     /// `BPF_JMP | BPF_JEQ | BPF_K`: branch on the accumulator equalling `k`.
     pub(crate) const JMP_JEQ_K: u16 = 0x15;
     /// `BPF_JMP | BPF_JSET | BPF_K`: branch on the accumulator sharing any bit
-    /// with `k`. Only the hardening layer's fragments use it.
-    #[cfg(feature = "hardening")]
+    /// with `k`.
     pub(crate) const JMP_JSET_K: u16 = 0x45;
-    /// `BPF_JMP | BPF_JA`: jump forward `k` instructions unconditionally. The
-    /// hardening layer's fragments use it, and a form of the network filter
-    /// puts `ja 0`, which goes on to the next instruction, in place of a test
-    /// it leaves out.
+    /// `BPF_JMP | BPF_JA`: jump forward `k` instructions unconditionally. A form
+    /// of the network filter puts `ja 0`, which goes on to the next
+    /// instruction, in place of a test it leaves out.
     pub(crate) const JMP_JA: u16 = 0x05;
     /// `BPF_RET | BPF_K`: return `k` as the seccomp action.
     pub(crate) const RET_K: u16 = 0x06;
@@ -131,6 +135,13 @@ pub(crate) mod bpf {
     } else {
         20
     };
+    /// Byte offset of the high 32 bits of `seccomp_data.args[0]`, the half
+    /// [`OFF_ARG0_LOW`] is not.
+    pub(crate) const OFF_ARG0_HIGH: u32 = if cfg!(target_endian = "little") {
+        20
+    } else {
+        16
+    };
     /// Byte offset of the low 32 bits of `seccomp_data.args[2]`, two 64-bit
     /// arguments on from [`OFF_ARG0_LOW`].
     pub(crate) const OFF_ARG2_LOW: u32 = OFF_ARG0_LOW + 16;
@@ -192,8 +203,8 @@ pub(crate) const RET_DATA: u32 = 0x0000_FFFF;
 ///
 /// The hardening layer encodes a policy's actions through seccompiler's own
 /// conversion instead, which covers actions no filter here returns. This
-/// encoding is the network and keyring filters', which cannot depend on
-/// seccompiler: that ships only with the `hardening` feature.
+/// encoding is the launch's own filters', which cannot depend on seccompiler:
+/// that ships only with the `hardening` feature.
 pub(crate) const fn ret_errno(errno: u16) -> u32 {
     RET_ERRNO | errno as u32
 }
@@ -1414,9 +1425,9 @@ const _: () = {
 /// kernel runs the newest first and keeps the most severe action, and between
 /// two that fail a syscall with an errno, the newer one's errno.
 ///
-/// The length of every program that reaches here fits a `u16`. The network and
-/// keyring filters' are fixed, and the hardening layer refuses anything longer
-/// than `BPF_MAXINSNS` (4096) at build time, so the narrowing cannot wrap.
+/// The length of every program that reaches here fits a `u16`. The launch's own
+/// filters' are fixed, and the hardening layer refuses anything longer than
+/// `BPF_MAXINSNS` (4096) at build time, so the narrowing cannot wrap.
 pub(crate) fn install(program: &[SockFilter]) -> Result<(), Errno> {
     install_with(program, 0).map(|_| ())
 }
@@ -1887,6 +1898,7 @@ pub(crate) mod eval {
 #[cfg(test)]
 mod tests {
     use super::eval::{self, Call, run};
+    use super::mount::{MountRefusal, mount_program_for, mount_refusals_for};
     use super::*;
 
     /// A syscall table of the `syscalls` crate: one per architecture a
@@ -2363,6 +2375,129 @@ mod tests {
         }
     }
 
+    /// Holds `program`, `family`'s mount filter, to `refusals`: every number an
+    /// entry point's syscall table reaches, over every one-bit flags argument,
+    /// each beside another, and with bits above the low half set, in the first
+    /// two arguments, is refused where a refusal names the call and the flags
+    /// are not all permitted, and allowed everywhere else.
+    fn assert_refuses_all_but_the_permitted(
+        family: Family,
+        program: &[SockFilter],
+        refusals: &[MountRefusal],
+    ) {
+        for refusal in refusals {
+            assert!(
+                entry_points(family)
+                    .into_iter()
+                    .any(|entry| entry.number(refusal.syscall).is_some()),
+                "{family:?} states a refusal of a call it has no entry point for: {refusal:?}"
+            );
+        }
+        assert!(eval::accepted(program), "the kernel takes {program:?}");
+        let flags: Vec<u64> = (0..32)
+            .flat_map(|bit| {
+                // Alone, and beside CLONE_NEWUSER.
+                [1 << bit, 1 << bit | 0x1000_0000]
+            })
+            .chain([0, 1 << 32, 1 << 37, 1 << 37 | 0x1000_0000, u64::MAX << 32])
+            .collect();
+        for entry in entry_points(family) {
+            for nr in (0..1024).map(|base| base | entry.tag) {
+                let refusal = refusals
+                    .iter()
+                    .find(|refusal| entry.number(refusal.syscall) == Some(nr));
+                for argument in [0, 1] {
+                    for &value in &flags {
+                        let mut args = [0x1000_0000, 0x1000_0000, 0x0804_8000];
+                        args[argument] = value;
+                        let expected = refusal.map_or(RET_ALLOW, |refusal| {
+                            let runs = refusal.permitted.is_some_and(|permitted| {
+                                let given = args[usize::from(permitted.argument)];
+                                // clone and setns take an int of it, and unshare
+                                // all of it.
+                                let read = match refusal.syscall {
+                                    "unshare" => given,
+                                    _ => given & u64::from(u32::MAX),
+                                };
+                                read & !u64::from(permitted.flags) == 0
+                                    && (permitted.none || read != 0)
+                            });
+                            if runs {
+                                RET_ALLOW
+                            } else {
+                                ret_errno(refusal.errno)
+                            }
+                        });
+                        assert_eq!(
+                            eval::execute(program, &Call::new(entry.arch, nr, &args)),
+                            Some(expected),
+                            "{entry:?}, nr {nr:#x}, arguments {args:#x?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_mount_filter_refuses_every_way_out_of_the_mount_namespace() {
+        for family in FAMILIES {
+            assert_refuses_all_but_the_permitted(
+                family,
+                mount_program_for(family),
+                mount_refusals_for(family),
+            );
+        }
+        assert_eq!(MOUNT_FILTER_REFUSALS, mount_refusals_for(HOST));
+    }
+
+    #[test]
+    fn the_mount_filter_leaves_every_other_namespace_to_the_command() {
+        // A thread and a child of the C library's, a browser's zygote in its
+        // user, PID and network namespaces, a joined network namespace, and the
+        // ways `unshare` and `setns` name a mount namespace.
+        for family in FAMILIES {
+            let program = mount_program_for(family);
+            for entry in entry_points(family) {
+                let call = |name: &str, args: &[u64]| {
+                    run(program, &Call::new(entry.arch, entry.call(name), args))
+                };
+                let thread = 0x003d_0f00;
+                let vfork = 0x4111;
+                let zygote = 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
+                for flags in [17, thread, vfork, zygote | 17] {
+                    assert_eq!(call("clone", &[flags]), RET_ALLOW, "{entry:?} {flags:#x}");
+                }
+                assert_eq!(call("unshare", &[zygote]), RET_ALLOW, "{entry:?}");
+                assert_eq!(call("setns", &[3, 0x4000_0000]), RET_ALLOW, "{entry:?}");
+                let newns = 0x0002_0000;
+                for (name, args) in [
+                    ("clone", [newns | 17, 0]),
+                    ("clone", [newns | 0x1000_0000 | 17, 0]),
+                    ("unshare", [newns, 0]),
+                    ("unshare", [newns | 0x1000_0000, 0]),
+                    // UNSHARE_EMPTY_MNTNS.
+                    ("unshare", [0x0010_0000, 0]),
+                    ("setns", [3, newns]),
+                    ("setns", [3, 0]),
+                    // A pidfd's, of several types at once.
+                    ("setns", [3, newns | 0x1000_0000]),
+                ] {
+                    assert_eq!(
+                        call(name, &args),
+                        ret_errno(EPERM),
+                        "{entry:?} {name} {args:#x?}"
+                    );
+                }
+                assert_eq!(
+                    call("clone3", &[0x1000, 88]),
+                    ret_errno(ENOSYS),
+                    "{entry:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn the_host_reports_its_own_familys_refusals() {
         for filter in FILTERS {
@@ -2419,7 +2554,11 @@ mod tests {
             let programs = FILTERS
                 .map(|filter| network_program_for(family, filter))
                 .into_iter()
-                .chain([keyring_program_for(family), process_program_for(family)]);
+                .chain([
+                    keyring_program_for(family),
+                    process_program_for(family),
+                    mount_program_for(family),
+                ]);
             for program in programs {
                 assert_eq!(run(program, &call), RET_KILL_PROCESS, "{family:?}");
             }
@@ -2441,6 +2580,7 @@ mod tests {
         }
         assert_eq!(KEYRING_FILTER, keyring_program_for(expected));
         assert_eq!(PROCESS_FILTER, process_program_for(expected));
+        assert_eq!(MOUNT_FILTER, mount_program_for(expected));
     }
 
     #[test]

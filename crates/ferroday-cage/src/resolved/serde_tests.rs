@@ -4,18 +4,18 @@ use std::path::PathBuf;
 
 use super::{
     ResolvedCgroup, ResolvedHardening, ResolvedIdentity, ResolvedInputs, ResolvedLandlockFs,
-    ResolvedLandlockNet, ResolvedMount, ResolvedNetworkFilter, ResolvedProcessFilter,
-    ResolvedProcessRefusal, ResolvedRlimit, ResolvedRoot, ResolvedStdio, ResolvedStreams,
-    ResolvedSyscallRefusal,
+    ResolvedLandlockNet, ResolvedMount, ResolvedMountFilter, ResolvedMountRefusal,
+    ResolvedNetworkFilter, ResolvedPermittedFlags, ResolvedProcessFilter, ResolvedProcessRefusal,
+    ResolvedRlimit, ResolvedRoot, ResolvedStdio, ResolvedStreams, ResolvedSyscallRefusal,
 };
 use crate::cgroup::CgroupLimit;
 use crate::idmap::{IdRange, Identity};
 use crate::limits::{Limit, Resource};
 use crate::scratch::Scratch;
-use crate::{Cage, Network, RawMount};
+use crate::{Cage, CageBuilder, Network, RawMount};
 
 /// The keys the records below render between them, in sorted order.
-const EXPECTED_RECORD_KEYS: [&str; 84] = [
+const EXPECTED_RECORD_KEYS: [&str; 92] = [
     "cgroup",
     "cgroup.kind",
     "cgroup.limits",
@@ -54,6 +54,14 @@ const EXPECTED_RECORD_KEYS: [&str; 84] = [
     "identity.uid[].count",
     "identity.uid[].inside",
     "identity.uid[].outside",
+    "mount-filter",
+    "mount-filter.refusals",
+    "mount-filter.refusals[].errno",
+    "mount-filter.refusals[].permitted",
+    "mount-filter.refusals[].permitted.argument",
+    "mount-filter.refusals[].permitted.flags",
+    "mount-filter.refusals[].permitted.none",
+    "mount-filter.refusals[].syscall",
     "mounts",
     "mounts[].contents",
     "mounts[].data",
@@ -191,6 +199,17 @@ fn every_shape() -> Vec<ResolvedInputs> {
                 process_argument: 1,
                 one_process: Some(0),
                 errno: 1,
+            }],
+        }),
+        mount_filter: Some(ResolvedMountFilter {
+            refusals: vec![ResolvedMountRefusal {
+                syscall: "setns".to_string(),
+                errno: 1,
+                permitted: Some(ResolvedPermittedFlags {
+                    argument: 1,
+                    flags: 0x1000_0000,
+                    none: false,
+                }),
             }],
         }),
         pid_namespace: true,
@@ -812,6 +831,78 @@ fn the_process_filter_reaches_the_record_where_the_signal_scope_needs_it() {
         Ok(filter) => assert_eq!(filter, expected),
         Err(err) => assert!(!enforced, "{err}"),
     }
+}
+
+/// The mount filter reaches the record wherever the sandbox's mounts rest on a
+/// name, unless the caller turned it off, and nowhere else; a further command's
+/// plan, which holds none of the mounts, carries it too.
+#[test]
+fn the_mount_filter_reaches_the_record_where_a_mount_rests_on_a_name() {
+    let tree = Scratch::new("resolved-mount-filter");
+    std::fs::write(tree.join("held"), "held").expect("the held file is written");
+    let cage = |configure: fn(CageBuilder) -> CageBuilder| {
+        configure(
+            Cage::builder()
+                .rootfs("/tmp")
+                .bind(&*tree, "/work")
+                .command("/bin/sh"),
+        )
+        .build()
+        .expect("a valid sandbox")
+    };
+    assert_eq!(cage(|builder| builder).resolved_inputs().mount_filter, None);
+    let off = cage(|builder| builder.read_only("/work/held").mount_filter(false));
+    assert_eq!(off.resolved_inputs().mount_filter, None);
+
+    let held = cage(|builder| builder.read_only("/work/held"));
+    let filter = held
+        .resolved_inputs()
+        .mount_filter
+        .expect("the filter is recorded");
+    let refusal = |syscall: &str| {
+        filter
+            .refusals
+            .iter()
+            .find(|refusal| refusal.syscall == syscall)
+            .unwrap_or_else(|| panic!("{syscall} is refused: {filter:?}"))
+    };
+    for syscall in [
+        "mount",
+        "umount2",
+        "pivot_root",
+        "move_mount",
+        "open_tree",
+        "open_tree_attr",
+        "fsmount",
+        "mount_setattr",
+    ] {
+        let refusal = refusal(syscall);
+        assert_eq!((refusal.errno, refusal.permitted), (1, None), "{syscall}");
+    }
+    // ENOSYS, so that the C library falls back to clone.
+    assert_eq!(
+        (refusal("clone3").errno, refusal("clone3").permitted),
+        (38, None)
+    );
+    for (syscall, argument, none) in [
+        ("clone", 0, true),
+        ("unshare", 0, true),
+        ("setns", 1, false),
+    ] {
+        let permitted = refusal(syscall).permitted.expect("it runs with some flags");
+        assert_eq!(
+            (permitted.argument, permitted.none),
+            (argument, none),
+            "{syscall}"
+        );
+        // CLONE_NEWNS is not among them, and CLONE_NEWUSER is.
+        assert_eq!(permitted.flags & 0x0002_0000, 0, "{syscall}");
+        assert_ne!(permitted.flags & 0x1000_0000, 0, "{syscall}");
+    }
+    let further = crate::Exec::new("/bin/true")
+        .plan(held.plan())
+        .expect("a further command's plan");
+    assert!(further.ops.is_empty() && further.mount_filter);
 }
 
 /// A run-as identity reaches the record with the no-new-privileges flag the

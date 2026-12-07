@@ -186,6 +186,15 @@ namespace the sandbox creates, not what may later be plugged into it.
     /// which a restriction's kernel below Landlock ABI 6 turns it. It is
     /// recorded for the reason [`network_filter`](Self::network_filter) is.
     pub process_filter: Option<ResolvedProcessFilter>,
+    /// What the mount filter refuses, where the command carries it: wherever the
+    /// sandbox's mounts rest on a name in a tree the command can write, unless
+    /// [`mount_filter(false)`](crate::CageBuilder::mount_filter) turned it off.
+    ///
+    /// `None` where no mount rests on a name, where the filter is turned off,
+    /// and for a restriction, which makes no mount. It is recorded for the
+    /// reason [`network_filter`](Self::network_filter) is, and says whether a
+    /// command can build a sandbox of its own.
+    pub mount_filter: Option<ResolvedMountFilter>,
     /// Whether the command runs in a PID namespace of the sandbox's own, under
     /// the sandbox's init.
     ///
@@ -457,6 +466,68 @@ pub struct ResolvedProcessRefusal {
     pub one_process: Option<u32>,
     /// The errno the call answers with, as the kernel numbers it.
     pub errno: u16,
+}
+
+/// The seccomp filter a launch installs where the sandbox's mounts rest on a
+/// name in a tree the command can write, refusing the calls that change its
+/// mounts, or create or enter another mount namespace, where the name is not
+/// held.
+///
+/// The guide's [mount
+/// filter](https://gregordinary.github.io/ferroday-cage/how-the-sandbox-is-built.html#the-mount-filter)
+/// chapter describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub struct ResolvedMountFilter {
+    /// Each syscall the filter refuses, with the errno it answers in place of
+    /// running the call. Every other syscall the filter allows.
+    pub refusals: Vec<ResolvedMountRefusal>,
+}
+
+/// One syscall the mount filter refuses, and the errno the command reads from it
+/// instead.
+///
+/// The refusal applies at every entry point the host's kernel presents that
+/// has the call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub struct ResolvedMountRefusal {
+    /// The syscall, by its name in the kernel's syscall table.
+    pub syscall: String,
+    /// The errno the call answers with, as the kernel numbers it.
+    pub errno: u16,
+    /// The flags the call runs with, refused with any other.
+    ///
+    /// `None` where the call never runs.
+    pub permitted: Option<ResolvedPermittedFlags>,
+}
+
+/// The flags a syscall runs with under the mount filter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize),
+    serde(rename_all = "kebab-case")
+)]
+pub struct ResolvedPermittedFlags {
+    /// The argument that holds the flags, by its position from 0.
+    pub argument: u8,
+    /// Every flag the call may be given. One given any other is refused.
+    pub flags: u32,
+    /// Whether the call runs given no flag at all, which `setns` does not: a
+    /// type of 0 names a namespace of any kind.
+    pub none: bool,
 }
 
 /// One syscall a seccomp filter refuses, and the errno the command reads from
@@ -856,6 +927,7 @@ impl ResolvedInputs {
             network: plan.network,
             network_filter: project_network_filter(plan),
             process_filter: project_process_filter(plan),
+            mount_filter: project_mount_filter(plan),
             pid_namespace: plan.pid_namespace,
             hostname: project_hostname(plan),
             streams: ResolvedStreams {
@@ -938,6 +1010,27 @@ fn project_process_filter(plan: &LaunchPlan) -> Option<ResolvedProcessFilter> {
                 process_argument: refusal.process_argument,
                 one_process: refusal.one_process,
                 errno: refusal.errno,
+            })
+            .collect(),
+    })
+}
+
+/// Projects the mount filter the launch installs, if it installs one.
+///
+/// The question is the launch's own, asked of the same plan, and the refusals
+/// are the ones the unit tests hold the installed program to.
+fn project_mount_filter(plan: &LaunchPlan) -> Option<ResolvedMountFilter> {
+    seccomp::installs_mount_filter(plan).then(|| ResolvedMountFilter {
+        refusals: seccomp::MOUNT_FILTER_REFUSALS
+            .iter()
+            .map(|refusal| ResolvedMountRefusal {
+                syscall: refusal.syscall.to_string(),
+                errno: refusal.errno,
+                permitted: refusal.permitted.map(|permitted| ResolvedPermittedFlags {
+                    argument: permitted.argument,
+                    flags: permitted.flags,
+                    none: permitted.none,
+                }),
             })
             .collect(),
     })

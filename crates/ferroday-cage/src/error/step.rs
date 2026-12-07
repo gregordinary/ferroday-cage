@@ -212,6 +212,11 @@ wire_enum! {
         /// their resource limits and scheduling. See the `hardening` feature's
         /// `LandlockScope::Signal`.
         InstallProcessFilter = 75 => "installing the process filter",
+        /// Install the mount filter, the seccomp filter a command carries where
+        /// the sandbox's mounts rest on a name in a tree the command can write,
+        /// which keeps it in the mount namespace it was given. See
+        /// `CageBuilder::mount_filter`.
+        InstallMountFilter = 76 => "installing the mount filter",
     }
 }
 

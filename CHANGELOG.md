@@ -27,6 +27,24 @@ consumer upgrading can skip it.
 
 ### Security
 
+- **Breaking.** A command is kept in the mount namespace it was given where the
+  sandbox's mounts rest on a name in a tree it can write: a path made read-only,
+  a hidden path in a writable tree, the root included, and any other mount inside
+  a writable bind, an overlay at a path, or a tree a raw mount brought. The kernel
+  keeps a mount point's name only from processes of the mount's namespace, so a
+  command that left it could rename such an entry, through a descriptor of the
+  directory it opened before, and put another in its place for the host's tools
+  to read. A hidden file moved so was in the next sandbox's view. What a mount
+  covered stayed covered. The launch installs a seccomp filter there, which
+  refuses changing the sandbox's mounts and creating or entering another mount
+  namespace, and answers `clone3` with `ENOSYS`. A command that mounts a
+  filesystem, or builds a sandbox that needs a mount namespace, as `bwrap` does,
+  fails under it. `CageBuilder::mount_filter(false)`, `mount-filter = false` in a
+  profile, and `fcage --no-mount-filter` leave it out, and a `RestrictedProfile`
+  refuses the key. `ResolvedInputs::mount_filter` reports it, through the new
+  `ResolvedMountFilter`, `ResolvedMountRefusal` and `ResolvedPermittedFlags`, and
+  a host that cannot install it fails the launch at
+  `SetupStep::InstallMountFilter`.
 - A sandbox's cgroup holds the cgroups beneath it to 512, and to 16 levels
   deep, through `cgroup.max.descendants` and `cgroup.max.depth`. A sandbox's
   root owns the leaf its cgroup namespace is rooted at, and could create

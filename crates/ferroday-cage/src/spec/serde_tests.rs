@@ -206,6 +206,7 @@ fn a_profile_omitting_everything_is_the_default_builder() {
     assert!(builder.mount_tmp.is_none() && builder.managed_mounts.is_none());
     assert!(builder.get_mount_proc() && builder.get_mount_dev() && builder.get_mount_tmp());
     assert!(builder.get_managed_mounts() && builder.get_base_env());
+    assert!(builder.mount_filter.is_none() && builder.get_mount_filter());
     assert_eq!(builder.network, Network::Isolated);
     assert!(matches!(builder.stdin, Stdio::Inherit));
     assert_eq!(builder.stop_with_caller, None);
@@ -468,6 +469,7 @@ fn the_profile_key_set_is_pinned() {
         .resolv_conf(false)
         .nameservers([IpAddr::from([10, 0, 2, 3])])
         .managed_mounts(true)
+        .mount_filter(false)
         .base_env(false)
         .stop_with_caller(true)
         .path_lookup(true)
@@ -526,6 +528,7 @@ fn the_profile_key_set_is_pinned() {
             "managed-mounts",
             "mount",
             "mount-dev",
+            "mount-filter",
             "mount-proc",
             "mount-tmp",
             "nameservers",

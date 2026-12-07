@@ -23,7 +23,12 @@ runs its packages' scripts in such sandboxes, and asks the same before it
 downloads anything. `Network::Host` installs no network filter unless a
 Landlock network grant applies.
 
-Any launch, a restriction's included, installs a second filter where the kernel
+A sandbox whose mounts rest on a name in a tree the command can write, such as a
+path made read-only in a writable bind, installs [the mount
+filter](how-the-sandbox-is-built.md#the-mount-filter) under any network. It needs
+the same, and fails at `SetupStep::InstallMountFilter` where it cannot.
+
+Any launch, a restriction's included, installs another filter where the kernel
 refuses it a session keyring of its own: on a kernel built without key support,
 and under a seccomp policy that refuses `keyctl`. [When the join is
 refused](how-the-sandbox-is-built.md#when-the-join-is-refused) describes it.

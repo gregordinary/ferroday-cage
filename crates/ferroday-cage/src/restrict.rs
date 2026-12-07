@@ -1018,6 +1018,9 @@ impl RestrictionBuilder {
                 network: crate::Network::Host,
                 workdir,
                 ops: Vec::new(),
+                // A restriction establishes no mount, so none of its own rests
+                // on a name.
+                mount_filter: false,
                 op_labels: Vec::new(),
                 // A restriction establishes no mount, so it creates no target.
                 managed_placeholders: ManagedPlaceholders::default(),

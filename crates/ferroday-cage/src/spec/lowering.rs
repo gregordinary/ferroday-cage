@@ -12,10 +12,10 @@ use rustix::mount::{MountAttrFlags, MountFlags};
 
 use super::mount::{Bind, Hide, Mount, OverlayMount, RawMount, ReadOnly, Symlink};
 use super::overlay::{ResolvedOverlay, resolve_overlay};
-use super::target::{covers, rel_cstring, sandbox_path_components, sandbox_target};
+use super::target::{covers, join_target, rel_cstring, sandbox_path_components, sandbox_target};
 use super::{cstring, embedded_nul};
 use crate::error::{ConfigError, Error};
-use crate::mechanism::{self, Arrival, FreshFs, FsParam, MountAction, MountDir, MountOp};
+use crate::mechanism::{self, Arrival, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan};
 use crate::path;
 
 /// The character devices bound from the host into the sandbox's `/dev`.
@@ -628,6 +628,116 @@ pub(super) fn require_found_hides(ops: &mut [MountOp]) {
         if let MountAction::Hide { required, .. } = &mut ops[at].action {
             *required = found;
         }
+    }
+}
+
+/// Whether what `ops` establish over `root` rests on a name in a tree the
+/// command can write, so the command is to be kept in the mount namespace the
+/// name is held in; see [`MOUNT_FILTER`](crate::mechanism::seccomp::MOUNT_FILTER).
+///
+/// A mount stands at an entry, and the kernel keeps the entry's name only from a
+/// process of the namespace the mount is in. In a tree the command can write,
+/// one outside it replaces the entry, for whatever reads the tree by name
+/// afterwards. Where the tree is the sandbox's own, or read-only, there is no
+/// name to lose. So these rest on one:
+///
+/// - A path made read-only, whatever it lies in: its name is held wherever the
+///   path leads.
+/// - A hidden path in a tree the command can write, the root included. Moved to
+///   another name, what it hides is in the next sandbox's view.
+/// - Any other mount inside a tree bound, mounted or layered onto a path of the
+///   sandbox: a bind over an entry of it keeps the entry from the command as much
+///   as it shows the command another. Not one in the root itself, whose contents
+///   are the command's to change.
+///
+/// Read from the paths as the profile names them, so a path through a link of
+/// the caller's, which leads where this does not follow, is taken to lie in a
+/// tree the command can write wherever the profile brings one.
+pub(super) fn rests_on_a_name(ops: &[MountOp], root: &RootPlan) -> bool {
+    let root_writable = match root {
+        RootPlan::Bind(_) | RootPlan::Overlay { .. } => true,
+        RootPlan::Empty | RootPlan::HostReadOnly | RootPlan::Host => false,
+    };
+    ops.iter().enumerate().any(|(at, op)| {
+        let (target, hidden) = match &op.action {
+            MountAction::ReadOnly { .. } => return true,
+            MountAction::Hide { target, .. } => (target, true),
+            MountAction::Bind { target, .. }
+            | MountAction::Raw { target, .. }
+            | MountAction::Overlay { target, .. }
+            | MountAction::File { target, .. } => (target, false),
+            // Each is mounted by the managed profile, before any tree of the
+            // caller's.
+            MountAction::Tmpfs { .. }
+            | MountAction::Procfs { .. }
+            | MountAction::Devpts { .. }
+            // A link is no mount, and a file the command can replace anyway.
+            | MountAction::Symlink { .. } => return false,
+        };
+        let earlier = &ops[..at];
+        let linked = earlier.iter().any(|op| match &op.action {
+            MountAction::Symlink { parent, leaf, .. } => covers(&join_target(parent, leaf), target),
+            _ => false,
+        });
+        if linked {
+            return root_writable || earlier.iter().any(brings_writable);
+        }
+        // The mount the target lies inside: the latest whose own target is above
+        // it. One at the target itself is what this one covers, and stands at
+        // the same entry. A path made read-only shows the tree it found.
+        let within = earlier
+            .iter()
+            .rev()
+            .filter(|op| !matches!(op.action, MountAction::ReadOnly { .. }))
+            .find(|op| {
+                op.action
+                    .arrival()
+                    .is_some_and(|(over, _)| over != target.as_c_str() && covers(over, target))
+            });
+        match within {
+            Some(op) => brings_writable(op),
+            None => root_writable && hidden,
+        }
+    })
+}
+
+/// Whether `op` brings a tree the command can write that is not the sandbox's
+/// own, so the names in it outlive the sandbox: a directory bound writable, a raw
+/// bind or move, an overlay, or a raw mount of a filesystem that stands on
+/// another.
+fn brings_writable(op: &MountOp) -> bool {
+    /// The filesystems an unprivileged mount makes an instance of that holds
+    /// nothing from outside it. What a raw mount of any other brings may stand
+    /// elsewhere, as an overlay's layers and a FUSE server's files do.
+    const OWN: [&CStr; 10] = [
+        c"tmpfs",
+        c"ramfs",
+        c"proc",
+        c"sysfs",
+        c"devpts",
+        c"mqueue",
+        c"cgroup",
+        c"cgroup2",
+        c"bpf",
+        c"binfmt_misc",
+    ];
+    match &op.action {
+        // A file is bound onto one the launch creates, and has no names in it,
+        // as each of the managed `/dev`'s devices has none.
+        MountAction::Bind { read_only, .. } => !read_only && op.create_file.is_none(),
+        MountAction::Overlay { .. } => true,
+        MountAction::Raw { fstype, flags, .. } => match Arrival::of_raw(*flags) {
+            Some(Arrival::Tree | Arrival::Overlay) => true,
+            Some(Arrival::Fresh) => !OWN.contains(&fstype.as_c_str()),
+            None => false,
+        },
+        MountAction::Tmpfs { .. }
+        | MountAction::Procfs { .. }
+        | MountAction::Devpts { .. }
+        | MountAction::Symlink { .. }
+        | MountAction::Hide { .. }
+        | MountAction::File { .. }
+        | MountAction::ReadOnly { .. } => false,
     }
 }
 

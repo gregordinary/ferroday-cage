@@ -2586,6 +2586,21 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--no-mount-filter",
+        section: Section::Off,
+        help: &[
+            "Let the command mount, and enter mount namespaces of its",
+            "own, where the sandbox's mounts rest on a name in a tree",
+            "it can write: a path made read-only or hidden, or any",
+            "mount inside a --bind. A command that builds a sandbox",
+            "of its own needs it, and can then replace those names",
+        ],
+        take: Take::Bare(|options| {
+            options.mount_filter = Some(false);
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--no-base-env",
         section: Section::Off,
         help: &[
@@ -2652,6 +2667,14 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Counterpart,
         take: Take::Bare(|options| {
             options.managed_mounts = Some(true);
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--mount-filter",
+        section: Section::Counterpart,
+        take: Take::Bare(|options| {
+            options.mount_filter = Some(true);
         }),
         ..Flag::DEFAULTS
     },

@@ -236,8 +236,9 @@ sandbox created, which the sandbox's user namespace still owns:
 - It cannot clear a locked flag on any mount it inherited, cannot change atime
   behaviour on one — the kernel locks atime on every copied mount, whatever it
   was — and cannot unmount one to reveal what is beneath. It can still mount
-  whatever it likes in its own namespace; those mounts are its own, unlocked,
-  and private to it.
+  whatever it likes in its own namespace, unless it runs under [the mount
+  filter](#the-mount-filter); those mounts are its own, unlocked, and private
+  to it.
 - It cannot bind a TCP port below 1024 (`CAP_NET_BIND_SERVICE`), open a raw
   socket, or send ICMP — so `ping` does not work inside a sandbox. Ordinary
   sockets are unaffected: connecting out, listening above 1024, and everything
@@ -360,6 +361,67 @@ presents, as the network filter does.
 `Cage::resolved_inputs` and `Restriction::resolved_inputs` report the filter's
 refusals in `process_filter`. A host that cannot install the filter fails the
 launch at `SetupStep::InstallProcessFilter`.
+
+## The mount filter
+
+A mount inside a tree the command can write stands at an entry of that tree. The
+kernel answers renaming or removing the entry with `EBUSY`, and asks whether it is
+a mount point in the caller's own mount namespace and no other. A command that
+opens the directory, leaves the namespace, and renames the entry through the
+descriptor is refused nothing. What the mount covers stays covered, since the lock
+the nested user namespace puts on it is not the namespace's. The name is lost. The
+host's tools then read what the command put in the entry's place, a `.git` or an
+`.envrc`, say. A hidden file moved to another name is in the next sandbox's view,
+whose hide covers the name it had.
+
+Where the sandbox's mounts rest on a name, the command therefore carries a filter
+of the launch's own, installed beside the network filter. They rest on one where
+the profile holds:
+
+- a path made [read-only](#a-read-only-bind-is-a-boundary);
+- a hidden path in a tree the command can write, the root included; or
+- any other mount inside a directory bound writable, an overlay mounted at a path,
+  or a tree a raw mount brought. A bind over an entry keeps the entry from the
+  command as much as it shows the command another.
+
+A mount placed in the root itself rests on none, since the root's contents [are the
+command's to change](hardening.md#what-this-boundary-does-not-cover). Nor does one
+in a read-only bind or the host's own root, whose names the command cannot change,
+or in a filesystem of the sandbox's own, which nothing outside reads.
+
+The filter refuses every way out of the mount namespace:
+
+| Call | Runs | Answer otherwise |
+| --- | --- | --- |
+| `mount`, `umount`, `umount2`, `pivot_root`, `move_mount`, `open_tree`, `open_tree_attr`, `fsmount`, `mount_setattr` | never | `EPERM` |
+| `clone` | without `CLONE_NEWNS` | `EPERM` |
+| `unshare` | with the flags of every other kind of namespace, and of what is no namespace | `EPERM` |
+| `setns` | with the types of every other kind of namespace, and not with none, which names any | `EPERM` |
+| `clone3` | never | `ENOSYS` |
+
+`clone3` passes its flags in memory, where a filter cannot read them. The answer is
+the one a kernel without the call gives, on which the C library falls back to
+`clone`. User namespaces, and every kind but mount namespaces, are the command's as
+before. A browser's own sandbox, which makes user, PID and network namespaces,
+therefore works under the filter, and one that makes a mount namespace, as
+`bwrap`'s does, fails with `EPERM`. [`mount_filter(false)`] leaves the filter out,
+for a profile whose trees the command is trusted with, as does `mount-filter =
+false` in a profile and `fcage --no-mount-filter`.
+
+Landlock closes part of the same way. A process under any of its filesystem rights
+changes no mount of its namespace. It can still create a namespace that begins
+with none, on a kernel that has the calls, so the filter is installed beside
+Landlock as without it. The curated seccomp roster refuses the same calls and
+more, and a command under it sees the roster's answers.
+
+The filter reads the low 32 bits of `clone`'s flags and `setns`'s type, which is all
+the kernel reads, and refuses `unshare` any bit above them. It checks every entry
+point the host's kernel presents, as the network filter does, and holds every
+command the sandbox runs, a [further one](process-model.md#further-commands)
+included. `Cage::resolved_inputs` reports its refusals in `mount_filter`. A host that
+cannot install the filter fails the launch at `SetupStep::InstallMountFilter`.
+
+[`mount_filter(false)`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.mount_filter
 
 ## The session keyring
 
@@ -587,8 +649,10 @@ unmounting too: the command cannot detach an inherited mount to reveal what is
 beneath it. What the command remains free to do is mount things of its own; those
 mounts are its own, unlocked, and private to its mount namespace.
 
-A mount protects what it covers, and its name only as far as the directories
-above it hold still. Renaming or removing a mount point fails with `EBUSY`, but
+A mount protects what it covers wherever the command goes. It protects the name
+it stands at from a process of its mount namespace alone, and only as far as the
+directories above it hold still. [The mount filter](#the-mount-filter) keeps the
+command in the namespace. The rest is the profile's. Renaming or removing a mount point fails with `EBUSY`, but
 the kernel asks that only of the entry renamed. Renaming a directory above it
 carries the mount away and frees the name for a new entry. So a path made
 read-only where it stands, inside a writable bind, has its name held too. Once

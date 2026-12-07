@@ -117,7 +117,11 @@ let cage = Cage::builder()
 ```
 
 Mounts apply in the order they are configured, so the read-only bind covers that
-one path of the writable one. It does not make the rest of the tree safe to run.
+one path of the writable one. The command is also kept in the sandbox's mount
+namespace, outside of which the kernel lets it put another `.git` in that one's
+place, so it cannot build a sandbox of its own. [The mount
+filter](how-the-sandbox-is-built.md#the-mount-filter) describes that, and how to
+leave it out. The bind does not make the rest of the tree safe to run.
 A build can still edit a `Makefile` or a script, or create a subdirectory
 holding a repository of its own, with hooks. Review what a run changed before
 running anything from the tree on the host. `fcage` spells the same pair as

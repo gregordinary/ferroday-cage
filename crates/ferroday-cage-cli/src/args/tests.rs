@@ -1323,6 +1323,23 @@ fn the_host_root_hides_and_protects_through_the_mount_flags_and_stands_alone() {
 }
 
 #[test]
+fn the_mount_filter_is_turned_off_and_on_again_by_name() {
+    let of = |flags: &[&str]| {
+        let mut args = vec!["--empty-rootfs"];
+        args.extend(flags);
+        args.push("/bin/true");
+        run_options(&args).mount_filter
+    };
+    assert_eq!(of(&[]), None);
+    assert_eq!(of(&["--no-mount-filter"]), Some(false));
+    assert_eq!(
+        of(&["--no-mount-filter", "--mount-filter"]),
+        Some(true),
+        "the last flag wins"
+    );
+}
+
+#[test]
 fn cgroup_limits_without_a_parent_are_refused_unless_they_are_not_required() {
     let options = run_options(&["--empty-rootfs", "--cgroup", "pids-max=8", "/bin/true"]);
     assert_eq!(options.cgroup_required, None);

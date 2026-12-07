@@ -233,6 +233,7 @@ pub(crate) struct Options {
     pub(crate) resolv_conf: Option<bool>,
     pub(crate) nameservers: Vec<IpAddr>,
     pub(crate) managed_mounts: Option<bool>,
+    pub(crate) mount_filter: Option<bool>,
     pub(crate) base_env: Option<bool>,
     pub(crate) stop_with_caller: Option<bool>,
     /// The `--landlock-ro`, `--landlock-rw`, and `--landlock-unix` grants, in
@@ -517,6 +518,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         resolv_conf: None,
         nameservers: Vec::new(),
         managed_mounts: None,
+        mount_filter: None,
         base_env: None,
         // `None` like every other toggle, so a profile's setting survives. The
         // default is applied where the profile is known rather than here: see

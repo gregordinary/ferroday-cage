@@ -151,9 +151,12 @@ pub(super) fn exec_command(
     // or the rights do not cover. The process filter, wherever the signal
     // scope holds a command sharing the PID namespace of processes outside the
     // sandbox: it refuses changing their limits and scheduling, which the
-    // scope does not cover. Neither is opt-in, since without it the boundary
-    // is not what the configuration says it is. See `seccomp::NetworkFilter`
-    // and `seccomp::PROCESS_FILTER`.
+    // scope does not cover. The mount filter, wherever the sandbox's mounts
+    // rest on a name in a tree the command can write: it refuses leaving the
+    // mount namespace the name is held in. None is opt-in, since without it the
+    // boundary is not what the configuration says it is. See
+    // `seccomp::NetworkFilter`, `seccomp::PROCESS_FILTER` and
+    // `seccomp::MOUNT_FILTER`.
     //
     // Installed here, after the nested user namespace is entered: creating one
     // grants the CAP_SYS_ADMIN that an install without no-new-privileges
@@ -170,6 +173,8 @@ pub(super) fn exec_command(
             .map(|filter| (filter.program(), SetupStep::InstallNetworkFilter)),
         seccomp::installs_process_filter(context.plan)
             .then_some((seccomp::PROCESS_FILTER, SetupStep::InstallProcessFilter)),
+        seccomp::installs_mount_filter(context.plan)
+            .then_some((seccomp::MOUNT_FILTER, SetupStep::InstallMountFilter)),
     ];
     for (program, step) in filters.into_iter().flatten() {
         if let Err(errno) =

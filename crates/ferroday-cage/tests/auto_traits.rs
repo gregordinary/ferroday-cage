@@ -51,6 +51,9 @@ const _: () = assert_send_sync::<ferroday_cage::ResolvedNetworkFilter>();
 const _: () = assert_send_sync::<ferroday_cage::ResolvedSyscallRefusal>();
 const _: () = assert_send_sync::<ferroday_cage::ResolvedProcessFilter>();
 const _: () = assert_send_sync::<ferroday_cage::ResolvedProcessRefusal>();
+const _: () = assert_send_sync::<ferroday_cage::ResolvedMountFilter>();
+const _: () = assert_send_sync::<ferroday_cage::ResolvedMountRefusal>();
+const _: () = assert_send_sync::<ferroday_cage::ResolvedPermittedFlags>();
 const _: () = assert_send_sync::<ferroday_cage::Stdio>();
 const _: () = assert_send_sync::<ferroday_cage::Exec>();
 // A terminal launch hands back a live descriptor whose whole point is being

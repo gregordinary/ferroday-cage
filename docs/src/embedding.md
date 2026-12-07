@@ -361,6 +361,12 @@ changes what a build produces:
   with the argument naming the process and the value naming one process where a
   first argument decides it, and the errno it answers. The key is absent behind
   a PID namespace of the sandbox's own, and without the signal scope.
+- **`mount-filter`** — the syscalls [the mount
+  filter](how-the-sandbox-is-built.md#the-mount-filter) refuses where the
+  sandbox's mounts rest on a name in a tree the command can write, each by name,
+  with the errno it answers and the flags it runs with where it runs with some. A
+  build that makes a sandbox of its own fails under it. The key is absent where no
+  mount rests on a name, and where `mount_filter(false)` leaves the filter out.
 - **`pid-namespace`** — whether the command runs under the sandbox's own init.
   Without one it sees the caller's processes, and its descendants can outlive
   it.

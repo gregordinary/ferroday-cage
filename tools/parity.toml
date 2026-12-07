@@ -107,6 +107,10 @@ name = "managed_mounts"
 flags = ["--managed-mounts", "--no-managed-mounts"]
 
 [[builder.setting]]
+name = "mount_filter"
+flags = ["--mount-filter", "--no-mount-filter"]
+
+[[builder.setting]]
 name = "mount_proc"
 flags = ["--proc", "--no-proc"]
 

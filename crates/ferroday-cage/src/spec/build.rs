@@ -12,7 +12,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::thread::UnshareFlags;
 
 use super::host_root::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED, settle_host_root_targets};
-use super::lowering::{Lowering, require_found_hides};
+use super::lowering::{Lowering, require_found_hides, rests_on_a_name};
 use super::mount::{Hide, Mount};
 use super::nested::build_nested_plan;
 use super::network::Network;
@@ -129,6 +129,7 @@ impl CageBuilder {
         let mount_tmp = self.get_mount_tmp();
         let resolv_conf = self.get_resolv_conf();
         let base_env = self.get_base_env();
+        let mount_filter = self.get_mount_filter();
 
         // Exactly one root is in force: a plain rootfs, an overlay whose first
         // lower is the base the overlay mounts over, or an empty root, which
@@ -501,6 +502,8 @@ impl CageBuilder {
             }
         };
 
+        let mount_filter = mount_filter && rests_on_a_name(&lowering.ops, &root);
+
         Ok(Cage {
             plan: Arc::new(LaunchPlan {
                 confinement: Confinement::Container,
@@ -530,6 +533,7 @@ impl CageBuilder {
                 network: self.network,
                 workdir,
                 ops: lowering.ops,
+                mount_filter,
                 op_labels: lowering.labels,
                 managed_placeholders,
                 exec_label,

@@ -537,6 +537,10 @@ pub struct CageBuilder {
     resolv_conf: Option<bool>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Vec::is_empty"))]
     nameservers: Vec<IpAddr>,
+    // Whether the launch installs the mount filter where its mounts rest on a
+    // name. `Option` for the reason the mount toggles above carry one.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    mount_filter: Option<bool>,
     // Whether the library's deterministic base environment is composed under
     // the caller's variables. `false` means the command's environment is
     // exactly what the caller set, with nothing of the library's underneath.
@@ -683,6 +687,7 @@ impl Default for CageBuilder {
             mount_tmp: None,
             resolv_conf: None,
             nameservers: Vec::new(),
+            mount_filter: None,
             base_env: None,
             stop_with_caller: None,
             path_lookup: false,

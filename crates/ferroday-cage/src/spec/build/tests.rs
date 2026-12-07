@@ -686,6 +686,143 @@ fn the_managed_filesystems_are_reported_as_mount_states_them() {
     );
 }
 
+/// Whether the build of `builder` settles on the mount filter.
+fn mount_filter(builder: CageBuilder) -> bool {
+    builder
+        .command("/bin/sh")
+        .build()
+        .expect("a valid sandbox configuration")
+        .plan
+        .mount_filter
+}
+
+/// A tree holding a directory `d`, with a file `f` in it, and a file `f`, for a
+/// sandbox's mounts to stand in.
+fn mounted_tree(name: &str) -> Scratch {
+    let tree = Scratch::new(name);
+    std::fs::create_dir(tree.join("d")).unwrap();
+    std::fs::write(tree.join("d/f"), b"").unwrap();
+    std::fs::write(tree.join("f"), b"").unwrap();
+    tree
+}
+
+#[test]
+fn every_mount_inside_a_writable_bind_rests_on_a_name() {
+    let tree = mounted_tree("mount-filter-bound");
+    let file = tree.join("f");
+    let place = tree.to_str().expect("a UTF-8 scratch path");
+    for root in [
+        Cage::builder().rootfs("/tmp"),
+        Cage::builder().empty_rootfs(),
+        Cage::builder().host_rootfs(),
+    ] {
+        // The host's own root takes a target the host holds.
+        let at = if root.get_host_rootfs() {
+            place
+        } else {
+            "/work"
+        };
+        let path = |leaf: &str| format!("{at}/{leaf}");
+        let bound = || root.clone().bind(&*tree, at);
+        assert!(!mount_filter(root.clone()));
+        assert!(!mount_filter(bound()));
+        assert!(mount_filter(bound().read_only(path("f"))));
+        assert!(mount_filter(bound().hide(path("f"))));
+        assert!(mount_filter(bound().bind_ro(&file, path("f"))));
+        assert!(mount_filter(bound().bind(&*tree, path("d"))));
+        let tmpfs = RawMount::new(path("d")).fstype("tmpfs");
+        assert!(mount_filter(bound().raw_mount(tmpfs)));
+        assert!(!mount_filter(bound().hide(path("f")).mount_filter(false)));
+        // A bind over the whole of one bound read-only is as writable as any.
+        let inner = || root.clone().bind_ro(&*tree, at).bind(&*tree, path("d"));
+        assert!(!mount_filter(inner()));
+        assert!(mount_filter(inner().hide(path("d/f"))));
+        // A read-only bind's names are nobody's to change in the sandbox, and a
+        // tmpfs's are the sandbox's own.
+        let read_only = || root.clone().bind_ro(&*tree, at);
+        assert!(!mount_filter(read_only().bind_ro(&file, path("f"))));
+        assert!(!mount_filter(read_only().hide(path("f"))));
+        let scratch = RawMount::new(at).fstype("tmpfs");
+        assert!(!mount_filter(
+            root.clone().raw_mount(scratch).bind_ro(&file, path("f"))
+        ));
+    }
+}
+
+#[test]
+fn a_mount_rests_on_a_name_of_the_root_where_it_takes_something_from_it() {
+    let tree = mounted_tree("mount-filter-root");
+    let file = tree.join("f");
+    // A writable root holds names of its own to keep from the command, and the
+    // mount points the launch makes in it for what the profile brings are not
+    // among them.
+    let rooted = || Cage::builder().rootfs(&*tree);
+    assert!(mount_filter(rooted().hide("/f")));
+    assert!(mount_filter(rooted().read_only("/f")));
+    assert!(!mount_filter(rooted().bind_ro(&file, "/etc/f")));
+    assert!(!mount_filter(rooted().bind(&*tree, "/work")));
+    // An empty root is the sandbox's own, and the host's is read-only, its
+    // default hides among what nobody can rename.
+    assert!(!mount_filter(Cage::builder().empty_rootfs().hide("/f")));
+    assert!(!mount_filter(Cage::builder().host_rootfs().hide("/etc")));
+    // A path made read-only is held wherever it leads, so it counts anywhere.
+    assert!(mount_filter(
+        Cage::builder().host_rootfs().read_only("/etc")
+    ));
+}
+
+#[test]
+fn a_mount_at_a_bind_s_own_target_stands_at_no_entry_of_it() {
+    let tree = mounted_tree("mount-filter-own-target");
+    let empty = || Cage::builder().empty_rootfs().bind(&*tree, "/work");
+    assert!(!mount_filter(empty().hide("/work")));
+    assert!(!mount_filter(empty().bind_ro(&*tree, "/work")));
+    // Nor does one beside it.
+    assert!(!mount_filter(empty().bind_ro(&*tree, "/work-beside")));
+    // The bind it covers is inside another here.
+    assert!(mount_filter(
+        empty().bind(&*tree, "/work/d").bind_ro(&*tree, "/work/d")
+    ));
+}
+
+#[test]
+fn a_mount_through_a_link_rests_on_a_name_wherever_a_tree_is_writable() {
+    let tree = mounted_tree("mount-filter-link");
+    let linked = |builder: CageBuilder| builder.symlink("/work/d", "/d").hide("/d/f");
+    assert!(mount_filter(linked(
+        Cage::builder().empty_rootfs().bind(&*tree, "/work")
+    )));
+    assert!(mount_filter(linked(Cage::builder().rootfs(&*tree))));
+    assert!(!mount_filter(linked(
+        Cage::builder().empty_rootfs().bind_ro(&*tree, "/work")
+    )));
+}
+
+#[test]
+fn a_mount_rests_on_a_name_in_a_raw_mount_that_stands_elsewhere() {
+    let tree = mounted_tree("mount-filter-raw");
+    let file = tree.join("f");
+    let over = |raw: RawMount| {
+        mount_filter(
+            Cage::builder()
+                .empty_rootfs()
+                .raw_mount(raw)
+                .bind_ro(&file, "/work/f"),
+        )
+    };
+    let raw = || RawMount::new("/work");
+    let bind = u64::from(MountFlags::BIND.bits());
+    assert!(over(raw().source(&*tree).flags(bind)));
+    assert!(over(raw().source("overlay").fstype("overlay")));
+    assert!(over(raw().fstype("fuse.sshfs")));
+    for own in ["tmpfs", "ramfs", "proc", "sysfs", "cgroup2"] {
+        assert!(!over(raw().fstype(own)), "{own}");
+    }
+    // A remount brings nothing: the target is the root's.
+    let remount = u64::from(mechanism::MS_REMOUNT) | bind;
+    assert!(!over(raw().flags(remount)));
+}
+
 #[test]
 fn a_hide_inside_a_bound_directory_is_required_where_the_build_finds_it() {
     let dir = Scratch::new("required-hides");

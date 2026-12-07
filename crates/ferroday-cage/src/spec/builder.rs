@@ -1163,6 +1163,42 @@ impl CageBuilder {
         self
     }
 
+    /// Controls whether the command is kept in the mount namespace it was given
+    /// where the sandbox's mounts rest on a name (default `true`).
+    ///
+    /// A mount inside a tree the command can write stands at an entry of that
+    /// tree. The kernel refuses renaming or removing the entry, and only to a
+    /// process of the mount namespace the mount is in. A command that leaves the
+    /// namespace can put an entry of its own there, for the host's tools and the
+    /// next sandbox to read in its place, and can move a hidden one to a name
+    /// the hide does not cover. What each mount covers stays covered either way.
+    ///
+    /// So the launch installs the *mount filter* where the profile holds one of
+    /// these: a path made [read-only](Self::read_only); a
+    /// [hidden](Self::hide) path in a tree the command can write, the root
+    /// included; or any other mount inside a writable [bind](Self::bind), an
+    /// [overlay](Self::overlay_at), or a tree a
+    /// [raw mount](Self::raw_mount) brought. It refuses the command, and
+    /// everything it runs, changing the sandbox's mounts and creating or entering
+    /// another mount namespace, and answers `clone3` as a kernel without it does.
+    /// User namespaces, and every other kind, are left to the command.
+    ///
+    /// Under the filter a command cannot build a sandbox of its own, as `bwrap`
+    /// does, nor mount a filesystem. Set to `false`, the filter is never
+    /// installed, and the command can replace the names the profile rests on,
+    /// which suits a profile whose trees the command is trusted with.
+    /// [`resolved_inputs`](crate::spec::Cage::resolved_inputs) reports the filter
+    /// as [`mount_filter`](crate::ResolvedInputs::mount_filter), and `None` where
+    /// a launch installs none.
+    ///
+    /// ```toml
+    /// mount-filter = false
+    /// ```
+    pub fn mount_filter(mut self, filter: bool) -> Self {
+        self.mount_filter = Some(filter);
+        self
+    }
+
     /// Controls whether the library's deterministic base environment is
     /// composed under the caller's variables (default `true`).
     ///
@@ -1332,6 +1368,13 @@ impl CageBuilder {
     /// Whether the library contributes any mount of its own.
     pub fn get_managed_mounts(&self) -> bool {
         self.managed_mounts.unwrap_or(true)
+    }
+
+    /// Whether the command is kept in the mount namespace it was given where the
+    /// sandbox's mounts rest on a name; see
+    /// [`mount_filter`](Self::mount_filter).
+    pub fn get_mount_filter(&self) -> bool {
+        self.mount_filter.unwrap_or(true)
     }
 
     /// Whether the library's deterministic base environment is composed under

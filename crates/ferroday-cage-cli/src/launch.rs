@@ -445,6 +445,9 @@ impl Launch {
         if let Some(managed) = options.managed_mounts {
             builder = builder.managed_mounts(managed);
         }
+        if let Some(filter) = options.mount_filter {
+            builder = builder.mount_filter(filter);
+        }
         let stated = builder
             .get_stop_with_caller()
             .filter(|_| !options.profile_restricted);

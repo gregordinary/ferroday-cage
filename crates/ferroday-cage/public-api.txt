@@ -2640,6 +2640,7 @@ pub ferroday_cage::SetupStep::ForkInit = 23
 pub ferroday_cage::SetupStep::HandOverSeccompListener = 71
 pub ferroday_cage::SetupStep::HidePath = 65
 pub ferroday_cage::SetupStep::HoldReadOnlyName = 69
+pub ferroday_cage::SetupStep::InstallMountFilter = 76
 pub ferroday_cage::SetupStep::InstallNetworkFilter = 58
 pub ferroday_cage::SetupStep::InstallProcessFilter = 75
 pub ferroday_cage::SetupStep::InstallSeccomp = 36
@@ -2798,6 +2799,7 @@ pub fn ferroday_cage::CageBuilder::get_hostname(&self) -> core::option::Option<&
 pub fn ferroday_cage::CageBuilder::get_identity_map(&self) -> &ferroday_cage::IdentityMap
 pub fn ferroday_cage::CageBuilder::get_managed_mounts(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_mount_dev(&self) -> bool
+pub fn ferroday_cage::CageBuilder::get_mount_filter(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_mount_proc(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_mount_tmp(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_mounts(&self) -> &[ferroday_cage::Mount]
@@ -2825,6 +2827,7 @@ pub fn ferroday_cage::CageBuilder::identity_map(self, ferroday_cage::IdentityMap
 pub fn ferroday_cage::CageBuilder::managed_mounts(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::mount(self, ferroday_cage::Mount) -> Self
 pub fn ferroday_cage::CageBuilder::mount_dev(self, bool) -> Self
+pub fn ferroday_cage::CageBuilder::mount_filter(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::mount_proc(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::mount_tmp(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::mounts<I>(self, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = ferroday_cage::Mount>
@@ -3438,6 +3441,7 @@ pub ferroday_cage::ResolvedInputs::env: alloc::vec::Vec<(std::ffi::os_str::OsStr
 pub ferroday_cage::ResolvedInputs::hardening: ferroday_cage::ResolvedHardening
 pub ferroday_cage::ResolvedInputs::hostname: std::ffi::os_str::OsString
 pub ferroday_cage::ResolvedInputs::identity: ferroday_cage::ResolvedIdentity
+pub ferroday_cage::ResolvedInputs::mount_filter: core::option::Option<ferroday_cage::ResolvedMountFilter>
 pub ferroday_cage::ResolvedInputs::mounts: alloc::vec::Vec<ferroday_cage::ResolvedMount>
 pub ferroday_cage::ResolvedInputs::network: ferroday_cage::Network
 pub ferroday_cage::ResolvedInputs::network_filter: core::option::Option<ferroday_cage::ResolvedNetworkFilter>
@@ -3488,6 +3492,26 @@ impl core::marker::Unpin for ferroday_cage::ResolvedMap
 impl core::marker::UnsafeUnpin for ferroday_cage::ResolvedMap
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ResolvedMap
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ResolvedMap
+#[non_exhaustive] pub struct ferroday_cage::ResolvedMountFilter
+pub ferroday_cage::ResolvedMountFilter::refusals: alloc::vec::Vec<ferroday_cage::ResolvedMountRefusal>
+impl core::marker::Freeze for ferroday_cage::ResolvedMountFilter
+impl core::marker::Send for ferroday_cage::ResolvedMountFilter
+impl core::marker::Sync for ferroday_cage::ResolvedMountFilter
+impl core::marker::Unpin for ferroday_cage::ResolvedMountFilter
+impl core::marker::UnsafeUnpin for ferroday_cage::ResolvedMountFilter
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ResolvedMountFilter
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ResolvedMountFilter
+#[non_exhaustive] pub struct ferroday_cage::ResolvedMountRefusal
+pub ferroday_cage::ResolvedMountRefusal::errno: u16
+pub ferroday_cage::ResolvedMountRefusal::permitted: core::option::Option<ferroday_cage::ResolvedPermittedFlags>
+pub ferroday_cage::ResolvedMountRefusal::syscall: alloc::string::String
+impl core::marker::Freeze for ferroday_cage::ResolvedMountRefusal
+impl core::marker::Send for ferroday_cage::ResolvedMountRefusal
+impl core::marker::Sync for ferroday_cage::ResolvedMountRefusal
+impl core::marker::Unpin for ferroday_cage::ResolvedMountRefusal
+impl core::marker::UnsafeUnpin for ferroday_cage::ResolvedMountRefusal
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ResolvedMountRefusal
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ResolvedMountRefusal
 #[non_exhaustive] pub struct ferroday_cage::ResolvedNetworkFilter
 pub ferroday_cage::ResolvedNetworkFilter::refusals: alloc::vec::Vec<ferroday_cage::ResolvedSyscallRefusal>
 impl core::marker::Freeze for ferroday_cage::ResolvedNetworkFilter
@@ -3497,6 +3521,17 @@ impl core::marker::Unpin for ferroday_cage::ResolvedNetworkFilter
 impl core::marker::UnsafeUnpin for ferroday_cage::ResolvedNetworkFilter
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ResolvedNetworkFilter
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ResolvedNetworkFilter
+#[non_exhaustive] pub struct ferroday_cage::ResolvedPermittedFlags
+pub ferroday_cage::ResolvedPermittedFlags::argument: u8
+pub ferroday_cage::ResolvedPermittedFlags::flags: u32
+pub ferroday_cage::ResolvedPermittedFlags::none: bool
+impl core::marker::Freeze for ferroday_cage::ResolvedPermittedFlags
+impl core::marker::Send for ferroday_cage::ResolvedPermittedFlags
+impl core::marker::Sync for ferroday_cage::ResolvedPermittedFlags
+impl core::marker::Unpin for ferroday_cage::ResolvedPermittedFlags
+impl core::marker::UnsafeUnpin for ferroday_cage::ResolvedPermittedFlags
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ResolvedPermittedFlags
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ResolvedPermittedFlags
 #[non_exhaustive] pub struct ferroday_cage::ResolvedProcessFilter
 pub ferroday_cage::ResolvedProcessFilter::refusals: alloc::vec::Vec<ferroday_cage::ResolvedProcessRefusal>
 impl core::marker::Freeze for ferroday_cage::ResolvedProcessFilter
