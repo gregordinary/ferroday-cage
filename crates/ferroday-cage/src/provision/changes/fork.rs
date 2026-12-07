@@ -688,6 +688,129 @@ mod tests {
         assert_eq!(listed(&forked), listed(&original));
     }
 
+    /// A file its owner may not write keeps its attributes: one in the `user.`
+    /// namespace takes write permission to set, so the copy is given them
+    /// before its mode.
+    #[test]
+    fn a_read_only_file_keeps_its_attributes() {
+        let scratch = Scratch::new("fork-read-only");
+        let (lower, upper) = (scratch.join("lower"), scratch.join("upper"));
+        std::fs::create_dir(&lower).unwrap();
+        write(upper.join("read-only"), "upper\n");
+        assert!(test_xattr::set(
+            &upper.join("read-only"),
+            "user.note",
+            b"kept"
+        ));
+        std::fs::set_permissions(upper.join("read-only"), PermissionsExt::from_mode(0o444))
+            .unwrap();
+        let original = Overlay::new().lower(&lower).upper(&upper);
+        ChangeSet::read(&original)
+            .unwrap()
+            .fork(scratch.join("fork"))
+            .unwrap();
+        let copied = scratch.join("fork/read-only");
+        assert_eq!(
+            test_xattr::get(&copied, "user.note").as_deref(),
+            Some(&b"kept"[..])
+        );
+        assert_eq!(std::fs::metadata(&copied).unwrap().mode() & 0o7777, 0o444);
+    }
+
+    /// A named pipe and a socket keep their access control lists.
+    #[test]
+    fn a_fork_keeps_a_special_file_s_access_control_list() {
+        use ferroday_cage_testkit::xattr::{ACCESS_ACL, NO_ID, acl};
+
+        let scratch = Scratch::new("fork-special-lists");
+        if !test_xattr::holds_acls(&scratch) {
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("the scratch directory's filesystem holds no access control lists");
+            return;
+        }
+        let (lower, upper) = (scratch.join("lower"), scratch.join("upper"));
+        for dir in [&lower, &upper] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let list = acl(&[
+            (0x01, 6, NO_ID),
+            (0x02, 4, 4242),
+            (0x04, 4, NO_ID),
+            (0x10, 4, NO_ID),
+            (0x20, 0, NO_ID),
+        ]);
+        let special = [("pipe", FileType::Fifo), ("socket", FileType::Socket)];
+        for (name, kind) in special {
+            let path = upper.join(name);
+            rustix::fs::mknodat(rustix::fs::CWD, &path, kind, Mode::from_raw_mode(0o600), 0)
+                .unwrap();
+            assert!(test_xattr::set(&path, ACCESS_ACL, &list));
+        }
+        let original = Overlay::new().lower(&lower).upper(&upper);
+        ChangeSet::read(&original)
+            .unwrap()
+            .fork(scratch.join("fork"))
+            .unwrap();
+        for (name, _) in special {
+            assert_eq!(
+                test_xattr::get(&scratch.join("fork").join(name), ACCESS_ACL),
+                Some(list.clone()),
+                "{name}"
+            );
+        }
+    }
+
+    /// A link, a named pipe and a socket keep their modification times, which
+    /// are given each by name.
+    #[test]
+    fn a_fork_keeps_a_special_file_s_times() {
+        let scratch = Scratch::new("fork-special-times");
+        let (lower, upper) = (scratch.join("lower"), scratch.join("upper"));
+        for dir in [&lower, &upper] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        std::os::unix::fs::symlink("elsewhere", upper.join("link")).unwrap();
+        for (name, kind) in [("pipe", FileType::Fifo), ("socket", FileType::Socket)] {
+            rustix::fs::mknodat(
+                rustix::fs::CWD,
+                upper.join(name),
+                kind,
+                Mode::from_raw_mode(0o600),
+                0,
+            )
+            .unwrap();
+        }
+        let modified = Timespec {
+            tv_sec: 1_000_000_000,
+            tv_nsec: 123_456_789,
+        };
+        for name in ["link", "pipe", "socket"] {
+            rustix::fs::utimensat(
+                rustix::fs::CWD,
+                upper.join(name),
+                &Timestamps {
+                    last_access: modified,
+                    last_modification: modified,
+                },
+                AtFlags::SYMLINK_NOFOLLOW,
+            )
+            .unwrap();
+        }
+        let original = Overlay::new().lower(&lower).upper(&upper);
+        ChangeSet::read(&original)
+            .unwrap()
+            .fork(scratch.join("fork"))
+            .unwrap();
+        for name in ["link", "pipe", "socket"] {
+            let copied = rustix::fs::lstat(scratch.join("fork").join(name)).unwrap();
+            assert_eq!(
+                (copied.st_mtime, copied.st_mtime_nsec),
+                (1_000_000_000, 123_456_789),
+                "{name}"
+            );
+        }
+    }
+
     /// A file written to between its being looked at and its copy's end is not
     /// the file a fork copies: one cut short, and one rewritten at its length.
     #[test]
