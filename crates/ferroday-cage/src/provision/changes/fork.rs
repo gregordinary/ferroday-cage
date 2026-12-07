@@ -15,7 +15,7 @@ use super::super::containment;
 use super::super::copyin::{by_path, read_names};
 use super::super::xattr::{self, Holder};
 use super::apply::{carries, copy_data, drop_inherited_lists, resolve, split};
-use super::{ChangeSet, misread_record};
+use super::{ChangeSet, UpperEntry, misread_record};
 use crate::Overlay;
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::delete_tree;
@@ -49,9 +49,10 @@ impl ChangeSet {
     /// # Errors
     ///
     /// [`ProvisionError::Io`] where `to` exists, its parent does not, or an
-    /// entry cannot be read or made, and [`ProvisionError::EntryRefused`] for
-    /// a record the reader refuses or a device. Either way, what the fork made
-    /// is removed.
+    /// entry cannot be read or made, [`ProvisionError::EntryRefused`] for a
+    /// record the reader refuses or a device, and
+    /// [`ProvisionError::SourceChanged`] for a file written to while it was
+    /// copied. In each case, what the fork made is removed.
     pub fn fork(&self, to: impl AsRef<Path>) -> Result<Overlay, ProvisionError> {
         let to = to.as_ref();
         let made = |errno: Errno| ProvisionError::io("forking into", to, errno.into());
@@ -233,13 +234,7 @@ impl Fork<'_> {
                     return Ok(None);
                 }
                 let from = containment::open_typed_file(source, name, &stat, OFlags::RDONLY)
-                    .map_err(|errno| match errno {
-                        Errno::STALE => ProvisionError::SourceChanged {
-                            path: self.from.join(path),
-                            recorded: stat.st_size as u64,
-                        },
-                        errno => self.io(path, errno),
-                    })?;
+                    .map_err(|errno| self.copying(path, &stat, errno))?;
                 let to = fs::openat(
                     dest,
                     name,
@@ -247,7 +242,7 @@ impl Fork<'_> {
                     Mode::from_raw_mode(0o600),
                 )
                 .map_err(io)?;
-                copy_data(from.as_fd(), to.as_fd(), stat.st_size as u64).map_err(io)?;
+                self.content(from.as_fd(), to.as_fd(), &stat, path)?;
                 let named = self.attributes(Holder::Fd(from.as_fd()), path)?;
                 self.set_attributes(Holder::Fd(to.as_fd()), named, path)?;
                 fs::fchmod(&to, mode).map_err(io)?;
@@ -272,12 +267,21 @@ impl Fork<'_> {
             FileType::CharacterDevice if containment::is_whiteout(&stat) => {
                 fs::mknodat(dest, name, FileType::CharacterDevice, mode, 0).map_err(io)?;
             }
+            // Made owner-only, as a file is, and given its mode after its
+            // attributes, which the umask would narrow in its making.
             kind @ (FileType::Fifo | FileType::Socket) => {
-                fs::mknodat(dest, name, kind, mode, 0).map_err(io)?;
+                fs::mknodat(dest, name, kind, Mode::from_raw_mode(0o600), 0).map_err(io)?;
                 let from = by_path(source, name.to_bytes(), &self.from.join(path))?;
-                let to = by_path(dest, name.to_bytes(), &self.from.join(path))?;
                 let named = self.attributes(Holder::Path(&from), path)?;
-                self.set_attributes(Holder::Path(&to), named, path)?;
+                if kind == FileType::Fifo {
+                    let to = containment::open_created_fifo(dest, name).map_err(io)?;
+                    self.set_attributes(Holder::Fd(to.as_fd()), named, path)?;
+                    fs::fchmod(&to, mode).map_err(io)?;
+                } else {
+                    let to = by_path(dest, name.to_bytes(), &self.from.join(path))?;
+                    self.set_attributes(Holder::Path(&to), named, path)?;
+                    containment::chmod_created_socket(dest, name, mode).map_err(io)?;
+                }
             }
             _ => {
                 return Err(ProvisionError::EntryRefused {
@@ -288,10 +292,41 @@ impl Fork<'_> {
                 });
             }
         }
-        // A link, a whiteout, a pipe or a socket: its mode was given at its
-        // making, and its times are set by name, not following a link.
+        // A link has no mode, and a whiteout's says nothing. Their times, a
+        // pipe's and a socket's are set by name, not following a link.
         fs::utimensat(dest, name, &times(&stat), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
         Ok(None)
+    }
+
+    /// Copies the bytes of the file `from`, which `stat` described, into `to`,
+    /// refusing a file written to since: what was copied is of no one moment of
+    /// it.
+    fn content(
+        &self,
+        from: BorrowedFd<'_>,
+        to: BorrowedFd<'_>,
+        stat: &Stat,
+        path: &Path,
+    ) -> Result<(), ProvisionError> {
+        let copying = |errno: Errno| self.copying(path, stat, errno);
+        copy_data(from, to, stat.st_size as u64).map_err(copying)?;
+        let after = fs::fstat(from).map_err(copying)?;
+        match UpperEntry::of(stat).holds(&after) {
+            true => Ok(()),
+            false => Err(copying(Errno::STALE)),
+        }
+    }
+
+    /// The failure of copying the file at `path`, which `stat` described:
+    /// `ESTALE` where it is no longer that file.
+    fn copying(&self, path: &Path, stat: &Stat, errno: Errno) -> ProvisionError {
+        match errno {
+            Errno::STALE => ProvisionError::SourceChanged {
+                path: self.from.join(path),
+                recorded: stat.st_size as u64,
+            },
+            errno => self.io(path, errno),
+        }
     }
 
     /// Copies the attributes of the directory `from` that a fork keeps onto its
@@ -618,6 +653,72 @@ mod tests {
             std::fs::set_permissions(tree.join("denied"), PermissionsExt::from_mode(0o700))
                 .unwrap();
         }
+    }
+
+    /// A named pipe and a socket keep their modes, whatever the umask would take
+    /// from one at its making, and a pipe its owner cannot read is copied too.
+    #[test]
+    fn a_fork_keeps_a_special_file_s_mode() {
+        let scratch = Scratch::new("fork-special-modes");
+        let (lower, upper) = (scratch.join("lower"), scratch.join("upper"));
+        for dir in [&lower, &upper] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let modes = [
+            ("pipe", FileType::Fifo, 0o666),
+            ("pipe-written", FileType::Fifo, 0o222),
+            ("socket", FileType::Socket, 0o666),
+            ("socket-written", FileType::Socket, 0o222),
+        ];
+        for (name, kind, mode) in modes {
+            let path = upper.join(name);
+            rustix::fs::mknodat(rustix::fs::CWD, &path, kind, Mode::empty(), 0).unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(mode)).unwrap();
+        }
+        let original = Overlay::new().lower(&lower).upper(&upper);
+        let forked = ChangeSet::read(&original)
+            .unwrap()
+            .fork(scratch.join("fork"))
+            .unwrap();
+        for (name, kind, mode) in modes {
+            let copied = rustix::fs::lstat(scratch.join("fork").join(name)).unwrap();
+            assert_eq!(FileType::from_raw_mode(copied.st_mode), kind, "{name}");
+            assert_eq!(copied.st_mode & 0o7777, mode, "{name}");
+        }
+        assert_eq!(listed(&forked), listed(&original));
+    }
+
+    /// A file written to between its being looked at and its copy's end is not
+    /// the file a fork copies: one cut short, and one rewritten at its length.
+    #[test]
+    fn a_file_that_changes_while_it_is_copied_is_refused() {
+        let scratch = Scratch::new("fork-changed");
+        let path = scratch.join("file");
+        std::fs::write(&path, "at first\n").unwrap();
+        let stat = rustix::fs::lstat(&path).unwrap();
+        let dest = rustix::fs::open(scratch.path(), OFlags::PATH, Mode::empty()).unwrap();
+        let fork = Fork {
+            from: scratch.path(),
+            dest: &dest,
+            links: HashMap::new(),
+            directories: Vec::new(),
+        };
+        let copy = || {
+            let from = std::fs::File::open(&path).unwrap();
+            let to = std::fs::File::create(scratch.join("copy")).unwrap();
+            fork.content(from.as_fd(), to.as_fd(), &stat, Path::new("file"))
+        };
+        copy().unwrap();
+        // Past the clock's tick, so the change time moves.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        for content in ["cut", "rewritten"] {
+            std::fs::write(&path, content).unwrap();
+            assert!(matches!(
+                copy(),
+                Err(ProvisionError::SourceChanged { path: at, recorded: 9 }) if at == path
+            ));
+        }
+        std::fs::remove_file(scratch.join("copy")).unwrap();
     }
 
     /// A refused fork removes what it made.

@@ -66,7 +66,7 @@
 //! which sets it from inside the tree's identity map.
 
 use std::ffi::{CStr, CString};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, Stat};
 use rustix::io::Errno;
@@ -915,6 +915,33 @@ pub(crate) fn open_created_fifo(dir: BorrowedFd<'_>, name: &CStr) -> Result<Owne
         return Err(Errno::EXIST);
     }
     Ok(fifo)
+}
+
+/// Sets the mode of the socket `name` the caller just created in `dir`: one
+/// given where the socket was made is narrowed by the umask, and a socket opens
+/// for nothing a descriptor's mode could be set through.
+///
+/// The socket is held with `O_PATH`, never through a link, and its mode set by
+/// the kernel's link to what that descriptor holds. Anything that is not a
+/// socket is `EEXIST`: the name no longer holds the entry the caller created.
+pub(super) fn chmod_created_socket(
+    dir: BorrowedFd<'_>,
+    name: &CStr,
+    mode: Mode,
+) -> Result<(), Errno> {
+    let held = rustix::fs::openat(
+        dir,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    if FileType::from_raw_mode(rustix::fs::fstat(&held)?.st_mode) != FileType::Socket {
+        return Err(Errno::EXIST);
+    }
+    // The call `clippy.toml` refuses a path of the caller's, which follows every
+    // link on it. This one's one link is the kernel's own, to the socket held.
+    #[expect(clippy::disallowed_methods)]
+    rustix::fs::chmod(format!("/proc/self/fd/{}", held.as_raw_fd()), mode)
 }
 
 /// Runs `create`, unlinking whatever occupies `leaf` in `parent` and trying

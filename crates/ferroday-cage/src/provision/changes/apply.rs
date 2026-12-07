@@ -1442,7 +1442,7 @@ pub(super) fn drop_inherited_lists(dir: BorrowedFd<'_>) -> Result<(), Errno> {
 /// Copies the first `size` bytes of `from` into `to`, which is empty, keeping
 /// the holes of a sparse file as holes: only the ranges `from` holds data in
 /// are copied, and `to` is extended to `size` after. `ESTALE` where `from`
-/// holds fewer bytes than `size`.
+/// holds fewer bytes than `size`, which past its end reads as a hole.
 pub(super) fn copy_data(from: BorrowedFd<'_>, to: BorrowedFd<'_>, size: u64) -> Result<(), Errno> {
     let mut at = 0u64;
     while at < size {
@@ -1463,6 +1463,9 @@ pub(super) fn copy_data(from: BorrowedFd<'_>, to: BorrowedFd<'_>, size: u64) -> 
         let hole = fs::seek(from, SeekFrom::Hole(data))?.min(size);
         copy_range(from, to, data, hole - data)?;
         at = hole;
+    }
+    if fs::seek(from, SeekFrom::End(0))? < size {
+        return Err(Errno::STALE);
     }
     fs::ftruncate(to, size)
 }
@@ -2225,6 +2228,42 @@ mod tests {
             assert_eq!(mode(lower.join(path)), mode(upper.join(path)), "{path:?}");
         }
         assert_eq!(get(&lower, DEFAULT_ACL), Some(shared(7)));
+    }
+
+    /// A file cut short since its size was read is refused, however little of
+    /// it is left, rather than copied as a hole to the size it had.
+    #[test]
+    fn a_file_shorter_than_its_size_is_not_copied() {
+        let scratch = Scratch::new("apply-short");
+        let from = fs::open(
+            scratch.join("from"),
+            OFlags::RDWR | OFlags::CREATE | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .unwrap();
+        rustix::io::write(&from, b"data").unwrap();
+        for (size, outcome) in [
+            (4, Ok(())),
+            (5, Err(Errno::STALE)),
+            (1 << 20, Err(Errno::STALE)),
+        ] {
+            let to = std::fs::File::create(scratch.join("to")).unwrap();
+            assert_eq!(
+                copy_data(from.as_fd(), to.as_fd(), size),
+                outcome,
+                "{size} bytes"
+            );
+        }
+        fs::ftruncate(&from, 0).unwrap();
+        let to = std::fs::File::create(scratch.join("to")).unwrap();
+        assert_eq!(
+            copy_data(from.as_fd(), to.as_fd(), 1),
+            Err(Errno::STALE),
+            "an empty file"
+        );
+        // A hole to the end is what the file holds.
+        fs::ftruncate(&from, 1 << 20).unwrap();
+        assert_eq!(copy_data(from.as_fd(), to.as_fd(), 1 << 20), Ok(()));
     }
 
     /// A sparse file stays sparse.

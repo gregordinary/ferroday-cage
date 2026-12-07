@@ -1133,6 +1133,10 @@ consumer upgrading can skip it.
   back the mode of each not reached. `ProvisionError::ApplyIncomplete` lists a
   directory as applied only where it has its mode and attributes, and a
   directory the failure follows is given them rather than left owner-only.
+- `ChangeSet::fork` gives a named pipe and a socket the mode the upper's has,
+  which the umask narrowed, and fails with `ProvisionError::SourceChanged` where
+  a file changes while it is copied. A file cut short was copied as zeros to the
+  length it had.
 
 ### Internal
 
