@@ -105,11 +105,13 @@ const MAX_DATAGRAM: usize = 32 * 1024;
 /// The addresses come first, so the bound on how many are kept leaves routes
 /// out before them.
 pub(super) fn networks() -> Vec<(IpAddr, u8)> {
+    // Read as bytes, since an interface's name, which a line can hold, is any
+    // bytes but whitespace, a colon and a slash.
     let read = |path: &str| {
-        let mut text = String::new();
+        let mut bytes = Vec::new();
         std::fs::File::open(path)
-            .and_then(|file| file.take(MAX_FILE_BYTES).read_to_string(&mut text))
-            .map(|_| text)
+            .and_then(|file| file.take(MAX_FILE_BYTES).read_to_end(&mut bytes))
+            .map(|_| String::from_utf8_lossy(&bytes).into_owned())
             .unwrap_or_default()
     };
     let mut networks = addresses_v4();
@@ -292,7 +294,9 @@ fn routes_v4(text: &str) -> Vec<(IpAddr, u8)> {
     text.lines()
         .skip(1)
         .filter_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
+            // The kernel keeps ASCII whitespace out of an interface's name, the
+            // first field, and no other.
+            let fields: Vec<&str> = line.split_ascii_whitespace().collect();
             let device = *fields.first()?;
             let (destination, gateway, mask) = (
                 hex(fields.get(1)?)?,
@@ -384,8 +388,9 @@ mod tests {
     fn the_directly_routed_networks_are_read_and_the_rest_left_out() {
         // A default route through a gateway, the LAN it reaches directly, a
         // docker bridge, a route through another gateway, and loopback. A
-        // tunnel's default route in its two halves, a `/8` through the tunnel,
-        // a blackhole, and an unreachable network.
+        // tunnel's default route in its two halves, a `/8` through a tunnel
+        // whose name holds a space that is not ASCII, a blackhole, and an
+        // unreachable network.
         let routes = "\
 Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
 eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0
@@ -395,7 +400,7 @@ eth0\t00000A0A\t0201A8C0\t0003\t0\t0\t0\t0000FFFF\t0\t0\t0
 lo\t0000007F\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0
 tun0\t00000000\t00000000\t0001\t0\t0\t0\t00000080\t0\t0\t0
 tun0\t00000080\t00000000\t0001\t0\t0\t0\t00000080\t0\t0\t0
-tun0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0
+tun\u{2003}0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0
 *\t006433C6\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
 *\t006533C6\t00000000\t0201\t0\t0\t0\t00FFFFFF\t0\t0\t0
 ";
@@ -516,7 +521,8 @@ fe800000000000000000000000000005 02 40 20 80     eth0
     const IPV6_ROUTES: &str = "FERRODAY_CAGE_TEST_IPV6_ROUTES";
 
     /// The rerun's host is a network namespace of its own, with a tunnel
-    /// device, the address DHCPv6 gives a host, and the routes beside it.
+    /// device whose name is not UTF-8, the address DHCPv6 gives a host, and the
+    /// routes beside it.
     #[test]
     fn the_kernel_lists_the_ipv6_networks_the_host_reaches_directly() {
         use std::process::{Command, Stdio};
@@ -562,16 +568,17 @@ fe800000000000000000000000000005 02 40 20 80     eth0
             return;
         }
         let script = "set -e
+            tun=$(printf 't\\377')
             ip link set lo up
-            ip tuntap add dev t0 mode tun
-            ip link set t0 up
-            ip -6 address add 2001:db8:1:2::5/128 dev t0 nodad
-            ip -6 route add 2001:db8:1:2::/64 dev t0
-            ip -6 route add 2001:db8:9::/48 via 2001:db8:1:2::1 dev t0
+            ip tuntap add dev $tun mode tun
+            ip link set $tun up
+            ip -6 address add 2001:db8:1:2::5/128 dev $tun nodad
+            ip -6 route add 2001:db8:1:2::/64 dev $tun
+            ip -6 route add 2001:db8:9::/48 via 2001:db8:1:2::1 dev $tun
             ip -6 route add blackhole 2001:db8:e::/48
             ip -6 route add local 2001:db8:12::/48 dev lo
-            ip -6 route add default dev t0
-            ip -6 route add 2000::/4 dev t0
+            ip -6 route add default dev $tun
+            ip -6 route add 2000::/4 dev $tun
             exec \"$@\"";
         let mut command = Command::new("unshare");
         command

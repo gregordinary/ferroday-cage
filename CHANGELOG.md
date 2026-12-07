@@ -320,6 +320,9 @@ consumer upgrading can skip it.
   DHCPv6 gives each address alone, a name resolved to another machine on the LAN
   was admitted. An IPv6 address configured with a prefix shorter than a `/12`
   counts alone; a `/0` had a name rule admit no IPv6 address at all.
+- An allow name rule admits no address on the host's own networks on a host with
+  an interface whose name is not UTF-8, where the files listing its routes and
+  IPv6 addresses went unread.
 
 ### Added
 
