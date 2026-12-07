@@ -441,8 +441,8 @@ therefore replaces the crate page with that line's metadata.
   edition, so a file that gains a child, such as a `tests.rs`, keeps its name.
   `tests/common/mod.rs` and `examples/common/mod.rs` keep the older form,
   because Cargo would take `tests/common.rs` and `examples/common.rs` as a test
-  and an example of their own. `provision`'s three layers are still `mod.rs`
-  files.
+  and an example of their own. `provision`'s Debian and Gentoo layers are
+  still `mod.rs` files.
 - **Unit tests go at the end of the file they test**, in a `#[cfg(test)]`
   module, usually `mod tests`. A test module of about a thousand lines or more
   is a file of its own named for it, such as `foo/tests.rs`, declared where the
