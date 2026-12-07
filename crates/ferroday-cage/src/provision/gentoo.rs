@@ -259,16 +259,7 @@ impl Gentoo {
     /// existed, so each reports that it cannot sign; on such a clock every
     /// document's verification is refused.
     pub fn keyring_horizon(&self) -> Vec<CertificateHorizon> {
-        self.keyring
-            .horizon()
-            .into_iter()
-            .map(|held| CertificateHorizon {
-                fingerprint: held.fingerprint,
-                user_id: held.user_id,
-                expires: held.expires,
-                signs: held.signs,
-            })
-            .collect()
+        self.keyring.horizon()
     }
 
     /// The stage3 variants the architecture publishes, from the signed

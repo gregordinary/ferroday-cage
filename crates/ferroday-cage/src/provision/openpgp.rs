@@ -252,58 +252,29 @@ impl Keyring {
     /// The judgement is [`verify`](Self::verify)'s own rather than a second
     /// reading of the same certificates, which is what keeps the answer from
     /// drifting away from what verification would actually accept. See
-    /// [`Horizon::expires`] for what the epoch is, and why it is not simply the
-    /// primary's own expiry.
+    /// [`CertificateHorizon::expires`] for what the epoch is, and why it is not
+    /// simply the primary's own expiry.
     ///
     /// A clock that reads before the epoch judges every certificate as of the
     /// epoch itself, before any of them existed, so each reports that it
     /// cannot sign: on such a clock [`verify`](Self::verify) refuses every
     /// document.
     #[cfg(feature = "gentoo")]
-    pub(crate) fn horizon(&self) -> Vec<Horizon> {
+    pub(crate) fn horizon(&self) -> Vec<CertificateHorizon> {
         let policy = policy(true);
         let now = now().unwrap_or(0);
         self.certificates
             .certificates()
             .iter()
-            .map(|certificate| Horizon::of(&Authority::new(certificate, &policy, now)))
+            .map(|certificate| CertificateHorizon::of(&Authority::new(certificate, &policy, now)))
             .collect()
     }
 }
 
-/// What one certificate of a keyring can still be trusted to do, and until when.
 #[cfg(feature = "gentoo")]
-pub(crate) struct Horizon {
-    /// The primary key's fingerprint, uppercase hex.
-    pub(crate) fingerprint: String,
-    /// The certificate's primary user id, as it spells itself, or `None` where
-    /// it carries none this crate can read: none that is UTF-8, or none whose
-    /// certification by the certificate's own key irongall can verify. `None`
-    /// too where the certificate grants nothing, as a revoked one does.
-    pub(crate) user_id: Option<String>,
-    /// When the certificate's authority lapses.
-    ///
-    /// Where the certificate can sign, this is the last moment at which a
-    /// signature from it would still be accepted: the latest lapse among the
-    /// keys under it that [`Keyring::verify`] would take a signature from, each
-    /// bounded by the primary's own expiry. That is not the primary's expiry
-    /// alone -- a subkey's binding may lapse before the certificate does, and a
-    /// certificate whose primary may not sign is worth only what its subkeys
-    /// are.
-    ///
-    /// Where it cannot sign -- [`signs`](Self::signs) is `false` -- this is
-    /// when the certificate itself lapses, whether or not that ever mattered,
-    /// or [`Expiry::Unknown`] where the certificate grants nothing at all.
-    pub(crate) expires: Expiry,
-    /// Whether any key under the certificate could make a signature
-    /// [`Keyring::verify`] would accept.
-    pub(crate) signs: bool,
-}
-
-#[cfg(feature = "gentoo")]
-impl Horizon {
+impl CertificateHorizon {
     /// Reads one certificate's horizon off its authority.
-    fn of(authority: &Authority<'_>) -> Horizon {
+    fn of(authority: &Authority<'_>) -> CertificateHorizon {
         // Every key under the certificate a signature could legitimately come
         // from, each with the epoch its authority lapses at.
         let lapses: Vec<Option<u64>> = authority
@@ -322,7 +293,7 @@ impl Horizon {
         } else {
             Expiry::of(lapses.iter().copied().flatten().max())
         };
-        Horizon {
+        CertificateHorizon {
             fingerprint: authority.certificate().primary().fingerprint().to_string(),
             user_id: authority
                 .primary_user_id()

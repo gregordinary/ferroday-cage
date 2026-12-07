@@ -1726,6 +1726,9 @@ consumer upgrading can skip it.
   built, the archive keyring the library ships included, and verifies every
   release against what that parse made, where it parsed the keyring again for
   each release and the shipped one only at the first.
+- A keyring reports each certificate's horizon as a `CertificateHorizon`,
+  which now stands beside `Expiry` in the OpenPGP module, where a
+  crate-private copy of its fields was translated into it.
 
 ## [0.6.0] - 2026-11-13
 
