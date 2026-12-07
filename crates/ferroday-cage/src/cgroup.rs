@@ -40,7 +40,7 @@
 //! whether or not the outcome is known yet. The handles share the cgroup, and
 //! the last of them to drop removes it, once a tree a kill ended has emptied.
 
-use std::ffi::CString;
+use std::ffi::{CString, OsStr};
 use std::fmt;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
@@ -445,6 +445,46 @@ fn refusal(step: Step, errno: Errno) -> Option<CgroupRefusal> {
 /// where its errno stands for one.
 pub(crate) fn join_refusal(errno: Errno) -> Option<CgroupRefusal> {
     refusal(Step::Join, errno)
+}
+
+/// The parent's refusal of the sandbox's cgroup.
+fn refused(parent: &Path, reason: CgroupRefusal) -> Error {
+    Error::CgroupRefused {
+        parent: parent.to_path_buf(),
+        reason,
+    }
+}
+
+/// An errno a step of the sandbox's own cgroup met beneath `parent`, as a
+/// [`map_err`](Result::map_err) argument: the refusal it stands for, or else
+/// the host's failure, named by what the step was doing.
+fn step_failure<'a>(
+    parent: &'a Path,
+    step: Step,
+    op: &'static str,
+    path: &Path,
+) -> impl FnOnce(Errno) -> Error + use<'a> {
+    let failed = host_failure(op, path);
+    move |errno| match refusal(step, errno) {
+        Some(reason) => refused(parent, reason),
+        None => failed(errno),
+    }
+}
+
+/// A failure of the host's at a cgroup step, as a [`map_err`](Result::map_err)
+/// argument: names what the step was doing and the path it concerned, and
+/// takes the errno when it arrives.
+///
+/// [`Error::Cgroup`]'s form of the constructors `failure::path_io_error!`
+/// declares for an error type with an `Io` variant, which the launch's error
+/// has not: each of its host failures is a variant of its own.
+fn host_failure(op: &'static str, path: &Path) -> impl FnOnce(Errno) -> Error + use<> {
+    let path = path.to_path_buf();
+    move |errno: Errno| Error::Cgroup {
+        op,
+        path,
+        source: errno.into(),
+    }
 }
 
 /// Whether a launch beneath `parent` holding the tree to `limits` would be
@@ -858,216 +898,33 @@ impl Cgroup {
     /// [`Error::Cgroup`] where a step fails for a reason of the host's that no
     /// [`CgroupRefusal`] names.
     pub(crate) fn create(plan: &CgroupPlan, tied: bool) -> Result<Cgroup, Error> {
-        // An errno a step met: the refusal it stands for, or else the host's
-        // failure, named by what the step was doing.
-        let failed = |step: Step, op: &'static str, path: &Path| {
-            let path = path.to_path_buf();
-            move |errno: Errno| match refusal(step, errno) {
-                Some(reason) => Error::CgroupRefused {
-                    parent: plan.parent.clone(),
-                    reason,
-                },
-                None => Error::Cgroup {
-                    op,
-                    path,
-                    source: errno.into(),
-                },
-            }
-        };
-        let io_error = |op: &'static str, path: &Path| {
-            let path = path.to_path_buf();
-            move |errno: Errno| Error::Cgroup {
-                op,
-                path,
-                source: errno.into(),
-            }
-        };
-        let refused = |reason: CgroupRefusal| Error::CgroupRefused {
-            parent: plan.parent.clone(),
-            reason,
-        };
-        // Each descriptor the cgroup keeps, off the standard streams' numbers.
-        let kept = |mut fd: OwnedFd| crate::mechanism::above_stdio(&mut fd).map(|()| fd);
-        let parent = rustix::fs::open(
+        let parent = prepare_parent(plan)?;
+        let name = unique_name("fcage");
+        let (dir, (procs, kill)) = make_child(
+            &parent,
             &plan.parent,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .and_then(kept)
-        .map_err(failed(
-            Step::OpenParent,
-            "opening the cgroup parent",
-            &plan.parent,
-        ))?;
-        let magic = rustix::fs::fstatfs(&parent)
-            .map_err(io_error(
-                "reading the cgroup parent's filesystem",
+            OsStr::from_bytes(name.as_bytes()),
+            step_failure(
                 &plan.parent,
-            ))?
-            .f_type;
-        if magic != CGROUP2_SUPER_MAGIC {
-            return Err(refused(CgroupRefusal::NotCgroup2));
-        }
-
-        let offered = read_words(&parent, "cgroup.controllers").map_err(io_error(
-            "reading the parent's cgroup.controllers",
-            &plan.parent,
-        ))?;
-        let mut needed: Vec<&'static str> = Vec::new();
-        for write in &plan.writes {
-            if !offered.iter().any(|offer| offer == write.controller) {
-                return Err(refused(CgroupRefusal::ControllerUnavailable {
-                    controller: write.controller,
-                }));
-            }
-            if !needed.contains(&write.controller) {
-                needed.push(write.controller);
-            }
-        }
-        let enabled = read_words(&parent, "cgroup.subtree_control").map_err(io_error(
-            "reading the parent's cgroup.subtree_control",
-            &plan.parent,
-        ))?;
-        // A parent with processes of its own cannot hand a controller to a
-        // child: the kernel refuses enabling a domain controller there, and
-        // refuses moving a process into a child once any controller is
-        // enabled. Asked before anything is created, so the refusal names the
-        // cause rather than the join it would otherwise surface at.
-        let holds_processes = !read_text(&parent, "cgroup.procs")
-            .map_err(io_error("reading the parent's cgroup.procs", &plan.parent))?
-            .trim()
-            .is_empty();
-        if holds_processes && !(needed.is_empty() && enabled.is_empty()) {
-            return Err(refused(CgroupRefusal::ParentHoldsProcesses));
-        }
-        for controller in needed.iter().copied() {
-            if enabled.iter().any(|on| on == controller) {
-                continue;
-            }
-            enable(&parent, controller).map_err(failed(
-                Step::Enable,
-                "enabling a controller in the parent's cgroup.subtree_control",
-                &plan.parent,
-            ))?;
-        }
-        // Accounting a limit does not need is enabled where it can be and left
-        // out where it cannot: what is not enabled is reported as unknown.
-        for controller in ACCOUNTED {
-            if !holds_processes
-                && !needed.contains(&controller)
-                && offered.iter().any(|offer| offer == controller)
-                && !enabled.iter().any(|on| on == controller)
-            {
-                let _ = enable(&parent, controller);
-            }
-        }
-
-        let name = CString::new(format!("fcage-{}", crate::host::unique_hex()))
-            .expect("a hex name holds no NUL");
-        rustix::fs::mkdirat(&parent, name.as_c_str(), Mode::from_raw_mode(0o755)).map_err(
-            failed(
                 Step::Create,
                 "creating the sandbox's cgroup beneath",
                 &plan.parent,
             ),
+            "opening the sandbox's cgroup",
+            |dir, path| finish_sandbox_cgroup(plan, dir, path),
         )?;
-        let path = plan
-            .parent
-            .join(std::ffi::OsStr::from_bytes(name.as_bytes()));
-        // From here on a failure removes what was created.
-        let created = (|| {
-            let dir = rustix::fs::openat(
-                &parent,
-                name.as_c_str(),
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .and_then(kept)
-            .map_err(io_error("opening the sandbox's cgroup", &path))?;
-            for write in &plan.writes {
-                let limit = path.join(write.file);
-                let file = open_write(&dir, write.file).map_err(|errno| match errno {
-                    Errno::NOENT => refused(CgroupRefusal::LimitUnsupported { file: write.file }),
-                    errno => failed(
-                        Step::OpenFile,
-                        "opening a limit of the sandbox's cgroup",
-                        &limit,
-                    )(errno),
-                })?;
-                rustix::io::write(&file, write.value.as_bytes())
-                    .map(drop)
-                    .map_err(io_error("writing a limit to the sandbox's cgroup", &limit))?;
-            }
-            // The cgroup core's own files, which every cgroup has, so nothing
-            // here is a refusal of the parent's.
-            for (file, value) in HIERARCHY_BOUNDS {
-                let bound = path.join(file);
-                let opened = open_write(&dir, file)
-                    .map_err(io_error("opening a bound of the sandbox's cgroup", &bound))?;
-                rustix::io::write(&opened, value.as_bytes())
-                    .map(drop)
-                    .map_err(io_error("writing a bound to the sandbox's cgroup", &bound))?;
-            }
-            // The leaf enables no controller for children of its own, so what
-            // runs in it, or beneath it, is charged to this cgroup and held to
-            // its limits.
-            let leaf_path = path.join(LEAF);
-            rustix::fs::mkdirat(&dir, LEAF, Mode::from_raw_mode(0o755)).map_err(failed(
-                Step::Create,
-                "creating the sandbox's leaf cgroup",
-                &leaf_path,
-            ))?;
-            let leaf = rustix::fs::openat(
-                &dir,
-                LEAF,
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .map_err(io_error("opening the sandbox's leaf cgroup", &leaf_path))?;
-            let procs = open_write(&leaf, "cgroup.procs")
-                .and_then(kept)
-                .map_err(failed(
-                    Step::OpenFile,
-                    "opening the leaf cgroup's cgroup.procs",
-                    &leaf_path,
-                ))?;
-            // A kernel before Linux 5.14 has no `cgroup.kill`, and the tree is
-            // then ended only as far as the supervisor's death reaches. Any
-            // other failure to open it is one of the host's, reported rather
-            // than read as that kernel.
-            let kill = match open_write(&dir, "cgroup.kill").and_then(kept) {
-                Ok(kill) => Some(kill),
-                Err(Errno::NOENT) => None,
-                Err(errno) => {
-                    return Err(failed(
-                        Step::OpenFile,
-                        "opening the sandbox's cgroup.kill",
-                        &path,
-                    )(errno));
-                }
-            };
-            Ok((dir, procs, kill))
-        })();
-        match created {
-            Ok((dir, procs, kill)) => Ok(Cgroup {
-                parent,
-                parent_path: plan.parent.clone(),
-                name,
-                dir,
-                leaf: true,
-                procs,
-                kill,
-                killed: AtomicBool::new(false),
-                tied,
-                removed: AtomicBool::new(false),
-            }),
-            Err(err) => {
-                let leaf = Path::new(std::ffi::OsStr::from_bytes(name.as_bytes())).join(LEAF);
-                let _ = rustix::fs::unlinkat(&parent, &leaf, AtFlags::REMOVEDIR);
-                let _ = rustix::fs::unlinkat(&parent, name.as_c_str(), AtFlags::REMOVEDIR);
-                Err(err)
-            }
-        }
+        Ok(Cgroup {
+            parent,
+            parent_path: plan.parent.clone(),
+            name,
+            dir,
+            leaf: true,
+            procs,
+            kill,
+            killed: AtomicBool::new(false),
+            tied,
+            removed: AtomicBool::new(false),
+        })
     }
 
     /// A cgroup of a further command's own beneath this sandbox's [`LEAF`],
@@ -1095,17 +952,8 @@ impl Cgroup {
     pub(crate) fn beneath(&self, tied: bool) -> Result<Cgroup, Error> {
         let leaf_path = self
             .parent_path
-            .join(std::ffi::OsStr::from_bytes(self.name.as_bytes()))
+            .join(OsStr::from_bytes(self.name.as_bytes()))
             .join(LEAF);
-        let io_error = |op: &'static str, path: &Path| {
-            let path = path.to_path_buf();
-            move |errno: Errno| Error::Cgroup {
-                op,
-                path,
-                source: errno.into(),
-            }
-        };
-        let kept = |mut fd: OwnedFd| crate::mechanism::above_stdio(&mut fd).map(|()| fd);
         let leaf = rustix::fs::openat(
             &self.dir,
             LEAF,
@@ -1113,56 +961,44 @@ impl Cgroup {
             Mode::empty(),
         )
         .and_then(kept)
-        .map_err(io_error("opening the sandbox's leaf cgroup", &leaf_path))?;
-        let name = CString::new(format!("exec-{}", crate::host::unique_hex()))
-            .expect("a hex name holds no NUL");
-        let path = leaf_path.join(std::ffi::OsStr::from_bytes(name.as_bytes()));
-        rustix::fs::mkdirat(&leaf, name.as_c_str(), Mode::from_raw_mode(0o755)).map_err(
-            io_error("creating a further command's cgroup beneath", &leaf_path),
+        .map_err(host_failure(
+            "opening the sandbox's leaf cgroup",
+            &leaf_path,
+        ))?;
+        let name = unique_name("exec");
+        let (dir, (procs, kill)) = make_child(
+            &leaf,
+            &leaf_path,
+            OsStr::from_bytes(name.as_bytes()),
+            host_failure("creating a further command's cgroup beneath", &leaf_path),
+            "opening a further command's cgroup",
+            |dir, path| {
+                let procs =
+                    open_write(dir, "cgroup.procs")
+                        .and_then(kept)
+                        .map_err(host_failure(
+                            "opening a further command's cgroup.procs",
+                            path,
+                        ))?;
+                let kill = open_kill(dir).map_err(host_failure(
+                    "opening a further command's cgroup.kill",
+                    path,
+                ))?;
+                Ok((procs, kill))
+            },
         )?;
-        // From here on a failure removes what was created.
-        let created = (|| {
-            let dir = rustix::fs::openat(
-                &leaf,
-                name.as_c_str(),
-                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                Mode::empty(),
-            )
-            .and_then(kept)
-            .map_err(io_error("opening a further command's cgroup", &path))?;
-            let procs = open_write(&dir, "cgroup.procs")
-                .and_then(kept)
-                .map_err(io_error("opening a further command's cgroup.procs", &path))?;
-            // Absent before Linux 5.14, as the sandbox's own.
-            let kill = match open_write(&dir, "cgroup.kill").and_then(kept) {
-                Ok(kill) => Some(kill),
-                Err(Errno::NOENT) => None,
-                Err(errno) => {
-                    return Err(io_error("opening a further command's cgroup.kill", &path)(
-                        errno,
-                    ));
-                }
-            };
-            Ok((dir, procs, kill))
-        })();
-        match created {
-            Ok((dir, procs, kill)) => Ok(Cgroup {
-                parent: leaf,
-                parent_path: leaf_path,
-                name,
-                dir,
-                leaf: false,
-                procs,
-                kill,
-                killed: AtomicBool::new(false),
-                tied,
-                removed: AtomicBool::new(false),
-            }),
-            Err(err) => {
-                let _ = rustix::fs::unlinkat(&leaf, name.as_c_str(), AtFlags::REMOVEDIR);
-                Err(err)
-            }
-        }
+        Ok(Cgroup {
+            parent: leaf,
+            parent_path: leaf_path,
+            name,
+            dir,
+            leaf: false,
+            procs,
+            kill,
+            killed: AtomicBool::new(false),
+            tied,
+            removed: AtomicBool::new(false),
+        })
     }
 
     /// The `cgroup.procs` the launch's processes join through: the leaf's,
@@ -1315,6 +1151,246 @@ pub(crate) struct CgroupUsage {
     pub(crate) peak_processes: Option<u64>,
     pub(crate) oom_kills: Option<u64>,
     pub(crate) refused_processes: Option<u64>,
+}
+
+/// Opens the plan's parent and readies it to hold the sandbox's cgroup: checks
+/// that it is a cgroup v2 directory offering every controller the limits need,
+/// and that it can hand them to a child, then enables them, and enables the
+/// accounting a limit does not need where it can.
+fn prepare_parent(plan: &CgroupPlan) -> Result<OwnedFd, Error> {
+    let parent = rustix::fs::open(
+        &plan.parent,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .and_then(kept)
+    .map_err(step_failure(
+        &plan.parent,
+        Step::OpenParent,
+        "opening the cgroup parent",
+        &plan.parent,
+    ))?;
+    let magic = rustix::fs::fstatfs(&parent)
+        .map_err(host_failure(
+            "reading the cgroup parent's filesystem",
+            &plan.parent,
+        ))?
+        .f_type;
+    if magic != CGROUP2_SUPER_MAGIC {
+        return Err(refused(&plan.parent, CgroupRefusal::NotCgroup2));
+    }
+
+    let offered = read_words(&parent, "cgroup.controllers").map_err(host_failure(
+        "reading the parent's cgroup.controllers",
+        &plan.parent,
+    ))?;
+    let mut needed: Vec<&'static str> = Vec::new();
+    for write in &plan.writes {
+        if !offered.iter().any(|offer| offer == write.controller) {
+            return Err(refused(
+                &plan.parent,
+                CgroupRefusal::ControllerUnavailable {
+                    controller: write.controller,
+                },
+            ));
+        }
+        if !needed.contains(&write.controller) {
+            needed.push(write.controller);
+        }
+    }
+    let enabled = read_words(&parent, "cgroup.subtree_control").map_err(host_failure(
+        "reading the parent's cgroup.subtree_control",
+        &plan.parent,
+    ))?;
+    // A parent with processes of its own cannot hand a controller to a
+    // child: the kernel refuses enabling a domain controller there, and
+    // refuses moving a process into a child once any controller is
+    // enabled. Asked before anything is created, so the refusal names the
+    // cause rather than the join it would otherwise surface at.
+    let holds_processes = !read_text(&parent, "cgroup.procs")
+        .map_err(host_failure(
+            "reading the parent's cgroup.procs",
+            &plan.parent,
+        ))?
+        .trim()
+        .is_empty();
+    if holds_processes && !(needed.is_empty() && enabled.is_empty()) {
+        return Err(refused(&plan.parent, CgroupRefusal::ParentHoldsProcesses));
+    }
+    for controller in needed.iter().copied() {
+        if enabled.iter().any(|on| on == controller) {
+            continue;
+        }
+        enable(&parent, controller).map_err(step_failure(
+            &plan.parent,
+            Step::Enable,
+            "enabling a controller in the parent's cgroup.subtree_control",
+            &plan.parent,
+        ))?;
+    }
+    // Accounting a limit does not need is enabled where it can be and left
+    // out where it cannot: what is not enabled is reported as unknown.
+    for controller in ACCOUNTED {
+        if !holds_processes
+            && !needed.contains(&controller)
+            && offered.iter().any(|offer| offer == controller)
+            && !enabled.iter().any(|on| on == controller)
+        {
+            let _ = enable(&parent, controller);
+        }
+    }
+    Ok(parent)
+}
+
+/// Writes the plan's limits and the [`HIERARCHY_BOUNDS`] to the sandbox's
+/// cgroup, `dir` at `path`.
+fn write_limits(plan: &CgroupPlan, dir: &OwnedFd, path: &Path) -> Result<(), Error> {
+    for write in &plan.writes {
+        let limit = path.join(write.file);
+        let file = open_write(dir, write.file).map_err(|errno| match errno {
+            Errno::NOENT => refused(
+                &plan.parent,
+                CgroupRefusal::LimitUnsupported { file: write.file },
+            ),
+            errno => step_failure(
+                &plan.parent,
+                Step::OpenFile,
+                "opening a limit of the sandbox's cgroup",
+                &limit,
+            )(errno),
+        })?;
+        rustix::io::write(&file, write.value.as_bytes())
+            .map(drop)
+            .map_err(host_failure(
+                "writing a limit to the sandbox's cgroup",
+                &limit,
+            ))?;
+    }
+    // The cgroup core's own files, which every cgroup has, so nothing
+    // here is a refusal of the parent's.
+    for (file, value) in HIERARCHY_BOUNDS {
+        let bound = path.join(file);
+        let opened = open_write(dir, file).map_err(host_failure(
+            "opening a bound of the sandbox's cgroup",
+            &bound,
+        ))?;
+        rustix::io::write(&opened, value.as_bytes())
+            .map(drop)
+            .map_err(host_failure(
+                "writing a bound to the sandbox's cgroup",
+                &bound,
+            ))?;
+    }
+    Ok(())
+}
+
+/// Finishes the sandbox's cgroup, `dir` at `path`, once [`make_child`] has made
+/// it: writes the limits, and makes the [`LEAF`] beneath it. Returns the
+/// leaf's `cgroup.procs`, which the launch stage joins through, and the
+/// cgroup's `cgroup.kill`.
+fn finish_sandbox_cgroup(
+    plan: &CgroupPlan,
+    dir: &OwnedFd,
+    path: &Path,
+) -> Result<(OwnedFd, Option<OwnedFd>), Error> {
+    write_limits(plan, dir, path)?;
+    // The leaf enables no controller for children of its own, so what
+    // runs in it, or beneath it, is charged to this cgroup and held to
+    // its limits.
+    let leaf_path = path.join(LEAF);
+    let (_leaf, opened) = make_child(
+        dir,
+        path,
+        OsStr::new(LEAF),
+        step_failure(
+            &plan.parent,
+            Step::Create,
+            "creating the sandbox's leaf cgroup",
+            &leaf_path,
+        ),
+        "opening the sandbox's leaf cgroup",
+        |leaf, leaf_path| {
+            let procs = open_write(leaf, "cgroup.procs")
+                .and_then(kept)
+                .map_err(step_failure(
+                    &plan.parent,
+                    Step::OpenFile,
+                    "opening the leaf cgroup's cgroup.procs",
+                    leaf_path,
+                ))?;
+            let kill = open_kill(dir).map_err(step_failure(
+                &plan.parent,
+                Step::OpenFile,
+                "opening the sandbox's cgroup.kill",
+                path,
+            ))?;
+            Ok((procs, kill))
+        },
+    )?;
+    Ok(opened)
+}
+
+/// Makes the cgroup `name` beneath `parent` and opens it, then has `build`
+/// finish it, given its directory and its path; where the open or `build`
+/// fails, removes the cgroup again and returns the failure.
+///
+/// Every cgroup a launch makes is made so: the sandbox's own, the [`LEAF`]
+/// beneath it, and a further command's beneath that. The kernel removes no
+/// cgroup with another beneath it, so a `build` that makes one removes it
+/// first where it fails, as one made through this function is.
+///
+/// `parent_path` names `parent`, and the cgroup's path is composed from it. The
+/// `mkdir` is named by `create_failed`, since only a cgroup of the sandbox's
+/// own can be refused by its parent, and the open by `open_op`.
+fn make_child<T>(
+    parent: &OwnedFd,
+    parent_path: &Path,
+    name: &OsStr,
+    create_failed: impl FnOnce(Errno) -> Error,
+    open_op: &'static str,
+    build: impl FnOnce(&OwnedFd, &Path) -> Result<T, Error>,
+) -> Result<(OwnedFd, T), Error> {
+    rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(0o755)).map_err(create_failed)?;
+    let path = parent_path.join(name);
+    // From here on a failure removes what was created.
+    let made = rustix::fs::openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .and_then(kept)
+    .map_err(host_failure(open_op, &path))
+    .and_then(|dir| build(&dir, &path).map(|built| (dir, built)));
+    if made.is_err() {
+        let _ = rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR);
+    }
+    made
+}
+
+/// A name for a cgroup beneath a parent others make cgroups in too:
+/// `<prefix>-<unique>`.
+fn unique_name(prefix: &str) -> CString {
+    CString::new(format!("{prefix}-{}", crate::host::unique_hex()))
+        .expect("a hex name holds no NUL")
+}
+
+/// Opens a cgroup's `cgroup.kill` to write: `None` on a kernel before Linux
+/// 5.14, which has none, and where the tree is then ended only as far as the
+/// supervisor's death reaches. Any other failure to open it is one of the
+/// host's, returned rather than read as that kernel.
+fn open_kill(dir: &OwnedFd) -> Result<Option<OwnedFd>, Errno> {
+    match open_write(dir, "cgroup.kill").and_then(kept) {
+        Ok(kill) => Ok(Some(kill)),
+        Err(Errno::NOENT) => Ok(None),
+        Err(errno) => Err(errno),
+    }
+}
+
+/// `fd`, moved off the standard streams' numbers, as every descriptor a cgroup
+/// keeps is; see [`Cgroup`].
+fn kept(mut fd: OwnedFd) -> Result<OwnedFd, Errno> {
+    crate::mechanism::above_stdio(&mut fd).map(|()| fd)
 }
 
 /// Writes `+controller` to `parent`'s `cgroup.subtree_control`.
