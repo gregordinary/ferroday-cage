@@ -381,7 +381,7 @@ why = "As above: what the merged view shows."
 
 [[reach]]
 item = "provision::rooted::Rooted"
-code = 15
+code = 16
 cost = "share"
 why = "Confined reads and writes inside a root, which the launch checks use too. Its methods are called on values, so they are this entry."
 
@@ -426,7 +426,7 @@ why = "As for `Merged`."
 
 [[reach]]
 item = "provision::rooted::scratch_tree"
-tests = 3
+tests = 4
 cost = "test"
 why = "A scratch directory opened as a root, for the bootstraps' tests."
 
