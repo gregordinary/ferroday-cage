@@ -12,8 +12,8 @@ use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use super::super::containment;
 use super::super::error::ProvisionError;
 use super::super::tar::TarReader;
-use super::deferred::{DeferredDirs, DirMeta, timestamps};
-use super::lists::{ListRecords, apply_lists};
+use super::deferred::{DeferredDirs, DirMeta, settle, timestamps};
+use super::lists::ListRecords;
 use super::place::{
     Placed, bytes_to_path, component_cstr, create_replacing, creating_error, entry_refused,
     open_dir_at, open_parent, own_path, place_dir, prepare_dir,
@@ -128,23 +128,15 @@ pub(super) fn extract_file<R: Read>(
         }
     }
 
-    rustix::fs::fchmod(&file, Mode::from_raw_mode(entry.mode())).map_err(ProvisionError::at(
-        "setting the mode of",
-        bytes_to_path(entry.path()),
-    ))?;
-    apply_lists(
+    settle(
         file.as_fd(),
         entry.mode(),
         &ListRecords::of(entry.pax_records().access_acl()),
         None,
+        Some(entry.mtime().secs()),
         tree.lists,
         &bytes_to_path(entry.path()),
-    )?;
-    rustix::fs::futimens(&file, &timestamps(entry.mtime().secs())).map_err(ProvisionError::at(
-        "setting the times of",
-        bytes_to_path(entry.path()),
-    ))?;
-    Ok(())
+    )
 }
 
 /// Extracts a directory entry; its mode, mtime, and access control lists are
@@ -298,21 +290,13 @@ pub(super) fn extract_fifo(
 
     let pipe = containment::open_created_fifo(parent.dir.as_fd(), &leaf)
         .map_err(ProvisionError::at("opening", bytes_to_path(entry.path())))?;
-    rustix::fs::fchmod(&pipe, Mode::from_raw_mode(entry.mode())).map_err(ProvisionError::at(
-        "setting the mode of",
-        bytes_to_path(entry.path()),
-    ))?;
-    apply_lists(
+    settle(
         pipe.as_fd(),
         entry.mode(),
         &ListRecords::of(entry.pax_records().access_acl()),
         None,
+        Some(entry.mtime().secs()),
         tree.lists,
         &bytes_to_path(entry.path()),
-    )?;
-    rustix::fs::futimens(&pipe, &timestamps(entry.mtime().secs())).map_err(ProvisionError::at(
-        "setting the times of",
-        bytes_to_path(entry.path()),
-    ))?;
-    Ok(())
+    )
 }

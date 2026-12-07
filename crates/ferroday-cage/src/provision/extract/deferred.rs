@@ -1,6 +1,8 @@
 //! The metadata of directories, kept until every entry is written
 //! ([`DeferredDirs`]) and applied then ([`apply_dir_meta`]), so a read-only
-//! directory does not keep its own contents out.
+//! directory does not keep its own contents out. Every entry given a mode is
+//! given it, with its lists and its time, through [`settle`]: a file and a
+//! named pipe as each is written, a directory in that pass.
 
 use std::collections::HashMap;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -178,24 +180,47 @@ fn open_dir_meta_fd(root: BorrowedFd<'_>, components: &[&[u8]]) -> Result<OwnedF
 }
 
 /// Applies a directory's deferred mode, access control lists, and mtime
-/// through its fd. `path` names the directory in an error.
+/// through its fd ([`settle`]). `path` names the directory in an error.
 pub(super) fn apply_meta_fd(
     fd: BorrowedFd<'_>,
     meta: &DirMeta,
     lists: &ListIds<'_>,
     path: &Path,
 ) -> Result<(), ProvisionError> {
-    rustix::fs::fchmod(fd, Mode::from_raw_mode(meta.mode))
-        .map_err(ProvisionError::at("setting the mode of", path))?;
-    apply_lists(
+    settle(
         fd,
         meta.mode,
         &meta.acl_access,
         Some(&meta.acl_default),
+        meta.mtime,
         lists,
         path,
-    )?;
-    if let Some(mtime) = meta.mtime {
+    )
+}
+
+/// Gives the entry `fd` holds the attributes its archive entry states, once
+/// it is written: its `mode`, then its access control lists ([`apply_lists`]),
+/// `access` and a directory's `default`, then its modification time where it
+/// states one. `path` names it in an error.
+///
+/// A file and a named pipe are given theirs as each is written, and a
+/// directory in the pass after every entry ([`apply_dir_meta`]). The mode goes
+/// first: a list given after it sets the mode's group bits to the list's mask,
+/// and one the filesystem cannot hold narrows the mode instead, either of
+/// which a mode given later would replace.
+pub(super) fn settle(
+    fd: BorrowedFd<'_>,
+    mode: u32,
+    access: &ListRecords,
+    default: Option<&ListRecords>,
+    mtime: Option<i64>,
+    lists: &ListIds<'_>,
+    path: &Path,
+) -> Result<(), ProvisionError> {
+    rustix::fs::fchmod(fd, Mode::from_raw_mode(mode))
+        .map_err(ProvisionError::at("setting the mode of", path))?;
+    apply_lists(fd, mode, access, default, lists, path)?;
+    if let Some(mtime) = mtime {
         rustix::fs::futimens(fd, &timestamps(mtime))
             .map_err(ProvisionError::at("setting the times of", path))?;
     }
