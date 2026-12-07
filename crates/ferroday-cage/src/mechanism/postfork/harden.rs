@@ -255,7 +255,9 @@ fn drop_capabilities(keep: CapabilitySet) -> Result<(), Errno> {
 /// covers the same bits but iterates the ones rustix does not name as a single
 /// set, which no one-capability call accepts.
 fn every_capability_position() -> impl Iterator<Item = CapabilitySet> {
-    (0..u64::BITS).map(|position| CapabilitySet::from_bits_retain(1 << position))
+    (0..u64::BITS)
+        .filter_map(|position| 1u64.checked_shl(position))
+        .map(CapabilitySet::from_bits_retain)
 }
 
 /// `LANDLOCK_CREATE_RULESET_VERSION`: query the supported ABI version.
