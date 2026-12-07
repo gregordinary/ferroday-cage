@@ -13,6 +13,7 @@ use common::xattr;
 use ferroday_cage::IdentityMap;
 use ferroday_cage::provision;
 
+#[path = "../common/mod.rs"]
 mod common;
 
 /// A scratch tree for one test, removed through `provision::remove` when it
