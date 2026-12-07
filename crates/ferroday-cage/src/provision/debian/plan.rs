@@ -1211,6 +1211,70 @@ Source: local-suite
         }
     }
 
+    #[test]
+    fn each_refusal_of_a_plan_document_names_what_is_wrong_and_where() {
+        let refusal = |document: &str| match Plan::parse_document(document) {
+            Err(DebianError::PlanDocument { reason }) => reason,
+            other => panic!("expected a plan-document refusal, got {other:?}"),
+        };
+        let written = sample().to_document().unwrap();
+        let read = |from: &str, to: &str| {
+            assert_eq!(written.matches(from).count(), 1, "{from:?}");
+            refusal(&written.replace(from, to))
+        };
+        assert_eq!(
+            read("Version: 13.6\n", ""),
+            "the package base-files has no Version field",
+        );
+        assert_eq!(
+            read("Version: 13.6\n", "Version:\n"),
+            "the package base-files has an empty Version field",
+        );
+        assert_eq!(
+            read("Mirror: http://deb.debian.org/debian\n", ""),
+            "archive 0 has no Mirror field",
+        );
+        assert_eq!(
+            read("Size: 69412\n", "Size: 069412\n"),
+            "the package base-files has a Size of \"069412\", which is not a number",
+        );
+        let package_archive = "base-files_13.6_arm64.deb\nArchive: 0\n";
+        assert_eq!(
+            read(package_archive, "base-files_13.6_arm64.deb\n"),
+            "the package base-files names no archive",
+        );
+        assert_eq!(
+            read(package_archive, "base-files_13.6_arm64.deb\nArchive: 7\n"),
+            "the package base-files names archive 7, which the document does not carry — \
+             archive stanzas must precede the packages that refer to them",
+        );
+        assert_eq!(
+            read("Archive: 1\nMirror:", "Archive: 01\nMirror:"),
+            "the archive stanzas are numbered out of order: expected 1, found \"01\"",
+        );
+        assert_eq!(
+            refusal(&format!("{written}Comment: neither\n")),
+            "a stanza is neither a package nor an archive",
+        );
+
+        let unwritten = |plan: Plan| match plan.to_document() {
+            Err(DebianError::PlanDocument { reason }) => reason,
+            other => panic!("expected a plan-document refusal, got {other:?}"),
+        };
+        let mut plan = sample();
+        plan.packages[0].archive = 5;
+        assert_eq!(
+            unwritten(plan),
+            "the package base-files names archive 5, and the plan records 2",
+        );
+        let mut plan = sample();
+        plan.suite = "trixie\nArchive: 1".to_string();
+        assert_eq!(
+            unwritten(plan),
+            "the Suite value spans more than one line, which a document cannot carry",
+        );
+    }
+
     /// The package-stanza fields the format's first readers knew, before
     /// `Installed-Size`, `Source`, and `Size` joined them.
     const PACKAGE_FIELDS_AS_FIRST_WRITTEN: &[&str] = &[

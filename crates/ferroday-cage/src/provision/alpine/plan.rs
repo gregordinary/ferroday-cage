@@ -981,6 +981,70 @@ Origin: postmarketos-base
     }
 
     #[test]
+    fn each_refusal_of_a_plan_document_names_what_is_wrong_and_where() {
+        let refusal = |document: &str| match Plan::parse_document(document) {
+            Err(AlpineError::PlanDocument { reason }) => reason,
+            other => panic!("expected a plan-document refusal, got {other:?}"),
+        };
+        let written = sample().to_document().unwrap();
+        let read = |from: &str, to: &str| {
+            assert_eq!(written.matches(from).count(), 1, "{from:?}");
+            refusal(&written.replace(from, to))
+        };
+        assert_eq!(
+            read("Version: 1.37.0-r30\n", ""),
+            "the package \"busybox\" has no Version field",
+        );
+        assert_eq!(
+            read("Version: 1.37.0-r30\n", "Version:\n"),
+            "the package \"busybox\" has an empty Version field",
+        );
+        assert_eq!(
+            read("Mirror: http://dl-cdn.alpinelinux.org/alpine\n", ""),
+            "index 0 has no Mirror field",
+        );
+        assert_eq!(
+            read("Size: 504726\n", "Size: 0504726\n"),
+            "the package \"busybox\" has a Size of \"0504726\", which is not a number",
+        );
+        let package_index = "Q18TR4AbuWsapA0X+CI3w/T/AqRyU=\nIndex: 0\n";
+        assert_eq!(
+            read(package_index, "Q18TR4AbuWsapA0X+CI3w/T/AqRyU=\n"),
+            "the package \"busybox\" names no index",
+        );
+        assert_eq!(
+            read(package_index, "Q18TR4AbuWsapA0X+CI3w/T/AqRyU=\nIndex: 7\n"),
+            "the package \"busybox\" names index 7, which the document does not carry — \
+             index stanzas must precede the packages that refer to them",
+        );
+        assert_eq!(
+            read("Index: 1\nMirror:", "Index: 01\nMirror:"),
+            "the index stanzas are numbered out of order: expected 1, found \"01\"",
+        );
+        assert_eq!(
+            refusal(&format!("{written}Comment: neither\n")),
+            "a stanza is neither a package nor an index",
+        );
+
+        let unwritten = |plan: Plan| match plan.to_document() {
+            Err(AlpineError::PlanDocument { reason }) => reason,
+            other => panic!("expected a plan-document refusal, got {other:?}"),
+        };
+        let mut plan = sample();
+        plan.packages[0].index = 5;
+        assert_eq!(
+            unwritten(plan),
+            "the package busybox names index 5, and the plan records 2",
+        );
+        let mut plan = sample();
+        plan.release = "v3.23\nIndex: 1".to_string();
+        assert_eq!(
+            unwritten(plan),
+            "the Release value spans more than one line, which a document cannot carry",
+        );
+    }
+
+    #[test]
     fn a_missing_required_field_names_the_stanza_it_is_missing_from() {
         let document = sample()
             .to_document()

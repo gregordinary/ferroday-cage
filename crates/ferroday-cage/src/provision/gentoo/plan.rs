@@ -661,6 +661,45 @@ mod tests {
     }
 
     #[test]
+    fn each_refusal_of_a_plan_document_names_what_is_wrong_and_where() {
+        let refusal = |document: &str| match Plan::parse_document(document) {
+            Err(GentooError::PlanDocument { reason }) => reason,
+            other => panic!("expected a plan-document refusal, got {other:?}"),
+        };
+        let written = plan().to_document().unwrap();
+        let read = |from: &str, to: &str| {
+            assert_eq!(written.matches(from).count(), 1, "{from:?}");
+            refusal(&written.replace(from, to))
+        };
+        assert_eq!(
+            read("Binhost: x86-64\n", ""),
+            "the header has no Binhost field",
+        );
+        assert_eq!(
+            read("Version: 1.3.2\n", ""),
+            "the package \"sys-libs/zlib\" has no Version field",
+        );
+        assert_eq!(
+            read("Slot: 0/1\n", "Slot:\n"),
+            "the package \"sys-libs/zlib\" has an empty Slot field",
+        );
+        assert_eq!(
+            read("Size: 204800\n", "Size: +204800\n"),
+            "the package \"sys-libs/zlib\" has a Size of \"+204800\", which is not a number",
+        );
+
+        let mut unwritable = plan();
+        unwritable.packages[0].slot = "0\nSlot: 1".to_string();
+        match unwritable.to_document() {
+            Err(GentooError::PlanDocument { reason }) => assert_eq!(
+                reason,
+                "the Slot value spans more than one line, which a document cannot carry",
+            ),
+            other => panic!("expected a plan-document refusal, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn a_package_a_document_states_is_held_to_what_an_index_would_have_guaranteed() {
         // The path is the one that matters: it becomes directory segments of
         // the URL the container is fetched from and of the entry it is cached
