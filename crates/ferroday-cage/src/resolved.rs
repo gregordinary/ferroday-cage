@@ -138,7 +138,9 @@ pub struct ResolvedInputs {
     /// `execve`.
     ///
     /// A run-as identity sets it, so does a presented identity, and so does
-    /// any hardening control. A build
+    /// any hardening control. A command also inherits it from a caller
+    /// already under it, such as one started by `setpriv --no-new-privs`: the
+    /// record reads the calling thread's flag when it is made. A build
     /// whose packages reach for `sudo` or a capability-bearing helper behaves
     /// differently under it.
     pub no_new_privileges: bool,
@@ -981,7 +983,7 @@ fn project_identity(plan: &LaunchPlan) -> ResolvedIdentity {
     }
 }
 
-/// Whether the launch sets the no-new-privileges flag on the command.
+/// Whether the command runs with the no-new-privileges flag set.
 ///
 /// The launch sets it in three places, and two of them decide this: the
 /// identity switch sets it whenever a run-as or a presented identity is
@@ -989,12 +991,17 @@ fn project_identity(plan: &LaunchPlan) -> ResolvedIdentity {
 /// The third sets it for a restriction before any filter installs, which adds
 /// no case: a restriction's plan always holds a control, since it drops every
 /// capability.
+///
+/// The command also inherits the flag from the thread that launches it, so a
+/// caller already under it runs every command under it. The record reads the
+/// calling thread's flag when it is made, as it reads the host name: it
+/// describes a launch from that thread, which a flag set later would change.
 fn no_new_privileges(plan: &LaunchPlan) -> bool {
     #[cfg(feature = "hardening")]
     let hardened = !plan.hardening.is_empty();
     #[cfg(not(feature = "hardening"))]
     let hardened = false;
-    plan.run_as.is_some() || plan.present_as.is_some() || hardened
+    plan.run_as.is_some() || plan.present_as.is_some() || hardened || crate::idmap::no_new_privs()
 }
 
 /// Projects one frozen resource limit.
@@ -2076,7 +2083,7 @@ mod serde_tests {
 
         let unset = record(None);
         assert_eq!(unset.run_as, None);
-        assert!(!unset.no_new_privileges);
+        assert_eq!(unset.no_new_privileges, crate::idmap::no_new_privs());
 
         let root = record(Some(crate::Identity::new(0, 0)));
         let builder = record(Some(crate::Identity::new(1000, 1000).groups([1000, 27])));

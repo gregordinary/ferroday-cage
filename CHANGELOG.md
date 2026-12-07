@@ -1065,6 +1065,11 @@ consumer upgrading can skip it.
 - `Available::providers` names a Debian package once for a virtual name it
   provides twice, as `Provides: awk, awk (= 1.3)` does. It named it once for
   each.
+- The provenance record's `no_new_privileges`, and the `no-new-privileges`
+  key `fcage --print-resolved` writes, are `true` where the thread that makes
+  the record is already under the flag, as a caller started by `setpriv
+  --no-new-privs` is, since the command inherits it. A sandbox that set the
+  flag in no other way was recorded without it.
 
 ### Internal
 

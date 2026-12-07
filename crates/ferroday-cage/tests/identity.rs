@@ -830,6 +830,30 @@ fn the_record_s_no_new_privileges_is_the_command_s() {
     }
 }
 
+/// A caller already under no-new-privileges passes the flag to every command
+/// it launches, and the provenance record says so: a plain sandbox sets
+/// nothing itself, yet its command runs with the flag the launching thread
+/// holds. The flag cannot be cleared once set, so the case runs on a thread of
+/// its own.
+#[test]
+fn a_caller_s_own_no_new_privileges_reaches_the_record() {
+    let Some(rootfs) = rootfs() else { return };
+    std::thread::spawn(move || {
+        rustix::thread::set_no_new_privs(true).expect("no-new-privileges can be set");
+        let cage = common::shell(rootfs, "grep '^NoNewPrivs' /proc/self/status");
+        let output = run_script(&cage);
+        let stdout = stdout_of(&output);
+        assert!(output.status.success(), "{stdout}");
+        assert_eq!(fields(&stdout, "NoNewPrivs:"), ["1"], "{stdout}");
+        assert!(
+            cage.resolved_inputs().no_new_privileges,
+            "the command runs under the caller's flag, and the record does not say so"
+        );
+    })
+    .join()
+    .expect("the thread under no-new-privileges asserts");
+}
+
 /// The securebits path, asserted through the command's own view: a kept
 /// capability survives the switch to a non-root identity, in the ambient
 /// and effective sets, while the rest are gone. Without the securebits the

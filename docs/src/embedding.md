@@ -343,7 +343,9 @@ changes what a build produces:
   keep set carries some across. On the host it is still the caller.
 - **`no-new-privileges`** — whether a set-user-ID binary or a file capability
   grants anything across `execve`. A run-as identity sets it, so does a
-  presented identity, and so does any hardening control.
+  presented identity, and so does any hardening control. A command also
+  inherits it from a caller already under it, which the record reads from the
+  calling thread when it is made.
 - **`network`** — the namespace the sandbox creates. A stack attached to a
   pending launch is not visible here, being established after the cage is built.
 - **`network-filter`** — the syscalls [the network

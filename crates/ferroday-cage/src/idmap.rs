@@ -894,11 +894,12 @@ fn checked<T>(
 }
 
 /// Whether the calling thread runs under `no_new_privs`, which an exec cannot
-/// raise privilege across: what the subordinate delegate and the host probe
-/// both ask before relying on a setuid or file-capability helper. An
-/// unreadable flag answers `false`, leaving the helpers themselves as the
-/// arbiter.
-#[cfg(feature = "subid")]
+/// raise privilege across and every process the thread starts inherits.
+///
+/// The subordinate delegate and the host probe both ask it before relying on
+/// a setuid or file-capability helper, and the provenance record asks it
+/// because a launched command inherits the flag. An unreadable flag answers
+/// `false`, leaving the helpers themselves as the arbiter.
 pub(crate) fn no_new_privs() -> bool {
     rustix::thread::no_new_privs().unwrap_or(false)
 }
