@@ -14,9 +14,12 @@
 //! What it reads comes from the guest, or from the servers the host's resolver
 //! asked on the guest's behalf, and is read in the caller's process. Each read
 //! is bounded by the message and by the protocol's own limits: a label of at
-//! most 63 bytes, a name of at most 255, and a compression pointer that points
-//! strictly backwards, which is what makes a walk of pointers end. A message
-//! that breaks one is refused rather than read some other way.
+//! most 63 bytes, a name of at most 255, and compression pointers that each
+//! point strictly backwards and past the header, at most one for each label of
+//! the longest name. Pointing backwards is what makes a walk of pointers end,
+//! and their count is what keeps the records of a message from each naming one
+//! run of them as long as the message. A message that breaks a limit is refused
+//! rather than read some other way.
 //!
 //! A name is compared in one spelling, its [text](Query::name): the labels in
 //! lower case, joined by dots, with every byte but a letter, a digit, `-` and
@@ -26,7 +29,6 @@
 //! the text holds no control character, which lets a report name it bare. The
 //! root is `.`.
 
-use std::fmt::Write as _;
 use std::net::IpAddr;
 
 /// The length of a message's header.
@@ -71,6 +73,17 @@ pub(super) const MAX_QUERY: usize = 4096;
 /// The longest name a message may carry, its length bytes included (RFC 1035,
 /// section 2.3.4).
 const MAX_NAME: usize = 255;
+
+/// The most compression pointers one name is read through: one for each label
+/// of the longest name, which holds 127 of one byte and the root's.
+///
+/// A pointer stands for the rest of a name, so in a message compressed as RFC
+/// 1035, section 4.1.4, describes, each one a name is read through leads to a
+/// label of it. A pointer to a pointer leads to none, and a run of them is as
+/// long as the message has room for. Every record of a message can name the
+/// same run, so without a bound the work of reading one grows with the square
+/// of its length.
+const MAX_POINTERS: usize = MAX_NAME / 2;
 
 /// The response codes the nameserver writes itself (RFC 1035, section 4.1.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,8 +217,12 @@ pub(super) fn type_mnemonic(record_type: u16) -> Option<&'static str> {
 /// Reads `message` as a query the nameserver relays.
 ///
 /// It must hold a header, ask (the QR bit clear), be a standard query (opcode
-/// 0), and carry exactly one question that reads to its end. Everything after
-/// the question, the OPT record among it, is relayed as it stands.
+/// 0), and carry exactly one question that reads to its end. The question's
+/// name is the message's first, so it holds no compression pointer, which would
+/// stand for a name before it: one into its own labels can run on past the
+/// question, and a reply of the nameserver's own, which repeats the query no
+/// further, would ask about another name. Everything after the question, the
+/// OPT record among it, is relayed as it stands.
 pub(super) fn read_query(message: &[u8]) -> Result<Query<'_>, Refusal> {
     let header = message.get(..HEADER).ok_or(Refusal::Unanswerable)?;
     if header[2] & QR != 0 {
@@ -217,7 +234,8 @@ pub(super) fn read_query(message: &[u8]) -> Result<Query<'_>, Refusal> {
     if message.len() > MAX_QUERY || u16::from_be_bytes([header[4], header[5]]) != 1 {
         return Err(Refusal::Answer(Rcode::FormatError));
     }
-    let name_end = skip_name(message, HEADER).ok_or(Refusal::Answer(Rcode::FormatError))?;
+    let name_end =
+        walk_name(message, HEADER, 0, |_| {}).ok_or(Refusal::Answer(Rcode::FormatError))?;
     // The question's type and class follow its name.
     let question_end = name_end + 4;
     if question_end > message.len() {
@@ -232,7 +250,7 @@ pub(super) fn read_query(message: &[u8]) -> Result<Query<'_>, Refusal> {
 /// The end of the name that starts at `start` in `message`, or `None` where the
 /// name breaks one of the protocol's limits; see [`walk_name`].
 fn skip_name(message: &[u8], start: usize) -> Option<usize> {
-    walk_name(message, start, |_| {})
+    walk_name(message, start, MAX_POINTERS, |_| {})
 }
 
 /// The text of the name that starts at `start` in `message`, in the spelling
@@ -240,7 +258,9 @@ fn skip_name(message: &[u8], start: usize) -> Option<usize> {
 /// where the name breaks one of the protocol's limits.
 fn name_text(message: &[u8], start: usize) -> Option<(String, usize)> {
     let mut text = String::new();
-    let end = walk_name(message, start, |label| push_label(&mut text, label))?;
+    let end = walk_name(message, start, MAX_POINTERS, |label| {
+        push_label(&mut text, label);
+    })?;
     if text.is_empty() {
         text.push('.');
     }
@@ -257,7 +277,13 @@ fn push_label(text: &mut String, label: &[u8]) {
         if is_host_name_byte(byte) {
             text.push(char::from(byte));
         } else {
-            let _ = write!(text, "\\{byte:03}");
+            // Written out by hand: the formatting machinery costs several
+            // times the rest of the read, and an answer can spell each of its
+            // thousands of names in nothing but such bytes.
+            text.push('\\');
+            for place in [100, 10, 1] {
+                text.push(char::from(b'0' + byte / place % 10));
+            }
         }
     }
 }
@@ -321,17 +347,24 @@ pub(super) fn host_name_text(host: &[u8]) -> Option<String> {
     Some(text)
 }
 
-/// Walks the name that starts at `start` in `message`, handing `label` each of
-/// its labels in order, and answers the name's end in the message, or `None`
-/// where the name breaks one of the protocol's limits.
+/// Walks the name that starts at `start` in `message`, through at most
+/// `pointers` compression pointers, handing `label` each of its labels in order,
+/// and answers the name's end in the message, or `None` where the name breaks
+/// one of the protocol's limits.
 ///
 /// A name is a run of labels ended by an empty one, or by a compression
 /// pointer to the rest of the name elsewhere in the message. Its end, in the
 /// message, is just past that empty label or that pointer, whatever the pointer
 /// leads to. Each pointer must point strictly before itself, so a walk of them
 /// ends, and the labels it reaches count toward the 255 bytes a name may hold.
-/// A name that breaks a limit may have handed some of its labels over first.
-fn walk_name(message: &[u8], start: usize, mut label: impl FnMut(&[u8])) -> Option<usize> {
+/// It must point past the header, which holds no name. A name that breaks a
+/// limit may have handed some of its labels over first.
+fn walk_name(
+    message: &[u8],
+    start: usize,
+    mut pointers: usize,
+    mut label: impl FnMut(&[u8]),
+) -> Option<usize> {
     let mut at = start;
     // Where the name ends in the message: past its first pointer, or past its
     // final empty label where it holds no pointer.
@@ -357,7 +390,8 @@ fn walk_name(message: &[u8], start: usize, mut label: impl FnMut(&[u8])) -> Opti
             0xc0 => {
                 let low = *message.get(at + 1)?;
                 let target = usize::from(u16::from_be_bytes([byte & 0x3f, low]));
-                if target >= at {
+                pointers = pointers.checked_sub(1)?;
+                if target >= at || target < HEADER {
                     return None;
                 }
                 end.get_or_insert(at + 2);
@@ -643,6 +677,7 @@ pub(super) fn exercise(message: &[u8]) {
                     reply[HEADER..query.question_end],
                     message[HEADER..query.question_end]
                 );
+                assert_eq!(name_text(&reply, HEADER).unwrap().0, name);
             }
             // The message as an answer to itself, whatever its flags say.
             let reply = truncated(&query, message);
@@ -809,33 +844,127 @@ mod tests {
 
     #[test]
     fn a_pointer_must_point_backwards() {
-        // A name made of one pointer to itself, then to just past itself.
-        for target in [HEADER as u16, HEADER as u16 + 1] {
+        // A name made of one pointer to itself, then to just past itself, where
+        // an empty name stands.
+        let question = query("example.com");
+        let start = question.len();
+        for target in [start, start + 2] {
+            let mut message = question.clone();
+            message.extend_from_slice(&(0xc000 | u16::try_from(target).unwrap()).to_be_bytes());
+            message.push(0);
+            assert_eq!(skip_name(&message, start), None, "a pointer to {target}");
+        }
+        // A pointer cut short.
+        let mut message = question;
+        message.push(0xc0);
+        assert_eq!(skip_name(&message, start), None);
+    }
+
+    #[test]
+    fn a_questions_name_holds_no_pointer() {
+        // A label and a pointer into it, whose bytes read as a name of their
+        // own, and one whose bytes read on past the question's end.
+        for label in [&[1, b'b', 0][..], &[1, b'b', 7]] {
             let mut message = vec![0x12, 0x34, RD, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-            message.extend_from_slice(&(0xc000 | target).to_be_bytes());
-            message.extend_from_slice(&[0, 1, 0, 1, 0]);
+            message.push(u8::try_from(label.len()).unwrap());
+            message.extend_from_slice(label);
+            message.extend_from_slice(&[0xc0, 13, 0, 1, 0, 1]);
+            message.extend_from_slice(&[0; 8]);
+            assert!(name_text(&message, HEADER).is_some(), "a name otherwise");
             assert_eq!(
                 read_query(&message).unwrap_err(),
                 Refusal::Answer(Rcode::FormatError),
-                "a pointer to {target}",
+                "{label:?}",
             );
         }
-        // A pointer cut short.
-        let mut message = query("example.com");
-        message.truncate(HEADER);
-        message.push(0xc0);
-        assert!(read_query(&message).is_err());
     }
 
     #[test]
     fn a_pointer_ends_the_name_where_it_stands() {
-        // The question's name points back into the header's bytes, which read
-        // as the empty name: a query no resolver sends, and one that reads.
-        // Byte 7 of the header is a count's low byte, here zero.
-        let mut message = vec![0x12, 0x34, RD, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-        message.extend_from_slice(&[0xc0, 7, 0, 1, 0, 1]);
-        let read = read_query(&message).expect("a name ending at a pointer");
-        assert_eq!(read.question_end, message.len());
+        // The bytes after the pointer are no part of the name it ends.
+        let mut message = query("example.com");
+        let start = message.len();
+        message.extend_from_slice(&[0xc0, 12, 3, b'n', b'o', b't']);
+        assert_eq!(skip_name(&message, start), Some(start + 2));
+    }
+
+    #[test]
+    fn a_pointer_into_the_header_is_refused() {
+        // Most of the header's bytes are zero here, and each of those would
+        // read as the empty name.
+        let mut message = query("example.com");
+        let start = message.len();
+        message.extend_from_slice(&[0xc0, 0]);
+        for target in 0..u8::try_from(HEADER).unwrap() {
+            message[start + 1] = target;
+            assert_eq!(skip_name(&message, start), None, "byte {target}");
+        }
+    }
+
+    /// `message` with a run of `pointers` pointers appended, the first to
+    /// `base` and each further one to the one before it, and where the last
+    /// of them stands.
+    fn with_pointers(mut message: Vec<u8>, base: usize, pointers: usize) -> (Vec<u8>, usize) {
+        let mut last = base;
+        for _ in 0..pointers {
+            let at = message.len();
+            message.extend_from_slice(&(0xc000 | u16::try_from(last).unwrap()).to_be_bytes());
+            last = at;
+        }
+        (message, last)
+    }
+
+    #[test]
+    fn a_name_is_read_through_as_many_pointers_as_a_name_has_labels() {
+        assert_eq!(MAX_POINTERS, 127);
+        let (message, last) = with_pointers(query("example.com"), HEADER, MAX_POINTERS);
+        assert_eq!(
+            name_text(&message, last),
+            Some(("example.com".to_string(), last + 2))
+        );
+        let (message, last) = with_pointers(query("example.com"), HEADER, MAX_POINTERS + 1);
+        assert_eq!(name_text(&message, last), None);
+
+        // The longest name, each of its labels but the first reached by a
+        // pointer and the first by one more, takes every one of them.
+        let mut message = vec![0; HEADER];
+        let mut next = message.len();
+        message.push(0);
+        for _ in 0..MAX_POINTERS {
+            let at = message.len();
+            message.extend_from_slice(&[1, b'a']);
+            // The last label is ended by the root's own byte.
+            match next {
+                HEADER => message.push(0),
+                _ => message
+                    .extend_from_slice(&(0xc000 | u16::try_from(next).unwrap()).to_be_bytes()),
+            }
+            next = at;
+        }
+        let start = message.len();
+        message.extend_from_slice(&(0xc000 | u16::try_from(next).unwrap()).to_be_bytes());
+        let (text, end) = name_text(&message, start).expect("the longest name");
+        assert_eq!(text, vec!["a"; MAX_POINTERS].join("."));
+        assert_eq!(text.len(), MAX_HOST_NAME);
+        assert_eq!(end, message.len());
+    }
+
+    #[test]
+    fn a_record_naming_a_longer_run_of_pointers_ends_the_search_for_an_opt_record() {
+        // A query whose additional section holds a run of pointers in one
+        // record's data, a record that names the run's end, and an OPT record.
+        let naming = |pointers: usize| {
+            let mut message = query("example.com");
+            message[11] = 2;
+            message.extend_from_slice(&[0, 0, 99, 0, 1, 0, 0, 0, 0]);
+            message.extend_from_slice(&u16::try_from(2 * pointers).unwrap().to_be_bytes());
+            let (mut message, last) = with_pointers(message, HEADER, pointers);
+            message.extend_from_slice(&(0xc000 | u16::try_from(last).unwrap()).to_be_bytes());
+            message.extend_from_slice(&[0, 99, 0, 1, 0, 0, 0, 0, 0, 0]);
+            with_opt(message)
+        };
+        assert!(read_query(&naming(MAX_POINTERS - 1)).unwrap().has_opt());
+        assert!(!read_query(&naming(MAX_POINTERS)).unwrap().has_opt());
     }
 
     #[test]

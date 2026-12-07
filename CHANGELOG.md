@@ -292,6 +292,13 @@ consumer upgrading can skip it.
   method and a path with no version, which Python's `http.server` and waitress
   read; a `GET` of any other word, which `http.server` reads; and a line with
   words behind its version, which Perl's `HTTP::Daemon` reads.
+- The network stack's nameserver reads a DNS name through at most 127
+  compression pointers, one for each label of the longest name, and refuses a
+  pointer into a message's header, or any in the name a query asks about. A
+  query or an answer whose records all name one long run of pointers took the
+  thread that carries the sandbox's traffic time that grew with the square of
+  the message's length: up to 0.3 ms for a 4 KiB query, and 160 ms for a 64 KiB
+  answer.
 
 ### Added
 
