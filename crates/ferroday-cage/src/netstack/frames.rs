@@ -2,12 +2,13 @@
 //! Each frame goes from the guest's hardware address to the gateway's, and
 //! each transport is checksummed for the addresses it travels between.
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::wire::{
     EthernetAddress, EthernetFrame, EthernetProtocol, EthernetRepr, IpEndpoint, IpProtocol,
-    Ipv4Packet, Ipv4Repr, UdpPacket, UdpRepr,
+    Ipv4Packet, Ipv4Repr, Ipv6Packet, Ipv6Repr, TcpControl, TcpPacket, TcpRepr, TcpSeqNumber,
+    UdpPacket, UdpRepr,
 };
 
 use super::plan::{GATEWAY_MAC, GUEST_MAC};
@@ -55,6 +56,42 @@ pub(super) fn ipv4(
     ethernet(EthernetProtocol::Ipv4, &packet)
 }
 
+/// An IPv6 packet carrying `transport`, a segment, datagram or message
+/// already checksummed for these addresses, at `hop_limit`, and behind a
+/// hop-by-hop options header when `hop_by_hop` is set.
+pub(super) fn ipv6(
+    src: Ipv6Addr,
+    dst: Ipv6Addr,
+    protocol: IpProtocol,
+    hop_limit: u8,
+    hop_by_hop: bool,
+    transport: &[u8],
+) -> Vec<u8> {
+    // Next header the transport's, a length of zero (eight bytes in all), and
+    // one PadN option filling the rest.
+    let options = match hop_by_hop {
+        true => vec![u8::from(protocol), 0, 1, 4, 0, 0, 0, 0],
+        false => Vec::new(),
+    };
+    let repr = Ipv6Repr {
+        src_addr: src,
+        dst_addr: dst,
+        next_header: match hop_by_hop {
+            true => IpProtocol::HopByHop,
+            false => protocol,
+        },
+        payload_len: options.len() + transport.len(),
+        hop_limit,
+    };
+    let mut packet = vec![0u8; repr.buffer_len() + repr.payload_len];
+    let mut ip = Ipv6Packet::new_unchecked(&mut packet);
+    repr.emit(&mut ip);
+    let payload = ip.payload_mut();
+    payload[..options.len()].copy_from_slice(&options);
+    payload[options.len()..].copy_from_slice(transport);
+    ethernet(EthernetProtocol::Ipv6, &packet)
+}
+
 /// A UDP datagram from `src` to `dst`, checksummed for their addresses.
 pub(super) fn datagram(src: IpEndpoint, dst: IpEndpoint, payload: &[u8]) -> Vec<u8> {
     let repr = UdpRepr {
@@ -71,4 +108,38 @@ pub(super) fn datagram(src: IpEndpoint, dst: IpEndpoint, payload: &[u8]) -> Vec<
         &ChecksumCapabilities::default(),
     );
     bytes
+}
+
+/// A TCP segment from `src` to `dst` in the guest's window, checksummed for
+/// their addresses.
+pub(super) fn segment(
+    src: IpEndpoint,
+    dst: IpEndpoint,
+    control: TcpControl,
+    seq: u32,
+    ack: Option<u32>,
+    payload: &[u8],
+) -> Vec<u8> {
+    let repr = TcpRepr {
+        src_port: src.port,
+        dst_port: dst.port,
+        control,
+        seq_number: TcpSeqNumber(i32::from_ne_bytes(seq.to_ne_bytes())),
+        ack_number: ack.map(|ack| TcpSeqNumber(i32::from_ne_bytes(ack.to_ne_bytes()))),
+        window_len: GUEST_WINDOW,
+        window_scale: None,
+        max_seg_size: None,
+        sack_permitted: false,
+        sack_ranges: [None, None, None],
+        timestamp: None,
+        payload,
+    };
+    let mut segment = vec![0u8; repr.buffer_len()];
+    repr.emit(
+        &mut TcpPacket::new_unchecked(&mut segment),
+        &src.addr,
+        &dst.addr,
+        &ChecksumCapabilities::default(),
+    );
+    segment
 }

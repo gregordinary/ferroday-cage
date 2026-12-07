@@ -27,13 +27,12 @@ use rustix::net::{AddressFamily, SocketType};
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::wire::{
     ArpOperation, ArpPacket, ArpRepr, EthernetFrame, EthernetProtocol, Icmpv6Message, Icmpv6Packet,
-    Icmpv6Repr, IpProtocol, Ipv4Packet, Ipv6Packet, Ipv6Repr, NdiscRepr, TcpControl, TcpPacket,
-    TcpRepr, TcpSeqNumber, UdpPacket,
+    Icmpv6Repr, IpProtocol, Ipv4Packet, Ipv6Packet, NdiscRepr, TcpControl, TcpPacket, UdpPacket,
 };
 use std::net::{Ipv6Addr as StdIpv6Addr, SocketAddr as StdSocketAddr, TcpListener, UdpSocket};
 
 use super::super::builder::fixture::ruled;
-use super::super::frames::{GUEST, GUEST_WINDOW, datagram, ethernet, ipv4};
+use super::super::frames::{GUEST, GUEST_WINDOW, datagram, ethernet, ipv4, ipv6, segment};
 use super::super::plan::{GUEST_MAC, Publication};
 use super::super::policy::Hold;
 use super::super::{PumpExit, listen};
@@ -83,26 +82,13 @@ fn tcp_v4(
     ack: Option<u32>,
     payload: &[u8],
 ) -> Vec<u8> {
-    let repr = TcpRepr {
-        src_port,
-        dst_port,
+    let segment = segment(
+        IpEndpoint::new(src.into(), src_port),
+        IpEndpoint::new(dst.into(), dst_port),
         control,
-        seq_number: TcpSeqNumber(i32::from_ne_bytes(seq.to_ne_bytes())),
-        ack_number: ack.map(|ack| TcpSeqNumber(i32::from_ne_bytes(ack.to_ne_bytes()))),
-        window_len: GUEST_WINDOW,
-        window_scale: None,
-        max_seg_size: None,
-        sack_permitted: false,
-        sack_ranges: [None, None, None],
-        timestamp: None,
+        seq,
+        ack,
         payload,
-    };
-    let mut segment = vec![0u8; repr.buffer_len()];
-    repr.emit(
-        &mut TcpPacket::new_unchecked(&mut segment),
-        &src.into(),
-        &dst.into(),
-        &ChecksumCapabilities::default(),
     );
     ipv4(src, dst, IpProtocol::Tcp, &segment)
 }

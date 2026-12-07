@@ -22,29 +22,7 @@ fn udp_v6(
         IpEndpoint::new(dst.into(), port),
         payload,
     );
-    // Next header UDP, a length of zero (eight bytes in all), and one PadN
-    // option filling the rest.
-    let options: &[u8] = match hop_by_hop {
-        true => &[17, 0, 1, 4, 0, 0, 0, 0],
-        false => &[],
-    };
-    let repr = Ipv6Repr {
-        src_addr: src,
-        dst_addr: dst,
-        next_header: match hop_by_hop {
-            true => IpProtocol::HopByHop,
-            false => IpProtocol::Udp,
-        },
-        payload_len: options.len() + udp.len(),
-        hop_limit: 64,
-    };
-    let mut packet = vec![0u8; repr.buffer_len() + options.len() + udp.len()];
-    let mut ip = Ipv6Packet::new_unchecked(&mut packet);
-    repr.emit(&mut ip);
-    let payload = ip.payload_mut();
-    payload[..options.len()].copy_from_slice(options);
-    payload[options.len()..].copy_from_slice(&udp);
-    ethernet(EthernetProtocol::Ipv6, &packet)
+    ipv6(src, dst, IpProtocol::Udp, 64, hop_by_hop, &udp)
 }
 
 #[test]
@@ -158,18 +136,7 @@ fn solicit(target: StdIpv6Addr) -> Vec<u8> {
         &mut Icmpv6Packet::new_unchecked(&mut icmp),
         &ChecksumCapabilities::default(),
     );
-    let repr = Ipv6Repr {
-        src_addr: guest,
-        dst_addr: group,
-        next_header: IpProtocol::Icmpv6,
-        payload_len: icmp.len(),
-        hop_limit: 255,
-    };
-    let mut packet = vec![0u8; repr.buffer_len() + icmp.len()];
-    let mut ip = Ipv6Packet::new_unchecked(&mut packet);
-    repr.emit(&mut ip);
-    ip.payload_mut().copy_from_slice(&icmp);
-    ethernet(EthernetProtocol::Ipv6, &packet)
+    ipv6(guest, group, IpProtocol::Icmpv6, 255, false, &icmp)
 }
 
 /// Whether the stack advertises `target` to the guest within `within`.
