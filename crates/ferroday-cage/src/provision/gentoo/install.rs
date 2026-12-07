@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
+use std::ops::RangeInclusive;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 
@@ -294,101 +295,13 @@ impl Gentoo {
         let rooted = Rooted::open(root)
             .and_then(|rooted| rooted.over(below.as_ref()))
             .map_err(GentooError::at("opening the root", root))?;
-        // The merge ordinal continues the root's own sequence, and for a
-        // layered build that sequence is the base's: an increment that started
-        // again at one would give two packages the same ordinal, and the
-        // database could no longer say which was merged first. Portage
-        // continues from the greater of its counter file and every ordinal its
-        // database records, so a counter file removed or rolled back does not
-        // reissue one, and so does this.
-        let mut counter = vdb::counter_of(root, &rooted)?;
-        if let (Some(base), Some(below)) = (over, &below) {
-            counter = counter.max(vdb::counter_of(base, below)?);
-        }
-        counter = counter.max(installed.last_counter());
+        let ordinals = wave_ordinals(root, over, &rooted, below.as_ref(), &installed, &plan)?;
         // What every package merged here must be built for: the targets the
         // root's own packages were built for. A root whose database states none
         // takes the first package's, which is what its database states once
         // that package is registered.
         let mut targets = installed.targets();
-        // Every ordinal the wave stamps, settled before anything is merged. The
-        // counter is read out of a root this crate does not own, so it can
-        // stand anywhere, and a wave that ran out of ordinals part way would
-        // leave a root holding half of what was asked for.
-        let Some(last) = counter.checked_add(plan.packages.len() as u64) else {
-            return Err(GentooError::database(
-                root,
-                format!(
-                    "its merge counter stands at {counter}, and {} more merges would carry it \
-                     past the largest value it can hold",
-                    plan.packages.len(),
-                ),
-            )
-            .into());
-        };
-        // The cache pass, before anything is fetched: the paths a merge will
-        // read, and which of them are not there yet.
-        //
-        // This flow is the layer's own rather than `cache::acquire`'s, which
-        // checks each entry before announcing and fetching what is missing.
-        // Here the check is the merge's: a container is held to the targets
-        // the root's packages were built for, which the wave settles as it
-        // goes, so it is verified as it is merged, and one that does not
-        // verify there is fetched again. Nothing is announced,
-        // since this layer has no download event. Each entry's directory is
-        // resolved without following a link and held for the one use made of
-        // it, and the entry is downloaded into it and read from it, refusing a
-        // link at the entry itself. Held for the wave instead, they would be a
-        // descriptor per package, and a desktop's closure is past the soft limit
-        // of 1024 open files a process commonly starts with. So the chain is
-        // resolved again for the next use, and a link put on it meanwhile is
-        // refused there.
-        let cached: Vec<PathBuf> = plan
-            .packages
-            .iter()
-            .map(|planned| cache_entry(cache.path(), &directory, planned))
-            .collect();
-        let mut missing: Vec<(&PlannedPackage, &Path)> = Vec::new();
-        for (planned, path) in plan.packages.iter().zip(&cached) {
-            let dir = entry_dir(&cache, path)?;
-            let held = path.file_name().is_some_and(|name| {
-                rustix::fs::statat(&dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok()
-            });
-            if !held {
-                missing.push((planned, path));
-            }
-        }
-
-        // Fetched several at a time first, each from the first mirror, which is
-        // the one the walk would ask first too; what does not arrive the merge
-        // below fetches, and a container the check refuses ends the run, as the
-        // walk would once it fetched it again. A container the batch publishes has passed
-        // the check a merge holds it to, and the merge reads it again through a
-        // descriptor of its own, which is what keeps the batch's descriptors to
-        // one batch's worth, its entries' directories among them.
-        if let Some(mirror) = self.mirrors.first() {
-            let keyring = &self.keyring;
-            let targets = &targets;
-            for batch in missing.chunks(cache::BATCH) {
-                let dirs = batch
-                    .iter()
-                    .map(|(_, path)| entry_dir(&cache, path))
-                    .collect::<Result<Vec<OwnedFd>, ProvisionError>>()?;
-                let jobs: Vec<cache::Job<'_>> = batch
-                    .iter()
-                    .zip(&dirs)
-                    .map(|((planned, path), dir)| cache::Job {
-                        url: mirror_url(mirror, &format!("{directory}/{}", planned.path)),
-                        entry: package_entry(path, dir.as_fd(), planned),
-                    })
-                    .collect();
-                cache::prefetch(self.fetcher.as_mut(), &jobs, observer, |job, file| {
-                    let (planned, path) = batch[job];
-                    gpkg::Package::read(file, path, planned, targets, keyring).map(drop)
-                })
-                .map_err(|failure| failure.into_provision(ProvisionError::from))?;
-            }
-        }
+        let cached = self.cache_pass(&cache, &directory, &plan, &targets, observer)?;
 
         // A replayed plan was resolved against another root -- normally an
         // older stage3 -- so its builds are held to this one before any is
@@ -399,39 +312,14 @@ impl Gentoo {
         // first build's here rather than at its merge, so a plan naming two
         // targets is refused before anything is merged.
         if self.plan.is_some() {
-            let mut arriving = Vec::with_capacity(plan.packages.len());
-            for (planned, cached) in plan.packages.iter().zip(&cached) {
-                stop_if_cancelled(observer)?;
-                let dir = entry_dir(&cache, cached)?;
-                let entry = package_entry(cached, dir.as_fd(), planned);
-                let package = self.package(&directory, planned, entry, &targets, observer)?;
-                if targets.is_empty() {
-                    targets.insert(package.chost().to_string());
-                }
-                let files: BTreeMap<&str, &[u8]> = package.metadata_files().collect();
-                let (described, requires) =
-                    InstalledPackage::from_metadata(&planned.name, &planned.version, |name| {
-                        files.get(name).copied()
-                    })
-                    .map_err(|reason| GentooError::Container {
-                        subject: cached.display().to_string(),
-                        reason,
-                    })?;
-                arriving.push(resolve::Arriving {
-                    package: described,
-                    build_id: planned.build_id,
-                    requires,
-                });
-            }
+            let arriving =
+                self.arriving(&cache, &directory, &plan, &cached, &mut targets, observer)?;
             let refusals = resolve::admit(&installed, arriving);
             if !refusals.is_empty() {
                 return Err(refused(&refusals, observer).into());
             }
         }
 
-        // `last` is `counter` plus a non-empty plan's length, so the first
-        // ordinal does not overflow either.
-        let ordinals = counter + 1..=last;
         for ((planned, cached), ordinal) in plan.packages.iter().zip(&cached).zip(ordinals) {
             stop_if_cancelled(observer)?;
             let dir = entry_dir(&cache, cached)?;
@@ -477,6 +365,122 @@ impl Gentoo {
         Ok(())
     }
 
+    /// Where in `cache` each container of `plan` is, in the plan's order, with
+    /// those the cache does not hold yet fetched several at a time from the
+    /// first mirror. Each is held to `targets` as it arrives.
+    fn cache_pass(
+        &mut self,
+        cache: &PackageCache,
+        directory: &str,
+        plan: &Plan,
+        targets: &BTreeSet<String>,
+        observer: &mut dyn GentooObserver,
+    ) -> Result<Vec<PathBuf>, ProvisionError> {
+        // The cache pass, before anything is fetched: the paths a merge will
+        // read, and which of them are not there yet.
+        //
+        // This flow is the layer's own rather than `cache::acquire`'s, which
+        // checks each entry before announcing and fetching what is missing.
+        // Here the check is the merge's: a container is held to the targets
+        // the root's packages were built for, which the wave settles as it
+        // goes, so it is verified as it is merged, and one that does not
+        // verify there is fetched again. Nothing is announced,
+        // since this layer has no download event. Each entry's directory is
+        // resolved without following a link and held for the one use made of
+        // it, and the entry is downloaded into it and read from it, refusing a
+        // link at the entry itself. Held for the wave instead, they would be a
+        // descriptor per package, and a desktop's closure is past the soft limit
+        // of 1024 open files a process commonly starts with. So the chain is
+        // resolved again for the next use, and a link put on it meanwhile is
+        // refused there.
+        let cached: Vec<PathBuf> = plan
+            .packages
+            .iter()
+            .map(|planned| cache_entry(cache.path(), directory, planned))
+            .collect();
+        let mut missing: Vec<(&PlannedPackage, &Path)> = Vec::new();
+        for (planned, path) in plan.packages.iter().zip(&cached) {
+            let dir = entry_dir(cache, path)?;
+            let held = path.file_name().is_some_and(|name| {
+                rustix::fs::statat(&dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok()
+            });
+            if !held {
+                missing.push((planned, path));
+            }
+        }
+
+        // Fetched several at a time first, each from the first mirror, which is
+        // the one the walk would ask first too; what does not arrive the merge
+        // fetches, and a container the check refuses ends the run, as the
+        // walk would once it fetched it again. A container the batch publishes has passed
+        // the check a merge holds it to, and the merge reads it again through a
+        // descriptor of its own, which is what keeps the batch's descriptors to
+        // one batch's worth, its entries' directories among them.
+        if let Some(mirror) = self.mirrors.first() {
+            let keyring = &self.keyring;
+            for batch in missing.chunks(cache::BATCH) {
+                let dirs = batch
+                    .iter()
+                    .map(|(_, path)| entry_dir(cache, path))
+                    .collect::<Result<Vec<OwnedFd>, ProvisionError>>()?;
+                let jobs: Vec<cache::Job<'_>> = batch
+                    .iter()
+                    .zip(&dirs)
+                    .map(|((planned, path), dir)| cache::Job {
+                        url: mirror_url(mirror, &format!("{directory}/{}", planned.path)),
+                        entry: package_entry(path, dir.as_fd(), planned),
+                    })
+                    .collect();
+                cache::prefetch(self.fetcher.as_mut(), &jobs, observer, |job, file| {
+                    let (planned, path) = batch[job];
+                    gpkg::Package::read(file, path, planned, targets, keyring).map(drop)
+                })
+                .map_err(|failure| failure.into_provision(ProvisionError::from))?;
+            }
+        }
+        Ok(cached)
+    }
+
+    /// What each build a replayed `plan` names would be once merged, read from
+    /// its verified container at `cached`, for [`resolve::admit`] to hold
+    /// against the root before anything is merged. A root that states no
+    /// target takes the first build's into `targets`.
+    fn arriving(
+        &mut self,
+        cache: &PackageCache,
+        directory: &str,
+        plan: &Plan,
+        cached: &[PathBuf],
+        targets: &mut BTreeSet<String>,
+        observer: &mut dyn GentooObserver,
+    ) -> Result<Vec<resolve::Arriving>, ProvisionError> {
+        let mut arriving = Vec::with_capacity(plan.packages.len());
+        for (planned, cached) in plan.packages.iter().zip(cached) {
+            stop_if_cancelled(observer)?;
+            let dir = entry_dir(cache, cached)?;
+            let entry = package_entry(cached, dir.as_fd(), planned);
+            let package = self.package(directory, planned, entry, targets, observer)?;
+            if targets.is_empty() {
+                targets.insert(package.chost().to_string());
+            }
+            let files: BTreeMap<&str, &[u8]> = package.metadata_files().collect();
+            let (described, requires) =
+                InstalledPackage::from_metadata(&planned.name, &planned.version, |name| {
+                    files.get(name).copied()
+                })
+                .map_err(|reason| GentooError::Container {
+                    subject: cached.display().to_string(),
+                    reason,
+                })?;
+            arriving.push(resolve::Arriving {
+                package: described,
+                build_id: planned.build_id,
+                requires,
+            });
+        }
+        Ok(arriving)
+    }
+
     /// The verified container `planned` names: the one the cache holds at
     /// `entry`, or the one the mirrors publish under `directory`, downloaded
     /// into the cache there. It is held to `targets`, the `CHOST`s the root's
@@ -500,6 +504,49 @@ impl Gentoo {
             |file, _| gpkg::Package::read(file, cached, planned, targets, keyring),
         )
     }
+}
+
+/// The ordinals an install wave stamps, one for each package of `plan`,
+/// continuing the merge counter of `root`, and of the base it is staged `over`
+/// where there is one. `plan` holds at least one package.
+fn wave_ordinals(
+    root: &Path,
+    over: Option<&Path>,
+    rooted: &Rooted,
+    below: Option<&Rooted>,
+    installed: &Installed,
+    plan: &Plan,
+) -> Result<RangeInclusive<u64>, ProvisionError> {
+    // The merge ordinal continues the root's own sequence, and for a
+    // layered build that sequence is the base's: an increment that started
+    // again at one would give two packages the same ordinal, and the
+    // database could no longer say which was merged first. Portage
+    // continues from the greater of its counter file and every ordinal its
+    // database records, so a counter file removed or rolled back does not
+    // reissue one, and so does this.
+    let mut counter = vdb::counter_of(root, rooted)?;
+    if let (Some(base), Some(below)) = (over, below) {
+        counter = counter.max(vdb::counter_of(base, below)?);
+    }
+    counter = counter.max(installed.last_counter());
+    // Every ordinal the wave stamps, settled before anything is merged. The
+    // counter is read out of a root this crate does not own, so it can
+    // stand anywhere, and a wave that ran out of ordinals part way would
+    // leave a root holding half of what was asked for.
+    let Some(last) = counter.checked_add(plan.packages.len() as u64) else {
+        return Err(GentooError::database(
+            root,
+            format!(
+                "its merge counter stands at {counter}, and {} more merges would carry it \
+                 past the largest value it can hold",
+                plan.packages.len(),
+            ),
+        )
+        .into());
+    };
+    // `last` is `counter` plus a non-empty plan's length, so the first
+    // ordinal does not overflow either.
+    Ok(counter + 1..=last)
 }
 
 /// The cache entry a binary package fills, bounded by the length the index
