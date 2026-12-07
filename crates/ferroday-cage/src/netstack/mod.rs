@@ -466,6 +466,14 @@ impl NetStack {
             crate::mechanism::probe_landlock_abi,
         )?;
 
+        // Refuse a sandbox that shares the caller's namespace: attaching
+        // would create a tap on the host network, which is never what a
+        // caller means. Nothing is listened on for one, since a listener opens
+        // a port to the host's network, however briefly.
+        if pending.network() == crate::Network::Host {
+            return Err(NetStackError::SharedNamespace);
+        }
+
         // The published ports first, since a host address already in use is the
         // failure a caller is likeliest to meet, and it is better met before a
         // tap exists to be torn down again.
@@ -477,12 +485,6 @@ impl NetStack {
             .collect::<Result<Vec<_>, _>>()?;
         let published = listeners.iter().map(|listener| listener.bound).collect();
 
-        // Refuse a sandbox that shares the caller's namespace: attaching
-        // would create a tap on the host network, which is never what a
-        // caller means.
-        if pending.network() == crate::Network::Host {
-            return Err(NetStackError::SharedNamespace);
-        }
         let namespaces =
             pending
                 .namespaces()

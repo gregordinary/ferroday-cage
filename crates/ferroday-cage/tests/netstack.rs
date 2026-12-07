@@ -77,6 +77,16 @@ fn attach_refuses_a_host_network_sandbox() {
         .attach(&pending)
         .expect_err("a shared namespace is refused");
     assert!(matches!(err, NetStackError::SharedNamespace), "{err}");
+    // Refused before a published port is listened on: one that cannot be, since
+    // something else listens there, is not what refuses it.
+    let taken = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a listener binds");
+    let err = NetStack::builder()
+        .publish(taken.local_addr().expect("an address"), 80)
+        .build()
+        .expect("a valid stack configuration")
+        .attach(&pending)
+        .expect_err("a shared namespace is refused");
+    assert!(matches!(err, NetStackError::SharedNamespace), "{err}");
     drop(pending);
 }
 

@@ -1213,6 +1213,9 @@ consumer upgrading can skip it.
 - A query over TCP whose upstream answers with a length of zero is answered with
   SERVFAIL at once, rather than after five seconds where the upstream holds the
   connection open.
+- `NetStack::attach` refuses a sandbox that shares the host's network namespace
+  before it listens on a published port, which it opened and closed again, and
+  as `NetStackError::SharedNamespace` even where the port is already taken.
 
 ### Internal
 
