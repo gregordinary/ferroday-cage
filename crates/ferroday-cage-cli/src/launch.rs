@@ -713,6 +713,29 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_holds_a_restricted_profile_to_what_it_may_configure() {
+        // A launch loads a --restricted-profile as restricted: a setting the
+        // restricted policy refuses, or a network stack's, refuses the launch,
+        // where the same profile under --profile composes.
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-restricted-launch");
+        let profile = dir.join("profile.toml");
+        let path = profile.to_str().expect("a UTF-8 scratch path");
+        let prepared = |args: &[&str]| Launch::prepare(*run_options(args)).is_ok();
+        for table in [
+            "[hardening]\nkeep-caps = [\"dac-override\"]\n",
+            "[netstack]\nallow = [\"example.com:443\"]\n",
+        ] {
+            std::fs::write(
+                &profile,
+                format!("rootfs = \"/tmp\"\ncommand = \"/bin/true\"\n{table}"),
+            )
+            .expect("the profile is written");
+            assert!(!prepared(&["--restricted-profile", path]), "{table}");
+            assert!(prepared(&["--profile", path]), "{table}");
+        }
+    }
+
+    #[test]
     fn a_command_on_the_command_line_replaces_the_profiles_as_a_unit() {
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-profile-command");
         let profile = dir.join("profile.toml");
