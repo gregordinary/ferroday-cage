@@ -624,7 +624,7 @@ and two readings of the table could disagree on which names a policy accepts, \
 so a name a flag takes would be one a profile refuses."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/hardening.rs"
+path = "crates/ferroday-cage/src/hardening/seccomp.rs"
 count = 1
 why = "The answer."
 

@@ -63,10 +63,10 @@ use syscalls::Sysno;
 
 use super::capability::Capability;
 use super::landlock::{FsAccess, LandlockScope, NetAccess};
-use super::{
-    CapabilityPosture, Grant, NetGrant, Request, SeccompAction, SeccompArg, SeccompArgLen,
-    SeccompCompare, SeccompPolicy, SeccompRules,
+use super::seccomp::{
+    SeccompAction, SeccompArg, SeccompArgLen, SeccompCompare, SeccompPolicy, SeccompRules,
 };
+use super::{CapabilityPosture, Grant, NetGrant, Request};
 use crate::mechanism::seccomp::EPERM;
 
 /// The profile form of a hardening request: the `[hardening]` table.
@@ -658,7 +658,7 @@ fn resolve_syscall(name: &str) -> Result<i64, String> {
 /// Resolves an errno name, such as `ENOSYS`, to its number, in any letter
 /// case. A profile names an errno and does not number one.
 fn resolve_errno(name: &str) -> Result<u16, String> {
-    super::errno_named(name).ok_or_else(|| format!("unknown errno {name:?}"))
+    super::seccomp::errno_named(name).ok_or_else(|| format!("unknown errno {name:?}"))
 }
 
 /// Names one errno, for serialization.
