@@ -133,6 +133,42 @@ impl<'a> Stanza<'a> {
             .map(|(_, value)| value.unfolded())
     }
 
+    /// Reads a required field of a plan document, naming the stanza, `at`, it
+    /// was missing from.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the document where the field is absent or empty.
+    pub(crate) fn required(&self, field: &str, at: &str) -> Result<String, Refused> {
+        match self.get(field) {
+            Some(value) if !value.is_empty() => Ok(value.into_owned()),
+            Some(_) => Err(Refused(format!("{at} has an empty {field} field"))),
+            None => Err(Refused(format!("{at} has no {field} field"))),
+        }
+    }
+
+    /// Reads an optional numeric field of a plan document, absent giving no
+    /// value, naming the stanza, `at`, a malformed one was found in.
+    ///
+    /// A value that is not a number refuses the document rather than reading as
+    /// absent. Reading it as absent would drop it on the way out, and a document
+    /// that came back missing a line it was given is the one failure the carried
+    /// fields exist to prevent.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the document where the field is present and is not a number of
+    /// type `T` as [`number`] reads one.
+    pub(crate) fn number<T: std::str::FromStr + fmt::Display>(
+        &self,
+        field: &str,
+        at: &str,
+    ) -> Result<Option<T>, Refused> {
+        self.get(field)
+            .map(|value| number(&value, field, at))
+            .transpose()
+    }
+
     /// The values of `keys`, each as [`get`](Self::get) answers it, from one
     /// walk of the stanza.
     ///
@@ -293,58 +329,17 @@ pub(crate) fn carried(stanza: &Stanza<'_>, known: &[&str]) -> Carried {
         .collect()
 }
 
-/// Splits a plan document's stanzas into its header and the stanzas after it,
-/// holding the header to `format`.
+/// Why a plan document is refused: one a reader cannot take, or a plan a
+/// writer cannot write as one.
 ///
-/// Every layer's plan opens with a header stanza whose `Format` names the
-/// document's format and its version, and a reader reads only the one it was
-/// written for: a document of another format, or of a later version of this
-/// one, is refused rather than read as far as its fields happen to overlap.
-///
-/// # Errors
-///
-/// Returns the reason where the document holds no stanza, where its first
-/// states no `Format`, or where the format is not `format`. Each layer wraps it
-/// in its own document failure, as [`required`]'s.
-pub(crate) fn header<'a>(
-    mut stanzas: Stanzas<'a>,
-    format: &str,
-) -> Result<(Stanza<'a>, Stanzas<'a>), String> {
-    let header = stanzas
-        .next()
-        .ok_or_else(|| "the document holds no stanzas".to_string())?;
-    let found = header
-        .get("Format")
-        .ok_or_else(|| "the first stanza has no Format field".to_string())?;
-    if found != format {
-        return Err(format!(
-            "the document is in format {found:?}, and this library reads {format:?}",
-        ));
-    }
-    Ok((header, stanzas))
-}
+/// The layers do not share an error type, so each reports the reason as its
+/// own plan-document failure, through the conversion
+/// [`layer_error!`](super::layer_error::layer_error) declares.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Refused(pub(crate) String);
 
-/// Reads a required field, naming where it was missing from.
-///
-/// # Errors
-///
-/// Returns the reason where the field is absent or empty. The layers do not
-/// share an error type, so each wraps the reason in its own document failure.
-pub(crate) fn required(value: Option<&str>, field: &str, at: &str) -> Result<String, String> {
-    match value {
-        Some(value) if !value.is_empty() => Ok(value.to_string()),
-        Some(_) => Err(format!("{at} has an empty {field} field")),
-        None => Err(format!("{at} has no {field} field")),
-    }
-}
-
-/// Reads an optional numeric field, absent giving no value, naming where a
-/// malformed one was found.
-///
-/// A value that is not a number refuses the document rather than reading as
-/// absent. Reading it as absent would drop it on the way out, and a document
-/// that came back missing a line it was given is the one failure the carried
-/// fields exist to prevent.
+/// Reads `value`, the value of the field `field` in the stanza `at`, as a
+/// number of type `T`.
 ///
 /// A number is read only as the writer spells one: ASCII digits with no
 /// leading zero, after a `-` for a negative value of a type that has them.
@@ -356,23 +351,49 @@ pub(crate) fn required(value: Option<&str>, field: &str, at: &str) -> Result<Str
 ///
 /// # Errors
 ///
-/// Returns the reason where the field is present and is not a number of type
-/// `T` in that spelling, one out of its range included. Each layer wraps it in
-/// its own document failure, as [`required`]'s.
-pub(crate) fn number<T: std::str::FromStr + fmt::Display>(
-    value: Option<&str>,
+/// Refuses the document where `value` is not a number of type `T` in that
+/// spelling, one out of its range included.
+fn number<T: std::str::FromStr + fmt::Display>(
+    value: &str,
     field: &str,
     at: &str,
-) -> Result<Option<T>, String> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
+) -> Result<T, Refused> {
     match value.parse::<T>() {
-        Ok(number) if number.to_string() == value => Ok(Some(number)),
-        _ => Err(format!(
+        Ok(number) if number.to_string() == value => Ok(number),
+        _ => Err(Refused(format!(
             "{at} has a {field} of {value:?}, which is not a number"
-        )),
+        ))),
     }
+}
+
+/// Splits a plan document's stanzas into its header and the stanzas after it,
+/// holding the header to `format`.
+///
+/// Every layer's plan opens with a header stanza whose `Format` names the
+/// document's format and its version, and a reader reads only the one it was
+/// written for: a document of another format, or of a later version of this
+/// one, is refused rather than read as far as its fields happen to overlap.
+///
+/// # Errors
+///
+/// Refuses the document where it holds no stanza, where its first states no
+/// `Format`, or where the format is not `format`.
+pub(crate) fn header<'a>(
+    mut stanzas: Stanzas<'a>,
+    format: &str,
+) -> Result<(Stanza<'a>, Stanzas<'a>), Refused> {
+    let header = stanzas
+        .next()
+        .ok_or_else(|| Refused("the document holds no stanzas".to_string()))?;
+    let found = header
+        .get("Format")
+        .ok_or_else(|| Refused("the first stanza has no Format field".to_string()))?;
+    if found != format {
+        return Err(Refused(format!(
+            "the document is in format {found:?}, and this library reads {format:?}",
+        )));
+    }
+    Ok((header, stanzas))
 }
 
 /// Reads a space-separated list field, absent or empty giving no entries.
@@ -493,12 +514,12 @@ impl Draft {
     ///
     /// # Errors
     ///
-    /// Returns the reason where a name or a value cannot be written and read
+    /// Refuses the plan where a name or a value cannot be written and read
     /// back as itself: a name holding a colon or whitespace, a value carrying a
     /// carriage return or one of the whitespace runs a reader would strip, a
     /// folded value with a blank continuation, or an empty value where empty is
     /// not an answer.
-    pub(crate) fn render(&self, out: &mut String) -> Result<(), String> {
+    pub(crate) fn render(&self, out: &mut String) -> Result<(), Refused> {
         for field in &self.fields {
             let name = &field.name;
             // A carried name came off a document rather than out of this crate,
@@ -510,15 +531,15 @@ impl Draft {
                     || carried.contains([':', '\n', '\r'])
                     || carried.trim_matches(SPACE) != carried)
             {
-                return Err(format!(
+                return Err(Refused(format!(
                     "the document carried a field named {carried:?}, which cannot be written \
                      back as a field name",
-                ));
+                )));
             }
             if field.value.contains('\r') {
-                return Err(format!(
+                return Err(Refused(format!(
                     "the {name} value carries a carriage return, which a document cannot carry",
-                ));
+                )));
             }
             // A field this version knows is one it composed, and none of them is
             // multi-line: a newline in one is a value the layer should have
@@ -528,9 +549,9 @@ impl Draft {
             // write it back would read a document this crate cannot re-emit,
             // which is the one thing carrying an unknown field is for.
             if matches!(name, Name::Known(_)) && field.value.contains('\n') {
-                return Err(format!(
+                return Err(Refused(format!(
                     "the {name} value spans more than one line, which a document cannot carry",
-                ));
+                )));
             }
             // A carried value the reader folded holds its continuation lines
             // joined with newlines, and is written back folded.
@@ -542,13 +563,13 @@ impl Draft {
             // is a leading space, so such a value would be folded into the
             // field above it.
             if first.trim_matches(SPACE) != first {
-                return Err(format!(
+                return Err(Refused(format!(
                     "the {name} value begins or ends with whitespace, which a reader strips, so \
                      the document would not read back as what wrote it",
-                ));
+                )));
             }
             if first.is_empty() && !field.may_be_empty {
-                return Err(format!("the {name} value is empty"));
+                return Err(Refused(format!("the {name} value is empty")));
             }
             let continuations: Vec<&str> = lines.collect();
             // A blank continuation cannot be written: a line of whitespace ends
@@ -560,10 +581,10 @@ impl Draft {
                 .iter()
                 .any(|line| line.trim_matches(SPACE).is_empty())
             {
-                return Err(format!(
+                return Err(Refused(format!(
                     "the {name} value folds onto a blank line, which ends a stanza rather than \
                      continuing a field",
-                ));
+                )));
             }
             // An empty value is written as a bare `Name:`, with no space after
             // the colon. `Name: ` would be the only line the format can produce
@@ -620,6 +641,7 @@ mod tests {
             header(parse(text), "plan 1")
                 .map(|_| ())
                 .expect_err("the document is refused")
+                .0
         };
         assert!(refusal("").contains("holds no stanzas"));
         assert!(refusal("Suite: x\n").contains("no Format field"));
@@ -703,12 +725,23 @@ Version: 1.0\r
 
     #[test]
     fn a_number_is_digits_spelled_as_the_writer_spells_them() {
-        let read = |value: &str| number::<u64>(Some(value), "Size", "the package a");
-        assert_eq!(read("0"), Ok(Some(0)));
-        assert_eq!(read("1024"), Ok(Some(1024)));
-        assert_eq!(read(&u64::MAX.to_string()), Ok(Some(u64::MAX)));
+        let read = |value: &str| number::<u64>(value, "Size", "the package a");
+        assert_eq!(read("0"), Ok(0));
+        assert_eq!(read("1024"), Ok(1024));
+        assert_eq!(read(&u64::MAX.to_string()), Ok(u64::MAX));
+        let stanza = parse(
+            "Package: a
+Size: 1024
+",
+        )
+        .next()
+        .expect("a stanza");
         assert_eq!(
-            number::<u64>(None, "Size", "the package a"),
+            stanza.number::<u64>("Size", "the package a"),
+            Ok(Some(1024))
+        );
+        assert_eq!(
+            stanza.number::<u64>("Installed-Size", "the package a"),
             Ok(None),
             "absent is no value"
         );
@@ -730,20 +763,20 @@ Version: 1.0\r
         ] {
             let reason = read(refused).expect_err(refused);
             assert_eq!(
-                reason,
+                reason.0,
                 format!("the package a has a Size of {refused:?}, which is not a number"),
             );
         }
 
         // A signed type takes the sign it can hold, and only that one.
-        let signed = |value: &str| number::<i64>(Some(value), "Index-Timestamp", "the header");
-        assert_eq!(signed("-42"), Ok(Some(-42)));
-        assert_eq!(signed(&i64::MIN.to_string()), Ok(Some(i64::MIN)));
+        let signed = |value: &str| number::<i64>(value, "Index-Timestamp", "the header");
+        assert_eq!(signed("-42"), Ok(-42));
+        assert_eq!(signed(&i64::MIN.to_string()), Ok(i64::MIN));
         assert!(signed("+42").is_err());
         assert!(signed("--42").is_err());
         // Zero has one spelling, and a negative number none with a leading
         // zero.
-        assert_eq!(signed("0"), Ok(Some(0)));
+        assert_eq!(signed("0"), Ok(0));
         for refused in ["-0", "-042", "007"] {
             assert!(signed(refused).is_err(), "{refused}");
         }

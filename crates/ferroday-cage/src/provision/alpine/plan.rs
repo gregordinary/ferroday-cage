@@ -410,7 +410,7 @@ impl Plan {
         header.put("Release", &self.release);
         header.put("Architecture", &self.architecture);
         header.put_carried(&self.carried);
-        render(&header, &mut out)?;
+        header.render(&mut out)?;
 
         for (at, index) in self.indexes.iter().enumerate() {
             let mut stanza = Draft::new();
@@ -425,7 +425,7 @@ impl Plan {
             stanza.put("Signed-By", &index.signed_by);
             stanza.put_optional("Description", index.description.as_deref());
             stanza.put_carried(&index.carried);
-            render(&stanza, &mut out)?;
+            stanza.render(&mut out)?;
         }
 
         for package in &self.packages {
@@ -459,7 +459,7 @@ impl Plan {
             );
             stanza.put_optional("Origin", package.origin.as_deref());
             stanza.put_carried(&package.carried);
-            render(&stanza, &mut out)?;
+            stanza.render(&mut out)?;
         }
         Ok(out)
     }
@@ -488,11 +488,10 @@ impl Plan {
     /// fetched and cached under, the identity is what the package is bound by,
     /// and the architecture is recorded in the root's installed database.
     pub fn parse_document(text: &str) -> Result<Plan, AlpineError> {
-        let (header, rest) =
-            document::header(document::parse(text), FORMAT).map_err(AlpineError::plan_document)?;
+        let (header, rest) = document::header(document::parse(text), FORMAT)?;
         let mut plan = Plan {
-            release: required(header.get("Release"), "Release", "the header")?,
-            architecture: required(header.get("Architecture"), "Architecture", "the header")?,
+            release: header.required("Release", "the header")?,
+            architecture: header.required("Architecture", "the header")?,
             packages: Vec::new(),
             indexes: Vec::new(),
             carried: document::carried(&header, HEADER_FIELDS),
@@ -502,9 +501,11 @@ impl Plan {
             if let Some(name) = stanza.get("Package") {
                 // Quoted until `unaddressable` below has admitted the name.
                 let at_package = format!("the package {name:?}");
-                let at = number::<usize>(stanza.get("Index"), "Index", &at_package)?.ok_or_else(
-                    || AlpineError::plan_document(format!("{at_package} names no index")),
-                )?;
+                let at = stanza
+                    .number::<usize>("Index", &at_package)?
+                    .ok_or_else(|| {
+                        AlpineError::plan_document(format!("{at_package} names no index"))
+                    })?;
                 if at >= plan.indexes.len() {
                     return Err(AlpineError::plan_document(format!(
                         "{at_package} names index {at}, which the document does not carry — \
@@ -513,24 +514,12 @@ impl Plan {
                 }
                 let package = PlannedPackage {
                     name: name.to_string(),
-                    version: required(stanza.get("Version"), "Version", &at_package)?,
-                    architecture: required(
-                        stanza.get("Architecture"),
-                        "Architecture",
-                        &at_package,
-                    )?,
-                    control_identity: required(
-                        stanza.get("Control-Identity"),
-                        "Control-Identity",
-                        &at_package,
-                    )?,
+                    version: stanza.required("Version", &at_package)?,
+                    architecture: stanza.required("Architecture", &at_package)?,
+                    control_identity: stanza.required("Control-Identity", &at_package)?,
                     index: at,
-                    size: number(stanza.get("Size"), "Size", &at_package)?,
-                    installed_size: number(
-                        stanza.get("Installed-Size"),
-                        "Installed-Size",
-                        &at_package,
-                    )?,
+                    size: stanza.number("Size", &at_package)?,
+                    installed_size: stanza.number("Installed-Size", &at_package)?,
                     origin: stanza.get("Origin").map(Cow::into_owned),
                     carried: document::carried(&stanza, PACKAGE_FIELDS),
                 };
@@ -562,11 +551,11 @@ impl Plan {
             }
             let at_index = format!("index {expected}");
             plan.indexes.push(ResolvedIndex {
-                mirror: required(stanza.get("Mirror"), "Mirror", &at_index)?,
-                release: required(stanza.get("Release"), "Release", &at_index)?,
+                mirror: stanza.required("Mirror", &at_index)?,
+                release: stanza.required("Release", &at_index)?,
                 component: stanza.get("Component").map(Cow::into_owned),
                 sha256: {
-                    let value = required(stanza.get("SHA256"), "SHA256", &at_index)?;
+                    let value = stanza.required("SHA256", &at_index)?;
                     Digest::new(Algorithm::Sha256, &value).ok_or_else(|| {
                         AlpineError::plan_document(format!(
                             "{at_index} states the SHA256 {value:?}, which is not a SHA-256 \
@@ -574,7 +563,7 @@ impl Plan {
                         ))
                     })?
                 },
-                signed_by: required(stanza.get("Signed-By"), "Signed-By", &at_index)?,
+                signed_by: stanza.required("Signed-By", &at_index)?,
                 description: stanza.get("Description").map(Cow::into_owned),
                 carried: document::carried(&stanza, INDEX_FIELDS),
             });
@@ -651,30 +640,6 @@ impl PlannedPackage {
             carried: Carried::new(),
         }
     }
-}
-
-/// Writes one stanza, reporting a refusal as this layer's document failure.
-///
-/// The rule is [`Draft::render`]'s and is shared with every other layer; only
-/// whose document the refusal is about belongs here.
-fn render(stanza: &Draft, out: &mut String) -> Result<(), AlpineError> {
-    stanza.render(out).map_err(AlpineError::plan_document)
-}
-
-/// Reads a required field, reporting a refusal the same way.
-fn required(value: Option<Cow<'_, str>>, field: &str, at: &str) -> Result<String, AlpineError> {
-    document::required(value.as_deref(), field, at).map_err(AlpineError::plan_document)
-}
-
-/// Reads an optional numeric field, reporting a refusal the same way.
-///
-/// The rule is [`document::number`]'s.
-fn number<T: std::str::FromStr + std::fmt::Display>(
-    value: Option<Cow<'_, str>>,
-    field: &str,
-    at: &str,
-) -> Result<Option<T>, AlpineError> {
-    document::number(value.as_deref(), field, at).map_err(AlpineError::plan_document)
 }
 
 #[cfg(test)]

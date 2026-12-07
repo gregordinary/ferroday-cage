@@ -42,8 +42,6 @@
 //! The order is deterministic, so two renderings of one plan are byte-identical
 //! and a plan that changes shows the change as a diff.
 
-use std::borrow::Cow;
-
 use super::error::GentooError;
 use super::index::{self, Record};
 use super::{atom, version};
@@ -335,7 +333,7 @@ impl Plan {
             self.index_timestamp.map(|at| at.to_string()).as_deref(),
         );
         header.put_carried(&self.carried);
-        render(&header, &mut out)?;
+        header.render(&mut out)?;
 
         for package in &self.packages {
             let mut stanza = Draft::new();
@@ -360,7 +358,7 @@ impl Plan {
             stanza.put_optional("Pdepend", non_empty(&package.pdepend));
             stanza.put("Build-Time", &package.build_time.to_string());
             stanza.put_carried(&package.carried);
-            render(&stanza, &mut out)?;
+            stanza.render(&mut out)?;
         }
         Ok(out)
     }
@@ -385,20 +383,15 @@ impl Plan {
     /// document is the only thing behind a plan read this way, so the shape an
     /// index would have guaranteed is checked here.
     pub fn parse_document(text: &str) -> Result<Plan, GentooError> {
-        let (header, rest) =
-            document::header(document::parse(text), FORMAT).map_err(GentooError::plan_document)?;
+        let (header, rest) = document::header(document::parse(text), FORMAT)?;
         let mut plan = Plan {
-            architecture: required(header.get("Architecture"), "Architecture", "the header")?,
-            binhost: required(header.get("Binhost"), "Binhost", "the header")?,
+            architecture: header.required("Architecture", "the header")?,
+            binhost: header.required("Binhost", "the header")?,
             // Signed, as the index's own `generated` it records is. The field
             // is provenance and nothing rests on it, so whatever value a plan
             // states reads back as itself rather than refusing the whole
             // document over a line no decision consults.
-            index_timestamp: number::<i64>(
-                header.get("Index-Timestamp"),
-                "Index-Timestamp",
-                "the header",
-            )?,
+            index_timestamp: header.number::<i64>("Index-Timestamp", "the header")?,
             packages: Vec::new(),
             carried: document::carried(&header, HEADER_FIELDS),
         };
@@ -410,23 +403,23 @@ impl Plan {
             let at = format!("the package {name:?}");
             let package = PlannedPackage {
                 name: name.to_string(),
-                version: required(stanza.get("Version"), "Version", &at)?,
-                build_id: number::<u64>(stanza.get("Build-Id"), "Build-Id", &at)?.ok_or_else(
-                    || GentooError::plan_document(format!("{at} states no Build-Id")),
-                )?,
-                path: required(stanza.get("Path"), "Path", &at)?,
-                size: number::<u64>(stanza.get("Size"), "Size", &at)?
+                version: stanza.required("Version", &at)?,
+                build_id: stanza.number::<u64>("Build-Id", &at)?.ok_or_else(|| {
+                    GentooError::plan_document(format!("{at} states no Build-Id"))
+                })?,
+                path: stanza.required("Path", &at)?,
+                size: stanza
+                    .number::<u64>("Size", &at)?
                     .ok_or_else(|| GentooError::plan_document(format!("{at} states no Size")))?,
-                md5: required(stanza.get("MD5"), "MD5", &at)?,
-                slot: required(stanza.get("Slot"), "Slot", &at)?,
+                md5: stanza.required("MD5", &at)?,
+                slot: stanza.required("Slot", &at)?,
                 use_flags: stanza.get("Use").unwrap_or_default().to_string(),
                 iuse: stanza.get("Iuse").unwrap_or_default().to_string(),
                 rdepend: stanza.get("Rdepend").unwrap_or_default().to_string(),
                 pdepend: stanza.get("Pdepend").unwrap_or_default().to_string(),
-                build_time: number::<i64>(stanza.get("Build-Time"), "Build-Time", &at)?
-                    .ok_or_else(|| {
-                        GentooError::plan_document(format!("{at} states no Build-Time"))
-                    })?,
+                build_time: stanza.number::<i64>("Build-Time", &at)?.ok_or_else(|| {
+                    GentooError::plan_document(format!("{at} states no Build-Time"))
+                })?,
                 carried: document::carried(&stanza, PACKAGE_FIELDS),
             };
             if let Some(reason) = package.unusable() {
@@ -461,29 +454,6 @@ impl Plan {
 /// `value`, or `None` where it is empty.
 fn non_empty(value: &str) -> Option<&str> {
     (!value.is_empty()).then_some(value)
-}
-
-/// Renders one stanza, reporting a value the format cannot carry.
-fn render(stanza: &Draft, out: &mut String) -> Result<(), GentooError> {
-    stanza.render(out).map_err(GentooError::plan_document)
-}
-
-/// Reads a required field, or reports which stanza it was missing from.
-fn required(value: Option<Cow<'_, str>>, field: &str, at: &str) -> Result<String, GentooError> {
-    document::required(value.as_deref(), field, at).map_err(GentooError::plan_document)
-}
-
-/// Reads an optional numeric field, refusing one that is present and
-/// malformed.
-///
-/// The rule is [`document::number`]'s; only whose document the refusal is
-/// about belongs here.
-fn number<T: std::str::FromStr + std::fmt::Display>(
-    value: Option<Cow<'_, str>>,
-    field: &str,
-    at: &str,
-) -> Result<Option<T>, GentooError> {
-    document::number(value.as_deref(), field, at).map_err(GentooError::plan_document)
 }
 
 #[cfg(test)]

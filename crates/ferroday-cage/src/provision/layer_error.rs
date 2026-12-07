@@ -20,7 +20,8 @@
 /// - [`Failover`](super::Failover), reaching through `Fetch` to the transport's
 ///   answer, since a failure that is not a transport one, a digest or a
 ///   signature refused over bytes that did arrive, never advances a walk;
-/// - the conversion from [`FetchError`](super::FetchError);
+/// - the conversion from [`FetchError`](super::FetchError), and from a plan
+///   document's [`Refused`](super::document::Refused), as `PlanDocument`;
 /// - the conversion into [`ProvisionError`](super::ProvisionError), which
 ///   surfaces a cancellation as the shared variant a caller matches on
 ///   whichever provisioner they drove, and boxes everything else as the
@@ -94,6 +95,14 @@ macro_rules! layer_error {
         impl From<$crate::provision::FetchError> for $name {
             fn from(err: $crate::provision::FetchError) -> $name {
                 $name::Fetch(err)
+            }
+        }
+
+        impl From<$crate::provision::document::Refused> for $name {
+            /// A plan document this layer cannot read, or a plan it cannot
+            /// write as one.
+            fn from(refused: $crate::provision::document::Refused) -> $name {
+                $name::plan_document(refused.0)
             }
         }
 

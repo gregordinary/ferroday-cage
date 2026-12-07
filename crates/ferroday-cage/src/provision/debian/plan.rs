@@ -332,9 +332,7 @@ impl Plan {
         header.put("Suite", &self.suite);
         header.put("Architecture", &self.architecture);
         header.put_carried(&self.carried);
-        header
-            .render(&mut out)
-            .map_err(DebianError::plan_document)?;
+        header.render(&mut out)?;
 
         for (index, archive) in self.archives.iter().enumerate() {
             let mut stanza = Draft::new();
@@ -351,9 +349,7 @@ impl Plan {
             stanza.put_allowing_empty("Signed-By", &archive.signed_by.join(" "));
             stanza.put_allowing_empty("Signing-Key", &archive.signing_key.join(" "));
             stanza.put_carried(&archive.carried);
-            stanza
-                .render(&mut out)
-                .map_err(DebianError::plan_document)?;
+            stanza.render(&mut out)?;
         }
 
         for package in &self.packages {
@@ -390,9 +386,7 @@ impl Plan {
             stanza.put_optional("Size", size.as_deref());
             stanza.put_optional("SHA512", digest(Algorithm::Sha512));
             stanza.put_carried(&package.carried);
-            stanza
-                .render(&mut out)
-                .map_err(DebianError::plan_document)?;
+            stanza.render(&mut out)?;
         }
         Ok(out)
     }
@@ -415,11 +409,10 @@ impl Plan {
     /// alphabet Debian policy gives a package name, or a package whose pool
     /// path or digest is not one a fetch could be composed from.
     pub fn parse_document(text: &str) -> Result<Plan, DebianError> {
-        let (header, rest) =
-            document::header(document::parse(text), FORMAT).map_err(DebianError::plan_document)?;
+        let (header, rest) = document::header(document::parse(text), FORMAT)?;
         let mut plan = Plan {
-            suite: required(header.get("Suite"), "Suite", "the header")?,
-            architecture: required(header.get("Architecture"), "Architecture", "the header")?,
+            suite: header.required("Suite", "the header")?,
+            architecture: header.required("Architecture", "the header")?,
             packages: Vec::new(),
             archives: Vec::new(),
             carried: document::carried(&header, HEADER_FIELDS),
@@ -432,7 +425,8 @@ impl Plan {
                     return Err(DebianError::plan_document(reason));
                 }
                 let at_package = format!("the package {name}");
-                let at = number::<usize>(stanza.get("Archive"), "Archive", &at_package)?
+                let at = stanza
+                    .number::<usize>("Archive", &at_package)?
                     .ok_or_else(|| {
                         DebianError::plan_document(format!("the package {name} names no archive"))
                     })?;
@@ -444,26 +438,18 @@ impl Plan {
                 }
                 let package = PlannedPackage {
                     name: name.to_string(),
-                    version: required(stanza.get("Version"), "Version", &at_package)?,
-                    architecture: required(
-                        stanza.get("Architecture"),
-                        "Architecture",
-                        &at_package,
-                    )?,
+                    version: stanza.required("Version", &at_package)?,
+                    architecture: stanza.required("Architecture", &at_package)?,
                     digest: planned_digest(&stanza, &at_package)?,
-                    filename: required(stanza.get("Filename"), "Filename", &at_package)?,
+                    filename: stanza.required("Filename", &at_package)?,
                     archive: at,
-                    installed_size: number(
-                        stanza.get("Installed-Size"),
-                        "Installed-Size",
-                        &at_package,
-                    )?,
+                    installed_size: stanza.number("Installed-Size", &at_package)?,
                     // Read verbatim rather than folded against the package's own
                     // name: the writer never states a source that matches, so a
                     // document that does was written by hand, and echoing it back
                     // unchanged is what keeps the round trip byte-faithful.
                     source: stanza.get("Source").map(Cow::into_owned),
-                    size: number(stanza.get("Size"), "Size", &at_package)?,
+                    size: stanza.number("Size", &at_package)?,
                     carried: document::carried(&stanza, PACKAGE_FIELDS),
                 };
                 if let Some(reason) = package.unaddressable() {
@@ -491,12 +477,11 @@ impl Plan {
             }
             let at_archive = format!("archive {expected}");
             plan.archives.push(ResolvedArchive {
-                mirror: required(stanza.get("Mirror"), "Mirror", &at_archive)?,
-                suite: required(stanza.get("Suite"), "Suite", &at_archive)?,
+                mirror: stanza.required("Mirror", &at_archive)?,
+                suite: stanza.required("Suite", &at_archive)?,
                 components: document::list(stanza.get("Components").as_deref()),
                 release_sha256: {
-                    let value =
-                        required(stanza.get("Release-SHA256"), "Release-SHA256", &at_archive)?;
+                    let value = stanza.required("Release-SHA256", &at_archive)?;
                     Digest::new(Algorithm::Sha256, &value).ok_or_else(|| {
                         DebianError::plan_document(format!(
                             "{at_archive} states the Release-SHA256 {value:?}, which is not a \
@@ -615,26 +600,6 @@ fn planned_digest(stanza: &document::Stanza<'_>, at: &str) -> Result<Digest, Deb
             algorithm.name(),
         ))
     })
-}
-
-/// Reads a required field, reporting a refusal as this layer's document
-/// failure.
-///
-/// The rule is [`document::required`]'s and is shared with every other layer;
-/// only whose document the refusal is about belongs here.
-fn required(value: Option<Cow<'_, str>>, field: &str, at: &str) -> Result<String, DebianError> {
-    document::required(value.as_deref(), field, at).map_err(DebianError::plan_document)
-}
-
-/// Reads an optional numeric field, reporting a refusal the same way.
-///
-/// The rule is [`document::number`]'s.
-fn number<T: std::str::FromStr + std::fmt::Display>(
-    value: Option<Cow<'_, str>>,
-    field: &str,
-    at: &str,
-) -> Result<Option<T>, DebianError> {
-    document::number(value.as_deref(), field, at).map_err(DebianError::plan_document)
 }
 
 #[cfg(test)]
