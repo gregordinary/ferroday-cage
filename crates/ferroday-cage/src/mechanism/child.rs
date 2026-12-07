@@ -3251,7 +3251,7 @@ mod tests {
                 fs: FreshFs {
                     fstype: c"tmpfs",
                     params: &[],
-                    attributes: OWN_TMPFS_ATTRIBUTES,
+                    attributes: mount::MountAttrFlags::empty(),
                 },
             }),
             op(MountAction::Hide {
@@ -3595,7 +3595,7 @@ mod tests {
             fs: FreshFs {
                 fstype: c"tmpfs",
                 params: &[],
-                attributes: OWN_TMPFS_ATTRIBUTES,
+                attributes: mount::MountAttrFlags::empty(),
             },
         })];
         let kept = |procfs| {
