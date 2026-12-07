@@ -226,6 +226,15 @@ impl Stdio {
     pub fn from_fd(fd: OwnedFd) -> Stdio {
         Stdio::Fd(Arc::new(fd))
     }
+
+    /// Whether a command whose standard input this is runs in a session of
+    /// its own, which every disposition but [`Inherit`](Self::Inherit) gives
+    /// it: the session follows standard input alone, as
+    /// [Job control](Stdio#job-control) has it. The one answer for a sandbox's
+    /// command, a restriction's, and a further command in a running sandbox.
+    pub(crate) fn takes_own_session(&self) -> bool {
+        !matches!(self, Stdio::Inherit)
+    }
 }
 
 // A descriptor has no profile representation, so the two unit dispositions

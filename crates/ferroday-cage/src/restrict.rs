@@ -1007,7 +1007,7 @@ impl RestrictionBuilder {
                 // session only to inherit its standard input. A restriction has
                 // no namespace to close the terminal, so the session and the
                 // output dispositions are the only things that can.
-                own_session: !matches!(self.stdin, Stdio::Inherit),
+                own_session: self.stdin.takes_own_session(),
                 stop_with_caller: self.stop_with_caller,
                 hostname: None,
                 configure_loopback: false,

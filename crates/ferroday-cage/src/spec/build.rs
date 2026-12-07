@@ -18,7 +18,6 @@ use super::network::Network;
 use super::overlay::{
     CreatedDirs, ResolvedOverlay, check_overlays_apart, create_overlay, resolve_overlay,
 };
-use super::stdio::Stdio;
 use super::target::sandbox_target;
 use super::{Cage, CageBuilder};
 use crate::cgroup::{CgroupLimit, CgroupPlan};
@@ -123,7 +122,7 @@ impl CageBuilder {
                 stderr: StdioPlan::of(&self.stderr),
                 // The session follows standard input alone: it is the stream
                 // whose inheritance carries the caller's session with it.
-                own_session: !matches!(self.stdin, Stdio::Inherit),
+                own_session: self.stdin.takes_own_session(),
                 stop_with_caller: self.stop_with_caller.unwrap_or(false),
                 hostname,
                 configure_loopback,

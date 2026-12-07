@@ -14,6 +14,7 @@ use crate::scratch::Scratch;
 use crate::spec::fixture::{FakeMapper, open_null, placed_file, sh_in};
 use crate::spec::mount::{Overlay, RawMount};
 use crate::spec::overlay::fixture::overlap_scratch;
+use crate::spec::stdio::Stdio;
 
 #[test]
 fn build_requires_a_rootfs() {

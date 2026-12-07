@@ -291,7 +291,7 @@ impl Exec {
             stdout: StdioPlan::of(&self.stdout),
             stderr: StdioPlan::of(&self.stderr),
             // The session follows standard input alone, as the builder's does.
-            own_session: !matches!(self.stdin, Stdio::Inherit),
+            own_session: self.stdin.takes_own_session(),
             stop_with_caller: self.stop_with_caller,
             workdir,
             exec_label,
