@@ -369,18 +369,12 @@ fn routes_v6(text: &str) -> Vec<(IpAddr, u8)> {
         .collect()
 }
 
-/// Whether `address` is on one of `networks`.
-pub(super) fn holds(networks: &[(IpAddr, u8)], address: IpAddr) -> bool {
-    networks
-        .iter()
-        .any(|&(network, prefix_len)| prefix::contains(network, prefix_len, address))
-}
-
 #[cfg(test)]
 mod tests {
     use ferroday_cage_testkit::require;
 
     use super::*;
+    use crate::netstack::prefix::holds;
 
     // The text is as a little-endian host's kernel prints it.
     #[cfg(target_endian = "little")]

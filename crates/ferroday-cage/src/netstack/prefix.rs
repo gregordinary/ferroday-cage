@@ -89,6 +89,13 @@ pub(super) fn translated(address: IpAddr) -> Option<IpAddr> {
     }
 }
 
+/// Whether `address` is on one of `networks`.
+pub(super) fn holds(networks: &[(IpAddr, u8)], address: IpAddr) -> bool {
+    networks
+        .iter()
+        .any(|&(network, prefix_len)| contains(network, prefix_len, address))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

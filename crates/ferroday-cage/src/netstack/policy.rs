@@ -17,9 +17,9 @@ pub use rule::{DestinationRule, ParseDestinationRuleError, Transport};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 
+use super::prefix;
 use super::report::{FlowAdmission, FlowRefusal};
 use super::server_name::Host;
-use super::{own, prefix};
 
 /// What the destination rules hold a TCP flow to: the server a TLS ClientHello,
 /// or each HTTP request on it, asks for ([`server_name`](super::server_name)).
@@ -208,8 +208,8 @@ impl Policy {
             let refusal = if transport == Transport::Udp {
                 FlowRefusal::NameOverUdp { rule }
             } else if is_private(address)
-                || own::holds(&self.own, address)
-                || embedded.is_some_and(|embedded| own::holds(&self.own, embedded))
+                || prefix::holds(&self.own, address)
+                || embedded.is_some_and(|embedded| prefix::holds(&self.own, embedded))
             {
                 FlowRefusal::PrivateBehindName { rule }
             } else {
