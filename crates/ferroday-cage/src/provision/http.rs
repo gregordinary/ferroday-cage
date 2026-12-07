@@ -31,7 +31,7 @@ use file::fetch_file;
 #[cfg(any(test, fuzzing))]
 use url::split_query;
 use url::{HttpUrl, after_scheme, parse_http_url, resolve_redirect};
-use wire::{read_body, read_headers, read_status, set_aside};
+use wire::{Headers, Status, read_body, read_headers, read_status, set_aside};
 
 /// The ceiling on a single response body, whatever the request states.
 ///
@@ -404,6 +404,123 @@ impl Exchange {
     }
 }
 
+/// Reads the final response's status line and header section from `reader`,
+/// past any interim responses before it.
+fn read_final_head(
+    reader: &mut BufReader<DeadlineReader>,
+    url: &str,
+) -> Result<(Status, Headers), FetchError> {
+    let io = |op: &'static str| FetchError::at(op, url);
+    let mut status = read_status(reader).map_err(io("reading the response"))?;
+    let mut headers = read_headers(reader).map_err(io("reading the response"))?;
+
+    // An interim response is not the answer to the request. RFC 9110
+    // section 15.2 requires a client to read past one it never asked for,
+    // which a server may send at any time — `103 Early Hints` is the one in
+    // use — and a client that took the first status line for the final one
+    // reports the hint as a status failure. An interim response ends at its
+    // own blank line and carries no body, so reading the next status and
+    // headers is the whole of skipping it.
+    //
+    // `101` is not interim in that sense: it says the connection has left
+    // HTTP/1.1 for a protocol nothing here asked for, so it is the final
+    // status, which `classify` refuses, rather than one to read past.
+    let mut interim = 0;
+    while (100..=199).contains(&status.code) && status.code != 101 {
+        interim += 1;
+        if interim > MAX_INTERIM_RESPONSES {
+            return Err(FetchError::io(
+                "reading the response",
+                url,
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("more than {MAX_INTERIM_RESPONSES} interim responses"),
+                ),
+            ));
+        }
+        status = read_status(reader).map_err(io("reading the response"))?;
+        headers = read_headers(reader).map_err(io("reading the response"))?;
+    }
+    Ok((status, headers))
+}
+
+/// What a final response's status makes of an exchange.
+enum Answer {
+    /// The body is the resource, to be delivered.
+    Body,
+    /// The resource is at the location, which is resolved and followed.
+    Redirect(String),
+    /// The exchange failed. `page` says whether the response's page is read
+    /// off, so that its connection can serve another request.
+    Refused { failure: Exchange, page: bool },
+}
+
+/// What the status `code` of the response to `url`, with `headers`, makes of
+/// the exchange.
+fn classify(url: &str, code: u16, headers: &Headers) -> Answer {
+    match code {
+        // A content coding this client asked not to receive and does not
+        // decode: the body is not the resource's own bytes, and handed on
+        // it would fail the digest check above this layer as a corrupt
+        // resource, which no other mirror is asked about. It is this
+        // mirror's answer instead, a transport failure a walk advances
+        // past. The coding is the server's string, named with `{:?}` as
+        // every server-supplied string in an error is.
+        200 => match &headers.content_coding {
+            Some(coding) => Answer::Refused {
+                failure: Exchange::AfterBody(FetchError::io(
+                    "reading the response",
+                    url,
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "the response applied the content coding {coding:?}, which this \
+                             client asked not to receive and does not decode"
+                        ),
+                    ),
+                )),
+                page: true,
+            },
+            None => Answer::Body,
+        },
+        301 | 302 | 303 | 307 | 308 => match &headers.location {
+            Some(location) => Answer::Redirect(location.clone()),
+            None => Answer::Refused {
+                failure: Exchange::AfterBody(FetchError::status(url, code)),
+                page: false,
+            },
+        },
+        // A server closing a connection it held idle may first send a
+        // `408 Request Timeout` nobody asked for (RFC 9110 section
+        // 15.5.9), and a request sent down that connection reads it as its
+        // answer. It says the connection went stale rather than anything
+        // about the resource, and nothing has reached the sink, so it is
+        // the failure a reused connection is retried for.
+        408 => Answer::Refused {
+            failure: Exchange::BeforeBody(FetchError::status(url, 408)),
+            page: false,
+        },
+        // `101` says the connection has left HTTP/1.1, so nothing more is
+        // asked of it.
+        101 => Answer::Refused {
+            failure: Exchange::AfterBody(FetchError::status(url, 101)),
+            page: false,
+        },
+        // A refusal's page is read off as a redirect's is. A missing
+        // resource is the refusal a layer answers by asking the same host
+        // for another spelling of it, a by-hash path or another
+        // compression, so it is the common one to keep a connection for.
+        404 => Answer::Refused {
+            failure: Exchange::AfterBody(FetchError::not_found(url)),
+            page: true,
+        },
+        other => Answer::Refused {
+            failure: Exchange::AfterBody(FetchError::status(url, other)),
+            page: true,
+        },
+    }
+}
+
 impl HttpFetch {
     /// Performs one HTTP request, streaming a 2xx body to `sink` and refusing
     /// one that runs past `cap` bytes.
@@ -451,108 +568,10 @@ impl HttpFetch {
         cap: u64,
         deadline: Option<Instant>,
     ) -> Result<Step, Exchange> {
-        let io = |op: &'static str| FetchError::at(op, url);
-
-        let mut reader = match kept {
-            Some(mut kept) => {
-                // The deadline is this fetch's, not the one the connection was
-                // opened under, and the timeout is this fetcher's as it stands.
-                let held = kept.reader.get_mut();
-                held.deadline = deadline;
-                held.io_timeout = self.io_timeout;
-                kept.reader
-            }
-            None => {
-                // The deadline bounds the whole fetch, so it is checked before
-                // the work rather than only once bytes are moving. Address
-                // resolution is the one step inside it that cannot be bounded
-                // here: `to_socket_addrs` uses the platform's resolver, which
-                // takes no deadline of its own and answers on its own timeout.
-                if expired(deadline) {
-                    return Err(Exchange::BeforeBody(deadline_elapsed(
-                        "resolving the address",
-                        url,
-                    )));
-                }
-                let addrs = (parsed.host.as_str(), parsed.port)
-                    .to_socket_addrs()
-                    .map_err(io("resolving the address"))
-                    .map_err(Exchange::BeforeBody)?;
-                let stream = self
-                    .connect(url, addrs, deadline)
-                    .map_err(Exchange::BeforeBody)?;
-                BufReader::new(DeadlineReader {
-                    inner: stream,
-                    deadline,
-                    io_timeout: self.io_timeout,
-                })
-            }
-        };
-        // Each read sets its own timeout; the request's write is the one write.
-        step_timeout(self.io_timeout, deadline)
-            .and_then(|timeout| reader.get_ref().inner.set_write_timeout(timeout))
-            .map_err(io("sending the request"))
+        let mut reader = self
+            .send_request(url, parsed, kept, deadline)
             .map_err(Exchange::BeforeBody)?;
-
-        let host_header = parsed.authority();
-        // No `Connection:` header at all, which is HTTP/1.1's own default of
-        // keeping the connection open. A peer that will not is required to say
-        // so, and `Headers::close` is what reads that back.
-        //
-        // `Accept-Encoding: identity` asks for the resource's own bytes, which
-        // are what its digest is computed over. A server or a CDN left to its
-        // own defaults may compress a response on the way out, and a body
-        // compressed on the fly is a different sequence of bytes from the
-        // resource however faithfully it decodes. A response that applies a
-        // content coding regardless is refused below.
-        let request = format!(
-            "GET {} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: ferroday-cage\r\n\
-             Accept: */*\r\nAccept-Encoding: identity\r\n\r\n",
-            parsed.path,
-        );
-        (&reader.get_ref().inner)
-            .write_all(request.as_bytes())
-            .map_err(io("sending the request"))
-            .map_err(Exchange::BeforeBody)?;
-
-        let mut status = read_status(&mut reader)
-            .map_err(io("reading the response"))
-            .map_err(Exchange::BeforeBody)?;
-        let mut headers = read_headers(&mut reader)
-            .map_err(io("reading the response"))
-            .map_err(Exchange::BeforeBody)?;
-
-        // An interim response is not the answer to the request. RFC 9110
-        // section 15.2 requires a client to read past one it never asked for,
-        // which a server may send at any time — `103 Early Hints` is the one in
-        // use — and a client that took the first status line for the final one
-        // reports the hint as a status failure. An interim response ends at its
-        // own blank line and carries no body, so reading the next status and
-        // headers is the whole of skipping it.
-        //
-        // `101` is not interim in that sense: it says the connection has left
-        // HTTP/1.1 for a protocol nothing here asked for, so it falls through
-        // to the unexpected statuses below rather than being read past.
-        let mut interim = 0;
-        while (100..=199).contains(&status.code) && status.code != 101 {
-            interim += 1;
-            if interim > MAX_INTERIM_RESPONSES {
-                return Err(Exchange::BeforeBody(FetchError::io(
-                    "reading the response",
-                    url,
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("more than {MAX_INTERIM_RESPONSES} interim responses"),
-                    ),
-                )));
-            }
-            status = read_status(&mut reader)
-                .map_err(io("reading the response"))
-                .map_err(Exchange::BeforeBody)?;
-            headers = read_headers(&mut reader)
-                .map_err(io("reading the response"))
-                .map_err(Exchange::BeforeBody)?;
-        }
+        let (status, headers) = read_final_head(&mut reader, url).map_err(Exchange::BeforeBody)?;
 
         // Whether the connection can serve another request. A response with no
         // definite framing ends at end of stream, so there is nothing after it
@@ -573,38 +592,20 @@ impl HttpFetch {
             }
         };
 
-        match status.code {
-            // A content coding this client asked not to receive and does not
-            // decode: the body is not the resource's own bytes, and handed on
-            // it would fail the digest check above this layer as a corrupt
-            // resource, which no other mirror is asked about. It is this
-            // mirror's answer instead, a transport failure a walk advances
-            // past. The coding is the server's string, named with `{:?}` as
-            // every server-supplied string in an error is.
-            200 if headers.content_coding.is_some() => {
-                let coding = headers.content_coding.take().unwrap_or_default();
-                if persistent && set_aside(&mut reader, status.code, &headers) {
-                    keep(reader);
-                }
-                return Err(Exchange::AfterBody(FetchError::io(
-                    "reading the response",
-                    url,
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!(
-                            "the response applied the content coding {coding:?}, which this \
-                             client asked not to receive and does not decode"
-                        ),
-                    ),
-                )));
-            }
-            200 => {}
-            301 | 302 | 303 | 307 | 308 => {
-                let location = headers
-                    .location
-                    .clone()
-                    .ok_or_else(|| FetchError::status(url, status.code))
+        match classify(url, status.code, &headers) {
+            Answer::Body => {
+                // Every body path streams through a writer capped at what this
+                // resource may weigh — the signed length where one is stated,
+                // `MAX_BODY` otherwise — so a hostile mirror cannot drive
+                // unbounded buffering by announcing a huge framing or never
+                // closing the connection.
+                read_body(&mut reader, &headers, sink, cap)
+                    .map_err(FetchError::at("reading the body", url))
                     .map_err(Exchange::AfterBody)?;
+                keep(reader);
+                Ok(Step::Done)
+            }
+            Answer::Redirect(location) => {
                 // Its page is not held to the resource's cap: a request for a
                 // signed index of a few hundred bytes would otherwise be failed
                 // by the mirror's own redirect page. One past even the cap
@@ -616,46 +617,83 @@ impl HttpFetch {
                 let next = resolve_redirect(url, &location);
                 self.check_redirect(url, &next)
                     .map_err(Exchange::AfterBody)?;
-                return Ok(Step::Redirect(next));
+                Ok(Step::Redirect(next))
             }
-            // A server closing a connection it held idle may first send a
-            // `408 Request Timeout` nobody asked for (RFC 9110 section
-            // 15.5.9), and a request sent down that connection reads it as its
-            // answer. It says the connection went stale rather than anything
-            // about the resource, and nothing has reached the sink, so it is
-            // the failure a reused connection is retried for.
-            408 => {
-                return Err(Exchange::BeforeBody(FetchError::status(url, 408)));
-            }
-            // `101` says the connection has left HTTP/1.1, so nothing more is
-            // asked of it.
-            101 => {
-                return Err(Exchange::AfterBody(FetchError::status(url, 101)));
-            }
-            // A refusal's page is read off as a redirect's is. A missing
-            // resource is the refusal a layer answers by asking the same host
-            // for another spelling of it, a by-hash path or another
-            // compression, so it is the common one to keep a connection for.
-            other => {
-                if persistent && set_aside(&mut reader, other, &headers) {
+            Answer::Refused { failure, page } => {
+                if page && persistent && set_aside(&mut reader, status.code, &headers) {
                     keep(reader);
                 }
-                return Err(Exchange::AfterBody(match other {
-                    404 => FetchError::not_found(url),
-                    other => FetchError::status(url, other),
-                }));
+                Err(failure)
             }
         }
+    }
 
-        // Every body path streams through a writer capped at what this resource
-        // may weigh — the signed length where one is stated, `MAX_BODY`
-        // otherwise — so a hostile mirror cannot drive unbounded buffering by
-        // announcing a huge framing or never closing the connection.
-        read_body(&mut reader, &headers, sink, cap)
-            .map_err(io("reading the body"))
-            .map_err(Exchange::AfterBody)?;
-        keep(reader);
-        Ok(Step::Done)
+    /// Sends the request for `parsed` down `kept`, or down a fresh connection
+    /// where there is none to reuse, and answers the connection its response
+    /// is read from.
+    fn send_request(
+        &self,
+        url: &str,
+        parsed: &HttpUrl,
+        kept: Option<Kept>,
+        deadline: Option<Instant>,
+    ) -> Result<BufReader<DeadlineReader>, FetchError> {
+        let io = |op: &'static str| FetchError::at(op, url);
+
+        let reader = match kept {
+            Some(mut kept) => {
+                // The deadline is this fetch's, not the one the connection was
+                // opened under, and the timeout is this fetcher's as it stands.
+                let held = kept.reader.get_mut();
+                held.deadline = deadline;
+                held.io_timeout = self.io_timeout;
+                kept.reader
+            }
+            None => {
+                // The deadline bounds the whole fetch, so it is checked before
+                // the work rather than only once bytes are moving. Address
+                // resolution is the one step inside it that cannot be bounded
+                // here: `to_socket_addrs` uses the platform's resolver, which
+                // takes no deadline of its own and answers on its own timeout.
+                if expired(deadline) {
+                    return Err(deadline_elapsed("resolving the address", url));
+                }
+                let addrs = (parsed.host.as_str(), parsed.port)
+                    .to_socket_addrs()
+                    .map_err(io("resolving the address"))?;
+                let stream = self.connect(url, addrs, deadline)?;
+                BufReader::new(DeadlineReader {
+                    inner: stream,
+                    deadline,
+                    io_timeout: self.io_timeout,
+                })
+            }
+        };
+        // Each read sets its own timeout; the request's write is the one write.
+        step_timeout(self.io_timeout, deadline)
+            .and_then(|timeout| reader.get_ref().inner.set_write_timeout(timeout))
+            .map_err(io("sending the request"))?;
+
+        let host_header = parsed.authority();
+        // No `Connection:` header at all, which is HTTP/1.1's own default of
+        // keeping the connection open. A peer that will not is required to say
+        // so, and `Headers::close` is what reads that back.
+        //
+        // `Accept-Encoding: identity` asks for the resource's own bytes, which
+        // are what its digest is computed over. A server or a CDN left to its
+        // own defaults may compress a response on the way out, and a body
+        // compressed on the fly is a different sequence of bytes from the
+        // resource however faithfully it decodes. A response that applies a
+        // content coding regardless is refused by `classify`.
+        let request = format!(
+            "GET {} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: ferroday-cage\r\n\
+             Accept: */*\r\nAccept-Encoding: identity\r\n\r\n",
+            parsed.path,
+        );
+        (&reader.get_ref().inner)
+            .write_all(request.as_bytes())
+            .map_err(io("sending the request"))?;
+        Ok(reader)
     }
 
     /// Connects to the first of `addrs` that accepts, in resolver order.
