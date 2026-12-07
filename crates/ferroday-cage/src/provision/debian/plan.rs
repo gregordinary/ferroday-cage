@@ -15,6 +15,7 @@ use std::borrow::Cow;
 use super::digests::RECORDED;
 use super::error::DebianError;
 use super::index::Package;
+use crate::provision::PlanKind;
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::document::{self, Carried, Draft, Numbered};
 
@@ -38,7 +39,12 @@ use crate::provision::document::{self, Carried, Draft, Numbered};
 /// package stating the `SHA512` as missing its `SHA256` rather than misreading
 /// it, so it needed no new version. A package whose archive records a SHA-256
 /// states it as before, so such a plan is written as it always was.
-const FORMAT: &str = "ferroday-cage-plan 2";
+///
+/// Version 3 added the header's `Kind`, whether the plan is a whole root or an
+/// increment over a base. A version 2 reader would carry the field through and
+/// install an increment as a whole root, and a version 2 document cannot say
+/// which it is, so each refuses the other's.
+const FORMAT: &str = "ferroday-cage-plan 3";
 
 /// The archive stanzas, numbered for each package to name the one it came
 /// from.
@@ -89,6 +95,11 @@ const ARCHIVES: Numbered = Numbered {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Plan {
+    /// Whether the plan installs a whole root or an increment over a base:
+    /// [`Debian::resolve`](super::Debian::resolve) makes the first and
+    /// [`Debian::resolve_layer`](super::Debian::resolve_layer) the second, and
+    /// each call that installs a plan refuses the other kind.
+    pub kind: PlanKind,
     /// The suite the plan resolves against, as requested.
     pub suite: String,
     /// The architecture the packages target.
@@ -336,6 +347,7 @@ impl Plan {
         let mut out = String::new();
         let mut header = Draft::new();
         header.put("Format", FORMAT);
+        header.put("Kind", self.kind.spelling());
         header.put("Suite", &self.suite);
         header.put("Architecture", &self.architecture);
         header.put_carried(&self.carried);
@@ -410,7 +422,13 @@ impl Plan {
     /// path or digest is not one a fetch could be composed from.
     pub fn parse_document(text: &str) -> Result<Plan, DebianError> {
         let (header, rest) = document::header(document::parse(text), FORMAT)?;
+        let kind = header.required("Kind", "the header")?;
         let mut plan = Plan {
+            kind: PlanKind::spelled(&kind).ok_or_else(|| {
+                DebianError::plan_document(format!(
+                    "the header has a Kind of {kind:?}, which is neither whole-root nor increment"
+                ))
+            })?,
             suite: header.required("Suite", "the header")?,
             architecture: header.required("Architecture", "the header")?,
             packages: Vec::new(),
@@ -486,12 +504,14 @@ impl Plan {
     /// the plan a caller previews and the plan an in-flight bootstrap reports are
     /// the same value built one way.
     pub(crate) fn project(
+        kind: PlanKind,
         suite: &str,
         architecture: &str,
         packages: &[Package],
         archives: &[ResolvedArchive],
     ) -> Plan {
         Plan {
+            kind,
             suite: suite.to_string(),
             architecture: architecture.to_string(),
             packages: packages.iter().map(PlannedPackage::from_package).collect(),
@@ -530,7 +550,7 @@ impl PlannedPackage {
 /// the writer emits what is here and then what was collected. A field added to
 /// a stanza has to be added to its table, or it would be both written as a
 /// known field and carried as an unknown one.
-const HEADER_FIELDS: &[&str] = &["Format", "Suite", "Architecture"];
+const HEADER_FIELDS: &[&str] = &["Format", "Kind", "Suite", "Architecture"];
 /// The archive-stanza fields this version writes and reads.
 const ARCHIVE_FIELDS: &[&str] = &[
     "Archive",
@@ -596,6 +616,7 @@ mod tests {
 
     fn sample() -> Plan {
         Plan {
+            kind: PlanKind::WholeRoot,
             suite: "trixie".to_string(),
             architecture: "arm64".to_string(),
             archives: vec![
@@ -669,7 +690,8 @@ mod tests {
     /// trusting — so this failing is the prompt to decide whether that version
     /// has to move.
     const GOLDEN: &str = "\
-Format: ferroday-cage-plan 2
+Format: ferroday-cage-plan 3
+Kind: whole-root
 Suite: trixie
 Architecture: arm64
 
@@ -746,7 +768,7 @@ Source: local-suite
     fn the_document_is_readable_deb822() {
         let document = sample().to_document().unwrap();
         assert!(
-            document.starts_with("Format: ferroday-cage-plan 2\n"),
+            document.starts_with("Format: ferroday-cage-plan 3\nKind: "),
             "{document}",
         );
         // Every stanza is separated by a blank line and no field is folded, so
@@ -812,12 +834,17 @@ Source: local-suite
         // reason a later one is: the reader cannot say what the fields mean. In
         // version 1 `Signed-By` named the key that made the signature rather
         // than the certificate, so reading one would answer a question the
-        // caller did not ask.
-        for version in ["ferroday-cage-plan 1", "ferroday-cage-plan 3"] {
+        // caller did not ask, and a version 2 document cannot say whether it
+        // is a whole root or an increment.
+        for version in [
+            "ferroday-cage-plan 1",
+            "ferroday-cage-plan 2",
+            "ferroday-cage-plan 4",
+        ] {
             let document = sample()
                 .to_document()
                 .unwrap()
-                .replace("ferroday-cage-plan 2", version);
+                .replace("ferroday-cage-plan 3", version);
             match Plan::parse_document(&document) {
                 Err(DebianError::PlanDocument { reason }) => {
                     assert!(reason.contains("format"), "{reason}");
@@ -906,7 +933,7 @@ Source: local-suite
             );
             let index = super::super::index::Index::parse(&text, "amd64");
             let package = index.get("held").expect("the stanza reads").clone();
-            Plan::project("trixie", "amd64", &[package], &[]).packages[0]
+            Plan::project(PlanKind::WholeRoot, "trixie", "amd64", &[package], &[]).packages[0]
                 .digest
                 .clone()
         };

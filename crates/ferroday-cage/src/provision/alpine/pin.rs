@@ -344,7 +344,7 @@ mod tests {
             })
             .collect();
         Plan::parse_document(&format!(
-            "Format: ferroday-cage-alpine-plan 1\nRelease: v3.23\nArchitecture: x86_64\n\n\
+            "Format: ferroday-cage-alpine-plan 2\nKind: whole-root\nRelease: v3.23\nArchitecture: x86_64\n\n\
              Index: 0\nMirror: http://mirror.invalid\nRelease: v3.23\nSHA256: {}\n\
              Signed-By: key\n\n{text}",
             "0".repeat(64),

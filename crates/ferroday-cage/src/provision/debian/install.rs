@@ -10,7 +10,7 @@ use super::super::error::ProvisionError;
 use super::super::extract::{Extraction, Placement};
 use super::super::identity::Ownership;
 use super::super::rooted::Rooted;
-use super::super::{PackageCache, cache};
+use super::super::{PackageCache, PlanKind, cache};
 use super::archive::{Wanted, acquire_debs, merged_index, private_copy, verify_deb};
 use super::base::{Base, InstalledSet};
 use super::bootstrap::{Installable, StatOverride};
@@ -265,7 +265,13 @@ fn resolve_over(
         .repositories
         .first()
         .map_or("", |repository| repository.suite.as_str());
-    let plan = Plan::project(suite, &debian.architecture, &packages, &archives);
+    let plan = Plan::project(
+        PlanKind::over(base.is_some()),
+        suite,
+        &debian.architecture,
+        &packages,
+        &archives,
+    );
     observer.progress(DebianEvent::Resolved { plan: &plan });
     Ok((packages, plan))
 }

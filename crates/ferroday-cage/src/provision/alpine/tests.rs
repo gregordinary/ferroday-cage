@@ -1660,6 +1660,8 @@ fn a_plan_is_what_a_resolve_of_it_answers() {
 
     // And over a base, which is read as a staging reads it: an increment may
     // not name a package the base holds, and the read half says so too.
+    let mut plan = plan;
+    plan.kind = PlanKind::Increment;
     let bare = scratch.join("bare");
     copy_database_of_another(&carrying, &bare);
     let answered = builder()
@@ -1695,6 +1697,63 @@ fn a_plan_is_what_a_resolve_of_it_answers() {
             .contains("musl, which the base layer already carries"),
         "{err}",
     );
+}
+
+/// A plan is installed only by the calls that install its kind, and a
+/// resolution records the kind it made: a whole root from `resolve`, an
+/// increment from `resolve_layer`. A plan of the other kind is refused before
+/// anything is read: the mirror is never asked, and nothing is made.
+#[test]
+fn a_plan_is_installed_only_as_the_kind_it_is() {
+    let scratch = Scratch::new("alpine-plan-kind");
+    let mirror = published(&scratch, &[("musl-1.2.5-r23.apk", fixtures::MUSL)]);
+    let builder = || {
+        Alpine::builder("v3.23")
+            .architecture("x86_64")
+            .mirror(&mirror)
+            .extract_only(true)
+    };
+    let whole = builder()
+        .include(["musl"])
+        .build()
+        .expect("the bootstrap configures")
+        .resolve()
+        .expect("musl resolves");
+    assert_eq!(whole.kind, PlanKind::WholeRoot);
+    let base = provisioned_base(&mirror, &scratch.join("base"), &["musl"]);
+    let increment = builder()
+        .include(["musl"])
+        .build()
+        .expect("the increment configures")
+        .resolve_layer(&base)
+        .expect("musl resolves over the base");
+    assert_eq!(increment.kind, PlanKind::Increment);
+    let read = Plan::parse_document(&increment.to_document().unwrap()).unwrap();
+    assert_eq!(
+        read.kind,
+        PlanKind::Increment,
+        "the kind is kept in the document"
+    );
+
+    let refused = |err: &dyn std::fmt::Display, kind: &str| {
+        let err = err.to_string();
+        assert!(err.contains(&format!("the plan is {kind}")), "{err}");
+    };
+    let mut alpine = builder().plan(increment).build().expect("it configures");
+    refused(&alpine.resolve().unwrap_err(), "an increment");
+    let Err(err) = crate::provision::ensure(scratch.join("root"), &mut alpine) else {
+        panic!("an increment is not bootstrapped as a whole root");
+    };
+    refused(&ErrorChain::new(&err), "an increment");
+    assert!(!scratch.join("root").exists(), "nothing was made");
+
+    let mut alpine = builder().plan(whole).build().expect("it configures");
+    refused(&alpine.resolve_layer(&base).unwrap_err(), "a whole root");
+    let Err(err) = alpine.stage_layer(&base, scratch.join("upper")) else {
+        panic!("a whole root is not staged as an increment");
+    };
+    refused(&ErrorChain::new(&err), "a whole root");
+    assert!(!scratch.join("upper").exists(), "nothing was made");
 }
 
 /// Lays out at `to` a base recording one package that is not musl: the database

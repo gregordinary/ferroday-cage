@@ -143,6 +143,8 @@ pub use fetch::{Fetch, FetchError, FetchJob, FetchRequest};
 pub use http::{HttpFetch, file_url};
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 pub use layer::BuildLayer;
+#[cfg(any(feature = "debian", feature = "alpine"))]
+pub use layer::PlanKind;
 pub use publish::{Provision, ensure};
 pub(crate) use removal::remove_tree;
 pub use removal::{Remove, remove};

@@ -168,7 +168,7 @@ const _: () = assert_send::<ferroday_cage::provision::Tarball>();
 mod shared {
     use ferroday_cage::provision::digest::{Algorithm, Digest};
     use ferroday_cage::provision::{
-        Available, BuildLayer, FetchError, FetchJob, FetchRequest, HttpFetch, Stream,
+        Available, BuildLayer, FetchError, FetchJob, FetchRequest, HttpFetch, PlanKind, Stream,
     };
 
     use super::*;
@@ -185,6 +185,7 @@ mod shared {
     const _: () = assert_send::<FetchJob<'_>>();
     const _: () = assert_send_sync::<HttpFetch>();
     const _: () = assert_send_sync::<BuildLayer>();
+    const _: () = assert_send_sync::<PlanKind>();
     const _: () = assert_send_sync::<Stream>();
 }
 

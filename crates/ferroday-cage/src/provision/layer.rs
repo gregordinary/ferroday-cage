@@ -341,6 +341,74 @@ impl Drop for Staging {
     }
 }
 
+/// What a plan installs: a whole root, or an increment over a base.
+///
+/// A plan records which it is, since one cannot stand in for the other. An
+/// increment holds only what its base lacked, so installed as a whole root it
+/// builds a root without the base, and a whole root staged over a base would
+/// install again what the base holds. A layer's `resolve` makes a whole root's
+/// plan and its `resolve_layer` an increment's. A bootstrap and `resolve`
+/// refuse an increment given as the plan to install, and `stage_layer` and
+/// `resolve_layer` refuse a whole root, before anything is read. A pin may be
+/// either: it holds a resolution to versions and says nothing about what a root
+/// holds.
+///
+/// A plan document states it in its `Kind` field, as `whole-root` or
+/// `increment`.
+#[cfg(any(feature = "debian", feature = "alpine"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PlanKind {
+    /// A whole root, as a bootstrap installs it.
+    WholeRoot,
+    /// An increment over a base, as `stage_layer` installs it.
+    Increment,
+}
+
+#[cfg(any(feature = "debian", feature = "alpine"))]
+impl PlanKind {
+    /// The kind a resolution over `base`, where there is one, makes.
+    pub(crate) fn over(base: bool) -> PlanKind {
+        match base {
+            false => PlanKind::WholeRoot,
+            true => PlanKind::Increment,
+        }
+    }
+
+    /// The kind's spelling in a plan document.
+    pub(crate) fn spelling(self) -> &'static str {
+        match self {
+            PlanKind::WholeRoot => "whole-root",
+            PlanKind::Increment => "increment",
+        }
+    }
+
+    /// The kind `spelling` names in a plan document, or `None` for none.
+    pub(crate) fn spelled(spelling: &str) -> Option<PlanKind> {
+        [PlanKind::WholeRoot, PlanKind::Increment]
+            .into_iter()
+            .find(|kind| kind.spelling() == spelling)
+    }
+
+    /// Why a plan of this kind is refused by a call that installs the other,
+    /// or `None` where `call` installs this kind. `layer` names the layer's
+    /// type, as the calls are named in the refusal.
+    pub(crate) fn refusal(self, call: PlanKind, layer: &str) -> Option<String> {
+        match (self, call) {
+            (PlanKind::Increment, PlanKind::WholeRoot) => Some(format!(
+                "the plan is an increment, which {layer}::resolve_layer resolved over a base; \
+                 it is staged over that base with {layer}::stage_layer, and a whole root is \
+                 installed from a plan {layer}::resolve made"
+            )),
+            (PlanKind::WholeRoot, PlanKind::Increment) => Some(format!(
+                "the plan is a whole root, which {layer}::resolve made; an increment is staged \
+                 from a plan {layer}::resolve_layer resolved over the base"
+            )),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

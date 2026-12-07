@@ -78,7 +78,7 @@ use ferrata::record::Record;
 use super::error::ProvisionError;
 use super::layer::Staging;
 use super::observe::layer_observer;
-use super::{Available, BuildLayer, Delegate, Fetch, ProvisionRequest, Provisioner};
+use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
 use crate::{IdMapper, IdentityMap};
 #[cfg(any(test, fuzzing))]
 use archive::MAX_CONTROL_SEGMENT;
@@ -269,7 +269,13 @@ impl Alpine {
         self.pins.check(&index)?;
         let installs = resolve::resolve(&index, &self.world, &self.excludes, &self.pins, base)?;
         Ok(Resolved {
-            plan: Plan::project(self.release(), &self.architecture, &installs, &indexes),
+            plan: Plan::project(
+                PlanKind::over(base.is_some()),
+                self.release(),
+                &self.architecture,
+                &installs,
+                &indexes,
+            ),
             // Each an index's record, whose name `index::unusable` admitted as
             // text.
             order: installs
@@ -313,6 +319,20 @@ impl Alpine {
     /// plan names a package it carries.
     pub fn resolve_layer(&mut self, base: impl AsRef<Path>) -> Result<Plan, AlpineError> {
         self.observe(&mut Silent).resolve_layer(base)
+    }
+
+    /// Refuses a [`plan`](AlpineBuilder::plan) of another kind than `call`
+    /// installs, before anything is read: an increment given to a call that
+    /// installs a whole root, or a whole root to one that stages an increment.
+    pub(super) fn refuse_plan_of_another_kind(&self, call: PlanKind) -> Result<(), AlpineError> {
+        match self
+            .plan
+            .as_ref()
+            .and_then(|plan| plan.kind.refusal(call, "Alpine"))
+        {
+            Some(reason) => Err(AlpineError::config(reason)),
+            None => Ok(()),
+        }
     }
 
     /// The release the primary repository publishes, which is the one the
@@ -467,6 +487,7 @@ impl Alpine {
         // The same fail-early posture the full bootstrap takes, and then the
         // base itself: reading it refuses a tree that is not a provisioned root
         // before anything is created or downloaded.
+        self.refuse_plan_of_another_kind(PlanKind::Increment)?;
         preflight(self).map_err(ProvisionError::from)?;
         let base = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
 
@@ -534,6 +555,8 @@ impl Alpine {
 impl Observed<'_> {
     /// [`Alpine::resolve`], reporting to the attached sink.
     pub fn resolve(&mut self) -> Result<Plan, AlpineError> {
+        self.alpine
+            .refuse_plan_of_another_kind(PlanKind::WholeRoot)?;
         // A plan set with `plan()` is the resolution: a bootstrap installs it
         // verbatim and reads no index. Resolving here would ask for an answer
         // no configuration has both of, since a plan takes the place of the
@@ -558,6 +581,8 @@ impl Observed<'_> {
 
     /// [`Alpine::resolve_layer`], reporting to the attached sink.
     pub fn resolve_layer(&mut self, base: impl AsRef<Path>) -> Result<Plan, AlpineError> {
+        self.alpine
+            .refuse_plan_of_another_kind(PlanKind::Increment)?;
         let base = Base::read(base.as_ref(), &self.alpine.architecture)?;
         // As for a whole root, and held to the base staging would hold it to.
         if let Some(plan) = &self.alpine.plan {

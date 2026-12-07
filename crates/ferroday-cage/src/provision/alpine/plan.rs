@@ -19,6 +19,7 @@ use ferrata::record::Record;
 use super::DIALECT;
 use super::error::AlpineError;
 use super::index::{self, NOARCH};
+use crate::provision::PlanKind;
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::document::{self, Carried, Draft, Numbered};
 use crate::provision::mirror_url;
@@ -33,7 +34,12 @@ const PACKAGE_SUFFIX: &str = ".apk";
 /// trusting. The version is bumped only for a change a previous reader would
 /// misread; adding a field is not one, since a reader carries a field it does
 /// not know through untouched rather than refusing the document or dropping it.
-const FORMAT: &str = "ferroday-cage-alpine-plan 1";
+///
+/// Version 2 added the header's `Kind`, whether the plan is a whole root or an
+/// increment over a base. A version 1 reader would carry the field through and
+/// install an increment as a whole root, and a version 1 document cannot say
+/// which it is, so each refuses the other's.
+const FORMAT: &str = "ferroday-cage-alpine-plan 2";
 
 /// The index stanzas, numbered for each package to name the one it came from.
 const INDEXES: Numbered = Numbered {
@@ -48,7 +54,7 @@ const INDEXES: Numbered = Numbered {
 /// the writer emits what is here and then what was collected. A field added to
 /// a stanza has to be added to its table, or it would be both written as a
 /// known field and carried as an unknown one.
-const HEADER_FIELDS: &[&str] = &["Format", "Release", "Architecture"];
+const HEADER_FIELDS: &[&str] = &["Format", "Kind", "Release", "Architecture"];
 /// The index-stanza fields this version writes and reads.
 const INDEX_FIELDS: &[&str] = &[
     "Index",
@@ -87,6 +93,11 @@ const PACKAGE_FIELDS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Plan {
+    /// Whether the plan installs a whole root or an increment over a base:
+    /// [`Alpine::resolve`](super::Alpine::resolve) makes the first and
+    /// [`Alpine::resolve_layer`](super::Alpine::resolve_layer) the second, and
+    /// each call that installs a plan refuses the other kind.
+    pub kind: PlanKind,
     /// The release the plan resolves against, as requested.
     pub release: String,
     /// The architecture the packages target.
@@ -413,6 +424,7 @@ impl Plan {
         let mut out = String::new();
         let mut header = Draft::new();
         header.put("Format", FORMAT);
+        header.put("Kind", self.kind.spelling());
         header.put("Release", &self.release);
         header.put("Architecture", &self.architecture);
         header.put_carried(&self.carried);
@@ -488,7 +500,13 @@ impl Plan {
     /// and the architecture is recorded in the root's installed database.
     pub fn parse_document(text: &str) -> Result<Plan, AlpineError> {
         let (header, rest) = document::header(document::parse(text), FORMAT)?;
+        let kind = header.required("Kind", "the header")?;
         let mut plan = Plan {
+            kind: PlanKind::spelled(&kind).ok_or_else(|| {
+                AlpineError::plan_document(format!(
+                    "the header has a Kind of {kind:?}, which is neither whole-root nor increment"
+                ))
+            })?,
             release: header.required("Release", "the header")?,
             architecture: header.required("Architecture", "the header")?,
             packages: Vec::new(),
@@ -558,6 +576,7 @@ impl Plan {
     /// ordering. The packages are put in name order, whatever order the
     /// resolution installs them in.
     pub(super) fn project(
+        kind: PlanKind,
         release: &str,
         architecture: &str,
         packages: &[(usize, &Record)],
@@ -569,6 +588,7 @@ impl Plan {
             .collect();
         packages.sort_by(|a, b| a.name.cmp(&b.name));
         Plan {
+            kind,
             release: release.to_string(),
             architecture: architecture.to_string(),
             packages,
@@ -630,6 +650,7 @@ mod tests {
     /// package from each, one of them stating neither optional size.
     fn sample() -> Plan {
         Plan {
+            kind: PlanKind::WholeRoot,
             release: "v3.23".to_string(),
             architecture: "x86_64".to_string(),
             indexes: vec![
@@ -695,7 +716,8 @@ mod tests {
     /// trusting — so this failing is the prompt to decide whether that version
     /// has to move.
     const GOLDEN: &str = "\
-Format: ferroday-cage-alpine-plan 1
+Format: ferroday-cage-alpine-plan 2
+Kind: whole-root
 Release: v3.23
 Architecture: x86_64
 
@@ -766,7 +788,7 @@ Origin: postmarketos-base
     fn the_document_is_a_readable_field_and_stanza_document() {
         let document = sample().to_document().unwrap();
         assert!(
-            document.starts_with("Format: ferroday-cage-alpine-plan 1\n"),
+            document.starts_with("Format: ferroday-cage-alpine-plan 2\nKind: "),
             "{document}",
         );
         for line in document.lines() {
@@ -793,7 +815,7 @@ Origin: postmarketos-base
         // the fields describe different archives, and a reader that took one for
         // the other would report a plan that was never resolved.
         let debian = crate::provision::debian::Plan::parse_document(
-            "Format: ferroday-cage-plan 2\nSuite: trixie\nArchitecture: amd64\n\n",
+            "Format: ferroday-cage-plan 3\nKind: whole-root\nSuite: trixie\nArchitecture: amd64\n\n",
         )
         .expect("a Debian plan reads there");
         assert!(
@@ -809,11 +831,17 @@ Origin: postmarketos-base
 
     #[test]
     fn a_document_from_a_format_this_library_does_not_read_is_refused() {
-        for version in ["ferroday-cage-alpine-plan 0", "ferroday-cage-alpine-plan 2"] {
+        // A version 1 document cannot say whether it is a whole root or an
+        // increment.
+        for version in [
+            "ferroday-cage-alpine-plan 0",
+            "ferroday-cage-alpine-plan 1",
+            "ferroday-cage-alpine-plan 3",
+        ] {
             let document = sample()
                 .to_document()
                 .unwrap()
-                .replace("ferroday-cage-alpine-plan 1", version);
+                .replace("ferroday-cage-alpine-plan 2", version);
             match Plan::parse_document(&document) {
                 Err(AlpineError::PlanDocument { reason }) => {
                     assert!(reason.contains("format"), "{reason}");

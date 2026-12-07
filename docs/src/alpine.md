@@ -353,7 +353,8 @@ uses — it reads in a terminal and diffs in a review — but the vocabulary and
 format version are this layer's, and the two are separate formats:
 
 ```text
-Format: ferroday-cage-alpine-plan 1
+Format: ferroday-cage-alpine-plan 2
+Kind: whole-root
 Release: v3.23
 Architecture: x86_64
 
@@ -391,7 +392,9 @@ the Debian document's `Source` takes.
 The rest behaves as the Debian document does, and for the same reasons: a field a
 reader does not know is carried and re-emitted after the ones it does, both lists
 are already ordered so two renderings are byte-identical, and no line ends in
-whitespace.
+whitespace. `Kind` is the Debian document's too: `whole-root` for a plan
+`resolve` made, `increment` for one `resolve_layer` made over a base, each
+installed only by the calls that install its kind.
 
 ## A reproducible root
 

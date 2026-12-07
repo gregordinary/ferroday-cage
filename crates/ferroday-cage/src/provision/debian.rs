@@ -78,7 +78,7 @@ use std::sync::Arc;
 use super::error::ProvisionError;
 use super::layer::Staging;
 use super::observe::layer_observer;
-use super::{Available, BuildLayer, Delegate, Fetch, ProvisionRequest, Provisioner};
+use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
 use crate::{IdMapper, IdentityMap};
 use archive::merged_index;
 use base::Base;
@@ -206,7 +206,8 @@ impl Debian {
     /// Returns a [`DebianError`] for a fetch failure, a signature or freshness
     /// failure, a release that does not offer the requested suite,
     /// architecture, or components, or a caller `include` that resolves to no
-    /// package.
+    /// package, and [`DebianError::Config`] for a [`plan`](DebianBuilder::plan)
+    /// that is an increment ([`PlanKind`]).
     ///
     /// A resolution that cannot be satisfied reports every refusal it met as a
     /// [`DebianEvent::Unsatisfiable`], and every pair of packages in the root
@@ -286,7 +287,8 @@ impl Debian {
     ///
     /// Returns a [`DebianError`] for the same fetch, signature, and resolution
     /// failures as [`resolve`](Self::resolve), and [`DebianError::Config`] when
-    /// the base is not a fully configured bootstrap.
+    /// the base is not a fully configured bootstrap or a
+    /// [`plan`](DebianBuilder::plan) is a whole root ([`PlanKind`]).
     pub fn resolve_layer(&mut self, base: impl AsRef<Path>) -> Result<Plan, DebianError> {
         self.observe(&mut Silent).resolve_layer(base)
     }
@@ -301,6 +303,7 @@ impl Debian {
         base: &Path,
         observer: &mut dyn DebianObserver,
     ) -> Result<Plan, DebianError> {
+        self.refuse_plan_of_another_kind(PlanKind::Increment)?;
         // Reading the base's set is what refuses a base that is not a
         // configured bootstrap, so it runs whether or not a plan makes the
         // resolution below unnecessary.
@@ -365,7 +368,8 @@ impl Debian {
     /// Returns [`ProvisionError`], with a [`DebianError`] surfaced through
     /// [`ProvisionError::Other`] for a fetch, resolution, or configuration
     /// failure, an unmet host precondition, or a base that is not a configured
-    /// bootstrap, and [`DebianError::Config`] for a provisioner built
+    /// bootstrap, and [`DebianError::Config`] for a [`plan`](DebianBuilder::plan)
+    /// that is a whole root ([`PlanKind`]) and for a provisioner built
     /// [`extract_only`](DebianBuilder::extract_only): an increment is registered
     /// in the base's dpkg database only by running dpkg over the merged view,
     /// so an extract-only one would leave files in the merged root that no
@@ -385,6 +389,7 @@ impl Debian {
         upper: &Path,
         observer: &mut dyn DebianObserver,
     ) -> Result<BuildLayer, ProvisionError> {
+        self.refuse_plan_of_another_kind(PlanKind::Increment)?;
         if self.extract_only {
             return Err(DebianError::config(
                 "extract_only runs no dpkg, and a layered build registers its increment in the \
@@ -465,14 +470,31 @@ impl Debian {
         request: &ProvisionRequest<'_>,
         observer: &mut dyn DebianObserver,
     ) -> Result<(), ProvisionError> {
+        self.refuse_plan_of_another_kind(PlanKind::WholeRoot)?;
         preflight(self)?;
         install(self, request.staging(), None, observer)
+    }
+
+    /// Refuses a [`plan`](DebianBuilder::plan) of another kind than `call`
+    /// installs, before anything is read: an increment given to a call that
+    /// installs a whole root, or a whole root to one that stages an increment.
+    fn refuse_plan_of_another_kind(&self, call: PlanKind) -> Result<(), DebianError> {
+        match self
+            .plan
+            .as_ref()
+            .and_then(|plan| plan.kind.refusal(call, "Debian"))
+        {
+            Some(reason) => Err(DebianError::config(reason)),
+            None => Ok(()),
+        }
     }
 }
 
 impl Observed<'_> {
     /// Resolves the install plan, reporting progress. See [`Debian::resolve`].
     pub fn resolve(&mut self) -> Result<Plan, DebianError> {
+        self.debian
+            .refuse_plan_of_another_kind(PlanKind::WholeRoot)?;
         Ok(resolution(self.debian, None, self.sink)?.into_plan())
     }
 

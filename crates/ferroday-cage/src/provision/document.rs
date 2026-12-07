@@ -5,7 +5,8 @@
 //! `Name: value` lines:
 //!
 //! ```text
-//! Format: ferroday-cage-plan 2
+//! Format: ferroday-cage-plan 3
+//! Kind: whole-root
 //! Suite: trixie
 //!
 //! Package: base-files
@@ -475,7 +476,8 @@ pub(super) fn header<'a>(
         .ok_or_else(|| Refused("the first stanza has no Format field".to_string()))?;
     if found != format {
         return Err(Refused(format!(
-            "the document is in format {found:?}, and this library reads {format:?}",
+            "the document is in format {found:?}, and this library reads {format:?}; \
+             resolve the plan again with this library to write one it reads",
         )));
     }
     Ok((header, stanzas))

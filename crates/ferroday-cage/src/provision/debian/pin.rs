@@ -395,8 +395,14 @@ impl Pins {
     /// The pin a plan recording exactly `packages` makes, for a test that holds
     /// entries an index offers.
     pub(super) fn holding(packages: &[Package]) -> Pins {
-        Pins::of(&Plan::project("trixie", "amd64", packages, &[]))
-            .expect("the packages name no package twice")
+        Pins::of(&Plan::project(
+            crate::provision::PlanKind::WholeRoot,
+            "trixie",
+            "amd64",
+            packages,
+            &[],
+        ))
+        .expect("the packages name no package twice")
     }
 }
 
@@ -404,6 +410,7 @@ impl Pins {
 mod tests {
     use super::super::index::{Package, fixture, sources};
     use super::*;
+    use crate::provision::PlanKind;
     use crate::provision::digest::Algorithm;
 
     /// A one-package index stanza at `version` with `sha256`.
@@ -438,7 +445,7 @@ mod tests {
                 origin: 0,
             })
             .collect();
-        Plan::project("trixie", "amd64", &resolved, &[])
+        Plan::project(PlanKind::WholeRoot, "trixie", "amd64", &resolved, &[])
     }
 
     const A: &str = "aaaa000000000000000000000000000000000000000000000000000000000000";

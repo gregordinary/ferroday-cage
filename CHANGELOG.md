@@ -1090,6 +1090,17 @@ consumer upgrading can skip it.
   with a base was refused by `provision::ensure` and `resolve` and one built
   without by the layered calls. `Debian::stage_layer` refuses a provisioner
   built `extract_only`, which `DebianBuilder::build` refused beside a base.
+- **Breaking.** A Debian or Alpine plan records whether it installs a whole root
+  or an increment over a base, in the new `Plan::kind`, a `provision::PlanKind`:
+  `resolve` makes a whole root's and `resolve_layer` an increment's. A
+  bootstrap and `resolve` refuse an increment given as the plan to install, and
+  `stage_layer` and `resolve_layer` a whole root, with `DebianError::Config` or
+  `AlpineError::Config`, before anything is read. An increment kept as a
+  document and given back was installed as a whole root, without its base. A
+  plan document states the kind in its header's `Kind`, in the new formats
+  `ferroday-cage-plan 3` and `ferroday-cage-alpine-plan 2`, and a document in an
+  earlier format is refused; resolve the plan again to write one in the new
+  format.
 
 ### Fixed
 

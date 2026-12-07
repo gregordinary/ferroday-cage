@@ -1008,7 +1008,8 @@ and a `Packages` index are written in. It therefore reads in a terminal and
 diffs in a review:
 
 ```text
-Format: ferroday-cage-plan 2
+Format: ferroday-cage-plan 3
+Kind: whole-root
 Suite: trixie
 Architecture: arm64
 
@@ -1048,6 +1049,13 @@ Filename: pool/main/l/local-tool/local-tool_2.4-1_all.deb
 Archive: 1
 Source: local-suite
 ```
+
+`Kind` says the plan is a whole root, which `resolve` made. A plan
+`resolve_layer` made over a base says `increment`. A bootstrap and `resolve`
+refuse an increment, and `stage_layer` and `resolve_layer` a whole root, before
+anything is fetched, so an increment cannot be installed as a root on its own.
+A document in an earlier format cannot say which it is and is refused; resolve
+the plan again to write one in this format.
 
 Archive 0 names both the archive certificate and the signing subkey that made
 the signature. Archive 1 is a locally published

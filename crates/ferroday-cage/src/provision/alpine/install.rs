@@ -8,11 +8,11 @@ use std::path::Path;
 
 use ferrata::record::Record;
 
-use super::super::PackageCache;
 use super::super::error::ProvisionError;
 use super::super::identity::Ownership;
 use super::super::layer::Rooting;
 use super::super::rooted::Rooted;
+use super::super::{PackageCache, PlanKind};
 use super::arch::{host_architecture, preflight_foreign};
 use super::archive::{Acquired, acquire};
 use super::base::Base;
@@ -51,6 +51,7 @@ pub(super) fn bootstrap_release(
     staging: &Path,
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), ProvisionError> {
+    alpine.refuse_plan_of_another_kind(PlanKind::WholeRoot)?;
     preflight(alpine).map_err(ProvisionError::from)?;
     install(alpine, staging, None, observer)
 }

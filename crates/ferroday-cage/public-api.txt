@@ -361,6 +361,7 @@ impl<'o> !core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::alp
 #[non_exhaustive] pub struct ferroday_cage::provision::alpine::Plan
 pub ferroday_cage::provision::alpine::Plan::architecture: alloc::string::String
 pub ferroday_cage::provision::alpine::Plan::indexes: alloc::vec::Vec<ferroday_cage::provision::alpine::ResolvedIndex>
+pub ferroday_cage::provision::alpine::Plan::kind: ferroday_cage::provision::PlanKind
 pub ferroday_cage::provision::alpine::Plan::packages: alloc::vec::Vec<ferroday_cage::provision::alpine::PlannedPackage>
 pub ferroday_cage::provision::alpine::Plan::release: alloc::string::String
 impl ferroday_cage::provision::alpine::Plan
@@ -718,6 +719,7 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::
 #[non_exhaustive] pub struct ferroday_cage::provision::debian::Plan
 pub ferroday_cage::provision::debian::Plan::architecture: alloc::string::String
 pub ferroday_cage::provision::debian::Plan::archives: alloc::vec::Vec<ferroday_cage::provision::debian::ResolvedArchive>
+pub ferroday_cage::provision::debian::Plan::kind: ferroday_cage::provision::PlanKind
 pub ferroday_cage::provision::debian::Plan::packages: alloc::vec::Vec<ferroday_cage::provision::debian::PlannedPackage>
 pub ferroday_cage::provision::debian::Plan::suite: alloc::string::String
 impl ferroday_cage::provision::debian::Plan
@@ -1290,6 +1292,16 @@ impl core::marker::Unpin for ferroday_cage::provision::FetchError
 impl core::marker::UnsafeUnpin for ferroday_cage::provision::FetchError
 impl !core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::FetchError
 impl !core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::FetchError
+#[non_exhaustive] pub enum ferroday_cage::provision::PlanKind
+pub ferroday_cage::provision::PlanKind::Increment
+pub ferroday_cage::provision::PlanKind::WholeRoot
+impl core::marker::Freeze for ferroday_cage::provision::PlanKind
+impl core::marker::Send for ferroday_cage::provision::PlanKind
+impl core::marker::Sync for ferroday_cage::provision::PlanKind
+impl core::marker::Unpin for ferroday_cage::provision::PlanKind
+impl core::marker::UnsafeUnpin for ferroday_cage::provision::PlanKind
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::PlanKind
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::PlanKind
 #[non_exhaustive] pub enum ferroday_cage::provision::Protected
 pub ferroday_cage::provision::Protected::Name(std::ffi::os_str::OsString)
 pub ferroday_cage::provision::Protected::Path(std::path::PathBuf)

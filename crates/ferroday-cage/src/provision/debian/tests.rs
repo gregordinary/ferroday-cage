@@ -848,6 +848,69 @@ fn a_plan_naming_one_package_twice_is_refused() {
     );
 }
 
+/// A plan is installed only by the calls that install its kind: a whole root
+/// by a bootstrap and `resolve`, an increment by `stage_layer` and
+/// `resolve_layer`. Each refuses the other kind before anything is read or
+/// made: the fetcher serves nothing, and neither the base nor the root nor the
+/// upper exists.
+#[test]
+fn a_plan_is_installed_only_as_the_kind_it_is() {
+    let scratch = Scratch::new("debian-plan-kind");
+    let provisioner = |plan: Plan| {
+        Debian::builder("trixie")
+            .architecture("amd64")
+            .mirror("https://mirror.example/debian")
+            .trust_unsigned(true)
+            .plan(plan)
+            .fetcher(Canned::new(std::collections::HashMap::new()))
+            .build()
+            .expect("the builder validates")
+    };
+    let whole = one_package_plan(&"0".repeat(64), None);
+    assert_eq!(whole.kind, PlanKind::WholeRoot);
+    let mut increment = whole.clone();
+    increment.kind = PlanKind::Increment;
+    let increment = Plan::parse_document(&increment.to_document().unwrap()).unwrap();
+    assert_eq!(
+        increment.kind,
+        PlanKind::Increment,
+        "the kind is kept in the document"
+    );
+
+    let refused = |err: &dyn std::fmt::Display, kind: &str| {
+        let err = err.to_string();
+        assert!(err.contains(&format!("the plan is {kind}")), "{err}");
+    };
+    let mut debian = provisioner(increment.clone());
+    refused(&debian.resolve().unwrap_err(), "an increment");
+    let Err(err) = crate::provision::ensure(scratch.join("root"), &mut debian) else {
+        panic!("an increment is not bootstrapped as a whole root");
+    };
+    refused(&crate::ErrorChain::new(&err), "an increment");
+    assert!(!scratch.join("root").exists(), "nothing was made");
+
+    let mut debian = provisioner(whole);
+    refused(
+        &debian.resolve_layer(scratch.join("base")).unwrap_err(),
+        "a whole root",
+    );
+    let Err(err) = debian.stage_layer(scratch.join("base"), scratch.join("upper")) else {
+        panic!("a whole root is not staged as an increment");
+    };
+    refused(&crate::ErrorChain::new(&err), "a whole root");
+    assert!(!scratch.join("upper").exists(), "nothing was made");
+
+    // Each call that installs a kind takes a plan of it.
+    assert!(
+        !provisioner(increment.clone())
+            .resolve_layer(scratch.join("base"))
+            .map_err(|err| err.to_string())
+            .err()
+            .is_some_and(|err| err.contains("the plan is")),
+        "an increment passes the kind check, and fails only at the base",
+    );
+}
+
 /// A plan installing one package, `pool/one.deb` at `sha256`, from one
 /// unsigned mirror, stating `size` for it where given.
 fn one_package_plan(sha256: &str, size: Option<usize>) -> Plan {
@@ -855,7 +918,7 @@ fn one_package_plan(sha256: &str, size: Option<usize>) -> Plan {
         .map(|size| format!("Size: {size}\n"))
         .unwrap_or_default();
     Plan::parse_document(&format!(
-        "Format: ferroday-cage-plan 2\nSuite: trixie\nArchitecture: amd64\n\n\
+        "Format: ferroday-cage-plan 3\nKind: whole-root\nSuite: trixie\nArchitecture: amd64\n\n\
              Archive: 0\nMirror: https://mirror.example/debian\nSuite: trixie\n\
              Components: main\nRelease-SHA256: {}\nSigned-By:\nSigning-Key:\n\n\
              Package: one\nVersion: 1\nArchitecture: amd64\nSHA256: {sha256}\n\
