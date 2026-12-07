@@ -12,6 +12,7 @@ use rustix::process::Signal;
 use super::Running;
 use crate::cgroup::Cgroup;
 use crate::error::Error;
+use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::{self, CONTROL_SIGNAL, CONTROL_TERMINATE};
 
 /// Signalling the command, and the handle that does so from any thread.
@@ -192,8 +193,11 @@ fn send_signal(control: &OwnedFd, stage: Option<BorrowedFd<'_>>, signal: i32) ->
 
 /// Sends one request on the control socket. A sandbox that already exited
 /// took its socket end with it, which is not an error.
+///
+/// The send waits where a supervisor that has yet to read leaves the socket
+/// full, and a signal can interrupt the wait.
 fn send_control(control: &OwnedFd, request: &[u8]) -> Result<(), Error> {
-    match rustix::net::send(control, request, SendFlags::NOSIGNAL) {
+    match retry_on_intr!(rustix::net::send(control, request, SendFlags::NOSIGNAL)) {
         Ok(_) => Ok(()),
         Err(Errno::PIPE | Errno::CONNRESET | Errno::NOTCONN) => Ok(()),
         Err(errno) => Err(signal_error(errno)),
@@ -298,6 +302,40 @@ mod tests {
 
     use super::*;
     use crate::running::fixture::pidfd_of;
+
+    #[test]
+    fn a_request_a_signal_interrupts_is_still_sent() {
+        use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType};
+
+        let (control, supervisor) = rustix::net::socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .expect("the control socket is made");
+        // A supervisor that has not read what it was sent: the next request
+        // waits for room.
+        let mut unread = 0;
+        while rustix::net::send(&control, &[CONTROL_TERMINATE], SendFlags::DONTWAIT).is_ok() {
+            unread += 1;
+        }
+        let sent = mechanism::sys::interruption::interrupt(
+            || send_control(&control, &[CONTROL_SIGNAL, 2]),
+            || {
+                let mut request = [0u8; 2];
+                for _ in 0..unread {
+                    rustix::net::recv(&supervisor, &mut request, RecvFlags::empty())
+                        .expect("a request is read");
+                }
+            },
+        );
+        sent.expect("the request is sent");
+        let mut request = [0u8; 2];
+        let (_, len) = rustix::net::recv(&supervisor, &mut request, RecvFlags::DONTWAIT)
+            .expect("the request arrived");
+        assert_eq!(&request[..len], &[CONTROL_SIGNAL, 2]);
+    }
 
     #[test]
     fn a_kill_is_recorded_only_where_it_reached_a_running_process() {

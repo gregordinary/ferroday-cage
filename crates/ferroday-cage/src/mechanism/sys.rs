@@ -722,6 +722,80 @@ pub(crate) fn errno(err: syscalls::Errno) -> Errno {
     Errno::from_raw_os_error(err.into_raw())
 }
 
+/// Interrupting a call a thread is blocked in, for the unit tests of the calls
+/// that retry one.
+#[cfg(test)]
+pub(crate) mod interruption {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Once, mpsc};
+    use std::time::{Duration, Instant};
+
+    use rustix::process::Signal;
+    use rustix::thread::gettid;
+
+    /// How long the thread has to block in its call, and then to take the
+    /// signal.
+    const PATIENCE: Duration = Duration::from_secs(10);
+
+    /// How many times the handler has run.
+    static HANDLED: AtomicUsize = AtomicUsize::new(0);
+
+    extern "C" fn count(_signal: libc::c_int) {
+        HANDLED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Handles `SIGUSR1` without `SA_RESTART`, so a call it interrupts answers
+    /// `EINTR`. No other test of this binary signals itself with it.
+    fn handle() {
+        static INSTALLED: Once = Once::new();
+        INSTALLED.call_once(|| {
+            // SAFETY: zeroed is a valid `sigaction`: no flags, an empty mask.
+            let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+            action.sa_sigaction = count as *const () as libc::sighandler_t;
+            // SAFETY: the action is a live local, and its handler only adds to
+            // an atomic, which a signal may interrupt anything to do.
+            let set =
+                unsafe { libc::sigaction(libc::SIGUSR1, &raw const action, std::ptr::null_mut()) };
+            assert_eq!(set, 0, "the handler is installed");
+        });
+    }
+
+    /// Runs `call` on a thread of its own, interrupts it with a signal once
+    /// the thread sleeps in it, and then runs `release`, which is what lets the
+    /// call finish. Answers what `call` did.
+    pub(crate) fn interrupt<T: Send>(call: impl FnOnce() -> T + Send, release: impl FnOnce()) -> T {
+        handle();
+        let (announce, announced) = mpsc::channel();
+        let (end, ended) = mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let thread = scope.spawn(move || {
+                announce.send(gettid()).expect("the test is waiting");
+                let answer = call();
+                // Still running when it is signalled, whatever `call` did.
+                let _ = ended.recv();
+                answer
+            });
+            let tid = announced.recv().expect("the thread starts");
+            let deadline = Instant::now() + PATIENCE;
+            let stat = u32::try_from(tid.as_raw_nonzero().get()).expect("a thread id");
+            while ferroday_cage_testkit::process::process_state(stat) != Some('S') {
+                assert!(Instant::now() < deadline, "the thread did not block");
+                std::thread::yield_now();
+            }
+            let before = HANDLED.load(Ordering::SeqCst);
+            // SAFETY: the thread waits for `end`, which is still held.
+            unsafe { super::tkill(tid, Signal::USR1) }.expect("the thread is signalled");
+            while HANDLED.load(Ordering::SeqCst) == before {
+                assert!(Instant::now() < deadline, "the signal was not handled");
+                std::thread::yield_now();
+            }
+            release();
+            drop(end);
+            thread.join().expect("the call returns")
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

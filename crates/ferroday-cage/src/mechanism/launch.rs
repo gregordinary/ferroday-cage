@@ -709,7 +709,11 @@ fn end_unreceived(
     created: &mut Vec<CreatedTarget>,
 ) {
     // A supervisor already gone answers `EPIPE`, which ends nothing more.
-    let _ = rustix::net::send(control, &[CONTROL_END], SendFlags::NOSIGNAL);
+    let _ = frame::retry_on_intr!(rustix::net::send(
+        control,
+        &[CONTROL_END],
+        SendFlags::NOSIGNAL
+    ));
     let _ = stage.reap();
     if plan.pid_namespace {
         created.clear();

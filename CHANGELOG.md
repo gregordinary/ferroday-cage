@@ -1278,6 +1278,10 @@ consumer upgrading can skip it.
   at sixteen directories. It now adds a mount for each directory held and a
   copy of each mount beneath that directory. Eight paths six directories deep
   add 69 mounts in place of 365.
+- `Running::terminate` and `Running::signal`, and their `KillHandle`
+  counterparts, retry a request a signal interrupts, rather than failing with
+  `EINTR` where the supervisor had left earlier requests unread and the program
+  handles a signal without `SA_RESTART`.
 
 ### Internal
 
