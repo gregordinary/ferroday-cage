@@ -33,11 +33,12 @@ use ferroday_cage::{
     SeccompPolicy, Stdio,
 };
 
-use crate::{
-    Removal, client, forward, parse_apply_changes, parse_changes, parse_exec, parse_export,
-    parse_gentoo_installed, parse_gentoo_keyring, parse_gentoo_packages, parse_gentoo_variants,
-    parse_host_report, parse_removal,
+use crate::modes::{
+    Removal, parse_apply_changes, parse_changes, parse_exec, parse_export, parse_gentoo_installed,
+    parse_gentoo_keyring, parse_gentoo_packages, parse_gentoo_variants, parse_host_report,
+    parse_removal,
 };
+use crate::{client, forward};
 use flags::{FLAGS, Flag, Mode, Take};
 use help::unrecognized_option;
 use seccomp::assemble_seccomp;

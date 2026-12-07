@@ -1,12 +1,13 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use ferroday_cage::{DestinationRule, SeccompRules};
+use ferroday_cage::{DestinationRule, IdentityMap, SeccompRules};
 
 use super::*;
 use crate::args::fixture::{
     flags_stack, parse_args, parse_error, parse_run, rules_of, run_options, sysno,
 };
 use crate::exit::FAILED;
+use crate::modes::Removal;
 
 #[test]
 fn every_userland_takes_a_plan_document_the_same_way() {
