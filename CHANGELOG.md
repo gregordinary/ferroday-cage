@@ -1113,6 +1113,11 @@ consumer upgrading can skip it.
 
 ### Fixed
 
+- The `agent-tools` example takes a command's commits where the sandbox that
+  serves them ends after git has closed its requests. The relay between the
+  two ended with the status of stopping a copy that had already ended, git
+  took that status for the fetch's, and the session was kept with "the
+  command's commits were refused" and no reason, on a loaded host.
 - The unix-socket restriction with no file grant beside it leaves a `rename`
   or a `link` from one directory into another allowed. Its Landlock domain
   governed `RESOLVE_UNIX` alone, and the kernel refuses both calls under a

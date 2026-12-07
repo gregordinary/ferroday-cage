@@ -1002,9 +1002,7 @@ impl Session {
         // answer end however the server ended. A job in the background reads
         // nothing but what it is given, so it is given git's requests by
         // descriptor.
-        let mut relay =
-            b"--upload-pack=sh -c 'exec 3<&0; cat <&3 >\"$1\" & cat \"$0\"; kill $! 2>/dev/null' "
-                .to_vec();
+        let mut relay = format!("--upload-pack=sh -c '{RELAY}' ").into_bytes();
         relay.extend_from_slice(&quoted(replies.as_os_str()));
         relay.push(b' ');
         relay.extend_from_slice(&quoted(requests.as_os_str()));
@@ -1524,6 +1522,17 @@ fn git() -> Command {
     command
 }
 
+/// What the host's git runs in place of `upload-pack`, as `sh -c` with the
+/// replies' pipe and the requests' pipe after it: git's requests copied into
+/// the one, and the other's replies copied back to git.
+///
+/// It ends well whatever the copies did. Git takes this command's status for
+/// the fetch's, and the last thing it does is stop the copy of git's requests,
+/// which fails where that copy has already ended: where git, with every object
+/// taken, closed its requests before the sandbox closed its replies. An answer
+/// the server cut short is one git refuses by reading it.
+const RELAY: &str = r#"exec 3<&0; cat <&3 >"$1" & cat "$0"; kill $! 2>/dev/null; exit 0"#;
+
 /// Git on the host over the caller's repository at `gitdir`, and `worktree`
 /// where one is given, named explicitly so no `.git` file in the tree is read,
 /// and with the settings that run a program turned off: the caller's own git
@@ -1756,6 +1765,54 @@ fn expand_home(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Git takes its `upload-pack` command's status for the fetch's: a relay
+    /// that ends badly fails a fetch that took every object, and `--quiet`
+    /// leaves it nothing to say. Which of the relay's two copies ends first is
+    /// a matter of timing, so its status is held here in the order that is the
+    /// rarer one: git's requests end, and the server's replies after them.
+    #[test]
+    fn the_relay_ends_well_when_git_s_requests_end_before_the_replies() {
+        use std::io::Read;
+
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("agent-tools-relay");
+        let (requests, replies) = (dir.join("requests"), dir.join("replies"));
+        for fifo in [&requests, &replies] {
+            rustix::fs::mknodat(
+                rustix::fs::CWD,
+                fifo,
+                rustix::fs::FileType::Fifo,
+                rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+                0,
+            )
+            .expect("a pipe of the test's");
+        }
+        let mut relay = Command::new("sh")
+            .arg("-c")
+            .arg(RELAY)
+            .arg(&replies)
+            .arg(&requests)
+            .stdin(process::Stdio::null())
+            .stdout(process::Stdio::null())
+            .spawn()
+            .expect("the relay starts");
+        // Git has nothing to ask: the copy of its requests opens the pipe,
+        // finds its input at its end, and ends.
+        let mut asked = Vec::new();
+        fs::File::open(&requests)
+            .and_then(|mut pipe| pipe.read_to_end(&mut asked))
+            .expect("the requests' pipe reads to its end");
+        assert!(asked.is_empty());
+        // The server's replies end later, once the shell has seen that copy end.
+        let server = fs::OpenOptions::new()
+            .write(true)
+            .open(&replies)
+            .expect("the replies' pipe opens");
+        std::thread::sleep(Duration::from_millis(200));
+        drop(server);
+        let status = relay.wait().expect("the relay is waited for");
+        assert!(status.success(), "the relay ended {status}");
+    }
 
     #[test]
     fn a_repository_made_below_unchanged_directories_is_found_however_its_time_is_set() {
