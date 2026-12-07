@@ -129,8 +129,10 @@ subid = []
 [lints]
 workspace = true
 
-# The integration tests provision their rootfs fixture through the tarball
-# provisioner, so every integration-test binary requires the feature.
+# Most integration tests provision their rootfs fixture through the tarball
+# provisioner, so their binaries require the feature. A binary with no entry
+# here builds under any feature selection: it launches over the host's own
+# tree or launches nothing, and gates whatever needs a feature within itself.
 [[test]]
 name = "sandbox"
 required-features = ["tarball"]
@@ -217,7 +219,7 @@ required-features = ["debian"]
 # hermetic tests sit beside the code, with the committed archive fixtures.
 [[test]]
 name = "alpine"
-required-features = ["alpine", "tarball"]
+required-features = ["alpine"]
 
 # The Gentoo tests read the live archive and download a half-gigabyte stage3,
 # so every one of them is gated within the binary; the hermetic tests sit beside
