@@ -101,7 +101,11 @@ pub fn run(call: Call) -> ExitCode {
     };
     let answer = match passed_streams(&mut relay, inherited) {
         Ok(passed) => send_exec(&stream, params, passed).and_then(|()| converse(&stream, &signals)),
-        Err(error) => Err(lost(fault_of("passing the standard streams", &error))),
+        Err(error) => Err(lost(Fault::doing(
+            "fcage",
+            "passing the standard streams",
+            &error,
+        ))),
     };
     // The connection's close is what ends a command the client gave up on.
     drop(stream);
@@ -127,14 +131,21 @@ fn connect(path: &Path) -> Result<UnixStream, Fault> {
         SocketFlags::CLOEXEC,
         None,
     )
-    .map_err(|errno| fault_of("connecting to the session", &errno.into()))?;
+    .map_err(|errno| {
+        Fault::doing(
+            "fcage",
+            "connecting to the session",
+            &io::Error::from(errno),
+        )
+    })?;
     rustix::net::connect(&socket, &address).map_err(|errno| match errno {
         Errno::NOENT => refused("no session serves there"),
         Errno::CONNREFUSED => {
             refused("nothing listens there: the session has ended or not yet begun")
         }
-        errno => fault_of(
-            &format!("connecting to {}", path.display()),
+        errno => Fault::doing(
+            "fcage",
+            format!("connecting to {}", path.display()),
             &io::Error::from(errno),
         ),
     })?;
@@ -154,8 +165,9 @@ fn check_server(path: &Path, stream: &UnixStream) -> Result<(), Fault> {
     let refused =
         |what: String| Fault::plain("fcage", format!("--exec {}: {what}", path.display()));
     let unread = |error: &io::Error| {
-        fault_of(
-            &format!(
+        Fault::doing(
+            "fcage",
+            format!(
                 "--exec {}: asking which process serves there",
                 path.display()
             ),
@@ -217,7 +229,13 @@ fn send_exec(
         {
             Ok(())
         }
-        sent => sent.map_err(|error| lost(fault_of("sending the request to the session", &error))),
+        sent => sent.map_err(|error| {
+            lost(Fault::doing(
+                "fcage",
+                "sending the request to the session",
+                &error,
+            ))
+        }),
     }
 }
 
@@ -233,7 +251,13 @@ fn converse(stream: &UnixStream, signals: &Signals) -> Result<Answer, Failure> {
         ];
         match rustix::event::poll(&mut fds, None) {
             Ok(_) | Err(Errno::INTR) => {}
-            Err(errno) => return Err(lost(fault_of("waiting on the session", &errno.into()))),
+            Err(errno) => {
+                return Err(lost(Fault::doing(
+                    "fcage",
+                    "waiting on the session",
+                    &io::Error::from(errno),
+                )));
+            }
         }
         if !fds[0].revents().is_empty() {
             forward(stream, signals, &mut next_id)?;
@@ -261,7 +285,13 @@ fn converse(stream: &UnixStream, signals: &Signals) -> Result<Answer, Failure> {
                         format!("reading the session's answer: {why}"),
                     )));
                 }
-                Err(error) => return Err(lost(fault_of("reading the session's answer", &error))),
+                Err(error) => {
+                    return Err(lost(Fault::doing(
+                        "fcage",
+                        "reading the session's answer",
+                        &error,
+                    )));
+                }
             }
         }
     }
@@ -389,13 +419,6 @@ fn text_of(error: &Map<String, Value>) -> &str {
         .get("text")
         .and_then(Value::as_str)
         .unwrap_or("the session gave no reason")
-}
-
-/// A failure of the client's own, `doing` what failed, with `error` beneath.
-fn fault_of(doing: &str, error: &io::Error) -> Fault {
-    let mut fault = Fault::of("fcage", error);
-    fault.message = format!("{doing}: {}", fault.message);
-    fault
 }
 
 /// The client's own failure, which exits [`FAILED`].

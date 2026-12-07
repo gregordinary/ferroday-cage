@@ -406,6 +406,27 @@ impl Fault {
         }
     }
 
+    /// A failure of `error`'s kind while `doing` something, carried by
+    /// `source`: the message says what was being done and then the cause, and
+    /// the errno beneath the cause is named where there is one.
+    ///
+    /// The form for a failure `fcage` meets on its own account, which has no
+    /// error type of its own to name its subject: rendering the cause into the
+    /// message instead would leave the event without its errno.
+    pub fn doing(
+        error: &'static str,
+        doing: impl std::fmt::Display,
+        source: &(dyn std::error::Error + 'static),
+    ) -> Fault {
+        let Fault { errno, message, .. } = Fault::of(error, source);
+        Fault {
+            error,
+            step: None,
+            errno,
+            message: format!("{doing}: {message}"),
+        }
+    }
+
     /// A failure of the library's, by its variant, its step, and its errno.
     pub fn of_cage(error: &Error) -> Fault {
         Fault {

@@ -165,8 +165,11 @@ pub(crate) fn undelivered_code(undelivered: &[(&'static str, std::io::Error)]) -
         return None;
     }
     for (streams, error) in undelivered {
-        let mut fault = Fault::of("relay", error);
-        fault.message = format!("relaying the command's {streams}: {}", fault.message);
+        let fault = Fault::doing(
+            "relay",
+            format_args!("relaying the command's {streams}"),
+            error,
+        );
         output::report_event(&Event::failed(fault, FAILED));
     }
     Some(ExitCode::from(FAILED))

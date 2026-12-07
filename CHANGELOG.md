@@ -1035,6 +1035,11 @@ consumer upgrading can skip it.
   `RepositoryBuilder::keyring`, is refused at `build` with
   `DebianError::Config` where the file holds more than 16 MiB. It was read
   whole, however long, before it was parsed.
+- A `failed` event names the errno beneath a failure `fcage` meets on its own
+  account, such as a plan document it cannot read or a session socket it
+  cannot listen on, where only the text carried it. `--serve` names what it
+  was doing when reading the status of the socket's directory or of the socket,
+  or creating the socket, fails (`ferroday-cage-cli`).
 
 ### Fixed
 

@@ -62,8 +62,13 @@ impl Socket {
         })?;
         let name = name.to_os_string();
         let directory = open_directory(parent)?;
-        let held = rustix::fs::fstat(&directory)
-            .map_err(|errno| Fault::of("fcage", &io::Error::from(errno)))?;
+        let held = rustix::fs::fstat(&directory).map_err(|errno| {
+            Fault::doing(
+                "fcage",
+                format_args!("reading the status of {}", parent.display()),
+                &io::Error::from(errno),
+            )
+        })?;
         let user = rustix::process::geteuid().as_raw();
         if held.st_uid != user {
             return Err(refused(format!(
@@ -91,7 +96,13 @@ impl Socket {
             SocketFlags::CLOEXEC,
             None,
         )
-        .map_err(|errno| Fault::of("fcage", &io::Error::from(errno)))?;
+        .map_err(|errno| {
+            Fault::doing(
+                "fcage",
+                format_args!("creating the socket for --serve {}", path.display()),
+                &io::Error::from(errno),
+            )
+        })?;
         // Bound through the directory's descriptor, so the bind lands in the
         // directory checked above whatever its path names by now.
         let address = address_in(&directory, &name).ok_or_else(|| {
@@ -111,14 +122,20 @@ impl Socket {
                 "--serve {}: the path exists; remove it, or name another",
                 path.display()
             )),
-            errno => {
-                let mut fault = Fault::of("fcage", &io::Error::from(errno));
-                fault.message = format!("binding {}: {}", path.display(), fault.message);
-                fault
-            }
+            errno => Fault::doing(
+                "fcage",
+                format_args!("binding {}", path.display()),
+                &io::Error::from(errno),
+            ),
         })?;
-        let entry = rustix::fs::statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|errno| Fault::of("fcage", &io::Error::from(errno)))?;
+        let entry =
+            rustix::fs::statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
+                Fault::doing(
+                    "fcage",
+                    format_args!("reading the status of {}", path.display()),
+                    &io::Error::from(errno),
+                )
+            })?;
         Ok(Socket {
             path: path.to_path_buf(),
             directory,
@@ -186,9 +203,11 @@ pub fn open_directory(parent: &Path) -> Result<OwnedFd, Fault> {
         Mode::empty(),
     )
     .map_err(|errno| {
-        let mut fault = Fault::of("fcage", &io::Error::from(errno));
-        fault.message = format!("opening {}: {}", parent.display(), fault.message);
-        fault
+        Fault::doing(
+            "fcage",
+            format_args!("opening {}", parent.display()),
+            &io::Error::from(errno),
+        )
     })
 }
 

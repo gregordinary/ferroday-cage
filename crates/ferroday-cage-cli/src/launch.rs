@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use ferroday_cage::provision::Provisioned;
 use ferroday_cage::relay::Signals;
-use ferroday_cage::{Cage, CageBuilder, Error, ErrorChain, NetStackBuilder, Network, Overlay};
+use ferroday_cage::{Cage, CageBuilder, Error, NetStackBuilder, Network, Overlay};
 
 use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp};
-use crate::events::{EndReason, Event};
+use crate::events::{EndReason, Event, Fault};
 use crate::exit::{Diagnostic, Failure, fail, usage_error};
 use crate::profile::{Profile, ProfileFormat, load_profile};
 use crate::provisioning::{provision, provisioner};
@@ -157,11 +157,11 @@ pub(crate) fn open_event_stream(path: Option<&Path>) -> Result<(), ExitCode> {
             }
             _ => "",
         };
-        fail(format_args!(
-            "opening {} for the run's events{unread}: {}",
-            path.display(),
-            ErrorChain::new(&error)
-        ))
+        fail(Diagnostic(Fault::doing(
+            "fcage",
+            format_args!("opening {} for the run's events{unread}", path.display()),
+            &error,
+        )))
     })
 }
 
@@ -181,11 +181,11 @@ impl Serving {
         let until_closed = until_closed
             .map(|input| {
                 session::open_until_closed(input).map_err(|error| {
-                    fail(format_args!(
-                        "opening {} for --serve-until-closed: {}",
-                        input.display(),
-                        ErrorChain::new(&error)
-                    ))
+                    fail(Diagnostic(Fault::doing(
+                        "fcage",
+                        format_args!("opening {} for --serve-until-closed", input.display()),
+                        &error,
+                    )))
                 })
             })
             .transpose()?;
@@ -519,11 +519,11 @@ impl Launch<CageBuilder> {
                 let _ = sandbox.kill();
                 let _ = sandbox.wait();
                 beside.abandon();
-                return fail(format_args!(
-                    "listening on {}: {}",
-                    socket.path().display(),
-                    ErrorChain::new(&error)
-                ));
+                return fail(Diagnostic(Fault::doing(
+                    "fcage",
+                    format_args!("listening on {}", socket.path().display()),
+                    &error,
+                )));
             }
         };
         // Said once the socket listens: a program waiting for this connects

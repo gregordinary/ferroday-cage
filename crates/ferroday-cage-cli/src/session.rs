@@ -376,9 +376,11 @@ impl<'a> Session<'a> {
         match rustix::event::poll(&mut fds, timeout.as_ref()) {
             Ok(_) | Err(Errno::INTR) => {}
             Err(errno) => {
-                let mut fault = Fault::of("fcage", &io::Error::from(errno));
-                fault.message = format!("waiting on the session: {}", fault.message);
-                return Err(fault);
+                return Err(Fault::doing(
+                    "fcage",
+                    "waiting on the session",
+                    &io::Error::from(errno),
+                ));
             }
         }
         Ok(slots

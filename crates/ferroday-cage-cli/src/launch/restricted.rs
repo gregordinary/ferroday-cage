@@ -3,14 +3,15 @@
 
 use std::process::ExitCode;
 
-use ferroday_cage::{ErrorChain, Restriction, RestrictionBuilder};
+use ferroday_cage::{Restriction, RestrictionBuilder};
 
 use super::Launch;
 use super::pending::Wanted;
 use super::process::apply_process;
 use super::start::judge_streams;
 use crate::args::{Joining, KILL_AFTER, Options, compose_seccomp};
-use crate::exit::{fail, usage_error};
+use crate::events::Fault;
+use crate::exit::{Diagnostic, fail, usage_error};
 
 /// Builds and runs a restriction — the --restrict mode — mapping the outcome
 /// onto the exit status exactly as the sandbox path does.
@@ -105,10 +106,11 @@ fn restriction_builder(options: &mut Options) -> Result<RestrictionBuilder, Stri
 fn withhold_from_restricted_command() -> Result<(), ExitCode> {
     rustix::process::set_dumpable_behavior(rustix::process::DumpableBehavior::NotDumpable).map_err(
         |errno| {
-            fail(format_args!(
-                "cannot withhold fcage's descriptors from a restricted command: {}",
-                ErrorChain::new(&std::io::Error::from(errno)),
-            ))
+            fail(Diagnostic(Fault::doing(
+                "fcage",
+                "cannot withhold fcage's descriptors from a restricted command",
+                &std::io::Error::from(errno),
+            )))
         },
     )
 }

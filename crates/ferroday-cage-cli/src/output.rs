@@ -312,7 +312,11 @@ pub fn print_json(subject: &str, document: &impl serde::Serialize) -> ExitCode {
             line.push(b'\n');
             print_stdout(subject, |out| out.write_all(&line))
         }
-        Err(error) => crate::exit::fail(format!("cannot render {subject} as JSON: {error}")),
+        Err(error) => crate::exit::fail(crate::exit::Diagnostic(crate::events::Fault::doing(
+            "fcage",
+            format_args!("cannot render {subject} as JSON"),
+            &error,
+        ))),
     }
 }
 

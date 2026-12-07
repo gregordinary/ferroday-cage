@@ -4,7 +4,8 @@
 use std::process::ExitCode;
 
 use crate::args::{Invocation, Options};
-use crate::exit::fail;
+use crate::events::Fault;
+use crate::exit::{Diagnostic, fail};
 use crate::output;
 
 /// What `--host-report` asks for: how the report is printed.
@@ -108,7 +109,13 @@ impl HostReportRequest {
         }
         let text = match toml::to_string(&report) {
             Ok(text) => text,
-            Err(err) => return fail(format!("cannot render the host report: {err}")),
+            Err(err) => {
+                return fail(Diagnostic(Fault::doing(
+                    "fcage",
+                    "cannot render the host report",
+                    &err,
+                )));
+            }
         };
         output::print_stdout("the host report", |out| out.write_all(text.as_bytes()))
     }

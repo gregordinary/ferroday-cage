@@ -142,6 +142,44 @@ fn a_pipe_named_as_a_descriptor_carries_the_events() {
     assert_eq!(kinds(&events), ["hello", "started", "exited"], "{events:?}");
 }
 
+/// A failure `fcage` meets on its own account names the errno beneath it, as
+/// the library's failures do: here a plan document that is not there.
+#[test]
+fn a_plan_fcage_cannot_read_is_named_with_its_errno() {
+    let scratch = common::scratch_dir("fcage-events-unread-plan");
+    let path = scratch.join("events.jsonl");
+    let plan = scratch.join("absent.plan");
+    let root = scratch.join("root");
+    let output = run(
+        &[
+            "--rootfs",
+            root.to_str().expect("a UTF-8 scratch path"),
+            "--provision-debian",
+            "trixie",
+            "--debian-plan",
+            plan.to_str().expect("a UTF-8 scratch path"),
+            "--",
+            "/bin/true",
+        ],
+        &path,
+    );
+    assert_eq!(output.status.code(), Some(125), "{}", output.status);
+
+    let events = events_in(&path);
+    let failed = events
+        .iter()
+        .find(|event| event["event"] == "failed")
+        .unwrap_or_else(|| panic!("a failed event: {events:?}"));
+    assert_eq!(failed["error"], "fcage");
+    assert_eq!(failed["errno"], "ENOENT");
+    let text = failed["text"].as_str().expect("the failure's text");
+    assert!(
+        text.starts_with(&format!("fcage: reading {}: ", plan.display())),
+        "{text:?}"
+    );
+    assert!(!root.exists(), "nothing was provisioned");
+}
+
 #[test]
 fn a_failed_setup_step_is_named_with_its_errno() {
     let Some(rootfs) = common::fixture_rootfs() else {

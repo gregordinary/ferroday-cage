@@ -5,11 +5,12 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use ferroday_cage::IdentityMap;
 use ferroday_cage::provision::ProvisionError;
-use ferroday_cage::{ErrorChain, IdentityMap};
 
 use crate::args::{Invocation, Options};
-use crate::exit::{USAGE, fail};
+use crate::events::Fault;
+use crate::exit::{Diagnostic, USAGE, fail};
 use crate::output;
 
 /// What an export takes of its own: the tree to read, where to write it, and
@@ -114,11 +115,11 @@ impl ExportRequest {
                 ));
             }
             Err(error) => {
-                return fail(format_args!(
-                    "cannot export {}: {}",
-                    source.display(),
-                    ErrorChain::new(&error),
-                ));
+                return fail(Diagnostic(Fault::doing(
+                    "fcage",
+                    format_args!("cannot export {}", source.display()),
+                    &error,
+                )));
             }
         }
         // Only a directory standing where the archive goes is refused here. Every

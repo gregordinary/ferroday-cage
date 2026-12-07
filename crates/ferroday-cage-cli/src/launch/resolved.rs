@@ -5,7 +5,8 @@ use std::process::ExitCode;
 
 use super::Launch;
 use super::start::Launcher;
-use crate::exit::fail;
+use crate::events::Fault;
+use crate::exit::{Diagnostic, fail};
 use crate::output;
 use crate::profile::NETSTACK_TABLE;
 
@@ -25,7 +26,7 @@ impl<B: Launcher> Launch<B> {
         if json {
             let mut document = match toml::Table::try_from(B::resolved_inputs(&built)) {
                 Ok(document) => document,
-                Err(err) => return fail(format!("cannot render the resolved inputs: {err}")),
+                Err(err) => return fail(rendering(&err)),
             };
             document.insert("fcage".to_string(), around.into());
             return output::print_json("the resolved inputs", &document);
@@ -36,7 +37,7 @@ impl<B: Launcher> Launch<B> {
             .and_then(|inputs| Ok(format!("{inputs}\n{}", toml::to_string(&fcage)?)));
         let text = match rendered {
             Ok(text) => text,
-            Err(err) => return fail(format!("cannot render the resolved inputs: {err}")),
+            Err(err) => return fail(rendering(&err)),
         };
         output::print_stdout("the resolved inputs", |out| out.write_all(text.as_bytes()))
     }
@@ -84,4 +85,13 @@ impl<B: Launcher> Launch<B> {
         }
         table
     }
+}
+
+/// What a failure to render the resolved inputs says.
+fn rendering(error: &toml::ser::Error) -> Diagnostic {
+    Diagnostic(Fault::doing(
+        "fcage",
+        "cannot render the resolved inputs",
+        error,
+    ))
 }

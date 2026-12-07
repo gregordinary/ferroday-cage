@@ -11,14 +11,15 @@ pub(crate) use layers::gentoo_archive;
 use std::path::Path;
 use std::process::ExitCode;
 
+use ferroday_cage::ExitStatus;
 use ferroday_cage::provision::alpine::Alpine;
 use ferroday_cage::provision::debian::Debian;
 use ferroday_cage::provision::gentoo::Gentoo;
 use ferroday_cage::provision::{Interrupt, Provision, ProvisionError, Provisioned, Tarball};
-use ferroday_cage::{ErrorChain, ExitStatus};
 
 use crate::args::Options;
-use crate::exit::fail;
+use crate::events::Fault;
+use crate::exit::{Diagnostic, fail};
 use crate::output;
 use layers::{alpine_provisioner, debian_provisioner, gentoo_provisioner};
 use progress::Progress;
@@ -36,19 +37,14 @@ fn plan_from<P, E: std::error::Error + 'static>(
     parse: impl FnOnce(&str) -> Result<P, E>,
 ) -> Result<P, ExitCode> {
     let document = crate::input::read_document(path).map_err(|error| {
-        fail(format_args!(
-            "reading {}: {}",
-            path.display(),
-            ErrorChain::new(&error)
-        ))
+        fail(Diagnostic(Fault::doing(
+            "fcage",
+            format_args!("reading {}", path.display()),
+            &error,
+        )))
     })?;
-    parse(&document).map_err(|error| {
-        fail(format_args!(
-            "{}: {}",
-            path.display(),
-            ErrorChain::new(&error)
-        ))
-    })
+    parse(&document)
+        .map_err(|error| fail(Diagnostic(Fault::doing("fcage", path.display(), &error))))
 }
 
 /// The provisioner a `--provision-*` flag configures.
