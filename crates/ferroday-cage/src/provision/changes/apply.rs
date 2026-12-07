@@ -1395,29 +1395,24 @@ fn carried_mode(mode: u32) -> u32 {
 
 /// Sets on `to` the attributes `from` carries that an apply carries: those in
 /// the `user.` namespace and the access control lists, without those the host
-/// assigns.
-fn carry_attributes(from: Holder<'_>, to: BorrowedFd<'_>) -> Result<(), Errno> {
-    for (name, value) in xattr::read_all(from)? {
-        if !carries(&name) {
-            continue;
-        }
-        let name = CString::new(name).map_err(|_| Errno::INVAL)?;
-        fs::fsetxattr(to, &name, &value, fs::XattrFlags::empty())?;
+/// assigns. Returns those set.
+fn carry_attributes(from: Holder<'_>, to: BorrowedFd<'_>) -> Result<xattr::Named, Errno> {
+    let mut carried = xattr::read_all(from)?;
+    carried.retain(|(name, _)| carries(name));
+    for (name, value) in &carried {
+        let name = CString::new(name.as_slice()).map_err(|_| Errno::INVAL)?;
+        fs::fsetxattr(to, &name, value, fs::XattrFlags::empty())?;
     }
-    Ok(())
+    Ok(carried)
 }
 
 /// Gives the directory `to` the attributes an apply carries that `from` holds,
 /// and removes those of them `to` holds and `from` does not, as a run that
 /// removed one from its copy of the directory did.
 fn align_attributes(from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Result<(), Errno> {
-    carry_attributes(Holder::Fd(from), to)?;
-    let keep: HashSet<Vec<u8>> = xattr::read_all(Holder::Fd(from))?
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
+    let carried = carry_attributes(Holder::Fd(from), to)?;
     for (name, _) in xattr::read_all(Holder::Fd(to))? {
-        if carries(&name) && !keep.contains(&name) {
+        if carries(&name) && !carried.iter().any(|(kept, _)| *kept == name) {
             let name = CString::new(name).map_err(|_| Errno::INVAL)?;
             fs::fremovexattr(to, &name)?;
         }
