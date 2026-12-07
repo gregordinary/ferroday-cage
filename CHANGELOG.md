@@ -998,6 +998,12 @@ consumer upgrading can skip it.
   rename that publishes the tree, and fail with `ProvisionError::Io` where a
   directory was made there after the check, empty or not, as they do on any
   other filesystem. They replaced an empty one.
+- A copy into a root under a range identity map whose copy process is lost
+  before the delegate applies the map, or whose control socket fails while
+  it does, reports `ProvisionError::Io` with `op` `forking the copy process`,
+  as a removal names its spawn. It said `waiting for the identity map to be
+  applied`, which is the copy process's own step, and which it still reports
+  where its own wait fails.
 
 ### Fixed
 

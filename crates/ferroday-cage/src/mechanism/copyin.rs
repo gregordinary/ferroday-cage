@@ -440,12 +440,12 @@ fn unreleased(failure: super::gate::Unreleased) -> CopyFailure {
                 .unwrap_or(CopyFailure::Malformed)
         }
         super::gate::Unreleased::ChildLost => CopyFailure::Step {
-            step: CopyStep::AwaitMap,
+            step: CopyStep::Spawn,
             errno: Errno::PROTO.raw_os_error(),
             entry: Vec::new(),
         },
         super::gate::Unreleased::Io(errno) => CopyFailure::Step {
-            step: CopyStep::AwaitMap,
+            step: CopyStep::Spawn,
             errno: errno.raw_os_error(),
             entry: Vec::new(),
         },
@@ -1353,14 +1353,16 @@ mod tests {
             CopyFailure::Malformed
         ));
 
+        // Lost, the child is the spawn's, as the removal's is: the wait for
+        // the map is the child's own step, which it reports itself.
         assert!(matches!(
             unreleased(Unreleased::ChildLost),
-            CopyFailure::Step { step: CopyStep::AwaitMap, errno, entry }
+            CopyFailure::Step { step: CopyStep::Spawn, errno, entry }
                 if errno == Errno::PROTO.raw_os_error() && entry.is_empty()
         ));
         assert!(matches!(
             unreleased(Unreleased::Io(Errno::CONNRESET)),
-            CopyFailure::Step { step: CopyStep::AwaitMap, errno, entry }
+            CopyFailure::Step { step: CopyStep::Spawn, errno, entry }
                 if errno == Errno::CONNRESET.raw_os_error() && entry.is_empty()
         ));
         assert!(matches!(
