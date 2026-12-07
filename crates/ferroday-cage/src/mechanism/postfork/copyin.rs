@@ -1513,4 +1513,51 @@ mod tests {
         assert!(meta.is_symlink(), "the entry is not a symbolic link");
         assert_eq!(meta.mtime(), 1_000_000_000);
     }
+
+    /// The trail holds the path to the directory the walk is in, without its
+    /// last separator, and keeps room for the terminator `with` writes: a
+    /// directory whose name and separator would fill the buffer to its last
+    /// byte loses the trail, and one that leaves that byte keeps it.
+    #[test]
+    fn a_trail_names_its_directory_and_is_lost_where_it_would_fill_its_buffer() {
+        let mut trail = Trail::new();
+        assert_eq!(trail.current(), Some(&b""[..]));
+        trail.push(c"etc");
+        trail.push(c"apk");
+        assert_eq!(trail.current(), Some(&b"etc/apk"[..]));
+
+        let fits = std::ffi::CString::new(vec![b'd'; LINK_BUF - 2]).expect("no NUL");
+        let mut trail = Trail::new();
+        trail.push(&fits);
+        assert_eq!(trail.current(), Some(fits.as_bytes()));
+
+        let fills = std::ffi::CString::new(vec![b'd'; LINK_BUF - 1]).expect("no NUL");
+        let mut trail = Trail::new();
+        trail.push(&fills);
+        assert_eq!(trail.current(), None);
+    }
+
+    /// An attribute whose name is the longest the kernel takes,
+    /// `XATTR_NAME_MAX` bytes with its namespace, lands whole: the child holds
+    /// it and its terminator.
+    #[test]
+    fn an_attribute_with_the_longest_name_lands_whole() {
+        let dir = Scratch::new("copyin-longest-attribute");
+        if !ferroday_cage_testkit::xattr::holds_user_attributes(dir.path()) {
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("this filesystem holds no user extended attributes");
+            return;
+        }
+        let mut name = b"user.".to_vec();
+        name.resize(XATTR_NAME_MAX, b'n');
+        let mut frames = file_frame_with(b"file", 0o644, b"", &[(&name, b"long")]);
+        frames.push(COPY_END);
+        assert_eq!(consume_frames_in(dir.path(), &frames), Ok(()));
+
+        let name = std::str::from_utf8(&name).expect("ASCII");
+        assert_eq!(
+            ferroday_cage_testkit::xattr::get(&dir.join("file"), name).as_deref(),
+            Some(&b"long"[..]),
+        );
+    }
 }
