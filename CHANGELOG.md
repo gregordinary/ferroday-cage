@@ -989,6 +989,10 @@ consumer upgrading can skip it.
   or a layer's write over its base, that resolves a path through one fails
   with `ENAMETOOLONG`. Only a filesystem Linux did not write can hold such a
   link, and these reads took its target whole.
+- `CopyIn::run` and `Export`'s writes, given a root path holding a NUL,
+  report a `ProvisionError::Io` whose source says so, `data provided contains
+  a nul byte`, where it said only `invalid input parameter`. Its kind is
+  `InvalidInput` as before.
 
 ### Fixed
 

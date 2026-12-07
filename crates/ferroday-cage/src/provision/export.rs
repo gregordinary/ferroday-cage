@@ -456,13 +456,8 @@ fn export_inner<W: Write>(
     clamp_mtime: Option<i64>,
     filter: Option<&EntryPredicate<'_>>,
 ) -> Result<(), ProvisionError> {
-    let rootfs_c = CString::new(rootfs.as_os_str().as_bytes()).map_err(|_| {
-        ProvisionError::io(
-            "exporting",
-            rootfs,
-            io::Error::from(io::ErrorKind::InvalidInput),
-        )
-    })?;
+    let rootfs_c = CString::new(rootfs.as_os_str().as_bytes())
+        .map_err(ProvisionError::at("exporting", rootfs))?;
 
     let source =
         compose_child_map(map, mapper).map_err(|reason| ProvisionError::ExportUnprivileged {
@@ -1023,5 +1018,23 @@ mod tests {
         assert!(plain.contains("filter: None"), "{plain}");
         let filtered = format!("{:?}", Export::new("/tmp/rootfs").filter(|_| true));
         assert!(filtered.contains("filter: Some(<dyn Fn>)"), "{filtered}");
+    }
+
+    #[test]
+    fn a_rootfs_holding_a_nul_is_refused_naming_the_nul() {
+        let rootfs = Path::new("/rootfs\0beside");
+        let err = Export::new(rootfs)
+            .write_to(Vec::new())
+            .expect_err("no path holds a NUL");
+        assert!(
+            matches!(
+                &err,
+                ProvisionError::Io { op: "exporting", path, source }
+                    if path == rootfs
+                        && source.kind() == io::ErrorKind::InvalidInput
+                        && source.to_string().contains("nul byte")
+            ),
+            "{err:?}",
+        );
     }
 }

@@ -388,13 +388,8 @@ pub(crate) fn remove_tree(
     };
     map_source.ensure_writable(dest)?;
 
-    let parent_c = std::ffi::CString::new(parent.as_os_str().as_bytes()).map_err(|_| {
-        ProvisionError::io(
-            "removing",
-            dest,
-            io::Error::from(io::ErrorKind::InvalidInput),
-        )
-    })?;
+    let parent_c = std::ffi::CString::new(parent.as_os_str().as_bytes())
+        .map_err(ProvisionError::at("removing", dest))?;
 
     crate::mechanism::remove_tree_mapped(&parent_c, &leaf, map_source.child_map()).map_err(
         |failure| match failure {
@@ -430,13 +425,8 @@ fn parent_and_leaf(dest: &Path) -> Result<(&Path, std::ffi::CString), ProvisionE
 
     let leaf = removal_leaf(dest)?;
     let parent = crate::path::parent_of(dest);
-    let leaf = std::ffi::CString::new(leaf.as_bytes()).map_err(|_| {
-        ProvisionError::io(
-            "removing",
-            dest,
-            io::Error::from(io::ErrorKind::InvalidInput),
-        )
-    })?;
+    let leaf =
+        std::ffi::CString::new(leaf.as_bytes()).map_err(ProvisionError::at("removing", dest))?;
     Ok((parent, leaf))
 }
 
@@ -795,5 +785,24 @@ mod tests {
         assert!(!upper.exists(), "the upper survived");
         assert!(!work.exists(), "the work directory survived");
         assert_eq!(fs::read(&lock).unwrap(), b"someone else's");
+    }
+
+    #[test]
+    fn a_destination_whose_name_holds_a_nul_is_refused_naming_the_nul() {
+        // `Remove` inspects the destination by its path first, which the
+        // standard library refuses in words of its own.
+        let dest = Path::new("/parent/rootfs\0beside");
+        let err =
+            remove_tree(dest, &crate::IdentityMap::Single, None).expect_err("no name holds a NUL");
+        assert!(
+            matches!(
+                &err,
+                ProvisionError::Io { op: "removing", path, source }
+                    if path == dest
+                        && source.kind() == io::ErrorKind::InvalidInput
+                        && source.to_string().contains("nul byte")
+            ),
+            "{err:?}",
+        );
     }
 }

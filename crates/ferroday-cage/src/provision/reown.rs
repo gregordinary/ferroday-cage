@@ -7,7 +7,6 @@
 //! into a root works in.
 
 use std::ffi::{CString, OsStr};
-use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
@@ -157,13 +156,8 @@ pub(crate) fn reown(
         return Ok(());
     }
 
-    let root_c = CString::new(root.as_os_str().as_bytes()).map_err(|_| {
-        ProvisionError::io(
-            "re-owning in",
-            root,
-            io::Error::from(io::ErrorKind::InvalidInput),
-        )
-    })?;
+    let root_c = CString::new(root.as_os_str().as_bytes())
+        .map_err(ProvisionError::at("re-owning in", root))?;
     let child = start_copy_in(&root_c, child_map).map_err(|err| failure(err, root))?;
     let stream = child.stream();
     let sent = owing
@@ -222,5 +216,27 @@ mod tests {
             }
             other => panic!("expected the entry refused, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_root_holding_a_nul_is_refused_naming_the_nul() {
+        let root = Path::new("/root\0beside");
+        let owed = Owed {
+            path: b"etc".to_vec(),
+            owner: Owner::Tree { uid: 0, gid: 0 },
+            dev: 0,
+            ino: 0,
+        };
+        let err = reown(root, &[owed], &Ownership::default()).expect_err("no path holds a NUL");
+        assert!(
+            matches!(
+                &err,
+                ProvisionError::Io { op: "re-owning in", path, source }
+                    if path == root
+                        && source.kind() == std::io::ErrorKind::InvalidInput
+                        && source.to_string().contains("nul byte")
+            ),
+            "{err:?}",
+        );
     }
 }

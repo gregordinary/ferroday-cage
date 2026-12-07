@@ -376,13 +376,8 @@ fn copy_in_inner(
     map: &IdentityMap,
     mapper: Option<&Arc<dyn IdMapper>>,
 ) -> Result<CopyReport, ProvisionError> {
-    let rootfs_c = CString::new(rootfs.as_os_str().as_bytes()).map_err(|_| {
-        ProvisionError::io(
-            "copying into",
-            rootfs,
-            io::Error::from(io::ErrorKind::InvalidInput),
-        )
-    })?;
+    let rootfs_c = CString::new(rootfs.as_os_str().as_bytes())
+        .map_err(ProvisionError::at("copying into", rootfs))?;
     let source_root = open_source(source)?;
 
     let map_source =
@@ -1497,5 +1492,24 @@ mod tests {
         let path = dir.join("file");
         std::fs::write(&path, b"").unwrap();
         stream_at(&path, 0).expect("an empty file copies");
+    }
+
+    #[test]
+    fn a_rootfs_holding_a_nul_is_refused_naming_the_nul() {
+        let source = Scratch::for_test("copyin", "nul-rootfs");
+        let rootfs = Path::new("/rootfs\0beside");
+        let err = CopyIn::new(&source, rootfs)
+            .run()
+            .expect_err("no path holds a NUL");
+        assert!(
+            matches!(
+                &err,
+                ProvisionError::Io { op: "copying into", path, source }
+                    if path == rootfs
+                        && source.kind() == io::ErrorKind::InvalidInput
+                        && source.to_string().contains("nul byte")
+            ),
+            "{err:?}",
+        );
     }
 }
