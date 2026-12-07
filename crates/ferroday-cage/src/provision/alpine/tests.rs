@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt as _;
 
 use super::*;
 use crate::ErrorChain;
@@ -1977,6 +1978,65 @@ fn an_increment_the_base_already_satisfies_still_says_what_it_wants() {
     // Nothing was downloaded and nothing ran, which is still true.
     assert!(!upper.join("lib/apk/exec").exists());
     assert!(!upper.join("lib/ld-musl-x86_64.so.1").exists());
+}
+
+#[test]
+fn an_increment_with_nothing_in_it_is_staged_as_any_other_is() {
+    // Whether the packages asked for were already in the base is no reason for
+    // the root to differ: the pre-configure overlay is the caller's
+    // configuration of the build root, the root's own mode is a rootfs's, and a
+    // root keeps no machine id.
+    let scratch = Scratch::new("alpine-empty-overlay");
+    let mirror = published(&scratch, &[("musl-1.2.5-r23.apk", fixtures::MUSL)]);
+    let base_dir = provisioned_base(&mirror, &scratch.join("base"), &["musl"]);
+    let overlay = scratch.join("overlay");
+    std::fs::create_dir_all(overlay.join("etc")).expect("the overlay is creatable");
+    std::fs::write(overlay.join("etc/build.conf"), b"jobs=4\n").expect("written");
+    std::fs::write(overlay.join("etc/machine-id"), b"0123456789abcdef\n").expect("written");
+
+    for (tag, extract_only) in [("configured", false), ("extracted", true)] {
+        let upper = scratch.join(tag);
+        std::fs::create_dir(&upper).expect("the upper is creatable");
+        std::fs::set_permissions(&upper, std::fs::Permissions::from_mode(0o700))
+            .expect("the upper's mode is settable");
+        let mut alpine = Alpine::builder("v3.23")
+            .architecture("x86_64")
+            .mirror(&mirror)
+            .base_layer(&base_dir)
+            .include(["musl"])
+            .pre_configure_overlay(&overlay)
+            .extract_only(extract_only)
+            .build()
+            .expect("the bootstrap configures");
+        // Past the preflights, which ask for the sandbox a script would run
+        // in: an increment of nothing runs none.
+        let base = alpine.read_base_layer("stage_layer").expect("a base");
+        install(&mut alpine, &upper, Some(&base), &mut Silent).expect("it stages");
+
+        assert_eq!(
+            std::fs::read(upper.join("etc/build.conf")).expect("the overlay is laid"),
+            b"jobs=4\n",
+            "{tag}",
+        );
+        assert_eq!(
+            std::fs::metadata(&upper)
+                .expect("the upper")
+                .permissions()
+                .mode()
+                & 0o7777,
+            ROOTFS_ROOT_MODE,
+            "{tag}",
+        );
+        // An extract-only run runs no script, and takes no id a script wrote
+        // away, over an increment of nothing as over any other.
+        assert_eq!(
+            upper.join("etc/machine-id").exists(),
+            extract_only,
+            "{tag}: a root that is configured keeps no machine id",
+        );
+        assert!(upper.join("lib/apk/db/installed").is_file(), "{tag}");
+        assert!(!upper.join("lib/apk/exec").exists(), "{tag}");
+    }
 }
 
 #[test]

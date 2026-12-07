@@ -1365,6 +1365,9 @@ consumer upgrading can skip it.
   `AlpineBuilder::plan` set one, as the Debian layer's do, rather than failing
   for want of an include. `resolve_layer` refuses a plan naming a package the
   base carries, as `stage_layer` does.
+- A layered Alpine build whose base already carries every package asked for is
+  laid the pre-configure overlay, its root directory's mode, and the rest of
+  what an increment of something gets. Only its database was written.
 
 ### Internal
 

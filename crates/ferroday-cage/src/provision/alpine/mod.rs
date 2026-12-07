@@ -1763,11 +1763,15 @@ fn install(
     };
     observer.progress(AlpineEvent::Resolved { plan: &plan });
 
-    // The state the finished root carries, composed before anything is
-    // downloaded so that an increment with nothing in it still writes it. The
-    // base's own is carried forward rather than replaced: these files shadow
-    // the base's copies through the overlay, so each has to describe the merged
-    // root.
+    // The state the finished root carries. The base's own is carried forward
+    // rather than replaced: these files shadow the base's copies through the
+    // overlay, so each has to describe the merged root.
+    //
+    // An increment with nothing in it takes every step below over no package.
+    // It downloads nothing and runs nothing, and what a caller reads back from
+    // the merged view — the state, the pre-configure overlay, the mode of the
+    // root itself — does not depend on whether the base happened to carry
+    // everything that was asked for.
     //
     // A plan names every package rather than the seeds a resolution closed over,
     // and `plan()` forbids `include()` — so the configured world is empty and
@@ -1817,15 +1821,6 @@ fn install(
 
     if let Some(base) = base {
         refuse_carried(&plan, base).map_err(ProvisionError::from)?;
-        // An increment with nothing in it needs no download and no script — but
-        // it still writes its state, so what a caller reads back from the
-        // merged view does not depend on whether the delta happened to be
-        // empty. Registration is a file format rather than a program's output,
-        // so writing it runs nothing.
-        if plan.packages.is_empty() {
-            let database = installed::Database::carrying(base.carried());
-            return bootstrap::register(into, &database, &state).map_err(ProvisionError::from);
-        }
     }
 
     // The cache disposes of itself when this frame ends, on the failure paths
