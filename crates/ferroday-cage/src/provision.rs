@@ -464,7 +464,7 @@ impl fmt::Debug for Delegate {
 /// reading: a file in a tree is refused naming its path and the bound
 /// ([`Rooted::read`](rooted::Rooted::read)), and a decoded document is told
 /// apart from one its decoder refused (`compress::inflate`).
-pub(crate) fn read_within(reader: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
+fn read_within(reader: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
     let mut held = Vec::new();
     reader
         .take(limit.saturating_add(1))

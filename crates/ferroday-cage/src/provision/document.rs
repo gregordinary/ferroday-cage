@@ -61,12 +61,12 @@ use std::fmt::Write as _;
 /// Nothing is read ahead and nothing is copied out of the document, so reading
 /// every stanza of a large one holds one stanza at a time, and costs only what
 /// its reader keeps of each.
-pub(crate) fn parse(text: &str) -> Stanzas<'_> {
+pub(super) fn parse(text: &str) -> Stanzas<'_> {
     Stanzas { rest: text }
 }
 
 /// The stanzas a document holds, as [`parse`] yields them.
-pub(crate) struct Stanzas<'a> {
+pub(super) struct Stanzas<'a> {
     /// What is left of the document.
     rest: &'a str,
 }
@@ -116,7 +116,7 @@ impl<'a> Iterator for Stanzas<'a> {
 /// continuation lines joined with newlines, so a multi-line field such as a
 /// Debian `Release` file's `SHA256` list is read line by line by the caller.
 #[derive(Clone, Copy)]
-pub(crate) struct Stanza<'a> {
+pub(super) struct Stanza<'a> {
     /// The stanza's lines, each with its line ending.
     text: &'a str,
 }
@@ -127,7 +127,7 @@ impl<'a> Stanza<'a> {
     /// Where the stanza names a field twice, the first answers. The value
     /// borrows the document, and is copied only where it is folded, which
     /// joining its lines requires.
-    pub(crate) fn get(&self, key: &str) -> Option<Cow<'a, str>> {
+    pub(super) fn get(&self, key: &str) -> Option<Cow<'a, str>> {
         self.spelled()
             .find(|(name, _)| name.eq_ignore_ascii_case(key))
             .map(|(_, value)| value.unfolded())
@@ -139,7 +139,7 @@ impl<'a> Stanza<'a> {
     /// # Errors
     ///
     /// Refuses the document where the field is absent or empty.
-    pub(crate) fn required(&self, field: &str, at: &str) -> Result<String, Refused> {
+    pub(super) fn required(&self, field: &str, at: &str) -> Result<String, Refused> {
         match self.get(field) {
             Some(value) if !value.is_empty() => Ok(value.into_owned()),
             Some(_) => Err(Refused(format!("{at} has an empty {field} field"))),
@@ -159,7 +159,7 @@ impl<'a> Stanza<'a> {
     ///
     /// Refuses the document where the field is present and is not a number of
     /// type `T` as [`number`] reads one.
-    pub(crate) fn number<T: std::str::FromStr + fmt::Display>(
+    pub(super) fn number<T: std::str::FromStr + fmt::Display>(
         &self,
         field: &str,
         at: &str,
@@ -177,7 +177,7 @@ impl<'a> Stanza<'a> {
     /// field. The Debian and Gentoo index readers are those, so a build with
     /// neither layer has no caller.
     #[cfg_attr(not(any(feature = "debian", feature = "gentoo")), allow(dead_code))]
-    pub(crate) fn get_each<const N: usize>(&self, keys: [&str; N]) -> [Option<Cow<'a, str>>; N] {
+    pub(super) fn get_each<const N: usize>(&self, keys: [&str; N]) -> [Option<Cow<'a, str>>; N] {
         let mut found: [Option<Spelling<'a>>; N] = [None; N];
         let mut missing = N;
         for (name, value) in self.spelled() {
@@ -198,7 +198,7 @@ impl<'a> Stanza<'a> {
     ///
     /// For a reader that has to account for fields it does not itself
     /// understand, rather than only look up the ones it does.
-    pub(crate) fn fields(&self) -> impl Iterator<Item = (&'a str, Cow<'a, str>)> + use<'a> {
+    pub(super) fn fields(&self) -> impl Iterator<Item = (&'a str, Cow<'a, str>)> + use<'a> {
         self.spelled().map(|(name, value)| (name, value.unfolded()))
     }
 
@@ -211,7 +211,7 @@ impl<'a> Stanza<'a> {
     /// What it carries is what a reader of the document finds there: a run of
     /// lines holding no field is no stanza, so it is in none of these.
     #[cfg_attr(not(feature = "debian"), allow(dead_code))]
-    pub(crate) fn text(&self) -> &'a str {
+    pub(super) fn text(&self) -> &'a str {
         self.text
     }
 
@@ -310,14 +310,14 @@ fn split_line(text: &str) -> Option<(&str, &str)> {
 /// order the document wrote them.
 ///
 /// See the module documentation for why they are kept rather than dropped.
-pub(crate) type Carried = Vec<(String, String)>;
+pub(super) type Carried = Vec<(String, String)>;
 
 /// Collects the stanza's fields that `known` does not name, in document order.
 ///
 /// Matched case-insensitively, as every other lookup in this format is, so a
 /// document spelling `sha256` does not have that field both read as known and
 /// carried as unknown — which would write it out twice.
-pub(crate) fn carried(stanza: &Stanza<'_>, known: &[&str]) -> Carried {
+pub(super) fn carried(stanza: &Stanza<'_>, known: &[&str]) -> Carried {
     stanza
         .fields()
         .filter(|(name, _)| {
@@ -336,7 +336,7 @@ pub(crate) fn carried(stanza: &Stanza<'_>, known: &[&str]) -> Carried {
 /// own plan-document failure, through the conversion
 /// [`layer_error!`](super::layer_error::layer_error) declares.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Refused(pub(crate) String);
+pub(super) struct Refused(pub(super) String);
 
 /// Reads `value`, the value of the field `field` in the stanza `at`, as a
 /// number of type `T`.
@@ -376,12 +376,12 @@ fn number<T: std::str::FromStr + fmt::Display>(
 /// whose numbered stanzas were out of order would silently attribute packages
 /// to the wrong one, and so to the wrong mirror.
 #[cfg_attr(not(any(feature = "debian", feature = "alpine")), allow(dead_code))]
-pub(crate) struct Numbered {
+pub(super) struct Numbered {
     /// The field stating the number, in a numbered stanza and in each
     /// package's.
-    pub(crate) field: &'static str,
+    pub(super) field: &'static str,
     /// What a refusal calls a numbered stanza.
-    pub(crate) noun: &'static str,
+    pub(super) noun: &'static str,
 }
 
 #[cfg_attr(not(any(feature = "debian", feature = "alpine")), allow(dead_code))]
@@ -392,7 +392,7 @@ impl Numbered {
     /// # Errors
     ///
     /// Refuses the plan where `origin` is not one of them.
-    pub(crate) fn check_written(
+    pub(super) fn check_written(
         &self,
         package: &str,
         origin: usize,
@@ -414,7 +414,7 @@ impl Numbered {
     ///
     /// Refuses the document where the stanza names no origin, or one it has
     /// not read.
-    pub(crate) fn origin(
+    pub(super) fn origin(
         &self,
         stanza: &Stanza<'_>,
         at: &str,
@@ -440,7 +440,7 @@ impl Numbered {
     /// # Errors
     ///
     /// Refuses the document where `found` is not `expected` so spelled.
-    pub(crate) fn check_number(&self, found: &str, expected: usize) -> Result<(), Refused> {
+    pub(super) fn check_number(&self, found: &str, expected: usize) -> Result<(), Refused> {
         if found != expected.to_string() {
             return Err(Refused(format!(
                 "the {} stanzas are numbered out of order: expected {expected}, found {found:?}",
@@ -463,7 +463,7 @@ impl Numbered {
 ///
 /// Refuses the document where it holds no stanza, where its first states no
 /// `Format`, or where the format is not `format`.
-pub(crate) fn header<'a>(
+pub(super) fn header<'a>(
     mut stanzas: Stanzas<'a>,
     format: &str,
 ) -> Result<(Stanza<'a>, Stanzas<'a>), Refused> {
@@ -493,7 +493,7 @@ pub(crate) fn header<'a>(
 /// dependency closure is stanzas rather than a list, so a build of either
 /// alone has no caller.
 #[cfg_attr(not(feature = "debian"), allow(dead_code))]
-pub(crate) fn list(value: Option<&str>) -> Vec<String> {
+pub(super) fn list(value: Option<&str>) -> Vec<String> {
     value
         .unwrap_or_default()
         .split_ascii_whitespace()
@@ -530,18 +530,18 @@ struct Field {
 ///
 /// Collected before anything is written, so a value the format cannot carry
 /// stops the whole document rather than truncating it mid-stanza.
-pub(crate) struct Draft {
+pub(super) struct Draft {
     fields: Vec<Field>,
 }
 
 impl Draft {
     /// A stanza with no fields yet.
-    pub(crate) fn new() -> Draft {
+    pub(super) fn new() -> Draft {
         Draft { fields: Vec::new() }
     }
 
     /// Adds a field that must carry a value.
-    pub(crate) fn put(&mut self, name: &'static str, value: &str) {
+    pub(super) fn put(&mut self, name: &'static str, value: &str) {
         self.fields.push(Field {
             name: Name::Known(name),
             value: value.to_string(),
@@ -557,7 +557,7 @@ impl Draft {
     /// `debian` has no caller, and neither has [`put_list`](Self::put_list)
     /// below it.
     #[cfg_attr(not(feature = "debian"), allow(dead_code))]
-    pub(crate) fn put_allowing_empty(&mut self, name: &'static str, value: &str) {
+    pub(super) fn put_allowing_empty(&mut self, name: &'static str, value: &str) {
         self.fields.push(Field {
             name: Name::Known(name),
             value: value.to_string(),
@@ -567,7 +567,7 @@ impl Draft {
 
     /// Adds a field only when the source carries one, so an absent value reads
     /// back as absent rather than as empty.
-    pub(crate) fn put_optional(&mut self, name: &'static str, value: Option<&str>) {
+    pub(super) fn put_optional(&mut self, name: &'static str, value: Option<&str>) {
         if let Some(value) = value {
             self.put(name, value);
         }
@@ -575,7 +575,7 @@ impl Draft {
 
     /// Adds a space-separated list field, which may be empty.
     #[cfg_attr(not(feature = "debian"), allow(dead_code))]
-    pub(crate) fn put_list(&mut self, name: &'static str, values: &[String]) {
+    pub(super) fn put_list(&mut self, name: &'static str, values: &[String]) {
         self.put_allowing_empty(name, &values.join(" "));
     }
 
@@ -585,7 +585,7 @@ impl Draft {
     /// Their names are owned rather than static, since they came off a document
     /// rather than out of this crate. An empty value is written as one, because
     /// the writer that produced it meant it.
-    pub(crate) fn put_carried(&mut self, carried: &Carried) {
+    pub(super) fn put_carried(&mut self, carried: &Carried) {
         for (name, value) in carried {
             self.fields.push(Field {
                 name: Name::Carried(name.clone()),
@@ -604,7 +604,7 @@ impl Draft {
     /// carriage return or one of the whitespace runs a reader would strip, a
     /// folded value with a blank continuation, or an empty value where empty is
     /// not an answer.
-    pub(crate) fn render(&self, out: &mut String) -> Result<(), Refused> {
+    pub(super) fn render(&self, out: &mut String) -> Result<(), Refused> {
         for field in &self.fields {
             let name = &field.name;
             // A carried name came off a document rather than out of this crate,
