@@ -219,13 +219,11 @@ pub(super) fn create_overlay(
 
 /// The mode an overlay layer directory the library creates is given.
 ///
-/// Stated rather than left to the process umask, for the same reason
-/// [`DIR_MODE`] is: the directory outlives the sandbox on the host, and whether
-/// the layer a build keeps is readable is not a property worth taking from
-/// whatever umask the build happened to run under. A layer directory that was
-/// already there is left at the mode its owner gave it.
-///
-/// [`DIR_MODE`]: crate::spec::DIR_MODE
+/// Stated rather than left to the process umask, for the same reason a mount
+/// point's `DIR_MODE` is: the directory outlives the sandbox on the host, and
+/// whether the layer a build keeps is readable is not a property worth taking
+/// from whatever umask the build happened to run under. A layer directory that
+/// was already there is left at the mode its owner gave it.
 const OVERLAY_DIR_MODE: RawMode = 0o755;
 
 /// Where an overlay layer directory goes: its parent directory, resolved, and

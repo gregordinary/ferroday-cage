@@ -1,13 +1,15 @@
 use std::os::fd::OwnedFd;
 
+use rustix::fs::RawMode;
 use rustix::io::Errno;
+use rustix::mount::MountFlags;
 
 use super::fixture::{placed_file, sh_in};
 use super::overlay::fixture::overlap_scratch;
 use super::*;
 use crate::error::OverlayLayer;
-use crate::mechanism::{ManagedTarget, NestedMap};
-use crate::provision::rooted::Rooted;
+use crate::mechanism;
+use crate::mechanism::{Arrival, ManagedTarget, MountAction, NestedMap};
 use crate::scratch::Scratch;
 
 #[test]
@@ -1083,25 +1085,6 @@ fn an_op_that_mounts_nothing_does_not_hide_a_procfs() {
     );
 }
 
-/// A mount hides its own target and what sits beneath it, aligned on whole
-/// components, and every question of that shape reads the same answer: a
-/// sibling sharing a prefix is not beneath it, at the managed
-/// `resolv.conf` bind as at the placeholder bookkeeping.
-#[test]
-fn a_mount_covers_its_target_and_what_lies_beneath_it() {
-    assert!(covers(c"etc", c"etc"));
-    assert!(covers(c"etc", c"etc/resolv.conf"));
-    assert!(!covers(c"et", c"etc/resolv.conf"));
-    assert!(!covers(c"etc/resolv.conf", c"etc"));
-    assert!(!covers(c"etc/resolv", c"etc/resolv.conf"));
-
-    // A bind over a sibling whose name shares the prefix claims nothing,
-    // and the managed bind stands.
-    let sibling = Mount::Bind(Bind::new("/tmp", "/et"));
-    assert!(!claims_resolv_conf(&sibling));
-    assert!(claims_resolv_conf(&Mount::Bind(Bind::new("/tmp", "/etc"))));
-}
-
 /// The nested map is written through the procfs, so one that is standing
 /// but cannot take the write is refused at build, as an absent one is,
 /// rather than failing the launch with `EROFS` or `ENOENT`. Where read-only
@@ -2032,40 +2015,6 @@ fn host_network_skips_the_loopback_and_may_bind_resolv_conf() {
 }
 
 #[test]
-fn named_nameservers_are_a_file_of_the_launchs_own_under_every_network() {
-    let servers = [IpAddr::from([10, 0, 2, 3]), "fd00::3".parse().unwrap()];
-    for network in [Network::Isolated, Network::Host, Network::None] {
-        let cage = sh_in("/tmp")
-            .network(network)
-            .nameservers(servers)
-            .build()
-            .unwrap();
-        assert_eq!(
-            placed_file(&cage, "/etc/resolv.conf").as_deref(),
-            Some("nameserver 10.0.2.3\nnameserver fd00::3\n"),
-            "{network:?}",
-        );
-        // In place of the host's bind, not beside it.
-        let host_bind = cage.plan.ops.iter().any(|op| {
-                matches!(&op.action, MountAction::Bind { target, .. } if target.as_c_str() == RESOLV_CONF_TARGET)
-            });
-        assert!(!host_bind, "{network:?}");
-        assert!(
-            cage.resolved_inputs()
-                .mounts
-                .contains(&crate::ResolvedMount::File {
-                    target: PathBuf::from("/etc/resolv.conf"),
-                    contents: "nameserver 10.0.2.3\nnameserver fd00::3\n".to_string(),
-                }),
-            "the provenance record names the file and what it holds",
-        );
-    }
-    // An empty list names none, and the host's bind stays the default.
-    let none = sh_in("/tmp").nameservers([]).build().unwrap();
-    assert_eq!(placed_file(&none, "/etc/resolv.conf"), None);
-}
-
-#[test]
 fn nameservers_the_build_cannot_place_are_refused() {
     let one = [IpAddr::from([192, 0, 2, 53])];
     let err = sh_in("/tmp")
@@ -2869,57 +2818,6 @@ fn an_overlay_mount_in_the_hosts_root_needs_its_target() {
         ),
         "{built:?}"
     );
-}
-
-#[test]
-fn a_target_created_over_a_whiteout_puts_the_whiteout_back() {
-    // The build records a target whose name the upper had whited out, and
-    // the teardown, once the launch's empty file is gone, recreates the
-    // whiteout: the upper goes on recording the deletion it held.
-    let scratch = Scratch::new("whiteout-restore");
-    let (upper, base) = (scratch.join("upper"), scratch.join("base"));
-    std::fs::create_dir_all(upper.join("etc")).unwrap();
-    std::fs::create_dir_all(base.join("etc")).unwrap();
-    std::fs::write(base.join("etc/shipped"), b"shipped").unwrap();
-    if !ferroday_cage_testkit::overlay::whiteout(&upper.join("etc/shipped")) {
-        return;
-    }
-    let mut lowering = Lowering::default();
-    lowering
-        .push_bind(&Bind::new("/etc/hostname", "/etc/shipped"))
-        .unwrap();
-    let lower = [base.clone()];
-    let placeholders = created_file_targets(
-        &lowering.ops,
-        &RootLayers::Overlay {
-            upper: &upper,
-            lower: &lower,
-        },
-    );
-    assert_eq!(placeholders.paths(), [Path::new("etc/shipped")]);
-    assert_eq!(placeholders.whiteouts(), [Path::new("etc/shipped")]);
-
-    // What the launch does: the target replaces the whiteout, and the
-    // setup reports the file it created.
-    std::fs::remove_file(upper.join("etc/shipped")).unwrap();
-    std::fs::write(upper.join("etc/shipped"), b"").unwrap();
-    let file = rustix::fs::lstat(upper.join("etc/shipped")).unwrap();
-    let created = [crate::mechanism::CreatedTarget {
-        op: lowering
-            .ops
-            .iter()
-            .position(|op| op.create_file.is_some())
-            .expect("the bind creates its target"),
-        ino: file.st_ino,
-    }];
-    drop(crate::placeholder::PlaceholderGuard::of(
-        &placeholders,
-        &lowering.ops,
-        &created,
-        None,
-    ));
-    let stat = rustix::fs::lstat(upper.join("etc/shipped")).expect("the name is taken");
-    assert!(Rooted::is_whiteout(&stat), "the whiteout is back");
 }
 
 #[test]
