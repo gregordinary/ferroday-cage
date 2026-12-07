@@ -1,6 +1,7 @@
 use super::super::index::{Priority, fixture};
 use super::super::pin::Pins;
 use super::*;
+use crate::provision::debian::pin::UnheldReason;
 
 /// What a test reads out of a resolution, so that every test states which
 /// of the two outcomes it is about rather than destructuring the pair.
