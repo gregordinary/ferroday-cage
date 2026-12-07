@@ -1241,6 +1241,14 @@ consumer upgrading can skip it.
   as `NetStackError::SharedNamespace` even where the port is already taken.
 - `fcage --serve` reports a termination or a kill of an exec, or a kill of its
   sandbox, that fails, as it reports a failed request that the sandbox end.
+- A connection `fcage --forward-loopback` carries ends once a side that had
+  shut its sending half has gone: a reset, or a unix target's close, at once,
+  and a TCP peer that closed or died without a word by keep-alive probes every
+  25 seconds. It was held, with its place among the forward's 128, until the
+  other side sent something or the run ended. What a side that has finished
+  sending sent is held for a side that does not read it for 100 seconds, and
+  the connection is then reset. An idle connection whose two sides live is held,
+  half-closed or not.
 
 ### Internal
 

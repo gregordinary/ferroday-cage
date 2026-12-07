@@ -48,6 +48,10 @@
 //!   bytes. A side is read only while its direction has room, and written only
 //!   while its direction holds something, so a peer that stops reading stalls
 //!   the direction toward it, with no more than that held for it.
+//! - A connection holding what a side that has finished sending sent, while
+//!   nothing of the connection moves for [`DRAIN_DEADLINE`], is reset. A side
+//!   has finished sending once its end of stream has been read, or its hangup
+//!   has been seen while its direction has no room to read up to that end.
 //!
 //! # Half-close
 //!
@@ -57,12 +61,30 @@
 //! a request and shuts down its sending half still receives the reply. A
 //! connection is closed once both directions have ended.
 //!
+//! A side whose end has been passed on may be sent something for as long as
+//! the other side lives, and an idle connection is held for as long as both do:
+//! a command may wait on a reply for as long as the target takes to make one.
+//! What ends it is either side's going:
+//!
+//! - A side that has reset the connection, and a unix target that has closed
+//!   its socket, are reported by `poll` as a hangup. The side takes nothing
+//!   more, and the other has had the whole of what it sent, so the connection
+//!   ends in order.
+//! - A TCP peer that shut its sending half and then closed its socket says
+//!   nothing more, and neither does one that died. Every TCP socket the forward
+//!   carries has keep-alive probes for that, at the network stack's cadence: a
+//!   peer that is alive answers them, however idle, and one that is not is
+//!   reported as a hangup. The kernel answers for a socket closed after its
+//!   sending half for a minute, so the probe after that is the one that tells.
+//!
 //! # A connection that does not end in order ends in a reset
 //!
-//! A connection ends in order only where both directions have ended. Every
-//! other end resets each side the forward holds: a failure of either side, a
-//! target that refuses the connection or does not take it in time, and the
-//! forward's own end with the connection still open. Closing those plainly
+//! A connection ends in order only where both directions have ended, or where
+//! one has and the side it came from has gone. Every other end resets each side
+//! the forward holds: a failure of either side, a target that refuses the
+//! connection or does not take it in time, a side that does not take what the
+//! other finished sending, and the forward's own end with the connection still
+//! open. Closing those plainly
 //! would hand each peer an end of stream after whatever arrived, and a peer
 //! reading to the end would take a cut-off stream for a complete one. A zero
 //! linger makes the close a reset instead, as the library's network stack does
@@ -138,6 +160,29 @@ const ESTABLISH_DEADLINE: Duration = Duration::from_secs(30);
 /// completing later, and the socket polls as ready at once, so there is nothing
 /// to wait on but time.
 const CONNECT_RETRY: Duration = Duration::from_millis(50);
+
+/// How long a connection may go without moving a byte while it holds what a
+/// side that has finished sending sent, before it is reset.
+///
+/// A side that does not read holds such bytes for as long as it lives, and the
+/// side that sent them may be gone, which a TCP peer that closed its socket
+/// after its sending half does not say. Measured from the last byte moved
+/// either way, so a side that reads, however slowly, is left alone. The network
+/// stack's drain deadline, for the reason [`MAX_CONNECTIONS`] gives.
+const DRAIN_DEADLINE: Duration = Duration::from_secs(100);
+
+/// Written out as 100 seconds in the guide's userspace-networking chapter.
+const _: () = assert!(DRAIN_DEADLINE.as_secs() == 100);
+
+/// How often an idle TCP connection probes its peer for liveness, and how long
+/// it waits between the probes of one that does not answer.
+///
+/// The network stack's figure, for the reason [`MAX_CONNECTIONS`] gives, and so
+/// is [`KEEP_ALIVE_COUNT`].
+const KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(25);
+
+/// Unanswered keep-alive probes after which a peer is taken for gone.
+const KEEP_ALIVE_COUNT: u32 = 3;
 
 /// The bytes each direction of a carried connection holds on their way across.
 ///
@@ -379,7 +424,16 @@ enum Slot {
     /// index among them.
     Connecting(usize),
     /// A side of a connection being carried, by its index among them.
-    Carried(usize),
+    Carried(usize, Side),
+}
+
+/// A side of a forwarded connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// The command's.
+    Inbound,
+    /// The target's.
+    Outbound,
 }
 
 impl Relay {
@@ -436,8 +490,8 @@ impl Relay {
         // The library states a `poll` timeout with its own `poll::timeout`,
         // which is private to it. Over the public API, a remainder a
         // `Timespec` cannot hold is no timeout at all, as the agent-tools
-        // example reads one; every remainder here is shorter than
-        // `ESTABLISH_DEADLINE`, so none comes near it.
+        // example reads one; every remainder here is of a constant of this
+        // module's, so none comes near it.
         let timeout = self
             .next_deadline()
             .map(|at| at.saturating_duration_since(Instant::now()))
@@ -456,20 +510,17 @@ impl Relay {
                 fds.push(PollFd::new(&connecting.sides.outbound, PollFlags::OUT));
             }
         }
-        // A side nothing is asked of is left out, as the library's poll loops
-        // leave out a channel they are finished with: `poll` reports a hangup
-        // whatever was asked, so a side whose peer has gone would otherwise be
-        // ready on every pass. A connection being carried always asks
-        // something of at least one side until it ends.
+        // A side whose going would change nothing is left out, as the library's
+        // poll loops leave out a channel they are finished with: `poll` reports
+        // a hangup whatever was asked, so a side whose peer has gone would
+        // otherwise be ready on every pass. A connection being carried always
+        // has at least one side in the set until it ends.
         for (index, carried) in self.carried.iter().enumerate() {
-            let (inbound, outbound) = carried.interest();
-            if !inbound.is_empty() {
-                slots.push(Slot::Carried(index));
-                fds.push(PollFd::new(&carried.sides.inbound, inbound));
-            }
-            if !outbound.is_empty() {
-                slots.push(Slot::Carried(index));
-                fds.push(PollFd::new(&carried.sides.outbound, outbound));
+            for side in [Side::Inbound, Side::Outbound] {
+                if let Some(interest) = carried.interest(side) {
+                    slots.push(Slot::Carried(index, side));
+                    fds.push(PollFd::new(carried.sides.of(side), interest));
+                }
             }
         }
         match rustix::event::poll(&mut fds, timeout.as_ref()) {
@@ -477,19 +528,19 @@ impl Relay {
             Err(Errno::INTR) => return Ok(false),
             Err(errno) => return Err(errno),
         }
-        let ready: Vec<Slot> = slots
+        let ready: Vec<(Slot, PollFlags)> = slots
             .into_iter()
             .zip(&fds)
-            .filter(|(_, fd)| !fd.revents().is_empty())
-            .map(|(slot, _)| slot)
+            .map(|(slot, fd)| (slot, fd.revents()))
+            .filter(|(_, revents)| !revents.is_empty())
             .collect();
         drop(fds);
-        for slot in ready {
+        for (slot, revents) in ready {
             match slot {
                 Slot::Stop => return Ok(true),
                 Slot::Listener => self.listener_ready = true,
                 Slot::Connecting(index) => self.connecting[index].ready = true,
-                Slot::Carried(index) => self.carried[index].ready = true,
+                Slot::Carried(index, side) => self.carried[index].woken(side, revents),
             }
         }
         Ok(false)
@@ -503,6 +554,7 @@ impl Relay {
             .iter()
             .flat_map(|connecting| [connecting.retry_at(), connecting.deadline])
             .flatten()
+            .chain(self.carried.iter().filter_map(Carried::drained_by))
             .chain(self.listener_resumes)
             .min()
     }
@@ -513,11 +565,8 @@ impl Relay {
     /// in the budget back before the listener is served.
     fn step(&mut self, now: Instant) {
         self.carried.retain_mut(|carried| {
-            if std::mem::take(&mut carried.ready) {
-                carried.carry()
-            } else {
-                true
-            }
+            let carries_on = !std::mem::take(&mut carried.ready) || carried.carry(now);
+            carries_on && carried.drained_by().is_none_or(|at| now < at)
         });
         self.advance(now);
         if self.listener_resumes.is_some_and(|at| now >= at) {
@@ -616,6 +665,10 @@ impl Relay {
     /// has reset it since.
     fn carry(&mut self, sides: Sides, made: Made) {
         self.connect_failing = false;
+        probe_while_idle(&sides.inbound);
+        if let Target::Tcp(_) = self.target {
+            probe_while_idle(&sides.outbound);
+        }
         self.carried.push(Carried::new(sides, made));
     }
 
@@ -656,6 +709,16 @@ struct Sides {
     finished: bool,
 }
 
+impl Sides {
+    /// The socket of `side`.
+    fn of(&self, side: Side) -> &OwnedFd {
+        match side {
+            Side::Inbound => &self.inbound,
+            Side::Outbound => &self.outbound,
+        }
+    }
+}
+
 impl Drop for Sides {
     fn drop(&mut self) {
         if !self.finished {
@@ -673,6 +736,18 @@ impl Drop for Sides {
 /// neither side is.
 fn reset_on_close(socket: &OwnedFd) {
     let _ = sockopt::set_socket_linger(socket, Some(Duration::ZERO));
+}
+
+/// Has the kernel probe `socket`'s peer while the connection is idle, so a peer
+/// that is gone without saying so is reported as a hangup.
+///
+/// Best-effort: every value is a constant the kernel accepts on a TCP socket,
+/// which is the one kind this is given.
+fn probe_while_idle(socket: &OwnedFd) {
+    let _ = sockopt::set_socket_keepalive(socket, true);
+    let _ = sockopt::set_tcp_keepidle(socket, KEEP_ALIVE_INTERVAL);
+    let _ = sockopt::set_tcp_keepintvl(socket, KEEP_ALIVE_INTERVAL);
+    let _ = sockopt::set_tcp_keepcnt(socket, KEEP_ALIVE_COUNT);
 }
 
 /// A connection the command made whose connection to the target is still being
@@ -762,6 +837,12 @@ struct Carried {
     downstream: Direction,
     /// Whether the last poll found either side ready.
     ready: bool,
+    /// A side whose end has been passed on has gone, so the connection is over.
+    gone: bool,
+    /// While the connection holds what a side that has finished sending sent,
+    /// when a byte of the connection last moved, or the side finished where
+    /// none has since. [`DRAIN_DEADLINE`] runs from it.
+    still_since: Option<Instant>,
 }
 
 impl Carried {
@@ -775,44 +856,91 @@ impl Carried {
             upstream: Direction::new(),
             downstream,
             ready: false,
+            gone: false,
+            still_since: None,
         }
     }
 
-    /// What `poll` is asked of the command's side and of the target's: to read
-    /// where a direction from it has room, and to write where a direction to it
-    /// holds something.
-    fn interest(&self) -> (PollFlags, PollFlags) {
-        let side = |from: &Direction, to: &Direction| {
-            let mut interest = PollFlags::empty();
-            if from.wants_input() {
-                interest |= PollFlags::IN;
-            }
-            if to.holds() {
-                interest |= PollFlags::OUT;
-            }
-            interest
+    /// The direction from `side`, and the one to it.
+    fn directions(&self, side: Side) -> (&Direction, &Direction) {
+        match side {
+            Side::Inbound => (&self.upstream, &self.downstream),
+            Side::Outbound => (&self.downstream, &self.upstream),
+        }
+    }
+
+    /// What `poll` is asked of `side`: to read where the direction from it has
+    /// room, to write where the direction to it holds something, and to say it
+    /// has finished sending, once, where the direction from it has no room to
+    /// read that far. A side whose end has been passed on and that may still be
+    /// sent something is watched for its going, which `poll` reports whatever
+    /// was asked. `None` leaves the side out of the poll.
+    fn interest(&self, side: Side) -> Option<PollFlags> {
+        let (from, to) = self.directions(side);
+        let mut interest = PollFlags::empty();
+        if from.wants_input() {
+            interest |= PollFlags::IN;
+        } else if !from.ended && !from.hung_up {
+            interest |= PollFlags::RDHUP;
+        }
+        if to.holds() {
+            interest |= PollFlags::OUT;
+        }
+        let watched = from.passed && !to.passed;
+        (watched || !interest.is_empty()).then_some(interest)
+    }
+
+    /// Marks what the poll found of `side`.
+    fn woken(&mut self, side: Side, revents: PollFlags) {
+        self.ready = true;
+        if !revents.intersects(PollFlags::HUP | PollFlags::ERR | PollFlags::RDHUP) {
+            return;
+        }
+        let (from, to) = match side {
+            Side::Inbound => (&mut self.upstream, &self.downstream),
+            Side::Outbound => (&mut self.downstream, &self.upstream),
         };
-        (
-            side(&self.upstream, &self.downstream),
-            side(&self.downstream, &self.upstream),
-        )
+        // Where something is held for the side, writing it says how it went.
+        if from.passed && !to.passed && !to.holds() {
+            self.gone = true;
+        }
+        if !from.ended && !from.wants_input() {
+            from.hung_up = true;
+        }
     }
 
     /// Moves what each direction can without waiting. Answers whether the
-    /// connection carries on: not once both directions have ended, and
-    /// dropping it then closes both sides, nor once either side has failed,
-    /// and dropping it then resets both.
-    fn carry(&mut self) -> bool {
+    /// connection carries on: not once both directions have ended, or one has
+    /// and the side it came from has gone, and dropping it then closes both
+    /// sides, nor once either side has failed, and dropping it then resets
+    /// both.
+    fn carry(&mut self, now: Instant) -> bool {
+        if self.gone {
+            self.sides.finished = true;
+            return false;
+        }
         let Sides {
             inbound, outbound, ..
         } = &self.sides;
         let upstream = self.upstream.carry(inbound, outbound);
         let downstream = self.downstream.carry(outbound, inbound);
-        if upstream.is_err() || downstream.is_err() {
+        let (Ok(upstream), Ok(downstream)) = (upstream, downstream) else {
             return false;
+        };
+        let moved = upstream || downstream;
+        if !self.upstream.drains() && !self.downstream.drains() {
+            self.still_since = None;
+        } else if moved || self.still_since.is_none() {
+            self.still_since = Some(now);
         }
         self.sides.finished = self.upstream.passed && self.downstream.passed;
         !self.sides.finished
+    }
+
+    /// When the connection is reset for holding what a side that has finished
+    /// sending sent, where it holds any and nothing moves before then.
+    fn drained_by(&self) -> Option<Instant> {
+        self.still_since?.checked_add(DRAIN_DEADLINE)
     }
 }
 
@@ -827,6 +955,9 @@ struct Direction {
     end: usize,
     /// The side read from has ended its input.
     ended: bool,
+    /// The side read from has finished sending, which its hangup said while
+    /// there was no room to read up to the end of its input.
+    hung_up: bool,
     /// The end has been passed on, as a shutdown of the sending half of the
     /// side written to.
     passed: bool,
@@ -843,6 +974,7 @@ impl Direction {
             start: 0,
             end: 0,
             ended: false,
+            hung_up: false,
             passed: false,
             reset: false,
         }
@@ -859,12 +991,18 @@ impl Direction {
         self.start < self.end
     }
 
+    /// Whether the direction holds what a side that has finished sending sent.
+    fn drains(&self) -> bool {
+        (self.ended || self.hung_up) && self.holds()
+    }
+
     /// Moves what it can from `from` to `to` without waiting, and passes the
     /// end of `from`'s input on once everything before it has been written.
-    /// Answers the failure of either side, a reset of `from` that ended its
-    /// input included, once everything before it has been written.
-    fn carry(&mut self, from: &OwnedFd, to: &OwnedFd) -> Result<(), Errno> {
-        self.write(to)?;
+    /// Answers whether a byte moved, or the failure of either side, a reset of
+    /// `from` that ended its input included, once everything before it has been
+    /// written.
+    fn carry(&mut self, from: &OwnedFd, to: &OwnedFd) -> Result<bool, Errno> {
+        let mut moved = self.write(to)?;
         if self.wants_input() {
             if self.end == self.buffer.len() {
                 self.buffer.copy_within(self.start..self.end, 0);
@@ -873,11 +1011,14 @@ impl Direction {
             }
             match rustix::net::recv(from, &mut self.buffer[self.end..], RecvFlags::empty()) {
                 Ok((0, _)) => self.ended = true,
-                Ok((read, _)) => self.end += read,
+                Ok((read, _)) => {
+                    self.end += read;
+                    moved = true;
+                }
                 Err(Errno::AGAIN | Errno::INTR) => {}
                 Err(errno) => return Err(errno),
             }
-            self.write(to)?;
+            moved |= self.write(to)?;
         }
         if self.ended && !self.holds() && self.reset {
             return Err(Errno::CONNRESET);
@@ -888,17 +1029,17 @@ impl Direction {
             let _ = rustix::net::shutdown(to, Shutdown::Write);
             self.passed = true;
         }
-        Ok(())
+        Ok(moved)
     }
 
     /// Writes what the direction holds to `to`, as much as it takes without
-    /// waiting.
+    /// waiting, and answers whether it took any.
     ///
     /// Sent with `MSG_NOSIGNAL`, so a side whose peer has gone answers `EPIPE`
     /// rather than raising `SIGPIPE`, whatever `fcage`'s disposition of it.
-    fn write(&mut self, to: &OwnedFd) -> Result<(), Errno> {
+    fn write(&mut self, to: &OwnedFd) -> Result<bool, Errno> {
         if !self.holds() {
-            return Ok(());
+            return Ok(false);
         }
         match rustix::net::send(to, &self.buffer[self.start..self.end], SendFlags::NOSIGNAL) {
             Ok(written) => {
@@ -907,9 +1048,9 @@ impl Direction {
                     self.start = 0;
                     self.end = 0;
                 }
-                Ok(())
+                Ok(true)
             }
-            Err(Errno::AGAIN | Errno::INTR) => Ok(()),
+            Err(Errno::AGAIN | Errno::INTR) => Ok(false),
             Err(errno) => Err(errno),
         }
     }
@@ -917,8 +1058,11 @@ impl Direction {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::File;
     use std::io::{Read, Write};
     use std::net::TcpStream;
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::net::UnixListener;
 
     use super::*;
     use crate::output::tests::Kept;
@@ -1382,6 +1526,262 @@ mod tests {
         flood.join().expect("the command's thread ends cleanly");
         let (_, ending) = read_to_end(connection);
         assert_eq!(ending, Ending::Reset, "the target read an end of stream");
+    }
+
+    /// A relay toward a unix socket in a directory of `test`'s own, the
+    /// listener at that socket, and what [`relay_to`] answers of the relay.
+    fn relay_to_unix(test: &str) -> (Relay, UnixListener, SocketAddr, OwnedFd, Heard) {
+        let directory = ferroday_cage_testkit::scratch::scratch_dir(test);
+        let held = File::open(&directory).expect("the scratch directory opens");
+        // Through the directory's descriptor, so the path fits an address
+        // however long the scratch directory's is. The listener is bound and
+        // the relay connects while it is held.
+        let path = PathBuf::from(format!("/proc/self/fd/{}/target", held.as_raw_fd()));
+        let target = UnixListener::bind(&path).expect("the target binds");
+        let (mut relay, address, stop, heard) = relay_to(SocketAddr::from(([127, 0, 0, 1], 1)));
+        relay.target = Target::Unix(path);
+        // The descriptor names the directory for as long as the test process
+        // runs, as the relay's target does.
+        std::mem::forget(held);
+        (relay, target, address, stop, heard)
+    }
+
+    /// The relay's one connection, carried.
+    fn only(relay: &Relay) -> &Carried {
+        assert_eq!(relay.carried.len(), 1, "the connection is carried");
+        &relay.carried[0]
+    }
+
+    /// Accepts the command's connection on the relay and serves it until it is
+    /// carried, and answers the two ends of it: the command's, and the
+    /// target's.
+    fn carried_to(
+        relay: &mut Relay,
+        target: &TcpListener,
+        address: SocketAddr,
+    ) -> (TcpStream, TcpStream) {
+        let ends = accepted_at_the_target(relay, target, address);
+        serve_until(relay, "the connection is carried", |relay| {
+            !relay.carried.is_empty()
+        });
+        ends
+    }
+
+    #[test]
+    fn a_half_closed_commands_going_ends_its_connection() {
+        // The command has sent its request and shut its sending half, and the
+        // target takes its time. The command then goes, and with nothing held
+        // toward it nothing would be written that its going could fail.
+        let target = TcpListener::bind("127.0.0.1:0").expect("the target binds");
+        let (mut relay, address, _stop, _heard) = relay(&target);
+        let (mut command, connection) = carried_to(&mut relay, &target, address);
+        command.write_all(b"a request").expect("the command sends");
+        command
+            .shutdown(std::net::Shutdown::Write)
+            .expect("the command ends its request");
+        serve_until(&mut relay, "the request's end is passed on", |relay| {
+            only(relay).upstream.passed
+        });
+        let command = OwnedFd::from(command);
+        reset_on_close(&command);
+        drop(command);
+        serve_until(&mut relay, "the connection ended", |relay| {
+            relay.carried.is_empty()
+        });
+        // The target was sent the whole of what the command sent.
+        assert_eq!(
+            read_to_end(connection),
+            (b"a request".to_vec(), Ending::Closed)
+        );
+    }
+
+    #[test]
+    fn a_half_closed_unix_targets_going_ends_its_connection_behind_its_reply() {
+        let (mut relay, target, address, _stop, _heard) = relay_to_unix("fcage-forward-unix-gone");
+        let command = TcpStream::connect(address).expect("the command connects");
+        relay.accept(Instant::now());
+        let (mut connection, _) = target.accept().expect("the target takes the connection");
+        let reply = vec![0x5a; 256 << 10];
+        let sent = std::thread::spawn({
+            let reply = reply.clone();
+            move || {
+                connection.write_all(&reply).expect("the target replies");
+                connection
+                    .shutdown(std::net::Shutdown::Write)
+                    .expect("the target ends its reply");
+                connection
+            }
+        });
+        // The command reads nothing until the connection has ended, so what it
+        // reads then is what the end left.
+        serve_until(&mut relay, "the reply's end is passed on", |relay| {
+            only(relay).downstream.passed
+        });
+        let connection = sent.join().expect("the target's thread ends cleanly");
+        assert_eq!(relay.carried.len(), 1, "a half-closed connection was cut");
+        drop(connection);
+        serve_until(&mut relay, "the connection ended", |relay| {
+            relay.carried.is_empty()
+        });
+        let (received, ending) = read_to_end(command);
+        assert_eq!(received.len(), reply.len());
+        assert_eq!(ending, Ending::Closed);
+    }
+
+    #[test]
+    fn a_carried_connection_probes_the_peers_that_can_go_without_a_word() {
+        let target = TcpListener::bind("127.0.0.1:0").expect("the target binds");
+        let (mut relay, address, _stop, _heard) = relay(&target);
+        let _ends = carried_to(&mut relay, &target, address);
+        for side in [Side::Inbound, Side::Outbound] {
+            let socket = only(&relay).sides.of(side);
+            assert_eq!(sockopt::socket_keepalive(socket), Ok(true), "{side:?}");
+            assert_eq!(
+                sockopt::tcp_keepidle(socket),
+                Ok(KEEP_ALIVE_INTERVAL),
+                "{side:?}"
+            );
+            assert_eq!(
+                sockopt::tcp_keepintvl(socket),
+                Ok(KEEP_ALIVE_INTERVAL),
+                "{side:?}"
+            );
+            assert_eq!(
+                sockopt::tcp_keepcnt(socket),
+                Ok(KEEP_ALIVE_COUNT),
+                "{side:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_idle_half_closed_connection_is_held_while_both_sides_live() {
+        let target = TcpListener::bind("127.0.0.1:0").expect("the target binds");
+        let (mut relay, address, _stop, _heard) = relay(&target);
+        let (command, mut connection) = carried_to(&mut relay, &target, address);
+        command
+            .shutdown(std::net::Shutdown::Write)
+            .expect("the command ends its request");
+        serve_until(&mut relay, "the request's end is passed on", |relay| {
+            only(relay).upstream.passed
+        });
+        assert_eq!(relay.next_deadline(), relay.listener_resumes);
+        relay.step(Instant::now() + 1000 * DRAIN_DEADLINE);
+        assert_eq!(relay.carried.len(), 1, "an idle connection was cut");
+        // And the reply arrives when the target makes it.
+        connection
+            .write_all(b"late")
+            .expect("the target replies at last");
+        drop(connection);
+        serve_until(&mut relay, "the connection ended", |relay| {
+            relay.carried.is_empty()
+        });
+        assert_eq!(read_to_end(command), (b"late".to_vec(), Ending::Closed));
+    }
+
+    /// Sends from the command, in `chunk`s, to a target that reads nothing,
+    /// until the relay holds what the target has not taken and `full` holds of
+    /// the connection.
+    fn fill_toward_the_target(
+        relay: &mut Relay,
+        command: &mut TcpStream,
+        chunk: usize,
+        full: impl Fn(&Carried) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        command
+            .set_nonblocking(true)
+            .expect("the command's writes do not wait");
+        while !full(only(relay)) {
+            assert!(Instant::now() < deadline, "the relay was never filled");
+            match command.write(&vec![0x5a; chunk]) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => panic!("the command cannot send: {error}"),
+            }
+            relay.listener_resumes = Instant::now().checked_add(Duration::from_millis(20));
+            relay.wait().expect("the relay waits");
+            relay.step(Instant::now());
+        }
+        command
+            .set_nonblocking(false)
+            .expect("the command's writes wait again");
+    }
+
+    #[test]
+    fn a_side_that_reads_slowly_what_the_other_finished_sending_is_left_alone() {
+        let (mut relay, target, address, _stop, _heard) = relay_to_unix("fcage-forward-unix-slow");
+        let mut command = TcpStream::connect(address).expect("the command connects");
+        relay.accept(Instant::now());
+        let (mut connection, _) = target.accept().expect("the target takes the connection");
+        // The target's socket takes a little at a time, so the relay holds
+        // several times what it takes.
+        sockopt::set_socket_send_buffer_size(&only(&relay).sides.outbound, 8 << 10)
+            .expect("the target's socket is made small");
+        fill_toward_the_target(&mut relay, &mut command, 4096, |carried| {
+            carried.upstream.end - carried.upstream.start > 48 << 10
+        });
+        // Nothing is due while the command may still send.
+        assert_eq!(only(&relay).drained_by(), None);
+        command
+            .shutdown(std::net::Shutdown::Write)
+            .expect("the command ends its request");
+        serve_until(&mut relay, "the request's end is read", |relay| {
+            only(relay).upstream.ended
+        });
+        let due = only(&relay).drained_by().expect("the connection drains");
+        assert!(relay.next_deadline().is_some_and(|at| at <= due));
+
+        // What the target takes begins the wait again.
+        let mut taken = [0; 64 << 10];
+        assert!(connection.read(&mut taken).expect("the target reads some") > 0);
+        connection
+            .set_nonblocking(true)
+            .expect("the target reads no more than there is");
+        while connection.read(&mut taken).is_ok_and(|read| read > 0) {}
+        serve_until(&mut relay, "the relay sends some more", |relay| {
+            only(relay).drained_by() != Some(due)
+        });
+        let later = only(&relay).drained_by().expect("the connection drains");
+        assert!(later > due, "the wait did not begin again");
+        relay.step(due);
+        assert_eq!(relay.carried.len(), 1, "a connection that moves was cut");
+    }
+
+    #[test]
+    fn a_connection_draining_past_its_deadline_is_reset() {
+        let (mut relay, target, address, _stop, _heard) =
+            relay_to_unix("fcage-forward-unix-stalled");
+        let mut command = TcpStream::connect(address).expect("the command connects");
+        relay.accept(Instant::now());
+        let (_connection, _) = target.accept().expect("the target takes the connection");
+        // The relay's buffer is full, so the end of what the command sends is
+        // behind bytes there is no room to read: its hangup says it finished.
+        fill_toward_the_target(&mut relay, &mut command, 4096, |carried| {
+            !carried.upstream.wants_input()
+        });
+        command
+            .write_all(&[0x5a; 4096])
+            .expect("the kernel holds a little more");
+        command
+            .shutdown(std::net::Shutdown::Write)
+            .expect("the command ends its request");
+        serve_until(&mut relay, "the command's hangup is seen", |relay| {
+            only(relay).upstream.hung_up
+        });
+        assert!(!only(&relay).upstream.ended, "its end is not read yet");
+
+        // Seen once: it wakes the relay no more, with nothing to be done of it.
+        relay.listener_resumes = Instant::now().checked_add(Duration::from_millis(20));
+        relay.wait().expect("the relay waits");
+        assert!(!only(&relay).ready, "the hangup wakes the relay again");
+
+        let due = only(&relay).drained_by().expect("the connection drains");
+        relay.step(due - Duration::from_millis(1));
+        assert_eq!(relay.carried.len(), 1, "cut before its deadline");
+        relay.step(due);
+        assert!(relay.carried.is_empty(), "held past its deadline");
+        assert_eq!(read_to_end(command), (Vec::new(), Ending::Reset));
     }
 
     #[test]

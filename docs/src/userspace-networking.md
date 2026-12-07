@@ -113,16 +113,24 @@ reply. Its bounds are the network stack's for a published port:
   then.
 - Each direction holds at most 64 KiB on its way across, so a peer that stops
   reading stalls only the direction toward it.
+- A connection holding what a side that has finished sending sent, and moving
+  nothing for 100 seconds, is reset: the other side does not read it.
+- An idle TCP connection is probed every 25 seconds, and a peer that answers
+  three probes with nothing is taken for gone. An idle connection whose two
+  sides live is held, half-closed or not: a command may shut down its sending
+  half and wait for a reply for as long as the target takes.
 - A forward never waits on standard error to report. Its reports go to one
   thread of `fcage`'s that writes them, so a reader that stops reading stalls
   no connection. A report past the 64 still waiting is dropped, and the number
   dropped is reported once the rest are written. The run's end waits for the
   reports to be written.
 
-A connection ends in order once both directions have ended, and every other
-end resets it: a failure of either side resets the other, as the network stack
-does for a flow, so a peer reading to the end never takes a cut-off stream for
-a complete one. A unix target has no reset to read, and reads an end of stream.
+A connection ends in order once both directions have ended, or once one has and
+the side it came from has gone, which leaves the other with the whole of what
+was sent to it. Every other end resets it: a failure of either side resets the
+other, as the network stack does for a flow, so a peer reading to the end never
+takes a cut-off stream for a complete one. A unix target has no reset to read,
+and reads an end of stream.
 The run's end resets every forwarded connection still open, whatever its peers
 are doing, and closes the listener. A connection still being made is abandoned,
 and what a connection holds that its peer has not taken is dropped.
