@@ -51,11 +51,10 @@ use std::path::{Path, PathBuf};
 
 use super::error::ProvisionError;
 use super::fetch::Watch;
+use super::removal::remove_tree;
 use super::rooted::Rooted;
 use super::staging::Staged;
-use super::{
-    Failover, Fetch, FetchError, FetchJob, FetchRequest, LimitedWriter, remove_tree, walk_mirrors,
-};
+use super::{Failover, Fetch, FetchError, FetchJob, FetchRequest, LimitedWriter, walk_mirrors};
 
 /// The directory a run downloads its packages into, and whether the run owns it.
 ///

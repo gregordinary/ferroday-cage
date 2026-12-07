@@ -2135,11 +2135,14 @@ mod tests {
         };
         let (_scratch, overlay, lower, upper) = layers("apply-deep");
         file(
-            &crate::provision::tests::deep_chain(&lower, DEPTH),
+            &crate::provision::removal::fixture::deep_chain(&lower, DEPTH),
             "lower\n",
         );
         let since = after_a_tick();
-        file(&crate::provision::tests::deep_chain(&upper, DEPTH), "run\n");
+        file(
+            &crate::provision::removal::fixture::deep_chain(&upper, DEPTH),
+            "run\n",
+        );
         let changes = ChangeSet::read(&overlay).unwrap();
         let report = changes.apply(&lower).since(since).run().unwrap();
         assert_eq!(report.applied().len(), 1, "{:?}", report.applied());

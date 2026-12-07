@@ -401,7 +401,7 @@ cost = "copy"
 why = "As for `digits`."
 
 [[reach]]
-item = "provision::remove_tree"
+item = "provision::removal::remove_tree"
 code = 1
 cost = "reroute"
 why = "The package cache's stale entries, which `Remove` reaches publicly."
@@ -682,6 +682,10 @@ code = 8
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/identity.rs"
+code = 1
+
+[[gate]]
+path = "crates/ferroday-cage/src/provision/removal.rs"
 code = 1
 
 [[gate]]

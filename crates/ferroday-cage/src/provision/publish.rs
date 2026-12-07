@@ -9,10 +9,10 @@ use std::{fmt, fs, io};
 use rustix::io::Errno;
 
 use super::error::ProvisionError;
+use super::removal::remove_tree;
 use super::staging::{create_private_dirs, lock_exclusive, lock_path};
 use super::{
     Delegate, ObserverCell, ProvisionObserver, ProvisionRequest, Provisioned, Provisioner,
-    remove_tree,
 };
 
 /// A rootfs publication, configured then run.
