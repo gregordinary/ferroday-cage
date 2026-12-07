@@ -4435,8 +4435,76 @@ fn search_candidates(path: &OsStr, command: &Path) -> Result<Vec<CString>, Confi
         .collect()
 }
 
+/// Helpers the unit tests of the sandbox's specification share: a builder
+/// that names a shell, the file a launch places at a path, and the keys of a
+/// rendered document.
+#[cfg(test)]
+pub(crate) mod fixture {
+    use std::path::Path;
+
+    use super::{Cage, CageBuilder, sandbox_path};
+    use crate::mechanism::MountAction;
+
+    pub(super) fn sh_in(rootfs: &str) -> CageBuilder {
+        Cage::builder().rootfs(rootfs).command("/bin/sh")
+    }
+
+    /// What the file the plan places at `target` holds, if it places one.
+    pub(super) fn placed_file(cage: &Cage, target: &str) -> Option<String> {
+        cage.plan.ops.iter().find_map(|op| match &op.action {
+            MountAction::File {
+                target: at,
+                contents,
+            } if sandbox_path(at) == Path::new(target) => {
+                Some(String::from_utf8_lossy(contents).into_owned())
+            }
+            _ => None,
+        })
+    }
+
+    /// Every key a rendered TOML document carries, as a sorted list of dotted
+    /// paths, with an array index rendered as `[]`.
+    ///
+    /// The one reading behind each serde format's key pin: the profile format
+    /// here, which needs the hardening layer to name every key,
+    /// `NetStackBuilder`'s beside the network stack, and the resolved
+    /// provenance record's beside the record.
+    #[cfg(feature = "serde")]
+    pub(crate) fn profile_keys(rendered: &str) -> Vec<String> {
+        fn walk(value: &toml::Value, prefix: &str, into: &mut Vec<String>) {
+            match value {
+                toml::Value::Table(table) => {
+                    for (key, nested) in table {
+                        let path = if prefix.is_empty() {
+                            key.clone()
+                        } else {
+                            format!("{prefix}.{key}")
+                        };
+                        into.push(path.clone());
+                        walk(nested, &path, into);
+                    }
+                }
+                toml::Value::Array(items) => {
+                    for item in items {
+                        walk(item, &format!("{prefix}[]"), into);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let rendered: toml::Table =
+            toml::from_str(rendered).expect("the rendering parses back as TOML");
+        let mut keys = Vec::new();
+        walk(&toml::Value::Table(rendered), "", &mut keys);
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
 #[cfg(all(test, feature = "serde"))]
-pub(crate) mod serde_tests;
+mod serde_tests;

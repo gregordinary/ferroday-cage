@@ -2,16 +2,13 @@ use std::os::fd::OwnedFd;
 
 use rustix::io::Errno;
 
+use super::fixture::{placed_file, sh_in};
 use super::overlay::fixture::overlap_scratch;
 use super::*;
 use crate::error::OverlayLayer;
 use crate::mechanism::{ManagedTarget, NestedMap};
 use crate::provision::rooted::Rooted;
 use crate::scratch::Scratch;
-
-fn sh_in(rootfs: &str) -> CageBuilder {
-    Cage::builder().rootfs(rootfs).command("/bin/sh")
-}
 
 #[test]
 fn build_requires_a_rootfs() {
@@ -2032,19 +2029,6 @@ fn host_network_skips_the_loopback_and_may_bind_resolv_conf() {
         .unwrap();
     assert!(!binds_resolv_conf(&cage));
     assert!(cage.plan.managed_placeholders.is_empty());
-}
-
-/// What the file the plan places at `target` holds, if it places one.
-fn placed_file(cage: &Cage, target: &str) -> Option<String> {
-    cage.plan.ops.iter().find_map(|op| match &op.action {
-        MountAction::File {
-            target: at,
-            contents,
-        } if sandbox_path(at) == Path::new(target) => {
-            Some(String::from_utf8_lossy(contents).into_owned())
-        }
-        _ => None,
-    })
 }
 
 #[test]

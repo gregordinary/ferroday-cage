@@ -2187,7 +2187,7 @@ mod tests {
             .deny("192.0.2.7".parse().unwrap());
         let rendered = toml::to_string(&builder).expect("the builder serializes");
         assert_eq!(
-            crate::spec::serde_tests::profile_keys(&rendered),
+            crate::spec::fixture::profile_keys(&rendered),
             [
                 "allow",
                 "deny",

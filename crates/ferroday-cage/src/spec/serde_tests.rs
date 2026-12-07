@@ -1,3 +1,5 @@
+#[cfg(feature = "hardening")]
+use super::fixture::profile_keys;
 use super::*;
 
 /// A value of the wrong type for a type a profile writes as text is
@@ -29,45 +31,6 @@ fn a_text_value_of_the_wrong_type_names_what_was_expected() {
             "invalid type: integer `7`, expected a string"
         );
     }
-}
-
-/// Every key a rendered TOML document carries, as a sorted list of dotted
-/// paths, with an array index rendered as `[]`.
-///
-/// The one reading behind each serde format's key pin: the profile format
-/// here, which needs the hardening layer to name every key,
-/// `NetStackBuilder`'s beside the network stack, and the resolved
-/// provenance record's beside the record.
-pub(crate) fn profile_keys(rendered: &str) -> Vec<String> {
-    fn walk(value: &toml::Value, prefix: &str, into: &mut Vec<String>) {
-        match value {
-            toml::Value::Table(table) => {
-                for (key, nested) in table {
-                    let path = if prefix.is_empty() {
-                        key.clone()
-                    } else {
-                        format!("{prefix}.{key}")
-                    };
-                    into.push(path.clone());
-                    walk(nested, &path, into);
-                }
-            }
-            toml::Value::Array(items) => {
-                for item in items {
-                    walk(item, &format!("{prefix}[]"), into);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    let rendered: toml::Table =
-        toml::from_str(rendered).expect("the rendering parses back as TOML");
-    let mut keys = Vec::new();
-    walk(&toml::Value::Table(rendered), "", &mut keys);
-    keys.sort();
-    keys.dedup();
-    keys
 }
 
 /// A profile naming every field the format has, for the key-pinning test

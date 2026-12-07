@@ -349,7 +349,7 @@ fn the_record_format_keys_are_what_they_are() {
     let mut keys = Vec::new();
     for record in &records {
         let rendered = toml::to_string(record).expect("the record serializes");
-        keys.extend(crate::spec::serde_tests::profile_keys(&rendered));
+        keys.extend(crate::spec::fixture::profile_keys(&rendered));
     }
     keys.sort();
     keys.dedup();
