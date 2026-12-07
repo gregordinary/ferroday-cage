@@ -292,9 +292,12 @@ required-features = ["debian"]
 # A worked consumer: a foreign-architecture build-and-test sandbox that
 # bootstraps a Debian root for an architecture the host cannot execute and
 # compiles and runs a C program inside it, through the qemu-user binfmt handler.
+# Its tests hold the command lines it documents to its parser, and `test` runs
+# them.
 [[example]]
 name = "cross-arch-test"
 required-features = ["debian", "hardening"]
+test = true
 
 # A worked consumer: a multi-repository provisioning sandbox that bootstraps a
 # root from the archive mirror plus local trusted repositories. It exercises the

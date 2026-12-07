@@ -522,3 +522,125 @@ fn report_build_error(error: &Error) {
         other => eprintln!("cross-arch-test: {}", ErrorChain::new(other)),
     }
 }
+
+/// The command lines this file and the guide document, held to the parser.
+///
+/// A run needs a foreign root an archive supplies and a handler to run it
+/// through, which a test does not reach, so these go as far as the
+/// configuration a command line parses to.
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// Parses `line` as a run invocation.
+    fn parse_run(line: &[&str]) -> Config {
+        match parse(line.iter().map(OsString::from)) {
+            Ok(Invocation::Run(config)) => config,
+            Ok(_) => panic!("{line:?} is a run invocation"),
+            Err(message) => panic!("{line:?}: {message}"),
+        }
+    }
+
+    /// What `line` is refused with.
+    fn refusal(line: &[&str]) -> String {
+        match parse(line.iter().map(OsString::from)) {
+            Err(message) => message,
+            Ok(_) => panic!("{line:?} parses"),
+        }
+    }
+
+    #[test]
+    fn the_documented_invocations_parse() {
+        let config = parse_run(&["--rootfs", "./trixie-arm64", "--cache", "./deb-cache"]);
+        assert_eq!(config.architecture, DEFAULT_ARCHITECTURE);
+        assert_eq!(config.suite, DEFAULT_SUITE);
+        assert_eq!(config.rootfs, Path::new("./trixie-arm64"));
+        assert_eq!(config.cache.as_deref(), Some(Path::new("./deb-cache")));
+        assert!(!config.harden, "the seccomp policy is asked for");
+        assert!(
+            !config.network,
+            "the command's network is isolated by default"
+        );
+        assert!(matches!(config.task, Task::Probe));
+
+        // The same, under the curated seccomp policy.
+        let config = parse_run(&["--rootfs", "./trixie-arm64", "--harden"]);
+        assert!(config.harden);
+        assert_eq!(config.cache, None);
+        assert!(matches!(config.task, Task::Probe));
+
+        // A shell in the foreign root.
+        let config = parse_run(&["--rootfs", "./trixie-arm64", "--", "/bin/bash"]);
+        let Task::Command(command) = &config.task else {
+            panic!("a command after -- is what runs");
+        };
+        assert_eq!(command, &["/bin/bash"]);
+    }
+
+    #[test]
+    fn the_options_the_usage_lists_parse() {
+        let config = parse_run(&[
+            "--architecture",
+            "riscv64",
+            "--suite=bookworm",
+            "--rootfs=/r",
+            "--network",
+            "--",
+            "/bin/sh",
+            "-c",
+            "uname -m",
+        ]);
+        assert_eq!(config.architecture, "riscv64");
+        assert_eq!(config.suite, "bookworm");
+        assert_eq!(config.rootfs, Path::new("/r"));
+        assert!(config.network);
+        // Everything after `--` is the command's, flags included.
+        let Task::Command(command) = &config.task else {
+            panic!("a command after -- is what runs");
+        };
+        assert_eq!(command, &["/bin/sh", "-c", "uname -m"]);
+
+        for line in [&["--help"][..], &["-h"], &["--rootfs", "/r", "--help"]] {
+            assert!(
+                matches!(parse(line.iter().map(OsString::from)), Ok(Invocation::Help)),
+                "{line:?}"
+            );
+        }
+        for line in [&["--version"][..], &["-V"]] {
+            assert!(
+                matches!(
+                    parse(line.iter().map(OsString::from)),
+                    Ok(Invocation::Version)
+                ),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_line_the_example_cannot_run_is_a_usage_error() {
+        for (line, said) in [
+            (&[][..], "--rootfs DIR is required"),
+            (&["--harden"], "--rootfs DIR is required"),
+            (&["--rootfs"], "--rootfs requires a value"),
+            (
+                &["--rootfs", "/r", "--no-such-flag"],
+                "unrecognized argument --no-such-flag",
+            ),
+            // A command is named after `--`, never as a bare word.
+            (
+                &["--rootfs", "/r", "/bin/bash"],
+                "unrecognized argument /bin/bash",
+            ),
+            (&["--rootfs", "/r", "--"], "-- was given with no command"),
+            (
+                &["--rootfs", "/r", "--architecture"],
+                "--architecture requires a value",
+            ),
+        ] {
+            assert_eq!(refusal(line), said, "{line:?}");
+        }
+    }
+}
