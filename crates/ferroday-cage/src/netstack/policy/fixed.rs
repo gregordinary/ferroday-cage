@@ -10,7 +10,7 @@ use std::sync::Arc;
 use smoltcp::wire::IpEndpoint;
 
 use super::super::pins::Pins;
-use super::super::plan::{Plan, PlanV4};
+use super::super::plan::{Plan, PlanV4, PlanV6};
 use super::super::prefix;
 use super::super::report::{FlowAdmission, FlowRefusal};
 use super::rule::Transport;
@@ -118,30 +118,7 @@ pub(in crate::netstack) fn host_target(
                 let loopback = SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, dst.port));
                 return gateway(plan, loopback, latest).map_err(refused);
             }
-            if addr.is_unspecified() {
-                Some(FlowRefusal::Unspecified)
-            } else if addr.is_multicast() {
-                Some(FlowRefusal::Multicast)
-            } else if addr.is_loopback() {
-                Some(FlowRefusal::Loopback)
-            } else if addr.is_unicast_link_local() {
-                Some(FlowRefusal::LinkLocal)
-            } else if addr.to_ipv4().is_some() {
-                // Both IPv4-in-IPv6 forms: mapped and the deprecated
-                // compatible. `to_ipv4` accepts either, where `to_ipv4_mapped`
-                // would let `::a.b.c.d` through.
-                Some(FlowRefusal::EmbeddedIpv4)
-            } else if let Some(embedded) = prefix::nat64_embedded(addr)
-                && let Some(refusal) = refusal_v4(embedded, plan.v4.as_ref())
-            {
-                Some(refusal)
-            } else if let Some(cloud) = instance_services(addr) {
-                Some(FlowRefusal::InstanceServices { cloud })
-            } else if prefix::contains(IpAddr::V6(v6.gateway), v6.prefix_len, address) {
-                Some(FlowRefusal::GuestNetwork)
-            } else {
-                None
-            }
+            refusal_v6(addr, v6, plan.v4.as_ref())
         }
     };
     if let Some(refusal) = fixed {
@@ -226,6 +203,42 @@ fn refusal_v4(addr: std::net::Ipv4Addr, v4: Option<&PlanV4>) -> Option<FlowRefus
     } else if addr.is_link_local() {
         Some(FlowRefusal::LinkLocal)
     } else if on_link {
+        Some(FlowRefusal::GuestNetwork)
+    } else {
+        None
+    }
+}
+
+/// Why the IPv6 rules refuse `addr`, other than as the gateway, or `None`
+/// where they do not: the special-purpose blocks, the addresses that embed an
+/// IPv4 one, the clouds' instance services, and the guest's own subnet.
+///
+/// An address under NAT64's well-known prefix is refused for its embedded
+/// address's reason, which [`refusal_v4`] gives against `v4`, the plan's IPv4
+/// side where it has one. The gateway is the caller's to settle first, as for
+/// `refusal_v4`, and a block that falls in the guest's subnet is refused for
+/// the block.
+fn refusal_v6(addr: std::net::Ipv6Addr, v6: &PlanV6, v4: Option<&PlanV4>) -> Option<FlowRefusal> {
+    if addr.is_unspecified() {
+        Some(FlowRefusal::Unspecified)
+    } else if addr.is_multicast() {
+        Some(FlowRefusal::Multicast)
+    } else if addr.is_loopback() {
+        Some(FlowRefusal::Loopback)
+    } else if addr.is_unicast_link_local() {
+        Some(FlowRefusal::LinkLocal)
+    } else if addr.to_ipv4().is_some() {
+        // Both IPv4-in-IPv6 forms: mapped and the deprecated
+        // compatible. `to_ipv4` accepts either, where `to_ipv4_mapped`
+        // would let `::a.b.c.d` through.
+        Some(FlowRefusal::EmbeddedIpv4)
+    } else if let Some(embedded) = prefix::nat64_embedded(addr)
+        && let Some(refusal) = refusal_v4(embedded, v4)
+    {
+        Some(refusal)
+    } else if let Some(cloud) = instance_services(addr) {
+        Some(FlowRefusal::InstanceServices { cloud })
+    } else if prefix::contains(IpAddr::V6(v6.gateway), v6.prefix_len, IpAddr::V6(addr)) {
         Some(FlowRefusal::GuestNetwork)
     } else {
         None
