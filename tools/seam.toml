@@ -117,7 +117,7 @@ why = "A cache entry's path, and a `.deb`'s control entry's, split as every path
 
 [[reach]]
 item = "provision::Delegate"
-code = 6
+code = 7
 cost = "copy"
 why = "How a `Debug` rendering names a caller's delegate it cannot render: the layers' builders and observers."
 

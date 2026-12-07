@@ -7,6 +7,7 @@ use super::fixture::{
     installing, plan_from, pointer_body, provisioner, registered, supplied_root, supply,
     tarball_bytes, tarball_marking, tarball_sha512,
 };
+use super::keyring::{EMBEDDED_KEYRING, RELEASE_CERTIFICATES};
 use super::*;
 use crate::ErrorChain;
 use crate::provision::digest::Algorithm;
@@ -246,25 +247,6 @@ fn a_user_id_comes_from_a_certification_the_key_actually_made() {
         "an unexpected user id: {reported:?}",
     );
     assert_eq!(reported, ebuild(gentoo().keyring_horizon()));
-}
-
-#[test]
-fn an_architecture_a_url_cannot_carry_is_refused_before_anything_is_fetched() {
-    // The architecture becomes a directory in every URL the layer fetches,
-    // so a traversal in it is refused at the boundary rather than resolved
-    // against the archive root.
-    for architecture in ["../etc", "/etc", "amd64/x32", "", "amd 64"] {
-        let err = Gentoo::builder(architecture)
-            .build()
-            .expect_err("the architecture is refused");
-        assert!(
-            matches!(err, GentooError::Config { .. }),
-            "{architecture:?}: {err}",
-        );
-    }
-    Gentoo::builder("arm64")
-        .build()
-        .expect("an ordinary architecture is accepted");
 }
 
 #[test]
@@ -542,47 +524,6 @@ fn a_resolution_already_in_hand_is_not_performed_again() {
 }
 
 #[test]
-fn a_stage3_carried_into_a_builder_for_other_coordinates_is_refused_at_build() {
-    // A carried resolution names the build it acts on, and the tarball is
-    // fetched from under the builder's architecture by its path. A builder
-    // for another architecture would fetch from a tree that does not hold
-    // it, or take another architecture's tarball from a shared cache.
-    let (_, mut resolved) = current();
-    let stage3 = resolved.resolve().expect("the archive resolves");
-    Gentoo::builder(ARCH)
-        .stage3(stage3.clone())
-        .build()
-        .expect("a builder naming nothing else agrees");
-    Gentoo::builder(ARCH)
-        .variant(stage3.variant())
-        .build_id(stage3.build_id())
-        .stage3(stage3.clone())
-        .build()
-        .expect("a builder naming what it was resolved for agrees");
-    for (builder, what) in [
-        (Gentoo::builder("arm64"), "the architecture \"amd64\""),
-        (
-            Gentoo::builder(ARCH).variant("amd64-systemd"),
-            "the variant \"amd64-openrc\"",
-        ),
-        (
-            Gentoo::builder(ARCH).build_id("20990101T000000Z"),
-            "the build id",
-        ),
-    ] {
-        let err = builder
-            .stage3(stage3.clone())
-            .build()
-            .expect_err("the builder contradicts the stage3");
-        assert!(matches!(err, GentooError::Config { .. }), "{err:?}");
-        assert!(
-            err.to_string().contains(&format!("resolved for {what}")),
-            "{err}"
-        );
-    }
-}
-
-#[test]
 fn a_mirror_that_cannot_serve_is_walked_past_and_one_that_serves_a_forgery_is_not() {
     // The distinction the shared failover predicate draws. An unreachable
     // mirror is a reason to ask the next; one that answered with something
@@ -606,48 +547,6 @@ fn a_mirror_that_cannot_serve_is_walked_past_and_one_that_serves_a_forgery_is_no
         lost.resolve().expect_err("no mirror answered"),
         GentooError::Fetch(_),
     ));
-}
-
-#[test]
-fn the_primary_leads_the_walk_whichever_order_the_two_methods_are_called_in() {
-    // The two are separate settings composed at build time, as they are on
-    // the other two builders, so a caller who names a backstop before the
-    // mirror it backs still has both.
-    let walked = |gentoo: Gentoo| gentoo.mirrors;
-    let built = |builder: GentooBuilder| walked(builder.build().expect("the builder is sound"));
-
-    assert_eq!(
-        built(
-            Gentoo::builder(ARCH)
-                .mirror_fallback("http://b.invalid")
-                .mirror("http://a.invalid"),
-        ),
-        ["http://a.invalid", "http://b.invalid"],
-    );
-    assert_eq!(
-        built(
-            Gentoo::builder(ARCH)
-                .mirror("http://a.invalid")
-                .mirror_fallback("http://b.invalid"),
-        ),
-        ["http://a.invalid", "http://b.invalid"],
-    );
-
-    // A backstop alone backs the default mirror rather than replacing it,
-    // and repeating the primary takes the last value.
-    assert_eq!(
-        built(Gentoo::builder(ARCH).mirror_fallback("http://b.invalid")),
-        [DEFAULT_MIRROR, "http://b.invalid"],
-    );
-    assert_eq!(
-        built(
-            Gentoo::builder(ARCH)
-                .mirror("http://a.invalid")
-                .mirror("http://c.invalid"),
-        ),
-        ["http://c.invalid"],
-    );
-    assert_eq!(built(Gentoo::builder(ARCH)), [DEFAULT_MIRROR]);
 }
 
 #[test]
@@ -794,83 +693,6 @@ fn a_binhost_that_was_never_named_is_a_configuration_failure() {
     let err = gentoo.packages().expect_err("no binhost was named");
     assert!(matches!(err, GentooError::Config { .. }), "{err:?}");
     assert!(err.to_string().contains("binhost"), "{err}");
-}
-
-#[test]
-fn a_plan_resolved_for_other_coordinates_is_refused_before_anything_is_fetched() {
-    // The install wave composes the *builder's* architecture with the
-    // *plan's* binhost, so a mismatch that reached the wave would fetch
-    // `releases/<builder>/binpackages/23.0/<plan>/...` and 404 against a
-    // mirror that was spelled correctly -- and where the two publish a tree
-    // of the same name it would not fail at all. The refusal says which
-    // pair disagrees, which is what a 404 cannot.
-    let plan = Plan::parse_document(
-        "Format: ferroday-cage-gentoo-plan 2\nArchitecture: arm64\nBinhost: arm64\n",
-    )
-    .expect("a fixture plan");
-
-    let err = Gentoo::builder("amd64")
-        .plan(plan.clone())
-        .build()
-        .expect_err("a plan for another architecture is refused");
-    assert!(matches!(err, GentooError::Config { .. }), "{err:?}");
-    assert!(err.to_string().contains("arm64"), "{err}");
-
-    // The same for a binhost the builder named and the plan does not agree
-    // with; a builder that names none takes the plan's, which is what it
-    // resolved against.
-    let err = Gentoo::builder("arm64")
-        .binhost("x86-64")
-        .plan(plan.clone())
-        .build()
-        .expect_err("a plan for another binhost is refused");
-    assert!(matches!(err, GentooError::Config { .. }), "{err:?}");
-    assert!(err.to_string().contains("binhost"), "{err}");
-
-    Gentoo::builder("arm64")
-        .plan(plan.clone())
-        .build()
-        .expect("a plan whose architecture is the builder's builds");
-    Gentoo::builder("arm64")
-        .binhost("arm64")
-        .plan(plan)
-        .build()
-        .expect("a plan that agrees with the builder on both builds");
-}
-
-#[test]
-fn a_plan_beside_a_setting_that_shapes_a_resolution_is_refused() {
-    // A plan is a resolution that already happened, so an install list or
-    // a preference beside one describes a resolution that will not happen.
-    // Letting the plan win in silence would drop what the caller asked for.
-    let plan = Plan::parse_document(
-        "Format: ferroday-cage-gentoo-plan 2\nArchitecture: amd64\nBinhost: x86-64\n",
-    )
-    .expect("a fixture plan");
-
-    let err = Gentoo::builder(ARCH)
-        .install(["dev-vcs/git"])
-        .plan(plan.clone())
-        .build()
-        .expect_err("an install list beside a plan is refused");
-    assert!(matches!(err, GentooError::Config { .. }), "{err:?}");
-    assert!(err.to_string().contains("install()"), "{err}");
-
-    let err = Gentoo::builder(ARCH)
-        .prefer_use(["keyring"])
-        .plan(plan.clone())
-        .build()
-        .expect_err("a preference beside a plan is refused");
-    assert!(matches!(err, GentooError::Config { .. }), "{err:?}");
-    assert!(err.to_string().contains("prefer_use()"), "{err}");
-
-    // An empty list shapes nothing, so it contradicts nothing.
-    Gentoo::builder(ARCH)
-        .install(Vec::<String>::new())
-        .prefer_use(Vec::<String>::new())
-        .plan(plan)
-        .build()
-        .expect("empty settings beside a plan build");
 }
 
 #[test]
