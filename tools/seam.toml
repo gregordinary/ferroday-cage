@@ -520,13 +520,13 @@ why = "A scratch directory that removes itself."
 
 [[reach]]
 item = "scratch::Scratch::for_test"
-tests = 82
+tests = 83
 cost = "test"
 why = "As above."
 
 [[reach]]
 item = "scratch::Scratch::new"
-tests = 78
+tests = 79
 cost = "test"
 why = "As above."
 

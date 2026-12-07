@@ -171,6 +171,38 @@ pub(crate) fn overlay_preflight(upper: &Path) -> Result<(), String> {
     }
 }
 
+/// Whether a whole-root entry point may serve this provisioner: refused where
+/// a base layer is configured, asked first by each layer's bootstrap and by
+/// its `resolve`.
+///
+/// A provisioner with a base layer builds an increment over the base. A
+/// bootstrap would instead build a root of the increment alone, or of a whole
+/// root that ignores the base, and a resolution would report a whole root that
+/// a layered build never installs. Each layer names `entry`, the entry point
+/// called, and `layered`, its layered counterpart, and wraps the refusal in its
+/// own configuration failure.
+///
+/// [`ensure`](super::ensure) reports a destination that already exists as
+/// `Existing` without asking its provisioner anything, so the refusal reaches
+/// only a provisioner asked to fill an absent one.
+///
+/// # Errors
+///
+/// Returns the reason, naming both entry points, where `has_base` is true.
+pub(crate) fn whole_root_preflight(
+    has_base: bool,
+    entry: &str,
+    layered: &str,
+) -> Result<(), String> {
+    match has_base {
+        false => Ok(()),
+        true => Err(format!(
+            "a provisioner with a base layer builds an increment over it, and is used through \
+             {layered} rather than through {entry}"
+        )),
+    }
+}
+
 /// Forwards a sandboxed command's output to a layer's observer, handing each
 /// chunk to the closure with the stream it came from.
 ///

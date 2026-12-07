@@ -567,7 +567,10 @@ for version in catalogue.versions("dev-vcs/git") {
 
 `provision::ensure` reports a directory that already exists as `Existing` and
 does not touch it. So the way to add packages to a root you already have is a
-layered build. The base stays pristine, and the increment lives in an overlay
+layered build. A provisioner built with `base_layer` is used through
+`stage_layer`, and read through `resolve_packages` over the base. `resolve` and a
+bootstrap through `provision::ensure` refuse it with `GentooError::Config`,
+rather than lay a stage3 down and ignore the base. The base stays pristine, and the increment lives in an overlay
 upper that the returned handle removes when dropped. A call that fails removes
 an upper it created. An upper that already existed is yours, and a failure
 leaves it in place.

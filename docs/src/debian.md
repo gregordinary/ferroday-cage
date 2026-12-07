@@ -1482,6 +1482,9 @@ over only the delta. Most components share build-dependencies already present in
 `base + toolchain`, so that delta is small, which is the point.
 [`resolve_layer`] previews it without staging, the layered counterpart of
 [`resolve`], so a build-root cache can be keyed on the increment inline.
+A provisioner built with a [`base_layer`] is used through [`stage_layer`] and
+[`resolve_layer`] alone. [`resolve`] and a bootstrap through `provision::ensure` refuse it with
+`DebianError::Config`, rather than treat the increment as a whole root.
 
 A base package the increment needs a newer version of is upgraded into the
 increment, as apt would upgrade it. The upgrade replaces the base's version, and

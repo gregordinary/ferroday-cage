@@ -1604,17 +1604,15 @@ impl Alpine {
 impl Observed<'_> {
     /// [`Alpine::resolve`], reporting to the attached sink.
     pub fn resolve(&mut self) -> Result<Plan, AlpineError> {
-        // A provisioner with a base layer stages an increment, which
-        // `provision::ensure` refuses outright for the same value. Reporting the
-        // whole-root closure here would answer a question this provisioner never
-        // asks -- hundreds of packages the base already carries — and read as
-        // the plan it would install. `resolve_layer` is its read half.
-        if self.alpine.base_layer.is_some() {
-            return Err(AlpineError::config(
-                "a provisioner with a base layer resolves an increment, and is read \
-                         through Alpine::resolve_layer rather than through Alpine::resolve",
-            ));
-        }
+        // The whole-root closure would answer a question a provisioner with a
+        // base layer never asks -- hundreds of packages the base already
+        // carries -- and read as the plan it would install.
+        super::layer::whole_root_preflight(
+            self.alpine.base_layer.is_some(),
+            "Alpine::resolve",
+            "Alpine::resolve_layer",
+        )
+        .map_err(AlpineError::config)?;
         Ok(self.alpine.resolve_over(None, self.sink)?.plan)
     }
 
@@ -1701,15 +1699,12 @@ fn bootstrap_release(
     staging: &Path,
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), ProvisionError> {
-    // A provisioner configured with a base layer is a layered one, and this
-    // would quietly bootstrap a whole root into a directory the caller meant as
-    // an increment over that base.
-    if alpine.base_layer.is_some() {
-        return Err(ProvisionError::from(AlpineError::config(
-            "a provisioner with a base layer stages an increment, and is used through \
-                     Alpine::stage_layer rather than through provision::ensure",
-        )));
-    }
+    super::layer::whole_root_preflight(
+        alpine.base_layer.is_some(),
+        "provision::ensure",
+        "Alpine::stage_layer",
+    )
+    .map_err(|reason| ProvisionError::from(AlpineError::config(reason)))?;
     preflight(alpine).map_err(ProvisionError::from)?;
     install(alpine, staging, None, observer)
 }

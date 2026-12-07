@@ -1085,6 +1085,15 @@ consumer upgrading can skip it.
   `/etc/resolv.conf` names where the file holds bytes that are not UTF-8, as a
   comment or a search domain can. The file was read as text, so such a file
   named none, and the stack forwarded to `127.0.0.1` instead.
+- `Debian::resolve` and `Gentoo::resolve`, and a bootstrap through
+  `provision::ensure` into a destination that does not exist, refuse a
+  provisioner configured with a `base_layer`, with `DebianError::Config` and
+  `GentooError::Config`, as the Alpine layer's do. A Debian bootstrap installed
+  a plan set beside the base, which is the increment, alone into an empty
+  root, and `resolve` reported it as the whole root; without a plan, both
+  bootstrapped and resolved a whole root that ignored the base. A Gentoo
+  bootstrap laid a stage3 down and ignored the base, and `resolve` named a
+  stage3 a layered build never downloads.
 
 ### Internal
 

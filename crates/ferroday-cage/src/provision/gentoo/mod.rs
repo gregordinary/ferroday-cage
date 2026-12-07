@@ -1225,7 +1225,10 @@ impl Gentoo {
     ///
     /// As [`variants`](Self::variants), plus [`GentooError::Config`] when no
     /// variant was named or the named one is not in the enumeration — which
-    /// names what the architecture does offer.
+    /// names what the architecture does offer — and when a
+    /// [`base_layer`](GentooBuilder::base_layer) is set, since a layered build
+    /// downloads no stage3: [`resolve_packages`](Self::resolve_packages) over
+    /// the base is its read half.
     pub fn resolve(&mut self) -> Result<Stage3, GentooError> {
         self.observe(&mut Silent).resolve()
     }
@@ -1631,6 +1634,12 @@ impl Gentoo {
         request: &ProvisionRequest<'_>,
         to: Reporting<'_>,
     ) -> Result<(), ProvisionError> {
+        super::layer::whole_root_preflight(
+            self.base_layer.is_some(),
+            "provision::ensure",
+            "Gentoo::stage_layer",
+        )
+        .map_err(|reason| ProvisionError::from(GentooError::config(reason)))?;
         let Resolution { stage3, fetched } = self.resolve_reporting(to)?;
         to.progress(GentooEvent::Resolved { stage3: &stage3 });
         // The resolution is two small documents and the download is not, so a
@@ -2484,6 +2493,12 @@ impl Observed<'_> {
 
     /// Resolves the configured variant to a build. See [`Gentoo::resolve`].
     pub fn resolve(&mut self) -> Result<Stage3, GentooError> {
+        super::layer::whole_root_preflight(
+            self.gentoo.base_layer.is_some(),
+            "Gentoo::resolve",
+            "Gentoo::resolve_packages",
+        )
+        .map_err(GentooError::config)?;
         Ok(self.gentoo.resolve_reporting(self.sink)?.stage3)
     }
 
@@ -2682,6 +2697,12 @@ impl GentooBuilder {
     /// This is the only way to add packages to a root a caller already has,
     /// since [`provision::ensure`](super::ensure) reports a directory that
     /// exists as `Existing` and does not touch it.
+    ///
+    /// A [`Gentoo`] built with a base layer is used through `stage_layer`, and
+    /// read through [`Gentoo::resolve_packages`] over the base, and never as a
+    /// whole-root provisioner: a bootstrap through `ensure` and
+    /// [`Gentoo::resolve`] each refuse it with [`GentooError::Config`], rather
+    /// than lay a stage3 down and ignore the base.
     pub fn base_layer(mut self, base: impl AsRef<Path>) -> GentooBuilder {
         self.base_layer = Some(base.as_ref().to_path_buf());
         self
@@ -4944,6 +4965,38 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(root.join("var/cache/edb/counter")).unwrap(),
             "392",
+        );
+    }
+
+    #[test]
+    fn a_layered_provisioner_is_refused_as_a_whole_root_one() {
+        // A provisioner with a base layer stages an increment over it.
+        // Bootstrapping it would lay a stage3 down and install into that,
+        // ignoring the base, and resolving it would name a stage3 a layered
+        // build never downloads. Each is refused before anything is fetched.
+        let scratch = Scratch::for_test("gentoo", "layered-whole-root");
+        let (_key, mut gentoo) = current();
+        gentoo.cache_dir = Some(scratch.join("cache"));
+        gentoo.base_layer = Some(supplied_root(&scratch, "base"));
+        let err = gentoo
+            .resolve()
+            .expect_err("a layered provisioner is not resolved as a whole root");
+        assert!(
+            matches!(&err, GentooError::Config { reason } if reason.contains("resolve_packages")),
+            "{err}",
+        );
+        let whole = scratch.join("whole");
+        let Err(err) = crate::provision::ensure(&whole, &mut gentoo) else {
+            panic!("a base layer was set");
+        };
+        assert!(
+            ErrorChain::new(&err).to_string().contains("stage_layer"),
+            "{err}"
+        );
+        assert!(!whole.exists(), "nothing is published");
+        assert!(
+            !scratch.join("cache").exists(),
+            "nothing was fetched into the cache"
         );
     }
 

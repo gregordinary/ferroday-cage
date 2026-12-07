@@ -508,7 +508,10 @@ impl Debian {
     /// Returns a [`DebianError`] for a fetch failure, a signature or freshness
     /// failure, a release that does not offer the requested suite,
     /// architecture, or components, or a caller `include` that resolves to no
-    /// package.
+    /// package, and [`DebianError::Config`] where a
+    /// [`base_layer`](DebianBuilder::base_layer) is set: such a provisioner
+    /// resolves an increment, and [`resolve_layer`](Self::resolve_layer) is its
+    /// read half.
     ///
     /// A resolution that cannot be satisfied reports every refusal it met as a
     /// [`DebianEvent::Unsatisfiable`], and every pair of packages in the root
@@ -1407,10 +1410,12 @@ impl DebianBuilder {
     /// `qemu-user` binfmt handler a full bootstrap does.
     ///
     /// A [`Debian`] built with a base layer is used through `stage_layer` or
-    /// `resolve_layer`; it is not passed to [`ensure`](super::ensure), which
-    /// performs a full bootstrap and does not consult the base. An increment is
-    /// always configured, so [`extract_only`](Self::extract_only) alongside a
-    /// base layer is refused at [`build`](Self::build).
+    /// `resolve_layer`, and never as a whole-root provisioner: a bootstrap
+    /// through [`ensure`](super::ensure) and [`Debian::resolve`] each refuse it
+    /// with [`DebianError::Config`], rather than treat the increment as a whole
+    /// root. A [`plan`](Self::plan) set beside a base layer is that increment.
+    /// An increment is always configured, so [`extract_only`](Self::extract_only)
+    /// alongside a base layer is refused at [`build`](Self::build).
     pub fn base_layer(mut self, base: impl AsRef<Path>) -> Self {
         self.base_layer = Some(base.as_ref().to_path_buf());
         self
@@ -1668,6 +1673,12 @@ impl Debian {
         request: &ProvisionRequest<'_>,
         observer: &mut dyn DebianObserver,
     ) -> Result<(), ProvisionError> {
+        super::layer::whole_root_preflight(
+            self.base_layer.is_some(),
+            "provision::ensure",
+            "Debian::stage_layer",
+        )
+        .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
         let (config, fetcher) = self.split();
         bootstrap_suite(request.staging(), &config, fetcher, observer)
     }
@@ -1676,6 +1687,14 @@ impl Debian {
 impl Observed<'_> {
     /// Resolves the install plan, reporting progress. See [`Debian::resolve`].
     pub fn resolve(&mut self) -> Result<Plan, DebianError> {
+        // Before the plan is answered: beside a base layer, a plan is the
+        // increment rather than the whole root.
+        super::layer::whole_root_preflight(
+            self.debian.base_layer.is_some(),
+            "Debian::resolve",
+            "Debian::resolve_layer",
+        )
+        .map_err(DebianError::config)?;
         let suite = self.debian.suite.clone();
         let (config, fetcher) = self.debian.split();
         // A plan set with `plan()` *is* the resolution: a bootstrap installs it
@@ -4710,6 +4729,52 @@ mod tests {
                 .is_ok()
         );
         assert!(Debian::builder("trixie").extract_only(true).build().is_ok());
+    }
+
+    #[test]
+    fn a_layered_provisioner_is_refused_as_a_whole_root_one() {
+        // A provisioner with a base layer stages an increment over it, and a
+        // plan set beside one is that increment. Bootstrapping it would install
+        // the increment alone into an empty root, and resolving it would report
+        // the increment as the whole root. Each is refused before anything is
+        // fetched: the fetcher serves nothing.
+        let scratch = Scratch::new("debian-layered-whole-root");
+        let layered = |plan: Option<Plan>| {
+            let builder = Debian::builder("trixie")
+                .architecture("amd64")
+                .mirror("https://mirror.example/debian")
+                .trust_unsigned(true)
+                .base_layer(scratch.join("base"))
+                .fetcher(Canned::new(std::collections::HashMap::new()));
+            match plan {
+                Some(plan) => builder.plan(plan),
+                None => builder,
+            }
+            .build()
+            .expect("the builder validates")
+        };
+        for plan in [None, Some(one_package_plan(&"0".repeat(64), None))] {
+            let planned = plan.is_some();
+            let mut debian = layered(plan);
+            let err = debian
+                .resolve()
+                .expect_err("a layered provisioner is not resolved as a whole root");
+            assert!(
+                matches!(&err, DebianError::Config { reason } if reason.contains("resolve_layer")),
+                "planned {planned}: {err}",
+            );
+            let whole = scratch.join("whole");
+            let Err(err) = crate::provision::ensure(&whole, &mut debian) else {
+                panic!("planned {planned}: a base layer was set");
+            };
+            assert!(
+                crate::ErrorChain::new(&err)
+                    .to_string()
+                    .contains("stage_layer"),
+                "planned {planned}: {err}",
+            );
+            assert!(!whole.exists(), "planned {planned}: nothing is published");
+        }
     }
 
     #[test]
