@@ -1650,6 +1650,9 @@ for held in debian.repositories()[0].keyring_horizon().unwrap_or_default() {
 
 A repository trusted unsigned has no keyring and reports `None`. The report does
 not reduce to one date, for the reason the [Gentoo chapter](gentoo.md) gives.
+`fcage --debian-keyring-horizon` prints the primary's, a line per certificate as
+`fcage --gentoo-keyring-horizon` prints Gentoo's, from the embedded keyring or
+the one `--debian-keyring` names. It reaches no network.
 [`trust_unsigned`] accepts an unsigned `Release` for a local mirror under the
 caller's control, the equivalent of apt's `trusted=yes`. It removes the only
 authenticity check, leaving the transport to supply one. So `build` requires a

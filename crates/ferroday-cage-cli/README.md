@@ -48,7 +48,8 @@ Each provisioner carries its own option set:
 
 `fcage --gentoo-variants amd64` prints what an architecture publishes.
 `fcage --gentoo-keyring-horizon` prints what the vendored Gentoo keyring can still vouch
-for and until when, reaching no network to do it.
+for and until when, reaching no network to do it, and `fcage --debian-keyring-horizon`
+prints the same of the Debian archive keyring, the embedded one or `--debian-keyring`'s.
 
 Further modes stand on their own:
 

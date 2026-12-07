@@ -22,6 +22,7 @@ Usage: fcage [--rootfs DIR | --empty-rootfs | --overlay-lower DIR | --profile FI
        fcage --gentoo-packages ARCH --gentoo-binhost SUBARCH [--gentoo-mirror URL] [--gentoo-mirror-fallback URL]
        fcage --gentoo-installed ROOT
        fcage --gentoo-keyring-horizon
+       fcage --debian-keyring-horizon [--debian-keyring FILE]
 ";
 
 /// What `--help` prints below them.

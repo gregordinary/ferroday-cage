@@ -2,7 +2,7 @@
 //! invocation it builds from the options the walk returns, and the execution
 //! it selects: removing a tree a launch left, exporting a root file system,
 //! listing and applying an overlay's changes, running a command in a session,
-//! the Gentoo listings, and the host report.
+//! the Gentoo listings, the keyring horizons, and the host report.
 
 mod changes;
 mod exec;
@@ -22,5 +22,5 @@ pub(crate) use gentoo::{
     gentoo_installed_invocation, gentoo_packages_invocation, gentoo_variants_invocation,
 };
 pub(crate) use host_report::{HostReportRequest, host_report_invocation};
-pub(crate) use keyring::gentoo_keyring_horizon;
+pub(crate) use keyring::{DebianKeyringRequest, debian_keyring_invocation, gentoo_keyring_horizon};
 pub(crate) use remove::{Removal, RemovalArgs, RemoveRequest, removal_invocation};

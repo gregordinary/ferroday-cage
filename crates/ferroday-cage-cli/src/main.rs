@@ -91,6 +91,7 @@ fn main() -> ExitCode {
         Ok(Invocation::GentooPackages(request)) => request.run(),
         Ok(Invocation::GentooInstalled(request)) => request.run(),
         Ok(Invocation::GentooKeyring) => gentoo_keyring_horizon(),
+        Ok(Invocation::DebianKeyring(request)) => request.run(),
         Ok(Invocation::HostReport(request)) => request.run(),
         Ok(Invocation::Export(request)) => request.run(),
         Ok(Invocation::Changes(request)) => request.run(),

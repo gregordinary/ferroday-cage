@@ -68,6 +68,8 @@ pub(super) enum Mode {
     GentooInstalled,
     /// `--gentoo-keyring-horizon`.
     GentooKeyring,
+    /// `--debian-keyring-horizon`.
+    DebianKeyring,
     /// `--host-report`.
     HostReport,
 }
@@ -467,6 +469,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "FILE",
         help: &["Verify the archive with FILE, not the embedded keyring"],
+        modes: &[Mode::Launch, Mode::DebianKeyring],
         take: Take::One(|options, _flag, value| {
             options.debian_keyring = Some(PathBuf::from(value));
             Ok(())
@@ -1105,6 +1108,21 @@ pub(super) const FLAGS: &[Flag] = &[
             "and when its authority lapses. Reaches no network",
         ],
         modes: &[Mode::GentooKeyring],
+        selects: true,
+        // Naming the mode is all it does.
+        take: Take::Bare(|_| {}),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--debian-keyring-horizon",
+        section: Section::Provisioning,
+        help: &[
+            "Print the certificates the Debian archive keyring",
+            "holds, embedded or --debian-keyring's: each one,",
+            "whether it can still sign, and when its authority",
+            "lapses. Reaches no network",
+        ],
+        modes: &[Mode::DebianKeyring],
         selects: true,
         // Naming the mode is all it does.
         take: Take::Bare(|_| {}),

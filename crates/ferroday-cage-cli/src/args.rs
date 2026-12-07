@@ -30,10 +30,11 @@ use ferroday_cage::{
 
 use crate::forward;
 use crate::modes::{
-    ApplyChangesRequest, ChangesArgs, ChangesRequest, ExecRequest, ExportArgs, ExportRequest,
-    GentooInstalledRequest, GentooPackagesRequest, GentooVariantsRequest, HostReportRequest,
-    ListingArgs, RemovalArgs, RemoveRequest, apply_changes_invocation, changes_invocation,
-    exec_invocation, export_invocation, gentoo_installed_invocation, gentoo_packages_invocation,
+    ApplyChangesRequest, ChangesArgs, ChangesRequest, DebianKeyringRequest, ExecRequest,
+    ExportArgs, ExportRequest, GentooInstalledRequest, GentooPackagesRequest,
+    GentooVariantsRequest, HostReportRequest, ListingArgs, RemovalArgs, RemoveRequest,
+    apply_changes_invocation, changes_invocation, debian_keyring_invocation, exec_invocation,
+    export_invocation, gentoo_installed_invocation, gentoo_packages_invocation,
     gentoo_variants_invocation, host_report_invocation, removal_invocation,
 };
 use flags::{Arity, FLAGS, Flag, Mode, Take};
@@ -56,6 +57,9 @@ pub(crate) enum Invocation {
     /// Print what each Gentoo release certificate the vendored keyring trusts
     /// can still be trusted to do, and until when.
     GentooKeyring,
+    /// Print what each certificate of the Debian archive keyring can still be
+    /// trusted to do, and until when.
+    DebianKeyring(DebianKeyringRequest),
     /// Print what this host offers a sandbox.
     HostReport(HostReportRequest),
     /// Write a provisioned rootfs to a tar archive, under the identity map it
@@ -392,6 +396,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         // else, so it takes no settings at all: there is no mirror to name and
         // no network to reach.
         Mode::GentooKeyring => Ok(Invocation::GentooKeyring),
+        Mode::DebianKeyring => Ok(debian_keyring_invocation(options)),
         Mode::HostReport => host_report_invocation(options),
         Mode::Remove => removal_invocation(options),
         Mode::Export => export_invocation(options),

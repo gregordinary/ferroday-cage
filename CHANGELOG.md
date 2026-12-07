@@ -817,6 +817,10 @@ consumer upgrading can skip it.
   for a repository trusted unsigned. `Debian::repositories` reads a
   provisioner's repositories back, the primary first. `CertificateHorizon` and
   `Expiry` are re-exported from `provision::debian` as well.
+- `fcage --debian-keyring-horizon` prints what each certificate of the Debian
+  archive keyring can still be trusted to do, and until when, as
+  `--gentoo-keyring-horizon` prints Gentoo's: the embedded keyring, or the one
+  `--debian-keyring` names. It reaches no network (`ferroday-cage-cli`).
 
 ### Changed
 

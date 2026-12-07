@@ -39,7 +39,7 @@ fn fcage(args: &[&str]) -> Output {
 
 #[test]
 fn a_refusal_by_each_mode_exits_with_the_usage_status() {
-    let cases: [(&[&str], &str); 12] = [
+    let cases: [(&[&str], &str); 13] = [
         (
             &["--keep-lock", "--", "true"],
             "unrecognized option --keep-lock\n\
@@ -116,6 +116,10 @@ fn a_refusal_by_each_mode_exits_with_the_usage_status() {
         (
             &["--gentoo-keyring-horizon", "--rootfs", NOWHERE],
             "--rootfs cannot be used with --gentoo-keyring-horizon",
+        ),
+        (
+            &["--debian-keyring-horizon", "--rootfs", NOWHERE],
+            "--rootfs cannot be used with --debian-keyring-horizon",
         ),
         (
             &["--host-report", "--rootfs", NOWHERE],

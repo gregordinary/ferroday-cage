@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ferroday_cage::provision::{Protected, ProvisionError};
 use ferroday_cage::{Cage, IdRange, Overlay, ResolvedCgroup, SeccompRules};
@@ -542,6 +542,29 @@ fn the_gentoo_listings_are_modes_of_their_own() {
     assert!(error.contains("--rootfs"), "{error}");
     let error = parse_error(&["--gentoo-keyring-horizon", "--gentoo-mirror", "http://x"]);
     assert!(error.contains("--gentoo-mirror"), "{error}");
+}
+
+#[test]
+fn the_debian_keyring_horizon_takes_the_keyring_alone() {
+    let keyring = |args: &[&str]| match parse_args(args).expect("the horizon parses") {
+        Invocation::DebianKeyring(request) => request.keyring().map(Path::to_path_buf),
+        _ => panic!("{args:?} is the Debian keyring's horizon"),
+    };
+    assert_eq!(keyring(&["--debian-keyring-horizon"]), None);
+    assert_eq!(
+        keyring(&["--debian-keyring-horizon", "--debian-keyring", "/k.gpg"]),
+        Some(PathBuf::from("/k.gpg"))
+    );
+    assert_eq!(
+        keyring(&["--debian-keyring", "/k.gpg", "--debian-keyring-horizon"]),
+        Some(PathBuf::from("/k.gpg")),
+        "the mode is found past the flags before it"
+    );
+    // What shapes a bootstrap rather than names its anchor is refused.
+    let error = parse_error(&["--debian-keyring-horizon", "--debian-mirror", "http://x"]);
+    assert!(error.contains("--debian-mirror"), "{error}");
+    let error = parse_error(&["--debian-keyring-horizon", "--gentoo-keyring-horizon"]);
+    assert!(error.contains("--gentoo-keyring-horizon"), "{error}");
 }
 
 #[test]
@@ -2984,6 +3007,7 @@ const MODE_COMMAND_LINES: &[&str] = &[
     "--gentoo-packages amd64 --gentoo-binhost x86-64 {flag}",
     "--gentoo-installed /roots/a {flag}",
     "--gentoo-keyring-horizon {flag}",
+    "--debian-keyring-horizon {flag}",
     "--host-report {flag}",
     "--help {flag}",
     "--version {flag}",
@@ -3014,6 +3038,7 @@ fn invocation_name(invocation: &Invocation) -> &'static str {
         Invocation::GentooPackages(_) => "GentooPackages",
         Invocation::GentooInstalled(_) => "GentooInstalled",
         Invocation::GentooKeyring => "GentooKeyring",
+        Invocation::DebianKeyring(_) => "DebianKeyring",
         Invocation::HostReport(_) => "HostReport",
         Invocation::Export(_) => "Export",
         Invocation::Changes(_) => "Changes",
