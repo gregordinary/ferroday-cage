@@ -244,6 +244,16 @@ impl Context<'_> {
 /// limit, the Landlock rule — or zero when the step has no subject.
 type Failure = (SetupStep, Errno, u32);
 
+/// The detail a [`Failure`] on the `index`th subject of its list carries: the
+/// subject's position counted from one, which the caller resolves against the
+/// list's labels, or zero, which names no subject, for a position past `u32`.
+fn detail(index: usize) -> u32 {
+    u32::try_from(index)
+        .ok()
+        .and_then(|index| index.checked_add(1))
+        .unwrap_or(0)
+}
+
 /// Helpers the unit tests of the post-fork stages' modules share.
 #[cfg(test)]
 mod fixture {

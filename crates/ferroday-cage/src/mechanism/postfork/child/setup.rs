@@ -20,7 +20,7 @@ use super::mount::{
 };
 use super::profile::{Profile, execute_op, hold_name, is_directory};
 use super::userns::{ensure_procfs, nested_procfs_op};
-use super::{Context, Failure};
+use super::{Context, Failure, detail};
 use crate::error::SetupStep;
 use crate::mechanism::overlay::{OverlayLayers, mount_overlay};
 use crate::mechanism::{MountAction, RootPlan};
@@ -132,7 +132,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
     };
     for index in 0..plan.ops.len() {
         execute_op(&profile, index, context.report_fd)
-            .map_err(|(step, errno)| (step, errno, index as u32 + 1))?;
+            .map_err(|(step, errno)| (step, errno, detail(index)))?;
     }
 
     // The procfs the command's nested identity map will be written through,
@@ -165,7 +165,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
                     true => read_only_mount(hidden.as_fd()),
                     false => Ok(()),
                 })
-                .map_err(|errno| (SetupStep::HidePath, errno, index as u32 + 1));
+                .map_err(|errno| (SetupStep::HidePath, errno, detail(index)));
             slot.mount.set(Some(hidden));
             made?;
         }
@@ -180,7 +180,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
     for (index, op) in plan.ops.iter().enumerate() {
         if let MountAction::ReadOnly { parent, .. } = &op.action {
             hold_name(&profile, index, parent)
-                .map_err(|(step, errno)| (step, errno, index as u32 + 1))?;
+                .map_err(|(step, errno)| (step, errno, detail(index)))?;
         }
     }
 

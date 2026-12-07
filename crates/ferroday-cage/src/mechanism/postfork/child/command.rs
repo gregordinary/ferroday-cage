@@ -19,7 +19,7 @@ use super::session::{open_terminal, start_own_session};
 use super::setup::setup_sandbox;
 use super::signals::withhold_image;
 use super::userns::enter_nested_namespace;
-use super::{Context, Failure};
+use super::{Context, Failure, detail};
 use crate::error::SetupStep;
 use crate::mechanism::protocol::{report, report_held};
 use crate::mechanism::{StdioPlan, seccomp};
@@ -281,13 +281,8 @@ fn exec_search(context: &Context<'_>) -> Errno {
 /// the caller resolves to the limit's label.
 fn apply_rlimits(context: &Context<'_>) -> Result<(), Failure> {
     for (index, entry) in context.plan.rlimits.iter().enumerate() {
-        process::setrlimit(entry.kernel, entry.limit).map_err(|errno| {
-            (
-                SetupStep::SetRlimit,
-                errno,
-                u32::try_from(index + 1).unwrap_or(0),
-            )
-        })?;
+        process::setrlimit(entry.kernel, entry.limit)
+            .map_err(|errno| (SetupStep::SetRlimit, errno, detail(index)))?;
     }
     Ok(())
 }
