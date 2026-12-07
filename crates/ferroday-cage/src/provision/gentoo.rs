@@ -125,16 +125,6 @@ const DEFAULT_MIRROR: &str = "http://distfiles.gentoo.org";
 /// correctly signed document long after it stopped being current.
 const DEFAULT_MAX_POINTER_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// The ceiling on a binary package's metadata archive, which the container
-/// declares no length for until its Manifest has been read.
-///
-/// The largest a real one runs to is a few tens of kilobytes; this is far above
-/// that and far below a bound that means nothing. It applies to the compressed
-/// member, and again to the contents of every entry it inflates to, those the
-/// layer does not keep included, since a decompression bomb spends its bytes
-/// in the second.
-const MAX_METADATA_BYTES: u64 = 16 * 1024 * 1024;
-
 /// The suffix of the cache a run downloads into when the caller named no
 /// directory of their own.
 const STAGE3_CACHE: &str = ".fcage-stage3";

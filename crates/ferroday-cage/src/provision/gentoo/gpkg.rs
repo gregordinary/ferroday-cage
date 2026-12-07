@@ -101,7 +101,7 @@ use std::path::Path;
 
 use super::error::GentooError;
 use super::plan::PlannedPackage;
-use super::{MAX_METADATA_BYTES, atom, installed};
+use super::{atom, installed};
 use crate::provision::digest::{self, Algorithm, Digest};
 use crate::provision::openpgp::{Keyring, MAX_SIGNED_DOCUMENT_BYTES};
 use crate::provision::tar::{self, TarReader};
@@ -140,6 +140,16 @@ pub(super) const IMAGE_DIR: &str = "image/";
 /// verifying one reads, so a Manifest past it is refused as it arrives rather
 /// than held and then refused. A real one is a few lines, one per member.
 const MAX_MANIFEST_BYTES: u64 = MAX_SIGNED_DOCUMENT_BYTES;
+
+/// The ceiling on a binary package's metadata archive, which the container
+/// declares no length for until its Manifest has been read.
+///
+/// The largest a real one runs to is a few tens of kilobytes; this is far above
+/// that and far below a bound that means nothing. It applies to the compressed
+/// member, and again to the contents of every entry it inflates to, those the
+/// layer does not keep included, since a decompression bomb spends its bytes
+/// in the second.
+const MAX_METADATA_BYTES: u64 = 16 * 1024 * 1024;
 
 /// The token a Manifest line names its SHA-512 by, spelled as GLEP 74 spells
 /// it.
