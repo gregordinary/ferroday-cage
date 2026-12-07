@@ -302,7 +302,24 @@ impl Exec {
             managed_placeholders: ManagedPlaceholders::default(),
             cgroup: None,
             cgroup_unapplied: Vec::new(),
-            ..sandbox.clone()
+            // What the sandbox is, which holds a command run in it as it holds
+            // the sandbox's own. Each field is named rather than taken with
+            // the rest, so a field the plan gains is decided here, as the
+            // command's or the sandbox's, before it compiles.
+            confinement: sandbox.confinement,
+            identity: sandbox.identity.clone(),
+            nested: sandbox.nested.clone(),
+            run_as: sandbox.run_as.clone(),
+            present_as: sandbox.present_as,
+            root: sandbox.root.clone(),
+            unshare: sandbox.unshare,
+            pid_namespace: sandbox.pid_namespace,
+            network: sandbox.network,
+            mount_filter: sandbox.mount_filter,
+            rlimits: sandbox.rlimits.clone(),
+            rlimit_labels: sandbox.rlimit_labels.clone(),
+            #[cfg(feature = "hardening")]
+            hardening: sandbox.hardening.clone(),
         })
     }
 }
@@ -327,6 +344,41 @@ mod tests {
             .build()
             .expect("the sandbox builds");
         (root, cage)
+    }
+
+    /// Every field of a further command is classified against the sandbox
+    /// builder's, and stays classified because this stops compiling otherwise.
+    ///
+    /// An `Exec` states a command a third time, beside `CageBuilder` and
+    /// `RestrictionBuilder`, and all three are lowered by one answer. The
+    /// destructure below is exhaustive, with no `..`, the technique
+    /// `CageBuilder::check_restricted` uses and the restriction's builder
+    /// after it: a field added to `Exec` fails to compile here until someone
+    /// says what it is to the sandbox's.
+    #[test]
+    fn every_exec_field_is_classified_against_the_cage_builder() {
+        let Exec {
+            // The same field, meaning the same thing, on `CageBuilder`.
+            path_lookup: _,
+            args: _,
+            stdin: _,
+            stdout: _,
+            stderr: _,
+            // The sandbox's may be absent, for a sandbox to start; an exec is
+            // a command, so its own is always there.
+            command: _,
+            // Composed over the launch's environment, where the sandbox's are
+            // composed over the library's base.
+            env: _,
+            // Unset, the launch's working directory, where the sandbox's is
+            // the root.
+            workdir: _,
+            // Deliberately different in type. `CageBuilder` holds an
+            // `Option<bool>`, because a profile that says nothing has to be
+            // distinguishable from one that says `false`. An exec has no
+            // profile, and its tie is to the handle that ran it.
+            stop_with_caller: _,
+        } = Exec::new("/bin/sh");
     }
 
     /// A plan's environment, as variables.

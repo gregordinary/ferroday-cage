@@ -205,7 +205,8 @@ impl CageBuilder {
         // deliberate twin, and a field added here without a counterpart there
         // is how the two come apart; the test beside that type destructures it
         // the same way, and between them neither grows a field the other has
-        // not been asked about.
+        // not been asked about. `Exec` states a command's fields a third time,
+        // and the test beside it classifies each against this type's.
         let CageBuilder {
             // Examined below: each can reach host resources, or widen what the
             // consumer configures after loading.
