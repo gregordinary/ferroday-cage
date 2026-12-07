@@ -364,7 +364,10 @@ pub(crate) fn is_ignored(signal: Signal) -> Result<bool, Errno> {
 
 /// The number of `unsigned long` words in the kernel's signal set: 64 signals
 /// on every architecture the build admits.
-const SIGSET_WORDS: usize = 64 / c_ulong::BITS as usize;
+const SIGSET_WORDS: usize = 64 / WORD_BITS;
+
+/// The bits in one of a [`SigSet`]'s words.
+const WORD_BITS: usize = c_ulong::BITS as usize;
 
 /// The kernel's `sigset_t`: one bit per signal, signal `n` at bit `n - 1`,
 /// in `unsigned long` words.
@@ -388,33 +391,45 @@ impl SigSet {
     }
 
     /// Exactly `signals`.
-    pub(crate) const fn of(signals: &[Signal]) -> SigSet {
+    pub(crate) const fn of(mut signals: &[Signal]) -> SigSet {
         let mut set = SigSet::empty();
-        let mut index = 0;
-        while index < signals.len() {
-            let (word, bit) = SigSet::position(signals[index]);
-            set.0[word] |= bit;
-            index += 1;
+        while let [signal, rest @ ..] = signals {
+            if let Some((word, bit)) = set.word(*signal) {
+                *word |= bit;
+            }
+            signals = rest;
         }
         set
     }
 
     /// This set without `signals`.
-    pub(crate) const fn without(mut self, signals: &[Signal]) -> SigSet {
-        let mut index = 0;
-        while index < signals.len() {
-            let (word, bit) = SigSet::position(signals[index]);
-            self.0[word] &= !bit;
-            index += 1;
+    pub(crate) const fn without(mut self, mut signals: &[Signal]) -> SigSet {
+        while let [signal, rest @ ..] = signals {
+            if let Some((word, bit)) = self.word(*signal) {
+                *word &= !bit;
+            }
+            signals = rest;
         }
         self
     }
 
+    /// The word of the set that holds `signal`'s bit, and the bit; `None` for
+    /// a number past the set's 64, which no signal has.
+    const fn word(&mut self, signal: Signal) -> Option<(&mut c_ulong, c_ulong)> {
+        let (word, bit) = SigSet::position(signal);
+        match self.0.split_at_mut_checked(word) {
+            Some((_, [word, ..])) => Some((word, bit)),
+            _ => None,
+        }
+    }
+
     /// The word and bit `signal` occupies.
     const fn position(signal: Signal) -> (usize, c_ulong) {
-        let bit = (signal.as_raw() - 1) as usize;
-        let width = c_ulong::BITS as usize;
-        (bit / width, 1 << (bit % width))
+        let bit = signal.as_raw().wrapping_sub(1) as usize;
+        (
+            bit / WORD_BITS,
+            c_ulong::wrapping_shl(1, (bit % WORD_BITS) as u32),
+        )
     }
 
     /// Adds `signal`.
