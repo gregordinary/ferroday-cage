@@ -667,8 +667,8 @@ impl Cage {
 
     /// The environment and mounts this cage will actually apply.
     ///
-    /// Where the builder's `get_` accessors report what the caller asked for,
-    /// this reports what that request resolved to: the caller's variables
+    /// Where the builder's `get_` accessors report the request, this reports
+    /// what that request resolved to: the caller's variables
     /// composed over the library's base, and the caller's mounts behind the
     /// managed profile, in the order the sandbox establishes them.
     ///
@@ -3118,17 +3118,23 @@ impl CageBuilder {
         self.pid_namespace
     }
 
-    /// Whether `/proc` is mounted.
+    /// Whether `/proc` is mounted: the [`mount_proc`](Self::mount_proc)
+    /// setting, with the [`managed_mounts`](Self::managed_mounts) master switch
+    /// folded in.
     pub fn get_mount_proc(&self) -> bool {
         self.managed(self.mount_proc)
     }
 
-    /// Whether the minimal `/dev` is assembled.
+    /// Whether the minimal `/dev` is assembled: the
+    /// [`mount_dev`](Self::mount_dev) setting, with the
+    /// [`managed_mounts`](Self::managed_mounts) master switch folded in.
     pub fn get_mount_dev(&self) -> bool {
         self.managed(self.mount_dev)
     }
 
-    /// Whether a tmpfs is mounted on `/tmp`.
+    /// Whether a tmpfs is mounted on `/tmp`: the
+    /// [`mount_tmp`](Self::mount_tmp) setting, with the
+    /// [`managed_mounts`](Self::managed_mounts) master switch folded in.
     pub fn get_mount_tmp(&self) -> bool {
         self.managed(self.mount_tmp)
     }

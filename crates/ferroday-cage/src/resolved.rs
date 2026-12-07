@@ -1,11 +1,12 @@
 //! The inputs a built sandbox will actually apply.
 //!
-//! A [`CageBuilder`](crate::CageBuilder)'s `get_` accessors report what the
-//! caller asked for. This module reports what that request resolved to: the
-//! root filesystem the command will see, the environment it will carry, base
-//! included, the mounts the sandbox will establish, managed profile included,
-//! in the order they will be applied, and the posture the launch will put it
-//! under.
+//! A [`CageBuilder`](crate::CageBuilder)'s `get_` accessors report the request:
+//! each setting as the caller made it, or its default, and for the few whose
+//! documentation says so, with the builder's other settings folded in. This
+//! module reports what that request resolved to: the root filesystem the
+//! command will see, the environment it will carry, base included, the mounts
+//! the sandbox will establish, managed profile included, in the order they will
+//! be applied, and the posture the launch will put it under.
 //!
 //! The distinction matters to a consumer recording provenance. What a build
 //! produces depends on the environment and the filesystem the command sees, on
