@@ -34,9 +34,8 @@ use std::{fmt, fs};
 use file_acl::text::{self, Spelling};
 use file_acl::xattr::DecodeError;
 
-use super::copyin::Translation;
 use super::error::ProvisionError;
-use super::identity::compose_child_map;
+use super::identity::{Translation, compose_child_map};
 use super::xattr::{ACCESS_ACL, DEFAULT_ACL, is_list};
 use super::{Delegate, containment};
 use crate::failure::ErrorChain;
