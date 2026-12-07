@@ -397,7 +397,7 @@ mod tests {
 
     use super::fixture::flags_stack;
     use super::*;
-    use crate::args::fixture::parse_run;
+    use crate::args::fixture::run_options;
 
     #[test]
     fn each_netstack_toggle_turns_a_profile_s_setting_either_way() {
@@ -408,7 +408,7 @@ mod tests {
                 .chain(&["/bin/true"])
                 .copied()
                 .collect();
-            netstack_builder(&parse_run(&line).expect("a valid command line"), base)
+            netstack_builder(&run_options(&line), base)
         };
         let off = || {
             NetStack::builder()
@@ -445,7 +445,7 @@ mod tests {
         // The stack the flags describe is composed by `netstack_builder`, so
         // reading its settings back is what proves a flag reaches the builder
         // rather than only reaching `Options`.
-        let options = parse_run(&[
+        let options = run_options(&[
             "--rootfs",
             "/r",
             "--netstack",
@@ -459,8 +459,7 @@ mod tests {
             "--netstack-mtu",
             "1400",
             "/bin/true",
-        ])
-        .expect("a valid command line");
+        ]);
         assert_eq!(
             options.netstack_cidr6,
             Some(("fd11:2233::".parse::<Ipv6Addr>().unwrap(), 64))
@@ -482,15 +481,14 @@ mod tests {
 
         // Both protocols off is the one combination the flags can name and the
         // stack has no answer for, and it is the library that says so.
-        let neither = parse_run(&[
+        let neither = run_options(&[
             "--rootfs",
             "/r",
             "--netstack",
             "--netstack-no-ipv4",
             "--netstack-no-ipv6",
             "/bin/true",
-        ])
-        .expect("a valid command line");
+        ]);
         assert!(flags_stack(&neither).is_err());
     }
 

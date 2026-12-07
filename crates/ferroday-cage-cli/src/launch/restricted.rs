@@ -118,7 +118,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::args::fixture::{is_flag, parse_run, restriction_flags_given};
+    use crate::args::fixture::{is_flag, restriction_flags_given, run_options};
 
     #[test]
     fn a_restriction_applies_every_flag_it_takes() {
@@ -134,7 +134,7 @@ mod tests {
             let mut args = vec!["--restrict", "--landlock-ro", "/usr"];
             args.extend(flags);
             args.push("/bin/true");
-            let mut options = parse_run(&args).expect("the flags parse");
+            let mut options = run_options(&args);
             let builder = restriction_builder(&mut options).expect("the restriction composes");
             (format!("{builder:?}"), options)
         };

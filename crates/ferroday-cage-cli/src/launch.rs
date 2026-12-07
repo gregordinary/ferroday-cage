@@ -624,7 +624,7 @@ mod tests {
     use ferroday_cage::{DestinationRule, SeccompRules};
 
     use super::*;
-    use crate::args::fixture::{parse_error, parse_run, rules_of, run_options, sysno};
+    use crate::args::fixture::{parse_error, rules_of, run_options, sysno};
     use crate::exit::FAILED;
 
     #[test]
@@ -636,16 +636,15 @@ mod tests {
         // The parse records only what the command line said, so that a profile
         // can be the thing that answers; the default is applied where the
         // profile is known.
-        let options = parse_run(&["--rootfs", "/srv/alpine", "/bin/true"]).expect("it parses");
+        let options = run_options(&["--rootfs", "/srv/alpine", "/bin/true"]);
         assert_eq!(options.process.stop_with_caller, None);
         assert!(stop_with_caller(options.process.stop_with_caller, None));
-        let options = parse_run(&[
+        let options = run_options(&[
             "--rootfs",
             "/srv/alpine",
             "--no-stop-with-caller",
             "/bin/true",
-        ])
-        .expect("it parses");
+        ]);
         assert_eq!(options.process.stop_with_caller, Some(false));
         assert!(!stop_with_caller(options.process.stop_with_caller, None));
     }
@@ -775,7 +774,7 @@ mod tests {
         // The flags compose with the table as with the rest of a profile: the
         // lists extend it, the counterparts turn its toggles either way, and a
         // value replaces its value.
-        let options = parse_run(&[
+        let options = run_options(&[
             "--profile",
             "/p.toml",
             "--netstack",
@@ -789,8 +788,7 @@ mod tests {
             "--netstack-mtu",
             "1300",
             "/bin/true",
-        ])
-        .expect("a valid command line");
+        ]);
         let composed = netstack_builder(&options, table.clone());
         assert_eq!(
             composed.get_allow(),
@@ -810,8 +808,7 @@ mod tests {
         assert!(!composed.get_host_loopback());
         assert_eq!(composed.get_mtu(), 1300);
         // A flag that says nothing of a setting leaves the table's.
-        let quiet = parse_run(&["--profile", "/p.toml", "--netstack", "/bin/true"])
-            .expect("a valid command line");
+        let quiet = run_options(&["--profile", "/p.toml", "--netstack", "/bin/true"]);
         let kept = netstack_builder(&quiet, table);
         assert!(!kept.get_ipv6() && kept.get_host_loopback());
         assert_eq!(kept.get_mtu(), 1400);

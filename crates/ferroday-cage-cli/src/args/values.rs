@@ -757,7 +757,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::args::fixture::{parse_error, parse_run, run_options};
+    use crate::args::fixture::{parse_error, run_options};
     use crate::launch::fixture::flags_stack;
 
     #[test]
@@ -963,21 +963,20 @@ mod tests {
             parse_host_address("--netstack-publish", "localhost:8080").is_err(),
             "no name lookup"
         );
-        let err = parse_run(&[
+        // The flag takes a host and a guest port.
+        let err = parse_error(&[
             "--rootfs",
             "/r",
             "--netstack",
             "--netstack-publish",
             "8080",
             "/bin/true",
-        ])
-        .err()
-        .expect("the flag takes a host and a guest port");
+        ]);
         assert!(err.contains("--netstack-publish"), "{err}");
         // Port 0 asks the kernel for a free port on the host side, and means
         // nothing on the guest's: refused here, it is a usage error rather than
         // a stack that cannot be built.
-        let err = parse_run(&[
+        let err = parse_error(&[
             "--rootfs",
             "/r",
             "--netstack",
@@ -985,25 +984,20 @@ mod tests {
             "0",
             "0",
             "/bin/true",
-        ])
-        .err()
-        .expect("a guest port of 0 is refused");
+        ]);
         assert!(
             err.contains("--netstack-publish") && err.contains("guest port"),
             "{err}"
         );
-        assert!(
-            parse_run(&[
-                "--rootfs",
-                "/r",
-                "--netstack",
-                "--netstack-publish",
-                "0",
-                "80",
-                "/bin/true"
-            ])
-            .is_ok()
-        );
+        run_options(&[
+            "--rootfs",
+            "/r",
+            "--netstack",
+            "--netstack-publish",
+            "0",
+            "80",
+            "/bin/true",
+        ]);
     }
 
     #[test]

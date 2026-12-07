@@ -3,7 +3,7 @@ use std::path::Path;
 use ferroday_cage::provision::ProvisionError;
 use ferroday_cage::{Cage, IdRange, ResolvedCgroup, SeccompRules};
 
-use super::fixture::{parse_args, parse_error, parse_run, rules_of, run_options, sysno};
+use super::fixture::{parse_args, parse_error, rules_of, run_options, sysno};
 use super::flags::Section;
 use super::values::{parse_identity_map, parse_seconds};
 use super::*;
@@ -930,7 +930,7 @@ fn a_value_that_merely_begins_with_a_dash_is_the_callers() {
     // A USE preference against a flag is written `-flag`, so the refusal
     // above keys on the names the flag table holds rather than on a leading
     // dash.
-    let options = parse_run(&[
+    let options = run_options(&[
         "--rootfs",
         "/r",
         "--provision-gentoo",
@@ -940,8 +940,7 @@ fn a_value_that_merely_begins_with_a_dash_is_the_callers() {
         "--gentoo-prefer-use",
         "-systemd",
         "/bin/true",
-    ])
-    .expect("a valid command line");
+    ]);
     assert_eq!(options.gentoo_prefer_use, ["-systemd"]);
 }
 
@@ -1819,7 +1818,7 @@ fn a_seccomp_relaxation_joins_the_curated_roster_that_stands() {
     let err = compose_seccomp(None, relax(), None).unwrap_err();
     assert!(err.contains("--seccomp curated"), "{err}");
     // On the command line it parses as the other name lists do.
-    let options = parse_run(&[
+    let options = run_options(&[
         "--rootfs",
         "/r",
         "--seccomp",
@@ -1827,8 +1826,7 @@ fn a_seccomp_relaxation_joins_the_curated_roster_that_stands() {
         "--seccomp-relax",
         "ptrace,unshare",
         "/bin/true",
-    ])
-    .expect("the flags parse");
+    ]);
     assert_eq!(options.seccomp_relax, [sysno("ptrace"), sysno("unshare")]);
 }
 
@@ -1864,23 +1862,22 @@ fn landlock_scopes_parse_as_a_list() {
 #[test]
 fn profile_flags_set_the_trust_mode() {
     // --profile loads fully trusted.
-    let options = parse_run(&["--profile", "/p.toml", "/bin/true"]).expect("a valid command line");
+    let options = run_options(&["--profile", "/p.toml", "/bin/true"]);
     assert_eq!(options.profile.as_deref(), Some(Path::new("/p.toml")));
     assert!(!options.profile_restricted);
 
     // --restricted-profile loads under the restricted policy.
-    let options =
-        parse_run(&["--restricted-profile", "/p.toml", "/bin/true"]).expect("a valid command line");
+    let options = run_options(&["--restricted-profile", "/p.toml", "/bin/true"]);
     assert_eq!(options.profile.as_deref(), Some(Path::new("/p.toml")));
     assert!(options.profile_restricted);
 
     // The two are mutually exclusive.
-    assert!(parse_run(&["--profile", "/a", "--restricted-profile", "/b", "/bin/true"]).is_err());
+    parse_error(&["--profile", "/a", "--restricted-profile", "/b", "/bin/true"]);
 }
 
 #[test]
 fn a_forward_listens_on_a_loopback_port_of_the_isolated_network() {
-    let options = parse_run(&[
+    let options = run_options(&[
         "--rootfs",
         "/r",
         "--forward-loopback",
@@ -1890,8 +1887,7 @@ fn a_forward_listens_on_a_loopback_port_of_the_isolated_network() {
         "[::1]:80",
         "127.0.0.1:8080",
         "/bin/true",
-    ])
-    .expect("two forwards");
+    ]);
     assert_eq!(
         options.forwards,
         vec![
@@ -1947,9 +1943,8 @@ fn a_forward_listens_on_a_loopback_port_of_the_isolated_network() {
 
 #[test]
 fn netstack_conflicts_with_share_net() {
-    let err = parse_run(&["--rootfs", "/r", "--netstack", "--share-net", "/bin/true"])
-        .err()
-        .expect("sharing the host network contradicts the native stack");
+    // Sharing the host network contradicts the native stack.
+    let err = parse_error(&["--rootfs", "/r", "--netstack", "--share-net", "/bin/true"]);
     assert!(err.contains("--share-net"), "{err}");
 }
 
@@ -1971,9 +1966,8 @@ fn nameserver_takes_addresses_in_order() {
             "2001:db8::53".parse().unwrap()
         ],
     );
-    let err = parse_run(&["--rootfs", "/r", "--nameserver", "ns.example", "/bin/true"])
-        .err()
-        .expect("a name is no address");
+    // A name is no address.
+    let err = parse_error(&["--rootfs", "/r", "--nameserver", "ns.example", "/bin/true"]);
     assert!(
         err.contains("IP address") && err.contains("ns.example"),
         "{err}"
@@ -1990,9 +1984,7 @@ fn the_log_flag_reaches_the_launch_and_needs_the_stack() {
 
 #[test]
 fn netstack_modifiers_require_netstack() {
-    let err = parse_run(&["--rootfs", "/r", "--netstack-mtu", "1400", "/bin/true"])
-        .err()
-        .expect("a sub-flag without --netstack is a usage error");
+    let err = parse_error(&["--rootfs", "/r", "--netstack-mtu", "1400", "/bin/true"]);
     assert!(err.contains("require --netstack"), "{err}");
 }
 
@@ -2002,16 +1994,14 @@ fn terminal_conflicts_with_a_null_stdin() {
     // stated disposition for one means two different things were asked for.
     // Named here rather than left to the launch, so the message names both
     // flags.
-    let err = parse_run(&[
+    let err = parse_error(&[
         "--rootfs",
         "/r",
         "--terminal",
         "--stdin",
         "null",
         "/bin/true",
-    ])
-    .err()
-    .expect("a directed stream contradicts a terminal");
+    ]);
     assert!(err.contains("--terminal"), "{err}");
     assert!(err.contains("--stdin"), "{err}");
 }
@@ -2021,16 +2011,14 @@ fn terminal_conflicts_with_a_null_stdin_under_restrict() {
     // The restriction fallback supports a terminal too, so the same
     // contradiction has to be caught on that path — which returns before
     // the launch checks below it.
-    let err = parse_run(&[
+    let err = parse_error(&[
         "--restrict",
         "--seccomp",
         "curated",
         "--terminal",
         "--stdin=null",
         "/bin/true",
-    ])
-    .err()
-    .expect("a directed stream contradicts a terminal here too");
+    ]);
     assert!(err.contains("--terminal"), "{err}");
 }
 
@@ -2039,29 +2027,26 @@ fn terminal_composes_with_a_restriction_and_with_the_native_stack() {
     // Both are advertised independently, so both compose: a restriction
     // allocates its own pseudoterminal, and a native-stack run takes the
     // pending path and hands the primary over before the command runs.
-    parse_run(&[
+    run_options(&[
         "--restrict",
         "--seccomp",
         "curated",
         "--terminal",
         "/bin/true",
-    ])
-    .expect("a restriction takes a terminal");
-    parse_run(&["--rootfs", "/r", "--netstack", "--terminal", "/bin/true"])
-        .expect("the native stack takes a terminal");
+    ]);
+    run_options(&["--rootfs", "/r", "--netstack", "--terminal", "/bin/true"]);
 }
 
 #[test]
 fn netstack_conflicts_with_restrict() {
-    let err = parse_run(&[
+    // The native stack has no meaning under a restriction.
+    let err = parse_error(&[
         "--restrict",
         "--netstack",
         "--landlock-ro",
         "/lib",
         "/bin/true",
-    ])
-    .err()
-    .expect("the native stack has no meaning under a restriction");
+    ]);
     assert!(err.contains("--netstack"), "{err}");
 }
 
@@ -2069,15 +2054,11 @@ fn netstack_conflicts_with_restrict() {
 fn restrict_requires_a_grant() {
     // Without a Landlock or seccomp grant a restriction confines nothing;
     // it is a usage error, not a launch error.
-    let err = parse_run(&["--restrict", "/bin/true"])
-        .err()
-        .expect("a restriction with no grant is rejected");
+    let err = parse_error(&["--restrict", "/bin/true"]);
     assert!(err.contains("at least one grant"), "{err}");
     // A scope is not a grant: it enrolls no path and no port, so the
     // filesystem and the network stay open, and the help says so.
-    let err = parse_run(&["--restrict", "--landlock-scope", "signal", "/bin/true"])
-        .err()
-        .expect("a restriction with only a scope is rejected");
+    let err = parse_error(&["--restrict", "--landlock-scope", "signal", "/bin/true"]);
     assert!(err.contains("--landlock-scope alone"), "{err}");
     let help = usage();
     assert!(
@@ -2085,10 +2066,8 @@ fn restrict_requires_a_grant() {
         "the help names what a restriction requires",
     );
     // A single grant satisfies it, and so does an errno answer alone.
-    parse_run(&["--restrict", "--landlock-ro", "/lib", "/bin/true"])
-        .expect("a Landlock grant is enough");
-    parse_run(&["--restrict", "--seccomp-errno", "ptrace=EPERM", "/bin/true"])
-        .expect("a seccomp errno is enough");
+    run_options(&["--restrict", "--landlock-ro", "/lib", "/bin/true"]);
+    run_options(&["--restrict", "--seccomp-errno", "ptrace=EPERM", "/bin/true"]);
 }
 
 #[test]
@@ -2299,12 +2278,11 @@ fn a_client_refuses_what_configures_a_sandbox_and_a_missing_command() {
 
 #[test]
 fn kill_after_requires_timeout() {
-    let err = parse_run(&["--rootfs", "/r", "--kill-after", "5", "/bin/true"])
-        .err()
-        .expect("--kill-after alone has nothing to hang on");
+    // --kill-after alone has nothing to hang on.
+    let err = parse_error(&["--rootfs", "/r", "--kill-after", "5", "/bin/true"]);
     assert!(err.contains("--kill-after requires --timeout"), "{err}");
     // With a timeout it is accepted.
-    parse_run(&[
+    run_options(&[
         "--rootfs",
         "/r",
         "--timeout",
@@ -2312,8 +2290,7 @@ fn kill_after_requires_timeout() {
         "--kill-after",
         "5",
         "/bin/true",
-    ])
-    .expect("--kill-after with --timeout is valid");
+    ]);
 }
 
 #[test]
@@ -2737,7 +2714,7 @@ fn a_source_date_epoch_before_1970_is_a_usage_error() {
 
 #[test]
 fn netstack_flags_flow_through_parse() {
-    let options = parse_run(&[
+    let options = run_options(&[
         "--rootfs",
         "/r",
         "--netstack",
@@ -2757,8 +2734,7 @@ fn netstack_flags_flow_through_parse() {
         "[::1]:8443",
         "443",
         "/bin/true",
-    ])
-    .expect("a valid command line");
+    ]);
     assert!(options.netstack);
     assert_eq!(
         options.netstack_cidr,

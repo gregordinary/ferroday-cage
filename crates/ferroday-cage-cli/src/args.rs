@@ -1070,14 +1070,6 @@ pub(crate) mod fixture {
         }
     }
 
-    /// Parses a command line, expecting a run invocation.
-    pub(crate) fn parse_run(args: &[&str]) -> Result<Options, String> {
-        match parse(args.iter().map(|arg| OsString::from(*arg)))? {
-            Invocation::Run(options) => Ok(*options),
-            _ => panic!("expected a run invocation"),
-        }
-    }
-
     /// `flag` with a value it accepts, and anything else it needs beside it
     /// to parse.
     pub(super) fn given(flag: &Flag) -> Vec<&'static str> {
