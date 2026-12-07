@@ -206,6 +206,11 @@ pub struct StreamRelay {
     /// The write end of the stop pipe. Closing it tells every relay thread
     /// that the command is gone: the feed stops reading, and each output relay
     /// copies what is buffered and returns.
+    ///
+    /// One close reaches every thread, each polling a copy of the read end. A
+    /// fork's copy of the write end would hold the close back, but every fork
+    /// `fcage` makes is the library's, whose children sweep what they inherit
+    /// as they start, as a forward's stop pipe relies on too.
     stop: Option<OwnedFd>,
 }
 

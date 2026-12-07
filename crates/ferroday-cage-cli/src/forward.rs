@@ -375,6 +375,14 @@ impl Forward {
     ///
     /// The thread never waits on a peer, so the join is bounded whatever the
     /// target or the command's end of a connection is doing.
+    ///
+    /// The stop is the close of a pipe's write end. A fork copies that end,
+    /// and the close reaches the thread only once every copy has closed, which
+    /// is why the library stops its own threads by writing an eventfd instead;
+    /// that stop is not part of its API. Here the close is as prompt. Every
+    /// fork `fcage` makes is the library's, whose children sweep the
+    /// descriptors they inherit as they start, before they run anything of the
+    /// caller's, so no copy of the write end outlives the start of a child.
     fn stop(self) {
         drop(self.stop);
         let _ = self.thread.join();
