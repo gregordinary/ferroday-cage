@@ -967,6 +967,11 @@ consumer upgrading can skip it.
   expands to, as the usage error `--changes` and `--apply-changes` already
   made it, where a launch reported an invalid configuration, `cannot use ""
   as the rootfs`.
+- `ProvisionError::at`, `FetchError::at`, and the `at` of `DebianError`,
+  `AlpineError` and `GentooError` take as the cause anything that converts
+  into an `io::Error`, a rustix `Errno` among them, and convert the path or URL
+  they name when the cause arrives. The closure each returns holds what it was
+  given, so one given a borrowed path borrows it until it is called.
 
 ### Fixed
 

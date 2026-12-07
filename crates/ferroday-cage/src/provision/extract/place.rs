@@ -33,7 +33,7 @@ pub(super) fn open_root(path: &Path) -> Result<OwnedFd, ProvisionError> {
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(|errno| ProvisionError::io("opening", path, errno.into()))
+    .map_err(ProvisionError::at("opening", path))
 }
 
 /// Splits and validates an entry path: relative, no `..`, no NUL.
@@ -329,9 +329,8 @@ pub(super) fn classify_existing_dir(
     components: &[Vec<u8>],
     entry_path: &[u8],
 ) -> Result<DirClash, ProvisionError> {
-    let stat = rustix::fs::statat(parent, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
-        ProvisionError::io("inspecting", bytes_to_path(entry_path), errno.into())
-    })?;
+    let stat = rustix::fs::statat(parent, leaf, AtFlags::SYMLINK_NOFOLLOW)
+        .map_err(ProvisionError::at("inspecting", bytes_to_path(entry_path)))?;
     let file_type = FileType::from_raw_mode(stat.st_mode);
     if file_type.is_dir() {
         Ok(DirClash::Directory)
@@ -411,7 +410,7 @@ pub(super) fn remove_at(
     entry_path: &[u8],
 ) -> Result<(), ProvisionError> {
     containment::remove_at(parent, leaf)
-        .map_err(|errno| ProvisionError::io("replacing", bytes_to_path(entry_path), errno.into()))
+        .map_err(ProvisionError::at("replacing", bytes_to_path(entry_path)))
 }
 
 /// Joins path components with `/`.

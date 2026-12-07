@@ -179,7 +179,7 @@ pub ferroday_cage::provision::alpine::AlpineError::Script::status: ferroday_cage
 pub ferroday_cage::provision::alpine::AlpineError::Signature::reason: alloc::string::String
 pub ferroday_cage::provision::alpine::AlpineError::Signature::subject: alloc::string::String
 impl ferroday_cage::provision::alpine::AlpineError
-pub fn ferroday_cage::provision::alpine::AlpineError::at(&'static str, impl core::convert::Into<std::path::PathBuf>) -> impl core::ops::function::FnOnce(core::io::error::Error) -> ferroday_cage::provision::alpine::AlpineError
+pub fn ferroday_cage::provision::alpine::AlpineError::at<E: core::convert::Into<core::io::error::Error>>(&'static str, impl core::convert::Into<std::path::PathBuf>) -> impl core::ops::function::FnOnce(E) -> ferroday_cage::provision::alpine::AlpineError
 pub fn ferroday_cage::provision::alpine::AlpineError::io(&'static str, impl core::convert::Into<std::path::PathBuf>, core::io::error::Error) -> ferroday_cage::provision::alpine::AlpineError
 impl core::convert::From<ferroday_cage::provision::FetchError> for ferroday_cage::provision::alpine::AlpineError
 pub fn ferroday_cage::provision::alpine::AlpineError::from(ferroday_cage::provision::FetchError) -> ferroday_cage::provision::alpine::AlpineError
@@ -465,7 +465,7 @@ pub ferroday_cage::provision::debian::DebianError::Resolve::reason: alloc::strin
 pub ferroday_cage::provision::debian::DebianError::Signature::reason: alloc::string::String
 pub ferroday_cage::provision::debian::DebianError::Signature::subject: alloc::string::String
 impl ferroday_cage::provision::debian::DebianError
-pub fn ferroday_cage::provision::debian::DebianError::at(&'static str, impl core::convert::Into<std::path::PathBuf>) -> impl core::ops::function::FnOnce(core::io::error::Error) -> ferroday_cage::provision::debian::DebianError
+pub fn ferroday_cage::provision::debian::DebianError::at<E: core::convert::Into<core::io::error::Error>>(&'static str, impl core::convert::Into<std::path::PathBuf>) -> impl core::ops::function::FnOnce(E) -> ferroday_cage::provision::debian::DebianError
 pub fn ferroday_cage::provision::debian::DebianError::io(&'static str, impl core::convert::Into<std::path::PathBuf>, core::io::error::Error) -> ferroday_cage::provision::debian::DebianError
 impl core::convert::From<ferroday_cage::Error> for ferroday_cage::provision::debian::DebianError
 pub fn ferroday_cage::provision::debian::DebianError::from(ferroday_cage::Error) -> Self
@@ -856,7 +856,7 @@ pub ferroday_cage::provision::gentoo::GentooError::Stale::age: core::option::Opt
 pub ferroday_cage::provision::gentoo::GentooError::Stale::limit: core::time::Duration
 pub ferroday_cage::provision::gentoo::GentooError::Stale::published: core::option::Option<i64>
 impl ferroday_cage::provision::gentoo::GentooError
-pub fn ferroday_cage::provision::gentoo::GentooError::at(&'static str, impl core::convert::Into<std::path::PathBuf>) -> impl core::ops::function::FnOnce(core::io::error::Error) -> ferroday_cage::provision::gentoo::GentooError
+pub fn ferroday_cage::provision::gentoo::GentooError::at<E: core::convert::Into<core::io::error::Error>>(&'static str, impl core::convert::Into<std::path::PathBuf>) -> impl core::ops::function::FnOnce(E) -> ferroday_cage::provision::gentoo::GentooError
 pub fn ferroday_cage::provision::gentoo::GentooError::io(&'static str, impl core::convert::Into<std::path::PathBuf>, core::io::error::Error) -> ferroday_cage::provision::gentoo::GentooError
 impl core::convert::From<ferroday_cage::provision::FetchError> for ferroday_cage::provision::gentoo::GentooError
 pub fn ferroday_cage::provision::gentoo::GentooError::from(ferroday_cage::provision::FetchError) -> ferroday_cage::provision::gentoo::GentooError
@@ -1207,7 +1207,7 @@ pub ferroday_cage::provision::FetchError::Status::url: alloc::string::String
 pub ferroday_cage::provision::FetchError::Url::reason: alloc::string::String
 pub ferroday_cage::provision::FetchError::Url::url: alloc::string::String
 impl ferroday_cage::provision::FetchError
-pub fn ferroday_cage::provision::FetchError::at(&'static str, impl core::convert::Into<alloc::string::String>) -> impl core::ops::function::FnOnce(core::io::error::Error) -> ferroday_cage::provision::FetchError
+pub fn ferroday_cage::provision::FetchError::at<E: core::convert::Into<core::io::error::Error>>(&'static str, impl core::convert::Into<alloc::string::String>) -> impl core::ops::function::FnOnce(E) -> ferroday_cage::provision::FetchError
 pub fn ferroday_cage::provision::FetchError::io(&'static str, impl core::convert::Into<alloc::string::String>, core::io::error::Error) -> ferroday_cage::provision::FetchError
 pub fn ferroday_cage::provision::FetchError::not_found(impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::FetchError
 pub fn ferroday_cage::provision::FetchError::status(impl core::convert::Into<alloc::string::String>, u16) -> ferroday_cage::provision::FetchError
@@ -1299,7 +1299,7 @@ pub ferroday_cage::provision::ProvisionError::RemoveUnprivileged::source: core::
 pub ferroday_cage::provision::ProvisionError::SourceChanged::path: std::path::PathBuf
 pub ferroday_cage::provision::ProvisionError::SourceChanged::recorded: u64
 impl ferroday_cage::provision::ProvisionError
-pub fn ferroday_cage::provision::ProvisionError::at(&'static str, impl core::convert::Into<std::path::PathBuf>) -> impl core::ops::function::FnOnce(core::io::error::Error) -> ferroday_cage::provision::ProvisionError
+pub fn ferroday_cage::provision::ProvisionError::at<E: core::convert::Into<core::io::error::Error>>(&'static str, impl core::convert::Into<std::path::PathBuf>) -> impl core::ops::function::FnOnce(E) -> ferroday_cage::provision::ProvisionError
 pub fn ferroday_cage::provision::ProvisionError::io(&'static str, impl core::convert::Into<std::path::PathBuf>, core::io::error::Error) -> ferroday_cage::provision::ProvisionError
 impl ferroday_cage::provision::ProvisionError
 pub fn ferroday_cage::provision::ProvisionError::other(impl core::convert::Into<alloc::boxed::Box<(dyn core::error::Error + core::marker::Send + core::marker::Sync)>>) -> ferroday_cage::provision::ProvisionError

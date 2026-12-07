@@ -8,7 +8,8 @@
 //! type here that can meet one therefore has the same `Io { op, path, source }`
 //! variant and the same pair of constructors -- `io`, which takes the cause
 //! now, and `at`, which names the operation and the path now and takes the
-//! cause when a `map_err` hands it over.
+//! cause when a `map_err` hands it over, as anything that converts into an
+//! `io::Error`.
 //!
 //! Written out, that is the same two bodies and the same two doc comments per
 //! error type, differing in the type name. [`path_io_error`] declares them
@@ -144,13 +145,20 @@ macro_rules! path_io_error {
             /// The same failure as a [`map_err`](Result::map_err) argument:
             /// names the operation and the path now, and takes the cause when
             /// it arrives.
+            ///
+            /// The cause is anything that converts into an `io::Error`, a
+            /// rustix `Errno` among them. The path is converted when the cause
+            /// arrives, so a call that succeeds converts nothing.
             $($(#[$at_meta])*)?
-            pub fn at(
+            pub fn at<E: Into<io::Error>>(
                 op: &'static str,
                 path: impl Into<PathBuf>,
-            ) -> impl FnOnce(io::Error) -> $name {
-                let path = path.into();
-                move |source| $name::Io { op, path, source }
+            ) -> impl FnOnce(E) -> $name {
+                move |source| $name::Io {
+                    op,
+                    path: path.into(),
+                    source: source.into(),
+                }
             }
         }
     };

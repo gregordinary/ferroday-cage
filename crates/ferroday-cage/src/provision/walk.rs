@@ -79,7 +79,7 @@ pub(super) fn open_dir_below(
     subject: &Path,
 ) -> Result<OwnedFd, ProvisionError> {
     containment::open_child_dir(dir, name, OFlags::RDONLY)
-        .map_err(|errno| ProvisionError::io("reading", subject, errno.into()))
+        .map_err(ProvisionError::at("reading", subject))
 }
 
 /// Every entry name `dir` holds, `.` and `..` left out.
@@ -96,10 +96,8 @@ pub(super) fn read_names(
     // entry against the descriptor it already holds.
     let handle = open_dir_below(dir, c".", subject)?;
     let mut names = Vec::new();
-    for entry in fs::Dir::new(handle)
-        .map_err(|errno| ProvisionError::io("reading", subject, errno.into()))?
-    {
-        let entry = entry.map_err(|errno| ProvisionError::io("reading", subject, errno.into()))?;
+    for entry in fs::Dir::new(handle).map_err(ProvisionError::at("reading", subject))? {
+        let entry = entry.map_err(ProvisionError::at("reading", subject))?;
         let name = entry.file_name().to_bytes();
         if name == b"." || name == b".." {
             continue;

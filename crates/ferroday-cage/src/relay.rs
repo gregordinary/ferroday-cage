@@ -736,14 +736,13 @@ impl RelayError {
 
     /// The same failure as a [`map_err`](Result::map_err) argument.
     ///
-    /// Takes the `Errno` a rustix call fails with rather than the `io::Error`
-    /// the crate's other `at` constructors take: every syscall this module makes
-    /// goes through rustix, so folding the conversion in here states it once
-    /// instead of at each of the loop's call sites.
-    pub(crate) fn at(op: &'static str) -> impl FnOnce(Errno) -> RelayError {
-        move |errno| RelayError::Io {
+    /// The cause is anything that converts into an `io::Error`, as for the
+    /// crate's other `at` constructors: here it is the `Errno` a rustix call
+    /// fails with, since every syscall this module makes goes through rustix.
+    pub(crate) fn at<E: Into<io::Error>>(op: &'static str) -> impl FnOnce(E) -> RelayError {
+        move |source| RelayError::Io {
             op,
-            source: errno.into(),
+            source: source.into(),
         }
     }
 }

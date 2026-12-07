@@ -69,7 +69,7 @@ impl ChangeSet {
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|errno| ProvisionError::io("reading", &self.upper, errno.into()))?;
+        .map_err(ProvisionError::at("reading", &self.upper))?;
         fs::mkdirat(&parent_fd, &name, Mode::from_raw_mode(0o700)).map_err(made)?;
         let copied = containment::open_child_dir(&parent_fd, &name, OFlags::RDONLY)
             .map_err(made)

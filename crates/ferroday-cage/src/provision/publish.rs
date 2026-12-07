@@ -274,8 +274,7 @@ fn ensure_inner(
 fn publish(staging: &Path, dest: &Path) -> Result<(), ProvisionError> {
     let staging_dir =
         fs::File::open(staging).map_err(|err| ProvisionError::io("opening", staging, err))?;
-    rustix::fs::syncfs(&staging_dir)
-        .map_err(|errno| ProvisionError::io("syncing", staging, errno.into()))?;
+    rustix::fs::syncfs(&staging_dir).map_err(ProvisionError::at("syncing", staging))?;
     drop(staging_dir);
 
     let cwd = rustix::fs::CWD;

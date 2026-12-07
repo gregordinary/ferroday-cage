@@ -172,21 +172,16 @@ fn overlay_dir(
         let entry = level.path.join(OsStr::from_bytes(&name));
         let leaf = CString::new(name.clone())
             .map_err(|_| entry_refused(&name, "the entry name carries a NUL"))?;
-        let stat =
-            rustix::fs::statat(&level.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
-                ProvisionError::io("inspecting the overlay entry", &entry, errno.into())
-            })?;
+        let stat = rustix::fs::statat(&level.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(ProvisionError::at("inspecting the overlay entry", &entry))?;
         // The source's access control list is left behind, so the mode the
         // entry is given is the list's narrowing: where the list has a mask,
         // the mode alone would give the owning group what the mask allows.
         let narrowed = |fd: BorrowedFd<'_>| {
-            xattr::narrowed_mode(fd, stat.st_mode & 0o7777).map_err(|errno| {
-                ProvisionError::io(
-                    "reading the overlay entry's access control list",
-                    &entry,
-                    errno.into(),
-                )
-            })
+            xattr::narrowed_mode(fd, stat.st_mode & 0o7777).map_err(ProvisionError::at(
+                "reading the overlay entry's access control list",
+                &entry,
+            ))
         };
 
         // A name a directory listing returns is a single component other than
@@ -194,10 +189,8 @@ fn overlay_dir(
         components.push(name);
         match FileType::from_raw_mode(stat.st_mode) {
             FileType::Symlink => {
-                let target =
-                    rustix::fs::readlinkat(&level.dir, &leaf, Vec::new()).map_err(|errno| {
-                        ProvisionError::io("reading the overlay symlink", &entry, errno.into())
-                    })?;
+                let target = rustix::fs::readlinkat(&level.dir, &leaf, Vec::new())
+                    .map_err(ProvisionError::at("reading the overlay symlink", &entry))?;
                 overlay_symlink(tree, &target, &components, dir_meta)?;
             }
             FileType::Directory => {
@@ -206,9 +199,7 @@ fn overlay_dir(
                     &leaf,
                     OFlags::RDONLY,
                 )
-                .map_err(|errno| {
-                    ProvisionError::io("reading the overlay directory", &entry, errno.into())
-                })?;
+                .map_err(ProvisionError::at("reading the overlay directory", &entry))?;
                 overlay_mkdir(tree, narrowed(dir.as_fd())?, &components, dir_meta)?;
                 stack.push(SourceLevel::open(dir, entry)?);
                 continue;
@@ -288,10 +279,8 @@ fn overlay_mkdir(
         }
     };
     if created {
-        let made =
-            rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
-                ProvisionError::io("inspecting", bytes_to_path(&path), errno.into())
-            })?;
+        let made = rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(ProvisionError::at("inspecting", bytes_to_path(&path)))?;
         let own = own_path(tree, components, &path)?;
         dir_meta.state(&made, own, DirMeta::of(mode, None));
     }
@@ -340,9 +329,10 @@ fn overlay_file(
         dest.write_all(&buf[..got])
             .map_err(|err| ProvisionError::io("writing", bytes_to_path(&path), err))?;
     }
-    rustix::fs::fchmod(&dest, Mode::from_raw_mode(mode)).map_err(|errno| {
-        ProvisionError::io("setting the mode of", bytes_to_path(&path), errno.into())
-    })?;
+    rustix::fs::fchmod(&dest, Mode::from_raw_mode(mode)).map_err(ProvisionError::at(
+        "setting the mode of",
+        bytes_to_path(&path),
+    ))?;
     Ok(())
 }
 

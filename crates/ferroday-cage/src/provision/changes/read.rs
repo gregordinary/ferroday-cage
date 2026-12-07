@@ -48,8 +48,7 @@ impl ChangeSet {
             });
         }
         let upper_fd = open_layer(upper)?;
-        let born = birth_time(upper_fd.as_fd())
-            .map_err(|errno| ProvisionError::io("reading", upper, errno.into()))?;
+        let born = birth_time(upper_fd.as_fd()).map_err(ProvisionError::at("reading", upper))?;
         // The lowers in the order the kernel consults them: the last stacked
         // first, the base last.
         let lower_fds = overlay
@@ -138,8 +137,8 @@ impl Reader {
         for lower in &lowers {
             refuse_records(lower.fd.as_fd(), Path::new(""), Layer::Lower(lower.layer))?;
         }
-        let opaque = overlay::is_opaque(upper.as_fd())
-            .map_err(|errno| ProvisionError::io("reading", top, errno.into()))?;
+        let opaque =
+            overlay::is_opaque(upper.as_fd()).map_err(ProvisionError::at("reading", top))?;
         let mut stack = vec![open_level(upper, lowers, PathBuf::new(), opaque)?];
         while let Some(at) = stack.len().checked_sub(1) {
             let Some(item) = stack[at].items.next() else {
@@ -176,7 +175,7 @@ impl Reader {
         path: PathBuf,
     ) -> Result<Option<Level<'a>>, ProvisionError> {
         let stat = fs::statat(&level.upper, name, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|errno| ProvisionError::io("reading", &path, errno.into()))?;
+            .map_err(ProvisionError::at("reading", &path))?;
         let before = lookup(&level.lowers, name, &path)?;
         if overlay::is_whiteout(&stat) {
             if let Some(before) = before {
@@ -203,7 +202,7 @@ impl Reader {
         let dir = match now {
             FileType::Directory if listable(level.upper.as_fd(), name) => Some(
                 containment::open_child_dir(&level.upper, name, OFlags::RDONLY)
-                    .map_err(|errno| ProvisionError::io("reading", &change.path, errno.into()))?,
+                    .map_err(ProvisionError::at("reading", &change.path))?,
             ),
             FileType::Directory => {
                 change.readable = false;
@@ -224,9 +223,8 @@ impl Reader {
         let opaque = match &dir {
             Some(dir) => {
                 level.opaque
-                    || overlay::is_opaque(dir.as_fd()).map_err(|errno| {
-                        ProvisionError::io("reading", &change.path, errno.into())
-                    })?
+                    || overlay::is_opaque(dir.as_fd())
+                        .map_err(ProvisionError::at("reading", &change.path))?
             }
             None => false,
         };
@@ -368,10 +366,8 @@ fn lower_names(
                 path: entry.clone(),
                 reason: "the entry name carries a NUL".to_string(),
             })?;
-            let stat =
-                fs::statat(&lower.fd, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
-                    ProvisionError::io("reading", lower.layer.join(&entry), errno.into())
-                })?;
+            let stat = fs::statat(&lower.fd, &leaf, AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(ProvisionError::at("reading", lower.layer.join(&entry)))?;
             let kind = (!overlay::is_whiteout(&stat)).then(|| file_type(&stat));
             seen.insert(name, kind);
         }
@@ -443,7 +439,7 @@ fn descend<'a>(
         };
         refuse_records(fd.as_fd(), path, Layer::Lower(lower.layer))?;
         let opaque = overlay::is_opaque(fd.as_fd())
-            .map_err(|errno| ProvisionError::io("reading", lower.layer.join(path), errno.into()))?;
+            .map_err(ProvisionError::at("reading", lower.layer.join(path)))?;
         found.push(Lower {
             fd,
             layer: lower.layer,
@@ -601,7 +597,7 @@ fn listable(dir: BorrowedFd<'_>, name: &CStr) -> bool {
 fn link_target(held: &Held<'_>, path: &Path) -> Result<Vec<u8>, ProvisionError> {
     let mut buffer = [0u8; LINK_BUF];
     let read = fs::readlinkat_raw(held.dir, held.name, &mut buffer[..])
-        .map_err(|errno| ProvisionError::io("reading", path, errno.into()))?;
+        .map_err(ProvisionError::at("reading", path))?;
     if read == buffer.len() {
         return Err(ProvisionError::EntryRefused {
             path: path.to_path_buf(),
@@ -643,9 +639,9 @@ fn same_bytes(
     let mut right = vec![0u8; COMPARE_CHUNK];
     loop {
         let read_a = frame::read_full_or_short(a.as_fd(), &mut left)
-            .map_err(|errno| ProvisionError::io("reading", path, errno.into()))?;
+            .map_err(ProvisionError::at("reading", path))?;
         let read_b = frame::read_full_or_short(b.as_fd(), &mut right)
-            .map_err(|errno| ProvisionError::io("reading", lower.join(path), errno.into()))?;
+            .map_err(ProvisionError::at("reading", lower.join(path)))?;
         if read_a != read_b || left[..read_a] != right[..read_b] {
             return Ok(Some(false));
         }
@@ -679,7 +675,7 @@ fn open_layer(layer: &Path) -> Result<OwnedFd, ProvisionError> {
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         fs::Mode::empty(),
     )
-    .map_err(|errno| ProvisionError::io("reading", layer, errno.into()))
+    .map_err(ProvisionError::at("reading", layer))
 }
 
 #[cfg(test)]

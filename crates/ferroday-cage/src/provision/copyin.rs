@@ -584,7 +584,7 @@ impl Walk<'_> {
         // `AT_SYMLINK_NOFOLLOW`, so a symlink is typed as a symlink rather
         // than as whatever it points at.
         let meta = fs::statat(dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(|errno| ProvisionError::io("reading", &entry, errno.into()))?;
+            .map_err(ProvisionError::at("reading", &entry))?;
         let kind = fs::FileType::from_raw_mode(meta.st_mode);
         if kind == fs::FileType::Directory {
             // `O_NOFOLLOW` as well as `O_DIRECTORY`: an entry that became a
@@ -618,7 +618,7 @@ impl Walk<'_> {
         } else if kind == fs::FileType::Symlink {
             let mut buffer = [0u8; LINK_BUF];
             let read = fs::readlinkat_raw(dir, &leaf, &mut buffer[..])
-                .map_err(|errno| ProvisionError::io("reading", &entry, errno.into()))?;
+                .map_err(ProvisionError::at("reading", &entry))?;
             // `readlinkat` truncates a target too long for the buffer and
             // reports the truncated length as a success, so a full buffer is
             // the only signal there is: a target that fills it is refused
@@ -710,9 +710,10 @@ impl Walk<'_> {
         meta: &fs::Stat,
         path: &Path,
     ) -> Result<Attributes, ProvisionError> {
-        let read = xattr::read_all(holder).map_err(|errno| {
-            ProvisionError::io("reading the extended attributes of", path, errno.into())
-        })?;
+        let read = xattr::read_all(holder).map_err(ProvisionError::at(
+            "reading the extended attributes of",
+            path,
+        ))?;
         let (attributes, skipped) = judge(read, kind, meta.st_mode & 0o7777, self.ids);
         self.report
             .attributes
@@ -893,7 +894,7 @@ fn open_source(source: &Path) -> Result<OwnedFd, ProvisionError> {
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
         fs::Mode::empty(),
     )
-    .map_err(|errno| ProvisionError::io("copying", source, errno.into()))
+    .map_err(ProvisionError::at("copying", source))
 }
 
 /// Opens the regular file `name` under `dir` that the walk typed as `typed`,
@@ -966,8 +967,7 @@ fn stream_file(
 /// record says why; this reports the broken pipe and lets `finish` supply the
 /// reason.
 pub(super) fn put(stream: BorrowedFd<'_>, data: &[u8], path: &Path) -> Result<(), ProvisionError> {
-    frame::write_full(stream, data)
-        .map_err(|errno| ProvisionError::io("copying", path, errno.into()))
+    frame::write_full(stream, data).map_err(ProvisionError::at("copying", path))
 }
 
 /// Writes a `u16`-length-prefixed byte string to the child's stream, through
@@ -982,8 +982,7 @@ pub(super) fn put_bytes_u16(
     data: &[u8],
     path: &Path,
 ) -> Result<(), ProvisionError> {
-    frame::write_bytes_u16(stream, data)
-        .map_err(|errno| ProvisionError::io("copying", path, errno.into()))
+    frame::write_bytes_u16(stream, data).map_err(ProvisionError::at("copying", path))
 }
 
 #[cfg(test)]

@@ -95,7 +95,7 @@ impl Held<'_> {
     /// The directory as a contained tree.
     fn tree(&self) -> Result<Rooted, ProvisionError> {
         let dir = rustix::io::fcntl_dupfd_cloexec(self.dir, 0)
-            .map_err(|errno| ProvisionError::io("opening", self.path, errno.into()))?;
+            .map_err(ProvisionError::at("opening", self.path))?;
         Ok(Rooted::held(dir, self.path))
     }
 }

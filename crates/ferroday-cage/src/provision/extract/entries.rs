@@ -131,13 +131,10 @@ pub(super) fn extract_file<R: Read>(
         }
     }
 
-    rustix::fs::fchmod(&file, Mode::from_raw_mode(entry.mode())).map_err(|errno| {
-        ProvisionError::io(
-            "setting the mode of",
-            bytes_to_path(entry.path()),
-            errno.into(),
-        )
-    })?;
+    rustix::fs::fchmod(&file, Mode::from_raw_mode(entry.mode())).map_err(ProvisionError::at(
+        "setting the mode of",
+        bytes_to_path(entry.path()),
+    ))?;
     apply_lists(
         file.as_fd(),
         entry.mode(),
@@ -146,13 +143,10 @@ pub(super) fn extract_file<R: Read>(
         tree.lists,
         &bytes_to_path(entry.path()),
     )?;
-    rustix::fs::futimens(&file, &timestamps(entry.mtime().secs())).map_err(|errno| {
-        ProvisionError::io(
-            "setting the times of",
-            bytes_to_path(entry.path()),
-            errno.into(),
-        )
-    })?;
+    rustix::fs::futimens(&file, &timestamps(entry.mtime().secs())).map_err(ProvisionError::at(
+        "setting the times of",
+        bytes_to_path(entry.path()),
+    ))?;
     Ok(())
 }
 
@@ -195,10 +189,9 @@ pub(super) fn extract_dir(
         }
     }
 
-    let made =
-        rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
-            ProvisionError::io("inspecting", bytes_to_path(entry.path()), errno.into())
-        })?;
+    let made = rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(
+        ProvisionError::at("inspecting", bytes_to_path(entry.path())),
+    )?;
     let own = own_path(tree, components, entry.path())?;
     dir_meta.state(&made, own, DirMeta::of_entry(entry));
     Ok(())
@@ -235,13 +228,10 @@ pub(super) fn extract_symlink(
         &timestamps(entry.mtime().secs()),
         AtFlags::SYMLINK_NOFOLLOW,
     )
-    .map_err(|errno| {
-        ProvisionError::io(
-            "setting the times of",
-            bytes_to_path(entry.path()),
-            errno.into(),
-        )
-    })?;
+    .map_err(ProvisionError::at(
+        "setting the times of",
+        bytes_to_path(entry.path()),
+    ))?;
     Ok(())
 }
 
@@ -327,16 +317,12 @@ pub(super) fn extract_fifo(
         &leaf,
     )?;
 
-    let pipe = containment::open_created_fifo(parent.dir.as_fd(), &leaf).map_err(|errno| {
-        ProvisionError::io("opening", bytes_to_path(entry.path()), errno.into())
-    })?;
-    rustix::fs::fchmod(&pipe, Mode::from_raw_mode(entry.mode())).map_err(|errno| {
-        ProvisionError::io(
-            "setting the mode of",
-            bytes_to_path(entry.path()),
-            errno.into(),
-        )
-    })?;
+    let pipe = containment::open_created_fifo(parent.dir.as_fd(), &leaf)
+        .map_err(ProvisionError::at("opening", bytes_to_path(entry.path())))?;
+    rustix::fs::fchmod(&pipe, Mode::from_raw_mode(entry.mode())).map_err(ProvisionError::at(
+        "setting the mode of",
+        bytes_to_path(entry.path()),
+    ))?;
     apply_lists(
         pipe.as_fd(),
         entry.mode(),
@@ -345,12 +331,9 @@ pub(super) fn extract_fifo(
         tree.lists,
         &bytes_to_path(entry.path()),
     )?;
-    rustix::fs::futimens(&pipe, &timestamps(entry.mtime().secs())).map_err(|errno| {
-        ProvisionError::io(
-            "setting the times of",
-            bytes_to_path(entry.path()),
-            errno.into(),
-        )
-    })?;
+    rustix::fs::futimens(&pipe, &timestamps(entry.mtime().secs())).map_err(ProvisionError::at(
+        "setting the times of",
+        bytes_to_path(entry.path()),
+    ))?;
     Ok(())
 }

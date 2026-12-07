@@ -527,7 +527,7 @@ fn drive<W: Write>(
     // original, so a process the caller spawns while the export runs does not
     // hold the stream open.
     let dup = rustix::io::fcntl_dupfd_cloexec(stream, 0)
-        .map_err(|errno| ProvisionError::io("exporting", rootfs, errno.into()))?;
+        .map_err(ProvisionError::at("exporting", rootfs))?;
     let mut reader = BufReader::new(std::fs::File::from(dup));
     let filtered = filter.is_some();
     let mut tar = TarWriter::new(BufWriter::new(writer), clamp_mtime, filter).overflow(overflow);
@@ -537,9 +537,8 @@ fn drive<W: Write>(
     // reports in its own words where it can.
     let reply = |send: bool| {
         let reply = if send { REPLY_SEND } else { REPLY_SKIP };
-        crate::mechanism::frame::write_full(replies, &[reply]).map_err(|errno| {
-            ProvisionError::io("answering the export process", rootfs, errno.into())
-        })
+        crate::mechanism::frame::write_full(replies, &[reply])
+            .map_err(ProvisionError::at("answering the export process", rootfs))
     };
     let write_err = |e: io::Error| ProvisionError::io("writing the archive", rootfs, e);
     // A failure of an entry's own names the entry, as the tree holds it.

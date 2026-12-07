@@ -494,9 +494,19 @@ impl FetchError {
     ///     .map_err(FetchError::at("writing the body", url))
     /// # }
     /// ```
-    pub fn at(op: &'static str, url: impl Into<String>) -> impl FnOnce(io::Error) -> FetchError {
-        let url = url.into();
-        move |source| FetchError::Io { op, url, source }
+    ///
+    /// The cause is anything that converts into an `io::Error`, a rustix
+    /// `Errno` among them. The URL is converted when the cause arrives, so a
+    /// call that succeeds converts nothing.
+    pub fn at<E: Into<io::Error>>(
+        op: &'static str,
+        url: impl Into<String>,
+    ) -> impl FnOnce(E) -> FetchError {
+        move |source| FetchError::Io {
+            op,
+            url: url.into(),
+            source: source.into(),
+        }
     }
 
     /// Whether this failure says that *this* source could not serve the

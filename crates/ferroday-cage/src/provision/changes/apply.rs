@@ -300,7 +300,7 @@ impl<'a> Apply<'a> {
             OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|errno| ProvisionError::io("applying changes to", &self.target, errno.into()))?;
+        .map_err(ProvisionError::at("applying changes to", &self.target))?;
         let applying =
             |errno: Errno| ProvisionError::io("applying changes to", &self.target, errno.into());
         let target_dev = fs::fstat(&target).map_err(applying)?.st_dev;
@@ -567,13 +567,10 @@ impl Plan<'_> {
                 OsStr::from_bytes(target),
             ))));
         }
-        let (parent, leaf) = split(change.path()).map_err(|errno| {
-            ProvisionError::io(
-                "reading",
-                self.target_path.join(change.path()),
-                errno.into(),
-            )
-        })?;
+        let (parent, leaf) = split(change.path()).map_err(ProvisionError::at(
+            "reading",
+            self.target_path.join(change.path()),
+        ))?;
         // Beneath a directory a chosen change creates, the target holds
         // nothing to check: the change is an addition into it.
         if parent
@@ -718,7 +715,7 @@ impl Plan<'_> {
             OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|errno| ProvisionError::io("reading", upper, errno.into()))?;
+        .map_err(ProvisionError::at("reading", upper))?;
         let name = CString::new(format!(".apply.{}.partial", crate::host::unique_hex()))
             .expect("a formatted name holds no NUL");
         let staging =
@@ -763,8 +760,8 @@ impl Plan<'_> {
                 continue;
             }
             let named = upper.join(change.path());
-            let (parent, leaf) = split(change.path())
-                .map_err(|errno| ProvisionError::io("reading", &named, errno.into()))?;
+            let (parent, leaf) =
+                split(change.path()).map_err(ProvisionError::at("reading", &named))?;
             let io = |errno: Errno| ProvisionError::io("reading", &named, errno.into());
             let dir = resolve(staged.upper.as_fd(), parent).map_err(io)?;
             let stat = fs::statat(&dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
