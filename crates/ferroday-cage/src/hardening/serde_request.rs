@@ -590,6 +590,12 @@ impl SeccompLists {
 impl ArgProfile {
     /// Lowers one profile argument condition to a [`SeccompArg`], checking
     /// that `mask` is present exactly when the comparison is `masked-eq`.
+    ///
+    /// The names and the mask rule are also [`SeccompArgLen`]'s `FromStr` and
+    /// [`SeccompCompare::named`], which read a condition from text. The
+    /// profile keeps serde enums of its own, which write the names back as
+    /// well as read them; `a_profiles_condition_reads_as_text_does` holds the
+    /// two to one answer.
     fn to_arg(&self) -> Result<SeccompArg, String> {
         let len = match self.len {
             ArgLenProfile::Dword => SeccompArgLen::Dword,
@@ -862,6 +868,57 @@ errno = { clone3 = "enosys" }
                 .rootfs("/r")
                 .seccomp(SeccompPolicy::Rules(rules));
             assert!(toml::to_string(&builder).is_err());
+        }
+    }
+
+    #[test]
+    fn a_profiles_condition_reads_as_text_does() {
+        use serde::Deserialize as _;
+
+        use super::{ArgLenProfile, ArgOp, ArgProfile};
+        use crate::{SeccompArgLen, SeccompCompare, SeccompCompareError};
+
+        let read = |name| serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name);
+        let condition = |len, op, mask| ArgProfile {
+            index: 0,
+            len,
+            op,
+            value: 0,
+            mask,
+        };
+        for name in ["dword", "qword", "Dword", "word"] {
+            let profile = ArgLenProfile::deserialize(read(name))
+                .ok()
+                .map(|len| condition(len, ArgOp::Eq, None).to_arg().unwrap().len);
+            assert_eq!(profile, name.parse::<SeccompArgLen>().ok(), "{name}");
+        }
+        // Each reading as: not a name, a name the mask does not fit, or the
+        // comparison.
+        for name in [
+            "eq",
+            "ne",
+            "ge",
+            "gt",
+            "le",
+            "lt",
+            "masked-eq",
+            "EQ",
+            "masked_eq",
+        ] {
+            for mask in [None, Some(3)] {
+                let profile = ArgOp::deserialize(read(name)).ok().map(|op| {
+                    condition(ArgLenProfile::Qword, op, mask)
+                        .to_arg()
+                        .ok()
+                        .map(|arg| arg.compare)
+                });
+                let text = match SeccompCompare::named(name, mask) {
+                    Err(SeccompCompareError::Unknown { .. }) => None,
+                    Err(_) => Some(None),
+                    Ok(compare) => Some(Some(compare)),
+                };
+                assert_eq!(profile, text, "{name} {mask:?}");
+            }
         }
     }
 

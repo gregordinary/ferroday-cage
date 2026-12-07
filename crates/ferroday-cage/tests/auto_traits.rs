@@ -311,6 +311,8 @@ mod hardening {
     const _: () = assert_send_sync::<hardening::ParseFsAccessError>();
     const _: () = assert_send_sync::<hardening::ParseLandlockScopeError>();
     const _: () = assert_send_sync::<hardening::ParseNetAccessError>();
+    const _: () = assert_send_sync::<hardening::ParseSeccompArgLenError>();
+    const _: () = assert_send_sync::<hardening::SeccompCompareError>();
 }
 
 // ---------------------------------------------------------------------------

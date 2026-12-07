@@ -2605,6 +2605,9 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::SeccompAction
 #[non_exhaustive] pub enum ferroday_cage::SeccompArgLen
 pub ferroday_cage::SeccompArgLen::Dword
 pub ferroday_cage::SeccompArgLen::Qword
+impl core::str::traits::FromStr for ferroday_cage::SeccompArgLen
+pub type ferroday_cage::SeccompArgLen::Err = ferroday_cage::ParseSeccompArgLenError
+pub fn ferroday_cage::SeccompArgLen::from_str(&str) -> core::result::Result<ferroday_cage::SeccompArgLen, ferroday_cage::ParseSeccompArgLenError>
 impl core::marker::Freeze for ferroday_cage::SeccompArgLen
 impl core::marker::Send for ferroday_cage::SeccompArgLen
 impl core::marker::Sync for ferroday_cage::SeccompArgLen
@@ -2620,6 +2623,8 @@ pub ferroday_cage::SeccompCompare::Le
 pub ferroday_cage::SeccompCompare::Lt
 pub ferroday_cage::SeccompCompare::MaskedEq(u64)
 pub ferroday_cage::SeccompCompare::Ne
+impl ferroday_cage::SeccompCompare
+pub fn ferroday_cage::SeccompCompare::named(&str, core::option::Option<u64>) -> core::result::Result<ferroday_cage::SeccompCompare, ferroday_cage::SeccompCompareError>
 impl core::marker::Freeze for ferroday_cage::SeccompCompare
 impl core::marker::Send for ferroday_cage::SeccompCompare
 impl core::marker::Sync for ferroday_cage::SeccompCompare
@@ -2627,6 +2632,21 @@ impl core::marker::Unpin for ferroday_cage::SeccompCompare
 impl core::marker::UnsafeUnpin for ferroday_cage::SeccompCompare
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::SeccompCompare
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::SeccompCompare
+#[non_exhaustive] pub enum ferroday_cage::SeccompCompareError
+pub ferroday_cage::SeccompCompareError::MaskMissing
+pub ferroday_cage::SeccompCompareError::MaskUnwanted
+#[non_exhaustive] pub ferroday_cage::SeccompCompareError::Unknown
+pub ferroday_cage::SeccompCompareError::Unknown::text: alloc::string::String
+impl core::error::Error for ferroday_cage::SeccompCompareError
+impl core::fmt::Display for ferroday_cage::SeccompCompareError
+pub fn ferroday_cage::SeccompCompareError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::SeccompCompareError
+impl core::marker::Send for ferroday_cage::SeccompCompareError
+impl core::marker::Sync for ferroday_cage::SeccompCompareError
+impl core::marker::Unpin for ferroday_cage::SeccompCompareError
+impl core::marker::UnsafeUnpin for ferroday_cage::SeccompCompareError
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::SeccompCompareError
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::SeccompCompareError
 #[non_exhaustive] pub enum ferroday_cage::SeccompPolicy
 pub ferroday_cage::SeccompPolicy::Program(alloc::vec::Vec<ferroday_cage::SockFilter>)
 pub ferroday_cage::SeccompPolicy::Rules(ferroday_cage::SeccompRules)
@@ -3418,6 +3438,19 @@ impl core::marker::Unpin for ferroday_cage::limits::ParseResourceError
 impl core::marker::UnsafeUnpin for ferroday_cage::limits::ParseResourceError
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::limits::ParseResourceError
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::limits::ParseResourceError
+pub struct ferroday_cage::ParseSeccompArgLenError
+impl ferroday_cage::ParseSeccompArgLenError
+pub fn ferroday_cage::ParseSeccompArgLenError::text(&self) -> &str
+impl core::error::Error for ferroday_cage::ParseSeccompArgLenError
+impl core::fmt::Display for ferroday_cage::ParseSeccompArgLenError
+pub fn ferroday_cage::ParseSeccompArgLenError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::ParseSeccompArgLenError
+impl core::marker::Send for ferroday_cage::ParseSeccompArgLenError
+impl core::marker::Sync for ferroday_cage::ParseSeccompArgLenError
+impl core::marker::Unpin for ferroday_cage::ParseSeccompArgLenError
+impl core::marker::UnsafeUnpin for ferroday_cage::ParseSeccompArgLenError
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ParseSeccompArgLenError
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ParseSeccompArgLenError
 pub struct ferroday_cage::Pending<'obs>
 impl<'obs> ferroday_cage::Pending<'obs>
 pub fn ferroday_cage::Pending<'obs>::listen(&self, core::net::socket_addr::SocketAddr) -> core::result::Result<std::net::tcp::TcpListener, ferroday_cage::Error>

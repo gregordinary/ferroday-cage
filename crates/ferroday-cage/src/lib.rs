@@ -444,8 +444,9 @@ pub use failure::ErrorChain;
 #[cfg(feature = "hardening")]
 pub use hardening::{
     Capability, FsAccess, LandlockScope, NetAccess, ParseCapabilityError, ParseFsAccessError,
-    ParseLandlockScopeError, ParseNetAccessError, SeccompAction, SeccompArg, SeccompArgLen,
-    SeccompCompare, SeccompPolicy, SeccompReport, SeccompRules,
+    ParseLandlockScopeError, ParseNetAccessError, ParseSeccompArgLenError, SeccompAction,
+    SeccompArg, SeccompArgLen, SeccompCompare, SeccompCompareError, SeccompPolicy, SeccompReport,
+    SeccompRules,
 };
 #[cfg(feature = "subid")]
 pub use idmap::SubidMapper;

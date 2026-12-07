@@ -7,10 +7,13 @@ mod curated;
 pub(super) use compile::{compile_seccomp, reporting};
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::str::FromStr;
 
 use crate::error::ConfigError;
 use crate::mechanism::SockFilter;
 use crate::mechanism::seccomp::EPERM;
+use crate::roster::write_names;
 use curated::{curated_errnos, curated_rules};
 
 /// The action a seccomp filter takes for a syscall.
@@ -136,6 +139,50 @@ pub enum SeccompArgLen {
     Qword,
 }
 
+impl FromStr for SeccompArgLen {
+    type Err = ParseSeccompArgLenError;
+
+    /// Reads a width by its name, `dword` or `qword`, exactly as a profile's
+    /// condition names it.
+    fn from_str(name: &str) -> Result<SeccompArgLen, ParseSeccompArgLenError> {
+        match name {
+            "dword" => Ok(SeccompArgLen::Dword),
+            "qword" => Ok(SeccompArgLen::Qword),
+            _ => Err(ParseSeccompArgLenError {
+                text: name.to_string(),
+            }),
+        }
+    }
+}
+
+/// The error from parsing an unrecognized [`SeccompArgLen`] name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseSeccompArgLenError {
+    text: String,
+}
+
+impl ParseSeccompArgLenError {
+    /// The unrecognized name, as it was given.
+    ///
+    /// Named `text` on every parse error in this crate, so a caller moving
+    /// between them does not have to check.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+impl fmt::Display for ParseSeccompArgLenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "unknown argument width {:?}, expected one of dword, qword",
+            self.text
+        )
+    }
+}
+
+impl std::error::Error for ParseSeccompArgLenError {}
+
 /// The comparison a [`SeccompArg`] applies between a syscall argument and a
 /// reference value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -167,6 +214,78 @@ pub enum SeccompCompare {
     /// the condition does see.
     MaskedEq(u64),
 }
+
+/// The names [`SeccompCompare::named`] reads, in the order its refusal lists
+/// them.
+const COMPARISON_NAMES: &[&str] = &["eq", "ne", "ge", "gt", "le", "lt", "masked-eq"];
+
+impl SeccompCompare {
+    /// The comparison a name gives, with the mask
+    /// [`MaskedEq`](Self::MaskedEq) carries: `eq`, `ne`, `ge`, `gt`, `le`,
+    /// `lt`, or `masked-eq`, exactly as a profile's condition names them.
+    ///
+    /// The name is read first, and then the mask: `masked-eq` needs one, and
+    /// every other comparison refuses one, which it would take no part in.
+    ///
+    /// # Errors
+    ///
+    /// A [`SeccompCompareError`] saying which of the three was wrong.
+    pub fn named(op: &str, mask: Option<u64>) -> Result<SeccompCompare, SeccompCompareError> {
+        let compare = match op {
+            "eq" => SeccompCompare::Eq,
+            "ne" => SeccompCompare::Ne,
+            "ge" => SeccompCompare::Ge,
+            "gt" => SeccompCompare::Gt,
+            "le" => SeccompCompare::Le,
+            "lt" => SeccompCompare::Lt,
+            "masked-eq" => {
+                return mask
+                    .map(SeccompCompare::MaskedEq)
+                    .ok_or(SeccompCompareError::MaskMissing);
+            }
+            _ => {
+                return Err(SeccompCompareError::Unknown {
+                    text: op.to_string(),
+                });
+            }
+        };
+        match mask {
+            Some(_) => Err(SeccompCompareError::MaskUnwanted),
+            None => Ok(compare),
+        }
+    }
+}
+
+/// Why [`SeccompCompare::named`] makes no comparison of a name and a mask.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SeccompCompareError {
+    /// No comparison has the name.
+    #[non_exhaustive]
+    Unknown {
+        /// The name, as it was given.
+        text: String,
+    },
+    /// `masked-eq` was named without a mask.
+    MaskMissing,
+    /// A comparison other than `masked-eq` was given a mask.
+    MaskUnwanted,
+}
+
+impl fmt::Display for SeccompCompareError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SeccompCompareError::Unknown { text } => {
+                write!(f, "unknown comparison {text:?}, expected one of ")?;
+                write_names(f, COMPARISON_NAMES.iter().copied())
+            }
+            SeccompCompareError::MaskMissing => f.write_str("masked-eq needs a mask"),
+            SeccompCompareError::MaskUnwanted => f.write_str("only masked-eq takes a mask"),
+        }
+    }
+}
+
+impl std::error::Error for SeccompCompareError {}
 
 /// A condition on one argument of a syscall.
 ///
@@ -785,6 +904,71 @@ mod tests {
     #[test]
     fn eperm_is_the_kernels() {
         assert_eq!(i32::from(EPERM), libc::EPERM);
+    }
+
+    #[test]
+    fn a_width_reads_by_its_name_alone() {
+        assert_eq!("dword".parse(), Ok(SeccompArgLen::Dword));
+        assert_eq!("qword".parse(), Ok(SeccompArgLen::Qword));
+        for name in ["Dword", "QWORD", " dword", "word", ""] {
+            let refused = name.parse::<SeccompArgLen>().unwrap_err();
+            assert_eq!(refused.text(), name);
+        }
+        assert_eq!(
+            "word".parse::<SeccompArgLen>().unwrap_err().to_string(),
+            "unknown argument width \"word\", expected one of dword, qword"
+        );
+    }
+
+    #[test]
+    fn a_comparison_reads_its_name_and_then_its_mask() {
+        for (op, compare) in [
+            ("eq", SeccompCompare::Eq),
+            ("ne", SeccompCompare::Ne),
+            ("ge", SeccompCompare::Ge),
+            ("gt", SeccompCompare::Gt),
+            ("le", SeccompCompare::Le),
+            ("lt", SeccompCompare::Lt),
+        ] {
+            assert_eq!(SeccompCompare::named(op, None), Ok(compare));
+            assert_eq!(
+                SeccompCompare::named(op, Some(3)),
+                Err(SeccompCompareError::MaskUnwanted)
+            );
+        }
+        assert_eq!(
+            SeccompCompare::named("masked-eq", Some(3)),
+            Ok(SeccompCompare::MaskedEq(3))
+        );
+        assert_eq!(
+            SeccompCompare::named("masked-eq", None),
+            Err(SeccompCompareError::MaskMissing)
+        );
+        for mask in [None, Some(3)] {
+            assert_eq!(
+                SeccompCompare::named("EQ", mask),
+                Err(SeccompCompareError::Unknown {
+                    text: "EQ".to_string()
+                })
+            );
+        }
+        // Every name the refusal lists is read, with the mask it takes.
+        for name in COMPARISON_NAMES {
+            let mask = (*name == "masked-eq").then_some(3);
+            assert!(SeccompCompare::named(name, mask).is_ok(), "{name}");
+        }
+        assert_eq!(
+            SeccompCompare::named("EQ", None).unwrap_err().to_string(),
+            "unknown comparison \"EQ\", expected one of eq, ne, ge, gt, le, lt, masked-eq"
+        );
+        assert_eq!(
+            SeccompCompareError::MaskMissing.to_string(),
+            "masked-eq needs a mask"
+        );
+        assert_eq!(
+            SeccompCompareError::MaskUnwanted.to_string(),
+            "only masked-eq takes a mask"
+        );
     }
 
     #[test]

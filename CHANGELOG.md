@@ -804,6 +804,12 @@ consumer upgrading can skip it.
   `unlimited`; a resource reads its `spelling`, the name a profile's
   `[rlimit]` table uses. They refuse with the new `ParseLimitError` and
   `ParseResourceError`.
+- `SeccompArgLen` implements `FromStr`, reading `dword` or `qword`, and
+  `SeccompCompare::named` gives the comparison a name and a mask make: `eq`,
+  `ne`, `ge`, `gt`, `le`, `lt`, or `masked-eq` with its mask, the names a
+  profile's condition uses. They refuse with the new `ParseSeccompArgLenError`
+  and `SeccompCompareError`, whose variants say whether the name was unknown,
+  `masked-eq` lacked a mask, or another comparison was given one.
 
 ### Changed
 

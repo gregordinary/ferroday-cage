@@ -41,7 +41,8 @@ pub use landlock::{
 };
 pub use report::SeccompReport;
 pub use seccomp::{
-    SeccompAction, SeccompArg, SeccompArgLen, SeccompCompare, SeccompPolicy, SeccompRules,
+    ParseSeccompArgLenError, SeccompAction, SeccompArg, SeccompArgLen, SeccompCompare,
+    SeccompCompareError, SeccompPolicy, SeccompRules,
 };
 
 use std::ffi::CString;
