@@ -407,6 +407,12 @@ consumer upgrading can skip it.
   members, zstd's skippable frames, xz's index and stream padding. A stream of
   those held an extraction for as long as its source lasted, outside the bound
   on what may follow an archive's end.
+- A layered build's host-side writes honour an overlay's opaque marker on a
+  directory the caller cannot read, as the overlay does. Such a directory was
+  taken for one that shows the base beneath it, so a write beneath it could
+  follow a link of the base's that the merged root does not hold. Where the
+  marker is there and another id's directory keeps its value from the caller,
+  the write is refused.
 
 ### Added
 

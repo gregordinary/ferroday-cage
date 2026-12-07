@@ -1157,10 +1157,7 @@ fn refuse_superseding_a_base_directory(
     match rustix::fs::statat(&parent.dir, leaf, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::Directory => return Ok(()),
         Ok(_) => {
-            let own =
-                crate::provision::containment::open_child_dir(&parent.dir, leaf, OFlags::RDONLY)
-                    .map_err(inspecting)?;
-            if containment::is_opaque(own.as_fd()).map_err(inspecting)? {
+            if containment::child_is_opaque(parent.dir.as_fd(), leaf).map_err(inspecting)? {
                 return Ok(());
             }
         }
@@ -3625,6 +3622,84 @@ mod layered_tests {
             rustix::fs::fgetxattr(&opened, "user.overlay.opaque", &mut value),
             Ok(1) if value[0] == b'y'
         )
+    }
+
+    #[test]
+    fn a_marker_on_a_directory_its_owner_cannot_read_decides_too() {
+        // The overlay reads the marker as the sandbox's root, whom the mode
+        // does not deny, so a directory a script made over one of the base's
+        // starts empty whatever mode the script gave it.
+        if !ferroday_cage_testkit::require::not_root(
+            "the test needs a caller other than root, whom a directory's mode does not bind",
+        ) {
+            return;
+        }
+        let scratch = Scratch::for_test("extract-layered", "unreadable-marker");
+        if !holds_user_xattrs(&scratch) {
+            return;
+        }
+        for (name, marked) in [("marked", true), ("unmarked", false)] {
+            let base = scratch.join(name).join("base");
+            let upper = scratch.join(name).join("upper");
+            for dir in ["srv/data", "opt", "etc"] {
+                fs::create_dir_all(base.join(dir)).unwrap();
+            }
+            symlink("/etc", base.join("srv/conf")).unwrap();
+            for dir in ["srv", "opt"] {
+                let dir = upper.join(dir);
+                fs::create_dir_all(&dir).unwrap();
+                if marked {
+                    rustix::fs::fsetxattr(
+                        fs::File::open(&dir).unwrap(),
+                        "user.overlay.opaque",
+                        b"y",
+                        rustix::fs::XattrFlags::empty(),
+                    )
+                    .unwrap();
+                }
+                fs::set_permissions(&dir, fs::Permissions::from_mode(0o311)).unwrap();
+            }
+
+            let mut tar = Tar::new();
+            tar.file("srv/data/new", 0o644, b"new")
+                .file("srv/conf/new", 0o644, b"new");
+            let extracted = extract_over(&upper, &base, &tar.finish());
+            let mode = |dir: &str| {
+                let stat = fs::symlink_metadata(upper.join(dir)).unwrap();
+                stat.permissions().mode() & 0o7777
+            };
+            extracted.unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(
+                mode("srv"),
+                0o311,
+                "{name}: the mode is the directory's own"
+            );
+            let conf = fs::symlink_metadata(upper.join("srv/conf")).unwrap();
+            assert_eq!(
+                conf.is_symlink(),
+                !marked,
+                "{name}: the base's link is carried only where it shows",
+            );
+            assert_eq!(
+                upper.join("etc/new").exists(),
+                !marked,
+                "{name}: and followed only there",
+            );
+
+            // An entry that is not a directory replaces the marked one, which
+            // hides the base's, and is refused over the base's own.
+            let mut tar = Tar::new();
+            tar.file("opt", 0o644, b"a file");
+            let replaced = extract_over(&upper, &base, &tar.finish());
+            match replaced {
+                Ok(_) => assert!(marked, "{name}"),
+                Err(crate::provision::ProvisionError::EntryRefused { .. }) => {
+                    assert!(!marked, "{name}");
+                    assert_eq!(mode("opt"), 0o311);
+                }
+                Err(err) => panic!("{name}: {err:?}"),
+            }
+        }
     }
 
     #[test]

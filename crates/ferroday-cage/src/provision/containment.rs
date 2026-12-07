@@ -447,7 +447,8 @@ pub(super) const OPAQUE: &CStr = c"user.overlay.opaque";
 /// The one answer to the question: the layered walk ([`copy_up`]), the Gentoo
 /// layer's reading of what an upper hides, and the launch's placeholder checks
 /// through [`Rooted::is_opaque`](super::rooted::Rooted::is_opaque) all ask it
-/// here.
+/// here. The layered walk asks it of a directory the caller cannot open for
+/// reading too, as far as that can be answered (`child_is_opaque`).
 pub(super) fn is_opaque(dir: BorrowedFd<'_>) -> Result<bool, Errno> {
     let mut value = [0u8; 1];
     match rustix::fs::fgetxattr(dir, OPAQUE, &mut value) {
@@ -458,7 +459,7 @@ pub(super) fn is_opaque(dir: BorrowedFd<'_>) -> Result<bool, Errno> {
 }
 
 #[cfg(feature = "tarball")]
-pub(super) use layered::{Reached, copy_up, mark_opaque, modified, owed};
+pub(super) use layered::{Reached, child_is_opaque, copy_up, mark_opaque, modified, owed};
 
 /// Whether an extended attribute is one the host holding a tree assigns, rather
 /// than one the tree carries.
@@ -499,12 +500,13 @@ pub(super) fn host_assigned_xattr(name: &[u8]) -> bool {
 mod layered {
     use std::collections::VecDeque;
     use std::ffi::{CStr, CString};
-    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
     use rustix::fs::{
         AtFlags, FileType, Mode, OFlags, ResolveFlags, Stat, Timespec, Timestamps, XattrFlags,
     };
     use rustix::io::Errno;
+    use rustix::process::Uid;
 
     use super::{
         MAX_FOLLOWS, Made, OPAQUE, host_assigned_xattr, is_opaque, is_whiteout, make_dir,
@@ -516,6 +518,84 @@ mod layered {
     /// The extended attributes that hold a POSIX access control list: one for
     /// the directory itself, and the default its new entries inherit.
     const ACLS: [&CStr; 2] = [xattr::ACCESS_ACL, xattr::DEFAULT_ACL];
+
+    /// Whether the directory `leaf` of an upper's directory `dir` is opaque
+    /// ([`is_opaque`]), whether or not the caller may read it.
+    ///
+    /// # Errors
+    ///
+    /// `EACCES` where the directory carries the marker's name and the caller
+    /// cannot come to read its value, which is another id's directory whose
+    /// mode denies the caller.
+    pub(in crate::provision) fn child_is_opaque(
+        dir: BorrowedFd<'_>,
+        leaf: &CStr,
+    ) -> Result<bool, Errno> {
+        let (opened, readable) = open_upper(dir, leaf)?;
+        upper_is_opaque(opened.as_fd(), readable)
+    }
+
+    /// Opens the upper's directory `leaf` of `dir`, for reading where the caller
+    /// may and as an anchor where it may not, and answers which.
+    fn open_upper(dir: BorrowedFd<'_>, leaf: &CStr) -> Result<(OwnedFd, bool), Errno> {
+        match open_child_dir(dir, leaf, OFlags::RDONLY) {
+            Err(Errno::ACCESS) => Ok((open_child_dir(dir, leaf, OFlags::PATH)?, false)),
+            opened => Ok((opened?, true)),
+        }
+    }
+
+    /// Whether the upper's directory `dir`, as [`open_upper`] opened it, is
+    /// opaque.
+    fn upper_is_opaque(dir: BorrowedFd<'_>, readable: bool) -> Result<bool, Errno> {
+        match readable {
+            true => is_opaque(dir),
+            false => unreadable_is_opaque(dir, rustix::process::geteuid()),
+        }
+    }
+
+    /// Whether the directory `dir`, which `caller` may not read, is opaque.
+    ///
+    /// The overlay reads the marker as whoever mounted it, the sandbox's root,
+    /// whom no mode denies, so it honours one on a directory whatever the
+    /// directory's mode. The names of a directory's attributes are listed to
+    /// anyone who reaches it, so one that does not carry the marker is known not
+    /// to. Its value is given only to who may read the directory. The owner may
+    /// come to: the directory is given its owner's read permission for as long
+    /// as that takes, as [`Rooted::overwrite`](crate::provision::rooted::Rooted)
+    /// gives a file its owner's write permission, and then its own mode back.
+    ///
+    /// Anyone else is answered with `EACCES`: taken for a marker or for none, the
+    /// walk would go where the overlay does not. So is an owner outside the
+    /// group of a set-group-ID directory, whose mode the kernel would not give
+    /// back whole.
+    pub(super) fn unreadable_is_opaque(dir: BorrowedFd<'_>, caller: Uid) -> Result<bool, Errno> {
+        // The descriptor's `proc` entry leads to the directory it holds, which
+        // is how one that cannot be opened for reading is asked.
+        let path = CString::new(format!("/proc/self/fd/{}", dir.as_raw_fd()))
+            .expect("a number holds no NUL");
+        if !xattr::lists(&path, OPAQUE).map_err(|_| Errno::ACCESS)? {
+            return Ok(false);
+        }
+        let stat = rustix::fs::fstat(dir)?;
+        let mode = Mode::from_raw_mode(stat.st_mode & 0o7777);
+        let in_group = stat.st_gid == rustix::process::getegid().as_raw();
+        if stat.st_uid != caller.as_raw() || (mode.contains(Mode::SGID) && !in_group) {
+            return Err(Errno::ACCESS);
+        }
+        // Every link on this path is the kernel's own, and what it leads to is
+        // the directory the caller holds open.
+        #[expect(clippy::disallowed_methods)]
+        let give = |mode| rustix::fs::chmod(&path, mode);
+        give(mode | Mode::RUSR)?;
+        let opaque = rustix::fs::open(
+            &path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .and_then(|dir| is_opaque(dir.as_fd()));
+        give(mode)?;
+        opaque
+    }
 
     /// Marks the directory `dir` opaque, so the overlay shows nothing of a lower
     /// layer beneath it.
@@ -540,8 +620,7 @@ mod layered {
     struct Level {
         /// The directory's name, empty for the anchor.
         name: Vec<u8>,
-        /// The upper's directory, read-only where it can be opened so, since an
-        /// opaque marker is read through it.
+        /// The upper's directory, read-only where it can be opened so.
         upper: OwnedFd,
         /// The lower layer's directory at the same path, where the overlay shows
         /// the lower through: absent beneath an opaque upper directory, a
@@ -572,7 +651,8 @@ mod layered {
     ///
     /// The walk honours the overlay's own markers. A whiteout in either layer is
     /// nothing, and one in the upper hides the lower beneath it too; an opaque
-    /// directory in the upper hides the lower beneath it. A whiteout in the upper
+    /// directory in the upper hides the lower beneath it, one the caller cannot
+    /// read included. A whiteout in the upper
     /// on the chain is replaced by an opaque directory, which is what the overlay
     /// itself makes when a directory is created over one: the name held nothing in
     /// the merged view, so the directory starts empty there. The lower's own
@@ -595,8 +675,11 @@ mod layered {
     /// # Errors
     ///
     /// `ENOTDIR` where the merged view holds something other than a directory at a
-    /// name on the chain, which no caller can create a directory beneath. Any
-    /// other failure is the errno of the call that made it.
+    /// name on the chain, which no caller can create a directory beneath.
+    /// `EACCES` where what the view holds beneath a directory of the upper cannot
+    /// be told, since the caller can neither read its opaque marker nor come to
+    /// ([`child_is_opaque`]). Any other failure is the errno of the call that
+    /// made it.
     pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
         upper: BorrowedFd<'_>,
         lower: BorrowedFd<'_>,
@@ -701,20 +784,20 @@ mod layered {
 
     /// The level for a directory the upper already holds at `leaf`.
     fn descend_upper(top: &Level, name: Vec<u8>, leaf: &CStr) -> Result<Level, Errno> {
-        // Read-only, so the opaque marker can be read through it; a directory its
-        // owner cannot read is still walked, and is read as carrying no marker,
-        // since nothing unprivileged can ask it for one.
-        let (upper, readable) = match open_child_dir(top.upper.as_fd(), leaf, OFlags::RDONLY) {
-            Err(Errno::ACCESS) => (
-                open_child_dir(top.upper.as_fd(), leaf, OFlags::PATH)?,
-                false,
-            ),
-            opened => (opened?, true),
-        };
-        let opaque = readable && is_opaque(upper.as_fd())?;
+        let (upper, readable) = open_upper(top.upper.as_fd(), leaf)?;
+        let opaque = || upper_is_opaque(upper.as_fd(), readable);
         let lower = match &top.lower {
-            Some(below) if !opaque => lower_dir(below.as_fd(), leaf)?,
-            _ => None,
+            Some(below) if readable => match opaque()? {
+                true => None,
+                false => lower_dir(below.as_fd(), leaf)?,
+            },
+            // One the caller cannot read is asked only where it may hide
+            // something, since it may not be there to answer.
+            Some(below) => match lower_dir(below.as_fd(), leaf)? {
+                Some(_) if opaque()? => None,
+                found => found,
+            },
+            None => None,
         };
         Ok(Level { name, upper, lower })
     }
@@ -1117,6 +1200,84 @@ mod tests {
 
     use super::*;
     use crate::scratch::Scratch;
+
+    #[test]
+    fn a_marker_another_owner_keeps_to_itself_is_not_guessed() {
+        // The owner alone can come to read the value. To anyone else the name
+        // is what there is, and a directory without it is known not to be
+        // marked.
+        use crate::provision::containment::layered::unreadable_is_opaque;
+
+        if !ferroday_cage_testkit::require::not_root(
+            "the test needs a caller other than root, whom a directory's mode does not bind",
+        ) {
+            return;
+        }
+        let scratch = Scratch::for_test("containment", "unreadable-marker");
+        if !ferroday_cage_testkit::require::OVERLAY.holds(
+            ferroday_cage_testkit::xattr::holds_user_attributes(&scratch),
+            "this filesystem holds no user. attributes",
+        ) {
+            return;
+        }
+        let caller = rustix::process::geteuid();
+        let other = rustix::process::Uid::from_raw(caller.as_raw() + 1);
+        for (name, value) in [("plain", None), ("x", Some(b"x")), ("opaque", Some(b"y"))] {
+            let path = scratch.join(name);
+            std::fs::create_dir(&path).unwrap();
+            if let Some(value) = value {
+                rustix::fs::setxattr(&path, OPAQUE, value, rustix::fs::XattrFlags::empty())
+                    .unwrap();
+            }
+            for mode in [0o311, 0o000] {
+                let mode_of = || {
+                    let stat = rustix::fs::stat(&path).unwrap();
+                    stat.st_mode & 0o7777
+                };
+                let dir = open_dir(
+                    rustix::fs::CWD,
+                    &[path.as_os_str().as_encoded_bytes()],
+                    OFlags::RDONLY,
+                    ResolveFlags::empty(),
+                )
+                .unwrap();
+                rustix::fs::fchmod(&dir, Mode::from_raw_mode(mode)).unwrap();
+                assert_eq!(
+                    open_dir(
+                        rustix::fs::CWD,
+                        &[path.as_os_str().as_encoded_bytes()],
+                        OFlags::RDONLY,
+                        ResolveFlags::empty(),
+                    )
+                    .err(),
+                    Some(Errno::ACCESS),
+                );
+                let held = open_dir(
+                    rustix::fs::CWD,
+                    &[path.as_os_str().as_encoded_bytes()],
+                    OFlags::PATH,
+                    ResolveFlags::empty(),
+                )
+                .unwrap();
+                assert_eq!(
+                    unreadable_is_opaque(held.as_fd(), caller),
+                    Ok(value == Some(b"y")),
+                    "{name} {mode:o}",
+                );
+                assert_eq!(mode_of(), mode, "{name}: the mode is given back");
+                assert_eq!(
+                    unreadable_is_opaque(held.as_fd(), other),
+                    match value {
+                        None => Ok(false),
+                        Some(_) => Err(Errno::ACCESS),
+                    },
+                    "{name} {mode:o}",
+                );
+                assert_eq!(mode_of(), mode, "{name}");
+                rustix::fs::fchmod(&dir, Mode::from_raw_mode(0o755)).unwrap();
+            }
+        }
+    }
 
     #[test]
     fn a_real_path_holds_no_link() {

@@ -148,6 +148,22 @@ pub(super) fn read_all(holder: Holder<'_>) -> Result<Named, Errno> {
     Ok(attributes)
 }
 
+/// Whether the entry `path` leads to, a link at it followed, lists the attribute
+/// `name`.
+///
+/// An entry's attributes are listed to a caller that may not read it, whose
+/// values are not given to one, so this answers where [`read_all`] fails.
+#[cfg(feature = "tarball")]
+pub(super) fn lists(path: &CStr, name: &CStr) -> Result<bool, Errno> {
+    let listing = read_sized(
+        || rustix::fs::listxattr_query(path),
+        |buffer| rustix::fs::listxattr(path, buffer),
+    )?;
+    Ok(listing
+        .split(|byte| *byte == 0)
+        .any(|listed| listed == name.to_bytes()))
+}
+
 /// The mode `mode` of the entry `fd` holds, cut back to its access control
 /// list's narrowing where it carries a list ([`narrowed`]).
 ///
