@@ -114,4 +114,19 @@ mod tests {
         assert_eq!(path.as_cstr(), c"/proc/self/fd/7");
         assert!(path.dropped());
     }
+
+    /// The terminator always has its byte: a push that would fill the buffer
+    /// to its last byte is dropped, and one that leaves that byte is kept.
+    #[test]
+    fn a_stack_buffer_keeps_its_last_byte_for_the_terminator() {
+        let mut fits = StackBuf::<8>::new();
+        fits.push(b"1234567");
+        assert_eq!(fits.as_cstr(), c"1234567");
+        assert!(!fits.dropped());
+
+        let mut fills = StackBuf::<8>::new();
+        fills.push(b"12345678");
+        assert_eq!(fills.as_cstr(), c"");
+        assert!(fills.dropped());
+    }
 }
