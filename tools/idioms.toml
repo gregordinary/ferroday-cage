@@ -538,14 +538,14 @@ direction, which *is* the loop, reaches for the answer."""
 name = "portage's database directory, spelled out"
 pattern = '"var/db/pkg"'
 answer = """\
-`provision::gentoo::DB_DIR`. The pair that must agree is the writer and the \
+`provision::gentoo::vdb::DB_DIR`. The pair that must agree is the writer and the \
 reader -- `vdb` registers an entry under this path and `installed` reads one \
 back -- and a spelling that moved in one alone would register packages where \
 the layer will not find them, so resolution would report a populated root as \
 empty and install every dependency it already had."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/gentoo.rs"
+path = "crates/ferroday-cage/src/provision/gentoo/vdb.rs"
 count = 1
 why = "The answer."
 

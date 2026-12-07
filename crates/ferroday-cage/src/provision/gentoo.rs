@@ -135,40 +135,6 @@ const DEFAULT_MAX_POINTER_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60)
 /// in the second.
 const MAX_METADATA_BYTES: u64 = 16 * 1024 * 1024;
 
-/// The most paths one binary package may ship.
-///
-/// Every one becomes a line of the database entry's `CONTENTS`, held in memory
-/// until the entry is written. The largest package Gentoo publishes ships tens
-/// of thousands; this is an order above that, and it bounds what a container
-/// whose length passed the index's `SIZE` can still make the merge spend.
-const MAX_CONTENTS_ENTRIES: usize = 1_000_000;
-
-/// Where portage keeps its database inside a root.
-///
-/// Here rather than in either half that names it, because the pair is what must
-/// agree: [`vdb`] writes an entry under this path and [`installed`] reads one
-/// back, and a spelling that moved in one alone would register packages where
-/// the layer will not find them — resolution would report a populated root as
-/// empty and install every dependency it already had.
-pub(super) const DB_DIR: &str = "var/db/pkg";
-
-/// The file inside a database entry holding the ordinal the package's merge
-/// was stamped with.
-///
-/// Here for the reason [`DB_DIR`] is: [`vdb`] writes it and [`installed`]
-/// reads it back, and the merge ordinal continues from the greatest one the
-/// entries record. A spelling that moved in one alone would have a merge
-/// reissue an ordinal an entry already carries.
-pub(super) const COUNTER_FILE: &str = "COUNTER";
-
-/// The file inside a database entry naming the MD5 of the binary package it was
-/// merged from, where it was merged from one.
-///
-/// Here for the reason [`COUNTER_FILE`] is: [`vdb`] writes it, and
-/// [`installed`] reads it back to tell which build a replayed plan finds the
-/// root already holding.
-pub(super) const BINPKGMD5_FILE: &str = "BINPKGMD5";
-
 /// The suffix of the cache a run downloads into when the caller named no
 /// directory of their own.
 const STAGE3_CACHE: &str = ".fcage-stage3";

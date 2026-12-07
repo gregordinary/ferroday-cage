@@ -682,7 +682,8 @@ mod tests {
         ARCH, BINHOST, binhost_url, container, gzipped, index_body, installing, plan_from,
         provisioner, registered, supplied_root, supply,
     };
-    use crate::provision::gentoo::{DB_DIR, DEFAULT_MIRROR, Silent};
+    use crate::provision::gentoo::vdb::DB_DIR;
+    use crate::provision::gentoo::{DEFAULT_MIRROR, Silent};
     use crate::provision::openpgp::fixture;
     use crate::scratch::Scratch;
 

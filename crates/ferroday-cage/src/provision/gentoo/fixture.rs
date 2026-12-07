@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use pgp::composed::SignedSecretKey;
 
-use super::{DB_DIR, DEFAULT_MAX_POINTER_AGE, DEFAULT_MIRROR, Gentoo, Plan, gpkg, index};
+use super::vdb::DB_DIR;
+use super::{DEFAULT_MAX_POINTER_AGE, DEFAULT_MIRROR, Gentoo, Plan, gpkg, index};
 use crate::provision::Fetch;
 use crate::provision::digest::{self, Algorithm};
 use crate::provision::fetch::fixture::Canned;

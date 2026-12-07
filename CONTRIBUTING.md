@@ -591,7 +591,7 @@ report name a package and its version bare.
 | Does a dpkg `Status` field mean the package is present and configured? | `provision::debian::bootstrap::is_configured` |
 | Read or rewrite the days a bootstrap's account tools recorded in `/etc/shadow` | `provision::shadow` |
 | Which id does a root's `/etc/passwd` or `/etc/group` give a name? | `provision::accounts::ids` |
-| Where does portage keep its database inside a root? | `provision::gentoo::DB_DIR` |
+| Where does portage keep its database inside a root? | `provision::gentoo::vdb::DB_DIR` |
 | What can a USE flag's name contain, and what does a candidate answer for one? | `provision::gentoo::atom::is_flag`, `atom::use_flag` |
 | What can a package's name and version contain, as an index, a plan, or a root's package database states them? | `provision::debian::index::is_package_name` and `debian::version::is_version`, `alpine::index::is_package_name` and ferrata's `Dialect::version` (read with `alpine::DIALECT`), `gentoo::atom::is_package` and `gentoo::version::parse`, which `gentoo::installed` holds a database entry's `category/name` and version to |
 | What can a release, a component, or an architecture contain? | `provision::coordinate::check` |
