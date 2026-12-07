@@ -40,10 +40,10 @@ impl<W: std::io::Write> Progress<W> {
     }
 
     /// Writes one line of progress.
-    fn line(&mut self, line: std::fmt::Arguments<'_>) -> Result<(), output::ReaderGone> {
+    fn line(&mut self, line: String) -> Result<(), output::ReaderGone> {
         match &self.events {
-            Some(events) => events.write(&Event::progress(line.to_string())),
-            None => output::say_to(&mut self.out, line),
+            Some(events) => events.write(&Event::progress(line)),
+            None => output::say_to(&mut self.out, format_args!("{line}")),
         }
     }
 
@@ -60,251 +60,24 @@ impl<W: std::io::Write> Progress<W> {
         }
     }
 
-    /// Reports one step through `write`, unless the reader has already gone.
-    fn report(&mut self, write: impl FnOnce(&mut Self) -> Result<(), output::ReaderGone>) {
+    /// Writes `step`, where an event reports one, unless the reader has
+    /// already gone.
+    fn report(&mut self, step: Option<Step<'_>>) {
         if self.gone {
             return;
         }
-        self.gone = write(self).is_err();
+        self.gone = match step {
+            Some(Step::Line(line)) => self.line(line),
+            Some(Step::Output(stream, bytes)) => self.output(stream, bytes),
+            None => Ok(()),
+        }
+        .is_err();
     }
 
     /// Whether the run should stop: once nothing reads what it reports, or
     /// once it is interrupted.
     fn stops(&self) -> bool {
         self.gone || self.interrupt.as_ref().is_some_and(Interrupt::requested)
-    }
-
-    /// Reports a Debian bootstrap's step.
-    fn debian(
-        &mut self,
-        event: &ferroday_cage::provision::debian::DebianEvent<'_>,
-    ) -> Result<(), output::ReaderGone> {
-        use ferroday_cage::provision::debian::DebianEvent;
-        match event {
-            DebianEvent::Fetching { url, .. } => self.line(format_args!("fcage: fetching {url}")),
-            DebianEvent::Index {
-                packages, skipped, ..
-            } => self.line(format_args!(
-                "fcage: the indexes offer {packages} packages{}",
-                match skipped {
-                    0 => String::new(),
-                    skipped => format!(", skipping {skipped} stanzas this layer cannot act on"),
-                },
-            )),
-            DebianEvent::Resolving => self.line(format_args!("fcage: resolving the package set")),
-            DebianEvent::Unsatisfiable {
-                requirement,
-                required_by,
-                reason,
-                ..
-            } => self.line(format_args!(
-                "fcage: {required_by} requires {requirement:?}, and {reason}"
-            )),
-            DebianEvent::Conflict {
-                relation,
-                stated_by,
-                stated_in_base,
-                against,
-                against_in_base,
-                ..
-            } => self.line(format_args!(
-                "fcage: {stated_by}{} states {relation:?}, and {}",
-                if *stated_in_base {
-                    ", which the base layer keeps,"
-                } else {
-                    ""
-                },
-                if *against_in_base {
-                    format!("the base layer keeps {against}")
-                } else {
-                    format!("the resolution selects {against} too")
-                },
-            )),
-            DebianEvent::Downloading {
-                package,
-                index,
-                total,
-                ..
-            } => self.line(format_args!(
-                "fcage: downloading {package} ({index}/{total})"
-            )),
-            DebianEvent::Extracting { package, .. } => {
-                self.line(format_args!("fcage: extracting {package}"))
-            }
-            // dpkg's own output passes straight through.
-            DebianEvent::CommandOutput { stream, bytes, .. } => self.output(*stream, bytes),
-            _ => Ok(()),
-        }
-    }
-
-    /// Reports an Alpine bootstrap's step, in the same shape as a Debian one's,
-    /// which is the point of
-    /// [`AlpineEvent`](ferroday_cage::provision::alpine::AlpineEvent) carrying
-    /// the same progress.
-    fn alpine(
-        &mut self,
-        event: &ferroday_cage::provision::alpine::AlpineEvent<'_>,
-    ) -> Result<(), output::ReaderGone> {
-        use ferroday_cage::provision::alpine::AlpineEvent;
-        match event {
-            AlpineEvent::Fetching { url, .. } => self.line(format_args!("fcage: fetching {url}")),
-            // Said only where the release's own `apk` may resolve otherwise.
-            AlpineEvent::Rules {
-                apk_tools,
-                measured_against,
-                measured: false,
-                ..
-            } => self.line(format_args!(
-                "fcage: {}, and the package set follows apk-tools {measured_against}'s rules",
-                match apk_tools {
-                    Some(version) => format!("the repositories offer apk-tools {version}"),
-                    None => "no repository offers apk-tools".to_string(),
-                },
-            )),
-            AlpineEvent::Resolving => self.line(format_args!("fcage: resolving the package set")),
-            AlpineEvent::Downloading {
-                package,
-                index,
-                total,
-                ..
-            } => self.line(format_args!(
-                "fcage: downloading {package} ({index}/{total})"
-            )),
-            AlpineEvent::Extracting { package, .. } => {
-                self.line(format_args!("fcage: extracting {package}"))
-            }
-            AlpineEvent::Script {
-                package, script, ..
-            } => self.line(format_args!("fcage: {package}: {script}")),
-            // An install script's own output passes straight through.
-            AlpineEvent::CommandOutput { stream, bytes, .. } => self.output(*stream, bytes),
-            _ => Ok(()),
-        }
-    }
-}
-
-impl<W: std::io::Write> Progress<W> {
-    /// Reports a Gentoo bootstrap's step, as the other layers do.
-    fn gentoo(
-        &mut self,
-        event: &ferroday_cage::provision::gentoo::GentooEvent<'_>,
-    ) -> Result<(), output::ReaderGone> {
-        use ferroday_cage::provision::gentoo::GentooEvent;
-        match event {
-            GentooEvent::Fetching { url, .. } => self.line(format_args!("fcage: fetching {url}")),
-            GentooEvent::Resolved { stage3, .. } => self.line(format_args!(
-                "fcage: resolved {} to build {} ({} bytes), vouched for by {}",
-                stage3.variant(),
-                stage3.build_id(),
-                stage3.size(),
-                stage3.certificate(),
-            )),
-            GentooEvent::Verifying { path, .. } => {
-                self.line(format_args!("fcage: verifying {}", path.display()))
-            }
-            GentooEvent::Extracting { path, .. } => {
-                self.line(format_args!("fcage: extracting {}", path.display()))
-            }
-            GentooEvent::Index {
-                builds,
-                skipped,
-                generated,
-                ..
-            } => self.line(format_args!(
-                "fcage: the binhost index names {builds} builds{}{}",
-                match skipped {
-                    0 => String::new(),
-                    skipped => format!(", {skipped} of which this layer cannot act on"),
-                },
-                generated.map_or_else(String::new, |at| format!(", generated at {at}")),
-            )),
-            GentooEvent::Database {
-                packages, skipped, ..
-            } => self.line(format_args!(
-                "fcage: the root's package database describes {packages} packages{}",
-                match skipped {
-                    0 => String::new(),
-                    skipped => format!(", skipping {skipped} entries that name no package"),
-                },
-            )),
-            GentooEvent::Planned {
-                packages, bytes, ..
-            } => self.line(format_args!(
-                "fcage: installing {packages} packages ({bytes} bytes)"
-            )),
-            GentooEvent::Merging {
-                package, version, ..
-            } => self.line(format_args!("fcage: merging {package}-{version}")),
-            GentooEvent::PhasesNotRun {
-                package,
-                version,
-                phases,
-                ..
-            } => self.line(format_args!(
-                "fcage: {package}-{version} defines pkg_{} which this install does not run",
-                phases.join(", pkg_"),
-            )),
-            GentooEvent::Replaced {
-                package,
-                version,
-                paths,
-                ..
-            } => self.line(format_args!(
-                "fcage: {package}-{version} replaced {} the root already held: {}",
-                match paths.len() {
-                    1 => "a path".to_string(),
-                    count => format!("{count} paths"),
-                },
-                paths.join(", "),
-            )),
-            GentooEvent::DependencyCycle { packages, .. } => self.line(format_args!(
-                "fcage: a runtime dependency cycle among {} was broken to order the merge",
-                packages.join(", "),
-            )),
-            // Reported before the run fails, so a caller fixing an install list
-            // sees every atom the binhost cannot answer rather than the first.
-            GentooEvent::Unsatisfiable {
-                atom,
-                wanted_by,
-                reason,
-                ..
-            } => self.line(format_args!(
-                "fcage: {wanted_by} requires {atom}, and no build {reason}"
-            )),
-            GentooEvent::Conflict {
-                atom,
-                stated_by,
-                blocks,
-                installed,
-                ..
-            } => self.line(format_args!(
-                "fcage: {stated_by} blocks {blocks} with {atom}, which {}",
-                if *installed {
-                    "the root already has"
-                } else {
-                    "this same resolution would install"
-                },
-            )),
-            GentooEvent::Occupied {
-                package,
-                slot,
-                held,
-                second,
-                installed,
-                atom,
-                wanted_by,
-                ..
-            } => self.line(format_args!(
-                "fcage: {wanted_by} requires {atom}, and {second} would occupy slot {slot:?} of \
-                 {package}, which {held} already takes {}",
-                if *installed {
-                    "in the root"
-                } else {
-                    "in this same resolution"
-                },
-            )),
-            _ => Ok(()),
-        }
     }
 }
 
@@ -318,7 +91,7 @@ impl<W: std::io::Write> ferroday_cage::provision::ProvisionObserver for Progress
 
 impl<W: std::io::Write> ferroday_cage::provision::debian::DebianObserver for Progress<W> {
     fn progress(&mut self, event: ferroday_cage::provision::debian::DebianEvent<'_>) {
-        self.report(|progress| progress.debian(&event));
+        self.report(debian(&event));
     }
 
     fn cancelled(&mut self) -> bool {
@@ -328,7 +101,7 @@ impl<W: std::io::Write> ferroday_cage::provision::debian::DebianObserver for Pro
 
 impl<W: std::io::Write> ferroday_cage::provision::alpine::AlpineObserver for Progress<W> {
     fn progress(&mut self, event: ferroday_cage::provision::alpine::AlpineEvent<'_>) {
-        self.report(|progress| progress.alpine(&event));
+        self.report(alpine(&event));
     }
 
     fn cancelled(&mut self) -> bool {
@@ -338,7 +111,7 @@ impl<W: std::io::Write> ferroday_cage::provision::alpine::AlpineObserver for Pro
 
 impl<W: std::io::Write> ferroday_cage::provision::gentoo::GentooObserver for Progress<W> {
     fn progress(&mut self, event: ferroday_cage::provision::gentoo::GentooEvent<'_>) {
-        self.report(|progress| progress.gentoo(&event));
+        self.report(gentoo(&event));
     }
 
     fn cancelled(&mut self) -> bool {
@@ -346,11 +119,275 @@ impl<W: std::io::Write> ferroday_cage::provision::gentoo::GentooObserver for Pro
     }
 }
 
+/// What a provisioning run reports of one step: a line of progress, or what a
+/// command the run started wrote, passed on as it wrote it.
+enum Step<'a> {
+    Line(String),
+    Output(ferroday_cage::provision::Stream, &'a [u8]),
+}
+
+/// The line each layer reports as it fetches a document.
+fn fetching(url: &str) -> Step<'static> {
+    Step::Line(format!("fcage: fetching {url}"))
+}
+
+/// The line the Debian and Alpine layers report as they resolve the package
+/// set.
+fn resolving() -> Step<'static> {
+    Step::Line("fcage: resolving the package set".to_string())
+}
+
+/// The line the Debian and Alpine layers report for each package they
+/// download: its name, and its place among the packages downloaded.
+fn downloading(package: &str, index: usize, total: usize) -> Step<'static> {
+    Step::Line(format!("fcage: downloading {package} ({index}/{total})"))
+}
+
+/// The line each layer reports as it extracts a package or an archive.
+fn extracting(what: impl std::fmt::Display) -> Step<'static> {
+    Step::Line(format!("fcage: extracting {what}"))
+}
+
+/// The step a Debian bootstrap's event reports, if it reports one.
+fn debian<'e>(event: &'e ferroday_cage::provision::debian::DebianEvent<'_>) -> Option<Step<'e>> {
+    use ferroday_cage::provision::debian::DebianEvent;
+    Some(match event {
+        DebianEvent::Fetching { url, .. } => fetching(url),
+        DebianEvent::Index {
+            packages, skipped, ..
+        } => Step::Line(format!(
+            "fcage: the indexes offer {packages} packages{}",
+            match skipped {
+                0 => String::new(),
+                skipped => format!(", skipping {skipped} stanzas this layer cannot act on"),
+            },
+        )),
+        DebianEvent::Resolving => resolving(),
+        DebianEvent::Unsatisfiable {
+            requirement,
+            required_by,
+            reason,
+            ..
+        } => Step::Line(format!(
+            "fcage: {required_by} requires {requirement:?}, and {reason}"
+        )),
+        DebianEvent::Conflict {
+            relation,
+            stated_by,
+            stated_in_base,
+            against,
+            against_in_base,
+            ..
+        } => Step::Line(format!(
+            "fcage: {stated_by}{} states {relation:?}, and {}",
+            if *stated_in_base {
+                ", which the base layer keeps,"
+            } else {
+                ""
+            },
+            if *against_in_base {
+                format!("the base layer keeps {against}")
+            } else {
+                format!("the resolution selects {against} too")
+            },
+        )),
+        DebianEvent::Downloading {
+            package,
+            index,
+            total,
+            ..
+        } => downloading(package, *index, *total),
+        DebianEvent::Extracting { package, .. } => extracting(package),
+        // dpkg's own output passes straight through.
+        DebianEvent::CommandOutput { stream, bytes, .. } => Step::Output(*stream, bytes),
+        _ => return None,
+    })
+}
+
+/// The step an Alpine bootstrap's event reports, in the same shape as a
+/// Debian one's, which is the point of
+/// [`AlpineEvent`](ferroday_cage::provision::alpine::AlpineEvent) carrying the
+/// same progress.
+fn alpine<'e>(event: &'e ferroday_cage::provision::alpine::AlpineEvent<'_>) -> Option<Step<'e>> {
+    use ferroday_cage::provision::alpine::AlpineEvent;
+    Some(match event {
+        AlpineEvent::Fetching { url, .. } => fetching(url),
+        // Said only where the release's own `apk` may resolve otherwise.
+        AlpineEvent::Rules {
+            apk_tools,
+            measured_against,
+            measured: false,
+            ..
+        } => Step::Line(format!(
+            "fcage: {}, and the package set follows apk-tools {measured_against}'s rules",
+            match apk_tools {
+                Some(version) => format!("the repositories offer apk-tools {version}"),
+                None => "no repository offers apk-tools".to_string(),
+            },
+        )),
+        AlpineEvent::Resolving => resolving(),
+        AlpineEvent::Downloading {
+            package,
+            index,
+            total,
+            ..
+        } => downloading(package, *index, *total),
+        AlpineEvent::Extracting { package, .. } => extracting(package),
+        AlpineEvent::Script {
+            package, script, ..
+        } => Step::Line(format!("fcage: {package}: {script}")),
+        // An install script's own output passes straight through.
+        AlpineEvent::CommandOutput { stream, bytes, .. } => Step::Output(*stream, bytes),
+        _ => return None,
+    })
+}
+
+/// The step a Gentoo bootstrap's event reports, as the other layers' do.
+fn gentoo<'e>(event: &'e ferroday_cage::provision::gentoo::GentooEvent<'_>) -> Option<Step<'e>> {
+    use ferroday_cage::provision::gentoo::GentooEvent;
+    Some(match event {
+        GentooEvent::Fetching { url, .. } => fetching(url),
+        GentooEvent::Resolved { stage3, .. } => Step::Line(format!(
+            "fcage: resolved {} to build {} ({} bytes), vouched for by {}",
+            stage3.variant(),
+            stage3.build_id(),
+            stage3.size(),
+            stage3.certificate(),
+        )),
+        GentooEvent::Verifying { path, .. } => {
+            Step::Line(format!("fcage: verifying {}", path.display()))
+        }
+        GentooEvent::Extracting { path, .. } => extracting(path.display()),
+        GentooEvent::Index {
+            builds,
+            skipped,
+            generated,
+            ..
+        } => Step::Line(format!(
+            "fcage: the binhost index names {builds} builds{}{}",
+            match skipped {
+                0 => String::new(),
+                skipped => format!(", {skipped} of which this layer cannot act on"),
+            },
+            generated.map_or_else(String::new, |at| format!(", generated at {at}")),
+        )),
+        GentooEvent::Database {
+            packages, skipped, ..
+        } => Step::Line(format!(
+            "fcage: the root's package database describes {packages} packages{}",
+            match skipped {
+                0 => String::new(),
+                skipped => format!(", skipping {skipped} entries that name no package"),
+            },
+        )),
+        GentooEvent::Planned {
+            packages, bytes, ..
+        } => Step::Line(format!(
+            "fcage: installing {packages} packages ({bytes} bytes)"
+        )),
+        GentooEvent::Merging {
+            package, version, ..
+        } => Step::Line(format!("fcage: merging {package}-{version}")),
+        GentooEvent::PhasesNotRun {
+            package,
+            version,
+            phases,
+            ..
+        } => Step::Line(format!(
+            "fcage: {package}-{version} defines pkg_{} which this install does not run",
+            phases.join(", pkg_"),
+        )),
+        GentooEvent::Replaced {
+            package,
+            version,
+            paths,
+            ..
+        } => Step::Line(format!(
+            "fcage: {package}-{version} replaced {} the root already held: {}",
+            match paths.len() {
+                1 => "a path".to_string(),
+                count => format!("{count} paths"),
+            },
+            paths.join(", "),
+        )),
+        GentooEvent::DependencyCycle { packages, .. } => Step::Line(format!(
+            "fcage: a runtime dependency cycle among {} was broken to order the merge",
+            packages.join(", "),
+        )),
+        // Reported before the run fails, so a caller fixing an install list
+        // sees every atom the binhost cannot answer rather than the first.
+        GentooEvent::Unsatisfiable {
+            atom,
+            wanted_by,
+            reason,
+            ..
+        } => Step::Line(format!(
+            "fcage: {wanted_by} requires {atom}, and no build {reason}"
+        )),
+        GentooEvent::Conflict {
+            atom,
+            stated_by,
+            blocks,
+            installed,
+            ..
+        } => Step::Line(format!(
+            "fcage: {stated_by} blocks {blocks} with {atom}, which {}",
+            if *installed {
+                "the root already has"
+            } else {
+                "this same resolution would install"
+            },
+        )),
+        GentooEvent::Occupied {
+            package,
+            slot,
+            held,
+            second,
+            installed,
+            atom,
+            wanted_by,
+            ..
+        } => Step::Line(format!(
+            "fcage: {wanted_by} requires {atom}, and {second} would occupy slot {slot:?} of \
+             {package}, which {held} already takes {}",
+            if *installed {
+                "in the root"
+            } else {
+                "in this same resolution"
+            },
+        )),
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use super::*;
+
+    #[test]
+    fn the_lines_more_than_one_layer_reports_are_written_as_given() {
+        let mut progress = Progress::new(Vec::new());
+        progress.report(Some(fetching(
+            "https://mirror.example/dists/trixie/InRelease",
+        )));
+        progress.report(Some(resolving()));
+        progress.report(Some(downloading("busybox", 2, 17)));
+        progress.report(Some(extracting("busybox")));
+        progress.report(Some(extracting(
+            std::path::Path::new("/cache/stage3.tar.xz").display(),
+        )));
+        progress.report(None);
+        assert_eq!(
+            String::from_utf8(progress.out).expect("text"),
+            "fcage: fetching https://mirror.example/dists/trixie/InRelease\n\
+             fcage: resolving the package set\n\
+             fcage: downloading busybox (2/17)\n\
+             fcage: extracting busybox\n\
+             fcage: extracting /cache/stage3.tar.xz\n",
+        );
+    }
 
     #[test]
     fn a_provisioning_run_whose_progress_reader_has_gone_stops() {
