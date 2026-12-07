@@ -336,6 +336,28 @@ fn an_argument_condition_spares_a_nonmatching_call() {
     );
 }
 
+/// The provenance record's no-new-privileges flag is the flag a restricted
+/// command runs with.
+#[test]
+fn the_record_s_no_new_privileges_is_the_command_s() {
+    if !common::require::seccomp() {
+        return;
+    }
+    let restriction = Restriction::builder()
+        .command("/bin/cat")
+        .arg("/proc/self/status")
+        .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+        .build()
+        .expect("a valid restriction configuration");
+    let output = restriction.output().expect("the restriction launches");
+    assert!(output.status.success());
+    let text = String::from_utf8_lossy(&output.stdout);
+    let set = common::status_field(&text, "NoNewPrivs")
+        .expect("the status reports the no-new-privileges flag")
+        == "1";
+    assert_eq!(restriction.resolved_inputs().no_new_privileges, set);
+}
+
 #[test]
 fn no_new_privileges_is_always_set() {
     if !common::require::seccomp() {

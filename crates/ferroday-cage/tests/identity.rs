@@ -22,7 +22,7 @@ mod common;
 
 use std::path::Path;
 
-use ferroday_cage::{Cage, Identity, Output, PresentedIdentity, Terminal};
+use ferroday_cage::{Cage, Identity, Network, Output, PresentedIdentity, Terminal};
 // Identity maps and the run-as identity are exercised only by the range-map
 // tests, all of which are gated on the `subid` delegate.
 #[cfg(feature = "subid")]
@@ -762,6 +762,72 @@ fn a_launch_without_a_run_as_identity_leaves_no_new_privileges_clear() {
     let stdout = stdout_of(&output);
     assert!(output.status.success(), "{stdout}");
     assert_eq!(fields(&stdout, "NoNewPrivs:"), ["0"], "{stdout}");
+}
+
+/// The provenance record's no-new-privileges flag is the flag the command
+/// runs with, for each setting that decides it: a sandbox on the host's
+/// network, which installs no filter, and on an isolated one, which installs
+/// the network filter; a presented identity; a run-as identity; and each
+/// hardening control alone.
+#[test]
+fn the_record_s_no_new_privileges_is_the_command_s() {
+    let Some(rootfs) = rootfs() else { return };
+    let base = || {
+        Cage::builder()
+            .rootfs(rootfs)
+            .command("/bin/sh")
+            .args(["-c", "grep '^NoNewPrivs' /proc/self/status"])
+    };
+    #[cfg_attr(
+        not(any(feature = "subid", feature = "hardening")),
+        expect(unused_mut, reason = "a build without either adds no case")
+    )]
+    let mut cases = vec![
+        ("the host's network", base().network(Network::Host)),
+        ("an isolated network", base().network(Network::Isolated)),
+        ("a presented identity", base().present_as(PRESENTED)),
+    ];
+    #[cfg(feature = "subid")]
+    if common::require::range_map() {
+        cases.push((
+            "a run-as identity",
+            base()
+                .identity_map(IdentityMap::Subordinate)
+                .run_as(Identity::new(250, 250)),
+        ));
+    }
+    #[cfg(feature = "hardening")]
+    {
+        use ferroday_cage::{FsAccess, SeccompPolicy, SeccompRules};
+        if common::require::seccomp() {
+            cases.push((
+                "a seccomp policy alone",
+                base().seccomp(SeccompPolicy::Rules(SeccompRules::curated())),
+            ));
+        }
+        if common::landlock() {
+            cases.push((
+                "a Landlock grant alone",
+                base().landlock_fs(FsAccess::READ | FsAccess::EXECUTE, "/"),
+            ));
+        }
+    }
+    for (case, builder) in cases {
+        let cage = builder.build().expect("the sandbox should build");
+        let output = run_script(&cage);
+        let stdout = stdout_of(&output);
+        assert!(output.status.success(), "{case}: {stdout}");
+        let set = match fields(&stdout, "NoNewPrivs:").as_slice() {
+            ["1"] => true,
+            ["0"] => false,
+            other => panic!("{case}: NoNewPrivs reads {other:?}"),
+        };
+        assert_eq!(
+            cage.resolved_inputs().no_new_privileges,
+            set,
+            "{case}: the record, then the command"
+        );
+    }
 }
 
 /// The securebits path, asserted through the command's own view: a kept
