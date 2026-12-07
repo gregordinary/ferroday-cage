@@ -298,7 +298,7 @@ const GENERIC_KEY_CALLS: KeyCalls = KeyCalls {
 };
 
 /// One instruction that takes no branch.
-const fn stmt(code: u16, k: u32) -> SockFilter {
+pub(crate) const fn stmt(code: u16, k: u32) -> SockFilter {
     SockFilter {
         code,
         jt: 0,
@@ -309,7 +309,7 @@ const fn stmt(code: u16, k: u32) -> SockFilter {
 
 /// One conditional jump: forward `jt` instructions when the test holds, `jf`
 /// when it does not, each counted from the instruction after this one.
-const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
+pub(crate) const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
     SockFilter { code, jt, jf, k }
 }
 

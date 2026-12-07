@@ -107,10 +107,14 @@ fn audit_arch(arch: seccompiler::TargetArch) -> u32 {
     }
 }
 
-/// The raw `SECCOMP_RET_*` value a BPF `ret` returns for `action`.
+/// The raw `SECCOMP_RET_*` value a BPF `ret` returns for `action`, in the
+/// encoding seccompiler itself uses, which the tests read the compiled
+/// programs' answers by.
 ///
-/// The fragments emitted ahead of seccompiler's program return an action
-/// directly, so they take the encoding seccompiler itself uses.
+/// The fragments emitted ahead of seccompiler's program answer through
+/// [`seccomp::ret_errno`], the launch's own encoding of an errno, which their
+/// tests hold to the same values.
+#[cfg(test)]
 fn ret_value(action: SeccompAction) -> u32 {
     u32::from(action.to_seccompiler())
 }
@@ -162,43 +166,15 @@ fn errno_prologue(arch: u32, errnos: &BTreeMap<i64, u16>) -> Vec<SockFilter> {
     let pairs = errnos.len();
     let past = u32::try_from(1 + 2 * pairs).unwrap_or(u32::MAX);
     let mut program = Vec::with_capacity(4 + 2 * pairs);
-    program.push(SockFilter {
-        code: bpf::LD_W_ABS,
-        jt: 0,
-        jf: 0,
-        k: bpf::OFF_ARCH,
-    });
-    program.push(SockFilter {
-        code: bpf::JMP_JEQ_K,
-        jt: 1,
-        jf: 0,
-        k: arch,
-    });
-    program.push(SockFilter {
-        code: bpf::JMP_JA,
-        jt: 0,
-        jf: 0,
-        k: past,
-    });
-    program.push(SockFilter {
-        code: bpf::LD_W_ABS,
-        jt: 0,
-        jf: 0,
-        k: bpf::OFF_NR,
-    });
+    program.extend([
+        seccomp::stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
+        seccomp::jump(bpf::JMP_JEQ_K, arch, 1, 0),
+        seccomp::stmt(bpf::JMP_JA, past),
+        seccomp::stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+    ]);
     for (&syscall, &errno) in errnos {
-        program.push(SockFilter {
-            code: bpf::JMP_JEQ_K,
-            jt: 0,
-            jf: 1,
-            k: syscall as u32,
-        });
-        program.push(SockFilter {
-            code: bpf::RET_K,
-            jt: 0,
-            jf: 0,
-            k: ret_value(SeccompAction::Errno(errno)),
-        });
+        program.push(seccomp::jump(bpf::JMP_JEQ_K, syscall as u32, 0, 1));
+        program.push(seccomp::stmt(bpf::RET_K, seccomp::ret_errno(errno)));
     }
     program
 }
@@ -234,38 +210,12 @@ fn errno_prologue(arch: u32, errnos: &BTreeMap<i64, u16>) -> Vec<SockFilter> {
 /// answers for the same numbers, so a program that probes for x32 reads it
 /// as absent, and nothing is let through whatever the policy says.
 fn x32_deny_prologue() -> [SockFilter; 5] {
-    let ret = ret_value(SeccompAction::Errno(ENOSYS));
     [
-        SockFilter {
-            code: bpf::LD_W_ABS,
-            jt: 0,
-            jf: 0,
-            k: bpf::OFF_ARCH,
-        },
-        SockFilter {
-            code: bpf::JMP_JEQ_K,
-            jt: 0,
-            jf: 3,
-            k: AUDIT_ARCH_X86_64,
-        },
-        SockFilter {
-            code: bpf::LD_W_ABS,
-            jt: 0,
-            jf: 0,
-            k: bpf::OFF_NR,
-        },
-        SockFilter {
-            code: bpf::JMP_JSET_K,
-            jt: 0,
-            jf: 1,
-            k: X32_SYSCALL_BIT,
-        },
-        SockFilter {
-            code: bpf::RET_K,
-            jt: 0,
-            jf: 0,
-            k: ret,
-        },
+        seccomp::stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
+        seccomp::jump(bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 0, 3),
+        seccomp::stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+        seccomp::jump(bpf::JMP_JSET_K, X32_SYSCALL_BIT, 0, 1),
+        seccomp::stmt(bpf::RET_K, seccomp::ret_errno(ENOSYS)),
     ]
 }
 
