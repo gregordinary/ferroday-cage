@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use crate::serde_text::serde_text;
+
 /// The identity the single-identity map presents the caller to the command as.
 ///
 /// Under [`IdentityMap::Single`] the sandbox holds one id, the caller, and the
@@ -121,37 +123,7 @@ impl std::str::FromStr for PresentedIdentity {
 /// The spelling of [`PresentedIdentity::Own`].
 const PRESENTED_OWN: &str = "own";
 
-/// A presented identity renders as its string form.
-#[cfg(feature = "serde")]
-impl serde::Serialize for PresentedIdentity {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-/// Accepts the string form a presented identity renders as.
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for PresentedIdentity {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_str(PresentedIdentityVisitor)
-    }
-}
-
-#[cfg(feature = "serde")]
-struct PresentedIdentityVisitor;
-
-#[cfg(feature = "serde")]
-impl serde::de::Visitor<'_> for PresentedIdentityVisitor {
-    type Value = PresentedIdentity;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{PRESENTED_OWN:?} or UID:GID")
-    }
-
-    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<PresentedIdentity, E> {
-        text.parse().map_err(E::custom)
-    }
-}
+serde_text!(PresentedIdentity, "{PRESENTED_OWN:?} or UID:GID");
 
 /// The error from parsing a [`PresentedIdentity`] that is neither `own` nor
 /// `UID:GID`.

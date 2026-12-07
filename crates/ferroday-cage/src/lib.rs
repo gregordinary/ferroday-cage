@@ -432,6 +432,7 @@ mod running;
 mod scratch;
 #[cfg(feature = "serde")]
 mod serde_os;
+mod serde_text;
 mod spec;
 mod status;
 mod terminal;

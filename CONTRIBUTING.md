@@ -738,6 +738,7 @@ report name a package and its version bare.
 | Declare what surrounds a layer's observer trait: a closure as an observer, a download's view of it, a run's, and the layer with a sink bound | `provision::observe::layer_observer!` |
 | Report a step over a wire, by number | `wire::wire_enum!` |
 | Declare an enum together with the roster of its own variants | `roster::roster_enum!` |
+| Write a value a profile holds as its text, and read it back, refusing a value of another type by naming its grammar | `serde_text::serde_text!`, over the type's `Display` and `FromStr`: `DestinationRule`, `PresentedIdentity`, and the access sets through `letter_set_text!`. A type the crate does not own takes a `#[serde(with = ..)]` module instead, as the network stack's `serde_cidr` does |
 | State a `poll` deadline | `poll::timeout` for a duration, `poll::until` for an instant, which is zero once the instant has passed |
 | Stop watching a channel a `poll` loop has finished with | leave it out of the polled slice, as the `poll` module states |
 | Stop watching a channel the running handle's readiness set holds | `running::Readiness::close`, which takes it out of the epoll set before closing it, since a fork's copy of the descriptor would keep the registration |

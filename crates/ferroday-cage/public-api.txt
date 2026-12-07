@@ -3038,7 +3038,7 @@ pub fn ferroday_cage::FsAccess::from_str(&str) -> core::result::Result<ferroday_
 impl serde_core::ser::Serialize for ferroday_cage::FsAccess
 pub fn ferroday_cage::FsAccess::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for ferroday_cage::FsAccess
-pub fn ferroday_cage::FsAccess::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<ferroday_cage::FsAccess, <D as serde_core::de::Deserializer>::Error>
+pub fn ferroday_cage::FsAccess::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for ferroday_cage::FsAccess
 impl core::marker::Send for ferroday_cage::FsAccess
 impl core::marker::Sync for ferroday_cage::FsAccess
@@ -3147,7 +3147,7 @@ pub fn ferroday_cage::NetAccess::from_str(&str) -> core::result::Result<ferroday
 impl serde_core::ser::Serialize for ferroday_cage::NetAccess
 pub fn ferroday_cage::NetAccess::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
 impl<'de> serde_core::de::Deserialize<'de> for ferroday_cage::NetAccess
-pub fn ferroday_cage::NetAccess::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<ferroday_cage::NetAccess, <D as serde_core::de::Deserializer>::Error>
+pub fn ferroday_cage::NetAccess::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 impl core::marker::Freeze for ferroday_cage::NetAccess
 impl core::marker::Send for ferroday_cage::NetAccess
 impl core::marker::Sync for ferroday_cage::NetAccess

@@ -12,6 +12,7 @@ use std::str::FromStr;
 
 use crate::mechanism::landlock::{fs_access, net_access, scope};
 use crate::roster::roster_enum;
+use crate::serde_text::serde_text;
 
 /// Declares the text side of a letter-set access type: its
 /// [`Display`](fmt::Display), its [`FromStr`], the parse error it produces, and
@@ -98,37 +99,10 @@ macro_rules! letter_set_text {
 
         impl std::error::Error for $error {}
 
-        #[cfg(feature = "serde")]
-        impl serde::Serialize for $set {
-            /// Serializes as the letter string, through [`Display`](fmt::Display).
-            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.collect_str(self)
-            }
-        }
-
-        #[cfg(feature = "serde")]
-        impl<'de> serde::Deserialize<'de> for $set {
-            /// Deserializes from the letter string, through [`FromStr`]; a
-            /// value of another type is refused naming the letters.
-            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<$set, D::Error> {
-                /// Reads the letter string.
-                struct Letters;
-
-                impl serde::de::Visitor<'_> for Letters {
-                    type Value = $set;
-
-                    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                        f.write_str(concat!("an access set: some combination of the letters ", $expected))
-                    }
-
-                    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<$set, E> {
-                        text.parse().map_err(E::custom)
-                    }
-                }
-
-                deserializer.deserialize_str(Letters)
-            }
-        }
+        serde_text!(
+            $set,
+            concat!("an access set: some combination of the letters ", $expected)
+        );
     };
 }
 

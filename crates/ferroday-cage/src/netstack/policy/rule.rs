@@ -8,6 +8,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use super::super::{dns, prefix};
+use crate::serde_text::serde_text;
 
 /// A transport the stack carries the guest's traffic over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -446,37 +447,10 @@ impl fmt::Display for DestinationRule {
     }
 }
 
-/// A rule renders as its text.
-#[cfg(feature = "serde")]
-impl serde::Serialize for DestinationRule {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(self)
-    }
-}
-
-/// Accepts the text a rule renders as.
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for DestinationRule {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_str(DestinationRuleVisitor)
-    }
-}
-
-#[cfg(feature = "serde")]
-struct DestinationRuleVisitor;
-
-#[cfg(feature = "serde")]
-impl serde::de::Visitor<'_> for DestinationRuleVisitor {
-    type Value = DestinationRule;
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a destination rule: an address, a network or a name, with optional ports")
-    }
-
-    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<DestinationRule, E> {
-        text.parse().map_err(E::custom)
-    }
-}
+serde_text!(
+    DestinationRule,
+    "a destination rule: an address, a network or a name, with optional ports"
+);
 
 /// The error from parsing a [`DestinationRule`] outside its grammar.
 #[derive(Debug, Clone, PartialEq, Eq)]
