@@ -1356,6 +1356,8 @@ consumer upgrading can skip it.
   the second went from under the packages needing it.
 - A base's `triggers` file naming one package by two spellings of its identity
   runs the package's trigger once over an Alpine increment, where it ran twice.
+- A Gentoo pointer is refused with `GentooError::Stale` where the system clock
+  is before the Unix epoch and so cannot judge its age. The bound was skipped.
 
 ### Internal
 

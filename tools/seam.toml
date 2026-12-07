@@ -372,7 +372,7 @@ why = "The publication lock `ensure` takes, which the Debian pool takes too, and
 [[reach]]
 item = "provision::now_epoch"
 code = 4
-tests = 10
+tests = 11
 cost = "move"
 why = "The clock a signature's or a release's freshness is judged against."
 

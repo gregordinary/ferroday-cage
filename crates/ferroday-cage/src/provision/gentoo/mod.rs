@@ -352,7 +352,8 @@ pub enum GentooError {
         /// it states none — which is refused rather than read as permission,
         /// since deleting a line would otherwise disable the check.
         published: Option<i64>,
-        /// How long ago that was, where it said.
+        /// How long ago that was, or `None` where the pointer does not say or
+        /// the system clock, before the Unix epoch, cannot.
         age: Option<Duration>,
         /// The bound it exceeded.
         limit: Duration,
@@ -575,7 +576,12 @@ impl fmt::Display for GentooError {
                     age.as_secs() / 86_400,
                     limit.as_secs() / 86_400,
                 ),
-                _ => write!(
+                (Some(published), None) => write!(
+                    f,
+                    "the pointer was regenerated at {published}, and the system clock is before \
+                     the Unix epoch, so its age cannot be judged",
+                ),
+                (None, _) => write!(
                     f,
                     "the pointer states no regeneration timestamp, which is the only bound on how \
                      old it may be; clear the bound with max_pointer_age to accept one anyway",
@@ -1370,11 +1376,12 @@ impl Gentoo {
         let suffix = self.url("latest-stage3.txt");
         let served = self.read_signed(&suffix, MAX_POINTER_BYTES, to)?;
         let pointer = Pointer::parse(&served.url, &served.body)?;
-        self.check_fresh(&pointer)?;
+        self.check_fresh(&pointer, super::now_epoch())?;
         Ok(pointer)
     }
 
-    /// Refuses a pointer older than the configured bound.
+    /// Refuses a pointer older than the configured bound at `now`, the system
+    /// clock's time where it has one ([`now_epoch`](super::now_epoch)).
     ///
     /// A pointer stating no timestamp is refused on the same terms rather than
     /// waved through: it is the only bound the layer has, so reading its absence
@@ -1382,9 +1389,10 @@ impl Gentoo {
     /// deleting a line. That is the reasoning the signature checks apply to a
     /// missing creation time, arrived at from the same direction.
     ///
-    /// When the clock cannot be read the bound is not applied, since a deadline
-    /// evaluated against an unreadable clock decides nothing.
-    fn check_fresh(&self, pointer: &Pointer) -> Result<(), GentooError> {
+    /// So is one whose age a clock before the epoch cannot judge, as the Debian
+    /// layer refuses a release it cannot date. A deadline that clock evaluates
+    /// decides nothing, and a bound that decides nothing is no bound.
+    fn check_fresh(&self, pointer: &Pointer, now: Option<i64>) -> Result<(), GentooError> {
         let Some(limit) = self.max_pointer_age else {
             return Ok(());
         };
@@ -1396,8 +1404,8 @@ impl Gentoo {
         let Some(published) = pointer.published() else {
             return Err(stale(None));
         };
-        let Some(now) = super::now_epoch() else {
-            return Ok(());
+        let Some(now) = now else {
+            return Err(stale(None));
         };
         let age = Duration::from_secs(now.saturating_sub(published).max(0) as u64);
         if age > limit {

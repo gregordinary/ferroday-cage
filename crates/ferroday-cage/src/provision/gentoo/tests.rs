@@ -475,6 +475,34 @@ fn a_pointer_stating_no_timestamp_is_refused_rather_than_waved_through() {
 }
 
 #[test]
+fn a_pointer_whose_age_the_clock_cannot_judge_is_refused() {
+    // A clock before the epoch answers no time at all, and a bound on an age
+    // that cannot be measured would admit a pointer of any age.
+    let key = fixture::signing_key("releng <releng@test.invalid>");
+    let now = crate::provision::now_epoch().expect("the clock is after the epoch");
+    let mut gentoo = provisioner(&key, Box::new(archive(&key, Some(now))));
+    let pointer = gentoo
+        .read_pointer(&mut Silent)
+        .expect("the pointer verifies");
+    gentoo
+        .check_fresh(&pointer, Some(now))
+        .expect("the pointer is current");
+    let err = gentoo
+        .check_fresh(&pointer, None)
+        .expect_err("an age that cannot be judged is refused");
+    assert!(
+        matches!(err, GentooError::Stale { published: Some(at), age: None, .. } if at == now),
+        "{err}",
+    );
+    assert!(err.to_string().contains("clock"), "{err}");
+
+    gentoo.max_pointer_age = None;
+    gentoo
+        .check_fresh(&pointer, None)
+        .expect("the bound is cleared");
+}
+
+#[test]
 fn a_document_signed_by_a_key_outside_the_keyring_is_refused() {
     // The keyring is the whole trust anchor, so a perfectly formed archive
     // signed by anyone else verifies nothing -- and the refusal is a
