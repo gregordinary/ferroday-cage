@@ -1122,13 +1122,7 @@ mod tests {
             std::fs::read(root.join("etc/apt/sources.list")).unwrap(),
             b"deb file:///pool x main\n",
         );
-        let mode = |path: &str| {
-            std::fs::symlink_metadata(root.join(path))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o7777
-        };
+        let mode = |path: &str| ferroday_cage_testkit::scratch::mode_of(root.join(path));
         assert_eq!(
             mode("etc/apt"),
             DIR_MODE,
@@ -1155,14 +1149,7 @@ mod tests {
         tree.create_dir_all(format!("usr/lib/a/{deep}")).unwrap();
         let reached = root.join("usr/lib/a").join(&deep);
         assert!(reached.is_dir());
-        assert_eq!(
-            std::fs::symlink_metadata(&reached)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o7777,
-            DIR_MODE
-        );
+        assert_eq!(ferroday_cage_testkit::scratch::mode_of(&reached), DIR_MODE);
 
         // Past what a path can name, nothing is made.
         let past = vec!["e"; 2100].join("/");
@@ -1206,13 +1193,7 @@ mod tests {
         written.expect("the write lands");
 
         let root = scratch.join("tree");
-        let mode = |path: &str| {
-            std::fs::symlink_metadata(root.join(path))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o7777
-        };
+        let mode = |path: &str| ferroday_cage_testkit::scratch::mode_of(root.join(path));
         assert_eq!(
             mode("srv"),
             0o555,

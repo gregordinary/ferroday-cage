@@ -790,6 +790,8 @@ report name a package and its version bare.
 | Read a field of the `status` record a command in a sandbox printed | `ferroday_cage_testkit::process::status_field` |
 | Encode a POSIX access control list, set or read an extended attribute, or ask whether a filesystem holds one, in a test | `ferroday_cage_testkit::xattr` |
 | Lay an overlay whiteout into an upper by hand in a test, or read one a run left | `ferroday_cage_testkit::overlay::whiteout`, `overlay::is_whiteout` |
+| What did a run leave in a directory, and with which permission bits, in a test? | `ferroday_cage_testkit::scratch::entries`, the names it holds, sorted, and `scratch::mode_of`, an entry's permission bits without following a link at it |
+| Write a tar archive for a test to read, a pax extended header among its members | `ferroday_cage_testkit::tar::Tar`, with `Tar::pax` for the header and `tar::pax_record` for each record it holds |
 | Compress a document whole with gzip, xz, LZMA or zstd in a test | `ferroday_cage_testkit::compress`, or an explicit level where a test asserts the size |
 | Hold a text a test renders of what the code does to the file that records it, or rewrite the file | `ferroday_cage_testkit::record::as_recorded`, which rewrites it under `FERRODAY_CAGE_BLESS` |
 

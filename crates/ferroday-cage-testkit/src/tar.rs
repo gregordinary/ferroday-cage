@@ -126,11 +126,16 @@ impl Tar {
         self.body(content)
     }
 
+    /// A pax extended header holding `records` for the entry after it: one
+    /// [`pax_record`], or several end to end.
+    pub fn pax(&mut self, records: &[u8]) -> &mut Tar {
+        self.header(b"pax-header", b'x', 0o644, records.len() as u64, 0, b"");
+        self.body(records)
+    }
+
     /// A pax extended header renaming the file after it to `path`.
     pub fn pax_file(&mut self, path: &str, content: &[u8]) -> &mut Tar {
-        let record = pax_record("path", path);
-        self.header(b"pax-header", b'x', 0o644, record.len() as u64, 0, b"");
-        self.body(&record);
+        self.pax(&pax_record("path", path));
         self.header(
             b"pax-placeholder",
             b'0',

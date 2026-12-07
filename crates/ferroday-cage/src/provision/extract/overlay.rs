@@ -354,6 +354,7 @@ mod tests {
 
     use super::*;
     use crate::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::mode_of;
 
     #[test]
     fn overlay_lays_files_and_dirs_and_preserves_modes() {
@@ -380,17 +381,8 @@ mod tests {
             fs::read(root.join("etc/depthcharge-tools/config")).unwrap(),
             b"board=x\n"
         );
-        let mode = fs::symlink_metadata(root.join("etc/depthcharge-tools/config"))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o7777;
+        let mode = mode_of(root.join("etc/depthcharge-tools/config"));
         assert_eq!(mode, 0o640, "the file mode is preserved");
-    }
-
-    /// The permission bits of `path`, without following a link at it.
-    fn mode_of(path: &Path) -> u32 {
-        fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
     }
 
     /// Gives every directory under `dir` its owner's write permission back, so
@@ -433,8 +425,8 @@ mod tests {
         let laid = overlay_tree(&root, &source, None);
         writable(&source);
         laid.expect("the overlay applies");
-        assert_eq!(mode_of(&root.join("store")), 0o555);
-        assert_eq!(mode_of(&root.join("store/locked")), 0o500);
+        assert_eq!(mode_of(root.join("store")), 0o555);
+        assert_eq!(mode_of(root.join("store/locked")), 0o500);
         fs::set_permissions(root.join("store/locked"), fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
             fs::read(root.join("store/locked/secret")).unwrap(),
@@ -468,7 +460,7 @@ mod tests {
         let laid = overlay_tree(&upper, &source, Some((&lower, &Ownership::default())));
         writable(&lower);
         laid.expect("the overlay applies");
-        assert_eq!(mode_of(&upper.join("srv")), 0o555);
+        assert_eq!(mode_of(upper.join("srv")), 0o555);
         assert_eq!(fs::read(upper.join("srv/conf")).unwrap(), b"setting\n");
         writable(&upper);
     }
@@ -508,7 +500,7 @@ mod tests {
         assert_eq!(mode_of(&secret), 0o660, "the source's mode shows the mask");
 
         overlay_tree(&root, &source, None).expect("the overlay applies");
-        assert_eq!(mode_of(&root.join("secret")), 0o600);
+        assert_eq!(mode_of(root.join("secret")), 0o600);
     }
 
     #[test]
@@ -552,9 +544,9 @@ mod tests {
 
         overlay_tree(&root, &source, None).expect("the overlay applies");
 
-        assert_eq!(mode_of(&root.join("etc")), 0o751);
+        assert_eq!(mode_of(root.join("etc")), 0o751);
         assert_eq!(fs::read(root.join("etc/motd")).unwrap(), b"hello\n");
-        assert_eq!(mode_of(&root.join("opt")), 0o711);
+        assert_eq!(mode_of(root.join("opt")), 0o711);
     }
 
     #[test]
@@ -574,7 +566,7 @@ mod tests {
         overlay_tree(&root, &source, None).expect("the overlay applies");
 
         assert!(fs::symlink_metadata(root.join("srv")).unwrap().is_dir());
-        assert_eq!(mode_of(&root.join("srv")), 0o751);
+        assert_eq!(mode_of(root.join("srv")), 0o751);
         assert_eq!(fs::read(root.join("srv/index")).unwrap(), b"served\n");
     }
 

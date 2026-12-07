@@ -86,6 +86,22 @@ pub fn entries(dir: &Path) -> Vec<String> {
     names
 }
 
+/// The permission bits of the entry at `path`, the set-id and sticky bits among
+/// them, without following a link at it: what a test asserts a run gave it.
+///
+/// # Panics
+///
+/// Where the entry cannot be read.
+pub fn mode_of(path: impl AsRef<Path>) -> u32 {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let path = path.as_ref();
+    std::fs::symlink_metadata(path)
+        .unwrap_or_else(|err| panic!("{} cannot be read: {err}", path.display()))
+        .mode()
+        & 0o7777
+}
+
 /// Removes a directory tree the way the library removes one, best effort.
 ///
 /// This is [`Remove`] under the single-identity map, declining the lock, which

@@ -251,13 +251,7 @@ fn a_run_applied_to_its_tree_leaves_the_tree_as_the_run_saw_it() {
         std::fs::read_link(tree.join("symlink")).unwrap(),
         Path::new("modify")
     );
-    let mode = |path: &str| {
-        std::fs::symlink_metadata(tree.join(path))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o7777
-    };
+    let mode = |path: &str| ferroday_cage_testkit::scratch::mode_of(tree.join(path));
     assert_eq!(mode("chmod"), 0o600);
     assert_eq!(mode("chmod-dir"), 0o700);
 

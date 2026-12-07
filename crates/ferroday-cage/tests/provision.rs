@@ -15,6 +15,7 @@ use common::{Tar, compress};
 use ferroday_cage::provision::{
     Provision, ProvisionError, ProvisionEvent, ProvisionObserver, Provisioned, Tarball, ensure,
 };
+use ferroday_cage_testkit::scratch::mode_of;
 
 /// The modification time every entry the named builders append carries, so a
 /// test reading one back has a time that is not the epoch.
@@ -66,10 +67,6 @@ fn provision_err_at(name: &str, archive: &[u8]) -> (ProvisionError, PathBuf) {
     (err, dest)
 }
 
-fn mode_of(path: &Path) -> u32 {
-    fs::symlink_metadata(path).unwrap().permissions().mode() & 0o7777
-}
-
 #[test]
 fn files_directories_and_modes_extract() {
     let mut tar = archive();
@@ -84,11 +81,11 @@ fn files_directories_and_modes_extract() {
         fs::read(rootfs.join("locked/data")).unwrap(),
         b"inside a read-only directory"
     );
-    assert_eq!(mode_of(&rootfs.join("locked")), 0o555);
-    assert_eq!(mode_of(&rootfs.join("locked/data")), 0o640);
+    assert_eq!(mode_of(rootfs.join("locked")), 0o555);
+    assert_eq!(mode_of(rootfs.join("locked/data")), 0o640);
     // The setuid bit survives; the implied bin/ directory defaults to 755.
-    assert_eq!(mode_of(&rootfs.join("bin/tool")), 0o4755);
-    assert_eq!(mode_of(&rootfs.join("bin")), 0o755);
+    assert_eq!(mode_of(rootfs.join("bin/tool")), 0o4755);
+    assert_eq!(mode_of(rootfs.join("bin")), 0o755);
     assert_eq!(fs::read(rootfs.join("empty")).unwrap(), b"");
     // The ./ entry describes the rootfs directory itself.
     assert_eq!(mode_of(&rootfs), 0o711);
@@ -207,7 +204,7 @@ fn fifos_extract_and_devices_skip() {
             .file_type()
             .is_fifo()
     );
-    assert_eq!(mode_of(&rootfs.join("pipe")), 0o666);
+    assert_eq!(mode_of(rootfs.join("pipe")), 0o666);
     // The /dev directory extracts; the node inside it does not.
     assert!(rootfs.join("dev").is_dir());
     assert!(!rootfs.join("dev/console").exists());
@@ -237,7 +234,7 @@ fn later_entries_replace_earlier_ones() {
     let rootfs = provision("extract-replace", &tar.finish());
 
     assert_eq!(fs::read(rootfs.join("x")).unwrap(), b"new");
-    assert_eq!(mode_of(&rootfs.join("x")), 0o600);
+    assert_eq!(mode_of(rootfs.join("x")), 0o600);
     assert!(
         !fs::symlink_metadata(rootfs.join("y"))
             .unwrap()
@@ -289,7 +286,7 @@ fn deferred_directory_metadata_does_not_follow_a_replacing_symlink() {
             .file_type()
             .is_symlink()
     );
-    assert_eq!(mode_of(&rootfs.join("target")), 0o755);
+    assert_eq!(mode_of(rootfs.join("target")), 0o755);
     assert_eq!(fs::read(rootfs.join("target/keep")).unwrap(), b"untouched");
 }
 
@@ -676,10 +673,7 @@ fn a_malformed_archive_is_not_reported_as_an_escape_attempt() {
     // extraction, by the reader, as the malformed archive it is.
     let record = ferroday_cage_testkit::tar::pax_record("linkpath", "a\0b");
     let mut nul_target = archive();
-    nul_target
-        .header(b"pax-header", b'x', 0o644, record.len() as u64, 0, b"")
-        .body(&record)
-        .symlink("link", "placeholder");
+    nul_target.pax(&record).symlink("link", "placeholder");
     let err = provision_err("malformed-nul-symlink", &nul_target.finish());
     assert!(matches!(err, ProvisionError::Archive { .. }), "{err}");
     assert!(err.to_string().contains("holds a NUL byte"), "{err}");
@@ -1009,17 +1003,9 @@ fn pax_sparse_members_extract_in_every_format() {
             .flat_map(|(key, value)| ferroday_cage_testkit::tar::pax_record(key, value))
             .collect();
         let mut tar = archive();
-        tar.header(
-            b"./PaxHeaders/holes",
-            b'x',
-            0o644,
-            records.len() as u64,
-            0,
-            b"",
-        )
-        .body(&records)
-        .header(stored_name, b'0', 0o644, data.len() as u64, MTIME, b"")
-        .body(data);
+        tar.pax(&records)
+            .header(stored_name, b'0', 0o644, data.len() as u64, MTIME, b"")
+            .body(data);
         let rootfs = provision(&format!("extract-pax-sparse-{format}"), &tar.finish());
         let file = fs::read(rootfs.join("holes")).unwrap();
         assert_eq!(file.len(), 10_485_760, "format {format}");
@@ -1043,8 +1029,7 @@ fn pax_overflowing_sizes_are_rejected() {
     // malformed archive rather than overflow.
     let record = ferroday_cage_testkit::tar::pax_record("size", u64::MAX.to_string());
     let mut tar = archive();
-    tar.header(b"pax-header", b'x', 0o644, record.len() as u64, 0, b"");
-    tar.body(&record);
+    tar.pax(&record);
     tar.header(b"victim", b'0', 0o644, 0, 0, b"");
     let err = provision_err("attack-pax-size", &tar.finish());
     assert!(matches!(err, ProvisionError::Archive { .. }), "{err}");
@@ -1278,7 +1263,7 @@ fn a_directory_named_through_a_link_is_finished_before_those_above_it() {
         .symlink("s", "a/b/c")
         .dir("s/d", 0o750);
     let dest = provision("deferred-through-a-link", &tar.finish());
-    assert_eq!(mode_of(&dest.join("a/b/c")), 0o600);
+    assert_eq!(mode_of(dest.join("a/b/c")), 0o600);
     open_up(&dest);
     let made = fs::symlink_metadata(dest.join("a/b/c/d")).unwrap();
     assert_eq!(made.mtime(), MTIME as i64, "the entry's time was applied");
@@ -1294,8 +1279,8 @@ fn a_directory_named_through_a_link_is_finished_before_those_above_it() {
         .symlink("x/y/z/s", "/a")
         .dir("x/y/z/s/d", 0o750);
     let dest = provision("deferred-past-a-link", &tar.finish());
-    assert_eq!(mode_of(&dest.join("x/y/z")), 0o000);
-    assert_eq!(mode_of(&dest.join("a/d")), 0o750);
+    assert_eq!(mode_of(dest.join("x/y/z")), 0o000);
+    assert_eq!(mode_of(dest.join("a/d")), 0o750);
     open_up(&dest);
     common::force_remove_dir_all(dest.parent().unwrap());
 }

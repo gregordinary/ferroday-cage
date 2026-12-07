@@ -292,9 +292,7 @@ fn an_apk_file_checksum_record_is_held_to_its_form_on_every_entry() {
     let segment = |name: &[u8], typeflag: u8, value: &[u8]| {
         let record = ferroday_cage_testkit::tar::pax_record(b"APK-TOOLS.checksum.SHA1", value);
         let mut tar = ferroday_cage_testkit::tar::Tar::new();
-        tar.header(b"PaxHeader/entry", b'x', 0o644, record.len() as u64, 0, b"")
-            .body(&record)
-            .header(name, typeflag, 0o755, 0, 0, b"");
+        tar.pax(&record).header(name, typeflag, 0o755, 0, 0, b"");
         tar.finish()
     };
     let hex = b"000102030405060708090a0b0c0d0e0f10111213";
@@ -443,9 +441,7 @@ fn package_of(name: &str, extra: &str, entries: &[(&str, Ships)]) -> Vec<u8> {
                     b"APK-TOOLS.checksum.SHA1",
                     &digest.as_bytes()[..40],
                 );
-                tree.header(b"PaxHeader/entry", b'x', 0o644, record.len() as u64, 0, b"")
-                    .body(&record)
-                    .file(path, *mode, contents)
+                tree.pax(&record).file(path, *mode, contents)
             }
         };
     }

@@ -1145,13 +1145,7 @@ fn a_copy_preserves_modes_and_structure() {
         .run()
         .expect("the copy succeeds");
 
-    let mode = |path: &Path| {
-        std::fs::symlink_metadata(path)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o7777
-    };
+    let mode = |path: &Path| ferroday_cage_testkit::scratch::mode_of(path);
     assert_eq!(mode(&rootfs.join("locked")), 0o555);
     assert_eq!(mode(&rootfs.join("script")), 0o755);
     assert_eq!(
@@ -1993,14 +1987,7 @@ fn an_exported_shared_setgid_directory_with_a_list_provisions_again() {
     let landed = dest.join("shared");
     assert_eq!(xattr::get(&landed, xattr::ACCESS_ACL), Some(list.clone()));
     assert_eq!(xattr::get(&landed, xattr::DEFAULT_ACL), Some(list));
-    assert_eq!(
-        std::fs::symlink_metadata(&landed)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o7777,
-        0o2775,
-    );
+    assert_eq!(ferroday_cage_testkit::scratch::mode_of(&landed), 0o2775,);
     assert_eq!(
         std::fs::read(landed.join("notes")).unwrap(),
         b"for the group\n"

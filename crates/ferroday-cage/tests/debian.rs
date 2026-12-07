@@ -82,11 +82,7 @@ fn hermetic_extract_only_bootstrap() {
     // extracted, and the merged-usr symlink is in place.
     assert!(rootfs.join("usr/lib/libdep.so").is_file());
     assert!(rootfs.join("bin").is_symlink());
-    let mode = std::fs::symlink_metadata(rootfs.join("usr/sbin/helper"))
-        .unwrap()
-        .permissions()
-        .mode()
-        & 0o7777;
+    let mode = ferroday_cage_testkit::scratch::mode_of(rootfs.join("usr/sbin/helper"));
     assert_eq!(mode, 0o2755, "the setgid bit is preserved");
 }
 

@@ -99,8 +99,7 @@ fn a_lists_names_are_the_accounts_of_the_trees_the_extraction_holds() {
         ]
         .concat();
         let mut tar = Tar::new();
-        tar.header(b"pax", b'x', 0o644, records.len() as u64, 0, b"")
-            .body(&records);
+        tar.pax(&records);
         tar.file("named", 0o660, b"x");
 
         let mut extraction = Extraction::new(&upper).unwrap().over(Some(&base)).unwrap();

@@ -633,7 +633,7 @@ mod prefix_tests {
                 .expect("the extraction finalizes");
 
             assert_eq!(
-                fs::symlink_metadata(&*root).unwrap().permissions().mode() & 0o7777,
+                ferroday_cage_testkit::scratch::mode_of(&*root),
                 0o755,
                 "{wrapper}: the wrapper's own mode must not reach the extraction root",
             );
@@ -908,8 +908,7 @@ mod data_tests {
 // Which metadata a directory reached by more than one spelling ends with.
 #[cfg(test)]
 mod alias_tests {
-    use std::os::unix::fs::PermissionsExt;
-
+    use ferroday_cage_testkit::scratch::mode_of;
     use ferroday_cage_testkit::tar::Tar;
 
     use super::{ListDisagreement, Placement, TarReader, extract_archive};
@@ -928,14 +927,6 @@ mod alias_tests {
         root
     }
 
-    fn mode_of(path: &std::path::Path) -> u32 {
-        std::fs::symlink_metadata(path)
-            .expect("the directory is there")
-            .permissions()
-            .mode()
-            & 0o7777
-    }
-
     #[test]
     fn a_directory_implied_through_an_alias_keeps_the_mode_an_entry_states() {
         // `lib/private` is made for the file beneath it, through the link, and
@@ -949,7 +940,7 @@ mod alias_tests {
             .file("lib/private/key", 0o600, b"secret")
             .dir("usr/lib/private/", 0o700);
         let root = extracted(&tar, "alias-implied");
-        assert_eq!(mode_of(&root.join("usr/lib/private")), 0o700);
+        assert_eq!(mode_of(root.join("usr/lib/private")), 0o700);
     }
 
     #[test]
@@ -963,7 +954,7 @@ mod alias_tests {
                 .dir("x/d/", 0o700)
                 .dir("y/d/", 0o750);
             let root = extracted(&tar, &format!("alias-last-{run}"));
-            assert_eq!(mode_of(&root.join("x/d")), 0o750, "run {run}");
+            assert_eq!(mode_of(root.join("x/d")), 0o750, "run {run}");
         }
     }
 
@@ -978,7 +969,7 @@ mod alias_tests {
             .file("d/f", 0o644, b"beneath");
         let root = extracted(&tar, "dir-replaces-file");
         assert!(std::fs::symlink_metadata(root.join("d")).unwrap().is_dir());
-        assert_eq!(mode_of(&root.join("d")), 0o751);
+        assert_eq!(mode_of(root.join("d")), 0o751);
         assert_eq!(std::fs::read(root.join("d/f")).unwrap(), b"beneath");
     }
 }
@@ -1031,9 +1022,9 @@ mod naming_tests {
 mod list_tests {
     use super::{ListDisagreement, Placement, ProvisionError, TarReader, extract_archive};
     use crate::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::mode_of;
     use ferroday_cage_testkit::tar::{Tar, pax_record};
     use ferrotape::Level;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
     use ferroday_cage_testkit::xattr::{self, NO_ID as NONE, acl};
@@ -1073,20 +1064,6 @@ mod list_tests {
         ])
     }
 
-    /// Appends a pax header carrying `records` for the entry after it.
-    fn pax(tar: &mut Tar, records: &[u8]) {
-        tar.header(b"pax", b'x', 0o644, records.len() as u64, 0, b"")
-            .body(records);
-    }
-
-    fn mode_of(path: &Path) -> u32 {
-        std::fs::symlink_metadata(path)
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o7777
-    }
-
     #[test]
     fn a_list_whose_mask_the_mode_does_not_show_gives_the_group_its_mask() {
         // A file, a named pipe and a directory are each given their mode
@@ -1103,14 +1080,14 @@ mod list_tests {
         }
         let mut tar = Tar::new();
         let list = pax_record(b"SCHILY.xattr.system.posix_acl_access", masked(0));
-        pax(&mut tar, &list);
+        tar.pax(&list);
         tar.file("file", 0o640, b"listed\n");
-        pax(&mut tar, &list);
+        tar.pax(&list);
         tar.fifo("pipe", 0o640);
-        pax(
-            &mut tar,
-            &pax_record(b"SCHILY.xattr.system.posix_acl_access", masked_dir(0)),
-        );
+        tar.pax(&pax_record(
+            b"SCHILY.xattr.system.posix_acl_access",
+            masked_dir(0),
+        ));
         tar.dir("dir", 0o750);
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
@@ -1121,9 +1098,9 @@ mod list_tests {
         )
         .expect("the archive extracts");
 
-        assert_eq!(mode_of(&root.join("file")), 0o660);
-        assert_eq!(mode_of(&root.join("pipe")), 0o660);
-        assert_eq!(mode_of(&root.join("dir")), 0o770);
+        assert_eq!(mode_of(root.join("file")), 0o660);
+        assert_eq!(mode_of(root.join("pipe")), 0o660);
+        assert_eq!(mode_of(root.join("dir")), 0o770);
     }
 
     #[test]
@@ -1141,20 +1118,19 @@ mod list_tests {
         }
         let caller = rustix::process::geteuid().as_raw();
         let mut tar = Tar::new();
-        pax(
-            &mut tar,
-            &pax_record(b"SCHILY.xattr.system.posix_acl_access", masked(0)),
-        );
+        tar.pax(&pax_record(
+            b"SCHILY.xattr.system.posix_acl_access",
+            masked(0),
+        ));
         tar.file("shared", 0o660, b"for root\n");
-        pax(
-            &mut tar,
-            &pax_record(b"SCHILY.xattr.system.posix_acl_access", masked(4242)),
-        );
+        tar.pax(&pax_record(
+            b"SCHILY.xattr.system.posix_acl_access",
+            masked(4242),
+        ));
         tar.file("unmapped", 0o4660, b"for someone else\n");
         // A directory's default list waits for the deferred pass, so the file
         // extracted beneath it inherits none.
-        pax(
-            &mut tar,
+        tar.pax(
             &[
                 pax_record(b"SCHILY.xattr.system.posix_acl_access", masked_dir(0)),
                 pax_record(b"SCHILY.xattr.system.posix_acl_default", masked_dir(0)),
@@ -1175,13 +1151,13 @@ mod list_tests {
             xattr::get(&root.join("shared"), "system.posix_acl_access"),
             Some(masked(caller)),
         );
-        assert_eq!(mode_of(&root.join("shared")), 0o660);
+        assert_eq!(mode_of(root.join("shared")), 0o660);
 
         assert_eq!(
             xattr::get(&root.join("unmapped"), "system.posix_acl_access"),
             Some(unnamed()),
         );
-        assert_eq!(mode_of(&root.join("unmapped")), 0o4660);
+        assert_eq!(mode_of(root.join("unmapped")), 0o4660);
 
         for name in ["system.posix_acl_access", "system.posix_acl_default"] {
             assert_eq!(
@@ -1194,17 +1170,17 @@ mod list_tests {
             xattr::get(&root.join("dir/inside"), "system.posix_acl_access"),
             None
         );
-        assert_eq!(mode_of(&root.join("dir/inside")), 0o644);
+        assert_eq!(mode_of(root.join("dir/inside")), 0o644);
     }
 
     #[test]
     fn a_list_the_kernel_would_not_store_refuses_its_entry() {
         let root = Scratch::for_test("extract", "malformed-list");
         let mut tar = Tar::new();
-        pax(
-            &mut tar,
-            &pax_record(b"SCHILY.xattr.system.posix_acl_access", b"not a list"),
-        );
+        tar.pax(&pax_record(
+            b"SCHILY.xattr.system.posix_acl_access",
+            b"not a list",
+        ));
         tar.file("file", 0o640, b"x");
         let err = extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
@@ -1225,10 +1201,10 @@ mod list_tests {
         let root = Scratch::for_test("extract", "shuffled-list");
         let mut tar = Tar::new();
         let shuffled = acl(&[(0x01, 6, NONE), (0x20, 0, NONE), (0x04, 4, NONE)]);
-        pax(
-            &mut tar,
-            &pax_record(b"SCHILY.xattr.system.posix_acl_access", &shuffled),
-        );
+        tar.pax(&pax_record(
+            b"SCHILY.xattr.system.posix_acl_access",
+            &shuffled,
+        ));
         tar.file("file", 0o640, b"x");
         match extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
@@ -1265,23 +1241,17 @@ mod list_tests {
         tar.dir("etc", 0o755)
             .file("etc/passwd", 0o644, b"admin:x:0:0::/root:/bin/sh\n")
             .file("etc/group", 0o644, b"admin:x:0:\ndomain users:x:0:\n");
-        pax(&mut tar, &pax_record(b"SCHILY.acl.access", text("0")));
+        tar.pax(&pax_record(b"SCHILY.acl.access", text("0")));
         tar.file("by-id", 0o660, b"x");
-        pax(&mut tar, &pax_record(b"SCHILY.acl.access", text("admin")));
+        tar.pax(&pax_record(b"SCHILY.acl.access", text("admin")));
         tar.file("by-name", 0o660, b"x");
-        pax(
-            &mut tar,
-            &pax_record(b"SCHILY.acl.access", text("stranger")),
-        );
+        tar.pax(&pax_record(b"SCHILY.acl.access", text("stranger")));
         tar.file("unanswered", 0o4660, b"x");
         // A name GNU tar writes escaped, as libacl writes it.
-        pax(
-            &mut tar,
-            &pax_record(
-                b"SCHILY.acl.access",
-                b"user::rw-\ngroup::---\ngroup:domain\\040users:rw-\nmask::rw-\nother::---\n",
-            ),
-        );
+        tar.pax(&pax_record(
+            b"SCHILY.acl.access",
+            b"user::rw-\ngroup::---\ngroup:domain\\040users:rw-\nmask::rw-\nother::---\n",
+        ));
         tar.file("escaped", 0o660, b"x");
         // Read as a `Tarball` reads a caller's archive, which keeps setuid
         // beside a list, as GNU tar extracts it.
@@ -1305,7 +1275,7 @@ mod list_tests {
             xattr::get(&root.join("unanswered"), "system.posix_acl_access"),
             Some(unnamed()),
         );
-        assert_eq!(mode_of(&root.join("unanswered")), 0o4660);
+        assert_eq!(mode_of(root.join("unanswered")), 0o4660);
         let caller_group = rustix::process::getegid().as_raw();
         assert_eq!(
             xattr::get(&root.join("escaped"), "system.posix_acl_access"),
@@ -1333,13 +1303,10 @@ mod list_tests {
         }
         let archive = || {
             let mut tar = Tar::new();
-            pax(
-                &mut tar,
-                &pax_record(
-                    b"SCHILY.acl.access",
-                    b"user::rw-\ngroup::r--\nmask::rw-\nother::---\n",
-                ),
-            );
+            tar.pax(&pax_record(
+                b"SCHILY.acl.access",
+                b"user::rw-\ngroup::r--\nmask::rw-\nother::---\n",
+            ));
             tar.file("f", 0o604, b"x");
             tar.finish()
         };
@@ -1398,14 +1365,14 @@ mod list_tests {
         tar.dir("etc", 0o755)
             .file("etc/passwd", 0o644, b"admin:x:0:0::/root:/bin/sh\n")
             .file("etc/group", 0o644, b"admin:x:0:\n");
-        pax(&mut tar, &pax_record(b"SCHILY.acl.access", text("late")));
+        tar.pax(&pax_record(b"SCHILY.acl.access", text("late")));
         tar.file("before", 0o660, b"x");
         tar.file(
             "etc/passwd",
             0o644,
             b"admin:x:0:0::/root:/bin/sh\nlate:x:0:0::/:/bin/sh\n",
         );
-        pax(&mut tar, &pax_record(b"SCHILY.acl.access", text("late")));
+        tar.pax(&pax_record(b"SCHILY.acl.access", text("late")));
         tar.file("after", 0o660, b"x");
         extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
@@ -1435,10 +1402,10 @@ mod list_tests {
         let root = Scratch::for_test("extract", "special-bits-beside-a-list");
         for mode in [0o4755, 0o2775, 0o1777] {
             let mut tar = Tar::new();
-            pax(
-                &mut tar,
-                &pax_record(b"SCHILY.acl.access", b"user::rwx,group::r-x,other::r-x"),
-            );
+            tar.pax(&pax_record(
+                b"SCHILY.acl.access",
+                b"user::rwx,group::r-x,other::r-x",
+            ));
             tar.file("special", mode, b"x");
             let err = extract_archive(
                 &mut TarReader::in_memory(&tar.finish()[..]),
@@ -1503,8 +1470,7 @@ mod list_tests {
         let caller = rustix::process::geteuid().as_raw();
         let text: &[u8] = b"user::rwx\nuser:0:rwx\ngroup::---\nmask::rwx\nother::---\n";
         let mut tar = Tar::new();
-        pax(
-            &mut tar,
+        tar.pax(
             &[
                 pax_record(b"SCHILY.acl.access", text),
                 pax_record(b"SCHILY.acl.default", b""),
@@ -1512,8 +1478,7 @@ mod list_tests {
             .concat(),
         );
         tar.dir("text-only", 0o770);
-        pax(
-            &mut tar,
+        tar.pax(
             &[
                 pax_record(b"SCHILY.acl.access", text),
                 pax_record(b"SCHILY.acl.default", b""),
@@ -1548,7 +1513,7 @@ mod list_tests {
         tar.dir("etc", 0o755)
             .file("etc/passwd", 0o644, b"admin:x:0:0::/root:/bin/sh\n")
             .file("etc/group", 0o644, b"admin:x:0:\n");
-        pax(&mut tar, records);
+        tar.pax(records);
         tar.file("file", 0o640, b"x");
         match extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),
@@ -1582,8 +1547,7 @@ mod list_tests {
             .file("etc/passwd", 0o644, b"admin:x:0:0::/root:/bin/sh\n");
         for (name, named) in [("by-name", "admin"), ("by-id", "0")] {
             let text = format!("user::rw-\nuser:{named}:rw-\ngroup::---\nmask::rw-\nother::---\n");
-            pax(
-                &mut tar,
+            tar.pax(
                 &[
                     pax_record(b"SCHILY.xattr.system.posix_acl_access", masked(0)),
                     pax_record(b"SCHILY.acl.access", text.as_bytes()),
@@ -1658,7 +1622,7 @@ mod list_tests {
         // One fewer is the longest list a value holds, and is not refused for
         // its length: the filesystem has the last word on it.
         let mut tar = Tar::new();
-        pax(&mut tar, &text(8187));
+        tar.pax(&text(8187));
         tar.file("file", 0o640, b"x");
         let outcome = extract_archive(
             &mut TarReader::in_memory(&tar.finish()[..]),

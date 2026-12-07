@@ -639,8 +639,7 @@ mod tests {
         for typeflag in *b"123456" {
             let record = ferroday_cage_testkit::tar::pax_record(b"size", b"1024");
             let mut tar = Tar::new();
-            tar.header(b"PaxHeader/entry", b'x', 0o644, record.len() as u64, 0, b"")
-                .body(&record)
+            tar.pax(&record)
                 .header(b"entry", typeflag, 0o644, 0, 0, b"target")
                 .header(b"hidden", b'0', 0o644, 512, 0, b"")
                 .body(&[b'h'; 512]);
@@ -656,9 +655,7 @@ mod tests {
         // A pax size of zero states what the type does, and reads.
         let record = ferroday_cage_testkit::tar::pax_record(b"size", b"0");
         let mut tar = Tar::new();
-        tar.header(b"PaxHeader/dir", b'x', 0o644, record.len() as u64, 0, b"")
-            .body(&record)
-            .header(b"dir/", b'5', 0o755, 0, 0, b"");
+        tar.pax(&record).header(b"dir/", b'5', 0o755, 0, 0, b"");
         let entry = TarReader::in_memory(&tar.finish())
             .next_entry()
             .expect("it reads")

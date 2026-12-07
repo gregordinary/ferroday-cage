@@ -323,17 +323,7 @@ mod tests {
     use super::*;
     use crate::mechanism::postfork::child::fixture::open_root;
     use crate::scratch::Scratch;
-
-    /// The mode of an entry, without following a symbolic link.
-    fn mode_of(path: &std::path::Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-
-        std::fs::symlink_metadata(path)
-            .expect("the entry exists")
-            .permissions()
-            .mode()
-            & 0o7777
-    }
+    use ferroday_cage_testkit::scratch::mode_of;
 
     #[test]
     fn a_mount_point_is_created_at_exactly_its_mode() {
@@ -348,7 +338,7 @@ mod tests {
         create_mount_dir(root.as_fd(), c"created", Mode::from_raw_mode(0o777))
             .expect("a mount point the root does not ship is created");
 
-        assert_eq!(mode_of(&dir.join("created")), 0o777);
+        assert_eq!(mode_of(dir.join("created")), 0o777);
         assert!(dir.join("created").is_dir());
     }
 
@@ -369,7 +359,7 @@ mod tests {
         create_mount_dir(root.as_fd(), c"shipped", Mode::from_raw_mode(0o777))
             .expect("a mount point the root ships is not an error");
 
-        assert_eq!(mode_of(&dir.join("shipped")), 0o700);
+        assert_eq!(mode_of(dir.join("shipped")), 0o700);
         assert_eq!(
             std::fs::read(dir.join("shipped/kept")).expect("the entry is readable"),
             b"the root's own",
@@ -398,7 +388,7 @@ mod tests {
             "the root's own symbolic link was replaced",
         );
         assert_ne!(
-            mode_of(&dir.join("real")),
+            mode_of(dir.join("real")),
             0o777,
             "the mode was set through the link",
         );
@@ -417,7 +407,7 @@ mod tests {
         create_mount_file(root.as_fd(), c"created", Mode::from_raw_mode(0o666))
             .expect("a target the root does not ship is created");
 
-        assert_eq!(mode_of(&dir.join("created")), 0o666);
+        assert_eq!(mode_of(dir.join("created")), 0o666);
         assert_eq!(
             std::fs::read(dir.join("created")).expect("the target is readable"),
             b"",
@@ -441,7 +431,7 @@ mod tests {
         create_mount_file(root.as_fd(), c"shipped", Mode::from_raw_mode(0o666))
             .expect("a target the root ships is not an error");
 
-        assert_eq!(mode_of(&dir.join("shipped")), 0o600);
+        assert_eq!(mode_of(dir.join("shipped")), 0o600);
         assert_eq!(
             std::fs::read(dir.join("shipped")).expect("the entry is readable"),
             b"the root's own",

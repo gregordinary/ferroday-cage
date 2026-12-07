@@ -2,15 +2,12 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::time::Duration;
 
 use ferroday_cage_testkit::overlay;
+use ferroday_cage_testkit::scratch::mode_of;
 
 use super::fixture::{after_a_tick, layers, write};
 use super::*;
 use crate::Overlay;
 use crate::scratch::Scratch;
-
-fn mode(path: PathBuf) -> u32 {
-    std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
-}
 
 /// The names a directory holds, sorted.
 fn names(dir: &Path) -> Vec<String> {
@@ -87,7 +84,7 @@ fn each_kind_of_change_is_written_into_the_target() {
         "upper\n"
     );
     assert_eq!(
-        mode(lower.join("modify")),
+        mode_of(lower.join("modify")),
         0o750,
         "the set-id bits are dropped"
     );
@@ -639,7 +636,11 @@ fn an_entry_carries_its_own_lists_and_none_of_the_target_s() {
                 "{list} of {path:?}",
             );
         }
-        assert_eq!(mode(lower.join(path)), mode(upper.join(path)), "{path:?}");
+        assert_eq!(
+            mode_of(lower.join(path)),
+            mode_of(upper.join(path)),
+            "{path:?}"
+        );
     }
     assert_eq!(get(&lower, DEFAULT_ACL), Some(shared(7)));
 }
@@ -1026,7 +1027,7 @@ fn a_mount_made_while_an_apply_runs_is_not_reached_across() {
                     other => panic!("{bound}: {other:?}"),
                 }
                 assert_eq!(names(&outside.join(bound)), ["kept"]);
-                assert_eq!(mode(outside.join("modified")), 0o755);
+                assert_eq!(mode_of(outside.join("modified")), 0o755);
             }
         },
     );
@@ -1084,7 +1085,7 @@ fn a_directory_the_run_opened_takes_what_the_run_wrote_in_it() {
         .filter(|change| attributes || !change.path().starts_with("kept"))
         .run();
     let modes: Vec<u32> = ["wide", "wide/inner", "kept", "narrow"]
-        .map(|path| mode(lower.join(path)))
+        .map(|path| mode_of(lower.join(path)))
         .to_vec();
     for path in ["wide", "wide/inner", "kept", "narrow"] {
         set_mode(lower.join(path), 0o755);
@@ -1140,14 +1141,14 @@ fn a_failure_part_way_leaves_each_directory_its_mode() {
     let plan = apply.plan().unwrap();
     let mut directories = Directories::default();
     plan.open_to_owner(&mut directories).unwrap();
-    let modes = || ["a-reached", "locked", "z-not-reached"].map(|path| mode(lower.join(path)));
+    let modes = || ["a-reached", "locked", "z-not-reached"].map(|path| mode_of(lower.join(path)));
     assert_eq!(modes(), [0o755, 0o555, 0o711]);
     set_mode(lower.join("a-reached"), 0o555);
     set_mode(lower.join("z-not-reached"), 0o511);
 
     let outcome = changes.apply(&lower).since(later()).run();
     let modes = modes();
-    assert_eq!(mode(lower.join("b-added")), 0o750);
+    assert_eq!(mode_of(lower.join("b-added")), 0o750);
     for dir in ["a-reached", "locked", "z-not-reached"] {
         set_mode(lower.join(dir), 0o755);
     }
@@ -1184,7 +1185,7 @@ fn a_directory_that_cannot_be_settled_is_not_applied() {
     std::thread::sleep(CLOCK_MARGIN);
     write(upper.join("changed/later"), "run\n");
     let outcome = changes.apply(&lower).since(later()).run();
-    let modes = ["changed", "settled"].map(|dir| mode(lower.join(dir)));
+    let modes = ["changed", "settled"].map(|dir| mode_of(lower.join(dir)));
     set_mode(lower.join("changed"), 0o755);
     match outcome {
         Err(ProvisionError::ApplyIncomplete { applied, path, .. }) => {
@@ -1249,7 +1250,7 @@ fn a_directory_losing_a_list_is_never_open_to_its_group() {
                     // A list goes once, so a mode read after it has gone is
                     // the owning group's own.
                     if ferroday_cage_testkit::xattr::get(&held, ACCESS_ACL).is_none() {
-                        match mode(held) & 0o070 {
+                        match mode_of(held) & 0o070 {
                             0o010 => break,
                             0 => {}
                             _ => {
@@ -1271,7 +1272,7 @@ fn a_directory_losing_a_list_is_never_open_to_its_group() {
         watched.join().unwrap()
     });
     assert!(opened.is_empty(), "{opened:?}");
-    assert!((0..DIRECTORIES).all(|at| mode(path(&lower, at)) == 0o710));
+    assert!((0..DIRECTORIES).all(|at| mode_of(path(&lower, at)) == 0o710));
 }
 
 #[test]
