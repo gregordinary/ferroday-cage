@@ -198,10 +198,11 @@ use crate::status::ExitStatus;
 
 /// The base environment every restricted command starts with.
 ///
-/// Deterministic, like the cage's base: nothing is read from the host.
-/// Unlike the cage's, it carries no `HOME` — the command runs as the real
-/// calling user, for whom `/root` would be wrong, and reading the host's
-/// `HOME` would break determinism. A caller that wants `HOME` sets it.
+/// Deterministic, like the cage's base: nothing is read from the host. Like
+/// the cage's base for an identity other than uid 0, it carries no `HOME`: the
+/// command runs as the real calling user, for whom `/root` would be wrong, and
+/// reading the host's `HOME` would break determinism. A caller that wants
+/// `HOME` sets it.
 const BASE_ENV: [(&str, &str); 1] = [("PATH", spec::BASE_PATH)];
 
 /// Whether a restriction applies the unix-socket restriction where its caller
@@ -1219,8 +1220,11 @@ mod tests {
     }
 
     /// Every setting the two builders share reads back through a getter of the
-    /// cage builder's name and shape, so a caller judging a launch asks the
-    /// builder rather than tracking what it set.
+    /// cage builder's name, so a caller judging a launch asks the builder
+    /// rather than tracking what it set. Each has the cage builder's shape
+    /// except `get_stop_with_caller`, which answers `bool` here: a
+    /// restriction's tie has a default of its own, where the cage's may be
+    /// unstated.
     #[test]
     fn a_restriction_reads_back_the_settings_it_shares_with_a_cage() {
         let unset = RestrictionBuilder::default();

@@ -982,10 +982,12 @@ fn project_identity(plan: &LaunchPlan) -> ResolvedIdentity {
 
 /// Whether the launch sets the no-new-privileges flag on the command.
 ///
-/// The two places the launch sets it decide this: the identity switch sets it
-/// whenever a run-as or a presented identity is configured, and the hardening
-/// layer whenever its plan holds any control. A restriction's plan always does,
-/// since it drops every capability.
+/// The launch sets it in three places, and two of them decide this: the
+/// identity switch sets it whenever a run-as or a presented identity is
+/// configured, and the hardening layer whenever its plan holds any control.
+/// The third sets it for a restriction before any filter installs, which adds
+/// no case: a restriction's plan always holds a control, since it drops every
+/// capability.
 fn no_new_privileges(plan: &LaunchPlan) -> bool {
     #[cfg(feature = "hardening")]
     let hardened = !plan.hardening.is_empty();

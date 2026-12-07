@@ -254,6 +254,7 @@ packages from a binary package host into it.
 /// do the same.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+mod cgroup;
 mod error;
 mod exec;
 mod failure;
@@ -261,7 +262,6 @@ mod failure;
 // named because the guide documents the whole library, and the module is a
 // test-time one either way: `doctest` collects the blocks, `test` runs the
 // chapter-list guard beside them.
-mod cgroup;
 #[cfg(all(
     any(test, doctest),
     feature = "serde",

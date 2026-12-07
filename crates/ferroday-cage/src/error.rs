@@ -283,9 +283,23 @@ impl fmt::Display for OverlayLayer {
     }
 }
 
-/// A sandbox configuration rejected by [`CageBuilder::build`].
+/// A configuration refused before anything is launched.
+///
+/// [`CageBuilder::build`] returns one through [`Error::Config`], and so does a
+/// launch or a further command ([`Running::exec`]) whose request cannot be
+/// carried out as it is stated. `RestrictedProfile`'s conversion from a builder
+/// returns one directly.
+// The sentence links a feature-gated item, so its doc text is gated on the
+// feature, as the variants below gate theirs.
+#[cfg_attr(
+    feature = "hardening",
+    doc = "
+[`RestrictionBuilder::build`](crate::RestrictionBuilder::build) returns one
+through [`Error::Config`](crate::Error::Config) too."
+)]
 ///
 /// [`CageBuilder::build`]: crate::CageBuilder::build
+/// [`Running::exec`]: crate::Running::exec
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ConfigError {

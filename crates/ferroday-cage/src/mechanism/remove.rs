@@ -47,8 +47,7 @@ wire_enum! {
     /// What a failed map-assisted removal was doing, for the caller's error.
     ///
     /// The explicit discriminants are the result record's wire encoding, which
-    /// both ends of a single build write and read; zero is not among them,
-    /// since the all-zero record is the success record. They are not a stable
+    /// both ends of a single build write and read. They are not a stable
     /// protocol and they are not declaration order: a step added in a later
     /// release takes the next free value rather than renumbering the ones it
     /// was declared among.

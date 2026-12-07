@@ -5007,10 +5007,11 @@ fn parse_cidr(value: &str) -> Result<(Ipv4Addr, u8), String> {
 
 /// Parses an IPv6 `address/prefix` for `--netstack-cidr6`.
 ///
-/// A second answer to the question above, because the two address families are
-/// two types with two parsers and two prefix ceilings, and a shared one would
-/// take the family as a parameter only to branch on it throughout. The library
-/// splits [`ipv4_cidr`] from [`ipv6_cidr`] the same way.
+/// A second answer to the question above. The two differ in the address type,
+/// the prefix ceiling and the flag each message names, which is nearly all
+/// either does. The library's profile reader is one parser, generic over the
+/// address type, because it checks no ceiling: the builder holds each prefix
+/// to its range when it builds ([`ipv4_cidr`], [`ipv6_cidr`]).
 ///
 /// [`ipv4_cidr`]: ferroday_cage::NetStackBuilder::ipv4_cidr
 /// [`ipv6_cidr`]: ferroday_cage::NetStackBuilder::ipv6_cidr
@@ -6010,7 +6011,6 @@ fn duration_of_seconds(name: &str, seconds: f64) -> Result<Duration, String> {
     Ok(duration)
 }
 
-/// Whether to set the caller tie, and to what: the flag where one was given,
 /// The tie to `fcage`'s lifetime a launch runs with: the command line's, else
 /// the one a profile `fcage` trusts states, else on.
 ///
@@ -7849,7 +7849,10 @@ fn restriction_builder(options: &mut Options) -> Result<RestrictionBuilder, Stri
     if let Some(base) = options.base_env {
         builder = builder.base_env(base);
     }
-    // Set first, so a --setenv TERM overrides it.
+    // Set first, so a --setenv TERM overrides it. A launch appends it instead,
+    // and only where nothing names TERM, since a profile's TERM is in its
+    // builder before any flag. A restriction takes no profile, so the order
+    // alone settles it, and the composed environment is the same either way.
     let mut env = std::mem::take(&mut options.setenv);
     if let Some(term) = passed_term(builder.get_base_env(), false, std::env::var_os("TERM")) {
         env.insert(0, (OsString::from("TERM"), term));

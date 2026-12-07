@@ -1187,10 +1187,10 @@ fn holds(extents: &[IdRange], inside: u32) -> bool {
 /// says so with the path that carries it rather than letting the child fail
 /// with an `EINVAL` naming nothing.
 ///
-/// The whole calculation runs in `u64`. An extent is three `u32`s, so both the
-/// containment test and the id it produces can pass `u32::MAX` — a wrapped id in
-/// a release build, a panic in a debug one — and an id is only an id once it
-/// fits back in the width the kernel names it in.
+/// The whole calculation runs in `u64`, so it holds for any extent. A map is
+/// validated when it is resolved, which refuses an extent whose end passes
+/// `u32::MAX`, so none reaches here today. An id is only an id once it fits
+/// back in the width the kernel names it in.
 fn inside(extents: &[IdRange], host: u32, which: &str, path: &Path) -> Result<u32, ProvisionError> {
     let refuse = |reason: String| {
         Err(ProvisionError::EntryRefused {

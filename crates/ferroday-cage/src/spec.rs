@@ -6403,11 +6403,6 @@ fn embedded_nul(value: Vec<u8>) -> ConfigError {
     }
 }
 
-/// Validates the configured resource limits and lowers them into the plan's
-/// frozen form, paired with the labels that name each in a setup error.
-///
-/// The map's iteration order is the resource's own, so the applied order does
-/// not depend on the order the caller configured them in.
 /// Refuses a process-count limit on a command whose host user, `host_uid`, is
 /// root: the kernel lets such a process fork past `RLIMIT_NPROC` in whatever
 /// user namespace it runs, and a limit that holds nothing is refused rather
@@ -6439,6 +6434,11 @@ fn command_host_uid(identity: &IdentityPlan, inside: u32) -> Option<u32> {
     }
 }
 
+/// Validates the configured resource limits and lowers them into the plan's
+/// frozen form, paired with the labels that name each in a setup error.
+///
+/// The map's iteration order is the resource's own, so the applied order does
+/// not depend on the order the caller configured them in.
 pub(crate) fn lower_rlimits(
     rlimits: &BTreeMap<Resource, (Limit, Limit)>,
 ) -> Result<(Vec<RlimitPlan>, Vec<String>), Error> {
