@@ -708,6 +708,74 @@ pub(crate) fn remove_at(parent: impl AsFd, leaf: &CStr) -> Result<(), Errno> {
     }
 }
 
+/// A stand-in for a filesystem that refuses `RENAME_NOREPLACE`, such as NFS,
+/// for the tests of a rename that replaces nothing.
+///
+/// No filesystem a test can make refuses the flag, so the test runs again as a
+/// process of its own, under a seccomp filter that answers `renameat2` with
+/// `EINVAL` wherever the flag is set, as such a filesystem answers it.
+#[cfg(all(test, feature = "hardening", target_pointer_width = "64"))]
+pub(crate) mod without_noreplace {
+    use rustix::fs::{CWD, RenameFlags};
+    use rustix::io::Errno;
+
+    use crate::{Restriction, SeccompAction, SeccompArg, SeccompPolicy, SeccompRules};
+
+    /// What tells the test run again that it runs under the filter.
+    const UNDER: &str = "FERRODAY_CAGE_TEST_WITHOUT_NOREPLACE";
+
+    /// Whether this process runs under the stand-in, so the test's body runs
+    /// here.
+    ///
+    /// Where it does not, the test `test` names, by its path as the harness
+    /// lists it, runs again under the stand-in, and fails here where it fails
+    /// there. A kernel without seccomp skips it.
+    pub(crate) fn stood_in(test: &str) -> bool {
+        if std::env::var_os(UNDER).is_some() {
+            // The kernel answers a rename of nothing with `ENOENT`; only the
+            // filter answers `EINVAL` before it looks.
+            assert_eq!(
+                rustix::fs::renameat_with(CWD, c"", CWD, c"", RenameFlags::NOREPLACE),
+                Err(Errno::INVAL),
+                "the filter stands in",
+            );
+            return true;
+        }
+        if !ferroday_cage_testkit::require::seccomp() {
+            return false;
+        }
+        let flag = u64::from(RenameFlags::NOREPLACE.bits());
+        let rules = SeccompRules::denying([])
+            .rule(
+                SeccompRules::syscall("renameat2").expect("renameat2 is a syscall here"),
+                [SeccompArg::masked_eq_dword(4, flag, flag)],
+            )
+            .listed_action(SeccompAction::Errno(
+                u16::try_from(Errno::INVAL.raw_os_error()).expect("an errno is a u16"),
+            ));
+        let output = Restriction::builder()
+            .command(std::env::current_exe().expect("the test binary has a path"))
+            .args(ferroday_cage_testkit::process::rerun_args(test))
+            .env(UNDER, "1")
+            .seccomp(SeccompPolicy::Rules(rules))
+            // The unix-socket restriction is a Landlock filesystem right, and
+            // a domain that handles one refuses a rename into another
+            // directory, which a removal's walk makes, with `EXDEV`.
+            .landlock_resolve_unix(false)
+            .build()
+            .expect("the restriction is valid")
+            .output()
+            .expect("the test runs again");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "{test} under the stand-in:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        false
+    }
+}
+
 #[cfg(all(test, feature = "tarball"))]
 mod tests {
     use std::os::unix::fs::symlink;

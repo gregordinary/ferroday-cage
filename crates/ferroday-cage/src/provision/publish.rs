@@ -332,6 +332,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "hardening", target_pointer_width = "64"))]
+    fn ensure_creates_without_rename_noreplace() {
+        // The tree is published by a rename that replaces nothing all the same.
+        if !crate::provision::containment::without_noreplace::stood_in(
+            "provision::publish::tests::ensure_creates_without_rename_noreplace",
+        ) {
+            return;
+        }
+        let dir = Scratch::for_test("provision", "create-without-noreplace");
+        let dest = dir.join("rootfs");
+        assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
+        assert!(dest.join("marker").is_file());
+        assert!(!dir.join(".rootfs.staging").exists());
+    }
+
+    #[test]
     fn ensure_creates_the_missing_directories_above_the_rootfs_owner_only() {
         // What a sandbox writes into the root is live on the host, so the
         // directories the library makes above it close it to other users. One

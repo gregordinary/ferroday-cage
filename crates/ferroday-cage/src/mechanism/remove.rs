@@ -498,7 +498,25 @@ mod tests {
 
     #[test]
     fn a_tree_nested_deep_and_wide_is_removed_without_climbing() {
-        let dir = Scratch::new("remove-hoist");
+        remove_deep_and_wide(&Scratch::new("remove-hoist"));
+    }
+
+    #[test]
+    #[cfg(all(feature = "hardening", target_pointer_width = "64"))]
+    fn a_tree_nested_deep_and_wide_is_removed_without_rename_noreplace() {
+        // A directory renamed up has its name looked up first, and the rename
+        // made plainly.
+        if !crate::provision::containment::without_noreplace::stood_in(
+            "mechanism::remove::tests::a_tree_nested_deep_and_wide_is_removed_without_rename_noreplace",
+        ) {
+            return;
+        }
+        remove_deep_and_wide(&Scratch::new("remove-hoist-without-noreplace"));
+    }
+
+    /// Removes a tree in `dir` nested deep and wide, which the walk empties by
+    /// renaming directories up, past a name it would give one that is taken.
+    fn remove_deep_and_wide(dir: &std::path::Path) {
         let tree = dir.join("tree");
         nested_tree(&tree, 40);
         for wide in 0..40 {
@@ -509,7 +527,7 @@ mod tests {
         // already, and is passed over.
         std::fs::create_dir_all(tree.join(".removing-1/kept")).unwrap();
         let parent = rustix::fs::open(
-            dir.path(),
+            dir,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
