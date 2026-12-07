@@ -411,11 +411,8 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
                 // Anything but a released child leaves one blocked at the gate
                 // in an unmapped namespace, having created nothing.
                 if let Err(failure) =
-                    super::gate::drive_map_gate(gate_caller.as_fd(), child.pid(), *mapper, map)
+                    super::gate::release(gate_caller.as_fd(), &child, *mapper, map)
                 {
-                    drop(gate_caller);
-                    drop(stream_write);
-                    super::gate::abandon_gated_child(&child);
                     return Err(unreleased(failure));
                 }
             }

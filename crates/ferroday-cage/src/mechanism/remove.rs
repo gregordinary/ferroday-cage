@@ -155,7 +155,7 @@ pub(crate) fn remove_tree_mapped(
 /// gate until the go byte arrives, and a caller that simply stopped writing
 /// would strand it there and hang the wait that follows — which is why a caller
 /// that gives up on the child kills it rather than closing the gate, as
-/// [`abandon_gated_child`](super::gate::abandon_gated_child) explains.
+/// [`release`](super::gate::release) explains.
 ///
 /// The result record that follows the go byte is this removal's own: past the
 /// gate the child is deleting rather than waiting, and it exits when it is done
@@ -168,14 +168,8 @@ fn drive_removal(gate: OwnedFd, child: &Forked, map: &ChildMap<'_>) -> Result<()
     };
 
     if let ChildMap::Delegated { mapper, map } = map
-        && let Err(failure) = super::gate::drive_map_gate(gate.as_fd(), child.pid(), *mapper, map)
+        && let Err(failure) = super::gate::release(gate.as_fd(), child, *mapper, map)
     {
-        // A record before ready is the failure the child hit on the way to the
-        // gate: no kill is owed to a child that has already exited reporting
-        // it.
-        if !matches!(failure, super::gate::Unreleased::EarlyRecord(_)) {
-            super::gate::abandon_gated_child(child);
-        }
         return Err(unreleased(failure));
     }
 

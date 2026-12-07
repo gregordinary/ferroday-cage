@@ -294,18 +294,16 @@ pub(crate) fn start_export(
                 // Anything but a released child leaves one blocked at the gate
                 // in an unmapped namespace, having read nothing and written
                 // nothing the caller will read.
-                if let Err(failure) =
-                    super::gate::drive_map_gate(caller.as_fd(), child.pid(), *mapper, map)
-                {
+                if let Err(failure) = super::gate::release(caller.as_fd(), &child, *mapper, map) {
                     let err = unreleased(failure);
                     drop(caller);
-                    super::gate::abandon_gated_child(&child);
                     // A child that failed on its way to the gate reported on
                     // the stream, as it reports every other failure — and this
                     // caller was blocked on the gate, so it has not read it.
                     // Reading it now is what turns "the child is gone" into the
                     // step it went on; the copy-in path preserves its child's
-                    // diagnostic the same way, through `Gated::EarlyRecord`.
+                    // diagnostic the same way, through
+                    // `Unreleased::EarlyRecord`.
                     return Err(early_report(stream_read.as_fd()).unwrap_or(err));
                 }
             }

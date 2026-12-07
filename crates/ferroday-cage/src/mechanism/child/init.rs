@@ -198,8 +198,7 @@ fn hold_sandbox(context: &Context<'_>) -> ! {
 /// command is blocked at the gate, or has not reached it, before it has run
 /// anything of the caller's, so nothing is lost by ending it here.
 ///
-/// The caller side's
-/// [`abandon_gated_child`](crate::mechanism::gate::abandon_gated_child) does the same
+/// The caller side's [`release`](crate::mechanism::gate::release) does the same
 /// for its own children, through the pidfds their forks opened, because the
 /// caller may run a reaper of its own. The command needs none: it is this
 /// process's unreaped child process until the wait below, and nothing else in

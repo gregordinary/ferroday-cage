@@ -2,10 +2,9 @@
 //! established where a delegate outside the child writes it.
 //!
 //! [`ChildMap`] says how a helper child's map comes about, and yields the duty
-//! the child performs. [`drive_map_gate`] is the caller's half of the
-//! handshake: it waits for the child's ready byte, has the delegate write the
-//! map, and releases the child. A child whose map could not be established is
-//! ended by [`abandon_gated_child`].
+//! the child performs. [`release`] is the caller's half of the handshake: it
+//! waits for the child's ready byte, has the delegate write the map, and
+//! releases the child, or ends a child whose map could not be established.
 
 use std::os::fd::BorrowedFd;
 
@@ -84,12 +83,53 @@ pub(super) enum Unreleased {
 }
 
 /// The caller's half of a map gate: waits for the child's ready byte, has the
-/// delegate establish the child's identity map, and releases the child.
+/// delegate establish the child's identity map, and releases the child; or,
+/// where any of that fails, ends the child and reaps it.
 ///
 /// Every child that takes a delegated map is driven through this: the launch
 /// stage, and the export, the copy-in, and the removal. The child's side of the
 /// same handshake is `child::userns::establish_map`, which is why the two byte
 /// constants above are shared rather than restated.
+///
+/// A child the gate does not release is ended here, whatever the reason. One
+/// that reported a failure before ready has exited or is about to. One whose
+/// map the delegate could not establish is waiting for a go byte that will
+/// never come; it holds nothing but its own descriptors and has touched no
+/// tree, so killing it is a clean end, and it is the only end available.
+///
+/// Killed rather than released by closing the gate. A fork copies the
+/// whole descriptor table, so any process this caller forked concurrently holds
+/// its own copy of this gate's caller end and keeps the child's peer open
+/// however promptly this one closes. The library's own children sweep their
+/// inherited descriptors, but each only once its own fork has returned in it,
+/// and a child the *consumer* forked never sweeps at all. The end of input the
+/// blocked child is waiting for is therefore not something this caller can make
+/// arrive, and a reap would block on it forever.
+///
+/// The kill and the reap both go through the child's pidfd, so a caller whose
+/// own path reaps again afterwards meets `ECHILD` rather than collecting
+/// another child of this process.
+///
+/// The fork that produces the child stays in each helper's own module even
+/// though the three read alike. The child branch runs a different
+/// never-returning function each time, and the `unsafe` block's SAFETY comment
+/// has to vouch for *that* function's post-fork discipline by name; a shared
+/// harness would leave the comment vouching for a closure whose body is
+/// somewhere else.
+pub(super) fn release(
+    gate: BorrowedFd<'_>,
+    child: &Forked,
+    mapper: &dyn crate::idmap::IdMapper,
+    map: &crate::idmap::ResolvedMap,
+) -> Result<(), Unreleased> {
+    drive_map_gate(gate, child.pid(), mapper, map).inspect_err(|_| {
+        child.kill();
+        let _ = child.reap();
+    })
+}
+
+/// The handshake [`release`] drives: the ready byte, the delegate's map, and
+/// the go byte.
 ///
 /// The gate is a seqpacket socket, so one read receives one whole message and
 /// its length distinguishes the two things a child may send: one byte is
@@ -98,18 +138,9 @@ pub(super) enum Unreleased {
 /// could not unshare. Reading the record here is what lets that failure name
 /// its step instead of surfacing as a child that vanished.
 ///
-/// Nothing is killed or reaped here. A caller that gets an [`Unreleased`] has
-/// a child blocked in an unmapped namespace, and [`abandon_gated_child`] is how
-/// it ends it. The child is named by its pid because the delegate names it that
-/// way; see [`Forked`].
-///
-/// The fork that produces the child stays in each helper's own module even
-/// though the three read alike. The child branch runs a different
-/// never-returning function each time, and the `unsafe` block's SAFETY comment
-/// has to vouch for *that* function's post-fork discipline by name; a shared
-/// harness would leave the comment vouching for a closure whose body is
-/// somewhere else.
-pub(super) fn drive_map_gate(
+/// The child is named by its pid because the delegate names it that way; see
+/// [`Forked`].
+fn drive_map_gate(
     gate: BorrowedFd<'_>,
     child: Pid,
     mapper: &dyn crate::idmap::IdMapper,
@@ -132,28 +163,4 @@ pub(super) fn drive_map_gate(
     // failure of the gate.
     let _ = frame::retry_on_intr!(rustix::io::write(gate, &[MAP_GO_BYTE]));
     Ok(())
-}
-
-/// Ends a child left blocked at its map gate, and reaps it.
-///
-/// A child whose map the delegate could not establish is waiting for a go byte
-/// that will never come. It holds nothing but its own descriptors and has
-/// touched no tree, so killing it is a clean end, and it is the only end
-/// available.
-///
-/// Killed rather than released by closing the gate. A fork copies the
-/// whole descriptor table, so any process this caller forked concurrently holds
-/// its own copy of this gate's caller end and keeps the child's peer open
-/// however promptly this one closes. The library's own children sweep their
-/// inherited descriptors, but each only once its own fork has returned in it,
-/// and a child the *consumer* forked never sweeps at all. The end of input the
-/// blocked child is waiting for is therefore not something this caller can make
-/// arrive, and a reap would block on it forever.
-///
-/// The kill and the reap both go through the child's pidfd, so a caller whose
-/// own path reaps again afterwards meets `ECHILD` rather than collecting
-/// another child of this process.
-pub(super) fn abandon_gated_child(child: &Forked) {
-    child.kill();
-    let _ = child.reap();
 }

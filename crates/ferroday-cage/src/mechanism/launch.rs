@@ -18,7 +18,7 @@ use rustix::process::Signal;
 
 use super::diagnose::{Labels, setup_error, spawn_error, wait_syscall_error};
 use super::foreground::Foreground;
-use super::gate::{Unreleased, abandon_gated_child, drive_map_gate};
+use super::gate::{Unreleased, release};
 #[cfg(feature = "hardening")]
 use super::listener;
 #[cfg(feature = "hardening")]
@@ -442,11 +442,11 @@ fn hand_listener(listening: Option<listener::Awaiting>, parent: &mut ParentSide)
 /// Establishes a range-mapped launch's identity map through its delegate.
 ///
 /// A no-op for the single-identity tier, which carries no gate. For a range
-/// tier, [`drive_map_gate`] waits for stage A's ready byte (sent once it has
-/// unshared and swept), applies the resolved map against stage A's pid, and
-/// releases the stage with the go byte.
+/// tier, [`release`] waits for stage A's ready byte (sent once it has unshared
+/// and swept), applies the resolved map against stage A's pid, and releases the
+/// stage with the go byte.
 ///
-/// Anything short of that ends stage A through [`abandon_gated_child`]. If
+/// Anything short of that ends stage A, which [`release`] does too. If
 /// stage A exited before signalling ready, the report pipe holds the true cause
 /// and is read for it. If the delegate failed, its own error is returned: the
 /// delegate ran caller-side, so the better diagnostic is already in hand.
@@ -470,20 +470,18 @@ fn establish_identity_map(plan: &LaunchPlan, parent: &ParentSide) -> Result<(), 
 
     // The map is written against stage A: the process that unshared, so the
     // process whose /proc map files name the new namespace.
-    let Err(failure) = drive_map_gate(gate.as_fd(), parent.stage.pid(), mapper.as_ref(), map)
-    else {
+    let Err(failure) = release(gate.as_fd(), &parent.stage, mapper.as_ref(), map) else {
         return Ok(());
     };
-    // Stage A is gone, or blocked at the gate in an unmapped namespace, and in
-    // neither case has it forked anything. A record it wrote before it exited
-    // stays in the report pipe.
-    abandon_gated_child(&parent.stage);
+    // Stage A is gone, or was blocked at the gate in an unmapped namespace, and
+    // in neither case had it forked anything. A record it wrote before it
+    // exited stays in the report pipe.
     Err(unreleased(failure, &parent.report_read, Labels::of(plan)))
 }
 
 /// The launch's error where the map gate did not release stage A, which
-/// [`abandon_gated_child`] has ended: read from the report pipe where stage A
-/// exited before reaching the gate.
+/// [`release`] has ended: read from the report pipe where stage A exited
+/// before reaching the gate.
 fn unreleased(failure: Unreleased, report: &OwnedFd, labels: Labels<'_>) -> Error {
     match failure {
         // Stage A exited before reaching the gate, the one way it ends one
