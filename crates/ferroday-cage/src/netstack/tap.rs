@@ -36,7 +36,8 @@ use rustix::io::Errno;
 use rustix::ioctl;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
-use super::{GUEST_MAC, NetStackError, Plan, PlanV4, PlanV6};
+use super::error::NetStackError;
+use super::{GUEST_MAC, Plan, PlanV4, PlanV6};
 use crate::mechanism::netns::{self, HelperFailure, IfreqFlags, JoinSteps, Namespaces, RaiseStep};
 use crate::wire::wire_enum;
 
