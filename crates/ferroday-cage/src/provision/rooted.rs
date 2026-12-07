@@ -422,12 +422,12 @@ impl Rooted {
     ///
     /// A file whose mode denies its owner writing is still the owner's to
     /// rewrite, since the owner may change its mode: `systemd` writes the
-    /// machine id `0444`. Such a file is held open for reading, given its
-    /// owner's write bit through that descriptor for as long as the open for
-    /// writing takes, and given its own mode back before anything is written,
-    /// since a descriptor keeps the access it was opened with. Every open is
-    /// held to `typed`, so all of them reach the file the caller looked at, or
-    /// nothing is written: the name is not trusted to hold still between them.
+    /// machine id `0444`, and a script may leave a file `0000`. Such a file is
+    /// opened as its owner ([`containment::as_owner`]), and has its own mode back
+    /// before anything is written, since a descriptor keeps the access it was
+    /// opened with. What is opened either way is held to `typed`, so it is the
+    /// file the caller looked at, or nothing is written: the name is not trusted
+    /// to hold still.
     fn open_in_place(
         &self,
         parent: &OwnedFd,
@@ -439,12 +439,34 @@ impl Rooted {
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {}
             opened => return opened,
         }
-        let held = self.open_regular(parent, leaf, relative, typed, OFlags::RDONLY)?;
-        let mode = Mode::from_raw_mode(rustix::fs::fstat(&held)?.st_mode & 0o7777);
-        rustix::fs::fchmod(&held, mode | Mode::WUSR)?;
-        let opened = self.open_regular(parent, leaf, relative, typed, OFlags::WRONLY);
-        rustix::fs::fchmod(&held, mode)?;
-        opened
+        let held = rustix::fs::openat(
+            parent,
+            leaf,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        let stat = rustix::fs::fstat(&held)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || (stat.st_dev, stat.st_ino) != (typed.st_dev, typed.st_ino)
+        {
+            return Err(self.replaced(relative));
+        }
+        let file = containment::as_owner(held.as_fd(), Mode::WUSR, |path| {
+            rustix::fs::open(path, OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty())
+        })?;
+        Ok(File::from(file))
+    }
+
+    /// The failure of an open that found something else at the name `relative`
+    /// gives a file than was looked at.
+    fn replaced(&self, relative: &Path) -> io::Error {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "{} was replaced while it was being opened",
+                self.path(relative).display(),
+            ),
+        )
     }
 
     /// What holds `leaf` of `parent`, without following it, where it is a
@@ -491,13 +513,7 @@ impl Rooted {
         let fd =
             containment::open_typed_file(parent.as_fd(), leaf, typed, access).map_err(|errno| {
                 match errno {
-                    Errno::STALE => io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        format!(
-                            "{} was replaced while it was being opened",
-                            self.path(relative).display(),
-                        ),
-                    ),
+                    Errno::STALE => self.replaced(relative),
                     errno => errno.into(),
                 }
             })?;
@@ -1673,6 +1689,22 @@ mod tests {
         assert_eq!(after.len(), 0);
         assert_eq!(after.ino(), before.ino());
         assert_eq!(after.permissions().mode() & 0o7777, 0o444);
+
+        // So is one its mode denies its owner altogether, and it is rewritten as
+        // it is emptied.
+        tree.write_mode("etc/sealed", b"a secret\n", 0o000).unwrap();
+        let before = std::fs::metadata(root.join("etc/sealed")).unwrap();
+        for (contents, length) in [(None, 0), (Some(&b"another\n"[..]), 8)] {
+            match contents {
+                None => tree.truncate_if("etc/sealed", Rooted::is_file_with_content),
+                Some(contents) => tree.overwrite("etc/sealed", contents),
+            }
+            .unwrap();
+            let after = std::fs::metadata(root.join("etc/sealed")).unwrap();
+            assert_eq!(after.len(), length);
+            assert_eq!(after.ino(), before.ino());
+            assert_eq!(after.permissions().mode() & 0o7777, 0o000);
+        }
 
         // A file the predicate turns down keeps its contents.
         tree.write("etc/hostname", b"kept\n").unwrap();

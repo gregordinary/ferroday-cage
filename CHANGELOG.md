@@ -1446,6 +1446,8 @@ consumer upgrading can skip it.
 - A layered build extracts a hard link that names its target through a symbolic
   link of the base's, `lib64/x` for a file the increment lays at
   `usr/lib64/x`.
+- A bootstrap's host-side steps empty a file its owner can neither read nor
+  write, where they failed with `EACCES`.
 
 ### Internal
 

@@ -502,7 +502,7 @@ pub(super) fn host_assigned_xattr(name: &[u8]) -> bool {
 mod layered {
     use std::collections::VecDeque;
     use std::ffi::{CStr, CString};
-    use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+    use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
     use rustix::fs::{
         AtFlags, FileType, Mode, OFlags, ResolveFlags, Stat, Timespec, Timestamps, XattrFlags,
@@ -511,8 +511,8 @@ mod layered {
     use rustix::process::Uid;
 
     use super::{
-        MAX_FOLLOWS, Made, OPAQUE, host_assigned_xattr, is_opaque, is_whiteout, make_dir,
-        open_child_dir, open_dir,
+        MAX_FOLLOWS, Made, OPAQUE, as_owner, held_path, host_assigned_xattr, is_opaque,
+        is_whiteout, make_dir, open_child_dir, open_dir,
     };
     use crate::provision::copyin::{Owed, Owner};
     use crate::provision::xattr::{self, Holder};
@@ -561,21 +561,15 @@ mod layered {
     /// whom no mode denies, so it honours one on a directory whatever the
     /// directory's mode. The names of a directory's attributes are listed to
     /// anyone who reaches it, so one that does not carry the marker is known not
-    /// to. Its value is given only to who may read the directory. The owner may
-    /// come to: the directory is given its owner's read permission for as long
-    /// as that takes, as [`Rooted::overwrite`](crate::provision::rooted::Rooted)
-    /// gives a file its owner's write permission, and then its own mode back.
+    /// to. Its value is given only to who may read the directory, which its
+    /// owner may come to ([`as_owner`]).
     ///
     /// Anyone else is answered with `EACCES`: taken for a marker or for none, the
     /// walk would go where the overlay does not. So is an owner outside the
     /// group of a set-group-ID directory, whose mode the kernel would not give
     /// back whole.
     pub(super) fn unreadable_is_opaque(dir: BorrowedFd<'_>, caller: Uid) -> Result<bool, Errno> {
-        // The descriptor's `proc` entry leads to the directory it holds, which
-        // is how one that cannot be opened for reading is asked.
-        let path = CString::new(format!("/proc/self/fd/{}", dir.as_raw_fd()))
-            .expect("a number holds no NUL");
-        if !xattr::lists(&path, OPAQUE).map_err(|_| Errno::ACCESS)? {
+        if !xattr::lists(&held_path(dir), OPAQUE).map_err(|_| Errno::ACCESS)? {
             return Ok(false);
         }
         let stat = rustix::fs::fstat(dir)?;
@@ -584,19 +578,12 @@ mod layered {
         if stat.st_uid != caller.as_raw() || (mode.contains(Mode::SGID) && !in_group) {
             return Err(Errno::ACCESS);
         }
-        // Every link on this path is the kernel's own, and what it leads to is
-        // the directory the caller holds open.
-        #[expect(clippy::disallowed_methods)]
-        let give = |mode| rustix::fs::chmod(&path, mode);
-        give(mode | Mode::RUSR)?;
-        let opaque = rustix::fs::open(
-            &path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .and_then(|dir| is_opaque(dir.as_fd()));
-        give(mode)?;
-        opaque
+        // Asked while the permission lasts: an attribute is read under the
+        // directory's mode as it stands, whatever its descriptor was opened for.
+        as_owner(dir, Mode::RUSR, |path| {
+            let access = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+            is_opaque(rustix::fs::open(path, access, Mode::empty())?.as_fd())
+        })
     }
 
     /// Marks the directory `dir` opaque, so the overlay shows nothing of a lower
@@ -1060,6 +1047,43 @@ pub(crate) fn open_typed_file(
         return Err(Errno::STALE);
     }
     Ok(file)
+}
+
+/// The path that names the entry `held` is a descriptor of: its `proc` entry,
+/// which leads to the entry itself whatever its name holds by now.
+///
+/// For what is asked of an entry by path alone, where the entry cannot be
+/// opened to be asked through a descriptor. A call that takes the path follows
+/// the link it ends in, which is the kernel's own.
+fn held_path(held: BorrowedFd<'_>) -> CString {
+    CString::new(format!("/proc/self/fd/{}", held.as_raw_fd())).expect("a number holds no NUL")
+}
+
+/// Does `act` to the entry `held` is a descriptor of as its owner, the caller,
+/// whose own mode bits on it deny that.
+///
+/// An owner may change an entry's mode, so a mode that denies one something is
+/// a statement and no bound. The entry is given `permission` beside its own mode
+/// for as long as `act` takes, and then its own mode back. `held` is an `O_PATH`
+/// descriptor, which an entry is opened for whatever its mode, and `act` is
+/// given the path that leads to the entry it holds ([`held_path`]). Where the
+/// kernel would not give the mode back whole, as it takes the set-group-ID bit
+/// from an owner outside the entry's group, is the caller's to know.
+pub(super) fn as_owner<T>(
+    held: BorrowedFd<'_>,
+    permission: Mode,
+    act: impl FnOnce(&CStr) -> Result<T, Errno>,
+) -> Result<T, Errno> {
+    let path = held_path(held);
+    let mode = Mode::from_raw_mode(rustix::fs::fstat(held)?.st_mode & 0o7777);
+    // The one link on the path is the kernel's own, and what it leads to is the
+    // entry the caller holds.
+    #[expect(clippy::disallowed_methods)]
+    let give = |mode| rustix::fs::chmod(&path, mode);
+    give(mode | permission)?;
+    let acted = act(&path);
+    give(mode)?;
+    acted
 }
 
 /// Opens the named pipe `name` the caller just created in `dir`, so its
