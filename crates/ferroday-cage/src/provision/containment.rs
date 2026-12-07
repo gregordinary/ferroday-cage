@@ -157,6 +157,91 @@ pub(crate) fn open_dir_path(
     )
 }
 
+/// How many symbolic links a walk that resolves links itself follows before it
+/// gives a path up: the kernel's own bound, so the walk ends exactly where the
+/// resolution it stands in for would.
+#[cfg(feature = "tarball")]
+const MAX_FOLLOWS: u32 = 40;
+
+/// The names from `root` down to the directory `components` reaches there, with
+/// no link among them.
+///
+/// For a directory that is to be opened again later, when the links it was
+/// reached through may name something else, or stand in a directory that can
+/// no longer be searched. These names are the directory's own, so nothing but
+/// the directories that hold it stands between the root and it, and how many
+/// they are is how deep it is.
+///
+/// Links resolve as `RESOLVE_IN_ROOT` resolves them: an absolute one from the
+/// root, where `..` stays. The kernel is asked first whether there is a link on
+/// the path at all, which for nearly every path there is not, and only a path
+/// with one is walked here. Each step of that walk is resolved with no link
+/// followed, so what it reads is the tree's own whatever is renamed meanwhile.
+///
+/// `ELOOP` is a path with more links than [`MAX_FOLLOWS`].
+#[cfg(feature = "tarball")]
+pub(super) fn real_path<C: AsRef<[u8]>>(
+    root: BorrowedFd<'_>,
+    components: &[C],
+) -> Result<Vec<Vec<u8>>, Errno> {
+    let unlinked = |components: &[Vec<u8>]| {
+        open_dir(
+            root,
+            components,
+            OFlags::PATH,
+            ResolveFlags::IN_ROOT | ResolveFlags::NO_SYMLINKS,
+        )
+    };
+    let given: Vec<Vec<u8>> = components.iter().map(|c| c.as_ref().to_vec()).collect();
+    match unlinked(&given) {
+        Ok(_) => return Ok(given),
+        Err(Errno::LOOP) => {}
+        Err(errno) => return Err(errno),
+    }
+    let mut real: Vec<Vec<u8>> = Vec::new();
+    let mut pending = std::collections::VecDeque::from(given);
+    let mut follows = 0u32;
+    while let Some(name) = pending.pop_front() {
+        match name.as_slice() {
+            b"" | b"." => continue,
+            b".." => {
+                real.pop();
+                continue;
+            }
+            _ => {}
+        }
+        let dir = unlinked(&real)?;
+        let leaf = joined(std::slice::from_ref(&name))?;
+        let target = match rustix::fs::readlinkat(&dir, &leaf, Vec::new()) {
+            Ok(target) => target,
+            // Not a link, so a directory, or the next step's failure.
+            Err(Errno::INVAL) => {
+                real.push(name);
+                continue;
+            }
+            Err(errno) => return Err(errno),
+        };
+        follows += 1;
+        if follows > MAX_FOLLOWS {
+            return Err(Errno::LOOP);
+        }
+        if target.as_bytes().first() == Some(&b'/') {
+            real.clear();
+        }
+        splice(target.as_bytes(), &mut pending);
+    }
+    Ok(real)
+}
+
+/// Puts the names of a symbolic link's `target` before the names `pending`
+/// still to resolve, as path resolution goes on from a link it follows.
+#[cfg(feature = "tarball")]
+fn splice(target: &[u8], pending: &mut std::collections::VecDeque<Vec<u8>>) {
+    for component in target.split(|byte| *byte == b'/').rev() {
+        pending.push_front(component.to_vec());
+    }
+}
+
 /// A directory a chain walk made, handed to the caller so it can state the
 /// directory's mode.
 pub(super) struct Made<'a> {
@@ -422,8 +507,8 @@ mod layered {
     use rustix::io::Errno;
 
     use super::{
-        Made, OPAQUE, host_assigned_xattr, is_opaque, is_whiteout, make_dir, open_child_dir,
-        open_dir,
+        MAX_FOLLOWS, Made, OPAQUE, host_assigned_xattr, is_opaque, is_whiteout, make_dir,
+        open_child_dir, open_dir,
     };
     use crate::provision::copyin::{Owed, Owner};
     use crate::provision::xattr::{self, Holder};
@@ -431,11 +516,6 @@ mod layered {
     /// The extended attributes that hold a POSIX access control list: one for
     /// the directory itself, and the default its new entries inherit.
     const ACLS: [&CStr; 2] = [xattr::ACCESS_ACL, xattr::DEFAULT_ACL];
-
-    /// How many symbolic links one [`copy_up`] walk follows before it leaves the
-    /// rest to the kernel, which refuses the loop itself. The kernel's own bound,
-    /// so the walk gives up exactly where the resolution it stands in for would.
-    const MAX_FOLLOWS: u32 = 40;
 
     /// Marks the directory `dir` opaque, so the overlay shows nothing of a lower
     /// layer beneath it.
@@ -602,9 +682,7 @@ mod layered {
                 }
                 stack.truncate(1);
             }
-            for component in target.split(|byte| *byte == b'/').rev() {
-                pending.push_front(component.to_vec());
-            }
+            super::splice(target, &mut pending);
         }
         Ok(Reached::Directory(
             stack.pop().and_then(|level| level.lower),
@@ -1030,5 +1108,75 @@ pub(crate) fn remove_at(parent: impl AsFd, leaf: &CStr) -> Result<(), Errno> {
         Ok(()) => Ok(()),
         Err(Errno::ISDIR) => rustix::fs::unlinkat(parent, leaf, AtFlags::REMOVEDIR),
         Err(errno) => Err(errno),
+    }
+}
+
+#[cfg(all(test, feature = "tarball"))]
+mod tests {
+    use std::os::unix::fs::symlink;
+
+    use super::*;
+    use crate::scratch::Scratch;
+
+    #[test]
+    fn a_real_path_holds_no_link() {
+        let root = Scratch::for_test("containment", "real-path");
+        std::fs::create_dir_all(root.join("a/b/c")).unwrap();
+        std::fs::create_dir_all(root.join("usr/lib")).unwrap();
+        symlink("usr/lib", root.join("lib")).unwrap();
+        symlink("/a/b", root.join("absolute")).unwrap();
+        symlink("../../a/./b", root.join("usr/lib/relative")).unwrap();
+        symlink("../../../../a", root.join("a/b/climbs")).unwrap();
+        symlink("absolute/../b/climbs", root.join("chained")).unwrap();
+        symlink("missing", root.join("dangling")).unwrap();
+        symlink("loop", root.join("loop")).unwrap();
+        let fd = open_dir(
+            rustix::fs::CWD,
+            &[root.as_os_str().as_encoded_bytes()],
+            OFlags::PATH,
+            ResolveFlags::empty(),
+        )
+        .unwrap();
+        let real = |path: &str| {
+            let components: Vec<&[u8]> = path
+                .split('/')
+                .filter(|component| !component.is_empty())
+                .map(str::as_bytes)
+                .collect();
+            real_path(fd.as_fd(), &components)
+                .map(|names| String::from_utf8(names.join(&b'/')).unwrap())
+        };
+        for (path, expected) in [
+            ("", ""),
+            ("a/b/c", "a/b/c"),
+            ("lib", "usr/lib"),
+            ("absolute/c", "a/b/c"),
+            ("lib/relative/c", "a/b/c"),
+            ("a/b/climbs/b", "a/b"),
+            ("chained/b/c", "a/b/c"),
+        ] {
+            assert_eq!(real(path).as_deref(), Ok(expected), "{path}");
+            // It is the directory the kernel resolves the path to.
+            let names: Vec<&[u8]> = expected
+                .split('/')
+                .filter(|name| !name.is_empty())
+                .map(str::as_bytes)
+                .collect();
+            let given: Vec<&[u8]> = path
+                .split('/')
+                .filter(|name| !name.is_empty())
+                .map(str::as_bytes)
+                .collect();
+            let [by_name, by_path] = [names, given].map(|components| {
+                let dir =
+                    open_dir(fd.as_fd(), &components, OFlags::PATH, ResolveFlags::IN_ROOT).unwrap();
+                let stat = rustix::fs::fstat(&dir).unwrap();
+                (stat.st_dev, stat.st_ino)
+            });
+            assert_eq!(by_name, by_path, "{path}");
+        }
+        assert_eq!(real("dangling"), Err(Errno::NOENT));
+        assert_eq!(real("loop"), Err(Errno::LOOP));
+        assert_eq!(real("a/missing"), Err(Errno::NOENT));
     }
 }

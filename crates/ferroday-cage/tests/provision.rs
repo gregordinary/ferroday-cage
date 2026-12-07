@@ -1246,6 +1246,78 @@ fn extraction_reports_entries_and_byte_progress() {
     common::force_remove_dir_all(&dir);
 }
 
+/// Gives every directory of `root` back to its owner, so a test can read and
+/// remove a tree it extracted at modes that deny it.
+fn open_up(root: &Path) {
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if fs::symlink_metadata(&path).unwrap().is_dir() {
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            open_up(&path);
+        }
+    }
+}
+
+#[test]
+fn a_directory_named_through_a_link_is_finished_before_those_above_it() {
+    // A directory's mode is applied once everything beneath it has its own,
+    // whatever path the archive named either by. A link makes a deep directory
+    // a shallow name, and a shallow directory a deep one, so the length of the
+    // name says nothing about which holds which.
+    if !common::require::not_root(
+        "the test needs a caller other than root, whom a directory's mode does not bind",
+    ) {
+        return;
+    }
+    // The link shortens: `s/d` is `a/b/c/d`, beneath a directory that refuses
+    // its owner the search that reaches it.
+    let mut tar = archive();
+    tar.dir("a", 0o755)
+        .dir("a/b", 0o755)
+        .dir("a/b/c", 0o600)
+        .symlink("s", "a/b/c")
+        .dir("s/d", 0o750);
+    let dest = provision("deferred-through-a-link", &tar.finish());
+    assert_eq!(mode_of(&dest.join("a/b/c")), 0o600);
+    open_up(&dest);
+    let made = fs::symlink_metadata(dest.join("a/b/c/d")).unwrap();
+    assert_eq!(made.mtime(), MTIME as i64, "the entry's time was applied");
+    common::force_remove_dir_all(dest.parent().unwrap());
+
+    // The link lengthens: `x/y/z/s/d` is `a/d`, and the directory the link is
+    // in is deeper than the one it names.
+    let mut tar = archive();
+    tar.dir("a", 0o755)
+        .dir("x", 0o755)
+        .dir("x/y", 0o755)
+        .dir("x/y/z", 0o000)
+        .symlink("x/y/z/s", "/a")
+        .dir("x/y/z/s/d", 0o750);
+    let dest = provision("deferred-past-a-link", &tar.finish());
+    assert_eq!(mode_of(&dest.join("x/y/z")), 0o000);
+    assert_eq!(mode_of(&dest.join("a/d")), 0o750);
+    open_up(&dest);
+    common::force_remove_dir_all(dest.parent().unwrap());
+}
+
+#[test]
+fn a_directory_keeps_its_metadata_where_the_link_it_was_named_through_moves() {
+    // The entry states the directory it was written to, and a later entry that
+    // points the link elsewhere does not unsay it.
+    let mut tar = archive();
+    tar.dir("a", 0o755)
+        .dir("other", 0o755)
+        .symlink("s", "a")
+        .dir("s/d", 0o711)
+        .symlink("s", "other");
+    let dest = provision("deferred-link-moved", &tar.finish());
+    assert_eq!(fs::read_link(dest.join("s")).unwrap(), Path::new("other"));
+    let made = fs::symlink_metadata(dest.join("a/d")).unwrap();
+    assert_eq!(made.permissions().mode() & 0o7777, 0o711);
+    assert_eq!(made.mtime(), MTIME as i64);
+    common::force_remove_dir_all(dest.parent().unwrap());
+}
+
 #[test]
 fn a_cancelled_extraction_leaves_no_destination() {
     let mut tar = archive();

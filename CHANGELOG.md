@@ -1423,6 +1423,12 @@ consumer upgrading can skip it.
   source, so a run stops in what follows an archive's last entry and in a
   stretch of a compressed stream that decodes to nothing, where it read on to
   the end.
+- An archive that names a directory through a symbolic link extracts whatever
+  modes it gives the directories on the way. A directory's mode was applied in
+  the order of the names' lengths, so one denying its owner search could come
+  before a directory still to be opened through it, failing the extraction. A
+  directory named through a link that a later entry points elsewhere keeps the
+  mode and time its entry states.
 
 ### Internal
 

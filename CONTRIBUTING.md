@@ -542,6 +542,7 @@ report name a package and its version bare.
 | Open a directory inside a tree being provisioned | `provision::containment::open_dir`, or `containment::open_dir_path` after a fork |
 | Open the directory one name of a held directory holds, never through a link | `provision::containment::open_child_dir`, after a fork as well, and `containment::open_child_dir_on_mount` for a walk that removes what it reaches, which refuses a mount point |
 | Which mount is an entry of a held directory reached through? | `provision::changes::apply::mount_id`, which an apply holds every entry it changes to the target's own by. After a fork, `mechanism::child::profile` asks of the descriptors it holds, `same_place` and `is_mount_root` |
+| By what names does a tree hold a directory, with no link among them? | `provision::containment::real_path`, for a directory that is opened again once its links may have moved |
 | Open the directory a change set's path names, however deep | `provision::changes::apply::resolve`, a chain of `containment::open_child_dir`, since such a path can be longer than `PATH_MAX`, which `containment::open_dir` refuses |
 | Create the missing directories of a chain inside a tree | `provision::containment::create_dirs` |
 | Create the missing directories on the host above a tree a sandbox writes, owner-only | `provision::create_private_dirs`, at `provision::PRIVATE_DIR_MODE`, which a launch's overlay layers take a level at a time |

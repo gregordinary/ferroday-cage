@@ -135,9 +135,10 @@ pub(crate) enum Placement {
 /// in an order the map chose, and one implied by a child's path could undo
 /// one an entry stated. Keyed by device and inode, a later entry for the
 /// directory replaces an earlier one, under whichever spelling, as every other
-/// extractor reads the archive. The directory is reopened by the spelling it
-/// was last reached by, and its identity is checked there before anything is
-/// applied, so metadata never lands on what took the directory's place.
+/// extractor reads the archive. The directory is reopened by its own path, the
+/// one with no link on it ([`containment::real_path`]), and its identity is
+/// checked there before anything is applied, so metadata never lands on what
+/// took the directory's place.
 #[derive(Default)]
 struct DeferredDirs {
     dirs: HashMap<(u64, u64), Deferred>,
@@ -147,7 +148,7 @@ struct DeferredDirs {
 
 /// One directory's deferred metadata.
 struct Deferred {
-    /// The path the directory was last reached by, slash-joined.
+    /// The directory's own path, with no link on it, slash-joined.
     path: Vec<u8>,
     meta: DirMeta,
     /// When the record was last made, which orders directories of one depth
@@ -157,7 +158,7 @@ struct Deferred {
 
 impl DeferredDirs {
     /// Records `meta` as what an entry states of the directory `stat`
-    /// describes, at `path`, in place of anything recorded of it before.
+    /// describes, at its own `path`, in place of anything recorded of it before.
     fn state(&mut self, stat: &rustix::fs::Stat, path: Vec<u8>, meta: DirMeta) {
         let order = self.next;
         self.next += 1;
@@ -165,7 +166,7 @@ impl DeferredDirs {
             .insert(identity(stat), Deferred { path, meta, order });
     }
 
-    /// Records `meta` of the directory `stat` describes, at `path`, where
+    /// Records `meta` of the directory `stat` describes, at its own `path`, where
     /// nothing has stated it: a directory carried up from a layered
     /// extraction's base keeps the base's metadata until an entry states its
     /// own.
@@ -1009,6 +1010,24 @@ fn place_made(
     Ok(())
 }
 
+/// The own path of the directory `components` names, which an entry of
+/// `entry_path` has just been written at: the path with no link on it, by which
+/// the deferred pass opens the directory again.
+///
+/// What the entry's name resolves through is its parent, since the directory
+/// itself is no link.
+fn own_path(
+    tree: Tree<'_>,
+    components: &[Vec<u8>],
+    entry_path: &[u8],
+) -> Result<Vec<u8>, ProvisionError> {
+    let (leaf, parent) = components.split_last().expect("non-empty");
+    let mut own = containment::real_path(tree.root, parent)
+        .map_err(|errno| resolve_error(errno, entry_path))?;
+    own.push(leaf.clone());
+    Ok(join(&own))
+}
+
 /// Maps a failure to open or create an entry's parent chain onto the typed
 /// error surface.
 ///
@@ -1323,7 +1342,8 @@ fn extract_dir(
         rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
             ProvisionError::io("inspecting", bytes_to_path(entry.path()), errno.into())
         })?;
-    dir_meta.state(&made, join(components), DirMeta::of_entry(entry));
+    let own = own_path(tree, components, entry.path())?;
+    dir_meta.state(&made, own, DirMeta::of_entry(entry));
     Ok(())
 }
 
@@ -1514,8 +1534,13 @@ fn remove_at(parent: &OwnedFd, leaf: &CString, entry_path: &[u8]) -> Result<(), 
 }
 
 /// Applies the deferred directory metadata, deepest first, so a parent's
-/// mtime is not disturbed by touching its children, and a read-only mode
-/// lands only after the directory's contents are complete.
+/// mtime is not disturbed by touching its children, and a mode that denies its
+/// owner lands only after everything beneath the directory has its own.
+///
+/// How deep a directory is, is how many names its own path has, and opening it
+/// by that path searches the directories above it and no other. So none that
+/// is searched has been given its mode yet, whatever links the archive named
+/// either directory through.
 fn apply_dir_meta(
     root: BorrowedFd<'_>,
     dir_meta: DeferredDirs,
@@ -1526,9 +1551,9 @@ fn apply_dir_meta(
     for (id, Deferred { path, meta, .. }) in entries {
         let components: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
         let opened = open_dir_meta_fd(root, &components).and_then(|fd| {
-            // Reached by the path it was last reached by, and only where that
-            // is still the directory: one a later entry put in its place has
-            // metadata of its own, or none.
+            // Reached by its own path, and only where that is still the
+            // directory: one a later entry put in its place has metadata of its
+            // own, or none.
             match identity(&rustix::fs::fstat(&fd)?) == id {
                 true => Ok(fd),
                 false => Err(Errno::NOENT),
@@ -1536,9 +1561,9 @@ fn apply_dir_meta(
         });
         let fd = match opened {
             Ok(fd) => fd,
-            // The directory was removed by a later entry (NOENT), replaced by a
-            // non-directory (NOTDIR), or replaced by a symlink where a
-            // directory stood (LOOP, from the no-follow open). In every case the
+            // The directory was removed by a later entry (NOENT), or it or one
+            // above it was replaced by a non-directory (NOTDIR) or by a symlink
+            // (LOOP, from an open that follows none). In every case the
             // directory this metadata described is gone, so there is nothing to
             // describe; applying it to whatever took its place would let the
             // archive retarget an unrelated in-tree entry.
@@ -1556,21 +1581,22 @@ fn apply_dir_meta(
     Ok(())
 }
 
-/// Opens a directory for metadata application. `O_PATH` fds do not accept
-/// `fchmod`, so this open is `O_RDONLY` — which works because directories
-/// still hold their writable creation mode at this point.
+/// Opens a directory for metadata application, by its own path. `O_PATH` fds do
+/// not accept `fchmod`, so this open is `O_RDONLY` — which works because
+/// directories still hold their writable creation mode at this point.
 ///
-/// `O_NOFOLLOW` refuses a leaf that a later archive entry turned into a
-/// symlink: the containment would keep the follow in-tree, but following it
-/// would apply this directory's archive mode and mtime to whatever the symlink
-/// names, so the leaf must be the directory itself or the metadata is dropped.
-/// This matches the `O_NOFOLLOW` discipline the extraction leaves use.
+/// `RESOLVE_NO_SYMLINKS` refuses a name that a later archive entry turned into
+/// a symlink, the directory's own or one above it: the containment would keep
+/// the follow in-tree, but following it would apply this directory's archive
+/// mode and mtime to whatever the symlink names, so the path must lead to the
+/// directory itself or the metadata is dropped. This matches the `O_NOFOLLOW`
+/// discipline the extraction leaves use.
 fn open_dir_meta_fd(root: BorrowedFd<'_>, components: &[&[u8]]) -> Result<OwnedFd, Errno> {
     containment::open_dir(
         root,
         components,
-        OFlags::RDONLY | OFlags::NOFOLLOW,
-        CONTAINMENT,
+        OFlags::RDONLY,
+        CONTAINMENT | ResolveFlags::NO_SYMLINKS,
     )
 }
 
@@ -1987,7 +2013,8 @@ fn overlay_mkdir(
             rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
                 ProvisionError::io("inspecting", bytes_to_path(&path), errno.into())
             })?;
-        dir_meta.state(&made, path, DirMeta::of(mode, None));
+        let own = own_path(tree, components, &path)?;
+        dir_meta.state(&made, own, DirMeta::of(mode, None));
     }
     Ok(())
 }
