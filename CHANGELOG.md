@@ -957,6 +957,12 @@ consumer upgrading can skip it.
   `CageBuilder` does, where it reported those first. Both report a NUL in an
   argument before an invalid resource limit or cgroup limit, where a
   `CageBuilder` reported the limits first.
+- The library: a sandbox whose Landlock request the kernel cannot enforce in
+  two ways is refused for the unix-socket restriction it asked for, as a
+  restriction is: `ConfigError::LandlockResolveUnixUnenforceable`, where it
+  reported `HostNetworkLandlockUnenforceable` for a network grant under the
+  host's network beside it, or `LandlockScopeUnenforceable` for a scope no
+  namespace bounds.
 
 ### Fixed
 

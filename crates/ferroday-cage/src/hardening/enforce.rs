@@ -73,6 +73,12 @@ pub(crate) fn settle_sandbox(
     // otherwise have cleared the CAP_SETPCAP it requires.
     plan.set_securebits = sandbox.switches_from_root && plan.keep_caps.is_some();
     let abi = LazyCell::new(landlock_abi);
+    // The unix-socket restriction is refused where the caller asked
+    // for it and the kernel cannot enforce it, and dropped where it is
+    // the host root's default. It comes first, as it does for a
+    // restriction, so a request a kernel cannot enforce in two ways is
+    // refused for the same one under either.
+    settle_resolve_unix(&mut plan, request.resolve_unix() == Some(true), || *abi)?;
     // Where no namespace of the sandbox stands behind a reach (the host
     // network under host networking, the host's processes without a
     // PID namespace), a Landlock request is that reach's only boundary.
@@ -81,10 +87,6 @@ pub(crate) fn settle_sandbox(
     // for its Landlock-only confinement. The ABI is probed only when
     // such a request exists.
     plan.ensure_sandbox_enforceable(sandbox.host_network, sandbox.host_pids, || *abi)?;
-    // The unix-socket restriction is refused where the caller asked
-    // for it and the kernel cannot enforce it, and dropped where it is
-    // the host root's default.
-    settle_resolve_unix(&mut plan, request.resolve_unix() == Some(true), || *abi)?;
     Ok(plan)
 }
 
@@ -381,10 +383,12 @@ mod tests {
         assert_eq!(asked.get(), 1);
     }
 
-    /// A request a kernel cannot enforce in two ways is refused for the reach
-    /// no namespace bounds, ahead of the unix-socket restriction.
+    /// A request a kernel cannot enforce in two ways is refused for the
+    /// unix-socket restriction its caller asked for, ahead of a reach no
+    /// namespace bounds, as a restriction's is. Without the restriction, the
+    /// reach is what is refused.
     #[test]
-    fn a_sandbox_s_unbounded_reach_is_refused_ahead_of_the_unix_socket_restriction() {
+    fn a_sandbox_s_unix_socket_restriction_is_refused_ahead_of_an_unbounded_reach() {
         let mut net = Request::default();
         net.grant_net(NetAccess::CONNECT, 443);
         net.set_resolve_unix(true);
@@ -392,6 +396,11 @@ mod tests {
             host_network: true,
             ..ISOLATED
         };
+        assert!(matches!(
+            settle_sandbox(&net, &shared_network, || Some(3)),
+            Err(ConfigError::LandlockResolveUnixUnenforceable { abi: Some(3) })
+        ));
+        net.set_resolve_unix(false);
         assert!(matches!(
             settle_sandbox(&net, &shared_network, || Some(3)),
             Err(ConfigError::HostNetworkLandlockUnenforceable { abi: Some(3) })
@@ -404,6 +413,11 @@ mod tests {
             host_pids: true,
             ..ISOLATED
         };
+        assert!(matches!(
+            settle_sandbox(&signal, &shared_pids, || Some(5)),
+            Err(ConfigError::LandlockResolveUnixUnenforceable { abi: Some(5) })
+        ));
+        signal.set_resolve_unix(false);
         assert!(matches!(
             settle_sandbox(&signal, &shared_pids, || Some(5)),
             Err(ConfigError::LandlockScopeUnenforceable { abi: Some(5), .. })
