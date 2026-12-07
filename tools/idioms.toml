@@ -209,15 +209,22 @@ mirror URL rather than a path in a tree, and the check refuses an empty, `.` or 
 
 [[idiom.site]]
 path = "crates/ferroday-cage/src/provision/http.rs"
-count = 4
+count = 2
 why = """\
 URL syntax rather than paths in a tree. A `file://` URL's path is \
 percent-decoded one component at a time, as an HTTP server decodes a request \
 line, and a component that decoding changed is then held to \
-`path::is_ordinary_component`, so the rule is shared. The first `/` after a \
-scheme ends a URL's authority, in an `http://` URL and in a `file://` one \
-alike, and a redirect's relative location is resolved against the directory \
-its request path names, up to its last `/`."""
+`path::is_ordinary_component`, so the rule is shared. The first `/` after the \
+scheme ends the URL's authority."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/provision/http/url.rs"
+count = 2
+why = """\
+URL syntax rather than paths in a tree: a redirect's relative location is \
+resolved against the directory its request path names, up to its last `/`, and \
+the segments of what results are taken one at a time, as RFC 3986 removes the \
+dot segments among them."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage/src/provision/debian/mod.rs"
