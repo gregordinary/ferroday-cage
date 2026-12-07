@@ -11,7 +11,7 @@ use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, Not};
 use std::str::FromStr;
 
 use crate::mechanism::landlock::{fs_access, net_access, scope};
-use crate::roster::roster_enum;
+use crate::roster::{roster_enum, write_names};
 use crate::serde_text::serde_text;
 
 /// Declares the text side of a letter-set access type: its
@@ -488,13 +488,7 @@ impl fmt::Display for ParseLandlockScopeError {
             "unknown Landlock scope {:?}, expected one of ",
             self.text
         )?;
-        for (index, scope) in LandlockScope::ALL.iter().enumerate() {
-            if index > 0 {
-                f.write_str(", ")?;
-            }
-            f.write_str(scope.as_str())?;
-        }
-        Ok(())
+        write_names(f, LandlockScope::ALL.iter().map(|scope| scope.as_str()))
     }
 }
 

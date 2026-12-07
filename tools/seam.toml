@@ -482,6 +482,12 @@ cost = "copy"
 why = "Declares an enum with its roster: Debian's `Priority` and Alpine's `ScriptKind`."
 
 [[reach]]
+item = "roster::write_names"
+code = 1
+cost = "copy"
+why = "Lists the names a parse error accepts: Debian's `ParsePriorityError`."
+
+[[reach]]
 item = "scratch::Scratch"
 tests = 26
 cost = "test"

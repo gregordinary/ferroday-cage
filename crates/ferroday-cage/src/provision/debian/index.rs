@@ -21,7 +21,7 @@ use super::version::{self, Constraint};
 use crate::provision::Available;
 use crate::provision::document::{self, Stanza};
 use crate::provision::fetch::percent_decode;
-use crate::roster::roster_enum;
+use crate::roster::{roster_enum, write_names};
 
 /// One package's metadata from a `Packages` index.
 #[derive(Debug, Clone)]
@@ -308,13 +308,7 @@ impl ParsePriorityError {
 impl fmt::Display for ParsePriorityError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "unknown priority {:?}: expected one of ", self.text)?;
-        for (index, priority) in Priority::ALL.iter().enumerate() {
-            if index > 0 {
-                f.write_str(", ")?;
-            }
-            f.write_str(priority.as_str())?;
-        }
-        Ok(())
+        write_names(f, Priority::ALL.iter().map(|priority| priority.as_str()))
     }
 }
 
