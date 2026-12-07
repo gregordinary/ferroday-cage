@@ -2874,8 +2874,11 @@ fn netstack_flags_flow_through_parse() {
     ]);
     assert!(options.netstack);
     assert_eq!(
-        options.netstack_cidr,
-        Some((Ipv4Addr::new(192, 168, 5, 0), 24))
+        options
+            .netstack_cidr
+            .map(|subnet| subnet.to_string())
+            .as_deref(),
+        Some("192.168.5.0/24")
     );
     assert_eq!(options.netstack_mtu, Some(1400));
     assert_eq!(options.netstack_host_loopback, Some(true));

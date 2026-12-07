@@ -460,8 +460,9 @@ pub use limits::{Limit, ParseLimitError, ParseResourceError, Resource};
 pub use mechanism::SockFilter;
 #[cfg(feature = "netstack")]
 pub use netstack::{
-    DestinationRule, FlowAdmission, FlowRefusal, NetStack, NetStackBuilder, NetStackError,
-    NetStackHandle, NetStackReport, ParseDestinationRuleError, Transport,
+    DestinationRule, FlowAdmission, FlowRefusal, GuestSubnetV4, GuestSubnetV6, NetStack,
+    NetStackBuilder, NetStackError, NetStackHandle, NetStackReport, ParseDestinationRuleError,
+    ParseGuestSubnetError, Transport,
 };
 pub use observer::{Capped, Excerpt, Observer, Output, Progress};
 #[cfg(any(feature = "netstack", feature = "hardening"))]

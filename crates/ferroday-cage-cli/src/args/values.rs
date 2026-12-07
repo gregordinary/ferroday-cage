@@ -4,7 +4,7 @@
 //! source, ports, capabilities, durations, and environment variable names.
 
 use std::ffi::{OsStr, OsString};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -179,51 +179,19 @@ pub(super) fn parse_destination_rule(flag: &str, value: &str) -> Result<Destinat
         .map_err(|error| format!("{flag}: {error}"))
 }
 
-/// Parses an IPv4 `address/prefix` for `--netstack-cidr`.
-pub(super) fn parse_cidr(value: &str) -> Result<(Ipv4Addr, u8), String> {
-    let (address, len) = value
-        .split_once('/')
-        .ok_or_else(|| format!("--netstack-cidr expects ADDRESS/LEN, not {value:?}"))?;
-    let address = address
-        .parse::<Ipv4Addr>()
-        .map_err(|_| format!("--netstack-cidr: {address:?} is not an IPv4 address"))?;
-    let len = len
-        .parse::<u8>()
-        .map_err(|_| format!("--netstack-cidr: {len:?} is not a prefix length"))?;
-    if len > 32 {
-        return Err(format!(
-            "--netstack-cidr: {len} is not an IPv4 prefix length (0-32)"
-        ));
-    }
-    Ok((address, len))
-}
-
-/// Parses an IPv6 `address/prefix` for `--netstack-cidr6`.
+/// Parses the guest's subnet for `--netstack-cidr` or `--netstack-cidr6`, as
+/// [`GuestSubnetV4`] and [`GuestSubnetV6`] read one, holding it to what the
+/// stack's address plan can take.
 ///
-/// A second answer to the question above. The two differ in the address type,
-/// the prefix ceiling and the flag each message names, which is nearly all
-/// either does. The library's profile reader is one parser, generic over the
-/// address type, because it checks no ceiling: the builder holds each prefix
-/// to its range when it builds ([`ipv4_cidr`], [`ipv6_cidr`]).
-///
-/// [`ipv4_cidr`]: ferroday_cage::NetStackBuilder::ipv4_cidr
-/// [`ipv6_cidr`]: ferroday_cage::NetStackBuilder::ipv6_cidr
-pub(super) fn parse_cidr6(value: &str) -> Result<(Ipv6Addr, u8), String> {
-    let (address, len) = value
-        .split_once('/')
-        .ok_or_else(|| format!("--netstack-cidr6 expects ADDRESS/LEN, not {value:?}"))?;
-    let address = address
-        .parse::<Ipv6Addr>()
-        .map_err(|_| format!("--netstack-cidr6: {address:?} is not an IPv6 address"))?;
-    let len = len
-        .parse::<u8>()
-        .map_err(|_| format!("--netstack-cidr6: {len:?} is not a prefix length"))?;
-    if len > 128 {
-        return Err(format!(
-            "--netstack-cidr6: {len} is not an IPv6 prefix length (0-128)"
-        ));
-    }
-    Ok((address, len))
+/// [`GuestSubnetV4`]: ferroday_cage::GuestSubnetV4
+/// [`GuestSubnetV6`]: ferroday_cage::GuestSubnetV6
+pub(super) fn parse_subnet<T>(flag: &str, value: &str) -> Result<T, String>
+where
+    T: std::str::FromStr<Err = ferroday_cage::ParseGuestSubnetError>,
+{
+    value
+        .parse::<T>()
+        .map_err(|error| format!("{flag}: {error}"))
 }
 
 /// Parses an interface MTU for `--netstack-mtu`.
@@ -952,18 +920,6 @@ mod tests {
     }
 
     #[test]
-    fn cidr_rejects_an_out_of_range_prefix() {
-        let (addr, len) = parse_cidr("10.0.2.0/24").unwrap();
-        assert_eq!(addr, Ipv4Addr::new(10, 0, 2, 0));
-        assert_eq!(len, 24);
-        // A prefix past /32 is a usage error caught at parse time, not deferred
-        // to the library's build-time rejection.
-        for bad in ["10.0.2.0/33", "10.0.2.0/255"] {
-            assert!(parse_cidr(bad).is_err(), "{bad:?} must be rejected");
-        }
-    }
-
-    #[test]
     fn a_published_host_side_is_an_address_or_a_loopback_port() {
         // A bare port stays on loopback, the address that reaches least; any
         // wider exposure is written out.
@@ -1021,31 +977,56 @@ mod tests {
     }
 
     #[test]
-    fn netstack_cidr_and_mtu_reject_bad_values() {
-        assert!(
-            parse_cidr("10.0.2.0").is_err(),
-            "a CIDR needs a prefix length"
+    fn netstack_subnet_and_mtu_reject_bad_values() {
+        use ferroday_cage::{GuestSubnetV4, GuestSubnetV6};
+
+        let v4 = |value: &str| parse_subnet::<GuestSubnetV4>("--netstack-cidr", value);
+        let v6 = |value: &str| parse_subnet::<GuestSubnetV6>("--netstack-cidr6", value);
+        assert_eq!(
+            v4("10.0.2.0/24")
+                .expect("a well-formed subnet parses")
+                .to_string(),
+            "10.0.2.0/24"
         );
-        assert!(parse_cidr("not-an-ip/24").is_err());
-        assert!(parse_cidr("10.0.2.0/schwa").is_err());
-        parse_cidr("10.0.2.0/24").expect("a well-formed CIDR parses");
+        assert_eq!(
+            v6("fd00::/64")
+                .expect("a well-formed subnet parses")
+                .to_string(),
+            "fd00::/64"
+        );
+        // A subnet the stack would refuse to build on is the usage error it
+        // is, naming the flag, as one past the family's width is.
+        for (bad, says) in [
+            ("10.0.2.0", "ADDRESS/LENGTH"),
+            ("not-an-ip/24", "not an IPv4 address"),
+            ("10.0.2.0/schwa", "not a prefix length"),
+            ("10.0.2.0/+24", "not a prefix length"),
+            ("10.0.2.0/28", "between 1 and 27"),
+            ("10.0.2.0/33", "between 1 and 27"),
+            ("10.0.2.5/24", "bits set past the prefix"),
+            ("127.0.0.0/8", "ordinary unicast range"),
+        ] {
+            let error = v4(bad).expect_err(bad);
+            assert!(
+                error.starts_with("--netstack-cidr: ") && error.contains(says),
+                "{bad:?}: {error}"
+            );
+        }
+        for (bad, says) in [
+            ("fd00::", "ADDRESS/LENGTH"),
+            ("10.0.2.0/24", "not an IPv6 address"),
+            ("fd00::/schwa", "not a prefix length"),
+            ("fd00::/121", "between 1 and 120"),
+            ("fd00::/129", "between 1 and 120"),
+        ] {
+            let error = v6(bad).expect_err(bad);
+            assert!(
+                error.starts_with("--netstack-cidr6: ") && error.contains(says),
+                "{bad:?}: {error}"
+            );
+        }
         assert!(parse_mtu("70000").is_err(), "an MTU must fit a u16");
         parse_mtu("1500").expect("a valid MTU parses");
-
-        assert!(
-            parse_cidr6("fd00::").is_err(),
-            "a CIDR needs a prefix length"
-        );
-        assert!(
-            parse_cidr6("10.0.2.0/24").is_err(),
-            "that is not an IPv6 address"
-        );
-        assert!(parse_cidr6("fd00::/schwa").is_err());
-        assert!(
-            parse_cidr6("fd00::/129").is_err(),
-            "129 is past the ceiling"
-        );
-        parse_cidr6("fd00::/64").expect("a well-formed CIDR parses");
     }
 
     #[test]

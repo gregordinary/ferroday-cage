@@ -3102,6 +3102,52 @@ impl core::marker::Unpin for ferroday_cage::FsAccess
 impl core::marker::UnsafeUnpin for ferroday_cage::FsAccess
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::FsAccess
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::FsAccess
+pub struct ferroday_cage::GuestSubnetV4
+impl ferroday_cage::GuestSubnetV4
+pub fn ferroday_cage::GuestSubnetV4::network(&self) -> core::net::ip_addr::Ipv4Addr
+pub fn ferroday_cage::GuestSubnetV4::new(core::net::ip_addr::Ipv4Addr, u8) -> core::result::Result<ferroday_cage::GuestSubnetV4, ferroday_cage::NetStackError>
+pub fn ferroday_cage::GuestSubnetV4::prefix_len(&self) -> u8
+impl core::default::Default for ferroday_cage::GuestSubnetV4
+pub fn ferroday_cage::GuestSubnetV4::default() -> ferroday_cage::GuestSubnetV4
+impl core::fmt::Display for ferroday_cage::GuestSubnetV4
+pub fn ferroday_cage::GuestSubnetV4::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::str::traits::FromStr for ferroday_cage::GuestSubnetV4
+pub type ferroday_cage::GuestSubnetV4::Err = ferroday_cage::ParseGuestSubnetError
+pub fn ferroday_cage::GuestSubnetV4::from_str(&str) -> core::result::Result<ferroday_cage::GuestSubnetV4, ferroday_cage::ParseGuestSubnetError>
+impl serde_core::ser::Serialize for ferroday_cage::GuestSubnetV4
+pub fn ferroday_cage::GuestSubnetV4::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for ferroday_cage::GuestSubnetV4
+pub fn ferroday_cage::GuestSubnetV4::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Freeze for ferroday_cage::GuestSubnetV4
+impl core::marker::Send for ferroday_cage::GuestSubnetV4
+impl core::marker::Sync for ferroday_cage::GuestSubnetV4
+impl core::marker::Unpin for ferroday_cage::GuestSubnetV4
+impl core::marker::UnsafeUnpin for ferroday_cage::GuestSubnetV4
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::GuestSubnetV4
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::GuestSubnetV4
+pub struct ferroday_cage::GuestSubnetV6
+impl ferroday_cage::GuestSubnetV6
+pub fn ferroday_cage::GuestSubnetV6::network(&self) -> core::net::ip_addr::Ipv6Addr
+pub fn ferroday_cage::GuestSubnetV6::new(core::net::ip_addr::Ipv6Addr, u8) -> core::result::Result<ferroday_cage::GuestSubnetV6, ferroday_cage::NetStackError>
+pub fn ferroday_cage::GuestSubnetV6::prefix_len(&self) -> u8
+impl core::default::Default for ferroday_cage::GuestSubnetV6
+pub fn ferroday_cage::GuestSubnetV6::default() -> ferroday_cage::GuestSubnetV6
+impl core::fmt::Display for ferroday_cage::GuestSubnetV6
+pub fn ferroday_cage::GuestSubnetV6::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::str::traits::FromStr for ferroday_cage::GuestSubnetV6
+pub type ferroday_cage::GuestSubnetV6::Err = ferroday_cage::ParseGuestSubnetError
+pub fn ferroday_cage::GuestSubnetV6::from_str(&str) -> core::result::Result<ferroday_cage::GuestSubnetV6, ferroday_cage::ParseGuestSubnetError>
+impl serde_core::ser::Serialize for ferroday_cage::GuestSubnetV6
+pub fn ferroday_cage::GuestSubnetV6::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for ferroday_cage::GuestSubnetV6
+pub fn ferroday_cage::GuestSubnetV6::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+impl core::marker::Freeze for ferroday_cage::GuestSubnetV6
+impl core::marker::Send for ferroday_cage::GuestSubnetV6
+impl core::marker::Sync for ferroday_cage::GuestSubnetV6
+impl core::marker::Unpin for ferroday_cage::GuestSubnetV6
+impl core::marker::UnsafeUnpin for ferroday_cage::GuestSubnetV6
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::GuestSubnetV6
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::GuestSubnetV6
 #[non_exhaustive] pub struct ferroday_cage::Hide
 impl ferroday_cage::Hide
 pub fn ferroday_cage::Hide::get_target(&self) -> &std::path::Path
@@ -3240,9 +3286,9 @@ pub fn ferroday_cage::NetStackBuilder::get_host_loopback(&self) -> bool
 pub fn ferroday_cage::NetStackBuilder::get_host_loopback_ports(&self) -> &[u16]
 pub fn ferroday_cage::NetStackBuilder::get_interface(&self) -> &str
 pub fn ferroday_cage::NetStackBuilder::get_ipv4(&self) -> bool
-pub fn ferroday_cage::NetStackBuilder::get_ipv4_cidr(&self) -> (core::net::ip_addr::Ipv4Addr, u8)
+pub fn ferroday_cage::NetStackBuilder::get_ipv4_cidr(&self) -> ferroday_cage::GuestSubnetV4
 pub fn ferroday_cage::NetStackBuilder::get_ipv6(&self) -> bool
-pub fn ferroday_cage::NetStackBuilder::get_ipv6_cidr(&self) -> (core::net::ip_addr::Ipv6Addr, u8)
+pub fn ferroday_cage::NetStackBuilder::get_ipv6_cidr(&self) -> ferroday_cage::GuestSubnetV6
 pub fn ferroday_cage::NetStackBuilder::get_mtu(&self) -> u16
 pub fn ferroday_cage::NetStackBuilder::get_nameserver(&self) -> bool
 pub fn ferroday_cage::NetStackBuilder::get_publications(&self) -> impl core::iter::traits::iterator::Iterator<Item = (core::net::socket_addr::SocketAddr, u16)> + '_
@@ -3251,9 +3297,9 @@ pub fn ferroday_cage::NetStackBuilder::host_loopback(self, bool) -> Self
 pub fn ferroday_cage::NetStackBuilder::host_loopback_port(self, u16) -> Self
 pub fn ferroday_cage::NetStackBuilder::interface(self, impl core::convert::Into<alloc::string::String>) -> Self
 pub fn ferroday_cage::NetStackBuilder::ipv4(self, bool) -> Self
-pub fn ferroday_cage::NetStackBuilder::ipv4_cidr(self, core::net::ip_addr::Ipv4Addr, u8) -> Self
+pub fn ferroday_cage::NetStackBuilder::ipv4_cidr(self, ferroday_cage::GuestSubnetV4) -> Self
 pub fn ferroday_cage::NetStackBuilder::ipv6(self, bool) -> Self
-pub fn ferroday_cage::NetStackBuilder::ipv6_cidr(self, core::net::ip_addr::Ipv6Addr, u8) -> Self
+pub fn ferroday_cage::NetStackBuilder::ipv6_cidr(self, ferroday_cage::GuestSubnetV6) -> Self
 pub fn ferroday_cage::NetStackBuilder::mtu(self, u16) -> Self
 pub fn ferroday_cage::NetStackBuilder::nameserver(self, bool) -> Self
 pub fn ferroday_cage::NetStackBuilder::publish(self, core::net::socket_addr::SocketAddr, u16) -> Self
@@ -3374,6 +3420,19 @@ impl core::marker::Unpin for ferroday_cage::ParseFsAccessError
 impl core::marker::UnsafeUnpin for ferroday_cage::ParseFsAccessError
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ParseFsAccessError
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ParseFsAccessError
+pub struct ferroday_cage::ParseGuestSubnetError
+impl ferroday_cage::ParseGuestSubnetError
+pub fn ferroday_cage::ParseGuestSubnetError::text(&self) -> &str
+impl core::error::Error for ferroday_cage::ParseGuestSubnetError
+impl core::fmt::Display for ferroday_cage::ParseGuestSubnetError
+pub fn ferroday_cage::ParseGuestSubnetError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Freeze for ferroday_cage::ParseGuestSubnetError
+impl core::marker::Send for ferroday_cage::ParseGuestSubnetError
+impl core::marker::Sync for ferroday_cage::ParseGuestSubnetError
+impl core::marker::Unpin for ferroday_cage::ParseGuestSubnetError
+impl core::marker::UnsafeUnpin for ferroday_cage::ParseGuestSubnetError
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::ParseGuestSubnetError
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::ParseGuestSubnetError
 pub struct ferroday_cage::ParseLandlockScopeError
 impl ferroday_cage::ParseLandlockScopeError
 pub fn ferroday_cage::ParseLandlockScopeError::text(&self) -> &str

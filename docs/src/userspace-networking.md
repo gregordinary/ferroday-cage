@@ -175,7 +175,10 @@ configuration, ready to attach as-is.
 
 The builder configures the addressing and interface. Within a configured
 network the stack always places the gateway at host 2, its nameserver at host
-3, and the guest at host 15.
+3, and the guest at host 15. Each network is a [`GuestSubnetV4`] or a
+[`GuestSubnetV6`], which holds what that plan asks of it when it is made: an
+IPv4 prefix of 1 to 27 and an IPv6 prefix of 1 to 120, no bit set past the
+prefix, and an ordinary unicast range.
 
 | Setting | Default | Builder method |
 |---|---|---|
@@ -193,7 +196,7 @@ network the stack always places the gateway at host 2, its nameserver at host
 With the `serde` feature the builder is also the stack's profile format: it
 serializes and deserializes as the stack specification, for embedding in a
 consumer's own configuration. Keys are kebab-case, unknown keys are rejected,
-the CIDR fields read and write as `"address/len"` strings, and the `allow` and
+the two networks read and write as `"address/length"` strings, and the `allow` and
 `deny` lists hold each rule as its text. Each setting reads back through a
 getter named for it, such as [`get_allow`][`NetStackBuilder::get_allow`] for
 `allow`. A consumer can then inspect a specification it loaded before it
@@ -910,8 +913,9 @@ fcage --rootfs ./alpine --netstack /usr/bin/wget -qO- http://example.org
 ```
 
 Every builder setting has a flag. `--netstack-cidr` and `--netstack-cidr6` set
-the two networks, `--netstack-mtu` and `--netstack-interface` the tap itself,
-and `--netstack-host-loopback` maps the gateway address onto host `127.0.0.1`.
+the two networks, and refuse one the subnet's type refuses as the command line
+is read. `--netstack-mtu` and `--netstack-interface` set the tap itself, and
+`--netstack-host-loopback` maps the gateway address onto host `127.0.0.1`.
 `--netstack-no-ipv4` and `--netstack-no-ipv6` run one protocol alone, for a host
 or a workload where the other is unwanted; turning both off is refused, there
 being no stack left to attach.
@@ -1049,6 +1053,8 @@ outside the sandbox and is not filtered.
 [`NetStackBuilder`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html
 [`NetStackBuilder::ipv4`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.ipv4
 [`NetStackBuilder::ipv6`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.ipv6
+[`GuestSubnetV4`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.GuestSubnetV4.html
+[`GuestSubnetV6`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.GuestSubnetV6.html
 [`NetStackBuilder::ipv4_cidr`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.ipv4_cidr
 [`NetStackBuilder::ipv6_cidr`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.ipv6_cidr
 [`NetStackBuilder::mtu`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.mtu

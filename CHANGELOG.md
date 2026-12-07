@@ -1050,6 +1050,17 @@ consumer upgrading can skip it.
   ports, `--netstack-mtu`, `--run-as`, `--identity-map`'s extents, a seccomp
   condition's `arg=`, `value=` and `mask=`, the timestamps, and
   `--gentoo-max-pointer-age` (`ferroday-cage-cli`).
+- **Breaking.** `NetStackBuilder::ipv4_cidr` and `ipv6_cidr` take a
+  `GuestSubnetV4` and a `GuestSubnetV6`, and `get_ipv4_cidr` and
+  `get_ipv6_cidr` return them, where each took and returned an address and a
+  prefix length. A subnet holds the address plan's bounds when it is made
+  (`new`, refusing with `NetStackError::PrefixInvalid` as `build` did) or read
+  (`FromStr`, refusing with the new `ParseGuestSubnetError`), and writes its
+  `ADDRESS/LENGTH` text through `Display`. A profile's `ipv4-cidr` and
+  `ipv6-cidr` are refused as they are read where `build` refused them, and a
+  prefix length with a leading `+` is refused. `fcage --netstack-cidr` and
+  `--netstack-cidr6` refuse a subnet the stack cannot take as a usage error,
+  exit 2, where a prefix the family's width allowed failed at build, exit 125.
 
 ### Fixed
 

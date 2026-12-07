@@ -519,7 +519,9 @@ mod tests {
             ),
         ] {
             let plan = NetStack::builder()
-                .ipv6_cidr(network.parse().unwrap(), 96)
+                .ipv6_cidr(
+                    crate::netstack::GuestSubnetV6::new(network.parse().unwrap(), 96).unwrap(),
+                )
                 .build()
                 .expect("an ordinary unicast network")
                 .plan;

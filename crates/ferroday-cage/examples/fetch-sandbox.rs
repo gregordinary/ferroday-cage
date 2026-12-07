@@ -74,7 +74,7 @@ resolved through the stack's nameserver, which asks the host's own resolver.
 struct Options {
     rootfs: PathBuf,
     tarball: PathBuf,
-    cidr: Option<(std::net::Ipv4Addr, u8)>,
+    cidr: Option<ferroday_cage::GuestSubnetV4>,
     host_loopback: bool,
     url: OsString,
 }
@@ -156,8 +156,8 @@ fn fetch(options: &Options) -> Result<ExitCode, FetchFailure> {
     // Configure the stack. host_loopback lets the sandbox reach a service on
     // the host's own loopback through the gateway address.
     let mut stack = NetStack::builder().host_loopback(options.host_loopback);
-    if let Some((network, prefix_len)) = options.cidr {
-        stack = stack.ipv4_cidr(network, prefix_len);
+    if let Some(subnet) = options.cidr {
+        stack = stack.ipv4_cidr(subnet);
     }
     let stack = stack.build()?;
 
@@ -205,7 +205,11 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
         } else if arg == "--tarball" {
             tarball = Some(PathBuf::from(value_for("--tarball", &mut args)?));
         } else if arg == "--cidr" {
-            cidr = Some(parse_cidr(&string_value("--cidr", &mut args)?)?);
+            cidr = Some(
+                string_value("--cidr", &mut args)?
+                    .parse()
+                    .map_err(|err| format!("--cidr: {err}"))?,
+            );
         } else if arg == "--host-loopback" {
             host_loopback = true;
         } else if arg.as_bytes().starts_with(b"-") && arg != "-" {
@@ -224,25 +228,6 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>, St
         host_loopback,
         url: url.ok_or("a URL is required")?,
     }))
-}
-
-/// Parses an IPv4 `address/prefix` for `--cidr`.
-fn parse_cidr(value: &str) -> Result<(std::net::Ipv4Addr, u8), String> {
-    let (address, len) = value
-        .split_once('/')
-        .ok_or_else(|| format!("--cidr expects ADDRESS/LEN, not {value:?}"))?;
-    let address = address
-        .parse()
-        .map_err(|_| format!("--cidr: {address:?} is not an IPv4 address"))?;
-    let len: u8 = len
-        .parse()
-        .map_err(|_| format!("--cidr: {len:?} is not a prefix length"))?;
-    if len > 32 {
-        return Err(format!(
-            "--cidr: {len} is not a valid IPv4 prefix length (0 to 32)"
-        ));
-    }
-    Ok((address, len))
 }
 
 /// The example runs against the fixture-provisioned root; a smoke check keeps

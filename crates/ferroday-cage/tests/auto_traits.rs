@@ -331,6 +331,9 @@ mod netstack {
     const _: () = assert_send_sync::<netstack::NetStackHandle>();
     const _: () = assert_send_sync::<netstack::DestinationRule>();
     const _: () = assert_send_sync::<netstack::ParseDestinationRuleError>();
+    const _: () = assert_send_sync::<netstack::GuestSubnetV4>();
+    const _: () = assert_send_sync::<netstack::GuestSubnetV6>();
+    const _: () = assert_send_sync::<netstack::ParseGuestSubnetError>();
     const _: () = assert_send_sync::<netstack::Transport>();
     const _: () = assert_send_sync::<netstack::NetStackReport>();
     const _: () = assert_send_sync::<netstack::Reports<netstack::NetStackReport>>();

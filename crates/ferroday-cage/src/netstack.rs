@@ -107,6 +107,7 @@ pub use builder::NetStackBuilder;
 pub use error::NetStackError;
 pub use policy::{DestinationRule, ParseDestinationRuleError, Transport};
 pub use report::{FlowAdmission, FlowRefusal, NetStackReport};
+pub use subnet::{GuestSubnetV4, GuestSubnetV6, ParseGuestSubnetError};
 
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -564,7 +565,7 @@ mod tests {
             ],
         );
         let custom = NetStack::builder()
-            .ipv4_cidr(Ipv4Addr::new(192, 168, 100, 0), 24)
+            .ipv4_cidr(GuestSubnetV4::new(Ipv4Addr::new(192, 168, 100, 0), 24).unwrap())
             .ipv6(false)
             .build()
             .expect("a valid custom network");

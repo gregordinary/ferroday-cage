@@ -7,9 +7,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use smoltcp::wire::{IpAddress, IpEndpoint};
 
-use super::error::NetStackError;
-use super::subnet::{MAX_PREFIX_V4, MAX_PREFIX_V6};
-use super::{nameserver, policy, prefix};
+use super::subnet::{GuestSubnetV4, GuestSubnetV6};
+use super::{nameserver, policy};
 
 /// The guest interface's MAC address: locally administered and stable, so
 /// the guest side of every exchange is deterministic.
@@ -155,39 +154,16 @@ pub(super) struct PlanV4 {
 }
 
 impl PlanV4 {
-    /// The plan of the IPv4 network `network`, `prefix_len` bits long: the
-    /// guest, the gateway and the nameserver at their host parts in it.
-    ///
-    /// A prefix that leaves the plan no room, an address with bits set past
-    /// the prefix, and a network that is not an ordinary unicast range are
-    /// refused, as [`NetStackError::PrefixInvalid`].
-    pub(super) fn of(network: Ipv4Addr, prefix_len: u8) -> Result<PlanV4, NetStackError> {
-        let invalid = |reason| NetStackError::PrefixInvalid {
-            network: IpAddr::V4(network),
-            prefix_len,
-            reason,
-        };
-        if prefix_len == 0 || prefix_len > MAX_PREFIX_V4 {
-            return Err(invalid("the IPv4 prefix length must be between 1 and 27"));
-        }
-        let base = u32::from(network);
-        if !prefix::is_network(IpAddr::V4(network), prefix_len) {
-            return Err(invalid("the address has bits set past the prefix"));
-        }
-        if network.is_loopback()
-            || network.is_multicast()
-            || network.is_broadcast()
-            || network.is_link_local()
-            || network.octets()[0] == 0
-        {
-            return Err(invalid("the network must be an ordinary unicast range"));
-        }
-        Ok(PlanV4 {
+    /// The plan of `subnet`: the guest, the gateway and the nameserver at
+    /// their host parts in it, which [`GuestSubnetV4`] leaves room for.
+    pub(super) fn of(subnet: GuestSubnetV4) -> PlanV4 {
+        let base = u32::from(subnet.network());
+        PlanV4 {
             guest: Ipv4Addr::from(base | GUEST_HOST_V4),
             gateway: Ipv4Addr::from(base | GATEWAY_HOST_V4),
             nameserver: Ipv4Addr::from(base | NAMESERVER_HOST_V4),
-            prefix_len,
-        })
+            prefix_len: subnet.prefix_len(),
+        }
     }
 }
 
@@ -201,30 +177,15 @@ pub(super) struct PlanV6 {
 }
 
 impl PlanV6 {
-    /// The plan of the IPv6 network `network`, `prefix_len` bits long, as
-    /// [`PlanV4::of`] makes an IPv4 one.
-    pub(super) fn of(network: Ipv6Addr, prefix_len: u8) -> Result<PlanV6, NetStackError> {
-        let invalid = |reason| NetStackError::PrefixInvalid {
-            network: IpAddr::V6(network),
-            prefix_len,
-            reason,
-        };
-        if prefix_len == 0 || prefix_len > MAX_PREFIX_V6 {
-            return Err(invalid("the IPv6 prefix length must be between 1 and 120"));
-        }
-        let base = u128::from(network);
-        if !prefix::is_network(IpAddr::V6(network), prefix_len) {
-            return Err(invalid("the address has bits set past the prefix"));
-        }
-        if base == 0 || network.is_multicast() || network.is_unicast_link_local() {
-            return Err(invalid("the network must be an ordinary unicast range"));
-        }
-        Ok(PlanV6 {
+    /// The plan of `subnet`, as [`PlanV4::of`] makes an IPv4 one.
+    pub(super) fn of(subnet: GuestSubnetV6) -> PlanV6 {
+        let base = u128::from(subnet.network());
+        PlanV6 {
             guest: Ipv6Addr::from(base | GUEST_HOST_V6),
             gateway: Ipv6Addr::from(base | GATEWAY_HOST_V6),
             nameserver: Ipv6Addr::from(base | NAMESERVER_HOST_V6),
-            prefix_len,
-        })
+            prefix_len: subnet.prefix_len(),
+        }
     }
 }
 

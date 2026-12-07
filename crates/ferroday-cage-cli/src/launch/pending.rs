@@ -54,11 +54,11 @@ pub(super) fn netstack_builder(options: &Options, base: NetStackBuilder) -> NetS
     for rule in &options.netstack_deny {
         stack = stack.deny(rule.clone());
     }
-    if let Some((network, prefix_len)) = options.netstack_cidr {
-        stack = stack.ipv4_cidr(network, prefix_len);
+    if let Some(subnet) = options.netstack_cidr {
+        stack = stack.ipv4_cidr(subnet);
     }
-    if let Some((network, prefix_len)) = options.netstack_cidr6 {
-        stack = stack.ipv6_cidr(network, prefix_len);
+    if let Some(subnet) = options.netstack_cidr6 {
+        stack = stack.ipv6_cidr(subnet);
     }
     if let Some(name) = &options.netstack_interface {
         stack = stack.interface(name);
@@ -391,7 +391,7 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
-    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::net::IpAddr;
 
     use ferroday_cage::Cage;
 
@@ -461,18 +461,15 @@ mod tests {
             "/bin/true",
         ]);
         assert_eq!(
-            options.netstack_cidr6,
-            Some(("fd11:2233::".parse::<Ipv6Addr>().unwrap(), 64))
+            options
+                .netstack_cidr6
+                .map(|subnet| subnet.to_string())
+                .as_deref(),
+            Some("fd11:2233::/64")
         );
         let composed = netstack_builder(&options, NetStack::builder());
-        assert_eq!(
-            composed.get_ipv4_cidr(),
-            (Ipv4Addr::new(192, 168, 5, 0), 24)
-        );
-        assert_eq!(
-            composed.get_ipv6_cidr(),
-            ("fd11:2233::".parse::<Ipv6Addr>().unwrap(), 64)
-        );
+        assert_eq!(composed.get_ipv4_cidr().to_string(), "192.168.5.0/24");
+        assert_eq!(composed.get_ipv6_cidr().to_string(), "fd11:2233::/64");
         assert!(composed.get_ipv4());
         assert!(!composed.get_ipv6());
         assert_eq!(composed.get_interface(), "eth9");

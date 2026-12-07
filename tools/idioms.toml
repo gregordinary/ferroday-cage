@@ -281,9 +281,13 @@ count = 1
 why = "Not a path: a `category/name-version` value's category."
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/netstack/builder.rs"
+path = "crates/ferroday-cage/src/netstack/subnet.rs"
 count = 1
-why = "Not a path: a profile's network in `address/length` form."
+why = """\
+Not a path: the guest's subnet in `address/length` form, the one reading of it \
+`GuestSubnetV4` and `GuestSubnetV6` share, which a profile's `ipv4-cidr` and \
+`ipv6-cidr`, `fcage --netstack-cidr` and `--netstack-cidr6`, and the example's \
+`--cidr` all take."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage/src/netstack/policy/rule.rs"
@@ -291,17 +295,7 @@ count = 1
 why = """\
 Not a path: a destination rule's network in `address/length` form, whose \
 address may be of either family and whose length defaults to the family's \
-width, which the profile's single-family network above does not take."""
-
-[[idiom.site]]
-path = "crates/ferroday-cage-cli/src/args/values.rs"
-count = 2
-why = "Not paths: `--netstack-cidr` and `--netstack-cidr6`, each an `address/length`."
-
-[[idiom.site]]
-path = "crates/ferroday-cage/examples/fetch-sandbox.rs"
-count = 1
-why = "Not a path: the example's `--cidr`, an `address/length`."
+width, which the guest's subnet above does not take."""
 
 [[idiom]]
 name = "scanning for a NUL"

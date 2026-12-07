@@ -16,7 +16,7 @@ pub(crate) use seccomp::{Joining, compose_seccomp};
 pub(crate) use values::{AlpineKeys, AlpineRepositorySpec, duration_of_seconds, tree_value};
 
 use std::ffi::{OsStr, OsString};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -228,8 +228,8 @@ pub(crate) struct Options {
     /// `--serve-until-closed`: the input whose end ends the session.
     pub(crate) serve_until_closed: Option<PathBuf>,
     pub(crate) netstack: bool,
-    pub(crate) netstack_cidr: Option<(Ipv4Addr, u8)>,
-    pub(crate) netstack_cidr6: Option<(Ipv6Addr, u8)>,
+    pub(crate) netstack_cidr: Option<ferroday_cage::GuestSubnetV4>,
+    pub(crate) netstack_cidr6: Option<ferroday_cage::GuestSubnetV6>,
     pub(crate) netstack_ipv4: Option<bool>,
     pub(crate) netstack_ipv6: Option<bool>,
     pub(crate) netstack_interface: Option<String>,

@@ -15,12 +15,14 @@ use super::policy::DestinationRule;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum NetStackError {
-    /// A configured network cannot hold the stack's address plan.
+    /// A network cannot hold the stack's address plan, as
+    /// [`GuestSubnetV4::new`](crate::GuestSubnetV4::new) and
+    /// [`GuestSubnetV6::new`](crate::GuestSubnetV6::new) refuse it.
     #[non_exhaustive]
     PrefixInvalid {
-        /// The network address as it was given to the builder.
+        /// The network address as it was given.
         network: IpAddr,
-        /// The prefix length as it was given to the builder.
+        /// The prefix length as it was given.
         prefix_len: u8,
         /// What makes the pair unusable.
         reason: &'static str,

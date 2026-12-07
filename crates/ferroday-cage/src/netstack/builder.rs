@@ -2,11 +2,12 @@
 //! checks [`build`](NetStackBuilder::build) holds them to before it writes the
 //! plan.
 
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 
 use super::error::NetStackError;
 use super::plan::{HostLoopback, Plan, PlanV4, PlanV6, Publication};
 use super::policy::DestinationRule;
+use super::subnet::{GuestSubnetV4, GuestSubnetV6};
 use super::{NetStack, policy};
 
 /// The smallest usable MTU with IPv4 alone (RFC 791's reassembly minimum).
@@ -24,8 +25,9 @@ const MIN_MTU_V6: u16 = 1280;
 ///
 /// With the `serde` feature the builder serializes and deserializes as the
 /// stack specification, for embedding in a consumer's own configuration.
-/// Keys are kebab-case; unknown keys are rejected; the CIDR fields read and
-/// write as strings, and each destination rule as its text. In TOML:
+/// Keys are kebab-case; unknown keys are rejected; each subnet reads and
+/// writes as its `ADDRESS/LENGTH` text, and each destination rule as its text.
+/// In TOML:
 ///
 /// ```toml
 /// ipv4-cidr = "10.0.2.0/24"
@@ -49,10 +51,8 @@ const MIN_MTU_V6: u16 = 1280;
 pub struct NetStackBuilder {
     ipv4: bool,
     ipv6: bool,
-    #[cfg_attr(feature = "serde", serde(with = "serde_cidr::v4"))]
-    ipv4_cidr: (Ipv4Addr, u8),
-    #[cfg_attr(feature = "serde", serde(with = "serde_cidr::v6"))]
-    ipv6_cidr: (Ipv6Addr, u8),
+    ipv4_cidr: GuestSubnetV4,
+    ipv6_cidr: GuestSubnetV6,
     mtu: u16,
     interface: String,
     host_loopback: bool,
@@ -70,8 +70,8 @@ impl Default for NetStackBuilder {
         NetStackBuilder {
             ipv4: true,
             ipv6: true,
-            ipv4_cidr: (Ipv4Addr::new(10, 0, 2, 0), 24),
-            ipv6_cidr: (Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0), 64),
+            ipv4_cidr: GuestSubnetV4::default(),
+            ipv6_cidr: GuestSubnetV6::default(),
             mtu: 1500,
             interface: "tap0".to_string(),
             host_loopback: false,
@@ -98,24 +98,17 @@ impl NetStackBuilder {
         self
     }
 
-    /// Sets the IPv4 network. The default is `10.0.2.0/24`.
-    ///
-    /// `network` must be the network address itself — no bits set past the
-    /// prefix — and the prefix length must be between 1 and 27, leaving room
-    /// for the gateway at host 2 and the guest at host 15. Validated by
-    /// [`build`](Self::build).
-    pub fn ipv4_cidr(mut self, network: Ipv4Addr, prefix_len: u8) -> Self {
-        self.ipv4_cidr = (network, prefix_len);
+    /// Sets the IPv4 network the guest's link is on. The default is
+    /// `10.0.2.0/24`; [`GuestSubnetV4`] says what a subnet holds to.
+    pub fn ipv4_cidr(mut self, subnet: GuestSubnetV4) -> Self {
+        self.ipv4_cidr = subnet;
         self
     }
 
-    /// Sets the IPv6 network. The default is `fd00::/64`.
-    ///
-    /// `network` must be the network address itself and the prefix length
-    /// must be between 1 and 120, leaving the address plan the final byte.
-    /// Validated by [`build`](Self::build).
-    pub fn ipv6_cidr(mut self, network: Ipv6Addr, prefix_len: u8) -> Self {
-        self.ipv6_cidr = (network, prefix_len);
+    /// Sets the IPv6 network the guest's link is on. The default is
+    /// `fd00::/64`; [`GuestSubnetV6`] says what a subnet holds to.
+    pub fn ipv6_cidr(mut self, subnet: GuestSubnetV6) -> Self {
+        self.ipv6_cidr = subnet;
         self
     }
 
@@ -382,13 +375,13 @@ impl NetStackBuilder {
         self.ipv6
     }
 
-    /// The IPv4 network and its prefix length; see [`ipv4_cidr`](Self::ipv4_cidr).
-    pub fn get_ipv4_cidr(&self) -> (Ipv4Addr, u8) {
+    /// The IPv4 network; see [`ipv4_cidr`](Self::ipv4_cidr).
+    pub fn get_ipv4_cidr(&self) -> GuestSubnetV4 {
         self.ipv4_cidr
     }
 
-    /// The IPv6 network and its prefix length; see [`ipv6_cidr`](Self::ipv6_cidr).
-    pub fn get_ipv6_cidr(&self) -> (Ipv6Addr, u8) {
+    /// The IPv6 network; see [`ipv6_cidr`](Self::ipv6_cidr).
+    pub fn get_ipv6_cidr(&self) -> GuestSubnetV6 {
         self.ipv6_cidr
     }
 
@@ -456,14 +449,8 @@ impl NetStackBuilder {
         if !self.ipv4 && !self.ipv6 {
             return Err(NetStackError::NoProtocols);
         }
-        let v4 = self
-            .ipv4
-            .then(|| PlanV4::of(self.ipv4_cidr.0, self.ipv4_cidr.1))
-            .transpose()?;
-        let v6 = self
-            .ipv6
-            .then(|| PlanV6::of(self.ipv6_cidr.0, self.ipv6_cidr.1))
-            .transpose()?;
+        let v4 = self.ipv4.then(|| PlanV4::of(self.ipv4_cidr));
+        let v6 = self.ipv6.then(|| PlanV6::of(self.ipv6_cidr));
         validate_mtu(self.mtu, self.ipv6)?;
         if !interface_name_valid(&self.interface) {
             return Err(NetStackError::InterfaceNameInvalid {
@@ -608,105 +595,6 @@ fn kernel_isspace(byte: u8) -> bool {
     matches!(byte, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | b' ' | 0xA0)
 }
 
-/// Serde adapters presenting the CIDR fields as `"address/len"` strings, the
-/// reviewable form for profile files.
-#[cfg(feature = "serde")]
-mod serde_cidr {
-    use std::fmt;
-    use std::marker::PhantomData;
-    use std::str::FromStr;
-
-    use serde::de::{self, Visitor};
-    use serde::{Deserializer, Serializer};
-
-    /// Serializes an `(address, prefix_len)` pair as `"address/len"`.
-    fn serialize_pair<A: fmt::Display, S: Serializer>(
-        (address, len): &(A, u8),
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&format!("{address}/{len}"))
-    }
-
-    /// Deserializes `"address/len"` into an `(address, prefix_len)` pair.
-    fn deserialize_pair<'de, A, D>(
-        deserializer: D,
-        family: &'static str,
-    ) -> Result<(A, u8), D::Error>
-    where
-        A: FromStr,
-        D: Deserializer<'de>,
-    {
-        struct CidrVisitor<A> {
-            family: &'static str,
-            marker: PhantomData<A>,
-        }
-
-        impl<A: FromStr> Visitor<'_> for CidrVisitor<A> {
-            type Value = (A, u8);
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                write!(f, "an {} network in \"address/len\" form", self.family)
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                let (address, len) = value
-                    .split_once('/')
-                    .ok_or_else(|| E::custom(format!("{value:?} has no '/' separator")))?;
-                let address = address.parse().map_err(|_| {
-                    E::custom(format!("{address:?} is not an {} address", self.family))
-                })?;
-                let len = len
-                    .parse()
-                    .map_err(|_| E::custom(format!("{len:?} is not a prefix length")))?;
-                Ok((address, len))
-            }
-        }
-
-        deserializer.deserialize_str(CidrVisitor {
-            family,
-            marker: PhantomData,
-        })
-    }
-
-    pub(super) mod v4 {
-        use std::net::Ipv4Addr;
-
-        use serde::{Deserializer, Serializer};
-
-        pub(crate) fn serialize<S: Serializer>(
-            pair: &(Ipv4Addr, u8),
-            serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-            super::serialize_pair(pair, serializer)
-        }
-
-        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-            deserializer: D,
-        ) -> Result<(Ipv4Addr, u8), D::Error> {
-            super::deserialize_pair(deserializer, "IPv4")
-        }
-    }
-
-    pub(super) mod v6 {
-        use std::net::Ipv6Addr;
-
-        use serde::{Deserializer, Serializer};
-
-        pub(crate) fn serialize<S: Serializer>(
-            pair: &(Ipv6Addr, u8),
-            serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-            super::serialize_pair(pair, serializer)
-        }
-
-        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-            deserializer: D,
-        ) -> Result<(Ipv6Addr, u8), D::Error> {
-            super::deserialize_pair(deserializer, "IPv6")
-        }
-    }
-}
-
 /// Plans the stack's tests build through the builder.
 #[cfg(test)]
 pub(super) mod fixture {
@@ -735,6 +623,8 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+
     use super::*;
 
     #[test]
@@ -857,8 +747,8 @@ mod tests {
     #[test]
     fn a_custom_network_places_the_plan_within_it() {
         let stack = NetStack::builder()
-            .ipv4_cidr(Ipv4Addr::new(192, 168, 100, 0), 24)
-            .ipv6_cidr("fdab:cd::".parse().unwrap(), 64)
+            .ipv4_cidr("192.168.100.0/24".parse().unwrap())
+            .ipv6_cidr("fdab:cd::/64".parse().unwrap())
             .build()
             .expect("a valid custom network");
         let v4 = stack.plan.v4.expect("IPv4 is on");
@@ -877,136 +767,6 @@ mod tests {
             .build()
             .expect_err("no protocols is invalid");
         assert!(matches!(err, NetStackError::NoProtocols), "{err}");
-    }
-
-    #[test]
-    fn a_prefix_length_the_address_plan_cannot_take_is_refused() {
-        // Refused for its length before the address is looked at: the zero
-        // network's /0, the one network a /0 can be, would otherwise be
-        // refused for its range.
-        let for_length = |built: Result<NetStack, NetStackError>, why: &str, expected: &str| {
-            let err = built.expect_err(why);
-            assert!(
-                matches!(err, NetStackError::PrefixInvalid { reason, .. } if reason == expected),
-                "{why}: {err}"
-            );
-        };
-        let v4 = "the IPv4 prefix length must be between 1 and 27";
-        let v6 = "the IPv6 prefix length must be between 1 and 120";
-        for_length(
-            NetStack::builder()
-                .ipv4_cidr(Ipv4Addr::new(10, 0, 2, 0), 28)
-                .build(),
-            "/28 cannot hold host 15 below broadcast",
-            v4,
-        );
-        for_length(
-            NetStack::builder()
-                .ipv4_cidr(Ipv4Addr::UNSPECIFIED, 0)
-                .build(),
-            "/0 is every IPv4 address",
-            v4,
-        );
-        for_length(
-            NetStack::builder()
-                .ipv6_cidr("fd00::".parse().unwrap(), 121)
-                .build(),
-            "/121 does not leave the final byte",
-            v6,
-        );
-        for_length(
-            NetStack::builder()
-                .ipv6_cidr("::".parse().unwrap(), 0)
-                .build(),
-            "/0 is every IPv6 address",
-            v6,
-        );
-    }
-
-    #[test]
-    fn host_bits_past_the_prefix_are_refused() {
-        let err = NetStack::builder()
-            .ipv4_cidr(Ipv4Addr::new(10, 0, 2, 5), 24)
-            .build()
-            .expect_err("10.0.2.5 is not a /24 network address");
-        assert!(matches!(err, NetStackError::PrefixInvalid { .. }), "{err}");
-
-        let err = NetStack::builder()
-            .ipv6_cidr("fd00::1".parse().unwrap(), 64)
-            .build()
-            .expect_err("fd00::1 is not a /64 network address");
-        assert!(matches!(err, NetStackError::PrefixInvalid { .. }), "{err}");
-    }
-
-    /// A network that is not an ordinary unicast range is refused with the
-    /// reason that says so, and the ranges either side of each refused block
-    /// are taken: for IPv4 the zero network, loopback, link-local and
-    /// multicast, and for IPv6 the unspecified network, multicast, and
-    /// link-local, `fe80::/10` to both of its ends.
-    #[test]
-    fn a_network_that_is_not_an_ordinary_unicast_range_is_refused() {
-        let v4 = |network: &str, prefix_len| {
-            NetStack::builder()
-                .ipv6(false)
-                .ipv4_cidr(network.parse().unwrap(), prefix_len)
-                .build()
-        };
-        let v6 = |network: &str, prefix_len| {
-            NetStack::builder()
-                .ipv4(false)
-                .ipv6_cidr(network.parse().unwrap(), prefix_len)
-                .build()
-        };
-        let refused = |built: Result<NetStack, NetStackError>, network: &str, prefix_len: u8| {
-            let err = built.expect_err(network);
-            assert!(
-                matches!(
-                    err,
-                    NetStackError::PrefixInvalid { reason, .. }
-                        if reason == "the network must be an ordinary unicast range"
-                ),
-                "{network}/{prefix_len}: {err}"
-            );
-        };
-        for (network, prefix_len) in [
-            ("0.0.0.0", 8),
-            ("0.1.0.0", 16),
-            ("127.0.0.0", 8),
-            ("127.255.255.0", 24),
-            ("169.254.0.0", 16),
-            ("224.0.0.0", 24),
-            ("239.255.255.0", 24),
-        ] {
-            refused(v4(network, prefix_len), network, prefix_len);
-        }
-        for (network, prefix_len) in [
-            ("1.0.0.0", 8),
-            ("126.255.255.0", 24),
-            ("128.0.0.0", 24),
-            ("169.253.0.0", 16),
-            ("169.255.0.0", 16),
-            ("223.255.255.0", 24),
-        ] {
-            v4(network, prefix_len).unwrap_or_else(|err| panic!("{network}/{prefix_len}: {err}"));
-        }
-        for (network, prefix_len) in [
-            ("::", 64),
-            ("ff00::", 64),
-            ("ff02::", 64),
-            ("fe80::", 10),
-            ("fe80::", 64),
-            ("febf:ffff::", 32),
-        ] {
-            refused(v6(network, prefix_len), network, prefix_len);
-        }
-        for (network, prefix_len) in [
-            ("fd00::", 64),
-            ("fe7f:ffff::", 32),
-            ("fec0::", 64),
-            ("feff:ffff::", 32),
-        ] {
-            v6(network, prefix_len).unwrap_or_else(|err| panic!("{network}/{prefix_len}: {err}"));
-        }
     }
 
     #[test]
@@ -1106,7 +866,7 @@ mod tests {
     fn the_builder_round_trips_through_serde() {
         let toml = "ipv4-cidr = \"192.168.7.0/24\"\nipv6 = false\ninterface = \"net0\"\n";
         let builder: NetStackBuilder = toml::from_str(toml).expect("the profile parses");
-        assert_eq!(builder.ipv4_cidr, (Ipv4Addr::new(192, 168, 7, 0), 24));
+        assert_eq!(builder.ipv4_cidr.to_string(), "192.168.7.0/24");
         assert!(!builder.ipv6);
         assert_eq!(builder.interface, "net0");
         assert_eq!(builder.mtu, 1500, "unset keys keep their defaults");
@@ -1141,8 +901,11 @@ mod tests {
         assert!(err.to_string().contains("expose"), "{err}");
 
         let err = toml::from_str::<NetStackBuilder>("ipv4-cidr = \"10.0.2.0\"")
-            .expect_err("a CIDR without a length is refused");
-        assert!(err.to_string().contains("separator"), "{err}");
+            .expect_err("a subnet without a length is refused");
+        assert!(err.to_string().contains("ADDRESS/LENGTH"), "{err}");
+        let err = toml::from_str::<NetStackBuilder>("ipv4-cidr = \"10.0.2.0/28\"")
+            .expect_err("a subnet the address plan cannot take is refused as it is read");
+        assert!(err.to_string().contains("between 1 and 27"), "{err}");
 
         let err = toml::from_str::<NetStackBuilder>("gateway = \"10.0.2.1\"")
             .expect_err("unknown keys are refused");
@@ -1232,11 +995,8 @@ mod tests {
     fn each_getter_reads_back_its_setting() {
         let defaults = NetStack::builder();
         assert!(defaults.get_ipv4() && defaults.get_ipv6());
-        assert_eq!(defaults.get_ipv4_cidr(), (Ipv4Addr::new(10, 0, 2, 0), 24));
-        assert_eq!(
-            defaults.get_ipv6_cidr(),
-            (Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0), 64)
-        );
+        assert_eq!(defaults.get_ipv4_cidr().to_string(), "10.0.2.0/24");
+        assert_eq!(defaults.get_ipv6_cidr().to_string(), "fd00::/64");
         assert_eq!(defaults.get_mtu(), 1500);
         assert_eq!(defaults.get_interface(), "tap0");
         assert!(!defaults.get_host_loopback());
@@ -1251,8 +1011,8 @@ mod tests {
         let set = NetStack::builder()
             .ipv4(false)
             .ipv6(false)
-            .ipv4_cidr(Ipv4Addr::new(192, 168, 7, 0), 24)
-            .ipv6_cidr(Ipv6Addr::new(0xfd00, 7, 0, 0, 0, 0, 0, 0), 64)
+            .ipv4_cidr("192.168.7.0/24".parse().unwrap())
+            .ipv6_cidr("fd00:7::/64".parse().unwrap())
             .mtu(1400)
             .interface("net0")
             .host_loopback(true)
@@ -1265,11 +1025,8 @@ mod tests {
             .allow(allow.clone())
             .deny(deny.clone());
         assert!(!set.get_ipv4() && !set.get_ipv6());
-        assert_eq!(set.get_ipv4_cidr(), (Ipv4Addr::new(192, 168, 7, 0), 24));
-        assert_eq!(
-            set.get_ipv6_cidr(),
-            (Ipv6Addr::new(0xfd00, 7, 0, 0, 0, 0, 0, 0), 64)
-        );
+        assert_eq!(set.get_ipv4_cidr().to_string(), "192.168.7.0/24");
+        assert_eq!(set.get_ipv6_cidr().to_string(), "fd00:7::/64");
         assert_eq!(set.get_mtu(), 1400);
         assert_eq!(set.get_interface(), "net0");
         assert!(set.get_host_loopback());
