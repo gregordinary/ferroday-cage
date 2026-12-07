@@ -1224,4 +1224,66 @@ mod tests {
         );
         assert_eq!(Event::published(8080, address, false).text(), None);
     }
+
+    /// `error_kind` names every variant of the library's `Error`, each in kebab
+    /// case. `Error` is non-exhaustive, so the match needs a wildcard and
+    /// cannot say so itself, and a variant the library adds would read as
+    /// `other` until this crate named it. The library's API snapshot, beside
+    /// this crate, lists the variants.
+    #[test]
+    fn error_kind_names_every_variant_the_library_has() {
+        use std::collections::{BTreeMap, BTreeSet};
+
+        let snapshot = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../ferroday-cage/public-api.txt"),
+        )
+        .expect("the library's API snapshot is readable");
+        /// The identifier `text` begins with, and where it ends.
+        fn identifier(text: &str) -> (usize, &str) {
+            let end = text
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(text.len());
+            (end, &text[..end])
+        }
+        // A variant's own line, not a line of one of its fields.
+        let variants: BTreeSet<&str> = snapshot
+            .lines()
+            .filter_map(|line| line.split_once("pub ferroday_cage::Error::"))
+            .filter_map(|(_, rest)| {
+                let (end, name) = identifier(rest);
+                (end > 0 && !rest[end..].starts_with("::")).then_some(name)
+            })
+            .collect();
+        let source = include_str!("events.rs");
+        let body = source
+            .split_once("pub fn error_kind(")
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .map(|(body, _)| body)
+            .expect("error_kind is defined");
+        let arms: BTreeMap<&str, &str> = body
+            .lines()
+            .filter_map(|line| {
+                let name = identifier(line.split_once("Error::")?.1).1;
+                let kind = line.split_once("=> \"")?.1.split_once('"')?.0;
+                Some((name, kind))
+            })
+            .collect();
+        assert_eq!(
+            arms.keys().copied().collect::<BTreeSet<_>>(),
+            variants,
+            "error_kind's arms, then the library's variants"
+        );
+        for (name, kind) in arms {
+            // In kebab case, as `step_name` spells a step from its `Debug`.
+            let mut kebab = String::new();
+            for (at, letter) in name.chars().enumerate() {
+                if letter.is_ascii_uppercase() && at > 0 {
+                    kebab.push('-');
+                }
+                kebab.push(letter.to_ascii_lowercase());
+            }
+            assert_eq!(kind, kebab, "Error::{name}");
+        }
+    }
 }
