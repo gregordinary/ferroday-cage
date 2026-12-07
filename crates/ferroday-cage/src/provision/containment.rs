@@ -1135,7 +1135,7 @@ pub(super) fn chmod_created_socket(
     // The call `clippy.toml` refuses a path of the caller's, which follows every
     // link on it. This one's one link is the kernel's own, to the socket held.
     #[expect(clippy::disallowed_methods)]
-    rustix::fs::chmod(format!("/proc/self/fd/{}", held.as_raw_fd()), mode)
+    rustix::fs::chmod(held_path(held.as_fd()), mode)
 }
 
 /// Runs `create`, unlinking whatever occupies `leaf` in `parent` and trying
