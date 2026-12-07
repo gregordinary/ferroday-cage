@@ -827,52 +827,6 @@ fn a_snapshot_s_release_is_held_to_the_moment_its_url_names() {
 }
 
 #[test]
-fn a_layered_provisioner_is_refused_as_a_whole_root_one() {
-    // A provisioner with a base layer stages an increment over it, and a
-    // plan set beside one is that increment. Bootstrapping it would install
-    // the increment alone into an empty root, and resolving it would report
-    // the increment as the whole root. Each is refused before anything is
-    // fetched: the fetcher serves nothing.
-    let scratch = Scratch::new("debian-layered-whole-root");
-    let layered = |plan: Option<Plan>| {
-        let builder = Debian::builder("trixie")
-            .architecture("amd64")
-            .mirror("https://mirror.example/debian")
-            .trust_unsigned(true)
-            .base_layer(scratch.join("base"))
-            .fetcher(Canned::new(std::collections::HashMap::new()));
-        match plan {
-            Some(plan) => builder.plan(plan),
-            None => builder,
-        }
-        .build()
-        .expect("the builder validates")
-    };
-    for plan in [None, Some(one_package_plan(&"0".repeat(64), None))] {
-        let planned = plan.is_some();
-        let mut debian = layered(plan);
-        let err = debian
-            .resolve()
-            .expect_err("a layered provisioner is not resolved as a whole root");
-        assert!(
-            matches!(&err, DebianError::Config { reason } if reason.contains("resolve_layer")),
-            "planned {planned}: {err}",
-        );
-        let whole = scratch.join("whole");
-        let Err(err) = crate::provision::ensure(&whole, &mut debian) else {
-            panic!("planned {planned}: a base layer was set");
-        };
-        assert!(
-            crate::ErrorChain::new(&err)
-                .to_string()
-                .contains("stage_layer"),
-            "planned {planned}: {err}",
-        );
-        assert!(!whole.exists(), "planned {planned}: nothing is published");
-    }
-}
-
-#[test]
 fn a_plan_naming_one_package_twice_is_refused() {
     // Two versions of one name would both be extracted, the later one's
     // files over the earlier's, into a root that registers one of them.

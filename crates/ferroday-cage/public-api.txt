@@ -278,8 +278,8 @@ pub struct ferroday_cage::provision::alpine::Alpine
 impl ferroday_cage::provision::alpine::Alpine
 pub fn ferroday_cage::provision::alpine::Alpine::available(&mut self) -> core::result::Result<ferroday_cage::provision::Available, ferroday_cage::provision::alpine::AlpineError>
 pub fn ferroday_cage::provision::alpine::Alpine::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::alpine::Plan, ferroday_cage::provision::alpine::AlpineError>
-pub fn ferroday_cage::provision::alpine::Alpine::resolve_layer(&mut self) -> core::result::Result<ferroday_cage::provision::alpine::Plan, ferroday_cage::provision::alpine::AlpineError>
-pub fn ferroday_cage::provision::alpine::Alpine::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
+pub fn ferroday_cage::provision::alpine::Alpine::resolve_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::alpine::Plan, ferroday_cage::provision::alpine::AlpineError>
+pub fn ferroday_cage::provision::alpine::Alpine::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
 impl ferroday_cage::provision::alpine::Alpine
 pub fn ferroday_cage::provision::alpine::Alpine::builder(impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::alpine::AlpineBuilder
 impl ferroday_cage::provision::alpine::Alpine
@@ -298,7 +298,6 @@ impl !core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::alpine:
 pub struct ferroday_cage::provision::alpine::AlpineBuilder
 impl ferroday_cage::provision::alpine::AlpineBuilder
 pub fn ferroday_cage::provision::alpine::AlpineBuilder::architecture(self, impl core::convert::Into<alloc::string::String>) -> Self
-pub fn ferroday_cage::provision::alpine::AlpineBuilder::base_layer(self, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::provision::alpine::AlpineBuilder::build(self) -> core::result::Result<ferroday_cage::provision::alpine::Alpine, ferroday_cage::provision::alpine::AlpineError>
 pub fn ferroday_cage::provision::alpine::AlpineBuilder::cache_dir(self, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::provision::alpine::AlpineBuilder::components<I, S>(self, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = S>, S: core::convert::Into<alloc::string::String>
@@ -346,8 +345,8 @@ pub struct ferroday_cage::provision::alpine::Observed<'o>
 impl ferroday_cage::provision::alpine::Observed<'_>
 pub fn ferroday_cage::provision::alpine::Observed<'_>::available(&mut self) -> core::result::Result<ferroday_cage::provision::Available, ferroday_cage::provision::alpine::AlpineError>
 pub fn ferroday_cage::provision::alpine::Observed<'_>::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::alpine::Plan, ferroday_cage::provision::alpine::AlpineError>
-pub fn ferroday_cage::provision::alpine::Observed<'_>::resolve_layer(&mut self) -> core::result::Result<ferroday_cage::provision::alpine::Plan, ferroday_cage::provision::alpine::AlpineError>
-pub fn ferroday_cage::provision::alpine::Observed<'_>::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
+pub fn ferroday_cage::provision::alpine::Observed<'_>::resolve_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::alpine::Plan, ferroday_cage::provision::alpine::AlpineError>
+pub fn ferroday_cage::provision::alpine::Observed<'_>::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
 impl core::fmt::Debug for ferroday_cage::provision::alpine::Observed<'_>
 pub fn ferroday_cage::provision::alpine::Observed<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl ferroday_cage::provision::Provisioner for ferroday_cage::provision::alpine::Observed<'_>
@@ -623,8 +622,8 @@ impl ferroday_cage::provision::debian::Debian
 pub fn ferroday_cage::provision::debian::Debian::available(&mut self) -> core::result::Result<ferroday_cage::provision::Available, ferroday_cage::provision::debian::DebianError>
 pub fn ferroday_cage::provision::debian::Debian::repositories(&self) -> &[ferroday_cage::provision::debian::Repository]
 pub fn ferroday_cage::provision::debian::Debian::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::debian::Plan, ferroday_cage::provision::debian::DebianError>
-pub fn ferroday_cage::provision::debian::Debian::resolve_layer(&mut self) -> core::result::Result<ferroday_cage::provision::debian::Plan, ferroday_cage::provision::debian::DebianError>
-pub fn ferroday_cage::provision::debian::Debian::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
+pub fn ferroday_cage::provision::debian::Debian::resolve_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::debian::Plan, ferroday_cage::provision::debian::DebianError>
+pub fn ferroday_cage::provision::debian::Debian::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
 impl ferroday_cage::provision::debian::Debian
 pub fn ferroday_cage::provision::debian::Debian::builder(impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::debian::DebianBuilder
 impl ferroday_cage::provision::debian::Debian
@@ -644,7 +643,6 @@ pub struct ferroday_cage::provision::debian::DebianBuilder
 impl ferroday_cage::provision::debian::DebianBuilder
 pub fn ferroday_cage::provision::debian::DebianBuilder::allow_stale_release(self, bool) -> Self
 pub fn ferroday_cage::provision::debian::DebianBuilder::architecture(self, impl core::convert::Into<alloc::string::String>) -> Self
-pub fn ferroday_cage::provision::debian::DebianBuilder::base_layer(self, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::provision::debian::DebianBuilder::base_priority(self, ferroday_cage::provision::debian::Priority) -> Self
 pub fn ferroday_cage::provision::debian::DebianBuilder::build(self) -> core::result::Result<ferroday_cage::provision::debian::Debian, ferroday_cage::provision::debian::DebianError>
 pub fn ferroday_cage::provision::debian::DebianBuilder::cache_dir(self, impl core::convert::AsRef<std::path::Path>) -> Self
@@ -691,8 +689,8 @@ pub struct ferroday_cage::provision::debian::Observed<'o>
 impl ferroday_cage::provision::debian::Observed<'_>
 pub fn ferroday_cage::provision::debian::Observed<'_>::available(&mut self) -> core::result::Result<ferroday_cage::provision::Available, ferroday_cage::provision::debian::DebianError>
 pub fn ferroday_cage::provision::debian::Observed<'_>::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::debian::Plan, ferroday_cage::provision::debian::DebianError>
-pub fn ferroday_cage::provision::debian::Observed<'_>::resolve_layer(&mut self) -> core::result::Result<ferroday_cage::provision::debian::Plan, ferroday_cage::provision::debian::DebianError>
-pub fn ferroday_cage::provision::debian::Observed<'_>::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
+pub fn ferroday_cage::provision::debian::Observed<'_>::resolve_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::debian::Plan, ferroday_cage::provision::debian::DebianError>
+pub fn ferroday_cage::provision::debian::Observed<'_>::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
 impl core::fmt::Debug for ferroday_cage::provision::debian::Observed<'_>
 pub fn ferroday_cage::provision::debian::Observed<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl ferroday_cage::provision::Provisioner for ferroday_cage::provision::debian::Observed<'_>
@@ -1034,7 +1032,7 @@ impl ferroday_cage::provision::gentoo::Gentoo
 pub fn ferroday_cage::provision::gentoo::Gentoo::builder(impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::gentoo::GentooBuilder
 impl ferroday_cage::provision::gentoo::Gentoo
 pub fn ferroday_cage::provision::gentoo::Gentoo::observe<'o>(&'o mut self, &'o mut dyn ferroday_cage::provision::gentoo::GentooObserver) -> ferroday_cage::provision::gentoo::Observed<'o>
-pub fn ferroday_cage::provision::gentoo::Gentoo::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
+pub fn ferroday_cage::provision::gentoo::Gentoo::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
 impl ferroday_cage::provision::gentoo::Gentoo
 pub fn ferroday_cage::provision::gentoo::Gentoo::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::gentoo::Stage3, ferroday_cage::provision::gentoo::GentooError>
 impl core::fmt::Debug for ferroday_cage::provision::gentoo::Gentoo
@@ -1050,7 +1048,6 @@ impl !core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::gent
 impl !core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::gentoo::Gentoo
 pub struct ferroday_cage::provision::gentoo::GentooBuilder
 impl ferroday_cage::provision::gentoo::GentooBuilder
-pub fn ferroday_cage::provision::gentoo::GentooBuilder::base_layer(self, impl core::convert::AsRef<std::path::Path>) -> ferroday_cage::provision::gentoo::GentooBuilder
 pub fn ferroday_cage::provision::gentoo::GentooBuilder::binhost(self, impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::gentoo::GentooBuilder
 pub fn ferroday_cage::provision::gentoo::GentooBuilder::build(self) -> core::result::Result<ferroday_cage::provision::gentoo::Gentoo, ferroday_cage::provision::gentoo::GentooError>
 pub fn ferroday_cage::provision::gentoo::GentooBuilder::build_id(self, impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::gentoo::GentooBuilder
@@ -1104,7 +1101,7 @@ impl ferroday_cage::provision::gentoo::Observed<'_>
 pub fn ferroday_cage::provision::gentoo::Observed<'_>::packages(&mut self) -> core::result::Result<ferroday_cage::provision::gentoo::Catalogue, ferroday_cage::provision::gentoo::GentooError>
 pub fn ferroday_cage::provision::gentoo::Observed<'_>::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::gentoo::Stage3, ferroday_cage::provision::gentoo::GentooError>
 pub fn ferroday_cage::provision::gentoo::Observed<'_>::resolve_packages(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::gentoo::Plan, ferroday_cage::provision::gentoo::GentooError>
-pub fn ferroday_cage::provision::gentoo::Observed<'_>::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
+pub fn ferroday_cage::provision::gentoo::Observed<'_>::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
 pub fn ferroday_cage::provision::gentoo::Observed<'_>::variants(&mut self) -> core::result::Result<ferroday_cage::provision::gentoo::Variants, ferroday_cage::provision::gentoo::GentooError>
 impl core::fmt::Debug for ferroday_cage::provision::gentoo::Observed<'_>
 pub fn ferroday_cage::provision::gentoo::Observed<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result

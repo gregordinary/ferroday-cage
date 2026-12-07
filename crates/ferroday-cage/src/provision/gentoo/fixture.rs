@@ -99,7 +99,6 @@ pub(super) fn provisioner(key: &SignedSecretKey, fetcher: Box<dyn Fetch>) -> Gen
         install: Vec::new(),
         prefer_use: Vec::new(),
         plan: None,
-        base_layer: None,
         build_id: None,
         stage3: None,
         max_pointer_age: Some(DEFAULT_MAX_POINTER_AGE),

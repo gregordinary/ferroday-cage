@@ -43,7 +43,6 @@ impl Alpine {
             cache_dir: None,
             overlay: None,
             source_date_epoch: None,
-            base_layer: None,
             repositories: Vec::new(),
             fetcher: None,
         }
@@ -73,7 +72,6 @@ pub struct AlpineBuilder {
     cache_dir: Option<PathBuf>,
     overlay: Option<PathBuf>,
     source_date_epoch: Option<i64>,
-    base_layer: Option<PathBuf>,
     repositories: Vec<Repository>,
     fetcher: Option<Box<dyn Fetch>>,
 }
@@ -100,7 +98,6 @@ impl fmt::Debug for AlpineBuilder {
             cache_dir,
             overlay,
             source_date_epoch,
-            base_layer,
             repositories,
             fetcher,
         } = self;
@@ -124,7 +121,6 @@ impl fmt::Debug for AlpineBuilder {
             .field("cache_dir", cache_dir)
             .field("overlay", overlay)
             .field("source_date_epoch", source_date_epoch)
-            .field("base_layer", base_layer)
             .field("repositories", repositories)
             .field("fetcher", &fetcher.as_ref().map(|_| Delegate("dyn Fetch")))
             .finish()
@@ -248,8 +244,8 @@ impl AlpineBuilder {
     /// a pinned name — a dependency, a provided name, and an `install_if`
     /// condition alike — reaches the pinned package or nothing, and a package
     /// the pin names that the resolution does not select stays out. A name a
-    /// [`base_layer`](Self::base_layer) carries keeps the base's version, since
-    /// a layered build never changes its base.
+    /// layered build's base carries keeps the base's version, since a layered
+    /// build never changes its base.
     ///
     /// # The trust model does not change
     ///
@@ -296,10 +292,10 @@ impl AlpineBuilder {
     /// different question: a pin holds a *resolution* to recorded versions while
     /// still computing one, and so still needs the repositories to agree.
     ///
-    /// Alongside a [`base_layer`](Self::base_layer) a plan is the increment
-    /// rather than the whole root: what [`Alpine::stage_layer`] installs over the
-    /// base and [`Alpine::resolve_layer`] reports, as a plan without one is what
-    /// a bootstrap installs and [`Alpine::resolve`] reports.
+    /// A plan for a layered build is the increment rather than the whole root:
+    /// what [`Alpine::stage_layer`] installs over the base and
+    /// [`Alpine::resolve_layer`] reports, as a plan for a whole root is what a
+    /// bootstrap installs and [`Alpine::resolve`] reports.
     ///
     /// # Errors
     ///
@@ -467,31 +463,6 @@ impl AlpineBuilder {
         self
     }
 
-    /// Stages over the provisioned root at `base` rather than bootstrapping a
-    /// whole one.
-    ///
-    /// This turns the [`Alpine`] into a layered provisioner:
-    /// [`Alpine::stage_layer`] resolves only what `base` does not already carry
-    /// and installs that increment into a disposable overlay upper, and
-    /// [`Alpine::resolve_layer`] reports the increment without installing it.
-    ///
-    /// `base` is a root this crate or `apk` provisioned — it is read for its
-    /// `lib/apk/db/installed` database, and refused if it holds none. Unlike the
-    /// Debian layer, an [`extract_only`](Self::extract_only) base is a usable
-    /// one: an apk registration is a file format rather than a program's output,
-    /// so a root laid out without running anything still records exactly what it
-    /// holds.
-    ///
-    /// An [`Alpine`] built with a base layer is used through `stage_layer` or
-    /// `resolve_layer`, and never as a whole-root provisioner: a bootstrap
-    /// through [`ensure`](crate::provision::ensure) and [`Alpine::resolve`]
-    /// each refuse it with [`AlpineError::Config`], rather than treat the
-    /// increment as a whole root.
-    pub fn base_layer(mut self, base: impl AsRef<Path>) -> Self {
-        self.base_layer = Some(base.as_ref().to_path_buf());
-        self
-    }
-
     /// Adds a repository after the primary, and after any added before it.
     ///
     /// Order is meaning, as it is in `/etc/apk/repositories`: where two
@@ -618,7 +589,6 @@ impl AlpineBuilder {
             cache_dir: self.cache_dir,
             overlay: self.overlay,
             source_date_epoch: self.source_date_epoch,
-            base_layer: self.base_layer,
             fetcher: self
                 .fetcher
                 .unwrap_or_else(|| Box::new(HttpFetch::new()) as Box<dyn Fetch>),

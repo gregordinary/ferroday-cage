@@ -307,13 +307,12 @@ fn an_increment_entry_is_given_the_owner_its_package_names() {
 
     let upper = scratch.join("upper");
     let layer = Alpine::builder(RELEASE)
-        .base_layer(&base)
         .include(["dbus", "dbus-daemon-launch-helper"])
         .identity_map(IdentityMap::Subordinate)
         .cache_dir(common::download_cache("alpine"))
         .build()
         .expect("the builder validates")
-        .stage_layer(&upper)
+        .stage_layer(&base, &upper)
         .expect("the increment stages");
 
     let seen = ferroday_cage::Cage::builder()
@@ -644,14 +643,13 @@ fn a_layered_build_stages_an_increment_and_fires_the_bases_triggers() {
             _ => {}
         };
         let mut alpine = Alpine::builder(RELEASE)
-            .base_layer(&base)
             .include(["su-exec"])
             .cache_dir(common::download_cache("alpine"))
             .build()
             .expect("the builder validates");
         let layer = alpine
             .observe(&mut sink)
-            .stage_layer(&upper)
+            .stage_layer(&base, &upper)
             .expect("the increment stages");
         assert_eq!(layer.path(), upper.as_path());
 
@@ -741,14 +739,13 @@ fn an_increment_layers_over_a_root_apk_wrote() {
             }
         };
         let mut alpine = Alpine::builder(RELEASE)
-            .base_layer(base)
             .include(["su-exec"])
             .cache_dir(common::download_cache("alpine"))
             .build()
             .expect("the builder validates");
         let layer = alpine
             .observe(&mut sink)
-            .stage_layer(&upper)
+            .stage_layer(base, &upper)
             .expect("the increment stages over Alpine's own root");
 
         assert!(upper.join("sbin/su-exec").is_file());

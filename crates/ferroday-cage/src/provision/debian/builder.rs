@@ -39,7 +39,6 @@ impl Debian {
             cache_dir: None,
             overlay: None,
             source_date_epoch: None,
-            base_layer: None,
             keyring_path: None,
             trust_unsigned: false,
             allow_stale: false,
@@ -75,7 +74,6 @@ pub struct DebianBuilder {
     cache_dir: Option<PathBuf>,
     overlay: Option<PathBuf>,
     source_date_epoch: Option<i64>,
-    base_layer: Option<PathBuf>,
     keyring_path: Option<PathBuf>,
     trust_unsigned: bool,
     allow_stale: bool,
@@ -107,7 +105,6 @@ impl fmt::Debug for DebianBuilder {
             cache_dir,
             overlay,
             source_date_epoch,
-            base_layer,
             keyring_path,
             trust_unsigned,
             allow_stale,
@@ -132,7 +129,6 @@ impl fmt::Debug for DebianBuilder {
             .field("cache_dir", cache_dir)
             .field("overlay", overlay)
             .field("source_date_epoch", source_date_epoch)
-            .field("base_layer", base_layer)
             .field("keyring_path", keyring_path)
             .field("trust_unsigned", trust_unsigned)
             .field("allow_stale", allow_stale)
@@ -363,11 +359,10 @@ impl DebianBuilder {
     /// [`PlannedPackage::archive`] names, so a reproduce run may point the same
     /// plan at a snapshot mirror.
     ///
-    /// [`base_layer`](Self::base_layer) applies too, and a plan set alongside
-    /// one is the increment rather than the whole root: it is what
-    /// [`Debian::stage_layer`] installs over the base and what
-    /// [`Debian::resolve_layer`] reports, exactly as a plan without a base layer
-    /// is what a whole bootstrap installs. The plan to keep for that is the one
+    /// A plan for a layered build is the increment rather than the whole root:
+    /// it is what [`Debian::stage_layer`] installs over the base and what
+    /// [`Debian::resolve_layer`] reports, as a plan for a whole root is what a
+    /// bootstrap installs. The plan to keep for that is the one
     /// [`Debian::resolve_layer`] produced.
     ///
     /// [`PlannedPackage::archive`]: crate::provision::debian::plan::PlannedPackage::archive
@@ -391,11 +386,11 @@ impl DebianBuilder {
     /// The pinned version is the one selected by every route a resolution
     /// takes to a version: the candidate, an [`include`](Self::include) entry
     /// written `name/release`, a versioned dependency such an entry takes from
-    /// its release, and an upgrade of a name a [`base_layer`](Self::base_layer)
-    /// holds. An upgrade takes the pinned version wherever it is above the
-    /// installed one, whatever the rank of its release. A name the base layer
-    /// supplies and nothing upgrades keeps the base's version, since the pin
-    /// constrains what the resolution selects and the base is not selected.
+    /// its release, and an upgrade of a name a layered build's base holds. An
+    /// upgrade takes the pinned version wherever it is above the installed one,
+    /// whatever the rank of its release. A name the base supplies and nothing
+    /// upgrades keeps the base's version, since the pin constrains what the
+    /// resolution selects and the base is not selected.
     ///
     /// # When this is the one that fits
     ///
@@ -503,8 +498,7 @@ impl DebianBuilder {
     /// as installed. It is the escape hatch for a foreign architecture with no
     /// qemu binfmt handler, where the packages' code cannot run.
     ///
-    /// It applies to a whole bootstrap only. Alongside a
-    /// [`base_layer`](Self::base_layer) it is refused at [`build`](Self::build)
+    /// It applies to a whole bootstrap only. [`Debian::stage_layer`] refuses it
     /// with [`DebianError::Config`]: an increment is registered in the base's
     /// dpkg database only by running dpkg over the merged view, so an
     /// extract-only one would leave files in the merged root that no database
@@ -668,41 +662,6 @@ impl DebianBuilder {
         self
     }
 
-    /// Stages this provisioner's packages as an increment over an existing base,
-    /// rather than as a full bootstrap.
-    ///
-    /// `base` is a rootfs already provisioned the ordinary way through
-    /// [`ensure`](crate::provision::ensure) — a full, configured bootstrap, not
-    /// an [`extract_only`](Self::extract_only) tree. Setting it turns the built
-    /// [`Debian`] into a layered provisioner: [`Debian::stage_layer`] resolves
-    /// only the packages the base does not already carry and installs that
-    /// increment into a disposable overlay upper, and [`Debian::resolve_layer`]
-    /// previews the same increment. The base's already-installed set is read
-    /// from its own dpkg status database, so the resolver treats every package
-    /// the base configured — and the virtuals they provide — as satisfied and
-    /// closes over only the delta, holding what the base keeps to working
-    /// beside it.
-    ///
-    /// The base and its layers must share a suite and architecture, and must use
-    /// the same [`identity_map`](Self::identity_map): a base configured under the
-    /// single-identity map carries flattened ownership that a range-mapped layer
-    /// would not agree with, and the reverse. The layer's configure wave runs the
-    /// increment's maintainer scripts, so a foreign architecture needs the same
-    /// `qemu-user` binfmt handler a full bootstrap does.
-    ///
-    /// A [`Debian`] built with a base layer is used through `stage_layer` or
-    /// `resolve_layer`, and never as a whole-root provisioner: a bootstrap
-    /// through [`ensure`](crate::provision::ensure) and [`Debian::resolve`]
-    /// each refuse it with [`DebianError::Config`], rather than treat the
-    /// increment as a whole root. A [`plan`](Self::plan) set beside a base
-    /// layer is that increment. An increment is always configured, so
-    /// [`extract_only`](Self::extract_only) alongside a base layer is refused
-    /// at [`build`](Self::build).
-    pub fn base_layer(mut self, base: impl AsRef<Path>) -> Self {
-        self.base_layer = Some(base.as_ref().to_path_buf());
-        self
-    }
-
     /// Overrides the embedded archive keyring with one read from `path` (a
     /// binary OpenPGP keyring).
     ///
@@ -777,10 +736,9 @@ impl DebianBuilder {
     ///
     /// Returns [`DebianError::Config`] for a configuration that contradicts
     /// itself — a plan alongside a setting that would reshape it, a plan and a
-    /// pin at once, either resolved for a different suite or architecture, or
-    /// [`extract_only`](Self::extract_only) over a
-    /// [`base_layer`](Self::base_layer) — for a negative
-    /// [`source_date_epoch`](Self::source_date_epoch), and for a suite,
+    /// pin at once, or either resolved for a different suite or architecture —
+    /// for a negative [`source_date_epoch`](Self::source_date_epoch), and for a
+    /// suite,
     /// component, or architecture the archive cannot be addressed by: an empty
     /// value, one carrying whitespace, a control character, or another
     /// character a URL path cannot carry as written (such as `%`, `?`, `#`, or
@@ -801,13 +759,6 @@ impl DebianBuilder {
     pub fn build(self) -> Result<Debian, DebianError> {
         if self.suite.trim().is_empty() {
             return Err(DebianError::config("no suite was given"));
-        }
-        if self.extract_only && self.base_layer.is_some() {
-            return Err(DebianError::config(
-                "extract_only runs no dpkg, and a layered build registers its increment \
-                         in the base's dpkg database only by running it, so the increment's files \
-                         would be in the merged root and in no database; drop one of the two",
-            ));
         }
         settings::check_source_date_epoch(self.source_date_epoch).map_err(DebianError::config)?;
         let stated = self.plan.as_ref().or(self.pin.as_ref());
@@ -898,7 +849,6 @@ impl DebianBuilder {
             cache_dir: self.cache_dir,
             overlay: self.overlay,
             source_date_epoch: self.source_date_epoch,
-            base_layer: self.base_layer,
             repositories,
             fetcher: self.fetcher.unwrap_or_else(|| Box::new(HttpFetch::new())),
             id_mapper: self.id_mapper,
@@ -1188,23 +1138,23 @@ mod tests {
     #[test]
     fn an_extract_only_increment_is_refused() {
         // A layered build registers its increment by running dpkg over the
-        // merged view, which an extract-only run never does.
-        let refused = Debian::builder("trixie")
-            .base_layer("/var/cache/build/base")
+        // merged view, which an extract-only run never does. Refused before
+        // anything is read or made: neither the base nor the upper exists.
+        let scratch = Scratch::new("debian-extract-only-increment");
+        let mut debian = Debian::builder("trixie")
             .extract_only(true)
-            .build();
+            .build()
+            .expect("an extract-only bootstrap is a configuration");
+        let Err(err) = debian.stage_layer(scratch.join("base"), scratch.join("upper")) else {
+            panic!("an extract-only increment is refused");
+        };
         assert!(
-            matches!(&refused, Err(DebianError::Config { reason }) if reason.contains("extract_only")),
-            "{refused:?}",
+            crate::ErrorChain::new(&err)
+                .to_string()
+                .contains("extract_only"),
+            "{err}"
         );
-        // Either alone is a configuration.
-        assert!(
-            Debian::builder("trixie")
-                .base_layer("/var/cache/build/base")
-                .build()
-                .is_ok()
-        );
-        assert!(Debian::builder("trixie").extract_only(true).build().is_ok());
+        assert!(!scratch.join("upper").exists(), "nothing was made");
     }
 
     #[test]

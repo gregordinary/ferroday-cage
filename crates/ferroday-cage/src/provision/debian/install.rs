@@ -83,10 +83,6 @@ pub(super) fn install(
         includes: _,
         excludes: _,
         pin: _,
-        // Read by the entry points rather than by a step: it decides which
-        // of them a call is, and by the time there is a bootstrap to
-        // configure the base has already been read.
-        base_layer: _,
         // The suite names the release a resolution checks against, which
         // the repository at index zero already carries.
         suite: _,

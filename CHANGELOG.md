@@ -1080,6 +1080,16 @@ consumer upgrading can skip it.
   `Plan::size`. A wave reports `GentooEvent::Resolving` before it resolves, and
   `GentooEvent::Downloading` for each package its cache does not hold. `fcage`
   prints a Gentoo download's progress as it prints the other layers'.
+- **Breaking.** A layered build's base is an argument of the call that stages
+  or resolves it: `Debian::stage_layer(base, upper)`,
+  `Debian::resolve_layer(base)`, `Alpine::stage_layer(base, upper)`,
+  `Alpine::resolve_layer(base)` and `Gentoo::stage_layer(base, upper)`, and
+  their `Observed` counterparts. `DebianBuilder::base_layer`,
+  `AlpineBuilder::base_layer` and `GentooBuilder::base_layer` are gone, so a
+  provisioner serves a whole root and the layers over it alike, where one built
+  with a base was refused by `provision::ensure` and `resolve` and one built
+  without by the layered calls. `Debian::stage_layer` refuses a provisioner
+  built `extract_only`, which `DebianBuilder::build` refused beside a base.
 
 ### Fixed
 

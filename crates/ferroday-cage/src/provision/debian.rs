@@ -117,10 +117,6 @@ pub struct Debian {
     /// The `SOURCE_DATE_EPOCH` every maintainer script is given, set by
     /// [`DebianBuilder::source_date_epoch`]. `None` gives them none.
     source_date_epoch: Option<i64>,
-    /// The pristine base a layered build stages its increment over, set by
-    /// [`DebianBuilder::base_layer`]. `None` for a full bootstrap; required by
-    /// [`Debian::stage_layer`] and [`Debian::resolve_layer`].
-    base_layer: Option<PathBuf>,
     /// The archive sources, the primary at index zero followed by any
     /// additional repositories, merged into one resolution.
     repositories: Vec<Repository>,
@@ -148,7 +144,6 @@ impl fmt::Debug for Debian {
             cache_dir,
             overlay,
             source_date_epoch,
-            base_layer,
             repositories,
             fetcher: _,
             id_mapper,
@@ -166,7 +161,6 @@ impl fmt::Debug for Debian {
             .field("cache_dir", cache_dir)
             .field("overlay", overlay)
             .field("source_date_epoch", source_date_epoch)
-            .field("base_layer", base_layer)
             .field("repositories", repositories)
             .field("fetcher", &Delegate("dyn Fetch"))
             .field(
@@ -212,10 +206,7 @@ impl Debian {
     /// Returns a [`DebianError`] for a fetch failure, a signature or freshness
     /// failure, a release that does not offer the requested suite,
     /// architecture, or components, or a caller `include` that resolves to no
-    /// package, and [`DebianError::Config`] where a
-    /// [`base_layer`](DebianBuilder::base_layer) is set: such a provisioner
-    /// resolves an increment, and [`resolve_layer`](Self::resolve_layer) is its
-    /// read half.
+    /// package.
     ///
     /// A resolution that cannot be satisfied reports every refusal it met as a
     /// [`DebianEvent::Unsatisfiable`], and every pair of packages in the root
@@ -270,9 +261,9 @@ impl Debian {
     /// resolves the configured [`include`](DebianBuilder::include)s against the
     /// merged archive-and-repository index while treating that set as satisfied,
     /// returning the [`Plan`] of only the packages the base does not already
-    /// carry. Requires a [`base_layer`](DebianBuilder::base_layer); every digest
-    /// in the plan is archive-verified, exactly as [`resolve`](Self::resolve)
-    /// reports.
+    /// carry. `base` is what [`stage_layer`](Self::stage_layer) takes. Every
+    /// digest in the plan is archive-verified, exactly as
+    /// [`resolve`](Self::resolve) reports.
     ///
     /// A base package the increment upgrades is replaced, along with every name
     /// the replaced version supplied, and the plan is held to every hard
@@ -295,9 +286,9 @@ impl Debian {
     ///
     /// Returns a [`DebianError`] for the same fetch, signature, and resolution
     /// failures as [`resolve`](Self::resolve), and [`DebianError::Config`] when
-    /// no base layer is set or the base is not a fully configured bootstrap.
-    pub fn resolve_layer(&mut self) -> Result<Plan, DebianError> {
-        self.observe(&mut Silent).resolve_layer()
+    /// the base is not a fully configured bootstrap.
+    pub fn resolve_layer(&mut self, base: impl AsRef<Path>) -> Result<Plan, DebianError> {
+        self.observe(&mut Silent).resolve_layer(base)
     }
 
     /// The body of [`resolve_layer`](Self::resolve_layer), reporting to
@@ -307,36 +298,33 @@ impl Debian {
     /// [`Observed::resolve_layer`] -- rather than a body on each.
     fn resolve_layer_reporting(
         &mut self,
+        base: &Path,
         observer: &mut dyn DebianObserver,
     ) -> Result<Plan, DebianError> {
-        let base = self.required_base_layer("resolve_layer")?;
         // Reading the base's set is what refuses a base that is not a
         // configured bootstrap, so it runs whether or not a plan makes the
         // resolution below unnecessary.
-        let base = Base::read(&base, &self.architecture)?;
+        let base = Base::read(base, &self.architecture)?;
 
         Ok(resolution(self, Some(base.installed()), observer)?.into_plan())
     }
 
-    /// The base layer a layered call stages or resolves over, refusing a
-    /// provisioner that has none: an increment has nothing to layer over
-    /// otherwise.
-    ///
-    /// `call` names the call, so the refusal says which one was made. Cloned
-    /// rather than borrowed: the provisioner is lent whole to the steps after
-    /// it, and the base is one path.
-    fn required_base_layer(&self, call: &str) -> Result<PathBuf, DebianError> {
-        self.base_layer.clone().ok_or_else(|| {
-            DebianError::config(format!(
-                "{call} requires a base layer set with DebianBuilder::base_layer"
-            ))
-        })
-    }
-
-    /// Stages this provisioner's packages as an increment over the base layer,
+    /// Stages this provisioner's packages as an increment over `base`,
     /// installing only the delta into a disposable overlay `upper`.
     ///
-    /// Requires a [`base_layer`](DebianBuilder::base_layer). It resolves the
+    /// `base` is a rootfs already provisioned through
+    /// [`ensure`](crate::provision::ensure): a full, configured bootstrap, not
+    /// an [`extract_only`](DebianBuilder::extract_only) tree. Its
+    /// already-installed set is read from its own dpkg status database, so the
+    /// resolver treats every package the base configured, and the virtuals they
+    /// provide, as satisfied and closes over only the delta, holding what the
+    /// base keeps to working beside it. The base and its layers share a suite
+    /// and an architecture, and the same
+    /// [`identity_map`](DebianBuilder::identity_map): a base configured under the
+    /// single-identity map carries flattened ownership that a range-mapped
+    /// layer would not agree with, and the reverse.
+    ///
+    /// It resolves the
     /// increment [`resolve_layer`](Self::resolve_layer) reports, downloads it,
     /// extracts it into `upper`, and configures it by running dpkg in a cage
     /// rooted on an overlay of the pristine base (the read-only lower) and
@@ -376,26 +364,40 @@ impl Debian {
     ///
     /// Returns [`ProvisionError`], with a [`DebianError`] surfaced through
     /// [`ProvisionError::Other`] for a fetch, resolution, or configuration
-    /// failure, an unmet host precondition, a base that is not a configured
-    /// bootstrap, or no base layer set.
-    pub fn stage_layer(&mut self, upper: impl AsRef<Path>) -> Result<BuildLayer, ProvisionError> {
-        self.observe(&mut Silent).stage_layer(upper)
+    /// failure, an unmet host precondition, or a base that is not a configured
+    /// bootstrap, and [`DebianError::Config`] for a provisioner built
+    /// [`extract_only`](DebianBuilder::extract_only): an increment is registered
+    /// in the base's dpkg database only by running dpkg over the merged view,
+    /// so an extract-only one would leave files in the merged root that no
+    /// database records.
+    pub fn stage_layer(
+        &mut self,
+        base: impl AsRef<Path>,
+        upper: impl AsRef<Path>,
+    ) -> Result<BuildLayer, ProvisionError> {
+        self.observe(&mut Silent).stage_layer(base, upper)
     }
 
     /// The body of [`stage_layer`](Self::stage_layer), reporting to `observer`.
     fn stage_layer_reporting(
         &mut self,
+        base: &Path,
         upper: &Path,
         observer: &mut dyn DebianObserver,
     ) -> Result<BuildLayer, ProvisionError> {
-        let base = self
-            .required_base_layer("stage_layer")
-            .map_err(ProvisionError::from)?;
+        if self.extract_only {
+            return Err(DebianError::config(
+                "extract_only runs no dpkg, and a layered build registers its increment in the \
+                 base's dpkg database only by running it, so the increment's files would be in \
+                 the merged root and in no database",
+            )
+            .into());
+        }
         preflight(self)?;
 
         // The base's configured set seeds the resolver, and reading it refuses a
         // base that is not a configured bootstrap.
-        let base = Base::read(&base, &self.architecture).map_err(ProvisionError::from)?;
+        let base = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
 
         // Create the upper and refuse a host that cannot establish an
         // unprivileged overlay on its filesystem, before any download. The
@@ -463,12 +465,6 @@ impl Debian {
         request: &ProvisionRequest<'_>,
         observer: &mut dyn DebianObserver,
     ) -> Result<(), ProvisionError> {
-        super::preflight::whole_root_preflight(
-            self.base_layer.is_some(),
-            "provision::ensure",
-            "Debian::stage_layer",
-        )
-        .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
         preflight(self)?;
         install(self, request.staging(), None, observer)
     }
@@ -477,21 +473,14 @@ impl Debian {
 impl Observed<'_> {
     /// Resolves the install plan, reporting progress. See [`Debian::resolve`].
     pub fn resolve(&mut self) -> Result<Plan, DebianError> {
-        // Before the plan is answered: beside a base layer, a plan is the
-        // increment rather than the whole root.
-        super::preflight::whole_root_preflight(
-            self.debian.base_layer.is_some(),
-            "Debian::resolve",
-            "Debian::resolve_layer",
-        )
-        .map_err(DebianError::config)?;
         Ok(resolution(self.debian, None, self.sink)?.into_plan())
     }
 
     /// Resolves a layered build's increment, reporting progress. See
     /// [`Debian::resolve_layer`].
-    pub fn resolve_layer(&mut self) -> Result<Plan, DebianError> {
-        self.debian.resolve_layer_reporting(self.sink)
+    pub fn resolve_layer(&mut self, base: impl AsRef<Path>) -> Result<Plan, DebianError> {
+        self.debian
+            .resolve_layer_reporting(base.as_ref(), self.sink)
     }
 
     /// Reports the names the archives offer, reporting progress. See
@@ -513,8 +502,13 @@ impl Observed<'_> {
 
     /// Stages a layered build's increment, reporting progress. See
     /// [`Debian::stage_layer`].
-    pub fn stage_layer(&mut self, upper: impl AsRef<Path>) -> Result<BuildLayer, ProvisionError> {
-        self.debian.stage_layer_reporting(upper.as_ref(), self.sink)
+    pub fn stage_layer(
+        &mut self,
+        base: impl AsRef<Path>,
+        upper: impl AsRef<Path>,
+    ) -> Result<BuildLayer, ProvisionError> {
+        self.debian
+            .stage_layer_reporting(base.as_ref(), upper.as_ref(), self.sink)
     }
 }
 

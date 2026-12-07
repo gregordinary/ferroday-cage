@@ -3,7 +3,7 @@
 //! fetched.
 
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::super::coordinate::{self, Nesting};
@@ -26,7 +26,6 @@ impl Gentoo {
             install: Vec::new(),
             prefer_use: Vec::new(),
             plan: None,
-            base_layer: None,
             build_id: None,
             stage3: None,
             max_pointer_age: Some(DEFAULT_MAX_POINTER_AGE),
@@ -55,7 +54,6 @@ pub struct GentooBuilder {
     install: Vec<String>,
     prefer_use: Vec<String>,
     plan: Option<Plan>,
-    base_layer: Option<PathBuf>,
     build_id: Option<String>,
     stage3: Option<Stage3>,
     max_pointer_age: Option<Duration>,
@@ -81,7 +79,6 @@ impl fmt::Debug for GentooBuilder {
             install,
             prefer_use,
             plan,
-            base_layer,
             build_id,
             stage3,
             max_pointer_age,
@@ -97,7 +94,6 @@ impl fmt::Debug for GentooBuilder {
             .field("install", install)
             .field("prefer_use", prefer_use)
             .field("plan", plan)
-            .field("base_layer", base_layer)
             .field("build_id", build_id)
             .field("stage3", stage3)
             .field("max_pointer_age", max_pointer_age)
@@ -201,32 +197,6 @@ impl GentooBuilder {
         S: Into<String>,
     {
         self.prefer_use.extend(flags.into_iter().map(Into::into));
-        self
-    }
-
-    /// Stage the install as an increment over the Gentoo root at `base`,
-    /// rather than into a root being bootstrapped.
-    ///
-    /// The base is never written to. [`Gentoo::stage_layer`] installs into an
-    /// overlay upper over it, and a cage rooted on the merged view sees the
-    /// base's own files and the increment's together.
-    ///
-    /// Resolution then describes that merged view rather than the upper alone,
-    /// which is not a detail: an increment resolving against an empty upper
-    /// would ask the archive for everything the base already has, and would
-    /// fail on the packages the binhost does not publish at all.
-    ///
-    /// This is the only way to add packages to a root a caller already has,
-    /// since [`provision::ensure`](crate::provision::ensure) reports a
-    /// directory that exists as `Existing` and does not touch it.
-    ///
-    /// A [`Gentoo`] built with a base layer is used through `stage_layer`, and
-    /// read through [`Gentoo::resolve_packages`] over the base, and never as a
-    /// whole-root provisioner: a bootstrap through `ensure` and
-    /// [`Gentoo::resolve`] each refuse it with [`GentooError::Config`], rather
-    /// than lay a stage3 down and ignore the base.
-    pub fn base_layer(mut self, base: impl AsRef<Path>) -> GentooBuilder {
-        self.base_layer = Some(base.as_ref().to_path_buf());
         self
     }
 
@@ -481,7 +451,6 @@ impl GentooBuilder {
             install,
             prefer_use,
             plan: self.plan,
-            base_layer: self.base_layer,
             build_id: self.build_id,
             stage3: self.stage3,
             max_pointer_age: self.max_pointer_age,

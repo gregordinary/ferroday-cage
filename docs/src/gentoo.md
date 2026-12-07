@@ -567,10 +567,9 @@ for version in catalogue.versions("dev-vcs/git") {
 
 `provision::ensure` reports a directory that already exists as `Existing` and
 does not touch it. So the way to add packages to a root you already have is a
-layered build. A provisioner built with `base_layer` is used through
-`stage_layer`, and read through `resolve_packages` over the base. `resolve` and a
-bootstrap through `provision::ensure` refuse it with `GentooError::Config`,
-rather than lay a stage3 down and ignore the base. The base stays pristine, and the increment lives in an overlay
+layered build: `stage_layer` takes the base and an overlay upper, and
+`resolve_packages` reads what an increment over the base would install. The
+base stays pristine, and the increment lives in an overlay
 upper that the returned handle removes when dropped. A call that fails removes
 an upper it created. An upper that already existed is yours, and a failure
 leaves it in place.
@@ -582,9 +581,8 @@ use ferroday_cage::provision::gentoo::Gentoo;
 let mut increment = Gentoo::builder("amd64")
     .binhost("x86-64")
     .install(["dev-vcs/git"])
-    .base_layer("/var/lib/machines/gentoo")
     .build()?;
-let layer = increment.stage_layer("/var/tmp/build-upper")?;
+let layer = increment.stage_layer("/var/lib/machines/gentoo", "/var/tmp/build-upper")?;
 // Root a cage on overlay_rootfs(base, layer.path()) to build against the
 // merged view; drop the handle to revert the increment.
 # let _ = layer;

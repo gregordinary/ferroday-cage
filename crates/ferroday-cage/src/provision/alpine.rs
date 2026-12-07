@@ -156,10 +156,6 @@ pub struct Alpine {
     /// The date the scripts are given and the accounts they create are
     /// recorded at, set by [`AlpineBuilder::source_date_epoch`].
     source_date_epoch: Option<i64>,
-    /// The pristine base a layered build stages its increment over, set by
-    /// [`AlpineBuilder::base_layer`]. `None` for a full bootstrap; required by
-    /// [`Alpine::stage_layer`] and [`Alpine::resolve_layer`].
-    base_layer: Option<PathBuf>,
     /// The transport every fetch goes through.
     fetcher: Box<dyn Fetch>,
 }
@@ -182,7 +178,6 @@ impl fmt::Debug for Alpine {
             cache_dir,
             overlay,
             source_date_epoch,
-            base_layer,
             fetcher: _,
         } = self;
         f.debug_struct("Alpine")
@@ -201,7 +196,6 @@ impl fmt::Debug for Alpine {
             .field("cache_dir", cache_dir)
             .field("overlay", overlay)
             .field("source_date_epoch", source_date_epoch)
-            .field("base_layer", base_layer)
             .field("fetcher", &Delegate("dyn Fetch"))
             .finish()
     }
@@ -236,9 +230,7 @@ impl Alpine {
     /// # Errors
     ///
     /// Returns [`AlpineError::Config`] when nothing was included and no plan is
-    /// set, or when a [`base_layer`](AlpineBuilder::base_layer) is — such a
-    /// provisioner stages an increment, and [`resolve_layer`](Self::resolve_layer)
-    /// is its read half — [`AlpineError::Fetch`], [`AlpineError::Container`],
+    /// set, [`AlpineError::Fetch`], [`AlpineError::Container`],
     /// [`AlpineError::Signature`] or [`AlpineError::Index`] for a repository
     /// that cannot be read or verified, and [`AlpineError::Resolve`] for a
     /// closure the repositories cannot supply.
@@ -290,12 +282,12 @@ impl Alpine {
     /// Resolves the increment a layered build would install over its base,
     /// downloading and unpacking nothing.
     ///
-    /// The layered counterpart of [`resolve`](Self::resolve): it reads the base
-    /// layer's `lib/apk/db/installed` database and `/etc/apk/world`, then
-    /// resolves the configured [`include`](AlpineBuilder::include)s over the
-    /// base as `apk add` would over that root, returning the [`Plan`] of only
-    /// the packages the increment adds. Requires a
-    /// [`base_layer`](AlpineBuilder::base_layer).
+    /// The layered counterpart of [`resolve`](Self::resolve): it reads `base`'s
+    /// `lib/apk/db/installed` database and `/etc/apk/world`, then resolves the
+    /// configured [`include`](AlpineBuilder::include)s over the base as `apk
+    /// add` would over that root, returning the [`Plan`] of only the packages
+    /// the increment adds. `base` is what [`stage_layer`](Self::stage_layer)
+    /// takes.
     ///
     /// The base answers at its recorded versions rather than merely by name.
     /// Where `apk add` would upgrade, replace or remove a package the base
@@ -317,24 +309,10 @@ impl Alpine {
     ///
     /// Returns an [`AlpineError`] for the same fetch, signature, and resolution
     /// failures as [`resolve`](Self::resolve), and [`AlpineError::Config`] when
-    /// no base layer is set, the base is not a provisioned Alpine root of this
-    /// architecture, or a plan names a package it carries.
-    pub fn resolve_layer(&mut self) -> Result<Plan, AlpineError> {
-        self.observe(&mut Silent).resolve_layer()
-    }
-
-    /// Reads the configured base layer, refusing a provisioner that has none.
-    ///
-    /// `entry` names the method that needs one, so the refusal says which call
-    /// was made rather than only that something was missing.
-    fn read_base_layer(&self, entry: &str) -> Result<Base, AlpineError> {
-        let Some(base) = self.base_layer.as_deref() else {
-            return Err(AlpineError::config(format!(
-                "{entry} stages over a base root, and none was set with \
-                     AlpineBuilder::base_layer",
-            )));
-        };
-        Base::read(base, &self.architecture)
+    /// the base is not a provisioned Alpine root of this architecture, or a
+    /// plan names a package it carries.
+    pub fn resolve_layer(&mut self, base: impl AsRef<Path>) -> Result<Plan, AlpineError> {
+        self.observe(&mut Silent).resolve_layer(base)
     }
 
     /// The release the primary repository publishes, which is the one the
@@ -393,11 +371,18 @@ impl Alpine {
         self.observe(&mut Silent).available()
     }
 
-    /// Stages this provisioner's packages as an increment over the base layer,
+    /// Stages this provisioner's packages as an increment over `base`,
     /// installing only what the base does not carry into a disposable overlay
     /// `upper`.
     ///
-    /// Requires a [`base_layer`](AlpineBuilder::base_layer). It resolves the
+    /// `base` is a root this crate or `apk` provisioned: it is read for its
+    /// `lib/apk/db/installed` database, and refused if it holds none. Unlike a
+    /// Debian base, an [`extract_only`](AlpineBuilder::extract_only) root is a
+    /// usable one: an apk registration is a file format rather than a
+    /// program's output, so a root laid out without running anything still
+    /// records exactly what it holds.
+    ///
+    /// It resolves the
     /// increment [`resolve_layer`](Self::resolve_layer) reports, downloads it,
     /// extracts it into `upper`, and runs its install scripts in a cage rooted
     /// on an overlay of the pristine base (the read-only lower) and `upper` (the
@@ -460,10 +445,13 @@ impl Alpine {
     ///
     /// Returns [`ProvisionError`], with an [`AlpineError`] surfaced through
     /// [`ProvisionError::Other`] for a fetch, resolution, or script failure, an
-    /// unmet host precondition, a base that is not a provisioned Alpine root, or
-    /// no base layer set.
-    pub fn stage_layer(&mut self, upper: impl AsRef<Path>) -> Result<BuildLayer, ProvisionError> {
-        self.observe(&mut Silent).stage_layer(upper)
+    /// unmet host precondition, or a base that is not a provisioned Alpine root.
+    pub fn stage_layer(
+        &mut self,
+        base: impl AsRef<Path>,
+        upper: impl AsRef<Path>,
+    ) -> Result<BuildLayer, ProvisionError> {
+        self.observe(&mut Silent).stage_layer(base, upper)
     }
 
     /// The body of [`stage_layer`](Self::stage_layer), reporting to `observer`.
@@ -472,6 +460,7 @@ impl Alpine {
     /// [`Observed::stage_layer`] -- rather than a body on each.
     fn stage_layer_reporting(
         &mut self,
+        base: &Path,
         upper: &Path,
         observer: &mut dyn AlpineObserver,
     ) -> Result<BuildLayer, ProvisionError> {
@@ -479,9 +468,7 @@ impl Alpine {
         // base itself: reading it refuses a tree that is not a provisioned root
         // before anything is created or downloaded.
         preflight(self).map_err(ProvisionError::from)?;
-        let base = self
-            .read_base_layer("stage_layer")
-            .map_err(ProvisionError::from)?;
+        let base = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
 
         // The guard is taken as the upper is created, not on the way out, so a
         // failure below disposes of a partly-installed increment instead of
@@ -547,15 +534,6 @@ impl Alpine {
 impl Observed<'_> {
     /// [`Alpine::resolve`], reporting to the attached sink.
     pub fn resolve(&mut self) -> Result<Plan, AlpineError> {
-        // The whole-root closure would answer a question a provisioner with a
-        // base layer never asks -- hundreds of packages the base already
-        // carries -- and read as the plan it would install.
-        super::preflight::whole_root_preflight(
-            self.alpine.base_layer.is_some(),
-            "Alpine::resolve",
-            "Alpine::resolve_layer",
-        )
-        .map_err(AlpineError::config)?;
         // A plan set with `plan()` is the resolution: a bootstrap installs it
         // verbatim and reads no index. Resolving here would ask for an answer
         // no configuration has both of, since a plan takes the place of the
@@ -579,8 +557,8 @@ impl Observed<'_> {
     }
 
     /// [`Alpine::resolve_layer`], reporting to the attached sink.
-    pub fn resolve_layer(&mut self) -> Result<Plan, AlpineError> {
-        let base = self.alpine.read_base_layer("resolve_layer")?;
+    pub fn resolve_layer(&mut self, base: impl AsRef<Path>) -> Result<Plan, AlpineError> {
+        let base = Base::read(base.as_ref(), &self.alpine.architecture)?;
         // As for a whole root, and held to the base staging would hold it to.
         if let Some(plan) = &self.alpine.plan {
             refuse_carried(plan, &base)?;
@@ -594,8 +572,13 @@ impl Observed<'_> {
     /// The sink sees the increment's downloads and the output of every script
     /// run in the overlay-rooted cage, which is the whole of what a layered
     /// build has to report.
-    pub fn stage_layer(&mut self, upper: impl AsRef<Path>) -> Result<BuildLayer, ProvisionError> {
-        self.alpine.stage_layer_reporting(upper.as_ref(), self.sink)
+    pub fn stage_layer(
+        &mut self,
+        base: impl AsRef<Path>,
+        upper: impl AsRef<Path>,
+    ) -> Result<BuildLayer, ProvisionError> {
+        self.alpine
+            .stage_layer_reporting(base.as_ref(), upper.as_ref(), self.sink)
     }
 }
 

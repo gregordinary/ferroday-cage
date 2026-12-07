@@ -203,13 +203,12 @@ fn hermetic_a_bootstrap_establishes_its_map_through_the_callers_delegate() {
         .architecture(&arch)
         .mirror(mirror.clone())
         .trust_unsigned(true)
-        .base_layer(dir.join("no-base"))
         .identity_map(ferroday_cage::IdentityMap::Subordinate)
         .id_mapper(refusing.clone())
         .build()
         .expect("the builder validates");
     let err = layered
-        .stage_layer(dir.join("upper"))
+        .stage_layer(dir.join("no-base"), dir.join("upper"))
         .expect_err("the delegate refuses the layer's map");
     let message = ferroday_cage::ErrorChain::new(&err).to_string();
     assert!(
@@ -1536,11 +1535,12 @@ fn hermetic_resolve_layer_omits_the_base_packages() {
         .architecture("amd64")
         .mirror(mirror.clone())
         .trust_unsigned(true)
-        .base_layer(&base_dir)
         .include(["tool"])
         .build()
         .expect("the builder validates");
-    let plan = layered.resolve_layer().expect("the layer resolves");
+    let plan = layered
+        .resolve_layer(&base_dir)
+        .expect("the layer resolves");
     let names: Vec<_> = plan.packages.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(
         names,
@@ -1597,11 +1597,10 @@ fn hermetic_resolve_layer_requires_a_configured_base() {
         .architecture("amd64")
         .mirror(mirror)
         .trust_unsigned(true)
-        .base_layer(&missing)
         .include(["base"])
         .build()
         .expect("the builder validates");
-    match debian.resolve_layer() {
+    match debian.resolve_layer(&missing) {
         Err(DebianError::Config { reason, .. }) => {
             assert!(reason.contains("no dpkg status database"), "{reason}");
         }
@@ -1639,11 +1638,10 @@ fn hermetic_resolve_layer_holds_the_merged_root_to_every_dependency() {
             .architecture("amd64")
             .mirror(mirror.clone())
             .trust_unsigned(true)
-            .base_layer(base)
             .include(includes.iter().copied())
             .build()
             .expect("the builder validates")
-            .resolve_layer()
+            .resolve_layer(base)
     };
 
     let libcore = base(
@@ -1733,13 +1731,12 @@ fn hermetic_stage_layer_empty_increment_stages_without_configuring() {
             .architecture(&arch)
             .mirror(mirror)
             .trust_unsigned(true)
-            .base_layer(&base_dir)
             .include(["base"])
             .pre_configure_overlay(&overlay)
             .build()
             .expect("the builder validates");
         debian
-            .stage_layer(&upper)
+            .stage_layer(&base_dir, &upper)
             .expect("an empty increment stages without configuring")
     };
     assert_eq!(layer.path(), upper.as_path());
@@ -1811,8 +1808,7 @@ fn hermetic_a_plan_is_the_increment_a_layered_build_installs() {
             .architecture(&arch)
             .mirror(mirror.clone())
             .trust_unsigned(true)
-            .cache_dir(dir.join("cache"))
-            .base_layer(&base_dir);
+            .cache_dir(dir.join("cache"));
         builder = match plan {
             Some(plan) => builder.plan(plan),
             None => builder.include(["extra"]),
@@ -1821,7 +1817,7 @@ fn hermetic_a_plan_is_the_increment_a_layered_build_installs() {
     };
 
     let plan = layered(None)
-        .resolve_layer()
+        .resolve_layer(&base_dir)
         .expect("the increment resolves");
     assert_eq!(
         plan.packages
@@ -1835,7 +1831,7 @@ fn hermetic_a_plan_is_the_increment_a_layered_build_installs() {
     // The plan is what the layered resolve answers with, rather than a closure
     // resolved from an empty seed.
     let answered = layered(Some(plan.clone()))
-        .resolve_layer()
+        .resolve_layer(&base_dir)
         .expect("a configured plan needs no archive to answer");
     assert_eq!(
         answered
@@ -1857,12 +1853,11 @@ fn hermetic_a_plan_is_the_increment_a_layered_build_installs() {
         .mirror(mirror)
         .trust_unsigned(true)
         .cache_dir(dir.join("cache"))
-        .base_layer(&base_dir)
         .plan(plan)
         .fetcher(watcher)
         .build()
         .expect("the builder validates");
-    let _ = staging.stage_layer(dir.join("upper"));
+    let _ = staging.stage_layer(&base_dir, dir.join("upper"));
     let urls = asked.lock().unwrap().clone();
     assert!(
         urls.iter()
@@ -1906,12 +1901,11 @@ fn hermetic_a_failed_stage_layer_disposes_of_the_upper_it_created() {
         .architecture("amd64")
         .mirror(mirror)
         .trust_unsigned(true)
-        .base_layer(&base_dir)
         .include(["nonesuch"])
         .build()
         .expect("the builder validates");
     debian
-        .stage_layer(&upper)
+        .stage_layer(&base_dir, &upper)
         .expect_err("an unknown include fails the staging");
 
     assert!(!upper.exists(), "a failed staging left its upper behind");
@@ -2710,14 +2704,13 @@ fn layered_build_stages_only_the_increment_over_a_pristine_base() {
             _ => {}
         };
         let mut debian = Debian::builder("trixie")
-            .base_layer(&base)
             .include(["hello"])
             .cache_dir(common::download_cache("debian"))
             .build()
             .expect("the builder validates");
         debian
             .observe(&mut sink)
-            .stage_layer(&upper)
+            .stage_layer(&base, &upper)
             .expect("the increment stages")
     };
 
@@ -2836,7 +2829,6 @@ fn layered_build_under_a_range_map_disposes_of_a_subordinate_owned_upper() {
         };
         let mut debian = Debian::builder("trixie")
             .identity_map(ferroday_cage::IdentityMap::Subordinate)
-            .base_layer(&base)
             .include(["hello"])
             .pre_configure_overlay(&overlay)
             .cache_dir(common::download_cache("debian"))
@@ -2844,7 +2836,7 @@ fn layered_build_under_a_range_map_disposes_of_a_subordinate_owned_upper() {
             .expect("the builder validates");
         debian
             .observe(&mut progress)
-            .stage_layer(&upper)
+            .stage_layer(&base, &upper)
             .expect("the range-mapped increment stages")
     };
 
@@ -4459,12 +4451,7 @@ fn hermetic_a_pin_holds_what_a_layer_upgrades_over_its_base() {
     let pin = live_resolve(build().include(["libfoo1"]).build().unwrap());
     assert_eq!(pin.packages.len(), 1, "{pin:?}");
 
-    let layered = || {
-        build()
-            .repository(security.clone())
-            .base_layer(&base_dir)
-            .include(["app"])
-    };
+    let layered = || build().repository(security.clone()).include(["app"]);
     let upgrade = |plan: &Plan| {
         let libfoo1 = plan.packages.iter().find(|p| p.name == "libfoo1").unwrap();
         (libfoo1.version.clone(), libfoo1.archive)
@@ -4472,7 +4459,7 @@ fn hermetic_a_pin_holds_what_a_layer_upgrades_over_its_base() {
     let unpinned = layered()
         .build()
         .unwrap()
-        .resolve_layer()
+        .resolve_layer(&base_dir)
         .expect("the unpinned layer resolves");
     assert_eq!(upgrade(&unpinned), ("1.0-2+deb13u1".to_string(), 1));
 
@@ -4480,7 +4467,7 @@ fn hermetic_a_pin_holds_what_a_layer_upgrades_over_its_base() {
         .pin(pin)
         .build()
         .expect("the pin validates against the configuration")
-        .resolve_layer()
+        .resolve_layer(&base_dir)
         .expect("the pinned layer resolves");
     assert_eq!(upgrade(&pinned), ("1.0-2".to_string(), 0));
 }

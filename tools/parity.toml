@@ -528,11 +528,6 @@ name = "fetcher"
 kind = "code"
 why = "A transport is a trait object."
 
-[[builder.setting]]
-name = "base_layer"
-kind = "library"
-why = "A provisioner given a base layer is used through `stage_layer` and `resolve_layer`, which produce an increment in an overlay upper rather than a published rootfs, and `fcage` publishes rootfs directories. The tool would have to grow a layered-build mode first."
-
 # The Alpine and postmarketOS bootstrap.
 [[builder]]
 name = "AlpineBuilder"
@@ -608,11 +603,6 @@ name = "fetcher"
 kind = "code"
 why = "A transport is a trait object."
 
-[[builder.setting]]
-name = "base_layer"
-kind = "library"
-why = "As the Debian builder's."
-
 # The Gentoo stage3 bootstrap and binary-package install.
 [[builder]]
 name = "GentooBuilder"
@@ -667,11 +657,6 @@ why = "A `Stage3` is the answer `Gentoo::resolve` returns, held in memory and pr
 name = "fetcher"
 kind = "code"
 why = "A transport is a trait object."
-
-[[builder.setting]]
-name = "base_layer"
-kind = "library"
-why = "As the Debian builder's."
 
 # The provisioning operations. Each is a builder in the same sense as the six
 # above -- `new`, then settings, then a terminal that consumes it -- and each

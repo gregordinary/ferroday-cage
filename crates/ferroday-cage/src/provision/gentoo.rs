@@ -164,9 +164,6 @@ pub struct Gentoo {
     /// A resolution to install instead of performing one, where the caller
     /// supplied a plan.
     plan: Option<Plan>,
-    /// The root a layered build stages its increment over, where the caller
-    /// named one.
-    base_layer: Option<PathBuf>,
     /// The build directory to resolve within instead of the one the pointer
     /// currently names, where the caller pinned one.
     build_id: Option<String>,
@@ -199,7 +196,6 @@ impl fmt::Debug for Gentoo {
             install,
             prefer_use,
             plan,
-            base_layer,
             build_id,
             stage3,
             max_pointer_age,
@@ -215,7 +211,6 @@ impl fmt::Debug for Gentoo {
             .field("install", install)
             .field("prefer_use", prefer_use)
             .field("plan", plan)
-            .field("base_layer", base_layer)
             .field("build_id", build_id)
             .field("stage3", stage3)
             .field("max_pointer_age", max_pointer_age)
@@ -408,10 +403,7 @@ impl Gentoo {
     ///
     /// As [`variants`](Self::variants), plus [`GentooError::Config`] when no
     /// variant was named or the named one is not in the enumeration — which
-    /// names what the architecture does offer — and when a
-    /// [`base_layer`](GentooBuilder::base_layer) is set, since a layered build
-    /// downloads no stage3: [`resolve_packages`](Self::resolve_packages) over
-    /// the base is its read half.
+    /// names what the architecture does offer.
     pub fn resolve(&mut self) -> Result<Stage3, GentooError> {
         self.observe(&mut Silent).resolve()
     }
@@ -483,12 +475,6 @@ impl Gentoo {
         request: &ProvisionRequest<'_>,
         observer: &mut dyn GentooObserver,
     ) -> Result<(), ProvisionError> {
-        super::preflight::whole_root_preflight(
-            self.base_layer.is_some(),
-            "provision::ensure",
-            "Gentoo::stage_layer",
-        )
-        .map_err(|reason| ProvisionError::from(GentooError::config(reason)))?;
         let Resolution { stage3, fetched } = self.resolve_reporting(observer)?;
         observer.progress(GentooEvent::Stage3Chosen { stage3: &stage3 });
         // The resolution is two small documents and the download is not, so a
@@ -560,7 +546,12 @@ impl Gentoo {
     }
 
     /// Stages the configured install as a disposable overlay upper over the
-    /// [`base_layer`](GentooBuilder::base_layer).
+    /// Gentoo root at `base`, rather than into a root being bootstrapped.
+    ///
+    /// This is the only way to add packages to a root a caller already has,
+    /// since [`provision::ensure`](crate::provision::ensure) reports a
+    /// directory that exists as `Existing` and does not touch it. The base is
+    /// never written to.
     ///
     /// A layered build provisions one base and stages each increment over it:
     /// the base is read-only, the increment lives in `upper`, and the
@@ -584,8 +575,7 @@ impl Gentoo {
     ///
     /// # Errors
     ///
-    /// Returns [`ProvisionError`] wrapping [`GentooError::Config`] when no base
-    /// layer is set, and the same failures an install wave reports otherwise.
+    /// Returns [`ProvisionError`] for the same failures an install wave reports.
     ///
     /// # Example
     ///
@@ -596,31 +586,28 @@ impl Gentoo {
     /// let mut increment = Gentoo::builder("amd64")
     ///     .binhost("x86-64")
     ///     .install(["dev-vcs/git"])
-    ///     .base_layer("/var/lib/machines/gentoo")
     ///     .build()?;
-    /// let layer = increment.stage_layer("/var/tmp/build-upper")?;
+    /// let layer = increment.stage_layer("/var/lib/machines/gentoo", "/var/tmp/build-upper")?;
     /// // Root a cage on the merged view; drop `layer` to revert the increment.
     /// # let _ = layer;
     /// # Ok(())
     /// # }
     /// ```
-    pub fn stage_layer(&mut self, upper: impl AsRef<Path>) -> Result<BuildLayer, ProvisionError> {
-        self.stage_layer_reporting(upper.as_ref(), &mut Silent)
+    pub fn stage_layer(
+        &mut self,
+        base: impl AsRef<Path>,
+        upper: impl AsRef<Path>,
+    ) -> Result<BuildLayer, ProvisionError> {
+        self.stage_layer_reporting(base.as_ref(), upper.as_ref(), &mut Silent)
     }
 
     /// The body of [`stage_layer`](Self::stage_layer), reporting to `observer`.
     fn stage_layer_reporting(
         &mut self,
+        base: &Path,
         upper: &Path,
         observer: &mut dyn GentooObserver,
     ) -> Result<BuildLayer, ProvisionError> {
-        let Some(base) = self.base_layer.clone() else {
-            return Err(GentooError::config(
-                "no base layer was named; call GentooBuilder::base_layer with the Gentoo root the \
-                 increment is staged over",
-            )
-            .into());
-        };
         // The guard is taken as the upper is created, not on the way out, so a
         // failure below disposes of a partly-installed increment instead of
         // orphaning it: there is no handle in an `Err` for the caller to drop.
@@ -630,7 +617,7 @@ impl Gentoo {
         // Nothing here runs in a sandbox, so the increment was written by the
         // caller under no map but its own, and no delegate established one.
         let staging = Staging::begin(upper, IdentityMap::Single, None)?;
-        self.install_wave(upper, Some(&base), observer)?;
+        self.install_wave(upper, Some(base), observer)?;
         Ok(staging.finish())
     }
 }
@@ -686,19 +673,17 @@ impl Observed<'_> {
 
     /// Resolves the configured variant to a build. See [`Gentoo::resolve`].
     pub fn resolve(&mut self) -> Result<Stage3, GentooError> {
-        super::preflight::whole_root_preflight(
-            self.gentoo.base_layer.is_some(),
-            "Gentoo::resolve",
-            "Gentoo::resolve_packages",
-        )
-        .map_err(GentooError::config)?;
         Ok(self.gentoo.resolve_reporting(self.sink)?.stage3)
     }
 
-    /// Stages the configured install over the base layer. See
-    /// [`Gentoo::stage_layer`].
-    pub fn stage_layer(&mut self, upper: impl AsRef<Path>) -> Result<BuildLayer, ProvisionError> {
-        self.gentoo.stage_layer_reporting(upper.as_ref(), self.sink)
+    /// Stages the configured install over `base`. See [`Gentoo::stage_layer`].
+    pub fn stage_layer(
+        &mut self,
+        base: impl AsRef<Path>,
+        upper: impl AsRef<Path>,
+    ) -> Result<BuildLayer, ProvisionError> {
+        self.gentoo
+            .stage_layer_reporting(base.as_ref(), upper.as_ref(), self.sink)
     }
 }
 

@@ -51,12 +51,6 @@ pub(super) fn bootstrap_release(
     staging: &Path,
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), ProvisionError> {
-    crate::provision::preflight::whole_root_preflight(
-        alpine.base_layer.is_some(),
-        "provision::ensure",
-        "Alpine::stage_layer",
-    )
-    .map_err(|reason| ProvisionError::from(AlpineError::config(reason)))?;
     preflight(alpine).map_err(ProvisionError::from)?;
     install(alpine, staging, None, observer)
 }

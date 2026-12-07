@@ -25,11 +25,9 @@
 //! first two are identical across every component; only the dependency set
 //! differs. Rather than bootstrap the whole root per component, this provisions
 //! the base once through [`provision::ensure`] and, per component, calls
-//! [`Debian::stage_layer`] with a
-//! [`base_layer`](ferroday_cage::provision::debian::DebianBuilder::base_layer)
-//! set to that base. The layer resolves against the base's already-installed set,
-//! so only the packages the base lacks are downloaded and installed, into a
-//! throwaway overlay upper. The build then runs in a cage rooted on
+//! [`Debian::stage_layer`] over that base. The layer resolves against the base's
+//! already-installed set, so only the packages the base lacks are downloaded and
+//! installed, into a throwaway overlay upper. The build then runs in a cage rooted on
 //! [`overlay_rootfs`](ferroday_cage::CageBuilder::overlay_rootfs) — the pristine
 //! base as the read-only lower, the increment as the writable upper — and the
 //! layer's [`BuildLayer`](ferroday_cage::provision::BuildLayer) drop discards
@@ -269,7 +267,6 @@ fn build_component(config: &Config, at: usize, source: &Path) -> Result<(), Stri
     // Stage only the delta over the base into a disposable upper.
     let mut builder = Debian::builder(&config.suite)
         .architecture(&config.arch)
-        .base_layer(&config.base)
         .include(build_deps)
         .repository(pool_repo);
     if let Some(cache) = &config.cache {
@@ -284,7 +281,7 @@ fn build_component(config: &Config, at: usize, source: &Path) -> Result<(), Stri
     let mut progress = print_progress;
     let layer = debian
         .observe(&mut progress)
-        .stage_layer(&upper)
+        .stage_layer(&config.base, &upper)
         .map_err(|error| {
             format!(
                 "cannot stage {name}'s build root: {}",

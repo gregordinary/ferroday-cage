@@ -1447,9 +1447,9 @@ A pipeline that builds many packages against one shared base need not
 re-provision the shared part each time. Such a build root is `base + toolchain +
 this component's build-dependencies`, rebuilt per component. Provision the base
 once, then stage each component's increment over it as a disposable overlay
-layer. [`base_layer`] marks the pristine base. [`stage_layer`] resolves and
-installs only the packages the base does not already carry into an overlay
-upper, leaving the base untouched.
+layer. [`stage_layer`] takes the pristine base and an overlay upper, and
+resolves and installs into the upper only the packages the base does not
+already carry, leaving the base untouched.
 
 ```rust,no_run
 use ferroday_cage::Cage;
@@ -1465,10 +1465,9 @@ provision::ensure(
 
 // Per component, stage only its build-dependencies over the base.
 let layer = Debian::builder("trixie")
-    .base_layer(base)
     .include(["libssl-dev", "pkg-config"])
     .build()?
-    .stage_layer("/var/cache/build/component-upper")?;
+    .stage_layer(base, "/var/cache/build/component-upper")?;
 
 // Build against the merged base-plus-increment view.
 let status = Cage::builder()
@@ -1495,10 +1494,9 @@ virtual packages they provide, is treated as satisfied, so the resolution closes
 over only the delta. Most components share build-dependencies already present in
 `base + toolchain`, so that delta is small, which is the point.
 [`resolve_layer`] previews it without staging, the layered counterpart of
-[`resolve`], so a build-root cache can be keyed on the increment inline.
-A provisioner built with a [`base_layer`] is used through [`stage_layer`] and
-[`resolve_layer`] alone. [`resolve`] and a bootstrap through `provision::ensure` refuse it with
-`DebianError::Config`, rather than treat the increment as a whole root.
+[`resolve`], so a build-root cache can be keyed on the increment inline. Both
+take the base as an argument, so one provisioner serves a whole root and the
+layers over it alike.
 
 A base package the increment needs a newer version of is upgraded into the
 increment, as apt would upgrade it. The upgrade replaces the base's version, and
@@ -1525,8 +1523,8 @@ meets it before or after the upgrade that breaks it, whatever order the install
 list names packages in.
 
 A plan reproduces a layer exactly as it reproduces a whole root. Keep the one
-[`resolve_layer`] returned and hand it back through [`plan`] alongside the same
-[`base_layer`]. `stage_layer` then installs those packages at those versions
+[`resolve_layer`] returned and hand it back through [`plan`], then stage it over
+the same base. `stage_layer` then installs those packages at those versions
 without fetching a release or an index. That is the increment's counterpart of
 [installing a plan](#installing-a-plan-without-resolving-again) as a whole root.
 
@@ -1558,8 +1556,8 @@ map](identity-maps.md). A base configured under one map carries ownership a
 layer under another would not agree with.
 
 The increment is always configured. Running dpkg over the merged view is what
-registers it in the base's database, so `extract_only` alongside `base_layer` is
-refused at `build`. An extract-only increment would leave files in the merged
+registers it in the base's database, so `stage_layer` refuses a provisioner
+built `extract_only`. An extract-only increment would leave files in the merged
 root that no database records.
 
 The increment's configuration runs the target's binaries, so a foreign
@@ -2038,7 +2036,6 @@ $ fcage --rootfs ./trixie --provision-debian trixie \
 [`Pool::dists_dir`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.Pool.html#method.dists_dir
 [`Pool::date`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.Pool.html#method.date
 [`Export::clamp_mtime`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/struct.Export.html#method.clamp_mtime
-[`base_layer`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.DebianBuilder.html#method.base_layer
 [`stage_layer`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.Debian.html#method.stage_layer
 [`resolve_layer`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/debian/struct.Debian.html#method.resolve_layer
 [`BuildLayer`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/struct.BuildLayer.html

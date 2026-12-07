@@ -913,38 +913,6 @@ fn the_tarball_extracted_is_the_one_whose_digest_was_taken() {
 }
 
 #[test]
-fn a_layered_provisioner_is_refused_as_a_whole_root_one() {
-    // A provisioner with a base layer stages an increment over it.
-    // Bootstrapping it would lay a stage3 down and install into that,
-    // ignoring the base, and resolving it would name a stage3 a layered
-    // build never downloads. Each is refused before anything is fetched.
-    let scratch = Scratch::for_test("gentoo", "layered-whole-root");
-    let (_key, mut gentoo) = current();
-    gentoo.cache_dir = Some(scratch.join("cache"));
-    gentoo.base_layer = Some(supplied_root(&scratch, "base"));
-    let err = gentoo
-        .resolve()
-        .expect_err("a layered provisioner is not resolved as a whole root");
-    assert!(
-        matches!(&err, GentooError::Config { reason } if reason.contains("resolve_packages")),
-        "{err}",
-    );
-    let whole = scratch.join("whole");
-    let Err(err) = crate::provision::ensure(&whole, &mut gentoo) else {
-        panic!("a base layer was set");
-    };
-    assert!(
-        ErrorChain::new(&err).to_string().contains("stage_layer"),
-        "{err}"
-    );
-    assert!(!whole.exists(), "nothing is published");
-    assert!(
-        !scratch.join("cache").exists(),
-        "nothing was fetched into the cache"
-    );
-}
-
-#[test]
 fn a_failed_increment_removes_an_upper_it_created_and_leaves_one_it_found() {
     // The base already holds zlib 1.3.3, so the plan's 1.3.2 is refused
     // after the upper exists. A failure hands back no layer to drop, so the
@@ -961,8 +929,7 @@ fn a_failed_increment_removes_an_upper_it_created_and_leaves_one_it_found() {
             container(&key, gpkg::fixture::Built::ordinary()),
             &scratch.join("cache"),
         );
-        gentoo.base_layer = Some(base.clone());
-        gentoo.stage_layer(upper)
+        gentoo.stage_layer(&base, upper)
     };
 
     let fresh = scratch.join("fresh");
@@ -1010,10 +977,11 @@ fn an_increment_staged_over_a_merged_usr_base_keeps_the_bases_links() {
     let served = HashMap::from([(binhost_url(&plan.packages[0].path), bytes)]);
     let mut gentoo = provisioner(&key, Box::new(Canned::new(served)));
     gentoo.plan = Some(plan);
-    gentoo.base_layer = Some(base.clone());
     let upper = scratch.join("upper");
 
-    let layer = gentoo.stage_layer(&upper).expect("the increment stages");
+    let layer = gentoo
+        .stage_layer(&base, &upper)
+        .expect("the increment stages");
 
     // The files landed where the base's links point, in the upper, and the
     // links the merge passed through are the upper's too.

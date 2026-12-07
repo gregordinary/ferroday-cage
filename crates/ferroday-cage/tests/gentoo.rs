@@ -356,12 +356,11 @@ fn a_plan_replays_what_a_resolution_chose() {
     let mut replay = Gentoo::builder(ARCHITECTURE)
         .binhost(BINHOST)
         .plan(kept)
-        .base_layer(&root)
         .cache_dir(common::download_cache("gentoo"))
         .build()
         .expect("the builder accepts the plan it resolved");
     let layer = replay
-        .stage_layer(&upper)
+        .stage_layer(&root, &upper)
         .expect("the plan replays over the root it was resolved against");
     let git = plan.packages.last().expect("a package");
     assert!(
@@ -373,7 +372,7 @@ fn a_plan_replays_what_a_resolution_chose() {
     // Over a view that already holds every package it names, the same plan
     // installs nothing.
     let again = replay
-        .stage_layer(&upper)
+        .stage_layer(&root, &upper)
         .expect("a plan the root already holds replays as nothing");
     drop(again);
     drop(layer);
@@ -450,12 +449,11 @@ fn an_increment_over_a_stage3_keeps_its_merged_usr_links() {
     let mut increment = Gentoo::builder(ARCHITECTURE)
         .binhost(BINHOST)
         .install(["sys-fs/lvm2"])
-        .base_layer(&base)
         .cache_dir(common::download_cache("gentoo"))
         .build()
         .expect("the builder accepts an ordinary configuration");
     let layer = increment
-        .stage_layer(&upper)
+        .stage_layer(&base, &upper)
         .expect("lvm2 stages over the stage3");
 
     // Whatever lvm2 ships under `lib64/` and `sbin/` went through the links:

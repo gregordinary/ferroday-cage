@@ -938,11 +938,10 @@ fn an_increment_resolves_only_what_the_base_does_not_carry() {
     let plan = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
-        .base_layer(&base)
         .include(["busybox", "musl"])
         .build()
         .expect("the bootstrap configures")
-        .resolve_layer()
+        .resolve_layer(&base)
         .expect("the increment resolves");
     let names: Vec<&str> = plan
         .packages
@@ -993,11 +992,10 @@ fn an_increment_that_would_replace_a_base_package_is_refused() {
     let err = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
-        .base_layer(&base)
         .include(["alpine-baselayout"])
         .build()
         .expect("the bootstrap configures")
-        .resolve_layer()
+        .resolve_layer(&base)
         .expect_err("the base carries an older alpine-baselayout-data");
     assert!(
         matches!(&err, AlpineError::Resolve { reason }
@@ -1019,11 +1017,10 @@ fn an_increment_that_would_replace_a_base_package_is_refused() {
     let plan = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
-        .base_layer(&base)
         .include(["alpine-baselayout"])
         .build()
         .expect("the bootstrap configures")
-        .resolve_layer()
+        .resolve_layer(&base)
         .expect("the base answers both of its dependencies");
     let names: Vec<&str> = plan
         .packages
@@ -1052,11 +1049,10 @@ fn an_increment_that_would_remove_a_base_package_is_refused() {
     let err = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
-        .base_layer(&base)
         .include(["alpine-baselayout-data"])
         .build()
         .expect("the bootstrap configures")
-        .resolve_layer()
+        .resolve_layer(&base)
         .expect_err("the base's world does not reach orphan");
     assert!(
         matches!(&err, AlpineError::Resolve { reason }
@@ -1064,54 +1060,6 @@ fn an_increment_that_would_remove_a_base_package_is_refused() {
                     && reason.contains("would remove it")
                     && reason.contains("nothing requires it")),
         "{err}",
-    );
-}
-
-#[test]
-fn a_layered_entry_point_without_a_base_is_refused_where_it_is_called() {
-    let scratch = Scratch::new("alpine-no-base");
-    let mirror = published(&scratch, &[("musl-1.2.5-r23.apk", fixtures::MUSL)]);
-    // Extract-only, so a host other than x86_64 does not refuse the staging
-    // at the foreign-architecture preflight before it reaches the missing
-    // base.
-    let mut alpine = Alpine::builder("v3.23")
-        .architecture("x86_64")
-        .mirror(&mirror)
-        .include(["musl"])
-        .extract_only(true)
-        .build()
-        .expect("the bootstrap configures");
-    let err = alpine.resolve_layer().expect_err("no base layer was set");
-    assert!(
-        matches!(&err, AlpineError::Config { reason } if reason.contains("resolve_layer")),
-        "{err}",
-    );
-    let Err(err) = alpine.stage_layer(scratch.join("upper")) else {
-        panic!("no base layer was set");
-    };
-    assert!(
-        ErrorChain::new(&err).to_string().contains("stage_layer"),
-        "{err}"
-    );
-
-    // And the other way round: a provisioner that has a base is a layered
-    // one, and bootstrapping a whole root into the caller's directory would
-    // be answering a question they did not ask.
-    let base = provisioned_base(&mirror, &scratch.join("base"), &["musl"]);
-    let mut layered = Alpine::builder("v3.23")
-        .architecture("x86_64")
-        .mirror(&mirror)
-        .base_layer(&base)
-        .include(["musl"])
-        .extract_only(true)
-        .build()
-        .expect("the bootstrap configures");
-    let Err(err) = crate::provision::ensure(scratch.join("whole"), &mut layered) else {
-        panic!("a base layer was set");
-    };
-    assert!(
-        ErrorChain::new(&err).to_string().contains("stage_layer"),
-        "{err}"
     );
 }
 
@@ -1136,12 +1084,11 @@ fn an_increment_stages_into_the_upper_and_records_the_merged_root() {
         let layer = Alpine::builder("v3.23")
             .architecture("x86_64")
             .mirror(&mirror)
-            .base_layer(&base)
             .include(["musl", "alpine-keys"])
             .extract_only(true)
             .build()
             .expect("the bootstrap configures")
-            .stage_layer(&upper)
+            .stage_layer(&base, &upper)
             .expect("the increment stages");
         assert_eq!(layer.path(), upper.as_path());
 
@@ -1248,30 +1195,6 @@ fn a_download_is_announced_over_what_is_being_downloaded() {
 }
 
 #[test]
-fn a_layered_provisioner_is_read_through_resolve_layer() {
-    // `provision::ensure` refuses a provisioner with a base layer, and the
-    // read half has to agree: reporting the whole-root closure answers a
-    // question this provisioner never asks, and reads as the plan it would
-    // install.
-    let scratch = Scratch::new("alpine-layered-resolve");
-    let mirror = published(&scratch, &[("musl-1.2.5-r23.apk", fixtures::MUSL)]);
-    let base = provisioned_base(&mirror, &scratch.join("base"), &["musl"]);
-    let err = Alpine::builder("v3.23")
-        .architecture("x86_64")
-        .mirror(&mirror)
-        .base_layer(&base)
-        .include(["musl"])
-        .build()
-        .expect("the bootstrap configures")
-        .resolve()
-        .expect_err("a layered provisioner is not read this way");
-    assert!(
-        matches!(&err, AlpineError::Config { reason } if reason.contains("resolve_layer")),
-        "{err}",
-    );
-}
-
-#[test]
 fn an_increment_the_base_already_satisfies_still_says_what_it_wants() {
     // Every requested package is in the base, so there is nothing to
     // download and no script to run -- but the increment's own state is
@@ -1289,12 +1212,11 @@ fn an_increment_the_base_already_satisfies_still_says_what_it_wants() {
     let layer = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
-        .base_layer(&base)
         .include(["musl"])
         .extract_only(true)
         .build()
         .expect("the bootstrap configures")
-        .stage_layer(&upper)
+        .stage_layer(&base, &upper)
         .expect("the increment stages");
     assert!(layer.path().is_dir());
     assert_eq!(
@@ -1333,12 +1255,11 @@ fn an_increment_records_the_bases_world_and_repositories_with_its_own() {
     let _layer = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
-        .base_layer(&base)
         .include(["alpine-keys"])
         .extract_only(true)
         .build()
         .expect("the bootstrap configures")
-        .stage_layer(&upper)
+        .stage_layer(&base, &upper)
         .expect("the increment stages");
     assert_eq!(
         std::fs::read_to_string(upper.join("etc/apk/world")).expect("the world is written"),
@@ -1366,12 +1287,11 @@ fn a_failed_staging_disposes_of_the_upper_it_created() {
     let Err(err) = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
-        .base_layer(&base)
         .include(["systemd"])
         .extract_only(true)
         .build()
         .expect("the bootstrap configures")
-        .stage_layer(&upper)
+        .stage_layer(&base, &upper)
     else {
         panic!("Alpine publishes no systemd");
     };
@@ -1391,12 +1311,11 @@ fn a_failed_staging_disposes_of_the_upper_it_created() {
     Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
-        .base_layer(&base)
         .include(["systemd"])
         .extract_only(true)
         .build()
         .expect("the bootstrap configures")
-        .stage_layer(&upper)
+        .stage_layer(&base, &upper)
         .expect_err("Alpine publishes no systemd");
     assert_eq!(
         std::fs::read(upper.join("usr/bin/earlier")).expect("the caller's upper survives"),
@@ -1745,18 +1664,16 @@ fn a_plan_is_what_a_resolve_of_it_answers() {
     copy_database_of_another(&carrying, &bare);
     let answered = builder()
         .plan(plan.clone())
-        .base_layer(&bare)
         .build()
         .expect("the increment configures")
-        .resolve_layer()
+        .resolve_layer(&bare)
         .expect("the plan is the increment");
     assert_eq!(answered, plan);
     let err = builder()
         .plan(plan.clone())
-        .base_layer(&carrying)
         .build()
         .expect("the increment configures")
-        .resolve_layer()
+        .resolve_layer(&carrying)
         .expect_err("the base carries musl already");
     assert!(
         matches!(&err, AlpineError::Config { reason } if reason.contains("musl")),
@@ -1766,10 +1683,9 @@ fn a_plan_is_what_a_resolve_of_it_answers() {
     // anything.
     let Err(err) = builder()
         .plan(plan)
-        .base_layer(&carrying)
         .build()
         .expect("the increment configures")
-        .stage_layer(scratch.join("upper"))
+        .stage_layer(&carrying, scratch.join("upper"))
     else {
         panic!("the base carries musl already");
     };
@@ -1987,12 +1903,11 @@ fn an_increment_over_a_merged_usr_base_keeps_the_bases_links() {
     let layer = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
-        .base_layer(&base)
         .include(["musl"])
         .extract_only(true)
         .build()
         .expect("the bootstrap configures")
-        .stage_layer(&upper)
+        .stage_layer(&base, &upper)
         .expect("the increment stages");
 
     assert_eq!(
@@ -2035,12 +1950,11 @@ fn an_increment_that_ships_nothing_under_lib_writes_its_database_through_the_lin
     let layer = Alpine::builder("v3.23")
         .architecture("x86_64")
         .mirror(&mirror)
-        .base_layer(&base)
         .include(["alpine-keys"])
         .extract_only(true)
         .build()
         .expect("the bootstrap configures")
-        .stage_layer(&upper)
+        .stage_layer(&base, &upper)
         .expect("the increment stages");
 
     assert_eq!(

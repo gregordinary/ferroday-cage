@@ -227,7 +227,6 @@ fn an_increment_with_nothing_in_it_is_staged_as_any_other_is() {
         let mut alpine = Alpine::builder("v3.23")
             .architecture("x86_64")
             .mirror(&mirror)
-            .base_layer(&base_dir)
             .include(["musl"])
             .pre_configure_overlay(&overlay)
             .extract_only(extract_only)
@@ -235,7 +234,7 @@ fn an_increment_with_nothing_in_it_is_staged_as_any_other_is() {
             .expect("the bootstrap configures");
         // Past the preflights, which ask for the sandbox a script would run
         // in: an increment of nothing runs none.
-        let base = alpine.read_base_layer("stage_layer").expect("a base");
+        let base = Base::read(&base_dir, &alpine.architecture).expect("a base");
         install(&mut alpine, &upper, Some(&base), &mut Silent).expect("it stages");
 
         assert_eq!(

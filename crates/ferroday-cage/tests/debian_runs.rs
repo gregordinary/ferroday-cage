@@ -582,11 +582,11 @@ fn calls(dir: &Path, fixture: &Path, map: &IdentityMap) -> String {
     provision::remove(&planned_root).unwrap();
 
     let base_record = std::fs::read_to_string(rootfs.join(LOG)).unwrap();
-    let layered = || archive.builder(map).base_layer(&rootfs);
+    let layered = || archive.builder(map);
 
     let (told, layer_plan) = observed(
         &mut layered().include(["tool"]).build().unwrap(),
-        |observed| observed.resolve_layer(),
+        |observed| observed.resolve_layer(&rootfs),
     );
     let layer_plan = layer_plan.expect("the layer resolves");
     section(&mut record, "resolve_layer", &[("told", &told)]);
@@ -595,7 +595,7 @@ fn calls(dir: &Path, fixture: &Path, map: &IdentityMap) -> String {
         &mut layered().plan(layer_plan.clone()).build().unwrap(),
         |observed| {
             observed
-                .resolve_layer()
+                .resolve_layer(&rootfs)
                 .expect("a plan is its own resolution")
         },
     );
@@ -606,7 +606,7 @@ fn calls(dir: &Path, fixture: &Path, map: &IdentityMap) -> String {
     );
 
     let staged = |debian: &mut Debian, upper: &Path| {
-        let (told, layer) = observed(debian, |observed| observed.stage_layer(upper));
+        let (told, layer) = observed(debian, |observed| observed.stage_layer(&rootfs, upper));
         let layer: BuildLayer = layer.expect("the layer is staged");
         assert_eq!(layer.path(), upper);
         let left = (

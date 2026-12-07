@@ -488,8 +488,9 @@ as fields of the record, or as a record of a package the root does not hold.
 
 ## Layered build roots
 
-`base_layer`, `resolve_layer` and `stage_layer` work as [the Debian layer's
-do](debian.md#layered-build-roots): provision a shared base once, then stage each
+`resolve_layer` and `stage_layer` work as [the Debian layer's
+do](debian.md#layered-build-roots), each taking the base as an argument:
+provision a shared base once, then stage each
 increment over it into a disposable overlay upper, and root a cage on
 [`overlay_rootfs`] with the base as the lower.
 
@@ -505,10 +506,9 @@ provision::ensure(
 )?;
 
 let layer = Alpine::builder("v3.23")
-    .base_layer(base)
     .include(["openssl-dev"])
     .build()?
-    .stage_layer("/var/cache/build/component-upper")?;
+    .stage_layer(base, "/var/cache/build/component-upper")?;
 
 let status = Cage::builder()
     .overlay_rootfs(base, layer.path())
