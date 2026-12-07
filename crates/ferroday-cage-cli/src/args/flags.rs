@@ -11,13 +11,13 @@ use ferroday_cage::{
     ReadOnly, Resource, Symlink,
 };
 
+use super::seccomp::{parse_seccomp, parse_seccomp_errno, parse_seccomp_names, parse_seccomp_rule};
 use super::{
     CapsChoice, Options, extend_comma, fetchable_mirror, into_string, parse_alpine_keys,
     parse_alpine_repository, parse_caps, parse_cgroup_limit, parse_cidr, parse_cidr6,
     parse_destination_rule, parse_host_address, parse_identity_map, parse_mtu, parse_pointer_age,
     parse_port, parse_priority, parse_raw_mount, parse_repository, parse_rlimit, parse_run_as,
-    parse_scopes, parse_seccomp, parse_seccomp_errno, parse_seccomp_names, parse_seccomp_rule,
-    parse_seconds, parse_source_date_epoch, parse_stdin, parse_upstream, set_profile,
+    parse_scopes, parse_seconds, parse_source_date_epoch, parse_stdin, parse_upstream, set_profile,
 };
 use crate::{check_env_name, forward};
 

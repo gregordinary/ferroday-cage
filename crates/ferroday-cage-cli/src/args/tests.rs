@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use ferroday_cage::{Cage, ResolvedCgroup, Restriction};
+use ferroday_cage::{Cage, ResolvedCgroup, SeccompRules};
 
 use super::fixture::{
     flags_stack, given, parse_args, parse_error, parse_run, rules_of, run_options, sysno,
@@ -1668,18 +1668,6 @@ fn cidr_rejects_an_out_of_range_prefix() {
 }
 
 #[test]
-fn seccomp_names_resolve_and_accumulate() {
-    let mut target = Vec::new();
-    parse_seccomp_names("--seccomp-allow", "read, write ,exit_group", &mut target).unwrap();
-    assert_eq!(
-        target,
-        vec![sysno("read"), sysno("write"), sysno("exit_group")]
-    );
-    parse_seccomp_names("--seccomp-allow", "ioctl", &mut target).unwrap();
-    assert_eq!(target.last(), Some(&sysno("ioctl")));
-}
-
-#[test]
 fn a_syscall_list_naming_none_is_refused() {
     // What an unset variable expands to asks for a policy and names
     // nothing in it, so it is refused rather than read as no flag at all,
@@ -1693,163 +1681,6 @@ fn a_syscall_list_naming_none_is_refused() {
             );
         }
     }
-}
-
-#[test]
-fn seccomp_rule_parses_a_simple_condition() {
-    let (syscall, conditions) = parse_seccomp_rule(
-        "--seccomp-allow-rule",
-        "ioctl arg=1 len=dword op=eq value=0x5413",
-    )
-    .unwrap();
-    assert_eq!(syscall, sysno("ioctl"));
-    assert_eq!(conditions, vec![SeccompArg::eq_dword(1, 0x5413)]);
-}
-
-#[test]
-fn seccomp_rule_parses_masked_eq_and_decimal() {
-    let (syscall, conditions) = parse_seccomp_rule(
-        "--seccomp-allow-rule",
-        "clone arg=0 len=qword op=masked-eq value=0 mask=268435456",
-    )
-    .unwrap();
-    assert_eq!(syscall, sysno("clone"));
-    assert_eq!(
-        conditions,
-        vec![SeccompArg::masked_eq_qword(0, 0x1000_0000, 0)]
-    );
-}
-
-#[test]
-fn seccomp_rule_parses_anded_conditions() {
-    let (_, conditions) = parse_seccomp_rule(
-        "--seccomp-deny-rule",
-        "socket arg=0 len=dword op=eq value=2, arg=1 len=dword op=eq value=1",
-    )
-    .unwrap();
-    assert_eq!(
-        conditions,
-        vec![SeccompArg::eq_dword(0, 2), SeccompArg::eq_dword(1, 1)]
-    );
-}
-
-#[test]
-fn seccomp_rule_without_conditions_lists_the_syscall() {
-    let (syscall, conditions) = parse_seccomp_rule("--seccomp-deny-rule", "ptrace").unwrap();
-    assert_eq!(syscall, sysno("ptrace"));
-    assert!(conditions.is_empty());
-}
-
-#[test]
-fn seccomp_rule_rejects_malformed_conditions() {
-    let cases = [
-        ("ioctl arg=1 op=eq value=1", "len"),     // missing width
-        ("ioctl len=dword op=eq value=1", "arg"), // missing index
-        ("ioctl arg=1 len=dword value=1", "op"),  // missing op
-        ("ioctl arg=1 len=dword op=eq", "value"), // missing value
-        ("ioctl arg=1 len=dword op=eq value=1 mask=3", "masked-eq"), // stray mask
-        ("clone arg=0 len=qword op=masked-eq value=0", "mask"), // masked-eq needs mask
-        ("ioctl arg=9 len=dword op=eq value=1", "0 through 5"), // bad index
-        ("ioctl arg=1 len=word op=eq value=1", "dword"), // bad width
-        ("ioctl arg=1 len=dword op=lol value=1", "op must be"), // bad op
-        ("ioctl arg=1 len=dword op=eq value=xyz", "number"), // bad value
-        ("ioctl arg=1 len=dword eq value=1", "key=value"), // bare token
-        (
-            "ioctl arg=1 len=dword op=eq value=1 extra=2",
-            "unknown condition key",
-        ),
-        ("nope arg=1 len=dword op=eq value=1", "unknown syscall"),
-    ];
-    for (input, needle) in cases {
-        let err = parse_seccomp_rule("--seccomp-allow-rule", input)
-            .expect_err(&format!("{input:?} must be rejected"));
-        assert!(
-            err.contains(needle),
-            "error {err:?} for {input:?} should mention {needle:?}"
-        );
-    }
-}
-
-#[test]
-fn u64_literals_accept_decimal_and_hex() {
-    assert_eq!(parse_u64_literal("--f", "value", "42").unwrap(), 42);
-    assert_eq!(parse_u64_literal("--f", "value", "0x2a").unwrap(), 42);
-    assert_eq!(parse_u64_literal("--f", "value", "0X2A").unwrap(), 42);
-    assert!(parse_u64_literal("--f", "value", "").is_err());
-    assert!(parse_u64_literal("--f", "value", "0xzz").is_err());
-}
-
-#[test]
-fn assemble_seccomp_reconciles_the_flags() {
-    // Nothing given: no policy.
-    assert!(
-        assemble_seccomp(false, vec![], vec![], vec![], vec![])
-            .unwrap()
-            .is_none()
-    );
-    // Curated alone is the roster, and beside a deny side extends it.
-    let curated = |policy: Option<SeccompPolicy>| match policy {
-        Some(SeccompPolicy::Rules(rules)) => format!("{rules:?}"),
-        other => panic!("expected rules, got {other:?}"),
-    };
-    assert_eq!(
-        curated(assemble_seccomp(true, vec![], vec![], vec![], vec![]).unwrap()),
-        format!("{:?}", SeccompRules::curated()),
-    );
-    let condition = SeccompArg::eq_dword(0, 2);
-    assert_eq!(
-        curated(
-            assemble_seccomp(
-                true,
-                vec![],
-                vec![sysno("acct")],
-                vec![],
-                vec![(sysno("socket"), vec![condition])],
-            )
-            .unwrap()
-        ),
-        format!(
-            "{:?}",
-            SeccompRules::curated()
-                .rule(sysno("acct"), [])
-                .rule(sysno("socket"), [condition])
-        ),
-    );
-    // An allow side (bare plus a rule) yields Rules.
-    assert!(matches!(
-        assemble_seccomp(
-            false,
-            vec![sysno("read")],
-            vec![],
-            vec![(sysno("ioctl"), vec![SeccompArg::eq_dword(1, 0x5413)])],
-            vec![],
-        )
-        .unwrap(),
-        Some(SeccompPolicy::Rules(_))
-    ));
-}
-
-#[test]
-fn assemble_seccomp_rejects_contradictions() {
-    // The curated roster is a deny side, which an allow side cannot
-    // extend.
-    assert!(
-        assemble_seccomp(true, vec![sysno("read")], vec![], vec![], vec![])
-            .unwrap_err()
-            .contains("curated")
-    );
-    // An allow side and a deny side cannot be combined.
-    assert!(
-        assemble_seccomp(
-            false,
-            vec![sysno("read")],
-            vec![sysno("write")],
-            vec![],
-            vec![]
-        )
-        .unwrap_err()
-        .contains("cannot be combined")
-    );
 }
 
 #[test]
@@ -1870,75 +1701,6 @@ fn seccomp_flags_flow_through_parse() {
             assert!(matches!(options.seccomp, Some(SeccompPolicy::Rules(_))));
         }
         _ => panic!("expected a run invocation"),
-    }
-}
-
-#[test]
-fn seccomp_errnos_join_a_policy_or_make_one() {
-    // By name in any case, or by number.
-    assert_eq!(
-        parse_seccomp_errno("--seccomp-errno", "clone3=enosys"),
-        Ok((sysno("clone3"), 38)),
-    );
-    assert_eq!(
-        parse_seccomp_errno("--seccomp-errno", "clone3=38"),
-        Ok((sysno("clone3"), 38)),
-    );
-    for bad in ["clone3", "clone3=ENOPE", "nosuchcall=ENOSYS"] {
-        assert!(
-            parse_seccomp_errno("--seccomp-errno", bad).is_err(),
-            "{bad}"
-        );
-    }
-    // Only an errno a failed syscall can report. Zero answers a call with a
-    // success it never performed, so `getpid=0` reports pid 0 and
-    // `clone3=0` tells the parent it is the child; past 4095 the C library
-    // reads the result as a value rather than a failure.
-    for out_of_range in ["clone3=0", "getpid=4096", "getpid=65535", "getpid=-1"] {
-        let error = parse_seccomp_errno("--seccomp-errno", out_of_range).expect_err(out_of_range);
-        assert!(error.contains("1 to 4095"), "{out_of_range}: {error}");
-    }
-    assert_eq!(
-        parse_seccomp_errno("--seccomp-errno", "getpid=4095"),
-        Ok((sysno("getpid"), 4095)),
-    );
-
-    // An errno alone is a restriction's whole grant, so it is accepted.
-    let alone = run_options(&[
-        "--restrict",
-        "--seccomp-errno",
-        "clone3=ENOSYS",
-        "/bin/true",
-    ]);
-    assert_eq!(alone.seccomp_errno, [(sysno("clone3"), 38)]);
-    // Beside the curated roster it joins the roster, which it extends as
-    // a deny flag would.
-    let beside = run_options(&[
-        "--restrict",
-        "--seccomp",
-        "curated",
-        "--seccomp-errno",
-        "io_uring_setup=ENOSYS",
-        "/bin/true",
-    ]);
-    assert!(matches!(beside.seccomp, Some(SeccompPolicy::Rules(_))));
-    assert_eq!(beside.seccomp_errno, [(sysno("io_uring_setup"), 38)]);
-}
-
-#[test]
-fn an_errno_parses_exactly_where_the_library_builds_it() {
-    // A usage error at parse is the library's own refusal at build, met
-    // earlier: both read the range through the library, at each of its
-    // edges.
-    for errno in [0, 1, 4095, 4096, u16::MAX] {
-        let parsed = parse_seccomp_errno("--seccomp-errno", &format!("getpid={errno}"));
-        let built = Restriction::builder()
-            .command("/bin/true")
-            .seccomp(SeccompPolicy::Rules(
-                SeccompRules::denying([]).errno_for(sysno("getpid"), errno),
-            ))
-            .build();
-        assert_eq!(parsed.is_ok(), built.is_ok(), "errno {errno}");
     }
 }
 

@@ -8,9 +8,11 @@
 
 mod flags;
 mod help;
+mod seccomp;
 
 pub(crate) use flags::Arity;
 pub(crate) use help::{mode_conflict, usage};
+pub(crate) use seccomp::{Joining, compose_seccomp};
 
 use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -23,7 +25,7 @@ use ferroday_cage::provision::debian::{Priority, Repository};
 use ferroday_cage::{
     Capability, CgroupLimit, DestinationRule, ErrorChain, FsAccess, IdRange, Identity, IdentityMap,
     LandlockScope, Limit, Mount, NetAccess, Network, Overlay, PresentedIdentity, RawMount,
-    Resource, SeccompArg, SeccompArgLen, SeccompCompare, SeccompPolicy, SeccompRules, Stdio,
+    Resource, SeccompArg, SeccompPolicy, Stdio,
 };
 use serde::Deserialize as _;
 
@@ -34,6 +36,7 @@ use crate::{
 };
 use flags::{FLAGS, Flag, Mode, Take};
 use help::unrecognized_option;
+use seccomp::{assemble_seccomp, parse_u64_literal};
 
 /// A parsed command line.
 pub(crate) enum Invocation {
@@ -1661,307 +1664,6 @@ pub(crate) fn parse_stdin(value: &OsStr) -> Result<Stdio, String> {
     }
 }
 
-/// Parses a `--seccomp` value, which selects the curated posture.
-fn parse_seccomp(value: &str, curated: &mut bool) -> Result<(), String> {
-    match value {
-        "curated" => {
-            *curated = true;
-            Ok(())
-        }
-        other => Err(format!(
-            "--seccomp accepts 'curated', not {other:?}; name syscalls with \
-             --seccomp-allow/--seccomp-deny or condition them with \
-             --seccomp-allow-rule/--seccomp-deny-rule"
-        )),
-    }
-}
-
-/// Appends the comma-separated syscall names in `value` to `target`, resolved
-/// to their numbers for the host architecture.
-///
-/// A value that names no syscall is refused, as `--seccomp-allow-rule ""` is.
-/// It is almost always a variable that was never set, as in
-/// `--seccomp-allow "$SYSCALLS"`, and reading it as an empty list would launch
-/// without the filter the flag asked for, or under a profile's in its place.
-fn parse_seccomp_names(flag: &str, value: &str, target: &mut Vec<i64>) -> Result<(), String> {
-    let names: Vec<&str> = value
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .collect();
-    if names.is_empty() {
-        return Err(format!(
-            "{flag} requires at least one syscall name, and {value:?} names none; an empty \
-             value is what an unset variable expands to"
-        ));
-    }
-    for name in names {
-        target.push(resolve_syscall_name(flag, name)?);
-    }
-    Ok(())
-}
-
-/// Parses one `--seccomp-*-rule` value into a syscall number and its argument
-/// conditions.
-///
-/// The value is a syscall name followed by comma-separated conditions, each a
-/// space-separated set of `key=value` pairs mirroring a profile's `arg` entry:
-/// `arg` (0 through 5, the entry's `index`), `len` (`dword` or `qword`), `op`
-/// (`eq`, `ne`, `ge`, `gt`, `le`, `lt`, or `masked-eq`), `value`, and `mask`
-/// (required only for `masked-eq`). Values are decimal or `0x`-prefixed hexadecimal. A rule
-/// without conditions lists the syscall unconditionally.
-fn parse_seccomp_rule(flag: &str, value: &str) -> Result<(i64, Vec<SeccompArg>), String> {
-    let value = value.trim();
-    let (name, rest) = match value.split_once(char::is_whitespace) {
-        Some((name, rest)) => (name, rest.trim()),
-        None => (value, ""),
-    };
-    if name.is_empty() {
-        return Err(format!("{flag} requires a syscall name"));
-    }
-    let syscall = resolve_syscall_name(flag, name)?;
-    let conditions = rest
-        .split(',')
-        .map(str::trim)
-        .filter(|clause| !clause.is_empty())
-        .map(|clause| parse_seccomp_condition(flag, clause))
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok((syscall, conditions))
-}
-
-/// Parses one `key=value` condition clause into a [`SeccompArg`].
-fn parse_seccomp_condition(flag: &str, clause: &str) -> Result<SeccompArg, String> {
-    let mut index: Option<u8> = None;
-    let mut len: Option<SeccompArgLen> = None;
-    let mut op: Option<String> = None;
-    let mut value: Option<u64> = None;
-    let mut mask: Option<u64> = None;
-
-    for field in clause.split_whitespace() {
-        let (key, raw) = field
-            .split_once('=')
-            .ok_or_else(|| format!("{flag}: expected key=value, not {field:?}"))?;
-        match key {
-            "arg" => {
-                // A syscall has six argument registers; the library rejects a
-                // larger index at build, but a parse-time check reports it
-                // where the other usage errors are reported.
-                let parsed = raw
-                    .parse::<u8>()
-                    .ok()
-                    .filter(|index| *index <= 5)
-                    .ok_or_else(|| format!("{flag}: arg must be 0 through 5, not {raw:?}"))?;
-                index = Some(parsed);
-            }
-            "len" => {
-                len = Some(match raw {
-                    "dword" => SeccompArgLen::Dword,
-                    "qword" => SeccompArgLen::Qword,
-                    other => {
-                        return Err(format!("{flag}: len must be dword or qword, not {other:?}"));
-                    }
-                });
-            }
-            "op" => op = Some(raw.to_string()),
-            "value" => value = Some(parse_u64_literal(flag, "value", raw)?),
-            "mask" => mask = Some(parse_u64_literal(flag, "mask", raw)?),
-            other => return Err(format!("{flag}: unknown condition key {other:?}")),
-        }
-    }
-
-    let index = index.ok_or_else(|| format!("{flag}: a condition needs arg="))?;
-    let len = len.ok_or_else(|| format!("{flag}: a condition needs len= (dword or qword)"))?;
-    let op = op.ok_or_else(|| format!("{flag}: a condition needs op="))?;
-    let value = value.ok_or_else(|| format!("{flag}: a condition needs value="))?;
-
-    // The mask belongs to masked-eq alone: required there, rejected elsewhere,
-    // the same rule the profile applies.
-    let compare = match op.as_str() {
-        "masked-eq" => SeccompCompare::MaskedEq(
-            mask.ok_or_else(|| format!("{flag}: op=masked-eq needs mask="))?,
-        ),
-        simple => {
-            if mask.is_some() {
-                return Err(format!("{flag}: mask= is only valid with op=masked-eq"));
-            }
-            match simple {
-                "eq" => SeccompCompare::Eq,
-                "ne" => SeccompCompare::Ne,
-                "ge" => SeccompCompare::Ge,
-                "gt" => SeccompCompare::Gt,
-                "le" => SeccompCompare::Le,
-                "lt" => SeccompCompare::Lt,
-                other => {
-                    return Err(format!(
-                        "{flag}: op must be eq, ne, ge, gt, le, lt, or masked-eq, not {other:?}"
-                    ));
-                }
-            }
-        }
-    };
-
-    Ok(SeccompArg::new(index, len, compare, value))
-}
-
-/// Parses a decimal or `0x`-prefixed hexadecimal `u64` for a condition field.
-fn parse_u64_literal(flag: &str, field: &str, raw: &str) -> Result<u64, String> {
-    let parsed = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
-        Some(hex) => u64::from_str_radix(hex, 16),
-        None => raw.parse::<u64>(),
-    };
-    parsed.map_err(|_| format!("{flag}: {field} must be a number (decimal or 0x hex), not {raw:?}"))
-}
-
-/// Resolves a syscall name to its number for the host architecture, through
-/// [`SeccompRules::syscall`], the table a profile's names resolve through.
-fn resolve_syscall_name(flag: &str, name: &str) -> Result<i64, String> {
-    SeccompRules::syscall(name).ok_or_else(|| format!("{flag}: unknown syscall {name:?}"))
-}
-
-/// Reconciles the seccomp flags into a single policy, or `None` when none were
-/// given.
-///
-/// The curated roster is a deny-list, which the deny flags extend. An allow-list
-/// and a deny-list are opposite postures and cannot be combined, the curated
-/// roster included, the same constraint a profile enforces.
-fn assemble_seccomp(
-    curated: bool,
-    allow: Vec<i64>,
-    deny: Vec<i64>,
-    allow_rules: Vec<(i64, Vec<SeccompArg>)>,
-    deny_rules: Vec<(i64, Vec<SeccompArg>)>,
-) -> Result<Option<SeccompPolicy>, String> {
-    let allow_side = !allow.is_empty() || !allow_rules.is_empty();
-    let deny_side = !deny.is_empty() || !deny_rules.is_empty();
-
-    if curated && allow_side {
-        return Err(
-            "--seccomp curated is a deny-list, which --seccomp-allow and \
-             --seccomp-allow-rule cannot extend"
-                .to_string(),
-        );
-    }
-    if allow_side && deny_side {
-        return Err(
-            "--seccomp-allow/--seccomp-allow-rule cannot be combined with \
-             --seccomp-deny/--seccomp-deny-rule"
-                .to_string(),
-        );
-    }
-
-    let (bare, rules) = if allow_side {
-        (SeccompRules::allowing(allow), allow_rules)
-    } else if curated {
-        let rules = deny
-            .into_iter()
-            .fold(SeccompRules::curated(), |rules, syscall| {
-                rules.rule(syscall, [])
-            });
-        (rules, deny_rules)
-    } else if deny_side {
-        (SeccompRules::denying(deny), deny_rules)
-    } else {
-        return Ok(None);
-    };
-    let policy = rules
-        .into_iter()
-        .fold(bare, |rules, (syscall, conditions)| {
-            rules.rule(syscall, conditions)
-        });
-    Ok(Some(SeccompPolicy::Rules(policy)))
-}
-
-/// What the seccomp flags add to whichever policy stands, rather than
-/// replacing it: `--seccomp-errno`'s answers and `--seccomp-relax`'s
-/// relaxations.
-#[derive(Debug, Default)]
-pub(crate) struct Joining {
-    /// The `--seccomp-errno` answers.
-    pub(crate) errnos: Vec<(i64, u16)>,
-    /// The syscalls `--seccomp-relax` takes out of the curated roster.
-    pub(crate) relaxed: Vec<i64>,
-}
-
-impl Joining {
-    /// Whether nothing joins.
-    fn is_empty(&self) -> bool {
-        self.errnos.is_empty() && self.relaxed.is_empty()
-    }
-}
-
-/// The seccomp policy a launch sets, or `None` to leave the one it has.
-///
-/// `flags` is the policy the allow, deny and curated flags assembled, which
-/// replaces a profile's as every flag given beside a profile overrides it.
-/// `joining` joins whichever policy then stands: the flags', or else the
-/// profile's, `beneath`. An errno beside a profile's allow-list therefore
-/// answers its syscall without discarding the list, and a relaxation beside a
-/// profile's curated roster relaxes it. With neither policy, the errnos make a
-/// deny side of their own, refusing only what they name; a relaxation needs a
-/// roster to relax. A precompiled program, which neither the flags nor a
-/// profile spell, cannot be extended by either.
-pub(crate) fn compose_seccomp(
-    flags: Option<SeccompPolicy>,
-    joining: Joining,
-    beneath: Option<&SeccompPolicy>,
-) -> Result<Option<SeccompPolicy>, String> {
-    if joining.is_empty() {
-        return Ok(flags);
-    }
-    let rules = match (flags, beneath) {
-        (Some(SeccompPolicy::Rules(rules)), _) => rules,
-        (None, Some(SeccompPolicy::Rules(rules))) => rules.clone(),
-        (None, None) if joining.relaxed.is_empty() => SeccompRules::denying([]),
-        (None, None) => {
-            return Err(
-                "--seccomp-relax relaxes the curated roster: give --seccomp curated, \
-                        or a profile whose seccomp policy starts from it"
-                    .to_string(),
-            );
-        }
-        _ => {
-            return Err(
-                "--seccomp-errno and --seccomp-relax cannot be added to a precompiled seccomp \
-                 program"
-                    .to_string(),
-            );
-        }
-    };
-    let rules = joining
-        .errnos
-        .into_iter()
-        .fold(rules, |rules, (syscall, errno)| {
-            rules.errno_for(syscall, errno)
-        });
-    let rules = joining
-        .relaxed
-        .into_iter()
-        .fold(rules, |rules, syscall| rules.relax(syscall));
-    Ok(Some(SeccompPolicy::Rules(rules)))
-}
-
-/// Parses one `--seccomp-errno` value, `SYSCALL=ERRNO`, into the syscall's
-/// number and the errno's.
-///
-/// The errno is read by [`SeccompRules::errno`]: a name such as `ENOSYS`, in
-/// any letter case, through the table a profile's `errno` entries resolve
-/// through, or a number a failed syscall can report. Zero is refused, since the
-/// command would read it as a success the syscall never performed.
-fn parse_seccomp_errno(flag: &str, value: &str) -> Result<(i64, u16), String> {
-    let (name, errno) = value
-        .split_once('=')
-        .ok_or_else(|| format!("{flag} expects SYSCALL=ERRNO, not {value:?}"))?;
-    let syscall = resolve_syscall_name(flag, name.trim())?;
-    let errno = errno.trim();
-    let number = SeccompRules::errno(errno).ok_or_else(|| {
-        format!(
-            "{flag}: {errno:?} is not an errno a syscall can fail with; name one, such as \
-             ENOSYS, or give its number, from 1 to 4095"
-        )
-    })?;
-    Ok((syscall, number))
-}
-
 /// Parses a comma-separated `--landlock-scope` list into scopes; an empty
 /// list is no scope at all.
 fn parse_scopes(value: &str) -> Result<Vec<LandlockScope>, String> {
@@ -2031,12 +1733,14 @@ pub(crate) fn duration_of_seconds(name: &str, seconds: f64) -> Result<Duration, 
 /// parsed, refused, or taken as a run.
 #[cfg(test)]
 pub(crate) mod fixture {
+    pub(crate) use super::seccomp::fixture::sysno;
+
     use std::ffi::OsString;
 
     use ferroday_cage::{NetStack, NetStackError, SeccompPolicy};
 
     use super::flags::{Arity, Flag};
-    use super::{Invocation, Options, parse, resolve_syscall_name};
+    use super::{Invocation, Options, parse};
     use crate::netstack_builder;
 
     /// Parses an argument list given as string slices.
@@ -2059,11 +1763,6 @@ pub(crate) mod fixture {
             Ok(_) => panic!("{args:?} should parse as a run"),
             Err(error) => panic!("{args:?} should parse: {error}"),
         }
-    }
-
-    /// The syscall number for a name on the host, for test expectations.
-    pub(crate) fn sysno(name: &str) -> i64 {
-        resolve_syscall_name("--test", name).expect("a known syscall name")
     }
 
     /// The rules a composed policy holds, rendered for comparison.
