@@ -3,8 +3,9 @@ use std::path::Path;
 use ferroday_cage::{Cage, ResolvedCgroup, Restriction};
 
 use super::fixture::{
-    flags_stack, parse_args, parse_error, parse_run, rules_of, run_options, sysno,
+    flags_stack, given, parse_args, parse_error, parse_run, rules_of, run_options, sysno,
 };
+use super::flags::Section;
 use super::*;
 use crate::restriction_builder;
 
@@ -160,61 +161,6 @@ fn a_two_value_flag_does_not_hide_the_command() {
     };
     assert_eq!(options.command_line, ["/bin/sh"]);
     assert_eq!(options.setenv.len(), 1);
-}
-
-/// The flags a mode requires beside the one that selects it, given so a
-/// test of one of its options reaches that option rather than the
-/// refusal of what is missing.
-fn mode_companions(owner: &str) -> &'static [&'static str] {
-    match owner {
-        "--apply-changes" => &["--overlay-lower", "/roots/l", "--to", "/roots/t"],
-        "--changes" => &["--overlay-lower", "/roots/l"],
-        _ => &[],
-    }
-}
-
-#[test]
-fn every_option_of_a_mode_is_refused_by_a_launch_and_taken_by_its_mode() {
-    // The roster is the table's `mode`, so this is what keeps that honest:
-    // every flag it files under a mode must be one a launch refuses and
-    // that mode accepts, or the suggester attributes a flag to the wrong
-    // mode.
-    let options: Vec<&Flag> = FLAGS
-        .iter()
-        .filter(|flag| {
-            !matches!(flag.mode, Mode::Launch | Mode::Help | Mode::Version) && !flag.selects
-        })
-        .collect();
-    assert!(!options.is_empty(), "the roster is not empty");
-    for flag in options {
-        let long = flag.long;
-        let owner = owning_mode_flag(long).expect("a mode's option names its mode");
-        assert_eq!(
-            FLAGS
-                .iter()
-                .find(|entry| entry.long == owner)
-                .map(|entry| entry.mode),
-            Some(flag.mode),
-            "{long} is attributed to {owner}, which selects another mode",
-        );
-        let launch = parse_error(&["--rootfs", "/srv/alpine", long, "/bin/sh"]);
-        assert!(
-            launch.contains("unrecognized option"),
-            "a launch accepts {long}, which the roster calls {owner}'s: {launch:?}",
-        );
-        let mut args = vec![owner, "/roots/a"];
-        args.extend_from_slice(mode_companions(owner));
-        args.push(long);
-        if flag.arity() != Arity::Bare {
-            args.push("1700000000");
-        }
-        let taken = parse_args(&args);
-        assert!(
-            taken.is_ok(),
-            "{owner} refuses {long}, which the roster calls its own: {:?}",
-            taken.err(),
-        );
-    }
 }
 
 #[test]
@@ -720,37 +666,6 @@ fn a_mode_answers_help_rather_than_taking_it_as_a_path() {
 }
 
 #[test]
-fn a_string_resembling_no_flag_is_reported_without_a_guess() {
-    // A suggestion is worth having only where it is likely to be right.
-    for typed in ["--qqqzzz", "--", "-x", "--wildly-unlike-anything"] {
-        let error = parse_error(&[typed]);
-        assert!(
-            !error.contains("Try 'fcage --"),
-            "{typed} drew a suggestion out of nothing: {error:?}",
-        );
-    }
-    // The mode parsers ask the same question of their own vocabularies, and
-    // a run of dashes is every flag's prefix: the abbreviation rule would
-    // otherwise answer a bare `--` with whichever flag sorts first.
-    for typed in ["--", "-", "---"] {
-        assert_eq!(
-            nearest_flag(typed, &["--identity-map", "--remove-rootfs"]),
-            None
-        );
-        let error = parse_error(&["--remove-rootfs=/roots/a", typed]);
-        assert!(
-            !error.contains("Try 'fcage --"),
-            "{typed} drew a suggestion out of nothing: {error:?}",
-        );
-    }
-    // And a flag genuinely typed short still draws one.
-    assert_eq!(
-        nearest_flag("--remove", &["--identity-map", "--remove-rootfs"]),
-        Some("--remove-rootfs"),
-    );
-}
-
-#[test]
 fn an_alpine_key_set_that_names_nothing_is_a_usage_error() {
     // Read as a path, an empty selector names the working directory: the
     // run then ends at an io failure about a directory the caller never
@@ -915,23 +830,6 @@ fn the_help_files_every_option_under_a_section() {
             "the help lost the section {header:?}"
         );
     }
-}
-
-#[test]
-fn edit_distance_counts_single_character_edits() {
-    assert_eq!(edit_distance("", ""), 0);
-    assert_eq!(edit_distance("--rootfs", "--rootfs"), 0);
-    // One substitution, one deletion, one insertion.
-    assert_eq!(edit_distance("--rootfs", "--roatfs"), 1);
-    assert_eq!(edit_distance("--rootfs", "--rootf"), 1);
-    assert_eq!(edit_distance("--rootfs", "--rootfss"), 1);
-    // A transposition costs two: the distance does not model a swap, which
-    // is why two is the bound worth offering a suggestion at.
-    assert_eq!(edit_distance("--rootfs", "--rootsf"), 2);
-    // Against an empty string the distance is the length, from either
-    // side, so the two rows are indexed the same way round.
-    assert_eq!(edit_distance("--bind", ""), 6);
-    assert_eq!(edit_distance("", "--bind"), 6);
 }
 
 #[test]
@@ -2503,95 +2401,6 @@ fn netstack_conflicts_with_restrict() {
     .err()
     .expect("the native stack has no meaning under a restriction");
     assert!(err.contains("--netstack"), "{err}");
-}
-
-/// `flag` with a value it accepts, and anything else it needs beside it
-/// to parse.
-fn given(flag: &Flag) -> Vec<&'static str> {
-    let value: &[&'static str] = match flag.long {
-        "--kill-after" => return vec!["--timeout", "1", "--kill-after", "1"],
-        "--json" => return vec!["--print-resolved", "--json"],
-        // A relaxation needs the curated roster it relaxes.
-        "--seccomp-relax" => return vec!["--seccomp", "curated", "--seccomp-relax", "ptrace"],
-        "--debian-base-priority" => &["required"],
-        "--debian-source-date-epoch"
-        | "--alpine-source-date-epoch"
-        | "--gentoo-max-pointer-age"
-        | "--timeout" => &["1"],
-        "--debian-identity-map" | "--alpine-identity-map" | "--identity-map" => &["single"],
-        "--debian-repository" => &["suite=trixie mirror=file:///srv/pool trust-unsigned"],
-        "--alpine-keys" => &["alpine"],
-        "--alpine-repository" => &["release=v3.23 keys=alpine"],
-        "--raw-mount" => &["target=/sys"],
-        "--run-as" => &["1000:1000"],
-        "--present-as" => &["own"],
-        "--rlimit" => &["open-files=64"],
-        "--cgroup" => &["pids-max=8"],
-        "--stdin" => &["null"],
-        "--forward-loopback" => &["8080", "127.0.0.1:80"],
-        "--netstack-cidr" => &["10.0.2.0/24"],
-        "--netstack-cidr6" => &["fd00::/64"],
-        "--netstack-mtu" => &["1400"],
-        "--netstack-host-port" | "--landlock-bind" | "--landlock-connect" => &["80"],
-        "--netstack-publish" => &["8080", "80"],
-        "--netstack-upstream" | "--nameserver" => &["127.0.0.53"],
-        "--netstack-allow" | "--netstack-deny" => &["192.0.2.0/24"],
-        "--landlock-scope" => &["signal"],
-        "--seccomp" => &["curated"],
-        "--seccomp-allow" | "--seccomp-deny" | "--seccomp-allow-rule" | "--seccomp-deny-rule" => {
-            &["ptrace"]
-        }
-        "--seccomp-errno" => &["ptrace=EPERM"],
-        "--keep-caps" => &["chown"],
-        _ => match flag.arity() {
-            Arity::Bare => &[],
-            Arity::One => &["/srv/x"],
-            Arity::Two => &["/srv/x", "/srv/y"],
-        },
-    };
-    [&[flag.long][..], value].concat()
-}
-
-#[test]
-fn a_restriction_takes_exactly_the_flags_its_help_lists() {
-    // The table's field is the parser's rule and the help's list both, so
-    // this holds the two to what a command line actually does: every
-    // launch flag, given beside --restrict with a value it accepts, either
-    // parses or is refused by name, and the ones that parse are the ones
-    // --restrict's entry lists.
-    let mut taken = Vec::new();
-    for flag in FLAGS.iter().filter(|flag| flag.mode == Mode::Launch) {
-        let mut args = vec!["--restrict", "--landlock-ro", "/usr"];
-        args.extend(given(flag));
-        args.push("/bin/true");
-        match parse_args(&args) {
-            Ok(Invocation::Run(_)) => taken.push(flag.long),
-            Ok(_) => panic!("{args:?} parses as another mode"),
-            Err(error) => assert_eq!(
-                error,
-                format!("{} cannot be used with --restrict", flag.long),
-                "{args:?}",
-            ),
-        }
-        assert_eq!(
-            taken.last() == Some(&flag.long),
-            flag.restriction,
-            "{} is taken or refused against what the table says",
-            flag.long,
-        );
-    }
-    // What --restrict's entry lists is its roster, which the help renders.
-    let listed = FLAGS
-        .iter()
-        .find(|flag| flag.long == "--restrict")
-        .and_then(|flag| flag.roster)
-        .expect("--restrict's entry lists the flags it takes")();
-    taken.retain(|flag| *flag != "--restrict");
-    assert_eq!(taken, listed);
-    assert!(
-        usage().contains(&wrapped(&listed)),
-        "--restrict's entry does not list the flags it takes",
-    );
 }
 
 #[test]
