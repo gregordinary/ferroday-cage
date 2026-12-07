@@ -1401,6 +1401,109 @@ fn supply(root: &Path) {
     registered(root, "app-arch", "xz-utils-5.8.1", "0", &[]);
 }
 
+/// Names the role this test binary plays when it runs itself as the child
+/// process of [`a_wave_larger_than_the_open_file_limit_installs`], and the
+/// directory the child works in.
+const NOFILE_LIMITED: &str = "FERRODAY_CAGE_TEST_GENTOO_NOFILE";
+
+/// The soft open-file limit the child process runs under: past what one batch
+/// of downloads holds, and below the closure.
+const NOFILE_LIMIT: u64 = 128;
+
+/// How many packages the child's closure holds, each cached in a directory of
+/// its own: well past [`NOFILE_LIMIT`], so a descriptor held per package fails
+/// it.
+const NOFILE_CLOSURE: usize = 160;
+
+/// A wave of more packages than the process may hold files open installs, from
+/// a cold cache and from a warm one.
+///
+/// The limit is process-wide, so the test runs this test binary as a child
+/// process under it, which plays [`wave_past_the_limit_installs`].
+#[test]
+fn a_wave_larger_than_the_open_file_limit_installs() {
+    if let Some(dir) = std::env::var_os(NOFILE_LIMITED) {
+        let limit = rustix::process::Rlimit {
+            current: Some(NOFILE_LIMIT),
+            maximum: rustix::process::getrlimit(rustix::process::Resource::Nofile).maximum,
+        };
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, limit)
+            .expect("the open-file limit lowers");
+        wave_past_the_limit_installs(Path::new(&dir));
+        std::fs::write(Path::new(&dir).join("done"), b"").expect("the marker is written");
+        return;
+    }
+
+    let dir = Scratch::for_test("gentoo", "nofile");
+    let child = ferroday_cage_testkit::process::run_bounded(
+        ferroday_cage_testkit::process::rerun(
+            "provision::gentoo::tests::a_wave_larger_than_the_open_file_limit_installs",
+        )
+        .env(NOFILE_LIMITED, dir.path()),
+        std::time::Duration::from_secs(120),
+    );
+    assert!(
+        child.status.success(),
+        "the child process failed: {}\n{}{}",
+        child.status,
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr),
+    );
+    // A child that matched no test would succeed having asserted nothing.
+    assert!(dir.join("done").is_file(), "the child ran the test");
+}
+
+/// The child's half of the open-file test, in a cache and two roots under
+/// `dir`.
+fn wave_past_the_limit_installs(dir: &Path) {
+    let scratch = Scratch::for_test("gentoo", "nofile-containers");
+    let key = fixture::signing_key("releng <releng@test.invalid>");
+    let mut plan = Plan::parse_document(&format!(
+        "Format: ferroday-cage-gentoo-plan 2\nArchitecture: {ARCH}\nBinhost: {BINHOST}\n",
+    ))
+    .expect("a fixture plan");
+    let mut served = HashMap::new();
+    for at in 0..NOFILE_CLOSURE {
+        let name = format!("closure{at:04}");
+        let written = scratch.join("package.gpkg.tar");
+        gpkg::fixture::Built {
+            prefix: format!("{name}-1-1"),
+            metadata: gpkg::fixture::metadata_named("app-misc", &format!("{name}-1"), "1"),
+            ..gpkg::fixture::Built::ordinary()
+        }
+        .write(&written, &key);
+        let mut planned = gpkg::fixture::planned_for(&format!("app-misc/{name}-1"), 1, &written);
+        planned.path = format!("app-misc/{name}/{name}-1-1.gpkg.tar");
+        planned.size = 1_048_576;
+        served.insert(
+            format!(
+                "{DEFAULT_MIRROR}/{}/{}",
+                index::directory(ARCH, BINHOST),
+                planned.path,
+            ),
+            std::fs::read(&written).expect("the container is written"),
+        );
+        plan.packages.push(planned);
+    }
+
+    let cache = dir.join("cache");
+    for (root, served) in [("cold", served), ("warm", HashMap::new())] {
+        let mut gentoo = provisioner(&key, Box::new(Canned::new(served)));
+        gentoo.plan = Some(plan.clone());
+        gentoo.cache_dir = Some(cache.clone());
+        let root = dir.join(root);
+        std::fs::create_dir_all(&root).expect("the root is created");
+        supply(&root);
+        gentoo
+            .install_wave(&root, None, &mut Silent)
+            .unwrap_or_else(|err| panic!("the wave installs: {}", ErrorChain::new(&err)));
+        for at in [0, NOFILE_CLOSURE - 1] {
+            let entry = root.join(format!("{DB_DIR}/app-misc/closure{at:04}-1"));
+            assert!(entry.is_dir(), "{}", entry.display());
+        }
+    }
+}
+
 #[test]
 fn two_binhosts_sharing_a_cache_never_serve_each_others_builds() {
     // Both binhosts publish `sys-libs/zlib-1.3.2` build 1 under one

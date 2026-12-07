@@ -1882,27 +1882,28 @@ impl Gentoo {
         // goes, so it is verified as it is merged, and one that does not
         // verify there is fetched again. Nothing is announced,
         // since this layer has no download event. Each entry's directory is
-        // held as the chain's creation resolved it, without following a link,
-        // and the entry is downloaded into it and read from it, refusing a
-        // link at the entry itself, so a link put on the chain since leads
-        // nowhere this run writes or reads.
-        let mut cached: Vec<(PathBuf, OwnedFd)> = Vec::with_capacity(plan.packages.len());
-        for planned in &plan.packages {
-            let path = cache_entry(cache.path(), &directory, planned);
-            let dir = cache::create_within(cache.path(), crate::path::parent_of(&path))?;
-            cached.push((path, dir));
-        }
-        let missing: Vec<(&PlannedPackage, &Path, &OwnedFd)> = plan
+        // resolved without following a link and held for the one use made of
+        // it, and the entry is downloaded into it and read from it, refusing a
+        // link at the entry itself. Held for the wave instead, they would be a
+        // descriptor per package, and a desktop's closure is past the soft limit
+        // of 1024 open files a process commonly starts with. So the chain is
+        // resolved again for the next use, and a link put on it meanwhile is
+        // refused there.
+        let cached: Vec<PathBuf> = plan
             .packages
             .iter()
-            .zip(&cached)
-            .filter(|(_, (path, dir))| {
-                path.file_name().is_none_or(|name| {
-                    rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_err()
-                })
-            })
-            .map(|(planned, (path, dir))| (planned, path.as_path(), dir))
+            .map(|planned| cache_entry(cache.path(), &directory, planned))
             .collect();
+        let mut missing: Vec<(&PlannedPackage, &Path)> = Vec::new();
+        for (planned, path) in plan.packages.iter().zip(&cached) {
+            let dir = entry_dir(&cache, path)?;
+            let held = path.file_name().is_some_and(|name| {
+                rustix::fs::statat(&dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW).is_ok()
+            });
+            if !held {
+                missing.push((planned, path));
+            }
+        }
 
         // Fetched several at a time first, each from the first mirror, which is
         // the one the walk would ask first too; what does not arrive the merge
@@ -1910,22 +1911,29 @@ impl Gentoo {
         // walk would once it fetched it again. A container the batch publishes has passed
         // the check a merge holds it to, and the merge reads it again through a
         // descriptor of its own, which is what keeps the batch's descriptors to
-        // one batch's worth.
+        // one batch's worth, its entries' directories among them.
         if let Some(mirror) = self.mirrors.first() {
-            let jobs: Vec<cache::Job<'_>> = missing
-                .iter()
-                .map(|(planned, path, dir)| cache::Job {
-                    url: mirror_url(mirror, &format!("{directory}/{}", planned.path)),
-                    entry: package_entry(path, dir.as_fd(), planned),
-                })
-                .collect();
             let keyring = &self.keyring;
             let targets = &targets;
-            cache::prefetch(self.fetcher.as_mut(), &jobs, to, |job, file| {
-                let (planned, path, _) = missing[job];
-                gpkg::Package::read(file, path, planned, targets, keyring).map(drop)
-            })
-            .map_err(|failure| failure.into_provision(ProvisionError::from))?;
+            for batch in missing.chunks(cache::BATCH) {
+                let dirs = batch
+                    .iter()
+                    .map(|(_, path)| entry_dir(&cache, path))
+                    .collect::<Result<Vec<OwnedFd>, ProvisionError>>()?;
+                let jobs: Vec<cache::Job<'_>> = batch
+                    .iter()
+                    .zip(&dirs)
+                    .map(|((planned, path), dir)| cache::Job {
+                        url: mirror_url(mirror, &format!("{directory}/{}", planned.path)),
+                        entry: package_entry(path, dir.as_fd(), planned),
+                    })
+                    .collect();
+                cache::prefetch(self.fetcher.as_mut(), &jobs, to, |job, file| {
+                    let (planned, path) = batch[job];
+                    gpkg::Package::read(file, path, planned, targets, keyring).map(drop)
+                })
+                .map_err(|failure| failure.into_provision(ProvisionError::from))?;
+            }
         }
 
         // A replayed plan was resolved against another root -- normally an
@@ -1938,8 +1946,9 @@ impl Gentoo {
         // targets is refused before anything is merged.
         if self.plan.is_some() {
             let mut arriving = Vec::with_capacity(plan.packages.len());
-            for (planned, (cached, dir)) in plan.packages.iter().zip(&cached) {
+            for (planned, cached) in plan.packages.iter().zip(&cached) {
                 stop_if_cancelled(to)?;
+                let dir = entry_dir(&cache, cached)?;
                 let entry = package_entry(cached, dir.as_fd(), planned);
                 let package = self.package(&directory, planned, entry, &targets, to)?;
                 if targets.is_empty() {
@@ -1969,8 +1978,9 @@ impl Gentoo {
         // `last` is `counter` plus a non-empty plan's length, so the first
         // ordinal does not overflow either.
         let ordinals = counter + 1..=last;
-        for ((planned, (cached, dir)), ordinal) in plan.packages.iter().zip(&cached).zip(ordinals) {
+        for ((planned, cached), ordinal) in plan.packages.iter().zip(&cached).zip(ordinals) {
             stop_if_cancelled(to)?;
+            let dir = entry_dir(&cache, cached)?;
             let entry = package_entry(cached, dir.as_fd(), planned);
             let package = self.package(&directory, planned, entry, &targets, to)?;
             to.progress(GentooEvent::Merging {
@@ -2058,6 +2068,13 @@ fn package_entry<'a>(
         dir: Some(dir),
         size: Some(planned.size.min(MAX_PACKAGE_BYTES)),
     }
+}
+
+/// The directory the cache entry at `path` is in, created where it is missing
+/// and held as its chain was resolved, without following a link
+/// ([`cache::create_within`]).
+fn entry_dir(cache: &PackageCache, path: &Path) -> Result<OwnedFd, ProvisionError> {
+    cache::create_within(cache.path(), crate::path::parent_of(path))
 }
 
 /// Where the cache under `cache` holds the container `planned` names, which

@@ -749,12 +749,14 @@ fn fetch<T, E, W: Watch + ?Sized>(
 /// How many downloads one batch asks for.
 ///
 /// Each job holds its staging file open for as long as the batch runs, through
-/// two descriptors: the one its body is written through, and the one its lock
-/// is held on ([`Staged`]). So this is a bound on descriptors, at twice its
-/// value, rather than on the transport, which decides for itself how many of a
-/// batch to have in flight. It is also the granularity a cancelled run stops at
-/// within a batch's downloads, which is the reason it is not larger.
-const BATCH: usize = 16;
+/// three descriptors: the one its body is written through, the one its lock is
+/// held on, and the one of the directory it is in ([`Staged`]). So this is a
+/// bound on descriptors, at three times its value, and at four where the caller
+/// holds each entry's directory for the batch, rather than on the transport,
+/// which decides for itself how many of a batch to have in flight. It is also
+/// the granularity a cancelled run stops at within a batch's downloads, which
+/// is the reason it is not larger.
+pub(crate) const BATCH: usize = 16;
 
 /// One download of a batch: the URL to fetch, and the entry it fills.
 #[derive(Debug)]
@@ -953,6 +955,12 @@ pub(crate) struct Package<'a> {
 /// handed the package's index, its file from the start, and what names the
 /// bytes in a refusal: the URL they arrived from, or the entry's path for a
 /// cache hit.
+///
+/// What `check` made of a package is held until the last of them is acquired,
+/// so it holds no descriptor: a closure of a thousand packages, which a desktop
+/// or a phone image reaches, is past the soft limit of 1024 open files a process
+/// commonly starts with. A layer that goes on to read a package opens its entry
+/// again and checks it again then, through the descriptor it reads.
 ///
 /// # Errors
 ///

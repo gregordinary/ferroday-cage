@@ -1371,6 +1371,9 @@ consumer upgrading can skip it.
 - A layered Debian build whose base already carries every package asked for
   leaves its root directory at the mode any increment does, and empties a
   machine id the pre-configure overlay laid, as after a dpkg wave.
+- A Gentoo install of more packages than the process may hold files open no
+  longer fails. The directory of every package's cache entry was held open from
+  the cache pass to the last merge.
 
 ### Internal
 
