@@ -2671,3 +2671,216 @@ fn the_destination_rule_flags_reach_the_stack() {
     let err = parse_error(&["--rootfs", "/r", "--netstack-allow", "192.0.2.0/24", "/x"]);
     assert!(err.contains("require --netstack"), "{err}");
 }
+
+/// Each mode's command line, with `{flag}` where [`flags_by_mode`] gives it
+/// a flag: the launch without a root, with one, provisioning one of each
+/// userland, with a network stack, and as a restriction, then every other
+/// mode `fcage` has.
+const MODE_COMMAND_LINES: &[&str] = &[
+    "{flag} -- true",
+    "--rootfs /roots/a {flag} -- true",
+    "--rootfs /roots/a --provision-debian trixie {flag} -- true",
+    "--rootfs /roots/a --provision-alpine v3.23 {flag} -- true",
+    "--rootfs /roots/a --provision-gentoo amd64 --gentoo-variant openrc {flag} -- true",
+    "--rootfs /roots/a --netstack {flag} -- true",
+    "--restrict --landlock-ro /usr {flag} -- true",
+    "--remove-rootfs /roots/a {flag}",
+    "--remove-overlay-upper /roots/a {flag}",
+    "--export-rootfs /roots/a {flag}",
+    "--changes /upper --overlay-lower /lower {flag}",
+    "--apply-changes /upper --overlay-lower /lower --to /dest {flag}",
+    "--exec /run/session {flag} -- true",
+    "--gentoo-variants amd64 {flag}",
+    "--gentoo-packages amd64 --gentoo-binhost x86-64 {flag}",
+    "--gentoo-installed /roots/a {flag}",
+    "--gentoo-keyring-horizon {flag}",
+    "--host-report {flag}",
+    "--help {flag}",
+    "--version {flag}",
+];
+
+/// How [`flags_by_mode`] gives a mode's command line a flag.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Giving {
+    /// The flag with a value it accepts, where the command line's `{flag}`
+    /// is.
+    After,
+    /// The same, ahead of everything else, which is the pre-scan's half: a
+    /// mode is found past the flags before it.
+    Before,
+    /// The flag's name with its last letter doubled, where `{flag}` is,
+    /// which is the suggester's half: what a near miss of each flag is
+    /// offered.
+    Misspelled,
+}
+
+/// The variant an accepted command line parses as, as [`flags_by_mode`]
+/// names it.
+fn invocation_name(invocation: &Invocation) -> &'static str {
+    match invocation {
+        Invocation::Run(_) => "Run",
+        Invocation::Remove { .. } => "Remove",
+        Invocation::GentooVariants { .. } => "GentooVariants",
+        Invocation::GentooPackages { .. } => "GentooPackages",
+        Invocation::GentooInstalled { .. } => "GentooInstalled",
+        Invocation::GentooKeyring => "GentooKeyring",
+        Invocation::HostReport { .. } => "HostReport",
+        Invocation::Export { .. } => "Export",
+        Invocation::Changes { .. } => "Changes",
+        Invocation::ApplyChanges { .. } => "ApplyChanges",
+        Invocation::Exec { .. } => "Exec",
+        Invocation::Help => "Help",
+        Invocation::Version => "Version",
+    }
+}
+
+/// `message` with each whole occurrence of `name` written as `placeholder`.
+///
+/// Whole, so that `--seccomp` is not found inside `--seccomp-relax`.
+fn with_placeholder(message: &str, name: &str, placeholder: &str) -> String {
+    let part_of_a_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let mut out = String::new();
+    let mut rest = message;
+    while let Some(at) = rest.find(name) {
+        let after = &rest[at + name.len()..];
+        let whole = !rest[..at].ends_with(part_of_a_name) && !after.starts_with(part_of_a_name);
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { placeholder } else { name });
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// What the parser answers for each flag given to `line` as `giving` says,
+/// each answer followed by the flags that drew it, in the table's order.
+/// The commonest answer counts its flags instead of listing them.
+fn answers(line: &str, giving: Giving) -> String {
+    let mut answers: Vec<(String, Vec<&str>)> = Vec::new();
+    for flag in FLAGS {
+        let misspelled = format!("{}{}", flag.long, &flag.long[flag.long.len() - 1..]);
+        assert!(!fixture::is_flag(&misspelled), "{misspelled} is a flag");
+        let given: Vec<String> = match giving {
+            Giving::Misspelled => vec![misspelled.clone()],
+            Giving::After | Giving::Before => {
+                fixture::given(flag).into_iter().map(String::from).collect()
+            }
+        };
+        let mut args: Vec<String> = Vec::new();
+        if giving == Giving::Before {
+            args.extend(given.iter().cloned());
+        }
+        for word in line.split_whitespace() {
+            if word != "{flag}" {
+                args.push(word.to_string());
+            } else if giving != Giving::Before {
+                args.extend(given.iter().cloned());
+            }
+        }
+        let answer = match parse(args.iter().map(OsString::from)) {
+            Ok(invocation) => format!("accepted as {}", invocation_name(&invocation)),
+            Err(message) => {
+                assert!(
+                    !message.contains("{flag}") && !message.contains("{typo}"),
+                    "{message}"
+                );
+                let message = with_placeholder(&message, &misspelled, "{typo}");
+                let message = with_placeholder(&message, flag.long, "{flag}");
+                format!("refused: {message:?}")
+            }
+        };
+        match answers.iter_mut().find(|(seen, _)| *seen == answer) {
+            Some((_, flags)) => flags.push(flag.long),
+            None => answers.push((answer, vec![flag.long])),
+        }
+    }
+    let most = answers.iter().map(|(_, flags)| flags.len()).max();
+    // The first of the largest, so a tie is settled by the table's order.
+    let commonest = answers
+        .iter()
+        .position(|(_, flags)| Some(flags.len()) == most);
+    let mut out = String::new();
+    for (at, (answer, flags)) in answers.iter().enumerate() {
+        out.push_str(answer);
+        out.push('\n');
+        if Some(at) == commonest {
+            out.push_str(&format!("    every other flag ({})\n", flags.len()));
+        } else {
+            for flag in flags {
+                out.push_str(&format!("    {flag}\n"));
+            }
+        }
+    }
+    out
+}
+
+/// What the parser answers for every flag under every mode, as
+/// `flags-by-mode.txt` holds it.
+fn flags_by_mode() -> String {
+    let mut out = String::from(
+        "What fcage's parser answers for each flag under each mode, written by\n\
+         args::tests::every_flag_is_answered_under_every_mode_as_recorded.\n\
+         FERRODAY_CAGE_BLESS=1 rewrites it.\n\
+         \n\
+         Each section is a command line. {flag} is each flag in turn, with a\n\
+         value it accepts and anything else it needs beside it; {typo} is its\n\
+         name with the last letter doubled, which names no flag. Under each\n\
+         answer are the flags that drew it, in the order --help lists them;\n\
+         the commonest answer in a section counts its flags instead.\n",
+    );
+    for line in MODE_COMMAND_LINES {
+        let rest: Vec<&str> = line
+            .split_whitespace()
+            .filter(|word| *word != "{flag}")
+            .collect();
+        let before_it = format!("{{flag}} {}", rest.join(" "));
+        let after = answers(line, Giving::After);
+        out.push_str(&format!("\n== fcage {line}\n"));
+        out.push_str(&after);
+        out.push_str(&format!("\n== fcage {before_it}\n"));
+        let before = answers(line, Giving::Before);
+        if before == after {
+            out.push_str("the same answers as the section above\n");
+        } else {
+            out.push_str(&before);
+        }
+        out.push_str(&format!(
+            "\n== fcage {}\n",
+            line.replace("{flag}", "{typo}")
+        ));
+        out.push_str(&answers(line, Giving::Misspelled));
+    }
+    out
+}
+
+#[test]
+fn every_flag_is_answered_under_every_mode_as_recorded() {
+    // Each mode is a program of its own behind one name, with its own
+    // vocabulary, so what a flag does is a question of the mode it is given
+    // to. The file answers it for every flag in the table under every mode,
+    // and records each refusal's words, so a change to a flag, to what a
+    // mode takes, to the pre-scan that finds the mode, or to a suggestion
+    // arrives as a diff of it.
+    let recorded = include_str!("flags-by-mode.txt");
+    let answered = flags_by_mode();
+    if std::env::var_os("FERRODAY_CAGE_BLESS").is_some() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/args/flags-by-mode.txt");
+        std::fs::write(path, &answered).expect("flags-by-mode.txt is writable");
+        return;
+    }
+    if recorded != answered {
+        // Split rather than `lines`, which would read a missing last newline
+        // as no difference at all.
+        let line = |text: &str, at: usize| text.split('\n').nth(at).map(str::to_owned);
+        let at = (0..)
+            .find(|&at| line(recorded, at) != line(&answered, at))
+            .expect("two texts that differ differ on a line");
+        panic!(
+            "the parser's answers differ from src/args/flags-by-mode.txt at line {}: {:?} is \
+             now {:?}. FERRODAY_CAGE_BLESS=1 rewrites the file, and its diff is the change.",
+            at + 1,
+            line(recorded, at),
+            line(&answered, at),
+        );
+    }
+}

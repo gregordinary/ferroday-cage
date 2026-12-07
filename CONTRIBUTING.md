@@ -291,6 +291,14 @@ Two further gates matter when the public API moves:
   comparison they make. `tools/parity.toml` is the other side. It reads the
   API snapshot above, so regenerate that first when the public surface moves.
 
+- **What `fcage` answers.** `crates/ferroday-cage-cli/src/args/flags-by-mode.txt`
+  records what the parser answers for each flag under each mode: accepted, or
+  refused and in what words, with the flag after what selects the mode, before
+  it, and misspelled. A new flag, a change to what a mode takes, or a reworded
+  refusal arrives as a diff of it.
+  `FERRODAY_CAGE_BLESS=1 cargo test -p ferroday-cage-cli every_flag_is_answered`
+  rewrites it; read the diff before committing it.
+
 - **The provisioning seam.** The three layers and the archive machinery only
   they use are the userland side of `provision`. It could one day be a crate of
   its own, and `tools/check-seam.py` keeps that decision cheap. It records each

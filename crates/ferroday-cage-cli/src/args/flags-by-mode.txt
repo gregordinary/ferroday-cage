@@ -1,0 +1,1505 @@
+What fcage's parser answers for each flag under each mode, written by
+args::tests::every_flag_is_answered_under_every_mode_as_recorded.
+FERRODAY_CAGE_BLESS=1 rewrites it.
+
+Each section is a command line. {flag} is each flag in turn, with a
+value it accepts and anything else it needs beside it; {typo} is its
+name with the last letter doubled, which names no flag. Under each
+answer are the flags that drew it, in the order --help lists them;
+the commonest answer in a section counts its flags instead.
+
+== fcage {flag} -- true
+accepted as Run
+    --rootfs
+    --empty-rootfs
+    --host-rootfs
+    --profile
+    --restricted-profile
+refused: "--rootfs, --empty-rootfs, --host-rootfs, --overlay-lower, --profile, --restricted-profile, or --restrict is required"
+    every other flag (119)
+refused: "-- cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --host-report
+refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
+    --keep-lock
+refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
+    --export-to
+    --clamp-mtime
+refused: "unrecognized option {flag}\n{flag} is an option of --apply-changes, which is a mode of its own."
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "the --overlay-* options require --overlay-upper"
+    --overlay-lower
+refused: "the --overlay-* options require at least one --overlay-lower"
+    --overlay-upper
+    --overlay-work
+refused: "{flag} takes no command: each exec request names its own"
+    --serve
+refused: "{flag} requires --serve"
+    --serve-until-closed
+accepted as Exec
+    --exec
+refused: "the --netstack-* options require --netstack"
+    --netstack-cidr
+    --netstack-cidr6
+    --netstack-no-ipv4
+    --netstack-no-ipv6
+    --netstack-interface
+    --netstack-mtu
+    --netstack-host-loopback
+    --netstack-host-port
+    --netstack-publish
+    --netstack-no-nameserver
+    --netstack-upstream
+    --netstack-allow
+    --netstack-deny
+    --netstack-log
+    --netstack-ipv4
+    --netstack-ipv6
+    --netstack-nameserver
+    --netstack-no-host-loopback
+refused: "{flag} requires at least one grant: a --landlock-ro, --landlock-rw, --landlock-bind or --landlock-connect rule, or a seccomp filter; --landlock-scope alone leaves the filesystem and the network open"
+    --restrict
+accepted as Help
+    --help
+accepted as Version
+    --version
+
+== fcage {flag} -- true
+the same answers as the section above
+
+== fcage {typo} -- true
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    every other flag (161)
+refused: "unrecognized option {typo}"
+    --keep-lock
+    --export-to
+    --clamp-mtime
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "unrecognized option {typo}\nTry 'fcage --tmp'."
+    --to
+
+== fcage --rootfs /roots/a {flag} -- true
+accepted as Run
+    every other flag (77)
+refused: "--rootfs and {flag} are alternatives"
+    --empty-rootfs
+    --host-rootfs
+refused: "the --debian-* options require --provision-debian"
+    --debian-arch
+    --debian-mirror
+    --debian-components
+    --debian-include
+    --debian-exclude
+    --debian-plan
+    --debian-pin
+    --debian-extract-only
+    --debian-cache
+    --debian-keyring
+    --debian-mirror-fallback
+    --debian-snapshot-fallback
+    --debian-base-priority
+    --debian-trust-unsigned
+    --debian-allow-stale-release
+    --debian-pre-configure-overlay
+    --debian-source-date-epoch
+    --debian-identity-map
+    --debian-repository
+refused: "the --alpine-* options require --provision-alpine"
+    --alpine-arch
+    --alpine-mirror
+    --alpine-components
+    --alpine-include
+    --alpine-exclude
+    --alpine-plan
+    --alpine-pin
+    --alpine-extract-only
+    --alpine-cache
+    --alpine-keys
+    --alpine-mirror-fallback
+    --alpine-pre-configure-overlay
+    --alpine-identity-map
+    --alpine-source-date-epoch
+    --alpine-repository
+refused: "{flag} requires --gentoo-variant; --gentoo-variants lists what an architecture offers"
+    --provision-gentoo
+refused: "the --gentoo-* options require --provision-gentoo"
+    --gentoo-variant
+    --gentoo-build-id
+    --gentoo-binhost
+    --gentoo-install
+    --gentoo-prefer-use
+    --gentoo-plan
+    --gentoo-mirror
+    --gentoo-mirror-fallback
+    --gentoo-cache
+    --gentoo-max-pointer-age
+refused: "--rootfs cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --restrict
+    --host-report
+refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
+    --keep-lock
+refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
+    --export-to
+    --clamp-mtime
+refused: "unrecognized option {flag}\n{flag} is an option of --apply-changes, which is a mode of its own."
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "the --overlay-* options require --overlay-upper"
+    --overlay-lower
+refused: "the --overlay-* options require at least one --overlay-lower"
+    --overlay-upper
+    --overlay-work
+refused: "{flag} takes no command: each exec request names its own"
+    --serve
+refused: "{flag} requires --serve"
+    --serve-until-closed
+refused: "the --netstack-* options require --netstack"
+    --netstack-cidr
+    --netstack-cidr6
+    --netstack-no-ipv4
+    --netstack-no-ipv6
+    --netstack-interface
+    --netstack-mtu
+    --netstack-host-loopback
+    --netstack-host-port
+    --netstack-publish
+    --netstack-no-nameserver
+    --netstack-upstream
+    --netstack-allow
+    --netstack-deny
+    --netstack-log
+    --netstack-ipv4
+    --netstack-ipv6
+    --netstack-nameserver
+    --netstack-no-host-loopback
+accepted as Help
+    --help
+accepted as Version
+    --version
+
+== fcage {flag} --rootfs /roots/a -- true
+the same answers as the section above
+
+== fcage --rootfs /roots/a {typo} -- true
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    every other flag (161)
+refused: "unrecognized option {typo}"
+    --keep-lock
+    --export-to
+    --clamp-mtime
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "unrecognized option {typo}\nTry 'fcage --tmp'."
+    --to
+
+== fcage --rootfs /roots/a --provision-debian trixie {flag} -- true
+accepted as Run
+    every other flag (94)
+refused: "--rootfs and {flag} are alternatives"
+    --empty-rootfs
+    --host-rootfs
+refused: "{flag} and --provision-debian are mutually exclusive"
+    --provision-tar
+refused: "--provision-debian and {flag} are mutually exclusive"
+    --provision-alpine
+    --provision-gentoo
+refused: "the --alpine-* options require --provision-alpine"
+    --alpine-arch
+    --alpine-mirror
+    --alpine-components
+    --alpine-include
+    --alpine-exclude
+    --alpine-plan
+    --alpine-pin
+    --alpine-extract-only
+    --alpine-cache
+    --alpine-keys
+    --alpine-mirror-fallback
+    --alpine-pre-configure-overlay
+    --alpine-identity-map
+    --alpine-source-date-epoch
+    --alpine-repository
+refused: "the --gentoo-* options require --provision-gentoo"
+    --gentoo-variant
+    --gentoo-build-id
+    --gentoo-binhost
+    --gentoo-install
+    --gentoo-prefer-use
+    --gentoo-plan
+    --gentoo-mirror
+    --gentoo-mirror-fallback
+    --gentoo-cache
+    --gentoo-max-pointer-age
+refused: "--rootfs cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --restrict
+    --host-report
+refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
+    --keep-lock
+refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
+    --export-to
+    --clamp-mtime
+refused: "unrecognized option {flag}\n{flag} is an option of --apply-changes, which is a mode of its own."
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "the --overlay-* options require --overlay-upper"
+    --overlay-lower
+refused: "the --overlay-* options require at least one --overlay-lower"
+    --overlay-upper
+    --overlay-work
+refused: "{flag} takes no command: each exec request names its own"
+    --serve
+refused: "{flag} requires --serve"
+    --serve-until-closed
+refused: "the --netstack-* options require --netstack"
+    --netstack-cidr
+    --netstack-cidr6
+    --netstack-no-ipv4
+    --netstack-no-ipv6
+    --netstack-interface
+    --netstack-mtu
+    --netstack-host-loopback
+    --netstack-host-port
+    --netstack-publish
+    --netstack-no-nameserver
+    --netstack-upstream
+    --netstack-allow
+    --netstack-deny
+    --netstack-log
+    --netstack-ipv4
+    --netstack-ipv6
+    --netstack-nameserver
+    --netstack-no-host-loopback
+accepted as Help
+    --help
+accepted as Version
+    --version
+
+== fcage {flag} --rootfs /roots/a --provision-debian trixie -- true
+the same answers as the section above
+
+== fcage --rootfs /roots/a --provision-debian trixie {typo} -- true
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    every other flag (161)
+refused: "unrecognized option {typo}"
+    --keep-lock
+    --export-to
+    --clamp-mtime
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "unrecognized option {typo}\nTry 'fcage --tmp'."
+    --to
+
+== fcage --rootfs /roots/a --provision-alpine v3.23 {flag} -- true
+accepted as Run
+    every other flag (90)
+refused: "--rootfs and {flag} are alternatives"
+    --empty-rootfs
+    --host-rootfs
+refused: "{flag} and --provision-alpine are mutually exclusive"
+    --provision-tar
+    --provision-debian
+refused: "the --debian-* options require --provision-debian"
+    --debian-arch
+    --debian-mirror
+    --debian-components
+    --debian-include
+    --debian-exclude
+    --debian-plan
+    --debian-pin
+    --debian-extract-only
+    --debian-cache
+    --debian-keyring
+    --debian-mirror-fallback
+    --debian-snapshot-fallback
+    --debian-base-priority
+    --debian-trust-unsigned
+    --debian-allow-stale-release
+    --debian-pre-configure-overlay
+    --debian-source-date-epoch
+    --debian-identity-map
+    --debian-repository
+refused: "--provision-alpine and {flag} are mutually exclusive"
+    --provision-gentoo
+refused: "the --gentoo-* options require --provision-gentoo"
+    --gentoo-variant
+    --gentoo-build-id
+    --gentoo-binhost
+    --gentoo-install
+    --gentoo-prefer-use
+    --gentoo-plan
+    --gentoo-mirror
+    --gentoo-mirror-fallback
+    --gentoo-cache
+    --gentoo-max-pointer-age
+refused: "--rootfs cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --restrict
+    --host-report
+refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
+    --keep-lock
+refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
+    --export-to
+    --clamp-mtime
+refused: "unrecognized option {flag}\n{flag} is an option of --apply-changes, which is a mode of its own."
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "the --overlay-* options require --overlay-upper"
+    --overlay-lower
+refused: "the --overlay-* options require at least one --overlay-lower"
+    --overlay-upper
+    --overlay-work
+refused: "{flag} takes no command: each exec request names its own"
+    --serve
+refused: "{flag} requires --serve"
+    --serve-until-closed
+refused: "the --netstack-* options require --netstack"
+    --netstack-cidr
+    --netstack-cidr6
+    --netstack-no-ipv4
+    --netstack-no-ipv6
+    --netstack-interface
+    --netstack-mtu
+    --netstack-host-loopback
+    --netstack-host-port
+    --netstack-publish
+    --netstack-no-nameserver
+    --netstack-upstream
+    --netstack-allow
+    --netstack-deny
+    --netstack-log
+    --netstack-ipv4
+    --netstack-ipv6
+    --netstack-nameserver
+    --netstack-no-host-loopback
+accepted as Help
+    --help
+accepted as Version
+    --version
+
+== fcage {flag} --rootfs /roots/a --provision-alpine v3.23 -- true
+the same answers as the section above
+
+== fcage --rootfs /roots/a --provision-alpine v3.23 {typo} -- true
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    every other flag (161)
+refused: "unrecognized option {typo}"
+    --keep-lock
+    --export-to
+    --clamp-mtime
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "unrecognized option {typo}\nTry 'fcage --tmp'."
+    --to
+
+== fcage --rootfs /roots/a --provision-gentoo amd64 --gentoo-variant openrc {flag} -- true
+accepted as Run
+    every other flag (85)
+refused: "--rootfs and {flag} are alternatives"
+    --empty-rootfs
+    --host-rootfs
+refused: "{flag} and --provision-gentoo are mutually exclusive"
+    --provision-tar
+    --provision-debian
+    --provision-alpine
+refused: "the --debian-* options require --provision-debian"
+    --debian-arch
+    --debian-mirror
+    --debian-components
+    --debian-include
+    --debian-exclude
+    --debian-plan
+    --debian-pin
+    --debian-extract-only
+    --debian-cache
+    --debian-keyring
+    --debian-mirror-fallback
+    --debian-snapshot-fallback
+    --debian-base-priority
+    --debian-trust-unsigned
+    --debian-allow-stale-release
+    --debian-pre-configure-overlay
+    --debian-source-date-epoch
+    --debian-identity-map
+    --debian-repository
+refused: "the --alpine-* options require --provision-alpine"
+    --alpine-arch
+    --alpine-mirror
+    --alpine-components
+    --alpine-include
+    --alpine-exclude
+    --alpine-plan
+    --alpine-pin
+    --alpine-extract-only
+    --alpine-cache
+    --alpine-keys
+    --alpine-mirror-fallback
+    --alpine-pre-configure-overlay
+    --alpine-identity-map
+    --alpine-source-date-epoch
+    --alpine-repository
+refused: "--rootfs cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --restrict
+    --host-report
+refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
+    --keep-lock
+refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
+    --export-to
+    --clamp-mtime
+refused: "unrecognized option {flag}\n{flag} is an option of --apply-changes, which is a mode of its own."
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "the --overlay-* options require --overlay-upper"
+    --overlay-lower
+refused: "the --overlay-* options require at least one --overlay-lower"
+    --overlay-upper
+    --overlay-work
+refused: "{flag} takes no command: each exec request names its own"
+    --serve
+refused: "{flag} requires --serve"
+    --serve-until-closed
+refused: "the --netstack-* options require --netstack"
+    --netstack-cidr
+    --netstack-cidr6
+    --netstack-no-ipv4
+    --netstack-no-ipv6
+    --netstack-interface
+    --netstack-mtu
+    --netstack-host-loopback
+    --netstack-host-port
+    --netstack-publish
+    --netstack-no-nameserver
+    --netstack-upstream
+    --netstack-allow
+    --netstack-deny
+    --netstack-log
+    --netstack-ipv4
+    --netstack-ipv6
+    --netstack-nameserver
+    --netstack-no-host-loopback
+accepted as Help
+    --help
+accepted as Version
+    --version
+
+== fcage {flag} --rootfs /roots/a --provision-gentoo amd64 --gentoo-variant openrc -- true
+the same answers as the section above
+
+== fcage --rootfs /roots/a --provision-gentoo amd64 --gentoo-variant openrc {typo} -- true
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    every other flag (161)
+refused: "unrecognized option {typo}"
+    --keep-lock
+    --export-to
+    --clamp-mtime
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "unrecognized option {typo}\nTry 'fcage --tmp'."
+    --to
+
+== fcage --rootfs /roots/a --netstack {flag} -- true
+accepted as Run
+    every other flag (93)
+refused: "--rootfs and {flag} are alternatives"
+    --empty-rootfs
+    --host-rootfs
+refused: "the --debian-* options require --provision-debian"
+    --debian-arch
+    --debian-mirror
+    --debian-components
+    --debian-include
+    --debian-exclude
+    --debian-plan
+    --debian-pin
+    --debian-extract-only
+    --debian-cache
+    --debian-keyring
+    --debian-mirror-fallback
+    --debian-snapshot-fallback
+    --debian-base-priority
+    --debian-trust-unsigned
+    --debian-allow-stale-release
+    --debian-pre-configure-overlay
+    --debian-source-date-epoch
+    --debian-identity-map
+    --debian-repository
+refused: "the --alpine-* options require --provision-alpine"
+    --alpine-arch
+    --alpine-mirror
+    --alpine-components
+    --alpine-include
+    --alpine-exclude
+    --alpine-plan
+    --alpine-pin
+    --alpine-extract-only
+    --alpine-cache
+    --alpine-keys
+    --alpine-mirror-fallback
+    --alpine-pre-configure-overlay
+    --alpine-identity-map
+    --alpine-source-date-epoch
+    --alpine-repository
+refused: "{flag} requires --gentoo-variant; --gentoo-variants lists what an architecture offers"
+    --provision-gentoo
+refused: "the --gentoo-* options require --provision-gentoo"
+    --gentoo-variant
+    --gentoo-build-id
+    --gentoo-binhost
+    --gentoo-install
+    --gentoo-prefer-use
+    --gentoo-plan
+    --gentoo-mirror
+    --gentoo-mirror-fallback
+    --gentoo-cache
+    --gentoo-max-pointer-age
+refused: "--rootfs cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --restrict
+    --host-report
+refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
+    --keep-lock
+refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
+    --export-to
+    --clamp-mtime
+refused: "unrecognized option {flag}\n{flag} is an option of --apply-changes, which is a mode of its own."
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "the --overlay-* options require --overlay-upper"
+    --overlay-lower
+refused: "the --overlay-* options require at least one --overlay-lower"
+    --overlay-upper
+    --overlay-work
+refused: "{flag} takes no command: each exec request names its own"
+    --serve
+refused: "{flag} requires --serve"
+    --serve-until-closed
+refused: "--netstack cannot be used with {flag}"
+    --share-net
+    --deny-net
+accepted as Help
+    --help
+accepted as Version
+    --version
+
+== fcage {flag} --rootfs /roots/a --netstack -- true
+the same answers as the section above
+
+== fcage --rootfs /roots/a --netstack {typo} -- true
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    every other flag (161)
+refused: "unrecognized option {typo}"
+    --keep-lock
+    --export-to
+    --clamp-mtime
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "unrecognized option {typo}\nTry 'fcage --tmp'."
+    --to
+
+== fcage --restrict --landlock-ro /usr {flag} -- true
+refused: "{flag} cannot be used with --restrict"
+    every other flag (112)
+refused: "--restrict cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --host-report
+refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
+    --keep-lock
+refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
+    --export-to
+    --clamp-mtime
+refused: "unrecognized option {flag}\n{flag} is an option of --apply-changes, which is a mode of its own."
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+accepted as Run
+    --rlimit
+    --cgroup-parent
+    --cgroup
+    --cgroup-required
+    --setenv
+    --chdir
+    --stdin
+    --terminal
+    --timeout
+    --kill-after
+    --stop-with-caller
+    --events
+    --restrict
+    --landlock-ro
+    --landlock-rw
+    --landlock-resolve-unix
+    --landlock-unix
+    --landlock-bind
+    --landlock-connect
+    --landlock-scope
+    --seccomp
+    --seccomp-allow
+    --seccomp-deny
+    --seccomp-allow-rule
+    --seccomp-deny-rule
+    --seccomp-errno
+    --seccomp-relax
+    --seccomp-reports
+    --no-cgroup-required
+    --no-landlock-resolve-unix
+    --no-seccomp-reports
+    --no-base-env
+    --base-env
+    --no-stop-with-caller
+    --print-resolved
+    --json
+accepted as Help
+    --help
+accepted as Version
+    --version
+
+== fcage {flag} --restrict --landlock-ro /usr -- true
+the same answers as the section above
+
+== fcage --restrict --landlock-ro /usr {typo} -- true
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    every other flag (161)
+refused: "unrecognized option {typo}"
+    --keep-lock
+    --export-to
+    --clamp-mtime
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+refused: "unrecognized option {typo}\nTry 'fcage --tmp'."
+    --to
+
+== fcage --remove-rootfs /roots/a {flag}
+refused: "{flag} cannot be used with --remove-rootfs"
+    every other flag (162)
+accepted as Remove
+    --remove-rootfs
+    --keep-lock
+    --identity-map
+refused: "--remove-rootfs and {flag} are alternatives"
+    --remove-overlay-upper
+refused: "--timeout cannot be used with --remove-rootfs"
+    --kill-after
+refused: "--seccomp cannot be used with --remove-rootfs"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --remove-rootfs"
+    --json
+
+== fcage {flag} --remove-rootfs /roots/a
+refused: "{flag} cannot be used with --remove-rootfs"
+    every other flag (153)
+refused: "--remove-rootfs cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --host-report
+accepted as Remove
+    --remove-rootfs
+    --keep-lock
+    --identity-map
+refused: "{flag} and --remove-rootfs are alternatives"
+    --remove-overlay-upper
+refused: "--timeout cannot be used with --remove-rootfs"
+    --kill-after
+refused: "--seccomp cannot be used with --remove-rootfs"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --remove-rootfs"
+    --json
+
+== fcage --remove-rootfs /roots/a {typo}
+refused: "{typo} cannot be used with --remove-rootfs"
+    every other flag (167)
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --remove-rootfs
+    --keep-lock
+    --remove-overlay-upper
+    --identity-map
+
+== fcage --remove-overlay-upper /roots/a {flag}
+refused: "{flag} cannot be used with --remove-overlay-upper"
+    every other flag (162)
+refused: "--remove-overlay-upper and {flag} are alternatives"
+    --remove-rootfs
+refused: "{flag} cannot be used with --remove-overlay-upper, which leaves any lock beside the upper in place"
+    --keep-lock
+accepted as Remove
+    --remove-overlay-upper
+    --identity-map
+refused: "--timeout cannot be used with --remove-overlay-upper"
+    --kill-after
+refused: "--seccomp cannot be used with --remove-overlay-upper"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --remove-overlay-upper"
+    --json
+
+== fcage {flag} --remove-overlay-upper /roots/a
+refused: "{flag} cannot be used with --remove-overlay-upper"
+    every other flag (153)
+refused: "--remove-overlay-upper cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --host-report
+refused: "{flag} and --remove-overlay-upper are alternatives"
+    --remove-rootfs
+refused: "{flag} cannot be used with --remove-overlay-upper, which leaves any lock beside the upper in place"
+    --keep-lock
+accepted as Remove
+    --remove-overlay-upper
+    --identity-map
+refused: "--timeout cannot be used with --remove-overlay-upper"
+    --kill-after
+refused: "--seccomp cannot be used with --remove-overlay-upper"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --remove-overlay-upper"
+    --json
+
+== fcage --remove-overlay-upper /roots/a {typo}
+refused: "{typo} cannot be used with --remove-overlay-upper"
+    every other flag (167)
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --remove-rootfs
+    --keep-lock
+    --remove-overlay-upper
+    --identity-map
+
+== fcage --export-rootfs /roots/a {flag}
+refused: "{flag} cannot be used with --export-rootfs"
+    every other flag (162)
+accepted as Export
+    --export-rootfs
+    --export-to
+    --clamp-mtime
+    --identity-map
+refused: "--timeout cannot be used with --export-rootfs"
+    --kill-after
+refused: "--seccomp cannot be used with --export-rootfs"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --export-rootfs"
+    --json
+
+== fcage {flag} --export-rootfs /roots/a
+refused: "{flag} cannot be used with --export-rootfs"
+    every other flag (152)
+refused: "--export-rootfs cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --changes
+    --apply-changes
+    --exec
+    --host-report
+accepted as Export
+    --export-rootfs
+    --export-to
+    --clamp-mtime
+    --identity-map
+refused: "--timeout cannot be used with --export-rootfs"
+    --kill-after
+refused: "--seccomp cannot be used with --export-rootfs"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --export-rootfs"
+    --json
+
+== fcage --export-rootfs /roots/a {typo}
+refused: "{typo} cannot be used with --export-rootfs"
+    every other flag (167)
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --export-rootfs
+    --export-to
+    --clamp-mtime
+    --identity-map
+
+== fcage --changes /upper --overlay-lower /lower {flag}
+refused: "{flag} cannot be used with --changes"
+    every other flag (164)
+accepted as Changes
+    --changes
+    --overlay-lower
+refused: "--timeout cannot be used with --changes"
+    --kill-after
+refused: "--seccomp cannot be used with --changes"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --changes"
+    --json
+
+== fcage {flag} --changes /upper --overlay-lower /lower
+refused: "{flag} cannot be used with --changes"
+    every other flag (154)
+refused: "--changes cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --apply-changes
+    --exec
+    --host-report
+accepted as Changes
+    --changes
+    --overlay-lower
+refused: "--timeout cannot be used with --changes"
+    --kill-after
+refused: "--seccomp cannot be used with --changes"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --changes"
+    --json
+
+== fcage --changes /upper --overlay-lower /lower {typo}
+refused: "{typo} cannot be used with --changes"
+    every other flag (168)
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --changes
+    --overlay-lower
+    --json
+
+== fcage --apply-changes /upper --overlay-lower /lower --to /dest {flag}
+refused: "{flag} cannot be used with --apply-changes"
+    every other flag (156)
+accepted as ApplyChanges
+    --apply-changes
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+    --overlay-lower
+refused: "--timeout cannot be used with --apply-changes"
+    --kill-after
+refused: "--seccomp cannot be used with --apply-changes"
+    --seccomp-relax
+refused: "unrecognized option {flag}\nTry 'fcage --to'."
+    --tmp
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --apply-changes"
+    --json
+
+== fcage {flag} --apply-changes /upper --overlay-lower /lower --to /dest
+refused: "{flag} cannot be used with --apply-changes"
+    every other flag (146)
+refused: "--apply-changes cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --exec
+    --host-report
+accepted as ApplyChanges
+    --apply-changes
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+    --overlay-lower
+refused: "--timeout cannot be used with --apply-changes"
+    --kill-after
+refused: "--seccomp cannot be used with --apply-changes"
+    --seccomp-relax
+refused: "unrecognized option {flag}\nTry 'fcage --to'."
+    --tmp
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --apply-changes"
+    --json
+
+== fcage --apply-changes /upper --overlay-lower /lower --to /dest {typo}
+refused: "{typo} cannot be used with --apply-changes"
+    every other flag (161)
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --apply-changes
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+    --overlay-lower
+    --json
+
+== fcage --exec /run/session {flag} -- true
+refused: "{flag} cannot be used with --exec"
+    every other flag (158)
+accepted as Exec
+    --path-lookup
+    --setenv
+    --chdir
+    --stdin
+    --timeout
+    --kill-after
+    --events
+    --exec
+    --no-path-lookup
+refused: "--seccomp cannot be used with --exec"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --exec"
+    --json
+
+== fcage {flag} --exec /run/session -- true
+refused: "{flag} cannot be used with --exec"
+    every other flag (148)
+refused: "--exec cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --host-report
+accepted as Exec
+    --path-lookup
+    --setenv
+    --chdir
+    --stdin
+    --timeout
+    --kill-after
+    --events
+    --exec
+    --no-path-lookup
+refused: "--seccomp cannot be used with --exec"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --exec"
+    --json
+
+== fcage --exec /run/session {typo} -- true
+refused: "{typo} cannot be used with --exec"
+    every other flag (162)
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --path-lookup
+    --setenv
+    --chdir
+    --stdin
+    --timeout
+    --kill-after
+    --events
+    --exec
+    --no-path-lookup
+
+== fcage --gentoo-variants amd64 {flag}
+refused: "{flag} cannot be used with --gentoo-variants"
+    every other flag (161)
+refused: "unrecognized option {flag}\nTry 'fcage --gentoo-variants'."
+    --gentoo-variant
+accepted as GentooVariants
+    --gentoo-mirror
+    --gentoo-mirror-fallback
+    --gentoo-max-pointer-age
+    --gentoo-variants
+refused: "--timeout cannot be used with --gentoo-variants"
+    --kill-after
+refused: "--seccomp cannot be used with --gentoo-variants"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --gentoo-variants"
+    --json
+
+== fcage {flag} --gentoo-variants amd64
+refused: "{flag} cannot be used with --gentoo-variants"
+    every other flag (151)
+refused: "unrecognized option {flag}\nTry 'fcage --gentoo-variants'."
+    --gentoo-variant
+accepted as GentooVariants
+    --gentoo-mirror
+    --gentoo-mirror-fallback
+    --gentoo-max-pointer-age
+    --gentoo-variants
+refused: "--gentoo-variants cannot be used with {flag}"
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --host-report
+refused: "--timeout cannot be used with --gentoo-variants"
+    --kill-after
+refused: "--seccomp cannot be used with --gentoo-variants"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --gentoo-variants"
+    --json
+
+== fcage --gentoo-variants amd64 {typo}
+refused: "{typo} cannot be used with --gentoo-variants"
+    every other flag (166)
+refused: "unrecognized option {typo}\nTry 'fcage --gentoo-variants'."
+    --gentoo-variant
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --gentoo-mirror
+    --gentoo-mirror-fallback
+    --gentoo-max-pointer-age
+    --gentoo-variants
+
+== fcage --gentoo-packages amd64 --gentoo-binhost x86-64 {flag}
+refused: "{flag} cannot be used with --gentoo-packages"
+    every other flag (162)
+accepted as GentooPackages
+    --gentoo-binhost
+    --gentoo-mirror
+    --gentoo-mirror-fallback
+    --gentoo-packages
+refused: "--timeout cannot be used with --gentoo-packages"
+    --kill-after
+refused: "--seccomp cannot be used with --gentoo-packages"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --gentoo-packages"
+    --json
+
+== fcage {flag} --gentoo-packages amd64 --gentoo-binhost x86-64
+refused: "{flag} cannot be used with --gentoo-packages"
+    every other flag (152)
+accepted as GentooPackages
+    --gentoo-binhost
+    --gentoo-mirror
+    --gentoo-mirror-fallback
+    --gentoo-packages
+refused: "--gentoo-packages cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --host-report
+refused: "--timeout cannot be used with --gentoo-packages"
+    --kill-after
+refused: "--seccomp cannot be used with --gentoo-packages"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --gentoo-packages"
+    --json
+
+== fcage --gentoo-packages amd64 --gentoo-binhost x86-64 {typo}
+refused: "{typo} cannot be used with --gentoo-packages"
+    every other flag (167)
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --gentoo-binhost
+    --gentoo-mirror
+    --gentoo-mirror-fallback
+    --gentoo-packages
+
+== fcage --gentoo-installed /roots/a {flag}
+refused: "{flag} cannot be used with --gentoo-installed"
+    every other flag (164)
+refused: "unrecognized option {flag}\nTry 'fcage --gentoo-installed'."
+    --gentoo-install
+accepted as GentooInstalled
+    --gentoo-installed
+refused: "--timeout cannot be used with --gentoo-installed"
+    --kill-after
+refused: "--seccomp cannot be used with --gentoo-installed"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --gentoo-installed"
+    --json
+
+== fcage {flag} --gentoo-installed /roots/a
+refused: "{flag} cannot be used with --gentoo-installed"
+    every other flag (154)
+refused: "unrecognized option {flag}\nTry 'fcage --gentoo-installed'."
+    --gentoo-install
+refused: "--gentoo-installed cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --host-report
+accepted as GentooInstalled
+    --gentoo-installed
+refused: "--timeout cannot be used with --gentoo-installed"
+    --kill-after
+refused: "--seccomp cannot be used with --gentoo-installed"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --gentoo-installed"
+    --json
+
+== fcage --gentoo-installed /roots/a {typo}
+refused: "{typo} cannot be used with --gentoo-installed"
+    every other flag (169)
+refused: "unrecognized option {typo}\nTry 'fcage --gentoo-installed'."
+    --gentoo-install
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --gentoo-installed
+
+== fcage --gentoo-keyring-horizon {flag}
+refused: "{flag} cannot be used with --gentoo-keyring-horizon"
+    every other flag (165)
+accepted as GentooKeyring
+    --gentoo-keyring-horizon
+refused: "--timeout cannot be used with --gentoo-keyring-horizon"
+    --kill-after
+refused: "--seccomp cannot be used with --gentoo-keyring-horizon"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --gentoo-keyring-horizon"
+    --json
+
+== fcage {flag} --gentoo-keyring-horizon
+refused: "{flag} cannot be used with --gentoo-keyring-horizon"
+    every other flag (155)
+refused: "--gentoo-keyring-horizon cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+    --host-report
+accepted as GentooKeyring
+    --gentoo-keyring-horizon
+refused: "--timeout cannot be used with --gentoo-keyring-horizon"
+    --kill-after
+refused: "--seccomp cannot be used with --gentoo-keyring-horizon"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+refused: "--print-resolved cannot be used with --gentoo-keyring-horizon"
+    --json
+
+== fcage --gentoo-keyring-horizon {typo}
+refused: "{typo} cannot be used with --gentoo-keyring-horizon"
+    every other flag (170)
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --gentoo-keyring-horizon
+
+== fcage --host-report {flag}
+refused: "{flag} cannot be used with --host-report"
+    every other flag (165)
+refused: "--timeout cannot be used with --host-report"
+    --kill-after
+refused: "--seccomp cannot be used with --host-report"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+accepted as HostReport
+    --host-report
+refused: "--print-resolved cannot be used with --host-report"
+    --json
+
+== fcage {flag} --host-report
+refused: "{flag} cannot be used with --host-report"
+    every other flag (155)
+refused: "--host-report cannot be used with {flag}"
+    --gentoo-variants
+    --gentoo-packages
+    --gentoo-installed
+    --gentoo-keyring-horizon
+    --remove-rootfs
+    --remove-overlay-upper
+    --export-rootfs
+    --changes
+    --apply-changes
+    --exec
+refused: "--timeout cannot be used with --host-report"
+    --kill-after
+refused: "--seccomp cannot be used with --host-report"
+    --seccomp-relax
+accepted as Help
+    --help
+accepted as Version
+    --version
+accepted as HostReport
+    --host-report
+refused: "--print-resolved cannot be used with --host-report"
+    --json
+
+== fcage --host-report {typo}
+refused: "{typo} cannot be used with --host-report"
+    every other flag (169)
+refused: "unrecognized option {typo}\nTry 'fcage {flag}'."
+    --host-report
+    --json
+
+== fcage --help {flag}
+accepted as Help
+    every other flag (171)
+
+== fcage {flag} --help
+accepted as Help
+    every other flag (160)
+refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
+    --keep-lock
+refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
+    --export-to
+    --clamp-mtime
+refused: "unrecognized option {flag}\n{flag} is an option of --apply-changes, which is a mode of its own."
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+accepted as Version
+    --version
+
+== fcage --help {typo}
+accepted as Help
+    every other flag (171)
+
+== fcage --version {flag}
+accepted as Version
+    every other flag (171)
+
+== fcage {flag} --version
+accepted as Version
+    every other flag (160)
+refused: "unrecognized option {flag}\n{flag} is an option of --remove-rootfs, which is a mode of its own."
+    --keep-lock
+refused: "unrecognized option {flag}\n{flag} is an option of --export-rootfs, which is a mode of its own."
+    --export-to
+    --clamp-mtime
+refused: "unrecognized option {flag}\n{flag} is an option of --apply-changes, which is a mode of its own."
+    --to
+    --protect
+    --protect-name
+    --no-protection
+    --only
+    --since
+    --links-leading-out
+accepted as Help
+    --help
+
+== fcage --version {typo}
+accepted as Version
+    every other flag (171)

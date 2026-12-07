@@ -1119,7 +1119,11 @@ pub(crate) mod fixture {
             "--debian-source-date-epoch"
             | "--alpine-source-date-epoch"
             | "--gentoo-max-pointer-age"
-            | "--timeout" => &["1"],
+            | "--timeout"
+            | "--clamp-mtime"
+            | "--since" => &["1"],
+            "--protect" | "--only" => &["etc/hostname"],
+            "--protect-name" => &["cache"],
             "--debian-identity-map" | "--alpine-identity-map" | "--identity-map" => &["single"],
             "--debian-repository" => &["suite=trixie mirror=file:///srv/pool trust-unsigned"],
             "--alpine-keys" => &["alpine"],
