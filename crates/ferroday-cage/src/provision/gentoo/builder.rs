@@ -448,84 +448,21 @@ impl GentooBuilder {
             .collect::<Result<Vec<_>, String>>()
             .map_err(GentooError::config)?;
         if let Some(plan) = &self.plan {
-            // A plan describes a resolution that already happened, so a setting
-            // shaping one is a contradiction rather than a refinement, and
-            // letting either win in silence would install something the caller
-            // did not describe. The Debian and Alpine layers refuse their pairs
-            // the same way.
-            if !install.is_empty() {
-                return Err(GentooError::config(
-                    "a plan already names every package to install, so install() has nothing \
-                     to add; drop one of the two",
-                ));
-            }
-            if !prefer_use.is_empty() {
-                return Err(GentooError::config(
-                    "a plan already names the build of every package, so prefer_use() has no \
-                     candidates to rank; drop one of the two",
-                ));
-            }
-            if let Some(reason) = plan.unusable() {
-                return Err(GentooError::config(reason));
-            }
-            // A plan names the architecture and the binhost it was resolved
-            // for, and the install wave composes a URL from the builder's
-            // architecture and the plan's binhost. Left unchecked, a plan
-            // resolved for one architecture and replayed through a builder for
-            // another fetches `releases/<builder>/binpackages/23.0/<plan>/...`
-            // and 404s against a mirror that was spelled correctly -- and where
-            // the two happen to publish a tree of the same name, it does not
-            // fail at all. Refusing the pair here is the diagnostic that names
-            // what is actually wrong.
-            if plan.architecture != self.architecture {
-                return Err(GentooError::config(format!(
-                    "the plan was resolved for the architecture {:?} and this builder provisions \
-                     {:?}; build the plan's own architecture, or resolve a plan for this one",
-                    plan.architecture, self.architecture,
-                )));
-            }
-            if let Some(binhost) = &self.binhost
-                && *binhost != plan.binhost
-            {
-                return Err(GentooError::config(format!(
-                    "the plan names the binhost {:?} and this builder names {:?}; a plan installs \
-                     the containers it resolved, so the two cannot differ",
-                    plan.binhost, binhost,
-                )));
-            }
+            validate_plan(
+                plan,
+                &self.architecture,
+                self.binhost.as_deref(),
+                &install,
+                &prefer_use,
+            )?;
         }
         if let Some(stage3) = &self.stage3 {
-            // A stage3 is a resolution already made, and a provision acts on
-            // it rather than on the builder's coordinates, so a builder naming
-            // others is a contradiction rather than a refinement. The tarball
-            // is fetched from under the builder's architecture by the
-            // stage3's path, so another's would be a 404 from a mirror that
-            // was spelled correctly -- or, from a cache holding the other
-            // architecture's tarball, a root silently built for it.
-            let disagree = |what: &str, carried: &str, named: &str| {
-                GentooError::config(format!(
-                    "the stage3 was resolved for the {what} {carried:?} and this builder names \
-                     {named:?}; resolve the stage3 with this builder, or name what it was \
-                     resolved for",
-                ))
-            };
-            if stage3.architecture != self.architecture {
-                return Err(disagree(
-                    "architecture",
-                    &stage3.architecture,
-                    &self.architecture,
-                ));
-            }
-            if let Some(variant) = &self.variant
-                && *variant != stage3.variant
-            {
-                return Err(disagree("variant", &stage3.variant, variant));
-            }
-            if let Some(build_id) = &self.build_id
-                && *build_id != stage3.build_id
-            {
-                return Err(disagree("build id", &stage3.build_id, build_id));
-            }
+            validate_stage3(
+                stage3,
+                &self.architecture,
+                self.variant.as_deref(),
+                self.build_id.as_deref(),
+            )?;
         }
         let keyring = Keyring::parse(EMBEDDED_KEYRING)
             .map_err(|err| GentooError::signature("the vendored Gentoo keyring", err))?
@@ -556,6 +493,103 @@ impl GentooBuilder {
                 .unwrap_or_else(|| Box::new(HttpFetch::new()) as Box<dyn Fetch>),
         })
     }
+}
+
+/// Refuses a plan handed to [`plan`](GentooBuilder::plan) that cannot be
+/// installed as configured: one beside an install list or a preference, one
+/// [`Plan::unusable`] refuses, or one resolved for other coordinates than the
+/// builder's.
+fn validate_plan(
+    plan: &Plan,
+    architecture: &str,
+    binhost: Option<&str>,
+    install: &[atom::Atom],
+    prefer_use: &[resolve::Preference],
+) -> Result<(), GentooError> {
+    // A plan describes a resolution that already happened, so a setting
+    // shaping one is a contradiction rather than a refinement, and
+    // letting either win in silence would install something the caller
+    // did not describe. The Debian and Alpine layers refuse their pairs
+    // the same way.
+    if !install.is_empty() {
+        return Err(GentooError::config(
+            "a plan already names every package to install, so install() has nothing \
+             to add; drop one of the two",
+        ));
+    }
+    if !prefer_use.is_empty() {
+        return Err(GentooError::config(
+            "a plan already names the build of every package, so prefer_use() has no \
+             candidates to rank; drop one of the two",
+        ));
+    }
+    if let Some(reason) = plan.unusable() {
+        return Err(GentooError::config(reason));
+    }
+    // A plan names the architecture and the binhost it was resolved
+    // for, and the install wave composes a URL from the builder's
+    // architecture and the plan's binhost. Left unchecked, a plan
+    // resolved for one architecture and replayed through a builder for
+    // another fetches `releases/<builder>/binpackages/23.0/<plan>/...`
+    // and 404s against a mirror that was spelled correctly -- and where
+    // the two happen to publish a tree of the same name, it does not
+    // fail at all. Refusing the pair here is the diagnostic that names
+    // what is actually wrong.
+    if plan.architecture != architecture {
+        return Err(GentooError::config(format!(
+            "the plan was resolved for the architecture {:?} and this builder provisions \
+             {:?}; build the plan's own architecture, or resolve a plan for this one",
+            plan.architecture, architecture,
+        )));
+    }
+    if let Some(binhost) = binhost
+        && binhost != plan.binhost
+    {
+        return Err(GentooError::config(format!(
+            "the plan names the binhost {:?} and this builder names {:?}; a plan installs \
+             the containers it resolved, so the two cannot differ",
+            plan.binhost, binhost,
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a stage3 handed to [`stage3`](GentooBuilder::stage3) that was
+/// resolved for another architecture, variant or build than the builder names.
+fn validate_stage3(
+    stage3: &Stage3,
+    architecture: &str,
+    variant: Option<&str>,
+    build_id: Option<&str>,
+) -> Result<(), GentooError> {
+    // A stage3 is a resolution already made, and a provision acts on
+    // it rather than on the builder's coordinates, so a builder naming
+    // others is a contradiction rather than a refinement. The tarball
+    // is fetched from under the builder's architecture by the
+    // stage3's path, so another's would be a 404 from a mirror that
+    // was spelled correctly -- or, from a cache holding the other
+    // architecture's tarball, a root silently built for it.
+    let disagree = |what: &str, carried: &str, named: &str| {
+        GentooError::config(format!(
+            "the stage3 was resolved for the {what} {carried:?} and this builder names \
+             {named:?}; resolve the stage3 with this builder, or name what it was \
+             resolved for",
+        ))
+    };
+    if stage3.architecture != architecture {
+        return Err(disagree("architecture", &stage3.architecture, architecture));
+    }
+    if let Some(variant) = variant
+        && variant != stage3.variant
+    {
+        return Err(disagree("variant", &stage3.variant, variant));
+    }
+    if let Some(build_id) = build_id
+        && build_id != stage3.build_id
+    {
+        return Err(disagree("build id", &stage3.build_id, build_id));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
