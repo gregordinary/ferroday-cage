@@ -119,6 +119,10 @@ use crate::output::Reporter;
 /// built over the public API, so it states its own.
 const MAX_CONNECTIONS: usize = 128;
 
+/// Written out as 128 in the guide's userspace-networking chapter, which gives
+/// a forward the network stack's bound for a published port.
+const _: () = assert!(MAX_CONNECTIONS == 128);
+
 /// How long a connection to the target may take to be made before it is
 /// abandoned and the command's connection closed.
 ///

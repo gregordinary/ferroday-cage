@@ -84,6 +84,10 @@ use crate::mechanism::netns::socket_for;
 /// connection attempt past the cap is answered with a reset.
 pub(super) const MAX_FLOWS: usize = 128;
 
+/// Written out as 128 in `FlowRefusal::TooManyFlows`' documentation and in the
+/// guide's userspace-networking chapter.
+const _: () = assert!(MAX_FLOWS == 128);
+
 /// The most connections through the published ports served at once. A
 /// connection accepted past the cap is reset at once.
 ///
@@ -93,6 +97,10 @@ pub(super) const MAX_FLOWS: usize = 128;
 /// holding enough idle ones open. And a guest opening its full budget could
 /// otherwise refuse every published connection.
 pub(super) const MAX_PUBLISHED_FLOWS: usize = 128;
+
+/// Written out as 128 in `NetStackBuilder::publish`'s documentation and in the
+/// guide's userspace-networking chapter.
+const _: () = assert!(MAX_PUBLISHED_FLOWS == 128);
 
 /// Each smoltcp socket's receive and transmit buffer size. The receive
 /// buffer also bounds how much a guest can send toward a slow host peer
@@ -115,6 +123,11 @@ pub(super) const ESTABLISH_DEADLINE: Duration = Duration::from_secs(30);
 /// [`ESTABLISH_DEADLINE`] a flow that never finishes would otherwise hold its
 /// slot for.
 pub(super) const FIRST_BYTES_DEADLINE: Duration = Duration::from_secs(10);
+
+/// Written out as ten seconds in the documentation above, in
+/// `FlowRefusal::ServerNameUnfinished`'s and its message, and in the guide's
+/// userspace-networking chapter.
+const _: () = assert!(FIRST_BYTES_DEADLINE.as_millis() == 10_000);
 
 /// How long a flow refused at its first bytes waits for the guest to take the
 /// answer and close its side before the flow is reset.

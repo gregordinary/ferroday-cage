@@ -160,6 +160,11 @@ const MAX_PREFIX_V4: u8 = 27;
 /// The widest IPv6 prefix that leaves the address plan a full final byte.
 const MAX_PREFIX_V6: u8 = 120;
 
+/// Written out as 27 and 120 in `NetStackBuilder::ipv4_cidr`'s and
+/// `ipv6_cidr`'s documentation and in the refusals `build` gives a prefix
+/// past them.
+const _: () = assert!(MAX_PREFIX_V4 == 27 && MAX_PREFIX_V6 == 120);
+
 /// The smallest usable MTU with IPv4 alone (RFC 791's reassembly minimum).
 const MIN_MTU_V4: u16 = 576;
 /// The smallest usable MTU when IPv6 is enabled (RFC 8200's link minimum).

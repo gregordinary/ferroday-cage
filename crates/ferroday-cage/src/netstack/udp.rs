@@ -64,8 +64,16 @@ use crate::mechanism::netns::socket_for;
 /// flow past the cap is dropped.
 pub(super) const MAX_FLOWS: usize = 256;
 
+/// Written out as 256 in `FlowRefusal::TooManyFlows`' documentation and in the
+/// guide's userspace-networking chapter.
+const _: () = assert!(MAX_FLOWS == 256);
+
 /// How long a flow may sit idle before it is expired.
 pub(super) const IDLE_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Written out as two minutes in `NetStackReport`'s documentation and in the
+/// guide's userspace-networking chapter.
+const _: () = assert!(IDLE_TIMEOUT.as_millis() == 120_000);
 
 /// The metadata slots each port socket's receive and transmit rings hold:
 /// the datagrams that may be queued in one direction at once. The pump drains

@@ -54,6 +54,11 @@ use super::report::FlowRefusal;
 /// read.
 pub(super) const MAX_HEAD: usize = 16 * 1024;
 
+/// Written out as 16 KiB in the refusals below, in
+/// `FlowRefusal::ServerNameUnreadable`'s documentation, and in the guide's
+/// userspace-networking chapter.
+const _: () = assert!(MAX_HEAD == 16 * 1024);
+
 /// The TLS record types the reader reads or writes (RFC 8446, section 5.1).
 const RECORD_ALERT: u8 = 21;
 const RECORD_HANDSHAKE: u8 = 22;

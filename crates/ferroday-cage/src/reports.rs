@@ -29,6 +29,11 @@ use std::time::Duration;
 /// those 1024 reports at most, and the empty queue costs a few kilobytes.
 pub(crate) const QUEUED_REPORTS: usize = 1024;
 
+/// Written out as 1024 in this module's documentation and `Reports`', in
+/// `Running::take_seccomp_reports`' and `NetStackHandle::take_reports`', and in
+/// the guide's hardening and userspace-networking chapters.
+const _: () = assert!(QUEUED_REPORTS == 1024);
+
 /// The receiving end of a stream of reports.
 ///
 // Each source is feature-gated, so the sentence naming it, and its intra-doc
