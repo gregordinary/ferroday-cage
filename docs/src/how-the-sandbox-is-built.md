@@ -139,7 +139,8 @@ model](process-model.md) describes.
     root renames a directory above it during the launch, which would carry the
     mount away to another name. A mount the profile stacks on another's root,
     by reaching it through a link, takes the targets beneath it, as it does
-    what the command sees there. Each mount is made detached and attached onto
+    what the command sees there, and so does one that covers a directory the
+    other stands beneath. Each mount is made detached and attached onto
     the resolved target's descriptor with `move_mount`: the fresh `/proc`, the
     tmpfs and `devpts` mounts are created through `fsopen` and `fsmount`, and
     a bind is a clone of its source. A raw mount is the exception, made with

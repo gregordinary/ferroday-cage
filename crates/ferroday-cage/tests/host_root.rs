@@ -513,6 +513,49 @@ fn a_name_in_a_mount_another_path_s_holds_cover_is_held_as_well() {
 }
 
 #[test]
+fn a_path_is_hidden_in_what_covers_the_mount_it_is_beneath() {
+    if !common::require::userns() {
+        return;
+    }
+    // `l` is a link to `a`, so a step naming `/work/l/b` covers the mount at
+    // `/work/a/b/x`, and one naming `/work/a/b` the mount at `/work/l/b/x`,
+    // which neither path says. What is hidden at the covered mount's path is
+    // hidden in what the command sees there.
+    let work = common::scratch_dir("host-root-hidden-covered");
+    let (tree, inner, other) = (work.join("tree"), work.join("inner"), work.join("other"));
+    std::fs::create_dir_all(tree.join("a/b/x")).unwrap();
+    std::os::unix::fs::symlink("a", tree.join("l")).unwrap();
+    std::fs::create_dir_all(&inner).unwrap();
+    std::fs::create_dir_all(other.join("x")).unwrap();
+    for dir in [&inner, &other.join("x")] {
+        std::fs::write(dir.join("key"), b"secret").unwrap();
+        std::fs::write(dir.join("shown"), b"shown").unwrap();
+    }
+    for (mounted, covering) in [
+        ("/work/a/b/x", "/work/l/b"),
+        ("/work/l/b/x", "/work/a/b"),
+        // By the paths as well.
+        ("/work/a/b/x", "/work/a/b"),
+    ] {
+        for bound in [false, true] {
+            let builder = common::host_userland()
+                .bind(&tree, "/work")
+                .bind(&inner, mounted);
+            let builder = match bound {
+                true => builder.bind(&other, covering),
+                false => builder.read_only(covering),
+            };
+            let (ok, printed) = run(
+                builder.hide(format!("{mounted}/key")),
+                "cat /work/a/b/x/shown /work/a/b/x/key /work/l/b/x/key",
+            );
+            assert!(ok, "{mounted}, {covering}, {bound}: {printed}");
+            assert_eq!(printed, "shown", "{mounted}, {covering}, {bound}");
+        }
+    }
+}
+
+#[test]
 fn a_file_bound_over_one_the_sandbox_cannot_read_binds() {
     if !common::require::userns() {
         return;

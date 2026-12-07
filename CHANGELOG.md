@@ -362,6 +362,11 @@ consumer upgrading can skip it.
   `getsubids` run with nothing of the caller's environment but `PATH`, in the
   `C` locale. An `apply` with no `resolve` before it refuses a host whose
   helpers cannot work, as `resolve` does.
+- A path hidden or made read-only beneath a mount of the profile takes effect in
+  what the command sees there where a later mount covers that one through a
+  symbolic link, as `/work/l/b` made read-only covers a bind at `/work/a/b/x`
+  where `l` is a link to `a`. It landed in the covered mount, and the command
+  read the path's contents in the copy.
 
 ### Added
 

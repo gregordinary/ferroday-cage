@@ -4,7 +4,8 @@
 //! against, and a [`MountSlot`] per op, where the setup keeps what the op
 //! mounted for as long as a later step needs it. A path beneath an earlier
 //! mount is resolved from that mount's descriptor, its [`Anchor`], so that it
-//! lands in the mount whatever renames the directories above it meanwhile.
+//! lands in the mount whatever renames the directories above it meanwhile. A
+//! mount a later op covers anchors nothing from there on.
 //! [`execute_op`] runs one op: it creates what the op asks for, resolves the
 //! target, and performs the action. [`hold_name`] then holds the name of a path
 //! made read-only, so that renaming a directory above it cannot carry the
@@ -51,6 +52,14 @@ use crate::spec::covers;
 /// root of one the setup holds records it there (see [`MountSlot`]), and a path
 /// beneath that root is resolved from the mount on top, which is what the
 /// command sees.
+///
+/// A step covers a mount from further up as well, with the directory it stands
+/// beneath, and where one of the two is spelled through a link, the paths do
+/// not say so: `/work/l/b` made read-only over a bind at `/work/a/b/x`, where
+/// `l` is a link to `a`. What the command sees there is a copy of the bind, or
+/// nothing of it. So such a step is recorded too, and a later path beneath the
+/// covered mount's target is resolved as if that mount were not there, from the
+/// one it was made in, through what covers it.
 pub(super) struct Profile<'a> {
     /// The new root.
     pub(super) root: BorrowedFd<'a>,
@@ -74,6 +83,9 @@ pub(in crate::mechanism) struct MountSlot {
     /// The later op whose mount came to rest on this one's root and stands
     /// over its whole tree.
     covered_by: Cell<Option<usize>>,
+    /// The first later op whose mount came to rest on a directory this one
+    /// stands beneath, and covers it along with the rest of that directory.
+    out_of_view_by: Cell<Option<usize>>,
 }
 
 /// Where a path of an op is resolved from: beneath the target of the `op`th
@@ -106,9 +118,10 @@ impl Profile<'_> {
         self.anchor_where(before, path, |target| target != path)
     }
 
-    /// The latest op before the `before`th whose mount the setup holds and
-    /// whose target covers `path` and is one `admits` takes, and the mount on
-    /// top of it of those an op before the `before`th made.
+    /// The latest op before the `before`th whose mount the setup holds, with no
+    /// op before that one having put it out of view, and whose target covers
+    /// `path` and is one `admits` takes, and the mount on top of it of those an
+    /// op before the `before`th made.
     fn anchor_where(
         &self,
         before: usize,
@@ -118,7 +131,8 @@ impl Profile<'_> {
         let ops = self.ops.get(..before).unwrap_or(self.ops);
         let op = ops.iter().enumerate().rev().find_map(|(at, op)| {
             let (target, _) = op.action.arrival()?;
-            (covers(target, path) && admits(target) && self.holds(at)).then_some(at)
+            let anchors = covers(target, path) && admits(target);
+            (anchors && self.in_view(at, before) && self.holds(at)).then_some(at)
         })?;
         // Each cover is a later op, so the walk ends.
         let mut held = op;
@@ -129,6 +143,102 @@ impl Profile<'_> {
             held = over;
         }
         Some(Anchor { op, held })
+    }
+
+    /// Whether no op before the `before`th has put the mount the `at`th made out
+    /// of view.
+    fn in_view(&self, at: usize, before: usize) -> bool {
+        self.slots.get(at).is_some_and(|slot| {
+            slot.out_of_view_by
+                .get()
+                .is_none_or(|covering| covering >= before)
+        })
+    }
+
+    /// Records the mounts the setup holds that `mount`, which the `index`th op
+    /// brought to rest, has put out of view: those that stand beneath the
+    /// directory it came to rest on.
+    ///
+    /// One whose target this op's covers needs no record. This op is the later
+    /// of the two, so a path beneath both is resolved from its mount. Nor does
+    /// one no op after this one resolves a path beneath, and a mount of a file
+    /// covers nothing.
+    fn put_out_of_view(&self, index: usize, mount: BorrowedFd<'_>) -> Result<(), Errno> {
+        let Some((target, _)) = self.ops.get(index).and_then(|op| op.action.arrival()) else {
+            return Ok(());
+        };
+        if !is_directory(mount)? {
+            return Ok(());
+        }
+        let over = Identity::of(mount)?;
+        for at in 0..index.min(self.slots.len()) {
+            let covered_by_path = self
+                .ops
+                .get(at)
+                .and_then(|op| op.action.arrival())
+                .is_some_and(|(earlier, _)| covers(target, earlier));
+            let Some(slot) = self.slots.get(at) else {
+                continue;
+            };
+            if covered_by_path
+                || slot.out_of_view_by.get().is_some()
+                || !anchors_after(self.ops, at, index)
+            {
+                continue;
+            }
+            let Some(held) = slot.mount.take() else {
+                continue;
+            };
+            let beneath = self.stands_beneath(held.as_fd(), over);
+            slot.mount.set(Some(held));
+            if beneath? {
+                slot.out_of_view_by.set(Some(index));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the mount `held` names stands beneath the directory that the
+    /// mount rooted at `over` came to rest on: climbing from it arrives at
+    /// `over`, as a `..` into a covered directory arrives in what covers it.
+    ///
+    /// A mount of a file has no directory to climb from, and no path lies
+    /// beneath it. One that a process renaming the directories above it has
+    /// taken out of the root, where the climb ends short of the root or cannot
+    /// go on, is beneath nothing the command sees.
+    fn stands_beneath(&self, held: BorrowedFd<'_>, over: Identity) -> Result<bool, Errno> {
+        if !is_directory(held)? {
+            return Ok(false);
+        }
+        let root = Identity::of(self.root)?;
+        let mut below = Identity::of(held)?;
+        let mut dir = fs::openat(
+            held,
+            c".",
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        for _ in 0..MAX_HELD_DIRECTORIES {
+            let up = match fs::openat(
+                &dir,
+                c"..",
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) {
+                Ok(up) => up,
+                Err(Errno::NOENT) => return Ok(false),
+                Err(errno) => return Err(errno),
+            };
+            let above = Identity::of(up.as_fd())?;
+            if above.is(over) {
+                return Ok(true);
+            }
+            if above.is(root) || above.is(below) {
+                return Ok(false);
+            }
+            (dir, below) = (up, above);
+        }
+        Err(Errno::LOOP)
     }
 
     /// Whether the setup holds the mount the `at`th op made.
@@ -188,6 +298,7 @@ impl Profile<'_> {
     /// root where `place` is, if any: the mount a step that brings its own to
     /// rest at `place` stacks onto.
     fn held_at(&self, before: usize, place: BorrowedFd<'_>) -> Result<Option<usize>, Errno> {
+        let place = Identity::of(place)?;
         for at in (0..before.min(self.slots.len())).rev() {
             let Some(slot) = self.slots.get(at) else {
                 continue;
@@ -195,9 +306,9 @@ impl Profile<'_> {
             let Some(held) = slot.mount.take() else {
                 continue;
             };
-            let same = same_place(place, held.as_fd());
+            let there = Identity::of(held.as_fd());
             slot.mount.set(Some(held));
-            if same? {
+            if place.is(there?) {
                 return Ok(Some(at));
             }
         }
@@ -205,45 +316,65 @@ impl Profile<'_> {
     }
 }
 
-/// Whether `a` and `b` name the same directory of the same mount.
+/// The directory of a mount a descriptor names, to tell it from another.
 ///
 /// The mount is told by its id, which `statx` reports from Linux 5.8. Before
 /// it, or where `statx` is refused, two names of one directory are taken for
 /// one place: a tmpfs of the launch's own is one mount wherever it is named,
 /// and a bind's root is its source's, which only another bind of that source
 /// shares.
-fn same_place(a: BorrowedFd<'_>, b: BorrowedFd<'_>) -> Result<bool, Errno> {
-    let ask = |fd| {
-        fs::statx(
-            fd,
-            c"",
-            AtFlags::EMPTY_PATH,
-            StatxFlags::INO | StatxFlags::MNT_ID,
-        )
-    };
-    let (a, b) = match (ask(a), ask(b)) {
-        (Ok(a), Ok(b)) => (a, b),
-        (Err(Errno::NOSYS | Errno::PERM), _) | (_, Err(Errno::NOSYS | Errno::PERM)) => {
-            let (a, b) = (fs::fstat(a)?, fs::fstat(b)?);
-            return Ok((a.st_dev, a.st_ino) == (b.st_dev, b.st_ino));
-        }
-        (Err(errno), _) | (_, Err(errno)) => return Err(errno),
-    };
-    let mount_ids = StatxFlags::from_bits_retain(a.stx_mask & b.stx_mask);
-    let mounts = !mount_ids.contains(StatxFlags::MNT_ID) || a.stx_mnt_id == b.stx_mnt_id;
-    Ok(mounts
-        && (a.stx_dev_major, a.stx_dev_minor, a.stx_ino)
-            == (b.stx_dev_major, b.stx_dev_minor, b.stx_ino))
+#[derive(Clone, Copy)]
+struct Identity {
+    mount: Option<u64>,
+    device: (u32, u32),
+    inode: u64,
 }
 
-/// Whether a later op of `ops` resolves a path beneath what the `index`th
-/// mounts, so the setup keeps that mount's descriptor until the profile is in
-/// place.
-fn anchors_later(ops: &[MountOp], index: usize) -> bool {
+impl Identity {
+    /// The directory of a mount `fd` names.
+    fn of(fd: BorrowedFd<'_>) -> Result<Identity, Errno> {
+        let flags = StatxFlags::INO | StatxFlags::MNT_ID;
+        match fs::statx(fd, c"", AtFlags::EMPTY_PATH, flags) {
+            Ok(stat) => {
+                let reported = StatxFlags::from_bits_retain(stat.stx_mask);
+                Ok(Identity {
+                    mount: reported
+                        .contains(StatxFlags::MNT_ID)
+                        .then_some(stat.stx_mnt_id),
+                    device: (stat.stx_dev_major, stat.stx_dev_minor),
+                    inode: stat.stx_ino,
+                })
+            }
+            Err(Errno::NOSYS | Errno::PERM) => {
+                let stat = fs::fstat(fd)?;
+                Ok(Identity {
+                    mount: None,
+                    device: (fs::major(stat.st_dev), fs::minor(stat.st_dev)),
+                    inode: stat.st_ino,
+                })
+            }
+            Err(errno) => Err(errno),
+        }
+    }
+
+    /// Whether the two name the same directory of the same mount.
+    fn is(self, other: Identity) -> bool {
+        let mounts = match (self.mount, other.mount) {
+            (Some(ours), Some(theirs)) => ours == theirs,
+            _ => true,
+        };
+        mounts && (self.device, self.inode) == (other.device, other.inode)
+    }
+}
+
+/// Whether an op of `ops` later than the `after`th resolves a path beneath what
+/// the `index`th mounts, so the setup keeps that mount's descriptor until the
+/// profile is in place.
+fn anchors_after(ops: &[MountOp], index: usize, after: usize) -> bool {
     let Some((target, _)) = ops.get(index).and_then(|op| op.action.arrival()) else {
         return false;
     };
-    ops.get(index + 1..)
+    ops.get(after + 1..)
         .unwrap_or_default()
         .iter()
         .any(|later| covers(target, later.action.anchored_path()))
@@ -368,6 +499,7 @@ pub(super) fn execute_op(
     })?;
 
     // The mount this one came to rest on the root of, if the setup holds it.
+    let arrived = !matches!(place, Place::Nowhere);
     let stacked = match place {
         Place::Nowhere => None,
         Place::Anchor => anchor.map(|anchor| anchor.held),
@@ -375,10 +507,12 @@ pub(super) fn execute_op(
             .held_at(index, place.as_fd())
             .map_err(|errno| (SetupStep::OpenMountTarget, errno))?,
     };
-    let kept =
-        stacked.is_some() || profile.procfs == Some(index) || anchors_later(profile.ops, index);
+    let kept = stacked.is_some()
+        || profile.procfs == Some(index)
+        || anchors_after(profile.ops, index, index);
     if let MountAction::Raw { target, .. } = &op.action
-        && kept
+        && arrived
+        && (kept || (0..index).any(|at| profile.holds(at)))
     {
         let above = profile.anchor_above(index, target);
         mounted = Some(profile.within(above, |at| {
@@ -388,6 +522,11 @@ pub(super) fn execute_op(
             open_in_root(at, rest, OFlags::PATH)
                 .map_err(|errno| (SetupStep::OpenMountTarget, errno))
         })?);
+    }
+    if let Some(mount) = &mounted {
+        profile
+            .put_out_of_view(index, mount.as_fd())
+            .map_err(|errno| (SetupStep::OpenMountTarget, errno))?;
     }
     let Some(slot) = profile.slots.get(index) else {
         return Ok(());
@@ -941,6 +1080,49 @@ mod tests {
             "1: the bound .env was not hidden; 2: the root's own .env was; 3: the bound \
              .git was left writable; 4: the root's own .git was made read-only; 100 and \
              up: the child could not set up",
+        );
+    }
+
+    #[test]
+    fn a_mount_renamed_out_of_the_root_takes_the_ops_beneath_it_along() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        // The mount point goes out of the root altogether, so climbing from the
+        // mount never comes to the root. A step beneath it asks whether it has
+        // covered that mount, and lands in it all the same.
+        let dir = Scratch::new("anchored-rename-out");
+        let base = std::fs::canonicalize(dir.path()).expect("the scratch directory resolves");
+        let (root, project) = (base.join("root"), base.join("project"));
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::create_dir(&project).unwrap();
+        std::fs::write(project.join(".env"), b"secret").unwrap();
+        let ops = [
+            op(MountAction::Bind {
+                source: c_path(&project),
+                target: c"work".into(),
+                read_only: false,
+            }),
+            op(MountAction::Hide {
+                target: c"work/.env".into(),
+                required: false,
+            }),
+        ];
+        let moved = c_path(&base.join("moved/.env"));
+        let code = run_profile(
+            &c_path(&root),
+            &ops,
+            None,
+            || std::fs::rename(root.join("work"), base.join("moved")).unwrap(),
+            |_| match contents(&moved) {
+                Some((_, 0)) => 0,
+                _ => 1,
+            },
+        );
+        assert_eq!(
+            code,
+            Some(0),
+            "1: the bound .env was not hidden; 100 and up: the child could not set up",
         );
     }
 
