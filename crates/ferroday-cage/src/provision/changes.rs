@@ -14,6 +14,7 @@
 //! descended the same way, in step with the upper.
 
 mod apply;
+mod entry;
 mod fork;
 mod protect;
 mod read;
