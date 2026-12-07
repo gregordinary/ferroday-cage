@@ -977,6 +977,11 @@ consumer upgrading can skip it.
   names the step that failed, as a failure on an entry does:
   `ProvisionError::Io`'s `op` is `opening`, `setting the mode of` or `setting
   the times of`, where it was `finalizing`.
+- A Landlock access set of the wrong type in a profile, such as `access = 7`,
+  is refused naming the letters the set takes, as a presented identity and a
+  destination rule of the wrong type name their grammar. It said only that a
+  string was expected. A byte string, in a format that has one, is no longer
+  read as an access set's letters.
 
 ### Fixed
 

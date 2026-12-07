@@ -9,8 +9,7 @@ use super::*;
 use crate::cgroup::CgroupLimit;
 
 /// A value of the wrong type for a type a profile writes as text is
-/// refused naming what was expected: a presented identity and a
-/// destination rule name their grammar, and an access set a string.
+/// refused naming what was expected: each names its grammar.
 #[test]
 fn a_text_value_of_the_wrong_type_names_what_was_expected() {
     use serde::Deserialize as _;
@@ -28,13 +27,22 @@ fn a_text_value_of_the_wrong_type_names_what_was_expected() {
              a name, with optional ports"
     );
     #[cfg(feature = "hardening")]
-    for refusal in [
-        crate::FsAccess::deserialize(wrong()).unwrap_err(),
-        crate::NetAccess::deserialize(wrong()).unwrap_err(),
+    for (refusal, letters) in [
+        (
+            crate::FsAccess::deserialize(wrong()).unwrap_err(),
+            "r, w, x, and u",
+        ),
+        (
+            crate::NetAccess::deserialize(wrong()).unwrap_err(),
+            "b and c",
+        ),
     ] {
         assert_eq!(
             expected(refusal),
-            "invalid type: integer `7`, expected a string"
+            format!(
+                "invalid type: integer `7`, expected an access set: some combination of the \
+                 letters {letters}"
+            )
         );
     }
 }
