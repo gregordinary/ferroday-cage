@@ -973,7 +973,8 @@ mod tests {
             member_of(&archive, Member::Control)
                 .unwrap_or_else(|reason| panic!("{version:?}: {reason}"));
         }
-        // Another major version, no newline, no minor, junk after the number.
+        // Another major version, no newline, no minor, junk after the number,
+        // a sign before either part.
         for version in [
             &b"3.0\n"[..],
             b"1.0\n",
@@ -982,6 +983,8 @@ mod tests {
             b"2.\n",
             b"2.0x\n",
             b" 2.0\n",
+            b"+2.0\n",
+            b"2.+0\n",
         ] {
             let archive = ferroday_cage_testkit::deb::ar(&[
                 ("debian-binary", version),

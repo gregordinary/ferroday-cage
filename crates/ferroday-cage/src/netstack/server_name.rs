@@ -1614,6 +1614,34 @@ mod tests {
     }
 
     #[test]
+    fn an_authoritys_port_is_digits_or_nothing() {
+        // RFC 3986 writes a port as any number of digits, none among them, and
+        // bounds none.
+        for (authority, named) in [
+            (&b"a.example:8080"[..], Some("a.example")),
+            (b"a.example:", Some("a.example")),
+            (b"a.example:0080", Some("a.example")),
+            (b"a.example:99999999999", Some("a.example")),
+            (b"192.0.2.7:", Some("192.0.2.7")),
+            (b"[2001:db8::1]:", Some("2001:db8::1")),
+            (b"[2001:db8::1]:443", Some("2001:db8::1")),
+            (b"a.example:+80", None),
+            (b"a.example:-80", None),
+            (b"a.example:8a", None),
+            (b"a.example: 80", None),
+            (b"192.0.2.7:+80", None),
+            (b"[2001:db8::1]:+443", None),
+        ] {
+            assert_eq!(
+                authority_host(authority),
+                named.map(host),
+                "{}",
+                authority.escape_ascii()
+            );
+        }
+    }
+
+    #[test]
     fn a_request_says_what_follows_it() {
         for (head, follows) in [
             (&b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n"[..], NEXT),

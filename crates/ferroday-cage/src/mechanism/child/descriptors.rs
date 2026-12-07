@@ -156,6 +156,27 @@ mod tests {
     use crate::mechanism::sys;
 
     #[test]
+    fn a_descriptor_entry_is_a_number_of_digits_alone() {
+        for (name, fd) in [
+            (c"0", Some(0)),
+            (c"42", Some(42)),
+            (c"007", Some(7)),
+            (c"2147483647", Some(RawFd::MAX)),
+            // The directory's own entries, and names no descriptor has.
+            (c".", None),
+            (c"..", None),
+            (c"", None),
+            (c"+1", None),
+            (c"-1", None),
+            (c"1a", None),
+            (c" 1", None),
+            (c"2147483648", None),
+        ] {
+            assert_eq!(parse_fd(name), fd, "{name:?}");
+        }
+    }
+
+    #[test]
     fn a_closed_standard_number_is_held_until_the_exec() {
         // In a forked child of its own, since closing a standard stream is
         // process-wide. The child answers through its exit code, the only thing
