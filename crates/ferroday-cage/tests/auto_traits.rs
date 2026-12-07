@@ -97,6 +97,8 @@ const _: () = assert_send_sync::<ferroday_cage::SubidMapper>();
 // The terminal relay. Every one of these holds descriptors, flags, and
 // instants and nothing that is neither, so a program that builds a session on
 // one thread and drives it on another is not stopped by the types.
+// `Signals::release` alone belongs to one thread, the one that installed, whose
+// mask it restores, and refuses any other where it is called.
 const _: () = assert_send_sync::<ferroday_cage::relay::Relay<'_>>();
 const _: () = assert_send_sync::<ferroday_cage::relay::Signals>();
 const _: () = assert_send_sync::<ferroday_cage::relay::Escalation>();

@@ -1282,6 +1282,11 @@ consumer upgrading can skip it.
   counterparts, retry a request a signal interrupts, rather than failing with
   `EINTR` where the supervisor had left earlier requests unread and the program
   handles a signal without `SA_RESTART`.
+- `relay::Signals::release` on a thread other than the one that installed the
+  signals fails with `RelayError::Io` and changes no mask. It replaced the
+  calling thread's signal mask with the installing thread's, and left the
+  installing thread's signals blocked with nothing reading them. `Signals` is
+  still `Send` and `Sync`: a session may be relayed on any thread.
 
 ### Internal
 

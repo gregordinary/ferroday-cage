@@ -16,7 +16,7 @@ use std::marker::PhantomData;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
+use std::thread::{JoinHandle, ThreadId};
 
 use rustix::event::{EventfdFlags, PollFd, PollFlags};
 use rustix::io::Errno;
@@ -142,6 +142,8 @@ pub struct Signals {
     /// The signal mask the installing thread ran under before, which
     /// [`release`](Self::release) restores.
     previous: SigSet,
+    /// The installing thread, the only one whose mask `previous` is.
+    installer: ThreadId,
 }
 
 impl Signals {
@@ -202,7 +204,11 @@ impl Signals {
             let _ = unsafe { sys::sigprocmask(How::SetMask, Some(&previous)) };
             RelayError::io("opening the signal descriptor", io::Error::from(errno))
         })?;
-        Ok(Signals { fd, previous })
+        Ok(Signals {
+            fd,
+            previous,
+            installer: std::thread::current().id(),
+        })
     }
 
     /// Gives the relayed signals back to the process: discards those that
@@ -213,7 +219,8 @@ impl Signals {
     /// For a program done relaying. From here a signal takes the action it took
     /// before the install, so a `^C` or a `SIGTERM` while the program winds
     /// down ends it rather than being ignored. Call it on the thread that
-    /// installed, whose mask it restores. A thread started since keeps the
+    /// installed, whose mask it restores: a handle used on another thread
+    /// comes back to the first for this. A thread started since keeps the
     /// blocked mask it inherited, so a process-directed signal is delivered to
     /// the installing thread.
     ///
@@ -223,15 +230,22 @@ impl Signals {
     ///
     /// # Errors
     ///
-    /// [`RelayError::Io`] where the mask cannot be restored; the signals then
-    /// stay blocked, as they would were the handle dropped.
+    /// [`RelayError::Io`] where the mask cannot be restored, or where another
+    /// thread than the one that installed calls this. No thread's mask is then
+    /// changed, and the signals stay blocked, as they would were the handle
+    /// dropped.
     pub fn release(self) -> Result<(), RelayError> {
+        let restoring = "restoring the signal mask";
+        if std::thread::current().id() != self.installer {
+            let another = io::Error::other("another thread installed the signals");
+            return Err(RelayError::io(restoring, another));
+        }
         while self.next()?.is_some() {}
         // SAFETY: `previous` is a field of exactly the type the call takes,
         // live for the call, and is the mask the installing thread ran under.
         unsafe { sys::sigprocmask(How::SetMask, Some(&self.previous)) }
             .map(drop)
-            .map_err(RelayError::at("restoring the signal mask"))
+            .map_err(RelayError::at(restoring))
     }
 
     /// Reads one signal of the set that has arrived, by its number, or `None`
@@ -674,6 +688,32 @@ mod tests {
     }
 
     #[test]
+    fn a_release_on_another_thread_changes_no_thread_s_mask() {
+        // A signal mask is a thread's own. Restored on another thread, the
+        // installing thread's would replace that thread's, and the installing
+        // thread would keep the set blocked with nothing reading it.
+        let before = mask_here();
+        let signals = Signals::install().expect("the signal descriptor opens");
+        let blocked = mask_here();
+        let (released, theirs, after) = std::thread::spawn(move || {
+            let mut own = SigSet::empty();
+            own.insert(Signal::ALARM);
+            set_mask_here(How::Block, &own);
+            let theirs = mask_here();
+            (signals.release(), theirs, mask_here())
+        })
+        .join()
+        .expect("the thread ends");
+        assert!(
+            matches!(released, Err(RelayError::Io { .. })),
+            "{released:?}"
+        );
+        assert_eq!(after, theirs, "the other thread's mask changed");
+        assert_eq!(mask_here(), blocked, "the installing thread's mask changed");
+        set_mask_here(How::SetMask, &before);
+    }
+
+    #[test]
     fn an_interrupted_read_is_not_taken_for_a_drained_descriptor() {
         // A pipe stands in for the descriptor: its read waits, so a signal can
         // interrupt it, as none interrupts a read that does not wait.
@@ -682,6 +722,7 @@ mod tests {
         let signals = Signals {
             fd,
             previous: mask_here(),
+            installer: std::thread::current().id(),
         };
         let mut record = [0u8; sys::SIGINFO_LEN];
         record[..4].copy_from_slice(&Signal::WINCH.as_raw().to_ne_bytes());
