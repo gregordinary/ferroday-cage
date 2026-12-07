@@ -857,20 +857,22 @@ impl Plan<'_> {
             if change.kind() != ChangeKind::Modified || change.now() != Some(EntryKind::Directory) {
                 continue;
             }
-            let failed = |err: io::Error| (change.path().to_path_buf(), err);
-            let (parent, leaf) = split(change.path()).map_err(|errno| failed(errno.into()))?;
-            let dir = self.opened(parent, change).map_err(failed)?;
+            let (parent, leaf) =
+                split(change.path()).map_err(|errno| failed(change, errno.into()))?;
+            let dir = self
+                .opened(parent, change)
+                .map_err(|err| failed(change, err))?;
             self.recheck(dir.as_fd(), &leaf, change, false)
-                .map_err(failed)?;
+                .map_err(|err| failed(change, err))?;
             let stat = fs::statat(&dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
-                .map_err(|errno| failed(errno.into()))?;
+                .map_err(|errno| failed(change, errno.into()))?;
             let mode = stat.st_mode & 0o7777;
             if stat.st_uid != caller || mode & OWNER == OWNER {
                 continue;
             }
-            let dir = self.directory(change).map_err(failed)?;
+            let dir = self.directory(change).map_err(|err| failed(change, err))?;
             fs::fchmod(&dir, Mode::from_raw_mode(mode | OWNER))
-                .map_err(|errno| failed(errno.into()))?;
+                .map_err(|errno| failed(change, errno.into()))?;
             directories.opened.insert(index, mode);
         }
         Ok(())
@@ -893,8 +895,12 @@ impl Plan<'_> {
         directories: &mut Directories,
         report: &mut ApplyReport,
     ) -> Result<(), (PathBuf, io::Error)> {
-        let failed = |change: &Change, err: io::Error| (change.path().to_path_buf(), err);
+        self.remove_taken(report)?;
+        self.place_entries(staged, directories, report)
+    }
 
+    /// Removes what the changes take away, reporting each removal.
+    fn remove_taken(&self, report: &mut ApplyReport) -> Result<(), (PathBuf, io::Error)> {
         // What the changes take away, deepest first, so nothing is removed
         // from beneath a directory already gone. What is replaced by an entry
         // that is not written stays.
@@ -916,7 +922,16 @@ impl Plan<'_> {
                 report.applied.push(change.path().to_path_buf());
             }
         }
+        Ok(())
+    }
 
+    /// Gives each staged entry its name and each directory its place.
+    fn place_entries(
+        &self,
+        staged: &Staged,
+        directories: &mut Directories,
+        report: &mut ApplyReport,
+    ) -> Result<(), (PathBuf, io::Error)> {
         // The rest in path order, so a directory exists before what is put in
         // it; each directory's own mode waits, since one denying its owner
         // write would refuse what goes into it.
@@ -984,7 +999,6 @@ impl Plan<'_> {
             }
             report.applied.push(change.path().to_path_buf());
         }
-
         Ok(())
     }
 
@@ -1008,7 +1022,7 @@ impl Plan<'_> {
             if directories.named.contains(&index) {
                 if let Err(err) = self.settle_directory(staged, upper, change, had) {
                     report.applied.retain(|path| path != change.path());
-                    outcome = outcome.and(Err((change.path().to_path_buf(), err)));
+                    outcome = outcome.and(Err(failed(change, err)));
                 }
             } else if let Some(mode) = had
                 && let Ok(dir) = self.directory(change)
@@ -1121,6 +1135,11 @@ fn refusal(change: &Change, reason: ApplyRefusalReason) -> ApplyRefusal {
         path: change.path().to_path_buf(),
         reason,
     }
+}
+
+/// A failure at `change`'s path, as committing reports one.
+fn failed(change: &Change, err: io::Error) -> (PathBuf, io::Error) {
+    (change.path().to_path_buf(), err)
 }
 
 /// Whether `change` creates a directory the target does not hold yet.
