@@ -38,6 +38,12 @@ use crate::mechanism::frame::retry_on_intr;
 /// line or a message each, of about a hundred bytes; a router holding a full
 /// table lists its routes with a gateway, which this leaves out, and reading
 /// past this would read them.
+///
+/// The files are the kernel's, which are otherwise read whole, and what is
+/// read of them is cut here rather than refused past the bound. A host holding
+/// a full routing table lists more than a hundred megabytes in them, and a file
+/// refused would contribute no network at all, where one cut contributes those
+/// listed before the cut.
 const MAX_FILE_BYTES: u64 = 1 << 20;
 
 /// The most networks kept, past which the rest of a file, or of the kernel's

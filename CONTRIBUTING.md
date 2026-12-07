@@ -635,6 +635,7 @@ report name a package and its version bare.
 | Write a tar member's header | ferrotape's `Header`, through its `Writer` |
 | Which compression does a stream begin with, and what does it decode to? | `provision::compress::decoder`, or `compress::Codec::of` for a document already in memory, and `compress::lzma` for a stream its container names as LZMA, which carries no magic |
 | Decompress a document held in memory, bounded, telling a stream the decoder refuses from one that decodes past the bound | `provision::compress::inflate` |
+| Read a small file of the host's: whole, or held to a bound? | Whole, where the kernel or root writes it: `std::fs::read`, or `host::mount_table` for the mount table. Held to a bound and refused past it, never cut, where a caller, a mirror or a sandbox can shape it: `Rooted::read` in a tree, and `provision::read_within` for any other reader. The network stack's view of the host's own networks is the one exception: it cuts the kernel's route and address files at a bound, and `netstack::own`'s `MAX_FILE_BYTES` says why |
 | Read a reader to its end, held to a bound and refused past it rather than cut | `provision::read_within`, which leaves the refusal's words to its caller |
 | Fill a buffer from a reader, short only at the end of its input | `provision::compress::read_fully` |
 | Which standard stream did a provisioner's in-sandbox output come from? | `provision::Stream` |
@@ -690,7 +691,6 @@ report name a package and its version bare.
 | Which ids does the kernel report an owner as to a namespace whose map does not hold it? | `host::overflow_ids` |
 | Stop a provisioning run on `SIGINT`, removing what it staged | `provision::Interrupt`, which an observer answers `ProvisionObserver::cancelled` from |
 | Which cgroup limit does `NAME=VALUE` spell? | `CgroupLimit`'s `FromStr`, whose names are the keys of a profile's `[cgroup]` table |
-| Read this process's mount table | `host::MountEntry::parse`, one line of the kernel's `mountinfo` at a time |
 | Where does a mount table mount the cgroup v2 hierarchy? | `host::cgroup2_mounts`, over `host::MountEntry::parse` |
 | Can a restriction's command write its cgroup's files or start a process in another cgroup? | `restrict::ensure_cgroup_held`, which names the `CgroupReach` left open |
 | Can the shadow helpers establish a range map on this host at all, and where are they? | `host::shadow_helpers`, which `SubidMapper` and `host::range_map_blocker` both ask, and whose paths `SubidMapper` runs |

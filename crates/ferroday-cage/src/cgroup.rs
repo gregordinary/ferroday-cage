@@ -1409,11 +1409,12 @@ fn open_write(dir: &OwnedFd, file: &str) -> Result<OwnedFd, Errno> {
     )
 }
 
-/// The most a file of a cgroup's interface is read to: `cpu.stat`,
-/// `memory.events` and `pids.events` are a few hundred bytes.
-const MAX_INTERFACE_FILE: u64 = 64 << 10;
-
 /// Reads a file of a cgroup's interface whole.
+///
+/// The files are the kernel's, and are read whole as a kernel file is:
+/// `cpu.stat`, `memory.events` and `pids.events` are a few hundred bytes, and
+/// `cgroup.procs`, which grows with what runs in the cgroup, is asked only
+/// whether it is empty.
 fn read_text(dir: &OwnedFd, file: &str) -> Result<String, Errno> {
     use std::io::Read;
 
@@ -1425,7 +1426,6 @@ fn read_text(dir: &OwnedFd, file: &str) -> Result<String, Errno> {
     )?;
     let mut text = String::new();
     std::fs::File::from(fd)
-        .take(MAX_INTERFACE_FILE)
         .read_to_string(&mut text)
         .map_err(|err| Errno::from_io_error(&err).unwrap_or(Errno::IO))?;
     Ok(text)
