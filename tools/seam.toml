@@ -306,7 +306,7 @@ cost = "share"
 why = "What that callback answers."
 
 [[reach]]
-item = "provision::extract::overlay_tree"
+item = "provision::extract::overlay::overlay_tree"
 code = 3
 cost = "share"
 why = "A configure wave's tree laid over a root, by the same rules as an extraction."
@@ -629,8 +629,13 @@ code = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/extract.rs"
-code = 13
-tests = 9
+code = 7
+tests = 8
+
+[[gate]]
+path = "crates/ferroday-cage/src/provision/extract/overlay.rs"
+code = 3
+tests = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/fuzzing.rs"
