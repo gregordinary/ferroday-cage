@@ -336,6 +336,12 @@ impl CageBuilder {
         self.hardening.seccomp()
     }
 
+    /// Whether the seccomp policy's refusals are reported to the caller; see
+    /// [`seccomp_reports`](Self::seccomp_reports). Off by default.
+    pub fn get_seccomp_reports(&self) -> bool {
+        self.hardening.seccomp_reports()
+    }
+
     /// The capabilities the command keeps, or `None` where the capability sets
     /// are left as the identity switch leaves them, which is the default.
     ///

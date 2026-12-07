@@ -221,6 +221,11 @@ impl Request {
         self.seccomp.as_ref()
     }
 
+    /// Whether the seccomp policy's refusals are reported.
+    pub(crate) fn seccomp_reports(&self) -> bool {
+        self.seccomp_reports
+    }
+
     /// The capabilities kept: `None` leaves the capability sets untouched, and
     /// an empty list drops every capability.
     pub(crate) fn kept_capabilities(&self) -> Option<&[Capability]> {

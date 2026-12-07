@@ -2921,6 +2921,7 @@ pub fn ferroday_cage::CageBuilder::get_landlock_net(&self) -> impl core::iter::t
 pub fn ferroday_cage::CageBuilder::get_landlock_resolve_unix(&self) -> bool
 pub fn ferroday_cage::CageBuilder::get_landlock_scope(&self) -> impl core::iter::traits::iterator::Iterator<Item = ferroday_cage::LandlockScope>
 pub fn ferroday_cage::CageBuilder::get_seccomp(&self) -> core::option::Option<&ferroday_cage::SeccompPolicy>
+pub fn ferroday_cage::CageBuilder::get_seccomp_reports(&self) -> bool
 pub fn ferroday_cage::CageBuilder::keep_capabilities<I>(self, I) -> Self where I: core::iter::traits::collect::IntoIterator<Item = ferroday_cage::Capability>
 pub fn ferroday_cage::CageBuilder::landlock_fs(self, ferroday_cage::FsAccess, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::CageBuilder::landlock_net(self, ferroday_cage::NetAccess, u16) -> Self

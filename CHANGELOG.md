@@ -810,6 +810,7 @@ consumer upgrading can skip it.
   profile's condition uses. They refuse with the new `ParseSeccompArgLenError`
   and `SeccompCompareError`, whose variants say whether the name was unknown,
   `masked-eq` lacked a mask, or another comparison was given one.
+- `CageBuilder::get_seccomp_reports` reads back the `seccomp_reports` setting.
 
 ### Changed
 

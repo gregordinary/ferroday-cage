@@ -908,7 +908,7 @@ fn a_profiles_hardening_posture_reads_back_through_the_getters() {
     let profile = format!("{HARDENED_PROFILE}\n");
     let profile = profile.replacen(
         "[hardening]\n",
-        "[hardening]\nlandlock-scope = [\"abstract-unix-socket\", \"signal\"]\n",
+        "[hardening]\nlandlock-scope = [\"abstract-unix-socket\", \"signal\"]\nseccomp-reports = true\n",
         1,
     );
     let builder: CageBuilder = toml::from_str(&profile).expect("the profile loads");
@@ -941,6 +941,7 @@ fn a_profiles_hardening_posture_reads_back_through_the_getters() {
         builder.get_seccomp(),
         Some(SeccompPolicy::Rules(_))
     ));
+    assert!(builder.get_seccomp_reports());
     assert_eq!(
         builder.get_keep_capabilities(),
         Some(&[Capability::NetBindService, Capability::SysChroot][..]),
@@ -952,6 +953,7 @@ fn a_profiles_hardening_posture_reads_back_through_the_getters() {
     assert_eq!(plain.get_landlock_net().count(), 0);
     assert_eq!(plain.get_landlock_scope().count(), 0);
     assert!(plain.get_seccomp().is_none());
+    assert!(!plain.get_seccomp_reports());
     assert_eq!(plain.get_keep_capabilities(), None);
     // Dropping every capability reads back as keeping none.
     assert_eq!(
