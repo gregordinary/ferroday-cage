@@ -22,7 +22,7 @@ use ferroday_cage::{
     Cage, CageBuilder, Error, ErrorChain, NetStack, NetStackBuilder, Network, Overlay,
 };
 
-use crate::args::{CapsChoice, Joining, Options, compose_seccomp};
+use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp};
 use crate::events::{EndReason, Event};
 use crate::exit::{Diagnostic, Failure, fail, finish, usage_error};
 use crate::profile::{Profile, ProfileFormat, load_profile};
@@ -457,7 +457,7 @@ impl Launch {
             streams,
             terminal: options.terminal,
             timeout: options.timeout,
-            kill_after: options.kill_after,
+            kill_after: options.kill_after.unwrap_or(KILL_AFTER),
             publications,
             forwards: options.forwards,
         })

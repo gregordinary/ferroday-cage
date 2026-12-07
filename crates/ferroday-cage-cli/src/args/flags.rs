@@ -1770,8 +1770,7 @@ pub(super) const FLAGS: &[Flag] = &[
         restriction: true,
         modes: &[Mode::Launch, Mode::Exec],
         take: Take::One(|options, flag, value| {
-            options.kill_after = parse_seconds(flag, &value)?;
-            options.kill_after_given = true;
+            options.kill_after = Some(parse_seconds(flag, &value)?);
             Ok(())
         }),
         ..Flag::DEFAULTS

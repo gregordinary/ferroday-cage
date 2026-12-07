@@ -10,7 +10,7 @@ use super::resolved::{Around, print_resolved_inputs};
 use super::start::{
     RESTRICTION_STREAMS, judge_streams, route_streams, start, supervise, wait_with_deadline,
 };
-use crate::args::{Joining, Options, compose_seccomp};
+use crate::args::{Joining, KILL_AFTER, Options, compose_seccomp};
 use crate::exit::{Failure, conclude, fail, finish, usage_error};
 use crate::terminal;
 
@@ -20,6 +20,7 @@ pub(super) fn run_restricted(mut options: Options) -> ExitCode {
     if let Err(code) = withhold_from_restricted_command() {
         return code;
     }
+    let kill_after = options.kill_after.unwrap_or(KILL_AFTER);
     let builder = match restriction_builder(&mut options) {
         Ok(builder) => builder,
         Err(message) => return usage_error(format_args!("{message}")),
@@ -36,7 +37,7 @@ pub(super) fn run_restricted(mut options: Options) -> ExitCode {
         let around = Around {
             terminal: options.terminal,
             timeout: options.timeout,
-            kill_after: options.kill_after,
+            kill_after,
             relayed,
             forwards: &[],
             stack: None,
@@ -61,7 +62,7 @@ pub(super) fn run_restricted(mut options: Options) -> ExitCode {
         };
         return conclude(
             supervise(running, |running| {
-                terminal::relay(running, pty, signals, options.timeout, options.kill_after)
+                terminal::relay(running, pty, signals, options.timeout, kill_after)
             })
             .map_err(Failure::from),
         );
@@ -77,7 +78,7 @@ pub(super) fn run_restricted(mut options: Options) -> ExitCode {
     };
     let outcome = start(builder, Restriction::spawn).and_then(|running| {
         Ok(supervise(running, |running| {
-            wait_with_deadline(running, options.timeout, options.kill_after)
+            wait_with_deadline(running, options.timeout, kill_after)
         })?)
     });
     finish(relay, outcome)
@@ -181,7 +182,7 @@ mod tests {
                 "--json" => options.json,
                 "--events" => options.events.is_some(),
                 "--timeout" => options.timeout.is_some(),
-                "--kill-after" => options.kill_after == Duration::from_secs(1),
+                "--kill-after" => options.kill_after == Some(Duration::from_secs(1)),
                 // Given beside the roster it needs, so held to that rather
                 // than to nothing.
                 "--seccomp-relax" => with != built(&["--seccomp", "curated"]).0,

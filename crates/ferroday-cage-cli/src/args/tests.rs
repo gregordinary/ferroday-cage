@@ -1556,6 +1556,22 @@ fn an_empty_overlay_lower_is_refused_by_every_mode_that_takes_one() {
 }
 
 #[test]
+fn the_grace_a_launch_defaults_to_is_the_one_its_help_states() {
+    // The help is text, so the number in it is stated twice; this holds the
+    // two together.
+    let flag = FLAGS
+        .iter()
+        .find(|flag| flag.long == "--kill-after")
+        .expect("--kill-after is in the table");
+    let stated = format!("(default {})", KILL_AFTER.as_secs());
+    assert!(
+        flag.help.concat().contains(&stated),
+        "{:?} does not say {stated}",
+        flag.help,
+    );
+}
+
+#[test]
 fn seconds_parse() {
     let parsed = parse_seconds("--timeout", OsStr::new("1.5")).unwrap();
     assert_eq!(parsed, Duration::from_millis(1500));
@@ -1988,7 +2004,7 @@ fn a_session_takes_no_command_and_no_setting_of_one() {
     );
     assert_eq!(
         options.kill_after,
-        Duration::from_secs(3),
+        Some(Duration::from_secs(3)),
         "a session's grace stands alone, without --timeout"
     );
 

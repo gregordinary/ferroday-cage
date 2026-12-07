@@ -168,6 +168,7 @@ pub(crate) struct ProcessArgs {
 
 /// Everything a `Run` invocation configures. Toggles are three-state:
 /// `None` leaves the profile's (or library's) value in place.
+#[derive(Default)]
 pub(crate) struct Options {
     pub(crate) profile: Option<PathBuf>,
     /// Whether the profile is loaded under the restricted policy
@@ -245,10 +246,9 @@ pub(crate) struct Options {
     /// Whether to allocate a pseudoterminal for the sandbox and relay it.
     pub(crate) terminal: bool,
     pub(crate) timeout: Option<Duration>,
-    pub(crate) kill_after: Duration,
-    /// Whether `--kill-after` was given explicitly, to reject it without a
-    /// `--timeout` to hang the grace period on.
-    kill_after_given: bool,
+    /// `--kill-after`, where given: the grace between terminate and kill,
+    /// which is [`KILL_AFTER`] where it is not.
+    pub(crate) kill_after: Option<Duration>,
     pub(crate) network: Option<Network>,
     pub(crate) pid_namespace: Option<bool>,
     pub(crate) mount_proc: Option<bool>,
@@ -318,6 +318,10 @@ pub(crate) enum CapsChoice {
     /// Keep only these, dropping the rest.
     Keep(Vec<Capability>),
 }
+
+/// The grace between terminate and kill where `--kill-after` gives none, as
+/// its help states it.
+pub(crate) const KILL_AFTER: Duration = Duration::from_secs(10);
 
 /// The mode an invocation selects, and where the command begins.
 ///
@@ -448,116 +452,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
     // loop took as a flag is a flag here.
     let mut applied: Vec<&'static Flag> = Vec::new();
 
-    let mut options = Options {
-        profile: None,
-        profile_restricted: false,
-        rootfs: None,
-        empty_rootfs: false,
-        host_rootfs: false,
-        reveal: Vec::new(),
-        provision_tar: None,
-        provision_debian: None,
-        debian_arch: None,
-        debian_mirror: None,
-        debian_components: Vec::new(),
-        debian_include: Vec::new(),
-        debian_exclude: Vec::new(),
-        debian_plan: None,
-        debian_pin: None,
-        debian_extract_only: false,
-        debian_cache: None,
-        debian_keyring: None,
-        debian_mirror_fallback: Vec::new(),
-        debian_snapshot_fallback: Vec::new(),
-        debian_base_priority: None,
-        debian_trust_unsigned: false,
-        debian_allow_stale_release: false,
-        debian_pre_configure_overlay: None,
-        debian_source_date_epoch: None,
-        debian_identity_map: None,
-        debian_repositories: Vec::new(),
-        provision_alpine: None,
-        alpine_arch: None,
-        alpine_mirror: None,
-        alpine_components: Vec::new(),
-        alpine_include: Vec::new(),
-        alpine_exclude: Vec::new(),
-        alpine_plan: None,
-        alpine_pin: None,
-        alpine_extract_only: false,
-        alpine_cache: None,
-        alpine_keys: None,
-        alpine_mirror_fallback: Vec::new(),
-        provision_gentoo: None,
-        gentoo_variant: None,
-        gentoo_binhost: None,
-        gentoo_install: Vec::new(),
-        gentoo_prefer_use: Vec::new(),
-        gentoo_plan: None,
-        gentoo_build_id: None,
-        gentoo_mirror: None,
-        gentoo_mirror_fallback: Vec::new(),
-        gentoo_cache: None,
-        gentoo_max_pointer_age: None,
-        alpine_pre_configure_overlay: None,
-        alpine_identity_map: None,
-        alpine_source_date_epoch: None,
-        alpine_repositories: Vec::new(),
-        process: ProcessArgs::default(),
-        path_lookup: None,
-        mounts: Vec::new(),
-        overlay_lowers: Vec::new(),
-        overlay_upper: None,
-        overlay_work: None,
-        identity_map: None,
-        run_as: None,
-        present_as: None,
-        hostname: None,
-        terminal: false,
-        timeout: None,
-        kill_after: Duration::from_secs(10),
-        kill_after_given: false,
-        network: None,
-        pid_namespace: None,
-        mount_proc: None,
-        mount_dev: None,
-        mount_tmp: None,
-        resolv_conf: None,
-        nameservers: Vec::new(),
-        managed_mounts: None,
-        mount_filter: None,
-        seccomp: None,
-        seccomp_curated: false,
-        seccomp_allow: Vec::new(),
-        seccomp_deny: Vec::new(),
-        seccomp_allow_rules: Vec::new(),
-        seccomp_deny_rules: Vec::new(),
-        seccomp_errno: Vec::new(),
-        seccomp_relax: Vec::new(),
-        caps: None,
-        restrict: false,
-        print_resolved: false,
-        json: false,
-        events: None,
-        serve: None,
-        serve_until_closed: None,
-        netstack: false,
-        netstack_cidr: None,
-        netstack_cidr6: None,
-        netstack_ipv4: None,
-        netstack_ipv6: None,
-        netstack_interface: None,
-        netstack_mtu: None,
-        netstack_host_loopback: None,
-        netstack_nameserver: None,
-        netstack_upstream: None,
-        netstack_host_ports: Vec::new(),
-        netstack_publish: Vec::new(),
-        netstack_allow: Vec::new(),
-        netstack_deny: Vec::new(),
-        netstack_log: false,
-        forwards: Vec::new(),
-    };
+    let mut options = Options::default();
 
     while let Some(arg) = args.next() {
         if arg == "-h" || arg == "--help" {
@@ -603,7 +498,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
     // --timeout; without a timeout it has nothing to hang on and would be
     // silently ignored. A session's end is such a termination too, so a
     // session takes it alone.
-    if options.kill_after_given && options.timeout.is_none() && options.serve.is_none() {
+    if options.kill_after.is_some() && options.timeout.is_none() && options.serve.is_none() {
         return Err("--kill-after requires --timeout or --serve".to_string());
     }
 
