@@ -210,7 +210,7 @@ impl ExecParams {
         }
         let seconds = |name: &str, seconds: Option<f64>| {
             seconds
-                .map(|seconds| crate::duration_of_seconds(name, seconds))
+                .map(|seconds| crate::args::duration_of_seconds(name, seconds))
                 .transpose()
                 .map_err(|message| Refusal::new("invalid-params", message))
         };
