@@ -1610,8 +1610,12 @@ mod tests {
         let tree = worktree("posture");
         for empty_root in [false, true] {
             for cgroup in [None, Some(Path::new("/sys/fs/cgroup/agent"))] {
-                let mut config = parse_run(&["git", "status"]);
-                config.empty_root = empty_root;
+                let line: &[&str] = if empty_root {
+                    &["--empty-root", "git", "status"]
+                } else {
+                    &["git", "status"]
+                };
+                let config = parse_run(line);
                 let built = posture(
                     &config.posture(),
                     &tree,
