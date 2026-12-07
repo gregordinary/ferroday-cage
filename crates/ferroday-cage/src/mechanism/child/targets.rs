@@ -19,11 +19,9 @@ use rustix::thread;
 
 use super::super::frame;
 use super::super::protocol::report_created;
+use super::profile::{Target, is_directory, open_target};
 use super::stack::fd_path;
-use super::{
-    Target, attach, attach_tree, empty_tmpfs, is_directory, open_in_root, open_in_root_with,
-    open_target,
-};
+use super::{attach, attach_tree, empty_tmpfs, open_in_root, open_in_root_with};
 use crate::error::SetupStep;
 
 /// Creates one mount-target directory at exactly `mode`, leaving an existing
