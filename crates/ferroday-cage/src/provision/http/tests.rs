@@ -331,6 +331,25 @@ fn one_fetch_shares_one_deadline_with_the_redirects_it_follows() {
 }
 
 #[test]
+fn a_reused_connection_is_held_to_its_own_fetchs_deadline() {
+    // A held connection carries the deadline of the fetch that opened it.
+    // The next fetch down it is held to its own, so a second fetch that
+    // starts after the first fetch's deadline has passed still answers.
+    const CEILING: Duration = Duration::from_secs(1);
+    let served = Serving::new(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst".to_vec());
+    let mut fetcher = HttpFetch::new().request_timeout(Some(CEILING));
+    fetch_repeatedly(&mut fetcher, &served.url, 1, b"first");
+    std::thread::sleep(CEILING + CEILING / 5);
+    fetch_repeatedly(&mut fetcher, &served.url, 1, b"first");
+    assert_eq!(
+        served.connections(),
+        1,
+        "the second fetch reused the connection"
+    );
+    drop(fetcher);
+}
+
+#[test]
 fn a_zero_timeout_is_no_timeout() {
     // `std` refuses a zero socket timeout, so taken as written it failed
     // every connection, on every mirror in turn.
@@ -999,6 +1018,41 @@ fn a_peer_that_only_ever_sends_interim_responses_is_refused() {
         "{err}, expected the interim-response refusal"
     );
     assert!(err.is_failover(), "{err}");
+    served.join().expect("the server thread ends");
+}
+
+#[test]
+fn as_many_interim_responses_as_the_bound_are_read_past_and_no_more() {
+    // The bound is a count of interim responses before the final one: that
+    // many are read past, and one more is the refusal.
+    let answer = |interim: u32| {
+        let mut response = Vec::new();
+        for _ in 0..interim {
+            response.extend_from_slice(b"HTTP/1.1 103 Early Hints\r\n\r\n");
+        }
+        response.extend_from_slice(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+        );
+        response
+    };
+    let (url, served) = serving(1, answer(MAX_INTERIM_RESPONSES));
+    let mut out = Vec::new();
+    HttpFetch::new()
+        .fetch(&FetchRequest::new(&url), &mut out)
+        .expect("the bound's worth of interim responses is read past");
+    assert_eq!(out, b"ok");
+    served.join().expect("the server thread ends");
+
+    let (url, served) = serving(1, answer(MAX_INTERIM_RESPONSES + 1));
+    let err = HttpFetch::new()
+        .fetch(&FetchRequest::new(&url), &mut Vec::new())
+        .expect_err("one past the bound is refused");
+    assert!(
+        ErrorChain::new(&err).to_string().contains(&format!(
+            "more than {MAX_INTERIM_RESPONSES} interim responses"
+        )),
+        "{err}"
+    );
     served.join().expect("the server thread ends");
 }
 
