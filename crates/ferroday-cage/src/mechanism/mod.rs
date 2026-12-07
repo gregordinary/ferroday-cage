@@ -1,13 +1,26 @@
 //! The sandbox launch mechanism: fork, the launch-stage pipes, and the
 //! supervisor plumbing.
 //!
-//! This module is one of the crate's homes of `unsafe`. The unsafe
-//! surface here is the process-creation and exec boundary — `fork`,
-//! `unshare_unsafe`, `execve`, the signal-state calls, and the descriptor
-//! sweep — and the two socket options and the pidfd request that name a unix
-//! socket's peer process ([`peer`]), each with its invariant documented at the
-//! call site, and
-//! everything after the fork runs in a child process under the constraints
+//! This module is one of the crate's homes of `unsafe`. Its surface is the
+//! calls whose soundness rests on the caller, each with its invariant
+//! documented at the call site, in six kinds:
+//!
+//! - process creation and exec: `fork` and `clone`, `unshare`, `execve`, and
+//!   the exit calls;
+//! - signal state: the handlers, the signal mask, a signal descriptor, and
+//!   `kill` and `tkill`;
+//! - descriptors: the sweep and the closes after a fork, and taking ownership
+//!   of a descriptor a call returned;
+//! - hardening: Landlock's three syscalls, the seccomp install, and the
+//!   notification listener's size query and `ioctl`s;
+//! - calls rustix does not wrap: `keyctl`, `mount_setattr`, `getrusage`, the
+//!   two socket options that name a unix socket's peer process and the pidfd
+//!   request for its user namespace ([`sys`]), and the interface-flag `ioctl`s
+//!   that bring a namespace's loopback up;
+//! - one unchecked conversion: a C string formatted into a fixed buffer that
+//!   holds its terminator.
+//!
+//! Everything after the fork runs in a child process under the constraints
 //! documented in [`child`].
 //! Every syscall the stages make themselves is issued with inline assembly,
 //! through rustix's `linux_raw` backend or, for the calls rustix keeps to its
