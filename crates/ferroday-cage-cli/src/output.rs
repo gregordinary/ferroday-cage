@@ -312,7 +312,7 @@ pub fn print_json(subject: &str, document: &impl serde::Serialize) -> ExitCode {
             line.push(b'\n');
             print_stdout(subject, |out| out.write_all(&line))
         }
-        Err(error) => crate::fail(format!("cannot render {subject} as JSON: {error}")),
+        Err(error) => crate::exit::fail(format!("cannot render {subject} as JSON: {error}")),
     }
 }
 
@@ -329,7 +329,7 @@ pub fn stdout_status(subject: &str, written: io::Result<()>) -> u8 {
                 "fcage: cannot write {subject}: {}",
                 ErrorChain::new(&error)
             ));
-            crate::FAILED
+            crate::exit::FAILED
         }
     }
 }

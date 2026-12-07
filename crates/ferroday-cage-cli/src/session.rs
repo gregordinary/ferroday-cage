@@ -929,7 +929,7 @@ impl<'a> Session<'a> {
             Ok(None) => return,
             Ok(Some(status)) => {
                 let status = flight.escalation.outcome(status);
-                let code = status.map_or(crate::TIMED_OUT, |status| status.shell_code());
+                let code = status.map_or(crate::exit::TIMED_OUT, |status| status.shell_code());
                 let exited = events::Exited::of(status, flight.running.usage().as_ref(), code);
                 result(
                     &flight.id,

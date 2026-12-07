@@ -39,10 +39,10 @@ use rustix::process::Signal;
 use serde_json::{Map, Value, json};
 
 use crate::events::Fault;
+use crate::exit::{Diagnostic, FAILED, Failure, fail};
 use crate::output;
 use crate::session::{self, Disposition, ExecParams, Framed, Reader};
 use crate::streams::{self, StreamRelay};
-use crate::{Diagnostic, FAILED, Failure, fail};
 
 /// The signals the client forwards to the command.
 const FORWARDED: [Signal; 4] = [Signal::INT, Signal::TERM, Signal::HUP, Signal::QUIT];
@@ -101,7 +101,7 @@ pub fn run(call: Call) -> ExitCode {
     drop(stream);
     let undelivered = relay.finish();
     let code = conclude(answer);
-    crate::undelivered_code(&undelivered).unwrap_or(code)
+    crate::exit::undelivered_code(&undelivered).unwrap_or(code)
 }
 
 /// Connects to the session's socket at `path`, through a descriptor of its

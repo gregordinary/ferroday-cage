@@ -1,4 +1,5 @@
 use super::*;
+use crate::exit::FAILED;
 
 /// Parses an argument list given as string slices.
 fn parse_args(args: &[&str]) -> Result<Invocation, String> {

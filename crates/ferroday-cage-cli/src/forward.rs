@@ -106,7 +106,7 @@ use rustix::net::{
 };
 use rustix::pipe::{self, PipeFlags};
 
-use crate::Failure;
+use crate::exit::Failure;
 use crate::output::Reporter;
 
 /// The most connections one forward holds at once, counting those whose

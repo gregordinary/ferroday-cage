@@ -45,6 +45,7 @@
 
 mod client;
 mod events;
+mod exit;
 mod forward;
 mod listing;
 mod netstack;
@@ -68,103 +69,21 @@ use ferroday_cage::provision::gentoo::Gentoo;
 use ferroday_cage::provision::{
     ChangeSet, Interrupt, Protected, Provision, ProvisionError, Provisioned, Tarball,
 };
-use ferroday_cage::relay::{Escalation, RelayError, Signals};
+use ferroday_cage::relay::{Escalation, Signals};
 use ferroday_cage::{
     Bind, Cage, CageBuilder, Capability, CgroupLimit, DestinationRule, Error, ErrorChain,
     ExitStatus, FsAccess, Hide, IdRange, Identity, IdentityMap, LandlockScope, Limit, Mount,
     NetAccess, NetStack, NetStackBuilder, NetStackError, NetStackHandle, Network, Overlay,
     OverlayMount, Pending, PresentedIdentity, RawMount, ReadOnly, ResolvedCgroup, ResolvedInputs,
-    Resource, ResourceUsage, RestrictedProfile, Restriction, RestrictionBuilder, Running,
-    SeccompArg, SeccompArgLen, SeccompCompare, SeccompPolicy, SeccompRules, Stdio, Symlink,
+    Resource, RestrictedProfile, Restriction, RestrictionBuilder, Running, SeccompArg,
+    SeccompArgLen, SeccompCompare, SeccompPolicy, SeccompRules, Stdio, Symlink,
 };
 use serde::Deserialize as _;
 
-use crate::events::{EndReason, Event, Fault};
-
-/// The exit code of a command line `fcage` cannot understand.
-const USAGE: u8 = 2;
-
-/// `timeout(1)`'s exit code for an expired `--timeout`, whatever became of the
-/// command afterwards.
-const TIMED_OUT: u8 = 124;
-
-/// The exit code of a failure of `fcage`'s own: a sandbox it could not build or
-/// launch, a root filesystem it could not provision, a stream it refused or
-/// could not relay.
-///
-/// [`Error::shell_code`] answers 125 for every launch failure but the exec
-/// step's. This is the same code for the failures that are not an [`Error`], so
-/// a script reads one code for "`fcage` failed" whatever part of it failed.
-const FAILED: u8 = 125;
-
-/// Reports a failure of `fcage`'s own, and returns [`FAILED`].
-fn fail(diagnostic: impl Into<Diagnostic>) -> ExitCode {
-    fail_with(diagnostic, FAILED)
-}
-
-/// Reports a failure after which `fcage` exits `code`, and returns `code`: a
-/// line on standard error, or a `failed` event on the run's event stream.
-fn fail_with(diagnostic: impl Into<Diagnostic>, code: u8) -> ExitCode {
-    output::report_event(&Event::failed(diagnostic.into().0, code));
-    ExitCode::from(code)
-}
-
-/// What [`fail`] reports: a message of `fcage`'s own, or an error rendered with
-/// every cause beneath it, and what the event stream names of it.
-///
-/// The library's errors, and the OS errors `fcage` meets on its own, keep their
-/// causes out of their messages and return them from `source()`. Printing one
-/// with `{}` would therefore drop the OS error underneath it, so each converts
-/// through [`Fault::of`], which renders it through [`ErrorChain`] and names the
-/// errno beneath it. The conversions name each error type rather than covering
-/// every type at once, so an error type without one is refused as an argument
-/// to [`fail`] at compile time, rather than accepted as a message that has lost
-/// its cause.
-struct Diagnostic(Fault);
-
-impl From<String> for Diagnostic {
-    fn from(message: String) -> Diagnostic {
-        Diagnostic(Fault::plain("fcage", message))
-    }
-}
-
-impl From<std::fmt::Arguments<'_>> for Diagnostic {
-    fn from(message: std::fmt::Arguments<'_>) -> Diagnostic {
-        Diagnostic(Fault::plain("fcage", message.to_string()))
-    }
-}
-
-impl From<Error> for Diagnostic {
-    /// The library's failure, by the variant, the step and the errno the
-    /// event stream names it with.
-    fn from(error: Error) -> Diagnostic {
-        Diagnostic(Fault::of_cage(&error))
-    }
-}
-
-/// Declares the conversion of each error type `fcage` reports into a
-/// [`Diagnostic`], with the name the event stream gives its failures.
-macro_rules! diagnostic_from_errors {
-    ($($error:ty => $kind:literal),+ $(,)?) => {
-        $(
-            impl From<$error> for Diagnostic {
-                fn from(error: $error) -> Diagnostic {
-                    Diagnostic(Fault::of($kind, &error))
-                }
-            }
-        )+
-    };
-}
-
-diagnostic_from_errors!(
-    ferroday_cage::NetStackError => "netstack",
-    ferroday_cage::provision::ProvisionError => "provision",
-    ferroday_cage::provision::alpine::AlpineError => "provision",
-    ferroday_cage::provision::debian::DebianError => "provision",
-    ferroday_cage::provision::gentoo::GentooError => "provision",
-    RelayError => "relay",
-    streams::StartError => "relay",
-);
+use crate::events::{EndReason, Event};
+use crate::exit::{
+    Diagnostic, Ended, Failure, USAGE, conclude, fail, finish, settle, settled_code, usage_error,
+};
 
 /// What follows a flag's name on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -6520,6 +6439,8 @@ fn run(options: Options) -> ExitCode {
 /// run says everything of its own there. A stream that cannot be opened is
 /// said on standard error, as nothing else is, and ends the run with
 /// [`FAILED`].
+///
+/// [`FAILED`]: crate::exit::FAILED
 fn open_event_stream(path: Option<&Path>) -> Result<(), ExitCode> {
     let Some(path) = path else {
         return Ok(());
@@ -6550,6 +6471,8 @@ struct Serving {
 impl Serving {
     /// Opens `until_closed` and binds the socket at `path`, refusing what
     /// either refuses with [`FAILED`].
+    ///
+    /// [`FAILED`]: crate::exit::FAILED
     fn place(path: &Path, until_closed: Option<&Path>) -> Result<Serving, ExitCode> {
         let until_closed = until_closed
             .map(|input| {
@@ -7296,23 +7219,6 @@ fn passed_term(base_env: bool, named: bool, host: Option<OsString>) -> Option<Os
     host.filter(|_| base_env && !named)
 }
 
-/// Reports a usage error found once a launch's inputs are read, such as a
-/// profile that contradicts a flag, and returns [`USAGE`].
-///
-/// On an event stream it is one `failed` event, without the pointer to the
-/// help a person reads on standard error.
-fn usage_error(message: std::fmt::Arguments<'_>) -> ExitCode {
-    if output::has_events() {
-        return fail_with(
-            Diagnostic(Fault::plain("usage", message.to_string())),
-            USAGE,
-        );
-    }
-    output::report(format_args!("fcage: {message}"));
-    output::report(format_args!("Try 'fcage --help' for usage."));
-    ExitCode::from(USAGE)
-}
-
 /// A launch builder's three standard-stream settings, in stream order: the
 /// getter that reads each and the setter that replaces it.
 ///
@@ -7356,6 +7262,8 @@ const RESTRICTION_STREAMS: StreamSettings<RestrictionBuilder> = StreamSettings {
 /// asked rather than the flags, so a profile's stream settings count exactly as
 /// `--stdin` does. A refused stream is reported here and ends the run with
 /// [`FAILED`] before anything is provisioned or launched.
+///
+/// [`FAILED`]: crate::exit::FAILED
 fn judge_streams<B>(
     builder: &B,
     streams: &StreamSettings<B>,
@@ -7374,6 +7282,8 @@ fn judge_streams<B>(
 /// Starts the relays a judgement calls for, and routes each relayed stream of
 /// `builder` through its relay. A relay that cannot start is reported here and
 /// ends the run with [`FAILED`] before anything is launched.
+///
+/// [`FAILED`]: crate::exit::FAILED
 fn route_streams<B>(
     builder: B,
     judged: streams::Judged,
@@ -7387,55 +7297,6 @@ fn route_streams<B>(
         }
     }
     Ok((builder, relay))
-}
-
-/// Settles a run that relayed its streams: the relays first, then the outcome.
-fn finish(relay: streams::StreamRelay, outcome: Result<Ended, Failure>) -> ExitCode {
-    let undelivered = settle(relay);
-    settled_code(outcome, &undelivered)
-}
-
-/// Stops the stream relays, and returns each one that failed, with its
-/// failure.
-///
-/// Called before `fcage` says anything about how the run ended, so that its
-/// own words land after the command's last bytes in a relayed file.
-fn settle(relay: streams::StreamRelay) -> Vec<(&'static str, std::io::Error)> {
-    relay.finish()
-}
-
-/// Maps a settled run onto the process exit status, and says how it ended:
-/// the outcome first, and then each relay in `undelivered`, whose failure
-/// makes the status [`FAILED`] whatever the command's was.
-///
-/// A relay that failed lost output the command believed delivered, or could
-/// not return the input the command did not read, which is a failure of
-/// `fcage` rather than of the command. It is said after the outcome, so the
-/// last thing the run says is what decides its status.
-fn settled_code(
-    outcome: Result<Ended, Failure>,
-    undelivered: &[(&'static str, std::io::Error)],
-) -> ExitCode {
-    let code = conclude(outcome);
-    undelivered_code(undelivered).unwrap_or(code)
-}
-
-/// Says that each relay in `undelivered` failed, and answers [`FAILED`] where
-/// any did, the status a run whose relay failed exits with whatever its
-/// command's was.
-///
-/// Said after the outcome, so the last thing a run says is what decides its
-/// status. A launch and `fcage --exec` both settle their relays this way.
-fn undelivered_code(undelivered: &[(&'static str, std::io::Error)]) -> Option<ExitCode> {
-    if undelivered.is_empty() {
-        return None;
-    }
-    for (streams, error) in undelivered {
-        let mut fault = Fault::of("relay", error);
-        fault.message = format!("relaying the command's {streams}: {}", fault.message);
-        output::report_event(&Event::failed(fault, FAILED));
-    }
-    Some(ExitCode::from(FAILED))
 }
 
 /// Runs a sandbox on a pseudoterminal of its own and relays the caller's
@@ -7984,91 +7845,6 @@ fn wait_with_deadline(
         status: escalation.outcome(status),
         usage: running.usage(),
     })
-}
-
-/// Why a run ended with no status of the command's to report.
-enum Failure {
-    /// The library failed, and its error says which exit code that is.
-    Cage(Error),
-    /// A part of `fcage`'s own failed, such as the network stack or the
-    /// terminal relay's plumbing, which exits [`FAILED`].
-    Fcage(Diagnostic),
-    /// A reader of `fcage`'s own output went away before the run was done,
-    /// which ends it as a writer to a closed pipe ends.
-    ReaderGone,
-}
-
-impl From<Error> for Failure {
-    fn from(error: Error) -> Failure {
-        Failure::Cage(error)
-    }
-}
-
-impl From<RelayError> for Failure {
-    /// The sandbox failing under the terminal relay is the library's failure,
-    /// so a launch that fails the same way with and without a terminal exits
-    /// the same way. The relay's own plumbing failing is `fcage`'s.
-    ///
-    /// A relay whose write to the caller found no reader left has lost its
-    /// reader, which ends the run as any write of `fcage`'s to a closed pipe
-    /// does.
-    fn from(error: RelayError) -> Failure {
-        match error {
-            RelayError::Cage(error) => Failure::Cage(error),
-            RelayError::Io { source, .. } if source.kind() == std::io::ErrorKind::BrokenPipe => {
-                Failure::ReaderGone
-            }
-            other => Failure::Fcage(other.into()),
-        }
-    }
-}
-
-impl Failure {
-    /// Reports the failure and returns its exit code.
-    fn report(self) -> ExitCode {
-        match self {
-            Failure::Cage(error) => {
-                let code = error.shell_code();
-                fail_with(error, code)
-            }
-            Failure::Fcage(diagnostic) => fail(diagnostic),
-            // Standard error says nothing, since the reader that went may be
-            // its own. An event stream may still be read, and its reader is
-            // owed the run's last event.
-            Failure::ReaderGone => {
-                let code = output::broken_pipe();
-                if output::has_events() {
-                    let gone = "a reader of what the run writes went away before the run was done";
-                    return fail_with(Diagnostic(Fault::plain("reader-gone", gone.into())), code);
-                }
-                ExitCode::from(code)
-            }
-        }
-    }
-}
-
-/// How a launch's command ended, as `fcage` concludes it.
-struct Ended {
-    /// The command's status, or `None` where `--timeout` expired first,
-    /// whatever became of the command afterwards.
-    status: Option<ExitStatus>,
-    /// What the command and its descendants used, where anything was read.
-    usage: Option<ResourceUsage>,
-}
-
-/// Maps a run's outcome onto the process exit status, and says how the
-/// command ended on the run's event stream.
-fn conclude(outcome: Result<Ended, Failure>) -> ExitCode {
-    match outcome {
-        Ok(ended) => {
-            // The timeout(1) convention: 124 announces an expired timeout,
-            // whatever became of the command afterwards.
-            let code = ended.status.map_or(TIMED_OUT, |status| status.shell_code());
-            output::report_event(&Event::exited(ended.status, ended.usage.as_ref(), code));
-            ExitCode::from(code)
-        }
-        Err(failure) => failure.report(),
-    }
 }
 
 /// Reads the plan document a `--*-plan` or `--*-pin` flag names and parses it

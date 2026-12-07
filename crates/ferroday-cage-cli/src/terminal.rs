@@ -70,7 +70,7 @@ impl Drop for HeldSignals {
 
 /// Drives an interactive session to its end and returns how the command ended.
 ///
-/// An [`Ended`](crate::Ended) with no status means the timeout expired,
+/// An [`Ended`](crate::exit::Ended) with no status means the timeout expired,
 /// whatever became of the command afterwards — the same convention the
 /// non-terminal path follows, because both drive the same [`Escalation`].
 pub fn relay(
@@ -79,7 +79,7 @@ pub fn relay(
     signals: HeldSignals,
     timeout: Option<Duration>,
     kill_after: Duration,
-) -> Result<crate::Ended, RelayError> {
+) -> Result<crate::exit::Ended, RelayError> {
     let held = signals
         .0
         .as_ref()
@@ -103,7 +103,7 @@ pub fn relay(
         .raw(interactive)
         .escalation(Escalation::new(timeout, kill_after))
         .run(&mut running, &pty, held)?;
-    Ok(crate::Ended {
+    Ok(crate::exit::Ended {
         status,
         usage: running.usage(),
     })
