@@ -443,7 +443,7 @@ the caller holds, never through a link and only as a directory, and allocates \
 nothing given a `&CStr`, so a post-fork child calls it too."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/containment.rs"
+path = "crates/ferroday-cage/src/provision/containment/postfork.rs"
 count = 2
 why = """\
 The answer, and `open_child_dir_on_mount`, the form of it a removal opens a \
