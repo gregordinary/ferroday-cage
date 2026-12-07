@@ -937,6 +937,77 @@ mod tests {
         assert!(matches!(err, NetStackError::PrefixInvalid { .. }), "{err}");
     }
 
+    /// A network that is not an ordinary unicast range is refused with the
+    /// reason that says so, and the ranges either side of each refused block
+    /// are taken: for IPv4 the zero network, loopback, link-local and
+    /// multicast, and for IPv6 the unspecified network, multicast, and
+    /// link-local, `fe80::/10` to both of its ends.
+    #[test]
+    fn a_network_that_is_not_an_ordinary_unicast_range_is_refused() {
+        let v4 = |network: &str, prefix_len| {
+            NetStack::builder()
+                .ipv6(false)
+                .ipv4_cidr(network.parse().unwrap(), prefix_len)
+                .build()
+        };
+        let v6 = |network: &str, prefix_len| {
+            NetStack::builder()
+                .ipv4(false)
+                .ipv6_cidr(network.parse().unwrap(), prefix_len)
+                .build()
+        };
+        let refused = |built: Result<NetStack, NetStackError>, network: &str, prefix_len: u8| {
+            let err = built.expect_err(network);
+            assert!(
+                matches!(
+                    err,
+                    NetStackError::PrefixInvalid { reason, .. }
+                        if reason == "the network must be an ordinary unicast range"
+                ),
+                "{network}/{prefix_len}: {err}"
+            );
+        };
+        for (network, prefix_len) in [
+            ("0.0.0.0", 8),
+            ("0.1.0.0", 16),
+            ("127.0.0.0", 8),
+            ("127.255.255.0", 24),
+            ("169.254.0.0", 16),
+            ("224.0.0.0", 24),
+            ("239.255.255.0", 24),
+        ] {
+            refused(v4(network, prefix_len), network, prefix_len);
+        }
+        for (network, prefix_len) in [
+            ("1.0.0.0", 8),
+            ("126.255.255.0", 24),
+            ("128.0.0.0", 24),
+            ("169.253.0.0", 16),
+            ("169.255.0.0", 16),
+            ("223.255.255.0", 24),
+        ] {
+            v4(network, prefix_len).unwrap_or_else(|err| panic!("{network}/{prefix_len}: {err}"));
+        }
+        for (network, prefix_len) in [
+            ("::", 64),
+            ("ff00::", 64),
+            ("ff02::", 64),
+            ("fe80::", 10),
+            ("fe80::", 64),
+            ("febf:ffff::", 32),
+        ] {
+            refused(v6(network, prefix_len), network, prefix_len);
+        }
+        for (network, prefix_len) in [
+            ("fd00::", 64),
+            ("fe7f:ffff::", 32),
+            ("fec0::", 64),
+            ("feff:ffff::", 32),
+        ] {
+            v6(network, prefix_len).unwrap_or_else(|err| panic!("{network}/{prefix_len}: {err}"));
+        }
+    }
+
     #[test]
     fn the_mtu_floor_follows_the_enabled_protocols() {
         let err = NetStack::builder()
