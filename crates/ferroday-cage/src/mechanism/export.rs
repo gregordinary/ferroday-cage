@@ -926,6 +926,34 @@ mod tests {
         assert_eq!(ExportStep::from_wire(u32::MAX), None);
     }
 
+    /// An export child the map gate did not release is a spawn that failed,
+    /// with the gate's own error where it had one, before its report on the
+    /// stream is looked for; the delegate's refusal is its own error.
+    #[test]
+    fn a_child_the_gate_did_not_release_fails_by_how_the_gate_ended() {
+        use super::super::gate::Unreleased;
+
+        // The export child reports on the stream, so a record on the gate is
+        // no step it named.
+        let record = frame::encode_record(ExportStep::Unshare.wire(), Errno::PERM.raw_os_error());
+        assert!(matches!(
+            unreleased(Unreleased::EarlyRecord(record)),
+            StartError::Spawn(Errno::PROTO)
+        ));
+        assert!(matches!(
+            unreleased(Unreleased::ChildLost),
+            StartError::Spawn(Errno::PROTO)
+        ));
+        assert!(matches!(
+            unreleased(Unreleased::Io(Errno::CONNRESET)),
+            StartError::Spawn(Errno::CONNRESET)
+        ));
+        assert!(matches!(
+            unreleased(Unreleased::Map(IdMapError::unsatisfiable("refused"))),
+            StartError::Map(err) if err.to_string() == "refused"
+        ));
+    }
+
     /// A frame stream into a scratch file, which no reader has to drain.
     fn stream_into(dir: &std::path::Path) -> OwnedFd {
         fs::open(

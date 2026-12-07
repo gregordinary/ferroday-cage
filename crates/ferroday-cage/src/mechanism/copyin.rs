@@ -1329,6 +1329,49 @@ mod tests {
         assert_eq!(CopyStep::from_wire(frame::RECORD_DONE), None);
     }
 
+    /// A copy child the map gate did not release fails by how the gate ended:
+    /// at the step a record before ready names, at the wait for the map where
+    /// the child or the gate is lost, and with the delegate's own error where
+    /// it refused the map.
+    #[test]
+    fn a_child_the_gate_did_not_release_fails_by_how_the_gate_ended() {
+        use super::super::gate::Unreleased;
+
+        let early = |wire: u32, errno: i32| {
+            unreleased(Unreleased::EarlyRecord(frame::encode_record(wire, errno)))
+        };
+        assert!(matches!(
+            early(CopyStep::Unshare.wire(), Errno::PERM.raw_os_error()),
+            CopyFailure::Step { step: CopyStep::Unshare, errno, entry }
+                if errno == Errno::PERM.raw_os_error() && entry.is_empty()
+        ));
+        // A child sends no success record before ready, and a step this build
+        // does not carry is no step.
+        assert!(matches!(
+            early(frame::RECORD_DONE, 0),
+            CopyFailure::Malformed
+        ));
+        assert!(matches!(
+            early(CopyStep::past_the_last(), Errno::PERM.raw_os_error()),
+            CopyFailure::Malformed
+        ));
+
+        assert!(matches!(
+            unreleased(Unreleased::ChildLost),
+            CopyFailure::Step { step: CopyStep::AwaitMap, errno, entry }
+                if errno == Errno::PROTO.raw_os_error() && entry.is_empty()
+        ));
+        assert!(matches!(
+            unreleased(Unreleased::Io(Errno::CONNRESET)),
+            CopyFailure::Step { step: CopyStep::AwaitMap, errno, entry }
+                if errno == Errno::CONNRESET.raw_os_error() && entry.is_empty()
+        ));
+        assert!(matches!(
+            unreleased(Unreleased::Map(IdMapError::unsatisfiable("refused"))),
+            CopyFailure::Map(err) if err.to_string() == "refused"
+        ));
+    }
+
     /// A record naming no step at all is not read as a step: the success
     /// record decodes as success, and anything else as a malformed record.
     #[test]

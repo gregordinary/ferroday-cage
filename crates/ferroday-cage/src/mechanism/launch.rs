@@ -1111,6 +1111,79 @@ mod tests {
 
     use super::*;
 
+    /// A launch whose map gate did not release stage A fails with the step
+    /// stage A reported on the report pipe, where it left before reaching the
+    /// gate; with the supervisor lost where the pipe names no failure; with the
+    /// wait's error where the gate or the pipe failed; and with the delegate's
+    /// own error where it refused the map.
+    #[test]
+    fn a_stage_the_gate_did_not_release_fails_by_how_the_gate_ended() {
+        let ops = [String::from("the first op")];
+        let labels = Labels {
+            ops: &ops,
+            exec: "",
+            rlimits: &[],
+            cgroup_parent: None,
+            #[cfg(feature = "hardening")]
+            landlock: &[],
+        };
+        // A report pipe holding what `write` puts in it, closed behind it.
+        let pipe = |write: &dyn Fn(BorrowedFd<'_>)| {
+            let (read, written) = pipe::pipe_with(PipeFlags::CLOEXEC).expect("a pipe is made");
+            write(written.as_fd());
+            read
+        };
+        let failed = || {
+            pipe(&|fd| {
+                super::super::protocol::report(fd, crate::SetupStep::PlaceFile, Errno::IO, 1);
+            })
+        };
+        let record = [0u8; frame::RECORD_LEN];
+
+        // Stage A reports on the pipe, never on the gate, so a record there and
+        // a lost stage are read the same way.
+        for failure in [Unreleased::EarlyRecord(record), Unreleased::ChildLost] {
+            assert!(matches!(
+                unreleased(failure, &failed(), labels),
+                Error::Setup { step: crate::SetupStep::PlaceFile, source, detail }
+                    if source.raw_os_error() == Some(Errno::IO.raw_os_error())
+                        && detail.as_deref() == Some("the first op")
+            ));
+        }
+        assert!(matches!(
+            unreleased(Unreleased::ChildLost, &pipe(&|_| {}), labels),
+            Error::SupervisorLost
+        ));
+        let held = pipe(&|fd| super::super::protocol::report_held(fd));
+        assert!(matches!(
+            unreleased(Unreleased::ChildLost, &held, labels),
+            Error::SupervisorLost
+        ));
+        // A record this build never writes is a broken protocol.
+        let broken = pipe(&|fd| {
+            let _ = rustix::io::write(fd, &u32::MAX.to_le_bytes());
+        });
+        assert!(matches!(
+            unreleased(Unreleased::ChildLost, &broken, labels),
+            Error::Wait { source } if source.raw_os_error() == Some(Errno::PROTO.raw_os_error())
+        ));
+
+        assert!(matches!(
+            unreleased(Unreleased::Io(Errno::CONNRESET), &failed(), labels),
+            Error::Wait { source }
+                if source.raw_os_error() == Some(Errno::CONNRESET.raw_os_error())
+        ));
+        // The delegate's error supersedes what stage A reported.
+        assert!(matches!(
+            unreleased(
+                Unreleased::Map(crate::IdMapError::unsatisfiable("refused")),
+                &failed(),
+                labels,
+            ),
+            Error::IdentityMap(err) if err.to_string() == "refused"
+        ));
+    }
+
     #[test]
     fn a_directory_is_refused_on_every_stream_that_hands_one_over() {
         let dir = crate::scratch::Scratch::new("stream-directory");

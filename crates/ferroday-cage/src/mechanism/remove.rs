@@ -488,6 +488,51 @@ mod tests {
         ));
     }
 
+    /// A removal child the map gate did not release fails at the step a record
+    /// before ready names, at the spawn where the child or the gate is lost,
+    /// and with the delegate's own error where it refused the map.
+    #[test]
+    fn a_child_the_gate_did_not_release_fails_by_how_the_gate_ended() {
+        use super::super::gate::Unreleased;
+
+        let early = |wire: u32| {
+            unreleased(Unreleased::EarlyRecord(frame::encode_record(
+                wire,
+                Errno::PERM.raw_os_error(),
+            )))
+        };
+        assert!(matches!(
+            early(RemoveStep::Unshare.wire()),
+            RemoveFailure::Step { step: RemoveStep::Unshare, errno }
+                if errno == Errno::PERM.raw_os_error()
+        ));
+        // A child sends no success record before ready, and a step this build
+        // does not carry is no step.
+        assert!(matches!(
+            early(frame::RECORD_DONE),
+            RemoveFailure::Malformed
+        ));
+        assert!(matches!(
+            early(RemoveStep::past_the_last()),
+            RemoveFailure::Malformed
+        ));
+
+        assert!(matches!(
+            unreleased(Unreleased::ChildLost),
+            RemoveFailure::Step { step: RemoveStep::Spawn, errno }
+                if errno == Errno::PROTO.raw_os_error()
+        ));
+        assert!(matches!(
+            unreleased(Unreleased::Io(Errno::CONNRESET)),
+            RemoveFailure::Step { step: RemoveStep::Spawn, errno }
+                if errno == Errno::CONNRESET.raw_os_error()
+        ));
+        assert!(matches!(
+            unreleased(Unreleased::Map(IdMapError::unsatisfiable("refused"))),
+            RemoveFailure::Map(err) if err.to_string() == "refused"
+        ));
+    }
+
     /// A tree with directories nested several deep, each holding a file, and
     /// one of them at the top a writer can move.
     fn nested_tree(tree: &std::path::Path, depth: usize) {
