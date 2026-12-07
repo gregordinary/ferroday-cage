@@ -281,7 +281,7 @@ count = 1
 why = "Not a path: a `category/name-version` value's category."
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/netstack.rs"
+path = "crates/ferroday-cage/src/netstack/builder.rs"
 count = 1
 why = "Not a path: a profile's network in `address/length` form."
 
