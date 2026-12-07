@@ -365,6 +365,14 @@ test = true
 name = "session-sandbox"
 test = true
 
+# A harness for a transient overlay fault: it mounts an overlay over a root
+# filesystem the caller names and releases a storm of parallel first lookups,
+# over and over. It needs no feature. `test` runs its tests, which hold its
+# command line.
+[[example]]
+name = "overlay-race"
+test = true
+
 [dev-dependencies]
 # The workspace's shared test fixtures and harnesses: the root filesystem, the
 # scratch directories, the skip rule, the tar, `ar`, and repository builders,

@@ -340,3 +340,94 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// The command line this file documents, held to the parser.
+///
+/// A storm needs a root filesystem and a host that mounts an overlay, so these
+/// go as far as what a command line parses to.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parses `line` as a run of the harness.
+    fn parse_run(line: &[&str]) -> Options {
+        match Options::parse(line.iter().map(OsString::from)) {
+            Ok(Some(options)) => options,
+            Ok(None) => panic!("{line:?} asks for the help text"),
+            Err(message) => panic!("{line:?}: {message}"),
+        }
+    }
+
+    /// What `line` is refused with.
+    fn refusal(line: &[&str]) -> String {
+        match Options::parse(line.iter().map(OsString::from)) {
+            Err(message) => message,
+            Ok(_) => panic!("{line:?} parses"),
+        }
+    }
+
+    #[test]
+    fn the_documented_invocation_parses() {
+        // The usage's line, with every option it shows as optional left out.
+        let options = parse_run(&["--rootfs", "./alpine"]);
+        assert_eq!(options.rootfs, Path::new("./alpine"));
+        assert_eq!(options.trials, 2000);
+        assert_eq!(options.parallel, 32);
+        assert!(!options.warm, "a storm starts cold unless asked");
+
+        // And with each given, at the values the usage shows.
+        let options = parse_run(&[
+            "--rootfs",
+            "./alpine",
+            "--trials",
+            "2000",
+            "--parallel",
+            "32",
+            "--warm",
+        ]);
+        assert_eq!(options.trials, 2000);
+        assert_eq!(options.parallel, 32);
+        assert!(options.warm);
+
+        let options = parse_run(&["--trials", "5", "--parallel", "8", "--rootfs", "/r"]);
+        assert_eq!(options.rootfs, Path::new("/r"));
+        assert_eq!(options.trials, 5);
+        assert_eq!(options.parallel, 8);
+
+        for line in [&["--help"][..], &["-h"], &["--rootfs", "/r", "--help"]] {
+            assert!(
+                matches!(Options::parse(line.iter().map(OsString::from)), Ok(None)),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_line_the_example_cannot_run_is_a_usage_error() {
+        for (line, said) in [
+            (&[][..], "--rootfs is required"),
+            (&["--warm"], "--rootfs is required"),
+            (&["--rootfs"], "--rootfs requires a value"),
+            (
+                &["--rootfs", "/r", "--no-such-flag"],
+                "unrecognized option --no-such-flag",
+            ),
+            (&["--rootfs", "/r", "--trials"], "--trials requires a value"),
+            (
+                &["--rootfs", "/r", "--trials", "many"],
+                "--trials needs a number",
+            ),
+            (
+                &["--rootfs", "/r", "--parallel", "-1"],
+                "--parallel needs a number",
+            ),
+            // The harness runs a storm of its own, and takes no command.
+            (
+                &["--rootfs", "/r", "/bin/sh"],
+                "unrecognized option /bin/sh",
+            ),
+        ] {
+            assert_eq!(refusal(line), said, "{line:?}");
+        }
+    }
+}
