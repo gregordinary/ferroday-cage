@@ -280,8 +280,11 @@ fn layer_path(layer: OverlayLayer, path: &Path) -> Result<LayerPath, Error> {
 /// [`std::fs::canonicalize`] answers for the longest leading part of `dir` that
 /// exists. Each missing component after that part is a plain directory once it
 /// is created, so it is appended by name, and a `..` among them steps back over
-/// the one before it, as it does once that one exists. A failure other than a
-/// missing entry, such as a permission refusal or a file where a directory
+/// the one before it, as it does once that one exists. A `..` can step back to
+/// a directory that exists, so whatever is at the path each name brings it to
+/// is resolved as the first part was, its links followed. A link to nothing
+/// there is refused, since nothing is created through one. A failure other than
+/// a missing entry, such as a permission refusal or a file where a directory
 /// belongs, is returned.
 fn canonical_once_created(dir: &Path) -> std::io::Result<PathBuf> {
     // Each missing component by name, outermost last, or `None` for a `..`.
@@ -305,7 +308,14 @@ fn canonical_once_created(dir: &Path) -> std::io::Result<PathBuf> {
     };
     for name in missing.into_iter().rev() {
         match name {
-            Some(name) => resolved.push(name),
+            Some(name) => {
+                resolved.push(name);
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(_) => resolved = std::fs::canonicalize(&resolved)?,
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(err),
+                }
+            }
             None => {
                 resolved.pop();
             }
@@ -566,6 +576,94 @@ mod tests {
         std::fs::write(root.join("file"), b"").unwrap();
         assert!(canonical_once_created(&root.join("file/a")).is_err());
         assert!(!root.join("a").exists(), "nothing is created");
+    }
+
+    /// A `..` after a missing component leads back into what exists, where a
+    /// link is followed as it is once the missing directories are created. So
+    /// a layer spelled to run through one lands where the path names, and is
+    /// held there to the other layers.
+    #[test]
+    fn a_link_reached_past_a_missing_component_is_followed() {
+        let scratch = Scratch::new("canonical-once-created-link");
+        let root = std::fs::canonicalize(&*scratch).unwrap();
+        std::fs::create_dir_all(root.join("lower/inside")).unwrap();
+        std::fs::create_dir_all(root.join("near/by")).unwrap();
+        let link = |content: &str, name: &str| {
+            std::os::unix::fs::symlink(content, root.join(name)).unwrap();
+        };
+        link(root.join("lower").to_str().unwrap(), "absolute");
+        link("lower", "relative");
+        link("../lower/inside", "near/up");
+        for (dir, expected) in [
+            ("near/missing/../../absolute", "lower"),
+            ("near/missing/../../absolute/sub", "lower/sub"),
+            ("near/missing/../../relative/sub", "lower/sub"),
+            ("near/missing/../up/sub", "lower/inside/sub"),
+            // Out of a link's target again, and through a second link.
+            ("missing/../near/up/../more", "lower/more"),
+            ("missing/../near/up/gone/../../../relative", "lower"),
+            ("missing/deeper/../../near/by/sub", "near/by/sub"),
+        ] {
+            let dir = root.join(dir);
+            let resolved = canonical_once_created(&dir).unwrap();
+            assert_eq!(resolved, root.join(expected), "{dir:?}");
+            // Creating the directories agrees on what the path names.
+            crate::provision::create_private_dirs(&dir).unwrap();
+            assert_eq!(std::fs::canonicalize(&dir).unwrap(), resolved, "{dir:?}");
+            // Each spelling starts from the tree as it was.
+            for made in [
+                "near/missing",
+                "near/by/sub",
+                "missing/deeper",
+                "missing",
+                "lower/sub",
+                "lower/more",
+                "lower/inside/sub",
+                "lower/inside/gone",
+            ] {
+                let _ = std::fs::remove_dir(root.join(made));
+            }
+        }
+
+        // The layer is refused as lying inside the lower, which its spelling
+        // does not say.
+        let upper = layer_path(
+            OverlayLayer::Upper,
+            &root.join("near/missing/../../absolute/upper"),
+        )
+        .unwrap();
+        let overlap = check_layers_disjoint(
+            &[root.join("lower")],
+            &upper.path(),
+            &root.join("near/work"),
+        );
+        assert!(
+            matches!(
+                overlap,
+                Err(ConfigError::OverlayLayersOverlap {
+                    layer: OverlayLayer::Upper,
+                    ..
+                })
+            ),
+            "{overlap:?}"
+        );
+
+        // A link to nothing: nothing is created through one, so the path is
+        // refused, wherever the link is reached.
+        link("nowhere", "dangling");
+        for dir in ["dangling", "dangling/sub", "missing/../dangling/sub"] {
+            let dir = root.join(dir);
+            let refused = canonical_once_created(&dir).expect_err("the link leads nowhere");
+            assert_eq!(refused.kind(), std::io::ErrorKind::NotFound, "{dir:?}");
+            assert!(
+                crate::provision::create_private_dirs(&dir).is_err(),
+                "{dir:?}"
+            );
+            let _ = std::fs::remove_dir(root.join("missing"));
+        }
+        // A file where a directory belongs, past a missing component.
+        std::fs::write(root.join("file"), b"").unwrap();
+        assert!(canonical_once_created(&root.join("missing/../file/a")).is_err());
     }
 
     /// Resolves and creates one layer directory as an overlay build does,

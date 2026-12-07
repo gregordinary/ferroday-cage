@@ -351,6 +351,11 @@ consumer upgrading can skip it.
 - `host::peer_uid` answers the effective uid of the process at the other end of
   a unix socket, for a program that connects to a server it must know, beside
   `host::peer_in_own_user_namespace`, which either end of a connection can ask.
+- An overlay layer whose path runs through a missing component and a `..` back
+  to a symbolic link is resolved through the link, and refused where it lies
+  inside another layer. The link was taken for a directory's name, so an upper
+  or a work directory spelled that way was created inside a lower the launch
+  holds read-only.
 
 ### Added
 
