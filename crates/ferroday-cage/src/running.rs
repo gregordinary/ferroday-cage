@@ -1061,19 +1061,13 @@ fn guarded<T>(
 /// Standard input is not part of this: capture never touches it, so no
 /// disposition of it can contradict a capturing launch.
 fn check_capture_composes(plan: &LaunchPlan) -> Result<(), Error> {
-    for (stream, disposition) in [
-        ("standard output", &plan.stdout),
-        ("standard error", &plan.stderr),
-    ] {
-        if disposition.names_a_destination() {
-            return Err(crate::ConfigError::StreamAttachmentConflict {
-                stream,
-                attachment: "an observer's capture pipe",
-            }
-            .into());
-        }
-    }
-    Ok(())
+    check_composes(
+        "an observer's capture pipe",
+        &[
+            ("standard output", &plan.stdout),
+            ("standard error", &plan.stderr),
+        ],
+    )
 }
 
 /// Refuses a terminal launch of a sandbox whose streams are directed somewhere
@@ -1085,17 +1079,27 @@ fn check_capture_composes(plan: &LaunchPlan) -> Result<(), Error> {
 /// is therefore no contradiction — the launch is free to supply one, and the
 /// terminal overrides nothing the caller said.
 fn check_terminal_composes(plan: &LaunchPlan) -> Result<(), Error> {
-    for (stream, disposition) in [
-        ("standard input", &plan.stdin),
-        ("standard output", &plan.stdout),
-        ("standard error", &plan.stderr),
-    ] {
+    check_composes(
+        "a terminal",
+        &[
+            ("standard input", &plan.stdin),
+            ("standard output", &plan.stdout),
+            ("standard error", &plan.stderr),
+        ],
+    )
+}
+
+/// Refuses `attachment` for a launch where one of `streams`, each named
+/// beside its disposition, is directed somewhere else: the launch supplies
+/// the stream, and a disposition naming a destination of its own
+/// contradicts it.
+fn check_composes(
+    attachment: &'static str,
+    streams: &[(&'static str, &mechanism::StdioPlan)],
+) -> Result<(), Error> {
+    for &(stream, disposition) in streams {
         if disposition.names_a_destination() {
-            return Err(crate::ConfigError::StreamAttachmentConflict {
-                stream,
-                attachment: "a terminal",
-            }
-            .into());
+            return Err(crate::ConfigError::StreamAttachmentConflict { stream, attachment }.into());
         }
     }
     Ok(())
