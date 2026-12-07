@@ -10,9 +10,11 @@
 //! [`MOUNT_FILTER`], which a launch carries where its profile rests on a name in
 //! a tree the command can write; and [`KEYRING_FILTER`], which a launch carries
 //! where it cannot give the sandbox a session keyring of its own. This module
-//! states the last four outright, the mount filter in a module of its own. The
-//! opcodes, the `seccomp_data` offsets, the audit architectures, and the answers
-//! below are the one vocabulary all five are written in. They are named here
+//! states the last four outright, the mount filter in a module of its own, and
+//! the prologues a compiled policy carries ahead of seccompiler's program in
+//! another. The opcodes, the `seccomp_data` offsets, the audit architectures,
+//! the answers, and the [`stmt`] and [`jump`] that build an instruction from
+//! them are the one vocabulary all of it is written in. They are named here
 //! rather than taken from a binding, so the crate's raw BPF is self-contained
 //! and reviewable.
 

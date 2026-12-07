@@ -703,7 +703,7 @@ report name a package and its version bare.
 | Enter a running sandbox, for a further command run in it | `mechanism::child::join::join_sandbox`, in the launch stage of a launch whose context names the process holding the sandbox's namespaces, which `Running::exec` makes |
 | Which syscall number, or which errno, does a name spell for a seccomp policy? | `SeccompRules::syscall`, `SeccompRules::errno` |
 | Does a seccomp policy let no call of a syscall run, whatever its arguments? | `SeccompPolicy::never_runs` |
-| Write a classic-BPF seccomp program by hand, or install one | `mechanism::seccomp`: its `bpf` opcodes and offsets, its audit architectures, and `seccomp::install` |
+| Write a classic-BPF seccomp program by hand, or install one | `mechanism::seccomp`, where every program the crate writes by hand is, the prologues a compiled policy carries among them: its `stmt` and `jump`, its `bpf` opcodes and offsets, its audit architectures, and `seccomp::install` |
 | Run a seccomp program over a syscall in a unit test | `mechanism::seccomp::eval` |
 | Would the kernel's verifier take this seccomp program? | `mechanism::seccomp::eval::accepted`, which `eval::answer` asks before it runs one |
 | Does a launch install the network filter, in which form, and what does the filter refuse? | `mechanism::seccomp::NetworkFilter::of`, and the form's `refusals`, which the launch and the provenance record both read |
