@@ -1123,6 +1123,11 @@ consumer upgrading can skip it.
   inside a character that is not ASCII, such as `tcé`, where it panicked. That
   reached `fcage --netstack-allow` and `--netstack-deny`, and a trusted
   profile's `[netstack]` table.
+- `DestinationRule` writes a rule for a host named `tcp` or `udp`, with ports
+  and no transport, with the name's trailing dot, as in `tcp.:80-90`, the
+  spelling it is read from. It wrote `tcp:80-90`, which reads as another rule,
+  TCP to the name `80-90` on every port, or text such as `udp:53` that is
+  refused. That reached a profile written back and the rule a report names.
 - An `Export` refuses an entry whose POSIX access control list names a user or
   group the identity map does not hold, with `ProvisionError::EntryRefused`. The
   kernel reports such an entry with the id that stands for no one, not the

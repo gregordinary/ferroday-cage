@@ -65,8 +65,10 @@ impl fmt::Display for Transport {
 /// and a flow to an address the nameserver resolved such a name to; see
 /// [`NetStackBuilder::allow`](crate::netstack::NetStackBuilder::allow). A name
 /// is compared without regard to ASCII case and without a trailing dot, and is
-/// written back in lower case without one. A rule written with a network's full
-/// width, `192.0.2.7/32`, is written back as the address.
+/// written back in lower case without one. The exception is a name spelled as
+/// a transport, `tcp` or `udp`, with ports and no transport: it keeps its dot,
+/// as in `tcp.:80`, since `tcp:80` reads as the transport. A rule written with
+/// a network's full width, `192.0.2.7/32`, is written back as the address.
 ///
 /// Parsing refuses a port of 0, a range of ports that runs backwards, a prefix
 /// longer than its family's width, and a network with bits set past its
@@ -421,7 +423,16 @@ impl fmt::Display for DestinationRule {
             f.write_str("[")?;
         }
         match &self.target {
-            Target::Name(name) => f.write_str(name)?,
+            Target::Name(name) => {
+                f.write_str(name)?;
+                // Without its dot, `tcp.:80` would read back as the transport.
+                let spelled_as_transport = [Transport::Tcp, Transport::Udp]
+                    .into_iter()
+                    .any(|transport| transport.spelling() == &**name);
+                if spelled_as_transport && self.transport.is_none() && !self.ports.is_empty() {
+                    f.write_str(".")?;
+                }
+            }
             Target::Below(base) if base.is_empty() => f.write_str("*")?,
             Target::Below(base) => write!(f, "*.{base}")?,
             Target::Network {
@@ -546,6 +557,29 @@ mod tests {
             ("[2001:db8::1]", "2001:db8::1"),
             ("[2001:db8::/32]", "2001:db8::/32"),
             ("example.com:443-443", "example.com:443"),
+        ] {
+            let parsed = rule(given);
+            assert_eq!(parsed.to_string(), written, "{given}");
+            assert_eq!(rule(written), parsed, "{given} reads back as itself");
+        }
+    }
+
+    #[test]
+    fn a_name_spelled_as_a_transport_keeps_its_dot_before_ports() {
+        // Without the dot, `tcp:80-90` reads as TCP to the name `80-90` on every
+        // port, and `udp:53` is refused, so a rule for a host named `tcp` or
+        // `udp` with ports is written with the dot it is read with.
+        for (given, written) in [
+            ("tcp.:80-90", "tcp.:80-90"),
+            ("TCP.:80-90", "tcp.:80-90"),
+            ("tcp.:80", "tcp.:80"),
+            ("udp.:53", "udp.:53"),
+            ("udp.:80-90", "udp.:80-90"),
+            ("tcp.:80,443", "tcp.:80,443"),
+            // With no ports, or after a transport, the name reads as itself.
+            ("tcp.", "tcp"),
+            ("tcp:tcp.:80", "tcp:tcp:80"),
+            ("tcp:udp.:53", "tcp:udp:53"),
         ] {
             let parsed = rule(given);
             assert_eq!(parsed.to_string(), written, "{given}");
