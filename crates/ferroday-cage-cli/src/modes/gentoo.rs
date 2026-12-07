@@ -257,7 +257,7 @@ impl GentooInstalledRequest {
 /// Prints what each Gentoo release certificate the vendored keyring trusts can
 /// still be trusted to do, and until when.
 pub(crate) fn gentoo_keyring_horizon() -> ExitCode {
-    use ferroday_cage::provision::gentoo::{Expiry, Gentoo};
+    use ferroday_cage::provision::gentoo::Gentoo;
 
     // The architecture is a coordinate the keyring knows nothing about, and a
     // listing reads no archive, so any well-formed one names the same keyring.
@@ -265,9 +265,16 @@ pub(crate) fn gentoo_keyring_horizon() -> ExitCode {
         Ok(gentoo) => gentoo,
         Err(error) => return fail(error),
     };
-    let horizon = gentoo.keyring_horizon();
+    print_horizon(&gentoo.keyring_horizon())
+}
+
+/// Prints `horizon`, a keyring's report of each certificate it trusts: a line
+/// per certificate, then one of how far apart their expiries run.
+fn print_horizon(horizon: &[ferroday_cage::provision::gentoo::CertificateHorizon]) -> ExitCode {
+    use ferroday_cage::provision::gentoo::Expiry;
+
     output::print_stdout("the keyring horizon", |out| {
-        for held in &horizon {
+        for held in horizon {
             writeln!(
                 out,
                 "{}\t{}\t{}\t{}",
