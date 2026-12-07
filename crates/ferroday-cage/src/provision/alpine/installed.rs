@@ -45,6 +45,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io;
+use std::ops::Range;
 
 use ferrata::dependency::Dependency;
 
@@ -52,6 +53,7 @@ use super::DIALECT;
 use super::apk::ScriptKind;
 use super::pkginfo::PkgInfo;
 use super::sign;
+use crate::provision::number;
 use ferrotape::{Header, Timestamp, Writer};
 
 /// The uid, gid and mode a directory has when its record states none.
@@ -207,6 +209,17 @@ impl Record {
     pub(super) fn with_scripts(mut self, scripts: Vec<(ScriptKind, Vec<u8>)>) -> Record {
         self.scripts = scripts;
         self
+    }
+
+    /// What the collision policy reads of the package.
+    fn standing(&self) -> Standing<'_> {
+        Standing {
+            name: &self.name,
+            version: &self.version,
+            origin: self.origin.as_deref().map(str::as_bytes),
+            replaces: &self.replaces,
+            replaces_priority: self.replaces_priority,
+        }
     }
 
     /// The directory `path`, opening it where it is new.
@@ -457,9 +470,193 @@ fn acl_line(field: u8, acl: OwnerMode, default: OwnerMode) -> Option<Vec<u8>> {
 pub(super) struct Existing {
     /// The record's package fields, read back as the record they are.
     pub(super) record: ferrata::record::Record,
+    /// The whole record, as the increment's database carries it.
+    pub(super) carried: CarriedRecord,
+}
+
+/// One of a base's records, as an increment's database carries it: the bytes
+/// the base's database holds, and what the collision policy reads of them.
+#[derive(Debug, Clone)]
+pub(super) struct CarriedRecord {
+    /// The package name.
+    name: String,
+    /// The version.
+    version: String,
+    /// The source package, the record's `o:`.
+    origin: Option<Vec<u8>>,
+    /// What the package may take a file from, the record's `r:`.
+    replaces: Vec<Dependency>,
+    /// Which of two packages that each replace the other wins, the record's
+    /// `q:`.
+    replaces_priority: u32,
     /// The whole record as the database holds it — its fields and the file
     /// lines among them — through the line feed of its last line.
-    pub(super) raw: Vec<u8>,
+    raw: Vec<u8>,
+    /// The lines of [`raw`](Self::raw) that list a file a package of the
+    /// increment has taken over, which the increment's database leaves out.
+    taken: Vec<Range<usize>>,
+}
+
+impl CarriedRecord {
+    /// The record `raw` holds, whose package fields are `record`.
+    ///
+    /// # Errors
+    ///
+    /// The reason the record's `r:`, `q:` or file lines do not read, where apk
+    /// itself refuses the database that holds them.
+    fn read(record: &ferrata::record::Record, raw: Vec<u8>) -> Result<CarriedRecord, String> {
+        let name = record.name().to_string();
+        // Each `r:` adds to the one before it, its entries separated by spaces
+        // alone, and the last `q:` is the one that counts, read as far as its
+        // digits go: as apk 3.0.9 was measured to read them. The fields are
+        // `.PKGINFO`'s and never an index's, so ferrata carries them as written.
+        let mut replaces = Vec::new();
+        for (_, value) in record.fields().filter(|(letter, _)| *letter == b'r') {
+            for entry in value.split(|byte| *byte == b' ').filter(|e| !e.is_empty()) {
+                replaces.push(DIALECT.dependency(entry).map_err(|err| {
+                    format!(
+                        "the record of {name:?} replaces {:?}, which does not read: {err}",
+                        String::from_utf8_lossy(entry),
+                    )
+                })?);
+            }
+        }
+        let stated = record.field(b'q').unwrap_or_default();
+        let digits = stated.iter().take_while(|byte| byte.is_ascii_digit());
+        let replaces_priority = match digits.count() {
+            0 => 0,
+            length => number::digits(&stated[..length]).ok_or_else(|| {
+                format!(
+                    "the record of {name:?} states the priority {:?}, which is past what one may be",
+                    String::from_utf8_lossy(stated),
+                )
+            })?,
+        };
+        let record = CarriedRecord {
+            version: record.version().to_string(),
+            origin: record.origin().map(<[u8]>::to_vec),
+            replaces,
+            replaces_priority,
+            raw,
+            taken: Vec::new(),
+            name,
+        };
+        record.listing()?;
+        Ok(record)
+    }
+
+    /// What the record's file lines list, in the order they list it.
+    ///
+    /// ferrata's reader passes over the file lines, which no resolution reads,
+    /// so this is where they are read. A path is a directory's, an `F:` line's
+    /// value, or a file's, its `R:` line's under the directory above it, each
+    /// spelled as the record spells it, which is how apk tells one path from
+    /// another.
+    ///
+    /// # Errors
+    ///
+    /// The line apk refuses the database for: an `R:` or an `M:` before any
+    /// directory, or an `a:` or a `Z:` before any file of its directory.
+    fn listing(&self) -> Result<Vec<Listed<'_>>, String> {
+        let mut listed = Vec::new();
+        let mut directory: Option<&[u8]> = None;
+        let mut file: Option<&[u8]> = None;
+        let mut start = 0;
+        for line in self.raw.split_inclusive(|byte| *byte == b'\n') {
+            let at = start..start + line.len();
+            start = at.end;
+            let text = line.strip_suffix(b"\n").unwrap_or(line);
+            let Some((&letter, value)) = text.split_first() else {
+                continue;
+            };
+            // The colon ferrata's reader held every line of the record to.
+            let value = value.strip_prefix(b":").unwrap_or(value);
+            let misplaced = || {
+                format!(
+                    "the record of {:?} holds the line {:?} before what it describes",
+                    self.name,
+                    String::from_utf8_lossy(text),
+                )
+            };
+            match letter {
+                b'F' => {
+                    directory = Some(value);
+                    file = None;
+                    listed.push(Listed::Directory(value));
+                }
+                b'M' => {
+                    directory.ok_or_else(misplaced)?;
+                }
+                b'R' => {
+                    file = Some(value);
+                    listed.push(Listed::File {
+                        directory: directory.ok_or_else(misplaced)?,
+                        name: value,
+                        line: at,
+                    });
+                }
+                b'a' | b'Z' => listed.push(Listed::File {
+                    directory: directory.ok_or_else(misplaced)?,
+                    name: file.ok_or_else(misplaced)?,
+                    line: at,
+                }),
+                _ => {}
+            }
+        }
+        Ok(listed)
+    }
+
+    /// What the collision policy reads of the package.
+    fn standing(&self) -> Standing<'_> {
+        Standing {
+            name: &self.name,
+            version: &self.version,
+            origin: self.origin.as_deref(),
+            replaces: &self.replaces,
+            replaces_priority: self.replaces_priority,
+        }
+    }
+
+    /// The record as the increment's database holds it: the base's bytes, less
+    /// the lines of each file a package of the increment has taken over. The
+    /// `F:` line of the file's directory stays, as apk leaves it: both packages
+    /// ship the directory.
+    pub(super) fn render(&self) -> Vec<u8> {
+        let mut taken = self.taken.clone();
+        taken.sort_unstable_by_key(|lines| lines.start);
+        let mut out = Vec::with_capacity(self.raw.len());
+        let mut kept = 0;
+        for lines in taken {
+            out.extend_from_slice(&self.raw[kept..lines.start]);
+            kept = lines.end;
+        }
+        out.extend_from_slice(&self.raw[kept..]);
+        out
+    }
+}
+
+/// One of a carried record's file lines, and what it lists.
+enum Listed<'a> {
+    /// A directory, by its path.
+    Directory(&'a [u8]),
+    /// A file, a link or a pipe, by its name in the directory above it: the
+    /// `R:` line that lists it, or the `a:` or `Z:` line that describes it.
+    File {
+        directory: &'a [u8],
+        name: &'a [u8],
+        /// Where the line is in the record, its line feed included.
+        line: Range<usize>,
+    },
+}
+
+/// What the collision policy reads of a package: one of the install's own
+/// ([`Record`]) or one of its base's ([`CarriedRecord`]).
+struct Standing<'a> {
+    name: &'a str,
+    version: &'a str,
+    origin: Option<&'a [u8]>,
+    replaces: &'a [Dependency],
+    replaces_priority: u32,
 }
 
 /// Reads a tree's `installed` database.
@@ -481,10 +678,9 @@ pub(super) fn parse(database: &[u8]) -> Result<Vec<Existing>, String> {
         .map(|located| {
             let located = located.map_err(|err| err.to_string())?;
             let raw = database[located.span()].to_vec();
-            Ok(Existing {
-                record: located.into_record(),
-                raw,
-            })
+            let record = located.into_record();
+            let carried = CarriedRecord::read(&record, raw)?;
+            Ok(Existing { record, carried })
         })
         .collect()
 }
@@ -497,11 +693,12 @@ pub(super) fn parse(database: &[u8]) -> Result<Vec<Existing>, String> {
 /// what the base contributed is carried through byte for byte rather than
 /// rebuilt: these are records this layer may not have written, and re-rendering
 /// them would make the increment's database a re-encoding of the base's rather
-/// than the base's.
+/// than the base's. What it leaves out of one is the lines of a file a package
+/// of the increment takes over, since two records would otherwise claim it.
 #[derive(Default)]
 pub(super) struct Carried {
-    /// The base's records, each with the package name it opens with.
-    pub(super) records: Vec<(String, Vec<u8>)>,
+    /// The base's records, in the order its database holds them.
+    pub(super) records: Vec<CarriedRecord>,
     /// The base's `triggers` file.
     pub(super) triggers: Vec<u8>,
     /// The base's `scripts.tar`.
@@ -512,16 +709,50 @@ pub(super) struct Carried {
 #[derive(Default)]
 pub(super) struct Database {
     records: Vec<Record>,
-    /// The record that laid each path down as an entry that is not a
-    /// directory, and which kind of entry it laid, for the collision policy.
-    owner: HashMap<Vec<u8>, (usize, Shape)>,
-    /// The record that first laid each path down as a directory. A directory
+    /// What holds each path laid down as an entry that is not a directory, for
+    /// the collision policy.
+    owner: HashMap<Vec<u8>, Owner>,
+    /// The package that first laid each path down as a directory. A directory
     /// is shared, so this names the first of the packages that ship it, which
     /// is the one a collision with it is reported against.
-    directory: HashMap<Vec<u8>, usize>,
+    directory: HashMap<Vec<u8>, Holder>,
     /// What a base layer already held, for a database an increment writes.
     /// Empty for a full bootstrap, which has no base.
     carried: Carried,
+}
+
+/// A package that holds a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holder {
+    /// The install's own, by its record's number.
+    Own(usize),
+    /// One of the base's, by its place among the carried records.
+    Base(usize),
+}
+
+/// What holds a path as an entry that is not a directory.
+enum Owner {
+    /// A package of the install, by its record's number, and the kind of entry
+    /// it laid.
+    Own(usize, Shape),
+    /// The base, by every line of its records that lists or describes the
+    /// path: the carried record, and the line in it. The package of the first
+    /// owns the path.
+    ///
+    /// apk lists a path in one record, and a database that lists one in two is
+    /// read by it as the first listing it, which is measured. What the base's
+    /// database does not say is the kind of entry.
+    Base(Vec<(usize, Range<usize>)>),
+}
+
+impl Owner {
+    /// The package that owns the path.
+    fn holder(&self) -> Holder {
+        match self {
+            Owner::Own(at, _) => Holder::Own(*at),
+            Owner::Base(lines) => Holder::Base(lines[0].0),
+        }
+    }
 }
 
 /// The kind of entry a package lays a path down as, as far as the collision
@@ -563,6 +794,9 @@ pub(super) enum Claim {
     /// A directory where an earlier package laid a link, which the link
     /// satisfies where it resolves to a directory. Only the tree can say
     /// whether it does, so the caller asks it once the entry is laid down.
+    ///
+    /// Also a directory where the base's database records an entry that is not
+    /// one, which may be a link, since the database does not say.
     Through {
         /// The package that laid the link down.
         owner: String,
@@ -574,9 +808,46 @@ impl Database {
     /// increment of a layered build.
     ///
     /// Everything below then describes the merged root: the base's packages and
-    /// the increment's, in one file each.
+    /// the increment's, in one file each. What the base's packages hold is held
+    /// against the increment's claims as what an earlier package of one install
+    /// would be, so staging an increment and installing both packages into one
+    /// root come to one answer about a path they both ship.
     pub(super) fn carrying(carried: Carried) -> Database {
+        let mut listing: HashMap<Vec<u8>, Vec<(usize, Range<usize>)>> = HashMap::new();
+        let mut directory = HashMap::new();
+        for (at, record) in carried.records.iter().enumerate() {
+            // Every line was read as the base's database was, so none is
+            // refused here.
+            for listed in record.listing().unwrap_or_default() {
+                match listed {
+                    Listed::Directory(path) => {
+                        directory.entry(path.to_vec()).or_insert(Holder::Base(at));
+                    }
+                    Listed::File {
+                        directory,
+                        name,
+                        line,
+                    } => {
+                        let mut path = directory.to_vec();
+                        if !path.is_empty() {
+                            path.push(b'/');
+                        }
+                        path.extend_from_slice(name);
+                        listing.entry(path).or_default().push((at, line));
+                    }
+                }
+            }
+        }
+        // A path the base's packages ship both as a link and as a directory is
+        // the link, which the directory was satisfied by: a root holds one or
+        // the other, and the directory would have refused the link.
+        directory.retain(|path, _| !listing.contains_key(path));
         Database {
+            owner: listing
+                .into_iter()
+                .map(|(path, lines)| (path, Owner::Base(lines)))
+                .collect(),
+            directory,
             carried,
             ..Database::default()
         }
@@ -628,22 +899,32 @@ impl Database {
     /// caller goes on to build on, and one assembled from packages that
     /// disagree about its contents should not be published quietly.
     ///
-    /// A replacement also takes the path out of the earlier record. One path
-    /// recorded under two packages would carry two `Z:` digests, and only one
-    /// file can be on disk — `apk audit` reports the other as modified. Which
-    /// of the two `apk` would read is a function of the order it happens to walk
-    /// the records in, which is not a thing a finished root should depend on.
+    /// A base's package is an earlier one throughout, by what its record states
+    /// of itself: measured against `apk` 3.0.9, a second package added to a root
+    /// holding the first comes to the files and the records one install of both
+    /// comes to.
+    ///
+    /// A replacement also takes the path out of the earlier record, a base's
+    /// included. One path recorded under two packages would carry two `Z:`
+    /// digests, and only one file can be on disk — `apk audit` reports the other
+    /// as modified. Which of the two `apk` would read is a function of the order
+    /// it happens to walk the records in, which is not a thing a finished root
+    /// should depend on.
     pub(super) fn claim(&mut self, at: usize, path: &[u8], shape: Shape) -> Claim {
-        let name = |at: usize| self.records[at].name.clone();
+        let name = |holder: Holder| self.standing(holder).name.to_string();
         if shape == Shape::Directory {
             return match self.owner.get(path) {
-                Some(&(owner, Shape::Link)) => Claim::Through { owner: name(owner) },
-                Some(&(owner, _)) => Claim::Unlike {
-                    owner: name(owner),
-                    directory: name(at),
+                Some(owner @ (Owner::Own(_, Shape::Link) | Owner::Base(_))) => Claim::Through {
+                    owner: name(owner.holder()),
+                },
+                Some(owner) => Claim::Unlike {
+                    owner: name(owner.holder()),
+                    directory: name(Holder::Own(at)),
                 },
                 None => {
-                    self.directory.entry(path.to_vec()).or_insert(at);
+                    self.directory
+                        .entry(path.to_vec())
+                        .or_insert(Holder::Own(at));
                     Claim::Free
                 }
             };
@@ -654,37 +935,55 @@ impl Database {
                 directory: name(holder),
             };
         }
-        let Some(&(owner, _)) = self.owner.get(path) else {
-            self.owner.insert(path.to_vec(), (at, shape));
+        let Some(owner) = self.owner.get(path).map(Owner::holder) else {
+            self.owner.insert(path.to_vec(), Owner::Own(at, shape));
             return Claim::Free;
         };
-        if owner == at {
+        if owner == Holder::Own(at) {
             // The same package shipping one path twice, which tar permits. The
             // later entry is the one on disk, as it is for the extraction, and
             // `Record::file` describes it again rather than twice.
-            self.owner.insert(path.to_vec(), (at, shape));
+            self.owner.insert(path.to_vec(), Owner::Own(at, shape));
             return Claim::Replaces;
         }
 
-        let (earlier, later) = (&self.records[owner], &self.records[at]);
+        let (earlier, later) = (self.standing(owner), self.standing(Holder::Own(at)));
         let claim = if earlier.origin.is_some() && earlier.origin == later.origin {
             Claim::Replaces
         } else {
-            let earlier_claims = replaces(earlier, later).then_some(earlier.replaces_priority);
-            let later_claims = replaces(later, earlier).then_some(later.replaces_priority);
+            let earlier_claims = replaces(&earlier, &later).then_some(earlier.replaces_priority);
+            let later_claims = replaces(&later, &earlier).then_some(later.replaces_priority);
             match (earlier_claims, later_claims) {
                 (Some(earlier_priority), later) if Some(earlier_priority) > later => Claim::Kept,
                 (_, Some(_)) => Claim::Replaces,
                 _ => Claim::Contested {
-                    owner: earlier.name.clone(),
+                    owner: earlier.name.to_string(),
                 },
             }
         };
         if claim == Claim::Replaces {
-            self.owner.insert(path.to_vec(), (at, shape));
-            self.records[owner].remove_file(path);
+            match self
+                .owner
+                .insert(path.to_vec(), Owner::Own(at, shape))
+                .expect("the path has an owner")
+            {
+                Owner::Own(owner, _) => self.records[owner].remove_file(path),
+                Owner::Base(lines) => {
+                    for (record, line) in lines {
+                        self.carried.records[record].taken.push(line);
+                    }
+                }
+            }
         }
         claim
+    }
+
+    /// What the collision policy reads of the package `holder` names.
+    fn standing(&self, holder: Holder) -> Standing<'_> {
+        match holder {
+            Holder::Own(at) => self.records[at].standing(),
+            Holder::Base(at) => self.carried.records[at].standing(),
+        }
     }
 
     /// Every directory the install created, root-relative and without a leading
@@ -712,23 +1011,21 @@ impl Database {
     /// A [carried](Self::carrying) base's records sort in among this database's
     /// own, so the merged root's file is in one name order rather than in two.
     pub(super) fn installed(&self) -> Vec<u8> {
-        let mut order: Vec<(&str, &[u8])> = self
+        let carried = self
             .carried
             .records
             .iter()
-            .map(|(name, raw)| (name.as_str(), raw.as_slice()))
-            .collect();
-        let rendered: Vec<(&str, Vec<u8>)> = self
+            .map(|record| (record.name.as_str(), record.render()));
+        let own = self
             .records
             .iter()
-            .map(|record| (record.name.as_str(), record.render()))
-            .collect();
-        order.extend(rendered.iter().map(|(name, raw)| (*name, raw.as_slice())));
+            .map(|record| (record.name.as_str(), record.render()));
+        let mut order: Vec<(&str, Vec<u8>)> = carried.chain(own).collect();
         order.sort_by(|a, b| a.0.cmp(b.0));
 
         let mut out = Vec::new();
         for (_, raw) in order {
-            out.extend_from_slice(raw);
+            out.extend_from_slice(&raw);
             // A carried record is the base's bytes through its last line feed,
             // and a base whose database ended without one has a last record
             // that lacks it, so a record is terminated here where it is not
@@ -843,8 +1140,8 @@ fn script_name(record: &Record, kind: ScriptKind) -> String {
 ///
 /// An entry names the package by its name and admits it at its version; a `!`
 /// entry names it where the version is one the entry does not admit.
-fn replaces(claimant: &Record, other: &Record) -> bool {
-    let version = DIALECT.version(&other.version).ok();
+fn replaces(claimant: &Standing<'_>, other: &Standing<'_>) -> bool {
+    let version = DIALECT.version(other.version).ok();
     claimant.replaces.iter().any(|entry| {
         let admits = version
             .as_ref()
@@ -876,6 +1173,15 @@ mod tests {
             "Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
             "X1".to_string() + &"0".repeat(40),
         )
+    }
+
+    /// The records a base whose database is `database` carries.
+    fn carried(database: &str) -> Vec<CarriedRecord> {
+        parse(database.as_bytes())
+            .expect("the base's database reads")
+            .into_iter()
+            .map(|existing| existing.carried)
+            .collect()
     }
 
     #[test]
@@ -1095,14 +1401,19 @@ mod tests {
         // what is carried into a layered build's database is the record as the
         // base holds it, not a re-rendering of the fields this reader kept.
         assert!(
-            existing[0].raw.windows(2).any(|pair| pair == b"F:"),
+            existing[0].carried.raw.windows(2).any(|pair| pair == b"F:"),
             "the file lines are in the raw record",
         );
         // Split where the reader ends a record: the two raw records are the
         // database, but for the blank line between them.
         let whole = super::super::fixtures::MINIROOTFS_INSTALLED;
         assert_eq!(
-            [&existing[0].raw[..], b"\n", &existing[1].raw[..]].concat(),
+            [
+                &existing[0].carried.raw[..],
+                b"\n",
+                &existing[1].carried.raw[..]
+            ]
+            .concat(),
             whole.strip_suffix(b"\n").unwrap_or(whole),
         );
 
@@ -1125,11 +1436,17 @@ mod tests {
         assert_eq!(existing[0].record.field(b'T'), Some(b"caf\xe9".as_slice()));
         assert!(
             existing[0]
+                .carried
                 .raw
                 .ends_with(b"R:caf\xe9\nZ:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\n")
         );
         assert_eq!(
-            [&existing[0].raw[..], b"\n", &existing[1].raw[..]].concat(),
+            [
+                &existing[0].carried.raw[..],
+                b"\n",
+                &existing[1].carried.raw[..]
+            ]
+            .concat(),
             database,
         );
     }
@@ -1140,10 +1457,10 @@ mod tests {
         // sort in among the base's, and the base's triggers and archived scripts
         // are carried whole.
         let mut database = Database::carrying(Carried {
-            records: vec![
-                ("busybox".to_string(), b"C:Q1carried\nP:busybox\n".to_vec()),
-                ("zlib".to_string(), b"C:Q1carried2\nP:zlib\n".to_vec()),
-            ],
+            records: carried(
+                "C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:busybox\nV:1-r0\n\n\
+                 C:Q1BBBBBBBBBBBBBBBBBBBBBBBBBBA=\nP:zlib\nV:1-r0\n",
+            ),
             triggers: b"Q1carried= /bin\n".to_vec(),
             scripts: b"a carried archive, terminator and all".to_vec(),
         });
@@ -1160,7 +1477,7 @@ mod tests {
             "one name order, not two"
         );
         assert!(
-            installed.starts_with("C:Q1carried\nP:busybox\n\n"),
+            installed.starts_with("C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:busybox\nV:1-r0\n\n"),
             "a carried record is terminated as its own: {installed}",
         );
 
@@ -1175,6 +1492,191 @@ mod tests {
             scripts.ends_with(b"a carried archive, terminator and all"),
             "the carried archive ends the file, so its terminator is the file's",
         );
+    }
+
+    /// A base's record of `aa`, with `fields` and then `lines` after the fields
+    /// every record has.
+    fn recorded(fields: &str, lines: &str) -> String {
+        format!("C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:aa\nV:1.0-r0\nA:x86_64\no:aa\n{fields}{lines}")
+    }
+
+    /// The file lines of a record listing one file among others.
+    const LINES: &str = "F:usr\nM:0:0:700\nR:a\nF:usr/only\nR:x\na:0:0:755\n\
+                         Z:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nR:z\n";
+
+    /// What a package of an increment, stating `later`, may do with
+    /// `usr/only/x` over the base `database` describes, and the database that
+    /// leaves.
+    fn over(database: &str, later: &str) -> (Claim, String) {
+        let mut merged = Database::carrying(Carried {
+            records: carried(database),
+            ..Carried::default()
+        });
+        let at = merged.add(record(&info("bb", "1.0-r0", later)));
+        let claim = merged.claim(at, b"usr/only/x", Shape::File);
+        let installed = String::from_utf8(merged.installed()).expect("the database is text");
+        (claim, installed)
+    }
+
+    #[test]
+    fn what_a_base_s_record_states_settles_a_claim_as_apk_reads_it() {
+        let contested = || Claim::Contested {
+            owner: "aa".to_string(),
+        };
+        // Each measured against apk 3.0.9 over a database written by hand.
+        for (fields, later, want) in [
+            ("", "", contested()),
+            ("", "replaces = aa\n", Claim::Replaces),
+            ("r:bb\n", "", Claim::Kept),
+            // Entries are separated by spaces, and a tab is part of a name.
+            ("r:zz bb\n", "", Claim::Kept),
+            ("r:zz\tbb\n", "", contested()),
+            // A second `r:` adds to the first, after the file lines or before.
+            ("r:bb\nr:zz\n", "", Claim::Kept),
+            // A priority is its leading digits, the last `q:` counting.
+            (
+                "r:bb\nq:5\n",
+                "replaces = aa\nreplaces_priority = 3\n",
+                Claim::Kept,
+            ),
+            (
+                "r:bb\nq:5x\n",
+                "replaces = aa\nreplaces_priority = 3\n",
+                Claim::Kept,
+            ),
+            (
+                "r:bb\nq:5\n",
+                "replaces = aa\nreplaces_priority = 7\n",
+                Claim::Replaces,
+            ),
+            (
+                "r:bb\nq:5\nq:\n",
+                "replaces = aa\nreplaces_priority = 3\n",
+                Claim::Replaces,
+            ),
+            (
+                "r:bb\nq:xx\n",
+                "replaces = aa\nreplaces_priority = 3\n",
+                Claim::Replaces,
+            ),
+            // The version the base records is the one an entry is held to.
+            ("", "replaces = aa<1.0\n", contested()),
+            ("", "replaces = aa=1.0-r0\n", Claim::Replaces),
+            ("", "origin = aa\n", Claim::Replaces),
+        ] {
+            assert_eq!(
+                over(&recorded(fields, LINES), later).0,
+                want,
+                "{fields:?} {later:?}"
+            );
+        }
+        let after = format!("{}r:bb\n", recorded("", LINES));
+        assert_eq!(over(&after, "").0, Claim::Kept, "an r: after the lines");
+
+        // A path is told from another by how it is spelled.
+        for spelled in ["F:usr/only/\nR:x\n", "F:/usr/only\nR:x\n"] {
+            assert_eq!(over(&recorded("", spelled), "").0, Claim::Free, "{spelled}");
+        }
+        // One in the root's own directory is listed under an empty one.
+        let mut top = Database::carrying(Carried {
+            records: carried(&recorded("", "F:\nR:x\n")),
+            ..Carried::default()
+        });
+        let at = top.add(record(&info("bb", "1.0-r0", "")));
+        assert_eq!(top.claim(at, b"x", Shape::File), contested());
+    }
+
+    #[test]
+    fn a_base_s_link_another_of_its_packages_lies_through_is_still_a_link() {
+        // `aa` ships the link and `cc` a directory there, which the link
+        // satisfied. apk takes the link over for a package replacing `aa`, and
+        // refuses a directory nothing of the base's is a link at.
+        let through = format!(
+            "{}\n{}",
+            recorded("", "F:usr\nR:only\na:0:0:777\n"),
+            recorded("", "F:usr\nF:usr/only\nR:y\n")
+                .replace("P:aa", "P:cc")
+                .replace("Q1AAAA", "Q1BBBB"),
+        );
+        let mut merged = Database::carrying(Carried {
+            records: carried(&through),
+            ..Carried::default()
+        });
+        let at = merged.add(record(&info("bb", "1.0-r0", "replaces = aa\n")));
+        assert_eq!(
+            merged.claim(at, b"usr/only", Shape::Link),
+            Claim::Replaces,
+            "the link is aa's to lose"
+        );
+        assert_eq!(
+            merged.claim(at, b"usr", Shape::Link),
+            Claim::Unlike {
+                owner: "aa".to_string(),
+                directory: "aa".to_string(),
+            },
+        );
+    }
+
+    #[test]
+    fn a_path_taken_from_a_base_leaves_every_other_byte_of_its_record() {
+        let base = recorded("T:caf\u{e9}\nr:zz\n", LINES);
+        let (claim, installed) = over(&base, "replaces = aa\n");
+        assert_eq!(claim, Claim::Replaces);
+        let without = base.replace("R:x\na:0:0:755\nZ:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\n", "");
+        assert_ne!(without, base);
+        assert!(
+            installed.starts_with(&format!("{without}\n")),
+            "{installed}"
+        );
+        // Untouched where the path is not taken.
+        let (claim, installed) = over(&recorded("r:bb\n", LINES), "");
+        assert_eq!(claim, Claim::Kept);
+        assert!(
+            installed.starts_with(&format!("{}\n", recorded("r:bb\n", LINES))),
+            "{installed}"
+        );
+
+        // A database listing one path in two records is read as the first
+        // listing it, and a package taking it takes it from both.
+        let cc = recorded("", LINES)
+            .replace("P:aa", "P:cc")
+            .replace("o:aa", "o:cc")
+            .replace("Q1AAAA", "Q1BBBB");
+        let both = format!("{}\n{cc}", recorded("", LINES));
+        let (claim, installed) = over(&both, "replaces = aa\n");
+        assert_eq!(claim, Claim::Replaces);
+        assert_eq!(installed.matches("R:x\n").count(), 0, "{installed}");
+        assert_eq!(installed.matches("R:z\n").count(), 2, "{installed}");
+        assert_eq!(
+            over(&both, "replaces = cc\n").0,
+            Claim::Contested {
+                owner: "aa".to_string()
+            },
+        );
+    }
+
+    #[test]
+    fn a_record_apk_would_not_read_is_refused_as_the_database_is_read() {
+        // Each of these apk 3.0.9 refuses the whole database for.
+        for (fields, lines, why) in [
+            ("r:bb<<<\n", LINES, "replaces \"bb<<<\""),
+            ("r:zz bb<<< bb\n", LINES, "replaces \"bb<<<\""),
+            ("q:99999999999999999999\n", LINES, "priority"),
+            ("", "R:x\nF:usr\n", "before what it describes"),
+            ("", "M:0:0:700\nF:usr\n", "before what it describes"),
+            ("", "F:usr\na:0:0:600\nR:x\n", "before what it describes"),
+            (
+                "",
+                "F:usr\nR:x\nF:usr/lib\nZ:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\n",
+                "before what it describes",
+            ),
+        ] {
+            let reason = parse(recorded(fields, lines).as_bytes())
+                .err()
+                .unwrap_or_else(|| panic!("{fields:?} {lines:?} is refused"));
+            assert!(reason.contains(why), "{reason}");
+            assert!(reason.contains("\"aa\""), "it names the record: {reason}");
+        }
     }
 
     #[test]

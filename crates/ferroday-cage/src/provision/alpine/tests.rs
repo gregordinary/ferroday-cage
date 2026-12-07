@@ -2872,6 +2872,377 @@ fn as_link(target: &str) -> Vec<u8> {
         .finish()
 }
 
+/// One entry a fixture package ships.
+enum Ships {
+    /// A directory at a mode.
+    Dir(u32),
+    /// A file at a mode, and its contents, with the checksum record apk writes.
+    File(u32, &'static [u8]),
+    /// A symbolic link to a target.
+    Link(&'static str),
+}
+
+/// The container of a package `name`, stating `extra` in its `.PKGINFO` and
+/// shipping `entries`.
+fn package_of(name: &str, extra: &str, entries: &[(&str, Ships)]) -> Vec<u8> {
+    let mut tree = ferroday_cage_testkit::tar::Tar::new();
+    for (path, ships) in entries {
+        match ships {
+            Ships::Dir(mode) => tree.dir(path, *mode),
+            Ships::Link(target) => tree.symlink(path, target),
+            Ships::File(mode, contents) => {
+                // Any forty digits that differ with the contents: the record is
+                // the package's word, carried into the database as it is.
+                let digest = crate::provision::digest::Algorithm::Sha256.hex_of(contents);
+                let record = ferroday_cage_testkit::tar::pax_record(
+                    b"APK-TOOLS.checksum.SHA1",
+                    &digest.as_bytes()[..40],
+                );
+                tree.header(b"PaxHeader/entry", b'x', 0o644, record.len() as u64, 0, b"")
+                    .body(&record)
+                    .file(path, *mode, contents)
+            }
+        };
+    }
+    container_of(
+        &format!("pkgname = {name}\npkgver = 1.0-r0\narch = x86_64\nsize = 1\n{extra}"),
+        &tree.finish(),
+    )
+}
+
+/// Lays `packages` down in order into `staging`, over a base's root where one is
+/// given, with the database they leave written into it, which is returned.
+fn lay_root(
+    scratch: &Scratch,
+    staging: &Path,
+    base: Option<&Path>,
+    packages: &[Vec<u8>],
+) -> Result<String, ProvisionError> {
+    let cache = scratch.join("cache");
+    std::fs::create_dir_all(&cache).expect("the cache is creatable");
+    std::fs::create_dir_all(staging).expect("the staging tree is creatable");
+    let acquired: Vec<Acquired> = packages
+        .iter()
+        .map(|package| acquired_from(&cache, package))
+        .collect();
+    let order: Vec<usize> = (0..acquired.len()).collect();
+    let carried = match base {
+        Some(base) => layer::Base::read(base, "x86_64")
+            .expect("the base reads")
+            .carried(),
+        None => Carried::default(),
+    };
+    let (database, _) = lay_down(
+        staging,
+        base.map(|base| (base, Ownership::default())),
+        carried,
+        &acquired,
+        "x86_64",
+        &order,
+        &mut Silent,
+    )?;
+    let installed = database.installed();
+    let written = staging.join("lib/apk/db");
+    std::fs::create_dir_all(&written).expect("the database directory is creatable");
+    std::fs::write(written.join("installed"), &installed).expect("the database is writable");
+    Ok(String::from_utf8(installed).expect("the database is text"))
+}
+
+/// A base holding `first` with `second` staged over it, and one root holding
+/// both: the base and the upper, the whole root, and the database of each.
+struct Two {
+    scratch: Scratch,
+    layered: Result<String, ProvisionError>,
+    whole: Result<String, ProvisionError>,
+}
+
+impl Two {
+    fn install(first: Vec<u8>, second: Vec<u8>) -> Two {
+        let scratch = Scratch::new("alpine-two");
+        let base = scratch.join("base");
+        lay_root(&scratch, &base, None, std::slice::from_ref(&first)).expect("the base lays down");
+        let layered = lay_root(
+            &scratch,
+            &scratch.join("upper"),
+            Some(&base),
+            std::slice::from_ref(&second),
+        );
+        let whole = lay_root(&scratch, &scratch.join("whole"), None, &[first, second]);
+        Two {
+            scratch,
+            layered,
+            whole,
+        }
+    }
+
+    /// The database both come to.
+    fn agreed(&self) -> &str {
+        let whole = self.whole.as_ref().expect("one root of both");
+        let layered = self.layered.as_ref().expect("one over the other");
+        assert_eq!(layered, whole, "the two come to one database");
+        whole
+    }
+
+    /// What the merged view of the base and the upper holds at `path`, which
+    /// the whole root holds too.
+    fn file(&self, path: &str) -> String {
+        let merged = [self.scratch.join("upper"), self.scratch.join("base")]
+            .map(|layer| Rooted::open(&layer).expect("the layer opens"));
+        let shown = Rooted::read_merged(
+            &[&merged[0], &merged[1]],
+            path,
+            1024,
+            crate::provision::rooted::AncestorLink::PassesDown,
+        )
+        .expect("the merged view reads")
+        .expect("the merged view holds it");
+        let whole = std::fs::read(self.scratch.join("whole").join(path)).expect("the whole root");
+        assert_eq!(shown, whole, "{path}");
+        String::from_utf8(shown).expect("text")
+    }
+}
+
+/// `usr/only` and a file `x` in it, holding `contents`, beside `rest`.
+fn only(contents: &'static [u8], rest: Vec<(&'static str, Ships)>) -> Vec<(&'static str, Ships)> {
+    let mut entries = vec![
+        ("usr", Ships::Dir(0o755)),
+        ("usr/only", Ships::Dir(0o755)),
+        ("usr/only/x", Ships::File(0o640, contents)),
+    ];
+    entries.extend(rest);
+    entries
+}
+
+#[test]
+fn an_increment_s_claims_are_settled_against_its_base_s_packages() {
+    // What `apk add` does with the second package over a root holding the
+    // first, measured against apk 3.0.9: the files and the records it comes to
+    // are those of one install of both. The base's `z` is there to show the
+    // rest of its record is untouched.
+    let first = |extra: &str| {
+        package_of(
+            "aa",
+            extra,
+            &only(b"of aa", vec![("usr/only/z", Ships::File(0o755, b"z"))]),
+        )
+    };
+    let second = |extra: &str| package_of("bb", extra, &only(b"of bb", Vec::new()));
+    let digest = |contents: &[u8]| {
+        let hex = crate::provision::digest::Algorithm::Sha256.hex_of(contents);
+        let bytes: [u8; 20] =
+            crate::provision::digest::unhex(&hex.as_bytes()[..40]).expect("forty digits");
+        sign::identity(&bytes)
+    };
+    // Each file's lines in a record: what it lists, and what describes it.
+    let lines = |name: &str, mode: &str, contents: &[u8]| {
+        format!("R:{name}\na:0:0:{mode}\nZ:{}\n", digest(contents))
+    };
+    let of_aa = lines("x", "640", b"of aa");
+    let of_bb = lines("x", "640", b"of bb");
+    let z = lines("z", "755", b"z");
+
+    // The later takes the path, and the base's record gives it up, the lines
+    // that describe it with it, and keeps its directory and every other file.
+    for (case, earlier, later) in [
+        ("the later replaces the earlier", "", "replaces = aa\n"),
+        ("one source", "origin = src\n", "origin = src\n"),
+        (
+            "each replaces the other, the later more strongly",
+            "replaces = bb\nreplaces_priority = 5\n",
+            "replaces = aa\nreplaces_priority = 10\n",
+        ),
+        (
+            "each replaces the other, as strongly",
+            "replaces = bb\nreplaces_priority = 5\n",
+            "replaces = aa\nreplaces_priority = 5\n",
+        ),
+    ] {
+        let two = Two::install(first(earlier), second(later));
+        let installed = two.agreed();
+        assert!(
+            installed.contains(&format!("F:usr\nF:usr/only\n{z}\n")),
+            "{case}: the base's record keeps the rest: {installed}",
+        );
+        assert!(!installed.contains(&of_aa), "{case}: {installed}");
+        assert!(installed.contains(&of_bb), "{case}: {installed}");
+        assert_eq!(two.file("usr/only/x"), "of bb", "{case}");
+        assert_eq!(two.file("usr/only/z"), "z", "{case}");
+    }
+
+    // The earlier keeps it: nothing of the later's is laid over the base's
+    // file, which the merged view shows, and neither record changes.
+    for (case, earlier, later) in [
+        ("the earlier replaces the later", "replaces = bb\n", ""),
+        (
+            "each replaces the other, the earlier more strongly",
+            "replaces = bb\nreplaces_priority = 10\n",
+            "replaces = aa\nreplaces_priority = 5\n",
+        ),
+    ] {
+        let two = Two::install(first(earlier), second(later));
+        let installed = two.agreed();
+        assert!(
+            installed.contains(&format!("F:usr\nF:usr/only\n{of_aa}{z}\n")),
+            "{case}: {installed}",
+        );
+        assert!(!installed.contains(&of_bb), "{case}: {installed}");
+        assert_eq!(two.file("usr/only/x"), "of aa", "{case}");
+        assert!(
+            !two.scratch.join("upper/usr/only/x").exists(),
+            "{case}: the base's file is the one shown",
+        );
+    }
+
+    // Neither says anything, and one that names a version the base's package is
+    // not.
+    for (earlier, later) in [("", ""), ("", "replaces = aa<1.0\n")] {
+        let two = Two::install(first(earlier), second(later));
+        for laid in [two.layered, two.whole] {
+            let err = laid.expect_err("the two collide");
+            let source = std::error::Error::source(&err);
+            assert!(
+                matches!(
+                    source.and_then(|source| source.downcast_ref()),
+                    Some(AlpineError::Collision { owner, claimant, path, directory: None })
+                        if owner == "aa" && claimant == "bb" && path == "usr/only/x"
+                ),
+                "{err:?}",
+            );
+        }
+    }
+}
+
+#[test]
+fn an_increment_s_kinds_are_settled_against_its_base_s_tree() {
+    // A directory and an entry that is not one never share a path, whichever
+    // the base holds, and the base's link satisfies a directory where it
+    // resolves to one. The base's database does not say which of its entries
+    // are links, so its tree does.
+    let collides = |first: Vec<u8>, second: Vec<u8>| {
+        let two = Two::install(first, second);
+        for (laid, how) in [(two.layered, "layered"), (two.whole, "whole")] {
+            let err = laid.expect_err(how);
+            let source = std::error::Error::source(&err);
+            let Some(AlpineError::Collision {
+                owner,
+                claimant,
+                directory: Some(directory),
+                ..
+            }) = source.and_then(|source| source.downcast_ref())
+            else {
+                panic!("{how}: {err:?}");
+            };
+            assert_eq!((owner.as_str(), claimant.as_str()), ("aa", "bb"), "{how}");
+            assert!(["aa", "bb"].contains(&directory.as_str()), "{how}");
+        }
+    };
+    let usr = || ("usr", Ships::Dir(0o755));
+    // A file over the base's directory, and the base's file, and a link of the
+    // base's that resolves to no directory, under a directory.
+    collides(
+        package_of("aa", "", &only(b"of aa", Vec::new())),
+        package_of(
+            "bb",
+            "replaces = aa\n",
+            &[usr(), ("usr/only", Ships::File(0o644, b"a file"))],
+        ),
+    );
+    for base in [Ships::File(0o644, b"a file"), Ships::Link("nowhere")] {
+        collides(
+            package_of("aa", "", &[usr(), ("usr/thing", base)]),
+            package_of(
+                "bb",
+                "replaces = aa\n",
+                &[
+                    usr(),
+                    ("usr/thing", Ships::Dir(0o755)),
+                    ("usr/thing/y", Ships::File(0o644, b"y")),
+                ],
+            ),
+        );
+    }
+
+    let two = Two::install(
+        package_of(
+            "aa",
+            "",
+            &[
+                usr(),
+                ("usr/real", Ships::Dir(0o755)),
+                ("usr/link", Ships::Link("real")),
+            ],
+        ),
+        package_of(
+            "bb",
+            "",
+            &[
+                usr(),
+                ("usr/link", Ships::Dir(0o755)),
+                ("usr/link/y", Ships::File(0o644, b"of bb")),
+            ],
+        ),
+    );
+    let installed = two.agreed();
+    assert!(
+        installed.contains("F:usr/link\nR:y\n"),
+        "recorded as the package spells it: {installed}"
+    );
+    assert_eq!(two.file("usr/real/y"), "of bb");
+}
+
+#[test]
+fn a_path_one_increment_package_takes_from_the_base_is_its_own_to_lose() {
+    // The second of the increment's packages is judged against the first, which
+    // took the path from the base, and not against the base.
+    let ships = |contents| only(contents, Vec::new());
+    let scratch = Scratch::new("alpine-taken-twice");
+    let base = scratch.join("base");
+    lay_root(
+        &scratch,
+        &base,
+        None,
+        &[package_of("aa", "", &ships(b"of aa"))],
+    )
+    .expect("the base lays down");
+    let installed = lay_root(
+        &scratch,
+        &scratch.join("upper"),
+        Some(&base),
+        &[
+            package_of("bb", "replaces = aa\n", &ships(b"of bb")),
+            package_of("cc", "replaces = bb\n", &ships(b"of cc")),
+        ],
+    )
+    .expect("each takes the path from the last");
+    assert_eq!(installed.matches("R:x\n").count(), 1, "{installed}");
+    assert_eq!(
+        std::fs::read(scratch.join("upper/usr/only/x")).expect("laid"),
+        b"of cc",
+    );
+    // The base's own database is what it was, and is the lower's to keep.
+    let untouched = std::fs::read_to_string(base.join("lib/apk/db/installed")).expect("the base");
+    assert_eq!(untouched.matches("R:x\n").count(), 1, "{untouched}");
+
+    let err = lay_root(
+        &scratch,
+        &scratch.join("refused"),
+        Some(&base),
+        &[
+            package_of("bb", "replaces = aa\n", &ships(b"of bb")),
+            package_of("cc", "replaces = aa\n", &ships(b"of cc")),
+        ],
+    )
+    .expect_err("cc names the package the path was taken from");
+    assert!(
+        matches!(
+            std::error::Error::source(&err).and_then(|source| source.downcast_ref()),
+            Some(AlpineError::Collision { owner, claimant, .. })
+                if owner == "bb" && claimant == "cc"
+        ),
+        "{err:?}",
+    );
+}
+
 #[test]
 fn a_directory_and_a_file_at_one_path_collide_whichever_is_laid_first() {
     // The extraction alone would let the later one win, silently: a

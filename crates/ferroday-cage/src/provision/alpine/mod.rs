@@ -524,16 +524,19 @@ impl Alpine {
     /// An overlay unions files, so the `lib/apk/db/installed` written into
     /// `upper` shadows the base's outright. It is therefore written to describe
     /// the whole merged root: the base's records are carried through byte for
-    /// byte and the increment's are sorted in among them, and the same holds for
+    /// byte, and the increment's are sorted in among them. The same holds for
     /// the trigger list, the archived scripts, `/etc/apk/world` and
     /// `/etc/apk/repositories`. An `apk` run inside the build root reads one
     /// coherent database.
     ///
-    /// One thing the merged root does not reproduce: a file the increment ships
-    /// over one the base owns shadows it rather than being refused. The base is
-    /// read-only and the shadow lives in the disposable upper, so the collision
-    /// is confined to the layer and reverted with it. A collision *within* the
-    /// increment is refused exactly as a full bootstrap refuses one.
+    /// A path the increment ships and a package of the base holds is settled as
+    /// two packages of one bootstrap settle it, by what the base's database
+    /// records of that package. Where the increment's package may take the path,
+    /// its file shadows the base's in the merged view and the base's record in
+    /// `upper` gives the path up, which is the one change made to it. Where the
+    /// base's package keeps the path, nothing is laid over the base's file.
+    /// Anything else fails the staging with [`AlpineError::Collision`], as it
+    /// fails a bootstrap.
     ///
     /// # Preconditions
     ///
@@ -2654,6 +2657,9 @@ pub enum AlpineError {
     /// package can take a directory another one's files lie in. A link that
     /// resolves to a directory satisfies a later directory entry, which is not
     /// a collision.
+    ///
+    /// Either package may be one a layered build's base holds, which laid the
+    /// path down first.
     #[non_exhaustive]
     Collision {
         /// The package that laid the path down.

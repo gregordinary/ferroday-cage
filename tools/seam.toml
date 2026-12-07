@@ -352,7 +352,7 @@ why = "The identity map and its delegate as one value, which the public `Identit
 
 [[reach]]
 item = "provision::identity::Ownership::default"
-tests = 3
+tests = 4
 cost = "reroute"
 why = "As above."
 
@@ -384,7 +384,7 @@ why = "Portage's digit-run order, for Gentoo versions."
 
 [[reach]]
 item = "provision::number::digits"
-code = 26
+code = 27
 cost = "copy"
 why = "The decimal reader every format goes through."
 
@@ -409,6 +409,7 @@ why = "The package cache's stale entries, which `Remove` reaches publicly."
 [[reach]]
 item = "provision::rooted::AncestorLink"
 code = 5
+tests = 1
 cost = "share"
 why = "What a symbolic link above a path does in an overlay's merged view, for a Gentoo root's installed packages."
 
@@ -439,7 +440,7 @@ why = "As above: whether a name is an overlay whiteout."
 [[reach]]
 item = "provision::rooted::Rooted::open"
 code = 16
-tests = 4
+tests = 5
 cost = "share"
 why = "As above."
 
@@ -452,6 +453,7 @@ why = "As above, for a cache directory the caller holds."
 [[reach]]
 item = "provision::rooted::Rooted::read_merged"
 code = 1
+tests = 1
 cost = "share"
 why = "As above: a file as the merged view shows it."
 
@@ -532,7 +534,7 @@ why = "As above."
 
 [[reach]]
 item = "scratch::Scratch::new"
-tests = 83
+tests = 85
 cost = "test"
 why = "As above."
 

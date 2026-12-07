@@ -1374,6 +1374,15 @@ consumer upgrading can skip it.
 - A Gentoo install of more packages than the process may hold files open no
   longer fails. The directory of every package's cache entry was held open from
   the cache pass to the last merge.
+- **Breaking.** A layered Alpine build settles a path an increment ships and a
+  package of its base holds as two packages of one bootstrap settle it, by what
+  the base's database records of that package. The increment's file shadowed the
+  base's whatever either package said. Two packages that disagree now fail the
+  staging with `AlpineError::Collision`, a path the base's package keeps by its
+  `replaces` is left to the base, and a path the increment's package takes leaves
+  the base's record, so the merged `installed` claims each path once. A base
+  whose database `apk` itself refuses, for a file line before any directory or an
+  `r:` or `q:` that does not read, is refused as the base is read.
 
 ### Internal
 

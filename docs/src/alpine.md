@@ -522,10 +522,11 @@ because nothing here runs a package manager inside the root:
 **The database in the upper describes the merged root.** An overlay unions files,
 so the `installed` an increment writes shadows the base's outright rather than
 adding to it. The base's records are read and carried through byte for byte —
-they may be records `apk` wrote — with the increment's sorted in among them, and
-`/etc/apk/world`, `/etc/apk/repositories`, `triggers` and the script archive are
-merged the same way. `apk audit --system` inside the merged root passes, which is
-the check that the file describes the tree.
+they may be records `apk` wrote — less the lines of a file the increment takes
+over, with the increment's sorted in among them. `/etc/apk/world`,
+`/etc/apk/repositories`, `triggers` and the script archive are merged the same
+way. `apk audit --system` inside the merged root passes, which is the check that
+the file describes the tree.
 
 **The base's own triggers fire.** A trigger belongs to the installed root rather
 than to the transaction, so a directory the increment creates runs the base's
@@ -541,10 +542,14 @@ meet, the resolution fails with `AlpineError::Resolve`, naming the package, the
 change, and why: an increment installs over a base rather than changing part of
 one.
 
-A file the increment ships over one the base owns simply wins in the merged view.
-The base is read-only, and the shadow lives in the disposable upper. A collision
-*within* the increment is refused exactly as a full bootstrap refuses one, as
-[Two packages, one path](#two-packages-one-path) describes.
+A path the increment ships and a package of the base holds is settled as [Two
+packages, one path](#two-packages-one-path) describes, by what the base's
+database records of that package. An increment staged over a base therefore
+comes to the files and the records `apk add` comes to in that root. Where the
+increment's package takes the path, its file shadows the base's, and the base's
+record in the upper gives the path up. Where the base's package keeps it, the
+merged view shows the base's file. Two packages that disagree fail the staging
+with `AlpineError::Collision`.
 
 Files land where the merged view puts them. Where the base links a directory
 elsewhere, as `/var/run` to `../run`, the increment's files land at the link's

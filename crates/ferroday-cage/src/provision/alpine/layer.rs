@@ -236,7 +236,7 @@ impl Base {
             records: self
                 .packages
                 .iter()
-                .map(|existing| (existing.record.name().to_string(), existing.raw.clone()))
+                .map(|existing| existing.carried.clone())
                 .collect(),
             triggers: self.triggers.clone(),
             scripts: self.scripts.clone(),
@@ -633,7 +633,7 @@ mod tests {
         let rejoined: Vec<u8> = carried
             .records
             .iter()
-            .flat_map(|(_, raw)| [raw.as_slice(), b"\n"].concat())
+            .flat_map(|record| [record.render().as_slice(), b"\n"].concat())
             .collect();
         assert_eq!(rejoined, minirootfs());
     }
