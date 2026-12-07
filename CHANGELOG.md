@@ -1059,6 +1059,9 @@ consumer upgrading can skip it.
   capability. A sandbox can give a directory it owns one, and the calling user
   could not set it on the copy, so an increment beneath such a directory failed
   to extract with `EPERM`. A capability on a directory grants nothing.
+- `fcage --help` says a command run as an identity other than the sandbox's
+  root, through `--run-as` or `--present-as`, starts with no `HOME`. It said
+  every launch's base environment held `PATH` and `HOME`.
 
 ### Internal
 

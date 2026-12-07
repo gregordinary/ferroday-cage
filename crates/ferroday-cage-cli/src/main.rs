@@ -2964,10 +2964,13 @@ The command path is interpreted inside the sandbox (with --restrict, on the
 host) and must be absolute, unless --path-lookup resolves a name with no
 slash against the sandbox's PATH; a command given on the command line
 replaces one named by the profile. The command runs with inherited standard
-streams and a clean environment: PATH and HOME, the host TERM when set,
-profile variables, and the --setenv values. With --restrict the base is PATH
-alone, there being no sandbox root for HOME to name. --no-base-env drops the
-base, and the host TERM with it, either way.
+streams and a clean environment: PATH, HOME=/root where the command runs as
+root in the sandbox, the host TERM when set, profile variables, and the
+--setenv values. A command run as another identity (--run-as, --present-as)
+gets no HOME, which fcage cannot know: a program that needs one reads its
+passwd entry, or --setenv names it. With --restrict the base is PATH alone,
+there being no sandbox root for HOME to name. --no-base-env drops the base,
+and the host TERM with it, either way.
 
 A standard stream that is a regular file or a block device is not handed
 to the command. It gets a pipe instead, and fcage copies between the pipe
