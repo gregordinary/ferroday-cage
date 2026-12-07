@@ -337,10 +337,13 @@ test = true
 # A worked consumer: a C build sandbox that provisions an Alpine root with the
 # toolchain and links a source tree statically against musl, reporting whether
 # each artifact really came out static. It provisions through the Alpine
-# provisioner, so it builds only when the `alpine` feature is enabled.
+# provisioner, so it builds only when the `alpine` feature is enabled. Its
+# tests hold the command lines it documents to its parser, and `test` runs
+# them.
 [[example]]
 name = "musl-build"
 required-features = ["alpine"]
+test = true
 
 # A worked consumer: a sandbox for a coding agent's tool commands, over the
 # host's own root with a presented identity, a listener on the sandbox's
