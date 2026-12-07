@@ -87,7 +87,7 @@ pub struct ResolvedInputs {
     /// The caller's variables composed over the library's base, or the
     /// caller's alone where [`base_env(false)`](crate::CageBuilder::base_env)
     /// is set.
-    #[cfg_attr(feature = "serde", serde(with = "crate::spec::serde_os::string_map"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_os::string_map"))]
     pub env: Vec<(OsString, OsString)>,
     /// Every mount the sandbox establishes over its root, in the order it
     /// establishes them: the managed profile, then the caller's own, and last
@@ -200,7 +200,7 @@ namespace the sandbox creates, not what may later be plugged into it.
     /// else the host's own: a sandbox's UTS namespace starts with the host's
     /// name, and a restriction shares the host's. The host's is read when the
     /// record is made, which is the name a launch made then inherits.
-    #[cfg_attr(feature = "serde", serde(with = "crate::spec::serde_os::string"))]
+    #[cfg_attr(feature = "serde", serde(with = "crate::serde_os::string"))]
     pub hostname: OsString,
     /// Where the command's three standard streams are wired.
     pub streams: ResolvedStreams,

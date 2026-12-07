@@ -422,6 +422,8 @@ mod roster;
 mod running;
 #[cfg(test)]
 mod scratch;
+#[cfg(feature = "serde")]
+mod serde_os;
 mod spec;
 mod status;
 mod terminal;

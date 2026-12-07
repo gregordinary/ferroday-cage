@@ -1661,13 +1661,19 @@ pub struct CageBuilder {
     command: Option<PathBuf>,
     #[cfg_attr(
         feature = "serde",
-        serde(with = "serde_os::string_vec", skip_serializing_if = "Vec::is_empty")
+        serde(
+            with = "crate::serde_os::string_vec",
+            skip_serializing_if = "Vec::is_empty"
+        )
     )]
     args: Vec<OsString>,
     network: Network,
     #[cfg_attr(
         feature = "serde",
-        serde(with = "serde_os::string_opt", skip_serializing_if = "Option::is_none")
+        serde(
+            with = "crate::serde_os::string_opt",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     hostname: Option<OsString>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
@@ -1754,7 +1760,10 @@ pub struct CageBuilder {
     cgroup: CgroupSettings,
     #[cfg_attr(
         feature = "serde",
-        serde(with = "serde_os::string_map", skip_serializing_if = "Vec::is_empty")
+        serde(
+            with = "crate::serde_os::string_map",
+            skip_serializing_if = "Vec::is_empty"
+        )
     )]
     env: Vec<(OsString, OsString)>,
     // Binds and raw mounts share one sequence so the order the caller declared
@@ -6630,127 +6639,6 @@ fn search_candidates(path: &OsStr, command: &Path) -> Result<Vec<CString>, Confi
                 .then(|| cstring(dir.join(command).as_os_str()))
         })
         .collect()
-}
-
-/// Serde adapters for the `OsString`-typed builder fields.
-///
-/// Profiles are text files, so these fields serialize through `String`: a
-/// non-UTF-8 value is a serialization error, and the programmatic builder
-/// API keeps its full `OsStr` capability.
-#[cfg(feature = "serde")]
-pub(crate) mod serde_os {
-    use std::ffi::OsStr;
-
-    /// `value` as the string a profile holds it as, or the serialization error
-    /// for one that is not UTF-8, naming it as `what`: the one refusal every
-    /// adapter here makes.
-    fn text<'a, E: serde::ser::Error>(value: &'a OsStr, what: &str) -> Result<&'a str, E> {
-        value
-            .to_str()
-            .ok_or_else(|| E::custom(format_args!("a non-UTF-8 {what} cannot be serialized")))
-    }
-
-    /// `Vec<OsString>` as a sequence of strings.
-    pub(super) mod string_vec {
-        use std::ffi::OsString;
-
-        use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-        pub(crate) fn serialize<S: Serializer>(
-            values: &[OsString],
-            serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-            let strings = values
-                .iter()
-                .map(|value| super::text(value, "value"))
-                .collect::<Result<Vec<&str>, S::Error>>()?;
-            strings.serialize(serializer)
-        }
-
-        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-            deserializer: D,
-        ) -> Result<Vec<OsString>, D::Error> {
-            Ok(Vec::<String>::deserialize(deserializer)?
-                .into_iter()
-                .map(OsString::from)
-                .collect())
-        }
-    }
-
-    /// `OsString` as a string, for a record that only serializes.
-    // `pub(crate)` for the resolved-inputs record, whose hostname is one.
-    pub(crate) mod string {
-        use std::ffi::OsStr;
-
-        use serde::{Serialize, Serializer};
-
-        pub(crate) fn serialize<S: Serializer>(
-            value: &OsStr,
-            serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-            super::text::<S::Error>(value, "value")?.serialize(serializer)
-        }
-    }
-
-    /// `Option<OsString>` as an optional string.
-    pub(super) mod string_opt {
-        use std::ffi::OsString;
-
-        use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-        pub(crate) fn serialize<S: Serializer>(
-            value: &Option<OsString>,
-            serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-            match value {
-                Some(value) => super::text::<S::Error>(value, "value")?.serialize(serializer),
-                None => serializer.serialize_none(),
-            }
-        }
-
-        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-            deserializer: D,
-        ) -> Result<Option<OsString>, D::Error> {
-            Ok(Option::<String>::deserialize(deserializer)?.map(OsString::from))
-        }
-    }
-
-    /// Environment pairs as a name-to-value map.
-    ///
-    /// Serialization folds the pairs through a map, so a later duplicate
-    /// overrides an earlier one — the same override the builder applies.
-    // `pub(crate)` rather than `pub(super)`: the resolved-inputs record
-    // serializes its environment through this same adapter, so the two agree
-    // on how an environment appears in text.
-    pub(crate) mod string_map {
-        use std::collections::BTreeMap;
-        use std::ffi::OsString;
-
-        use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-        pub(crate) fn serialize<S: Serializer>(
-            pairs: &[(OsString, OsString)],
-            serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-            let mut map = BTreeMap::new();
-            for (name, value) in pairs {
-                map.insert(
-                    super::text::<S::Error>(name, "name")?,
-                    super::text::<S::Error>(value, "value")?,
-                );
-            }
-            map.serialize(serializer)
-        }
-
-        pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
-            deserializer: D,
-        ) -> Result<Vec<(OsString, OsString)>, D::Error> {
-            Ok(BTreeMap::<String, String>::deserialize(deserializer)?
-                .into_iter()
-                .map(|(name, value)| (OsString::from(name), OsString::from(value)))
-                .collect())
-        }
-    }
 }
 
 #[cfg(test)]

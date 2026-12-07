@@ -2747,8 +2747,7 @@ fn host_target_arch() -> Result<seccompiler::TargetArch, ConfigError> {
 /// capabilities by name, and no place for a precompiled program. This module
 /// converts between the two through a mirror struct, so [`Request`] stays the
 /// single in-memory representation and serde is only an adapter, as the
-/// `serde_os` adapters in [`crate::spec`] are for the builder's `OsString`
-/// fields.
+/// `serde_os` adapters are for the builder's `OsString` fields.
 ///
 /// The `[hardening]` table this produces is:
 ///
