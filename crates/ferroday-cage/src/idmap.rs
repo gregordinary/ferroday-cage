@@ -37,6 +37,8 @@ mod direct;
 mod presented;
 #[cfg(feature = "subid")]
 mod subid;
+#[cfg(test)]
+pub(crate) mod testing;
 mod text;
 
 pub(crate) use chain::resolve_delegate;
@@ -638,29 +640,15 @@ mod tests {
     /// one is the same instance in every builder it is named to.
     #[test]
     fn a_shared_or_boxed_delegate_forwards_every_method() {
-        /// Counts the calls each of its methods takes.
-        #[derive(Debug, Default)]
-        struct Counting {
-            resolved: std::sync::Mutex<usize>,
-            applied: std::sync::Mutex<usize>,
-        }
-        impl IdMapper for Counting {
-            fn resolve(&self, _request: &IdentityMap) -> Result<ResolvedMap, IdMapError> {
-                *self.resolved.lock().unwrap() += 1;
-                let root = IdRange {
-                    inside: 0,
-                    outside: 100_000,
-                    count: 1,
-                };
-                Ok(ResolvedMap::new(vec![root], vec![root]))
-            }
-            fn apply(&self, _pid: u32, _map: &ResolvedMap) -> Result<(), IdMapError> {
-                *self.applied.lock().unwrap() += 1;
-                Ok(())
-            }
-        }
+        use testing::{Asked, Scripted};
 
-        let shared = std::sync::Arc::new(Counting::default());
+        let root = IdRange {
+            inside: 0,
+            outside: 100_000,
+            count: 1,
+        };
+        let map = ResolvedMap::new(vec![root], vec![root]);
+        let shared = std::sync::Arc::new(Scripted::resolving(map.clone()));
         let as_dyn: std::sync::Arc<dyn IdMapper> = std::sync::Arc::clone(&shared) as _;
         let boxed: Box<dyn IdMapper> = Box::new(std::sync::Arc::clone(&shared));
         for wrapper in [&as_dyn as &dyn IdMapper, &boxed as &dyn IdMapper] {
@@ -669,8 +657,17 @@ mod tests {
                 .expect("the delegate resolves");
             wrapper.apply(1, &map).expect("the delegate applies");
         }
-        assert_eq!(*shared.resolved.lock().unwrap(), 2);
-        assert_eq!(*shared.applied.lock().unwrap(), 2);
+        let resolve = Asked::Resolve(IdentityMap::Subordinate);
+        let apply = Asked::Apply(map);
+        assert_eq!(
+            shared.asked(),
+            [
+                resolve.clone(),
+                apply.clone(),
+                resolve.clone(),
+                apply.clone()
+            ]
+        );
 
         // Named to a builder, the shared instance is the one asked.
         crate::Cage::builder()
@@ -680,7 +677,16 @@ mod tests {
             .id_mapper(std::sync::Arc::clone(&shared))
             .build()
             .expect("the shared delegate resolves the build's map");
-        assert_eq!(*shared.resolved.lock().unwrap(), 3);
+        assert_eq!(
+            shared.asked(),
+            [
+                resolve.clone(),
+                apply.clone(),
+                resolve.clone(),
+                apply,
+                resolve
+            ]
+        );
     }
 
     /// An identity reads back as it was built, so the value `get_run_as` and a

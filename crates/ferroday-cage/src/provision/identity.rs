@@ -272,26 +272,8 @@ fn inside(extents: &[IdRange], host: u32, which: &str, path: &Path) -> Result<u3
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::idmap::{IdMapError, IdRange};
-
-    /// A delegate that would resolve any request to one valid map.
-    #[derive(Debug)]
-    struct Obliging;
-
-    impl IdMapper for Obliging {
-        fn resolve(&self, _request: &IdentityMap) -> Result<ResolvedMap, IdMapError> {
-            let root = IdRange {
-                inside: 0,
-                outside: 1000,
-                count: 1,
-            };
-            Ok(ResolvedMap::new(vec![root], vec![root]))
-        }
-
-        fn apply(&self, _pid: u32, _map: &ResolvedMap) -> Result<(), IdMapError> {
-            Ok(())
-        }
-    }
+    use crate::idmap::IdRange;
+    use crate::idmap::testing::Scripted;
 
     #[test]
     fn a_provisioning_child_map_is_validated_as_a_build_is() {
@@ -299,12 +281,19 @@ mod tests {
         // malformed request is refused by name before a delegate is asked,
         // rather than reaching the kernel as an EINVAL at the write.
         let malformed = IdentityMap::ranges(Vec::new(), Vec::new());
-        let obliging: Arc<dyn IdMapper> = Arc::new(Obliging);
-        let reason = match compose_child_map(&malformed, Some(&obliging)) {
+        let root = IdRange {
+            inside: 0,
+            outside: 1000,
+            count: 1,
+        };
+        let obliging = Scripted::resolving(ResolvedMap::new(vec![root], vec![root]));
+        let delegate: Arc<dyn IdMapper> = Arc::new(obliging.clone());
+        let reason = match compose_child_map(&malformed, Some(&delegate)) {
             Err(reason) => reason,
             Ok(_) => panic!("a malformed request is refused"),
         };
         assert!(reason.contains("the identity map is invalid"), "{reason}");
+        assert_eq!(obliging.asked(), []);
     }
 
     #[test]

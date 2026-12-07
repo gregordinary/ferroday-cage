@@ -330,12 +330,10 @@ fn install_order(acquired: &[Acquired]) -> Result<Vec<usize>, AlpineError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
+    use crate::IdentityMap;
     use crate::provision::alpine::archive::fixture::{acquired_from, container_of};
     use crate::scratch::Scratch;
-    use crate::{IdMapper, IdentityMap};
 
     #[test]
     fn a_package_its_install_if_brought_in_is_installed_after_the_condition() {
@@ -376,26 +374,9 @@ mod tests {
         // A map only a site-specific delegate can establish is one the bundled
         // chain cannot, so the refusal that stops a bootstrap before any
         // download has to come from the delegate the caller supplied.
-        #[derive(Debug, Clone, Default)]
-        struct Refusing {
-            asked: Arc<std::sync::Mutex<usize>>,
-        }
-        impl IdMapper for Refusing {
-            fn resolve(
-                &self,
-                _request: &IdentityMap,
-            ) -> Result<crate::ResolvedMap, crate::IdMapError> {
-                *self.asked.lock().unwrap() += 1;
-                Err(crate::IdMapError::unsatisfiable(
-                    "the caller's delegate refuses",
-                ))
-            }
-            fn apply(&self, _pid: u32, _map: &crate::ResolvedMap) -> Result<(), crate::IdMapError> {
-                unreachable!("a refused map is never applied")
-            }
-        }
+        use crate::idmap::testing::{Asked, Scripted};
 
-        let delegate = Refusing::default();
+        let delegate = Scripted::refusing("the caller's delegate refuses");
         let alpine = Alpine::builder("v3.23")
             .architecture(host_architecture())
             .identity_map(IdentityMap::Subordinate)
@@ -407,6 +388,6 @@ mod tests {
             matches!(&err, AlpineError::Config { reason, .. } if reason.contains("the caller's delegate refuses")),
             "{err}",
         );
-        assert_eq!(*delegate.asked.lock().unwrap(), 1);
+        assert_eq!(delegate.asked(), [Asked::Resolve(IdentityMap::Subordinate)]);
     }
 }

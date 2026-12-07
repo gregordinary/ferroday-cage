@@ -2,11 +2,12 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::fixture::FakeMapper;
+use super::fixture::allocation;
 #[cfg(feature = "hardening")]
 use super::fixture::{EVERY_KEY_PROFILE, EXPECTED_PROFILE_KEYS, OTHER_FORM_PROFILES, profile_keys};
 use super::*;
 use crate::cgroup::CgroupLimit;
+use crate::idmap::testing::Scripted;
 
 /// A value of the wrong type for a type a profile writes as text is
 /// refused naming what was expected: each names its grammar.
@@ -769,7 +770,7 @@ fn a_subordinate_profile_loads_and_the_build_decides() {
     assert_eq!(builder.identity_map, IdentityMap::Subordinate);
     builder
         .clone()
-        .id_mapper(FakeMapper)
+        .id_mapper(Scripted::resolving(allocation()))
         .build()
         .expect("a delegate that reports an allocation establishes it");
 

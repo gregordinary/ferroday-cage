@@ -494,6 +494,30 @@ cost = "copy"
 why = "Lists the names a parse error accepts: Debian's `ParsePriorityError`."
 
 [[reach]]
+item = "idmap::testing::Asked"
+tests = 6
+cost = "test"
+why = "What a scripted identity-map delegate was asked. The testkit's own expansion, `delegate::Asked`, would serve."
+
+[[reach]]
+item = "idmap::testing::Scripted"
+tests = 3
+cost = "test"
+why = "An identity-map delegate a test scripts. The testkit's own expansion, `delegate::Scripted`, would serve."
+
+[[reach]]
+item = "idmap::testing::Scripted::caller"
+tests = 1
+cost = "test"
+why = "As above."
+
+[[reach]]
+item = "idmap::testing::Scripted::refusing"
+tests = 2
+cost = "test"
+why = "As above."
+
+[[reach]]
 item = "scratch::Scratch"
 tests = 26
 cost = "test"

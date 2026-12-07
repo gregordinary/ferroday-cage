@@ -632,39 +632,15 @@ mod tests {
         // not be used at all. The delegate here resolves the caller alone and
         // refuses to apply it, so the launch fails at the gate, before anything
         // runs in the tree, and the refusal is the delegate's.
-        #[derive(Debug, Default)]
-        struct Recording {
-            applied: std::sync::Mutex<usize>,
-        }
-        impl IdMapper for Recording {
-            fn resolve(
-                &self,
-                _request: &IdentityMap,
-            ) -> Result<crate::ResolvedMap, crate::IdMapError> {
-                let caller = |outside: u32| crate::IdRange {
-                    inside: 0,
-                    outside,
-                    count: 1,
-                };
-                Ok(crate::ResolvedMap::new(
-                    vec![caller(rustix::process::getuid().as_raw())],
-                    vec![caller(rustix::process::getgid().as_raw())],
-                ))
-            }
-            fn apply(&self, _pid: u32, _map: &crate::ResolvedMap) -> Result<(), crate::IdMapError> {
-                *self.applied.lock().unwrap() += 1;
-                Err(crate::IdMapError::unsatisfiable(
-                    "the caller's delegate will not apply",
-                ))
-            }
-        }
+        use crate::idmap::testing::{Asked, Scripted};
 
         if !ferroday_cage_testkit::require::userns() {
             return;
         }
         let staging = Scratch::for_test("alpine-script", "delegate");
-        let recording = Arc::new(Recording::default());
-        let delegate = Arc::clone(&recording) as Arc<dyn IdMapper>;
+        let recording =
+            Scripted::caller().refusing_to_apply("the caller's delegate will not apply");
+        let delegate = Arc::new(recording.clone()) as Arc<dyn IdMapper>;
         let site = Site {
             staging: &staging,
             rooting: Rooting::over(None),
@@ -693,7 +669,11 @@ mod tests {
             matches!(&err, AlpineError::Launch(crate::Error::IdentityMap(_))),
             "{err}",
         );
-        assert_eq!(*recording.applied.lock().unwrap(), 1);
+        let applied = recording
+            .asked()
+            .into_iter()
+            .filter(|asked| matches!(asked, Asked::Apply(_)));
+        assert_eq!(applied.count(), 1);
     }
 
     /// One entry of `tree` stated owned by `uname`:`gname`, or by `uid`:`gid`

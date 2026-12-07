@@ -910,30 +910,18 @@ fn the_mount_filter_reaches_the_record_where_a_mount_rests_on_a_name() {
 /// run as record differently.
 #[test]
 fn a_run_as_identity_reaches_the_record_with_its_no_new_privileges() {
-    #[derive(Debug)]
-    struct Ranges;
-    impl crate::IdMapper for Ranges {
-        fn resolve(
-            &self,
-            _request: &crate::IdentityMap,
-        ) -> Result<crate::ResolvedMap, crate::IdMapError> {
-            let extent = crate::IdRange {
-                inside: 0,
-                outside: 100000,
-                count: 65536,
-            };
-            Ok(crate::ResolvedMap::new(vec![extent], vec![extent]))
-        }
-        fn apply(&self, _pid: u32, _map: &crate::ResolvedMap) -> Result<(), crate::IdMapError> {
-            Ok(())
-        }
-    }
+    let extent = crate::IdRange {
+        inside: 0,
+        outside: 100000,
+        count: 65536,
+    };
+    let ranges = crate::ResolvedMap::new(vec![extent], vec![extent]);
     let record = |run_as: Option<crate::Identity>| {
         let builder = Cage::builder()
             .rootfs("/tmp")
             .command("/bin/sh")
             .identity_map(crate::IdentityMap::Subordinate)
-            .id_mapper(Ranges);
+            .id_mapper(crate::idmap::testing::Scripted::resolving(ranges.clone()));
         let builder = match run_as {
             Some(identity) => builder.run_as(identity),
             None => builder,

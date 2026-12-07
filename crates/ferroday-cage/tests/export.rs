@@ -652,64 +652,17 @@ fn a_subordinate_export_without_a_delegate_is_typed() {
     let _ = provision::remove(&dir);
 }
 
-/// A delegate that resolves the requested map and then refuses to apply it:
+/// A delegate that resolves the caller's map and then refuses to apply it:
 /// the shape of a helper that is present when the removal is planned and
 /// fails at the map gate.
-#[derive(Debug)]
-struct RefusesToApply;
-
-impl ferroday_cage::IdMapper for RefusesToApply {
-    fn resolve(
-        &self,
-        _request: &IdentityMap,
-    ) -> Result<ferroday_cage::ResolvedMap, ferroday_cage::IdMapError> {
-        Ok(ferroday_cage::ResolvedMap::new(
-            vec![ferroday_cage::IdRange {
-                inside: 0,
-                outside: rustix::process::getuid().as_raw(),
-                count: 1,
-            }],
-            vec![ferroday_cage::IdRange {
-                inside: 0,
-                outside: rustix::process::getgid().as_raw(),
-                count: 1,
-            }],
-        ))
-    }
-
-    fn apply(
-        &self,
-        _pid: u32,
-        _map: &ferroday_cage::ResolvedMap,
-    ) -> Result<(), ferroday_cage::IdMapError> {
-        Err(ferroday_cage::IdMapError::unsatisfiable(
-            "the delegate refuses at the gate",
-        ))
-    }
+fn refuses_to_apply() -> common::delegate::Scripted {
+    common::delegate::Scripted::caller().refusing_to_apply("the delegate refuses at the gate")
 }
 
 /// A delegate that cannot resolve the map at all: the removal fails before
 /// anything is forked.
-#[derive(Debug)]
-struct RefusesToResolve;
-
-impl ferroday_cage::IdMapper for RefusesToResolve {
-    fn resolve(
-        &self,
-        _request: &IdentityMap,
-    ) -> Result<ferroday_cage::ResolvedMap, ferroday_cage::IdMapError> {
-        Err(ferroday_cage::IdMapError::unsatisfiable(
-            "the delegate has no allocation",
-        ))
-    }
-
-    fn apply(
-        &self,
-        _pid: u32,
-        _map: &ferroday_cage::ResolvedMap,
-    ) -> Result<(), ferroday_cage::IdMapError> {
-        unreachable!("resolve refuses first")
-    }
+fn refuses_to_resolve() -> common::delegate::Scripted {
+    common::delegate::Scripted::refusing("the delegate has no allocation")
 }
 
 /// A tree the plain removal is refused: one entry inside a directory that
@@ -750,7 +703,7 @@ fn a_removal_whose_delegate_cannot_apply_is_typed() {
     let tree = refuses_plain_removal(&dir);
 
     let err = provision::Remove::new(&tree)
-        .id_mapper(RefusesToApply)
+        .id_mapper(refuses_to_apply())
         .run()
         .expect_err("a delegate that cannot apply the map fails the removal");
     assert!(
@@ -777,7 +730,7 @@ fn an_export_whose_delegate_cannot_apply_is_typed() {
     let mut out = Vec::new();
     let err = ferroday_cage::provision::Export::new(&dir)
         .identity_map(IdentityMap::Subordinate)
-        .id_mapper(RefusesToApply)
+        .id_mapper(refuses_to_apply())
         .write_to(&mut out)
         .expect_err("a delegate that cannot apply the map fails the export");
     assert!(
@@ -800,7 +753,7 @@ fn a_removal_whose_delegate_cannot_resolve_is_typed() {
     let tree = refuses_plain_removal(&dir);
 
     let err = provision::Remove::new(&tree)
-        .id_mapper(RefusesToResolve)
+        .id_mapper(refuses_to_resolve())
         .run()
         .expect_err("a delegate that cannot resolve the map fails the removal");
     assert!(

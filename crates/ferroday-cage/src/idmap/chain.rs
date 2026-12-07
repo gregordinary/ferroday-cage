@@ -125,27 +125,7 @@ fn resolve_default_chain(
 mod tests {
     use super::*;
     use crate::idmap::fixture::{range, ranges_map};
-
-    /// A delegate that resolves whatever it is given, verbatim, or a map of its
-    /// own choosing.
-    #[derive(Debug)]
-    struct Verbatim(Option<ResolvedMap>);
-
-    impl IdMapper for Verbatim {
-        fn resolve(&self, request: &IdentityMap) -> Result<ResolvedMap, IdMapError> {
-            match (&self.0, request) {
-                (Some(map), _) => Ok(map.clone()),
-                (None, IdentityMap::Ranges { uid, gid }) => {
-                    Ok(ResolvedMap::new(uid.clone(), gid.clone()))
-                }
-                (None, _) => Err(IdMapError::unsatisfiable("ranges only")),
-            }
-        }
-
-        fn apply(&self, _pid: u32, _map: &ResolvedMap) -> Result<(), IdMapError> {
-            Ok(())
-        }
-    }
+    use crate::idmap::testing::Scripted;
 
     #[test]
     fn a_range_request_is_validated_whichever_delegate_resolves_it() {
@@ -154,31 +134,35 @@ mod tests {
         // asked, even by a delegate whose answer would be a valid map.
         let valid = ResolvedMap::new(vec![range(0, 1000, 1)], vec![range(0, 1000, 1)]);
         let empty_uid = ranges_map(vec![], vec![range(0, 1000, 1)]);
-        let err = resolve_range(&empty_uid, &Verbatim(Some(valid))).unwrap_err();
+        let answering = Scripted::resolving(valid);
+        let err = resolve_range(&empty_uid, &answering).unwrap_err();
         assert!(
             matches!(&err, ConfigError::IdentityMapInvalid { reason } if reason.contains("uid range list is empty")),
             "{err}",
         );
+        assert_eq!(answering.asked(), []);
 
         // Nor does a delegate's own malformed answer reach the kernel.
         let no_root = ResolvedMap::new(vec![range(1, 1000, 1)], vec![range(0, 1000, 1)]);
         let request = ranges_map(vec![range(0, 1000, 1)], vec![range(0, 1000, 1)]);
-        let err = resolve_range(&request, &Verbatim(Some(no_root))).unwrap_err();
+        let err = resolve_range(&request, &Scripted::resolving(no_root)).unwrap_err();
         assert!(
             matches!(&err, ConfigError::IdentityMapInvalid { reason } if reason.contains("delegate resolved an invalid map")),
             "{err}",
         );
 
         // A refusal is the delegate's, reported as unavailability.
-        let err = resolve_range(&IdentityMap::Subordinate, &Verbatim(None)).unwrap_err();
+        let err = resolve_range(&IdentityMap::Subordinate, &Scripted::requested()).unwrap_err();
         assert!(
-            matches!(&err, ConfigError::IdentityMapUnavailable { reason, .. } if reason == "ranges only"),
+            matches!(&err, ConfigError::IdentityMapUnavailable { reason, .. } if reason == "only an explicit map is resolved"),
             "{err}",
         );
 
         // And a well-formed request through a willing delegate resolves.
         assert_eq!(
-            resolve_range(&request, &Verbatim(None)).unwrap().uid(),
+            resolve_range(&request, &Scripted::requested())
+                .unwrap()
+                .uid(),
             [range(0, 1000, 1)],
         );
     }

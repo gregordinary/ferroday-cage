@@ -8,10 +8,11 @@ use rustix::mount::MountFlags;
 use super::*;
 use crate::command::BASE_PATH;
 use crate::error::OverlayLayer;
+use crate::idmap::testing::Scripted;
 use crate::limits::{Limit, Resource};
 use crate::mechanism::{self, Arrival, ManagedTarget, MountAction, NestedMap};
 use crate::scratch::Scratch;
-use crate::spec::fixture::{FakeMapper, open_null, placed_file, sh_in};
+use crate::spec::fixture::{allocation, open_null, placed_file, sh_in};
 use crate::spec::mount::{Overlay, RawMount};
 use crate::spec::overlay::fixture::overlap_scratch;
 use crate::spec::stdio::Stdio;
@@ -1338,7 +1339,7 @@ fn a_raw_mount_that_binds_is_a_bind_whatever_it_calls_its_filesystem() {
                 count: 1,
             }],
         ))
-        .id_mapper(FakeMapper)
+        .id_mapper(Scripted::requested())
         .raw_mount(
             RawMount::new("/proc")
                 .source("/proc")
@@ -1377,7 +1378,7 @@ fn a_delegated_map_outside_a_pid_namespace_needs_no_procfs() {
                 count: 1,
             }],
         ))
-        .id_mapper(FakeMapper)
+        .id_mapper(Scripted::requested())
         .build()
         .expect("no procfs is needed where no in-sandbox delegate reads one");
     let nested = cage.plan.nested.as_ref().expect("a container nests");
@@ -1410,7 +1411,7 @@ fn a_ranged_map_in_a_pid_namespace_will_not_take_a_bound_procfs() {
                     count: 1,
                 }],
             ))
-            .id_mapper(FakeMapper)
+            .id_mapper(Scripted::requested())
     };
     assert!(matches!(
         ranged().build().unwrap_err(),
@@ -1441,7 +1442,7 @@ fn denied_network_isolates_but_leaves_loopback_down() {
 fn subordinate_cage() -> CageBuilder {
     sh_in("/tmp")
         .identity_map(IdentityMap::Subordinate)
-        .id_mapper(FakeMapper)
+        .id_mapper(Scripted::resolving(allocation()))
 }
 
 #[test]
@@ -1466,11 +1467,13 @@ fn a_delegate_resolved_map_reaches_the_plan() {
 
 #[test]
 fn an_invalid_range_request_is_rejected_before_any_delegate() {
+    let delegate = Scripted::requested();
     let err = sh_in("/tmp")
         .identity_map(IdentityMap::ranges(vec![], vec![]))
-        .id_mapper(FakeMapper)
+        .id_mapper(delegate.clone())
         .build()
         .unwrap_err();
+    assert_eq!(delegate.asked(), []);
     assert!(matches!(
         err,
         Error::Config(ConfigError::IdentityMapInvalid { .. })
@@ -1500,6 +1503,8 @@ fn an_unsatisfiable_range_request_is_a_config_error() {
 
 #[test]
 fn a_configured_delegates_refusal_is_carried_as_the_source() {
+    /// Refuses as a helper that could not be run, with the OS error as the
+    /// refusal's source, which a scripted delegate's refusal does not carry.
     #[derive(Debug)]
     struct Refusing;
     impl crate::IdMapper for Refusing {
@@ -1626,7 +1631,7 @@ fn an_own_gid_alone_gid_map_sets_no_group_list() {
     let own_gid = || {
         sh_in("/tmp")
             .identity_map(IdentityMap::ranges(uid.clone(), own(egid)))
-            .id_mapper(FakeMapper)
+            .id_mapper(Scripted::requested())
     };
 
     let cage = own_gid()
@@ -1650,7 +1655,7 @@ fn an_own_gid_alone_gid_map_sets_no_group_list() {
     // from a subordinate grant, and the list is set as given.
     let cage = sh_in("/tmp")
         .identity_map(IdentityMap::ranges(uid.clone(), own(100_000)))
-        .id_mapper(FakeMapper)
+        .id_mapper(Scripted::requested())
         .run_as(Identity::new(250, 0))
         .build()
         .expect("a subordinate gid builds");
@@ -3371,20 +3376,6 @@ fn a_sandbox_with_two_faults_reports_its_environment_first() {
     }
 }
 
-/// A delegate that refuses every request.
-#[derive(Debug)]
-struct RefusingMapper;
-
-impl crate::IdMapper for RefusingMapper {
-    fn resolve(&self, _request: &IdentityMap) -> Result<crate::ResolvedMap, crate::IdMapError> {
-        Err(crate::IdMapError::unsatisfiable("refused"))
-    }
-
-    fn apply(&self, _pid: u32, _map: &crate::ResolvedMap) -> Result<(), crate::IdMapError> {
-        Ok(())
-    }
-}
-
 /// A configuration with several faults reports the one `build` checks first,
 /// and nothing is created on the host for any of them.
 ///
@@ -3548,14 +3539,18 @@ fn a_configuration_with_several_faults_reports_the_one_build_checks_first() {
             Box::new(|builder| {
                 builder
                     .identity_map(ranged())
-                    .id_mapper(FakeMapper)
+                    .id_mapper(Scripted::requested())
                     .present_as(PresentedIdentity::ids(1000, 1000))
             }),
             |err| matches!(err, ConfigError::PresentAsWithRangeMap),
         ),
         (
             "a range map its delegate refuses",
-            Box::new(|builder| builder.identity_map(ranged()).id_mapper(RefusingMapper)),
+            Box::new(|builder| {
+                builder
+                    .identity_map(ranged())
+                    .id_mapper(Scripted::refusing("refused"))
+            }),
             |err| matches!(err, ConfigError::IdentityMapUnavailable { .. }),
         ),
         (
@@ -3563,7 +3558,7 @@ fn a_configuration_with_several_faults_reports_the_one_build_checks_first() {
             Box::new(|builder| {
                 builder
                     .identity_map(ranged())
-                    .id_mapper(FakeMapper)
+                    .id_mapper(Scripted::requested())
                     .run_as(Identity::new(5, 5))
             }),
             |err| {

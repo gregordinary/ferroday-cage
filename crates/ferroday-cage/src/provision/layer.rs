@@ -412,6 +412,7 @@ impl PlanKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::idmap::testing::{Asked, Scripted};
     use crate::scratch::Scratch;
 
     #[test]
@@ -538,25 +539,6 @@ mod tests {
         assert_eq!(std::fs::read(&upper).unwrap(), b"a file", "left alone");
     }
 
-    /// A delegate that records the map it is asked for and refuses it.
-    #[derive(Debug, Default)]
-    struct Recording {
-        asked: std::sync::Mutex<Vec<IdentityMap>>,
-    }
-
-    impl IdMapper for Recording {
-        fn resolve(&self, request: &IdentityMap) -> Result<crate::ResolvedMap, crate::IdMapError> {
-            self.asked.lock().unwrap().push(request.clone());
-            Err(crate::IdMapError::unsatisfiable(
-                "the test's delegate refuses",
-            ))
-        }
-
-        fn apply(&self, _pid: u32, _map: &crate::ResolvedMap) -> Result<(), crate::IdMapError> {
-            unreachable!("a refused map is never applied")
-        }
-    }
-
     #[test]
     fn a_layer_drop_escalates_through_the_delegate_it_was_staged_with() {
         // A removal the caller is refused re-enters the map the layer was
@@ -578,17 +560,17 @@ mod tests {
         // refused and the escalation is what is left.
         std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-        let delegate = Arc::new(Recording::default());
+        let delegate = Scripted::refusing("the test's delegate refuses");
         let layer = BuildLayer::new(
             &upper,
             IdentityMap::Subordinate,
-            Some(Arc::clone(&delegate) as Arc<dyn IdMapper>),
+            Some(Arc::new(delegate.clone()) as Arc<dyn IdMapper>),
         );
         drop(layer);
 
         assert_eq!(
-            *delegate.asked.lock().unwrap(),
-            [IdentityMap::Subordinate],
+            delegate.asked(),
+            [Asked::Resolve(IdentityMap::Subordinate)],
             "the escalation did not ask the layer's delegate",
         );
         assert!(upper.exists(), "the refused escalation removed nothing");

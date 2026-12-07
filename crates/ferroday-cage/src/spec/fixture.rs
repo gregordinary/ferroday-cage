@@ -1,5 +1,5 @@
 //! Helpers the unit tests of the sandbox's specification share: a builder
-//! that names a shell, an identity delegate, a null descriptor, the file a
+//! that names a shell, a subordinate allocation's map, a null descriptor, the file a
 //! launch places at a path, the keys of a rendered document, and the profiles
 //! that between them carry every key of the profile format.
 
@@ -7,7 +7,6 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use super::{Cage, CageBuilder, sandbox_path};
-use crate::idmap::IdentityMap;
 use crate::mechanism::MountAction;
 
 pub(super) fn sh_in(rootfs: &str) -> CageBuilder {
@@ -74,38 +73,25 @@ pub(super) fn open_null() -> OwnedFd {
         .into()
 }
 
-/// A test delegate resolving whatever it is asked, recording nothing:
-/// the subordinate form resolves to a fixed allocation-shaped map.
-#[derive(Debug)]
-pub(super) struct FakeMapper;
-
-impl crate::IdMapper for FakeMapper {
-    fn resolve(&self, request: &IdentityMap) -> Result<crate::ResolvedMap, crate::IdMapError> {
-        let fixed = |own| {
-            vec![
-                crate::IdRange {
-                    inside: 0,
-                    outside: own,
-                    count: 1,
-                },
-                crate::IdRange {
-                    inside: 1,
-                    outside: 100000,
-                    count: 65536,
-                },
-            ]
-        };
-        Ok(match request {
-            IdentityMap::Ranges { uid, gid, .. } => {
-                crate::ResolvedMap::new(uid.clone(), gid.clone())
-            }
-            _ => crate::ResolvedMap::new(fixed(1000), fixed(1000)),
-        })
-    }
-
-    fn apply(&self, _pid: u32, _map: &crate::ResolvedMap) -> Result<(), crate::IdMapError> {
-        Ok(())
-    }
+/// The map a subordinate allocation resolves to, for a scripted delegate to
+/// answer the subordinate form with: the caller's own id, 1000, at 0, and
+/// 65536 subordinate ids from 100000 at 1.
+pub(super) fn allocation() -> crate::ResolvedMap {
+    let fixed = |own| {
+        vec![
+            crate::IdRange {
+                inside: 0,
+                outside: own,
+                count: 1,
+            },
+            crate::IdRange {
+                inside: 1,
+                outside: 100000,
+                count: 65536,
+            },
+        ]
+    };
+    crate::ResolvedMap::new(fixed(1000), fixed(1000))
 }
 
 /// A profile naming every field the format has, for the tests that pin its

@@ -16,6 +16,7 @@
 #![allow(unused_imports, dead_code)]
 
 pub use ferroday_cage_testkit::compress;
+pub use ferroday_cage_testkit::delegate;
 pub use ferroday_cage_testkit::dns;
 pub use ferroday_cage_testkit::fd::{is_open, readable_by, with_standard_streams_closed};
 pub use ferroday_cage_testkit::overlay;

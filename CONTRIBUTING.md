@@ -230,7 +230,10 @@ the library again, as a test, while the testkit links its ordinary build, so
 the testkit's `ferroday_cage::provision::Fetch` is not the
 `crate::provision::Fetch` a unit test hands a provisioner. Such a helper lives
 in the library under `#[cfg(test)]`, beside the trait or type it serves, as the
-stand-in transports in `provision::fetch` do. A helper that deals only in paths,
+stand-in transports in `provision::fetch` do. A double the integration suites
+need as well is defined once, as a macro in the testkit that the testkit expands
+over `ferroday_cage` and the library over `crate`, as `scripted_delegate!` is,
+so the two cannot drift apart. A helper that deals only in paths,
 bytes, processes or text is the same on both sides, and belongs in the testkit.
 The integration suites link the same build of the library the testkit does, so
 the limit does not reach them.
@@ -777,6 +780,7 @@ report name a package and its version bare.
 | Parse an argument in an example | `examples/common` |
 | Build a fixture a test suite needs | the `ferroday-cage-testkit` crate |
 | Hand a provisioner a transport standing in for a mirror, in a unit test | `provision::fetch::fixture`: `Canned`, `Uniform`, `Unreachable` |
+| Stand in for a caller's identity-map delegate in a test: resolve to the caller alone, to a given map or to the ranges asked for, or refuse; refuse to apply; record what was asked | `Scripted`, with `Asked`: `ferroday_cage_testkit::delegate` in an integration suite, `idmap::testing` in a unit test, both from `scripted_delegate!` |
 | Skip a test the host cannot run, or fail it where a `REQUIRE` variable says it must run | `ferroday_cage_testkit::require` |
 | A sandbox running a shell script in a test, with nothing else set, or one that keeps running, an observer that keeps what it writes, and its outcome within a patience, killed past it | `ferroday_cage_testkit::sandbox::shell`, `sandbox::sleeper`, `sandbox::Collect`, `sandbox::outcome_within` |
 | Play the user at a pseudoterminal in a test | `ferroday_cage_testkit::pty` |

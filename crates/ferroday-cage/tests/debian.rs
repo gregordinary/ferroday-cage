@@ -6,6 +6,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use common::deb_repo::{Pkg, Tar, deb, deb_with_control, write_repo};
+use common::delegate::{Asked, Scripted};
 use ferroday_cage::provision::debian::{
     Debian, DebianError, DebianEvent, Plan, Pool, Repository, UnheldReason,
 };
@@ -86,51 +87,6 @@ fn hermetic_extract_only_bootstrap() {
     assert_eq!(mode, 0o2755, "the setgid bit is preserved");
 }
 
-/// An identity-map delegate a test supplies: it records what it is asked, and
-/// resolves every request to the caller alone, or refuses it, and refuses to
-/// apply what it resolved.
-#[derive(Debug, Clone, Default)]
-struct Delegate {
-    /// Whether `resolve` refuses.
-    refuses: bool,
-    /// What it was asked, in order: `resolve` and `apply`.
-    asked: std::sync::Arc<std::sync::Mutex<Vec<&'static str>>>,
-}
-
-impl ferroday_cage::IdMapper for Delegate {
-    fn resolve(
-        &self,
-        _request: &ferroday_cage::IdentityMap,
-    ) -> Result<ferroday_cage::ResolvedMap, ferroday_cage::IdMapError> {
-        self.asked.lock().unwrap().push("resolve");
-        if self.refuses {
-            return Err(ferroday_cage::IdMapError::unsatisfiable(
-                "the caller's delegate refuses",
-            ));
-        }
-        let caller = |outside: u32| ferroday_cage::IdRange {
-            inside: 0,
-            outside,
-            count: 1,
-        };
-        Ok(ferroday_cage::ResolvedMap::new(
-            vec![caller(rustix::process::getuid().as_raw())],
-            vec![caller(rustix::process::getgid().as_raw())],
-        ))
-    }
-
-    fn apply(
-        &self,
-        _pid: u32,
-        _map: &ferroday_cage::ResolvedMap,
-    ) -> Result<(), ferroday_cage::IdMapError> {
-        self.asked.lock().unwrap().push("apply");
-        Err(ferroday_cage::IdMapError::unsatisfiable(
-            "the caller's delegate will not apply",
-        ))
-    }
-}
-
 #[test]
 fn hermetic_a_bootstrap_establishes_its_map_through_the_callers_delegate() {
     // A range map only a site-specific delegate can establish is one the
@@ -152,7 +108,7 @@ fn hermetic_a_bootstrap_establishes_its_map_through_the_callers_delegate() {
         &arch,
         &[Pkg::required("base", deb(&base), "")],
     );
-    let bootstrap = |delegate: &Delegate, at: &str| {
+    let bootstrap = |delegate: &Scripted, at: &str| {
         let mut debian = Debian::builder("trixie")
             .architecture(&arch)
             .mirror(mirror.clone())
@@ -174,27 +130,24 @@ fn hermetic_a_bootstrap_establishes_its_map_through_the_callers_delegate() {
 
     // The preflight asks the delegate, and its refusal stops the bootstrap
     // before a package is downloaded.
-    let refusing = Delegate {
-        refuses: true,
-        ..Delegate::default()
-    };
+    let refusing = Scripted::refusing("the caller's delegate refuses");
     match bootstrap(&refusing, "refused") {
         ferroday_cage::provision::debian::DebianError::Config { reason, .. } => {
             assert!(reason.contains("the caller's delegate refuses"), "{reason}");
         }
         other => panic!("a refused map is a configuration refusal: {other:?}"),
     }
-    assert_eq!(*refusing.asked.lock().unwrap(), ["resolve"]);
+    assert_eq!(
+        refusing.asked(),
+        [Asked::Resolve(ferroday_cage::IdentityMap::Subordinate)]
+    );
     let downloaded = std::fs::read_dir(dir.join("refused-cache"))
         .map(|entries| entries.count())
         .unwrap_or(0);
     assert_eq!(downloaded, 0, "a package was downloaded before the refusal");
 
     // So does staging a layer, before it reads the base.
-    let refusing = Delegate {
-        refuses: true,
-        ..Delegate::default()
-    };
+    let refusing = Scripted::refusing("the caller's delegate refuses");
     let mut layered = Debian::builder("trixie")
         .architecture(&arch)
         .mirror(mirror.clone())
@@ -211,14 +164,17 @@ fn hermetic_a_bootstrap_establishes_its_map_through_the_callers_delegate() {
         message.contains("the caller's delegate refuses"),
         "{message}"
     );
-    assert_eq!(*refusing.asked.lock().unwrap(), ["resolve"]);
+    assert_eq!(
+        refusing.asked(),
+        [Asked::Resolve(ferroday_cage::IdentityMap::Subordinate)]
+    );
 
     // The dpkg wave's cage is launched through it too. Launching one needs a
     // user namespace, which is where the delegate is asked to apply the map.
     if !common::require::userns() {
         return;
     }
-    let obliging = Delegate::default();
+    let obliging = Scripted::caller().refusing_to_apply("the caller's delegate will not apply");
     match bootstrap(&obliging, "launched") {
         ferroday_cage::provision::debian::DebianError::Launch(
             ferroday_cage::Error::IdentityMap(refusal),
@@ -227,10 +183,9 @@ fn hermetic_a_bootstrap_establishes_its_map_through_the_callers_delegate() {
         }
         other => panic!("the wave's launch fails at the delegate: {other:?}"),
     }
-    let asked = obliging.asked.lock().unwrap().clone();
-    assert_eq!(
-        asked.last(),
-        Some(&"apply"),
+    let asked = obliging.asked();
+    assert!(
+        matches!(asked.last(), Some(Asked::Apply(_))),
         "the wave's cage was not launched through the delegate: {asked:?}",
     );
 }

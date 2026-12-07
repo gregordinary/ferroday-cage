@@ -39,12 +39,17 @@
 //! links its ordinary build, so the `ferroday_cage::provision::Fetch` a type
 //! here would implement is not the `crate::provision::Fetch` a unit test hands
 //! a provisioner. Such a double lives in the library under `#[cfg(test)]`,
-//! beside its trait. A helper that deals only in paths, bytes, processes or
-//! text is the same on both sides, and belongs here.
+//! beside its trait. One the integration suites need as well is defined once,
+//! here, as a macro that this crate expands over `ferroday_cage` for them and
+//! the library expands over `crate` for its own tests, as
+//! [`scripted_delegate!`] defines the identity-map delegate both script. A
+//! helper that deals only in paths, bytes, processes or text is the same on
+//! both sides, and belongs here.
 
 #[cfg(feature = "compress")]
 pub mod compress;
 pub mod deb;
+pub mod delegate;
 pub mod dns;
 pub mod fd;
 pub mod fixture;
