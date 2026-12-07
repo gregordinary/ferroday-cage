@@ -147,7 +147,7 @@ variable:
 
 | Variable | Runs |
 | --- | --- |
-| `FERRODAY_CAGE_DEBIAN_NETWORK_TEST` | `tests/debian.rs`'s live bootstraps, against a Debian mirror |
+| `FERRODAY_CAGE_DEBIAN_NETWORK_TEST` | the bootstraps of `tests/debian/live.rs`, against a Debian mirror |
 | `FERRODAY_CAGE_ALPINE_NETWORK_TEST` | `tests/alpine.rs`'s live bootstraps, against Alpine and postmarketOS mirrors |
 | `FERRODAY_CAGE_GENTOO_NETWORK_TEST` | `tests/gentoo.rs`'s live resolution and stage3 bootstrap, against the Gentoo archive |
 
@@ -158,9 +158,10 @@ and tools agree with:
 - Alpine: `apk audit` and `busybox`.
 - Gentoo: the release files, and portage's own tooling in the extracted stage3.
 
-Run them before a release, and after any change to a provisioner. They are
-happy-path suites by design, and the failure paths are covered by the hermetic
-unit tests beside the code, which run always.
+Run them before a release, and after any change to a provisioner. The live
+bootstraps are happy paths by design. The failure paths run always, without the
+network: in the unit tests beside the code, and in each suite's tests over an
+archive the test writes itself, such as the Debian suite's `refusal` module.
 
 `FERRODAY_CAGE_REQUIRE_NETWORK_TEST` turns *not* opting in into a failure. That
 keeps a release check that meant to exercise them from coming back green having

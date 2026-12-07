@@ -1,17 +1,23 @@
 //! Integration tests for the Debian userland provisioner.
+//!
+//! A module for each thing it does, over a repository the test writes: a
+//! bootstrap, a published pool, a layer, its refusals, `available`, plans and
+//! pins. Only `live` reaches the network, and only where
+//! `FERRODAY_CAGE_DEBIAN_NETWORK_TEST` opts in. What more than one module
+//! uses stays here.
 
-#[path = "../common/mod.rs"]
-mod common;
-
-use common::deb_repo::{Pkg, Tar, deb};
 mod available;
 mod bootstrap;
+#[path = "../common/mod.rs"]
+mod common;
 mod layer;
 mod live;
 mod pin;
 mod plan;
 mod pool;
 mod refusal;
+
+use common::deb_repo::{Pkg, Tar, deb};
 
 /// A payload for a fixture package: one file under `/usr/bin` named for it.
 fn payload(name: &str) -> Vec<u8> {
