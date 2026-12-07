@@ -42,6 +42,7 @@ use super::gate::ChildMap;
 use super::process::Forked;
 use super::sys::{self, PidfdFork};
 use crate::idmap::IdMapError;
+use crate::provision::containment;
 use crate::wire::wire_enum;
 
 wire_enum! {
@@ -407,9 +408,7 @@ fn remove_entry(dir: BorrowedFd<'_>, name: &CStr) -> Result<Removal, Errno> {
 ///
 /// The names count up from `hoisted`, which keeps the count across the walk. A
 /// name already taken, by an entry of the tree or by a concurrent writer, is
-/// passed over: `RENAME_NOREPLACE` refuses it. A filesystem without that flag
-/// has the name looked up first and the rename made plainly, which replaces
-/// at most an empty directory that took the name in between.
+/// passed over: [`containment::rename_noreplace`] refuses it.
 fn hoist(
     dir: BorrowedFd<'_>,
     name: &CStr,
@@ -422,15 +421,7 @@ fn hoist(
         new.push(HOIST_PREFIX);
         new.push_decimal(*hoisted);
         let new = new.as_cstr();
-        let renamed = match fs::renameat_with(dir, name, start, new, fs::RenameFlags::NOREPLACE) {
-            Err(Errno::INVAL) => match fs::statat(start, new, AtFlags::SYMLINK_NOFOLLOW) {
-                Err(Errno::NOENT) => fs::renameat(dir, name, start, new),
-                Ok(_) => Err(Errno::EXIST),
-                Err(errno) => Err(errno),
-            },
-            renamed => renamed,
-        };
-        match renamed {
+        match containment::rename_noreplace(dir, name, start, new) {
             Ok(()) => return Ok(()),
             // Removed meanwhile: nothing left to hoist.
             Err(Errno::NOENT) => return Ok(()),

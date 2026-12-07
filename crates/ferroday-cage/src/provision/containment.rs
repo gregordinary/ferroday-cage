@@ -52,7 +52,7 @@
 use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, Stat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat};
 use rustix::io::Errno;
 
 use crate::mechanism::bounds::LINK_BUF;
@@ -691,6 +691,33 @@ fn same_entry(
     let a = rustix::fs::statat(dir_a, leaf_a, AtFlags::SYMLINK_NOFOLLOW)?;
     let b = rustix::fs::statat(dir_b, leaf_b, AtFlags::SYMLINK_NOFOLLOW)?;
     Ok(a.st_dev == b.st_dev && a.st_ino == b.st_ino)
+}
+
+/// Renames `old` in `old_dir` to `new` in `new_dir` where nothing holds `new`,
+/// and answers `EEXIST` where something does.
+///
+/// The one answer to a rename that replaces nothing, the opposite of
+/// [`replacing`]. `RENAME_NOREPLACE` makes it one call. A filesystem that
+/// cannot promise it, such as NFS, refuses the flag with `EINVAL`, and there
+/// the name is looked up first and the rename made plainly, which replaces
+/// what took the name between the two where a plain rename replaces it.
+///
+/// It allocates nothing, so the removal child renames after the fork as the
+/// host-side steps do.
+pub(crate) fn rename_noreplace(
+    old_dir: BorrowedFd<'_>,
+    old: &CStr,
+    new_dir: BorrowedFd<'_>,
+    new: &CStr,
+) -> Result<(), Errno> {
+    match rustix::fs::renameat_with(old_dir, old, new_dir, new, RenameFlags::NOREPLACE) {
+        Err(Errno::INVAL) => match rustix::fs::statat(new_dir, new, AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => rustix::fs::renameat(old_dir, old, new_dir, new),
+            Ok(_) => Err(Errno::EXIST),
+            Err(errno) => Err(errno),
+        },
+        renamed => renamed,
+    }
 }
 
 /// Removes the entry at `leaf` in `parent`, whichever kind it is.
