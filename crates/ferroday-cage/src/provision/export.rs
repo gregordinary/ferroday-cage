@@ -43,7 +43,7 @@ use crate::mechanism::{
 };
 use crate::{IdMapper, IdentityMap};
 use encode::{EncodeError, Overflow, TarWriter};
-use frames::{Meta, read_error, read_meta, read_symlink, read_u8};
+use frames::{Meta, read_array, read_error, read_meta, read_symlink};
 
 /// An ownership-preserving rootfs export, configured then written.
 ///
@@ -551,8 +551,8 @@ fn drive<W: Write>(
     };
 
     loop {
-        let tag = match read_u8(&mut reader) {
-            Ok(tag) => tag,
+        let tag = match read_array(&mut reader) {
+            Ok([tag]) => tag,
             Err(e) => return Err(read_err(e)),
         };
         match tag {
@@ -585,8 +585,8 @@ fn drive<W: Write>(
                     // The child's word on whether the file held what it
                     // recorded. It matters only for data that went into the
                     // archive.
-                    let changed = read_u8(&mut reader).map_err(read_err)? != 0;
-                    if changed && written {
+                    let [changed] = read_array(&mut reader).map_err(read_err)?;
+                    if changed != 0 && written {
                         return Err(ProvisionError::SourceChanged {
                             path: tar.host_path(rootfs, &meta.name),
                             recorded: meta.size,

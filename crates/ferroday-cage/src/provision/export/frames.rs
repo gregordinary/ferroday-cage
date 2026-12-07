@@ -22,40 +22,12 @@ pub(super) struct Meta {
 
 // Frame decoding: the little-endian shapes the child emits.
 
-pub(super) fn read_u8(reader: &mut impl Read) -> io::Result<u8> {
-    let mut b = [0u8; 1];
-    reader.read_exact(&mut b)?;
-    Ok(b[0])
-}
-
-fn read_u16(reader: &mut impl Read) -> io::Result<u16> {
-    let mut b = [0u8; 2];
-    reader.read_exact(&mut b)?;
-    Ok(u16::from_le_bytes(b))
-}
-
-fn read_u32(reader: &mut impl Read) -> io::Result<u32> {
-    let mut b = [0u8; 4];
-    reader.read_exact(&mut b)?;
-    Ok(u32::from_le_bytes(b))
-}
-
-fn read_i32(reader: &mut impl Read) -> io::Result<i32> {
-    let mut b = [0u8; 4];
-    reader.read_exact(&mut b)?;
-    Ok(i32::from_le_bytes(b))
-}
-
-fn read_u64(reader: &mut impl Read) -> io::Result<u64> {
-    let mut b = [0u8; 8];
-    reader.read_exact(&mut b)?;
-    Ok(u64::from_le_bytes(b))
-}
-
-fn read_i64(reader: &mut impl Read) -> io::Result<i64> {
-    let mut b = [0u8; 8];
-    reader.read_exact(&mut b)?;
-    Ok(i64::from_le_bytes(b))
+/// Reads the next `N` bytes of a frame: a field, which the caller decodes as
+/// the integer of its width, little-endian, as the child writes it.
+pub(super) fn read_array<const N: usize>(reader: &mut impl Read) -> io::Result<[u8; N]> {
+    let mut bytes = [0u8; N];
+    reader.read_exact(&mut bytes)?;
+    Ok(bytes)
 }
 
 /// Reads a `u16`-length-prefixed byte string.
@@ -65,7 +37,7 @@ fn read_i64(reader: &mut impl Read) -> io::Result<i64> {
 /// keeps these separate from the child's descriptor-based readers: the archive
 /// writer is fed from a reader in the tests as well as from the child's pipe.
 fn read_bytes_u16(reader: &mut impl Read) -> io::Result<Vec<u8>> {
-    let len = read_u16(reader)? as usize;
+    let len = u16::from_le_bytes(read_array(reader)?) as usize;
     let mut buf = vec![0u8; len];
     reader.read_exact(&mut buf)?;
     Ok(buf)
@@ -78,11 +50,11 @@ fn read_bytes_u16(reader: &mut impl Read) -> io::Result<Vec<u8>> {
 /// An attribute the host assigns rather than the tree carries is read off the
 /// stream and dropped; see [`containment::host_assigned_xattr`].
 fn read_xattrs(reader: &mut impl Read) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
-    let count = read_u16(reader)? as usize;
+    let count = u16::from_le_bytes(read_array(reader)?) as usize;
     let mut xattrs = Vec::with_capacity(count);
     for _ in 0..count {
         let name = read_bytes_u16(reader)?;
-        let value_len = read_u32(reader)? as usize;
+        let value_len = u32::from_le_bytes(read_array(reader)?) as usize;
         let mut value = vec![0u8; value_len];
         reader.read_exact(&mut value)?;
         if !containment::host_assigned_xattr(&name) {
@@ -96,16 +68,16 @@ fn read_xattrs(reader: &mut impl Read) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
 /// Reads a directory or file metadata frame (the tag already consumed).
 pub(super) fn read_meta(reader: &mut impl Read, is_file: bool) -> io::Result<Meta> {
     let name = read_bytes_u16(reader)?;
-    let mode = read_u32(reader)?;
-    let uid = read_u32(reader)?;
-    let gid = read_u32(reader)?;
-    let mtime = read_i64(reader)?;
+    let mode = u32::from_le_bytes(read_array(reader)?);
+    let uid = u32::from_le_bytes(read_array(reader)?);
+    let gid = u32::from_le_bytes(read_array(reader)?);
+    let mtime = i64::from_le_bytes(read_array(reader)?);
     let (size, dev, ino, nlink) = if is_file {
         (
-            read_u64(reader)?,
-            read_u64(reader)?,
-            read_u64(reader)?,
-            read_u64(reader)?,
+            u64::from_le_bytes(read_array(reader)?),
+            u64::from_le_bytes(read_array(reader)?),
+            u64::from_le_bytes(read_array(reader)?),
+            u64::from_le_bytes(read_array(reader)?),
         )
     } else {
         (0, 0, 0, 0)
@@ -129,10 +101,10 @@ pub(super) fn read_meta(reader: &mut impl Read, is_file: bool) -> io::Result<Met
 /// Reads a symlink metadata frame (the tag already consumed).
 pub(super) fn read_symlink(reader: &mut impl Read) -> io::Result<Meta> {
     let name = read_bytes_u16(reader)?;
-    let mode = read_u32(reader)?;
-    let uid = read_u32(reader)?;
-    let gid = read_u32(reader)?;
-    let mtime = read_i64(reader)?;
+    let mode = u32::from_le_bytes(read_array(reader)?);
+    let uid = u32::from_le_bytes(read_array(reader)?);
+    let gid = u32::from_le_bytes(read_array(reader)?);
+    let mtime = i64::from_le_bytes(read_array(reader)?);
     let link_target = read_bytes_u16(reader)?;
     Ok(Meta {
         name,
@@ -154,8 +126,8 @@ pub(super) fn read_symlink(reader: &mut impl Read) -> io::Result<Meta> {
 /// Reads an error frame: a step discriminant, an errno, and the name of the
 /// entry it was met on, empty where it was met on the current directory.
 pub(super) fn read_error(reader: &mut impl Read) -> io::Result<(u32, i32, Vec<u8>)> {
-    let step = read_u32(reader)?;
-    let errno = read_i32(reader)?;
+    let step = u32::from_le_bytes(read_array(reader)?);
+    let errno = i32::from_le_bytes(read_array(reader)?);
     let name = read_bytes_u16(reader)?;
     Ok((step, errno, name))
 }
