@@ -1,9 +1,7 @@
 //! The trust anchor: Gentoo's service-key bundle as the crate vendors it
 //! ([`EMBEDDED_KEYRING`]), the release certificates of it whose signatures the
 //! layer accepts ([`RELEASE_CERTIFICATES`]), and what one of them can still be
-//! trusted to do ([`CertificateHorizon`]).
-
-use super::super::openpgp::Expiry;
+//! trusted to do ([`CertificateHorizon`](super::CertificateHorizon)).
 
 /// The Gentoo service keyring shipped with the crate, mirroring what Gentoo
 /// publishes at `qa-reports.gentoo.org/output/service-keys.gpg`.
@@ -46,67 +44,3 @@ pub(super) const RELEASE_CERTIFICATES: [&str; 4] = [
     // Gentoo Linux Release Engineering (Gentoo Linux Release Signing Key)
     "D99EAC7379A850BCE47DA5F29E6438C817072058",
 ];
-
-/// What one certificate this layer trusts can still be trusted to do, and
-/// until when.
-///
-/// The vendored keyring is a trust anchor with a shelf life, and nothing makes
-/// its certificates lapse together. Reporting per certificate rather than as a
-/// single earliest expiry is what keeps a keyring whose signing key is good for
-/// years from reading as nearly expired because a certificate it never meets
-/// is.
-///
-/// There is no sound reduction of the list to one date. Every certificate
-/// reported is an equally trusted anchor and this layer accepts a signature
-/// from any of them, so which one the archive signs with is not recorded here,
-/// and an earliest-expiry number is pulled down by whichever short-dated
-/// certificate the set happens to hold. A caller wanting the date its own
-/// provisioning rests on reads it from the certificate that verified a document
-/// it fetched.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct CertificateHorizon {
-    /// The primary key's fingerprint, uppercase hex and undelimited, as the
-    /// OpenPGP tools present one.
-    pub fingerprint: String,
-    /// The certificate's primary user id, as it spells itself, or `None` where
-    /// it carries none that is UTF-8, or none this crate can verify the
-    /// certificate's own key certified. `None` too where the certificate
-    /// grants nothing, as a revoked one does: its [`expires`](Self::expires)
-    /// is then [`Expiry::Unknown`].
-    pub user_id: Option<String>,
-    /// When the certificate's authority lapses: at an epoch, or
-    /// [`Expiry::Never`] where nothing bounds it.
-    ///
-    /// Where the certificate can sign, this is the last moment at which a
-    /// signature from it would still be accepted — which is not simply the
-    /// primary's own expiry, since a subkey's binding may lapse first and a
-    /// certificate whose primary may not sign is worth only what its subkeys
-    /// are. Where it cannot sign, this is when the certificate itself lapses,
-    /// whether or not that ever mattered: the primary's expiry, or a
-    /// self-signature's own where that comes first.
-    ///
-    /// A certificate that cannot sign reports [`Expiry::Unknown`] where no date
-    /// of it can be established, because this crate cannot verify the
-    /// self-signatures that state one. Gentoo's 2004 DSA-1024 release key is
-    /// such a certificate, and reports no user id either.
-    pub expires: Expiry,
-    /// Whether any key under the certificate could make a signature this crate
-    /// would accept.
-    ///
-    /// `false` for a certificate that is trusted but can vouch for nothing: its
-    /// primary rests on an algorithm this crate refuses and it delegates to no
-    /// signing subkey that does. Gentoo's release certificates include one
-    /// such, a DSA-1024 release key from 2004. It is harmless — nothing
-    /// rests on a key until it produces a signature that passes the gates — but
-    /// its expiry says nothing about how long the keyring remains usable.
-    ///
-    /// This is a property of the key material and not a statement about what
-    /// the archive signs with. Every certificate here is an equally trusted
-    /// anchor, and this layer accepts a signature from any of them, so a `true`
-    /// says the certificate *could* produce an accepted signature rather than
-    /// that anything currently rests on it. A caller wanting the date its own
-    /// provisioning depends on takes it from the certificate that verified a
-    /// document it actually read, not by reducing this list.
-    pub signs: bool,
-}

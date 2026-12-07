@@ -88,13 +88,12 @@ mod stage3;
 mod vdb;
 mod version;
 
-pub use super::openpgp::Expiry;
+pub use super::openpgp::{CertificateHorizon, Expiry};
 pub use builder::GentooBuilder;
 pub use error::GentooError;
 pub use event::{GentooEvent, GentooObserver};
 pub use index::Catalogue;
 pub use installed::{Installed, InstalledPackage, installed};
-pub use keyring::CertificateHorizon;
 pub use plan::{Plan, PlannedPackage};
 pub use stage3::{Stage3, Variants};
 
