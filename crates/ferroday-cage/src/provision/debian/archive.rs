@@ -672,7 +672,7 @@ impl Wanted {
     /// fetcher's own ceiling, and verified against the plan's digest exactly as
     /// any other is.
     ///
-    /// [`validate_plan`]: crate::provision::debian::validate_plan
+    /// [`validate_plan`]: crate::provision::debian::builder::validate_plan
     pub(super) fn from_planned(package: &PlannedPackage) -> Wanted {
         Wanted {
             name: package.name.clone(),

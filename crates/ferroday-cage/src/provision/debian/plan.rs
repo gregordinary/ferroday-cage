@@ -300,7 +300,7 @@ impl PlannedPackage {
 /// Why a plan cannot name a package `name`, or `None` where it can.
 ///
 /// The refusal quotes the name with `{:?}`, since nothing has admitted it. The
-/// reader and [`validate_plan`](super::validate_plan) ask this before any other
+/// reader and [`validate_plan`](super::builder::validate_plan) ask this before any other
 /// message names the package, and those name it bare.
 fn unpermitted_name(name: &str) -> Option<String> {
     (!super::index::is_package_name(name)).then(|| {
@@ -1131,7 +1131,7 @@ Source: local-suite
         let mut plan = sample();
         plan.packages[0].name = hostile.to_string();
         plan.packages[0].archive = 7;
-        match super::super::validate_plan(&plan, "trixie", "arm64", 2, false, &[], &[]) {
+        match super::super::builder::validate_plan(&plan, "trixie", "arm64", 2, false, &[], &[]) {
             Err(DebianError::Config { reason }) => {
                 assert!(reason.contains("Debian policy"), "{reason}");
                 crate::failure::hostile::assert_escaped(&reason);
@@ -1152,8 +1152,8 @@ Source: local-suite
                 _ => plan.architecture = hostile.to_string(),
             }
             let refusals = [
-                super::super::validate_plan(&plan, "trixie", "arm64", 2, false, &[], &[]),
-                super::super::validate_pin(&plan, "trixie", "arm64", false),
+                super::super::builder::validate_plan(&plan, "trixie", "arm64", 2, false, &[], &[]),
+                super::super::builder::validate_pin(&plan, "trixie", "arm64", false),
             ];
             for refused in refusals {
                 match refused {

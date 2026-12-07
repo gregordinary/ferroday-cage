@@ -117,7 +117,7 @@ why = "A cache entry's path, and a `.deb`'s control entry's, split as every path
 
 [[reach]]
 item = "provision::Delegate"
-code = 7
+code = 8
 cost = "copy"
 why = "How a `Debug` rendering names a caller's delegate it cannot render: the layers' builders and observers."
 
@@ -483,7 +483,7 @@ why = "Declares an enum with its roster: Debian's `Priority` and Alpine's `Scrip
 
 [[reach]]
 item = "scratch::Scratch"
-tests = 25
+tests = 26
 cost = "test"
 why = "A scratch directory that removes itself."
 

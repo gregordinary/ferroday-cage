@@ -564,10 +564,11 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::
 pub struct ferroday_cage::provision::debian::Debian
 impl ferroday_cage::provision::debian::Debian
 pub fn ferroday_cage::provision::debian::Debian::available(&mut self) -> core::result::Result<ferroday_cage::provision::Available, ferroday_cage::provision::debian::DebianError>
-pub fn ferroday_cage::provision::debian::Debian::builder(impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::debian::DebianBuilder
 pub fn ferroday_cage::provision::debian::Debian::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::debian::Plan, ferroday_cage::provision::debian::DebianError>
 pub fn ferroday_cage::provision::debian::Debian::resolve_layer(&mut self) -> core::result::Result<ferroday_cage::provision::debian::Plan, ferroday_cage::provision::debian::DebianError>
 pub fn ferroday_cage::provision::debian::Debian::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
+impl ferroday_cage::provision::debian::Debian
+pub fn ferroday_cage::provision::debian::Debian::builder(impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::debian::DebianBuilder
 impl ferroday_cage::provision::debian::Debian
 pub fn ferroday_cage::provision::debian::Debian::observe<'o>(&'o mut self, &'o mut dyn ferroday_cage::provision::debian::DebianObserver) -> ferroday_cage::provision::debian::Observed<'o>
 impl core::fmt::Debug for ferroday_cage::provision::debian::Debian
