@@ -250,19 +250,19 @@ cost = "share"
 why = "The package cache's directories, created inside its tree as extraction creates a root's."
 
 [[reach]]
-item = "provision::copyin::Owed"
+item = "provision::reown::Owed"
 code = 1
 cost = "share"
 why = "The owner an Alpine bootstrap's entries are owed, which copy-in pays too."
 
 [[reach]]
-item = "provision::copyin::Owner"
+item = "provision::reown::Owner"
 code = 2
 cost = "share"
 why = "As above."
 
 [[reach]]
-item = "provision::copyin::reown"
+item = "provision::reown::reown"
 code = 1
 cost = "share"
 why = "As above: the re-owning pass itself."
@@ -624,10 +624,6 @@ path = "crates/ferroday-cage/src/provision/compress.rs"
 code = 3
 
 [[gate]]
-path = "crates/ferroday-cage/src/provision/copyin.rs"
-code = 1
-
-[[gate]]
 path = "crates/ferroday-cage/src/provision/error.rs"
 code = 1
 
@@ -646,6 +642,10 @@ code = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/removal.rs"
+code = 1
+
+[[gate]]
+path = "crates/ferroday-cage/src/provision/reown.rs"
 code = 1
 
 [[gate]]

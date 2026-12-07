@@ -103,6 +103,7 @@ mod openpgp;
 mod preflight;
 mod publish;
 mod removal;
+mod reown;
 pub(crate) mod rooted;
 mod staging;
 #[cfg(feature = "tarball")]

@@ -514,7 +514,7 @@ mod layered {
         MAX_FOLLOWS, Made, OPAQUE, as_owner, held_path, host_assigned_xattr, is_opaque,
         is_whiteout, make_dir, open_child_dir, open_dir,
     };
-    use crate::provision::copyin::{Owed, Owner};
+    use crate::provision::reown::{Owed, Owner};
     use crate::provision::xattr::{self, Holder};
 
     /// The extended attributes that hold a POSIX access control list: one for

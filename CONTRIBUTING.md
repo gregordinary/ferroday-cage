@@ -568,7 +568,7 @@ report name a package and its version bare.
 | Rewrite a file in place, keeping the owner and mode a script gave it | `Rooted::overwrite` |
 | Lay a host tree into a root | `provision::CopyIn`, or `extract::overlay_tree` between configure waves. An overlay's upper into a new upper, its records kept, is `provision::ChangeSet::fork` |
 | Walk a host tree to lay it into a root, one directory at a time | `provision::copyin::SourceLevel`, on a stack of the walk's own, which a `CopyIn` and the pre-configure overlay both walk by |
-| Give entries a tree already holds the owner only its identity map can express | `provision::copyin::reown`, an `Owed` per entry, `Owner::Host` or `Owner::Tree` |
+| Give entries a tree already holds the owner only its identity map can express | `provision::reown::reown`, an `Owed` per entry, `Owner::Host` or `Owner::Tree` |
 | Which identity map, and which delegate, is a tree owned through? | `provision::identity::Ownership` |
 | Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
 | Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |

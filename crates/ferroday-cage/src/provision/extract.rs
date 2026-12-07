@@ -62,9 +62,9 @@ use super::compress::read_fully;
 use super::containment::{self, Made, Reached};
 #[cfg(any(feature = "debian", feature = "alpine"))]
 use super::copyin::SourceLevel;
-use super::copyin::{Owed, reown};
 use super::error::ProvisionError;
 use super::identity::{Ownership, Translation};
+use super::reown::{Owed, reown};
 use super::rooted::Rooted;
 use super::tar::TarReader;
 use super::xattr;

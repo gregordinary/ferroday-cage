@@ -14,10 +14,8 @@
 //! entry the copy could not create and every attribute it could not give, so a
 //! rootfs that ends up missing something says so.
 //!
-//! The same child also gives an owner to entries a tree already holds, for a
-//! provisioner that laid them down as the calling user: [`reown`], which a
-//! layered build gives the entries it carried up from its base, and the
-//! Alpine layer the entries a package states another owner for.
+//! The same child also gives an owner to entries a tree already holds
+//! ([`reown`](super::reown::reown)).
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, OsString};
@@ -30,7 +28,7 @@ use std::{fmt, io};
 use rustix::fs::{self, AtFlags, OFlags};
 
 use super::error::ProvisionError;
-use super::identity::{Ownership, Translation, compose_child_map};
+use super::identity::{Translation, compose_child_map};
 use super::xattr::{self, Holder, Named, Restated};
 use super::{Delegate, containment};
 use crate::failure::ErrorChain;
@@ -38,8 +36,8 @@ use crate::idmap::IdMapper;
 use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
 use crate::mechanism::frame::{self, Holes, StreamFailure};
 use crate::mechanism::{
-    COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_OWN, COPY_SYMLINK,
-    CopyFailure, start_copy_in,
+    COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_SYMLINK, CopyFailure,
+    start_copy_in,
 };
 use crate::{IdentityMap, path};
 
@@ -422,180 +420,8 @@ fn copy_in_inner(
     Ok(report)
 }
 
-/// An entry a tree already holds, and the owner it is owed: what [`reown`]
-/// gives it.
-///
-/// A provisioner lays a tree down as the calling user, who can create an entry
-/// owned by nobody else, so an owner only the tree's identity map can express is
-/// recorded here and given afterwards. Two steps owe one. A layered build
-/// carries a base's directory or link up into its upper, where the base holds
-/// it at the owner its packages and scripts gave it, as the overlay's own
-/// copy-up would have kept. And the Alpine layer gives an entry a package states
-/// another owner for that owner, once the package's pre-install has created it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Owed {
-    /// Where the entry is, slash-joined from the tree's root, which the in-map
-    /// child resolves as the root does, following every link but the last.
-    pub(crate) path: Vec<u8>,
-    /// The owner and group it is owed.
-    pub(crate) owner: Owner,
-    /// The device the entry was on when it was recorded.
-    pub(crate) dev: u64,
-    /// Its inode number then. With [`dev`](Self::dev), what tells the entry
-    /// apart from anything that has taken its name since, which [`reown`]
-    /// leaves alone.
-    pub(crate) ino: u64,
-}
-
-/// The ids an [`Owed`] entry is owed, and the side of the tree's identity map
-/// they are stated on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Owner {
-    /// As the host stores them, which is how a carried entry's base holds it.
-    /// Read back through the map to the ids they mean inside the tree, as a
-    /// copy reads a source tree's (see [`Translation`]). An id the map has no
-    /// inside id for cannot be set from inside it either, so the entry keeps
-    /// the owner it has: under the single-identity map, that is every id but
-    /// the caller's own.
-    #[cfg_attr(
-        not(feature = "tarball"),
-        allow(
-            dead_code,
-            reason = "only a layered build carries a base's directory up, and only a build with \
-                      a provisioner makes one"
-        )
-    )]
-    Host {
-        /// The owner.
-        uid: u32,
-        /// The group.
-        gid: u32,
-    },
-    /// As the tree means them, which is how a package names its owner through
-    /// the root's own accounts. An id the map does not hold is refused, naming
-    /// the entry, since nothing else could give the entry the owner it states.
-    #[cfg_attr(
-        not(feature = "alpine"),
-        allow(
-            dead_code,
-            reason = "only the Alpine layer names an owner through the root's own accounts"
-        )
-    )]
-    Tree {
-        /// The owner.
-        uid: u32,
-        /// The group.
-        gid: u32,
-    },
-}
-
-/// Gives each entry `owed` names inside the tree at `root` the owner recorded
-/// for it, from a child re-entered into the map the tree is owned through.
-///
-/// The counterpart of a copy for a tree laid down already: nothing is created,
-/// and an entry is given the ids its owner names as the tree means them, which
-/// a process outside the map cannot do for the reason a copy cannot create such
-/// an entry. The child resolves each path from the root, changes nothing but
-/// the entry's owner and group, and leaves alone a name that no longer holds
-/// the entry recorded; see the copy-in child's `COPY_OWN` frame. Nothing is
-/// forked when nothing is left to give.
-///
-/// # Errors
-///
-/// [`ProvisionError::CopyUnprivileged`] where the map cannot be established,
-/// [`ProvisionError::EntryRefused`] for a path longer than a frame carries, and
-/// [`ProvisionError::Io`] for a failure of the child, naming `root`. A
-/// [`Owner::Tree`] id the map does not hold is an
-/// [`EntryRefused`](ProvisionError::EntryRefused) naming the entry.
-pub(crate) fn reown(
-    root: &Path,
-    owed: &[Owed],
-    ownership: &Ownership,
-) -> Result<(), ProvisionError> {
-    if owed.is_empty() {
-        return Ok(());
-    }
-    let map_source = ownership
-        .child_map()
-        .map_err(|reason| ProvisionError::CopyUnprivileged {
-            path: root.to_path_buf(),
-            reason,
-        })?;
-    map_source.ensure_writable(root)?;
-    let child_map = map_source.child_map();
-    let translation = Translation::of(&child_map);
-
-    let mut owing = Vec::new();
-    for record in owed {
-        let path = root.join(OsStr::from_bytes(&record.path));
-        let (uid, gid) = match record.owner {
-            Owner::Host { uid, gid } => {
-                let (Some(uid), Some(gid)) = (translation.maps_uid(uid), translation.maps_gid(gid))
-                else {
-                    continue;
-                };
-                (uid, gid)
-            }
-            Owner::Tree { uid, gid } => {
-                if !translation.holds_uid(uid) || !translation.holds_gid(gid) {
-                    return Err(ProvisionError::EntryRefused {
-                        path,
-                        reason: format!(
-                            "its owner {uid}:{gid} is an id the identity map does not hold"
-                        ),
-                    });
-                }
-                (uid, gid)
-            }
-        };
-        // The child resolves the path into a fixed buffer, as it does a hard
-        // link's anchor.
-        if record.path.len() > LINK_BUF {
-            return Err(ProvisionError::EntryRefused {
-                path,
-                reason: "the path of an entry to own is longer than a frame can carry".to_string(),
-            });
-        }
-        owing.push((record, uid, gid));
-    }
-    if owing.is_empty() {
-        return Ok(());
-    }
-
-    let root_c = CString::new(root.as_os_str().as_bytes()).map_err(|_| {
-        ProvisionError::io(
-            "re-owning in",
-            root,
-            io::Error::from(io::ErrorKind::InvalidInput),
-        )
-    })?;
-    let child = start_copy_in(&root_c, child_map).map_err(|err| failure(err, root))?;
-    let stream = child.stream();
-    let sent = owing
-        .iter()
-        .try_for_each(|(record, uid, gid)| {
-            put(stream, &[COPY_OWN], root)?;
-            put_bytes_u16(stream, &record.path, root)?;
-            for field in [uid.to_le_bytes(), gid.to_le_bytes()] {
-                put(stream, &field, root)?;
-            }
-            for field in [record.dev.to_le_bytes(), record.ino.to_le_bytes()] {
-                put(stream, &field, root)?;
-            }
-            Ok(())
-        })
-        .and_then(|()| put(stream, &[COPY_END], root));
-    if let Err(err) = sent {
-        return Err(match child.abandon() {
-            Some(reported) => failure(reported, root),
-            None => err,
-        });
-    }
-    child.finish().map_err(|err| failure(err, root))
-}
-
 /// Turns a child-side failure into the caller's error.
-fn failure(err: CopyFailure, rootfs: &Path) -> ProvisionError {
+pub(super) fn failure(err: CopyFailure, rootfs: &Path) -> ProvisionError {
     match err {
         CopyFailure::Map(err) => ProvisionError::CopyUnprivileged {
             path: rootfs.to_path_buf(),
@@ -1232,7 +1058,7 @@ fn stream_file(
 /// The child is the only thing that can end the write early, and its outcome
 /// record says why; this reports the broken pipe and lets `finish` supply the
 /// reason.
-fn put(stream: BorrowedFd<'_>, data: &[u8], path: &Path) -> Result<(), ProvisionError> {
+pub(super) fn put(stream: BorrowedFd<'_>, data: &[u8], path: &Path) -> Result<(), ProvisionError> {
     frame::write_full(stream, data)
         .map_err(|errno| ProvisionError::io("copying", path, errno.into()))
 }
@@ -1244,7 +1070,11 @@ fn put(stream: BorrowedFd<'_>, data: &[u8], path: &Path) -> Result<(), Provision
 /// long for its prefix does not reach here. Were one to, it would be refused
 /// with `ERANGE` rather than sent under a length cut to fit, which would
 /// declare a different string and leave every later frame out of step.
-fn put_bytes_u16(stream: BorrowedFd<'_>, data: &[u8], path: &Path) -> Result<(), ProvisionError> {
+pub(super) fn put_bytes_u16(
+    stream: BorrowedFd<'_>,
+    data: &[u8],
+    path: &Path,
+) -> Result<(), ProvisionError> {
     frame::write_bytes_u16(stream, data)
         .map_err(|errno| ProvisionError::io("copying", path, errno.into()))
 }
@@ -1489,36 +1319,6 @@ mod tests {
         match stream_at(&path, 4) {
             Err(ProvisionError::SourceChanged { recorded, .. }) => assert_eq!(recorded, 4),
             other => panic!("expected a source-changed refusal, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_owner_the_map_cannot_express_is_passed_over_or_refused_by_where_it_came_from() {
-        // Under the single-identity map only root exists. A base's host id the
-        // map has no inside id for leaves the entry as its carry left it, which
-        // is that map's documented limit; an id a package states for the tree
-        // is refused, naming the entry, since nothing else could give it. Both
-        // are settled before anything is forked.
-        let root = Scratch::new("copyin-reown-unheld");
-        let owed = |owner| Owed {
-            path: b"usr/libexec/helper".to_vec(),
-            owner,
-            dev: 0,
-            ino: 0,
-        };
-        let host = owed(Owner::Host {
-            uid: u32::MAX - 1,
-            gid: u32::MAX - 1,
-        });
-        assert!(reown(&root, &[host], &Ownership::default()).is_ok());
-
-        let tree = owed(Owner::Tree { uid: 0, gid: 101 });
-        match reown(&root, &[tree], &Ownership::default()) {
-            Err(ProvisionError::EntryRefused { path, reason }) => {
-                assert_eq!(path, root.join("usr/libexec/helper"));
-                assert!(reason.contains("0:101"), "{reason}");
-            }
-            other => panic!("expected the entry refused, got {other:?}"),
         }
     }
 

@@ -68,8 +68,8 @@ use rustix::io::Errno;
 use crate::path::{self, LeadingSlash};
 
 use super::containment;
-use super::copyin::{Owed, reown};
 use super::identity::Ownership;
+use super::reown::{Owed, reown};
 
 /// The mode an intermediate directory is left at.
 ///
