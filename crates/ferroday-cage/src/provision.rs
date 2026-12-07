@@ -47,6 +47,8 @@ mod binfmt;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod cache;
 mod changes;
+#[cfg(any(feature = "debian", feature = "gentoo"))]
+mod clock;
 #[cfg(feature = "tarball")]
 mod compress;
 pub(crate) mod containment;
@@ -113,6 +115,8 @@ pub use changes::{
     Apply, ApplyRefusal, ApplyRefusalReason, ApplyReport, Change, ChangeKind, ChangeSet, EntryKind,
     Protected,
 };
+#[cfg(any(feature = "debian", feature = "gentoo"))]
+pub(crate) use clock::now_epoch;
 pub use copyin::{AttributeSkip, CopyIn, CopyReport, SkippedAttribute, SkippedEntry, SkippedKind};
 pub use error::ProvisionError;
 #[cfg(feature = "tarball")]
@@ -440,19 +444,4 @@ impl fmt::Debug for Delegate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "<{}>", self.0)
     }
-}
-
-/// The current time as a Unix timestamp, or `None` if the clock is before
-/// the epoch (which would make a freshness check meaningless).
-///
-/// Here rather than in any one layer because reading the wall clock is nobody's
-/// question: a signature's validity window, a release's deadline, and the
-/// timestamp a published pool stamps are three layers' worth of caller, and a
-/// second reading of the clock is a second answer to when it is.
-#[cfg(any(feature = "debian", feature = "gentoo"))]
-pub(crate) fn now_epoch() -> Option<i64> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .ok()
-        .map(|since| since.as_secs() as i64)
 }

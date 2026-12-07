@@ -28,6 +28,7 @@ userland = [
     "available",
     "binfmt",
     "cache",
+    "clock",
     "coordinate",
     "debian",
     "digest",
@@ -357,13 +358,6 @@ cost = "share"
 why = "The publication lock `ensure` takes, which the Debian pool takes too, and the Debian layer's lock on the release dates its cache records."
 
 [[reach]]
-item = "provision::now_epoch"
-code = 4
-tests = 11
-cost = "move"
-why = "The clock a signature's or a release's freshness is judged against."
-
-[[reach]]
 item = "number::compare_digit_runs"
 code = 4
 cost = "move"
@@ -639,7 +633,7 @@ tests = 2
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
-code = 29
+code = 30
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/accounts.rs"
