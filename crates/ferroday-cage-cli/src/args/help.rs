@@ -172,8 +172,8 @@ fn flag_name(arg: &str) -> &str {
     arg.split_once('=').map_or(arg, |(name, _)| name)
 }
 
-/// The mode flag that owns `flag`, when `flag` belongs to a mode of its own
-/// rather than to a launch.
+/// The mode flag that owns `flag`, when a mode of its own takes `flag` and a
+/// launch does not.
 ///
 /// A flag of another mode is not a misspelling, so the suggester never offers
 /// one; naming the flag that selects the owning mode is the useful answer.
@@ -183,12 +183,13 @@ fn owning_mode_flag(flag: &str) -> Option<&'static str> {
     // the mode, and typing it is how a caller asks for one. Only a flag that
     // belongs to a mode without selecting it -- `--export-to`, `--keep-lock`
     // -- is the case this answers.
-    if entry.mode == Mode::Launch || entry.selects {
+    if entry.modes.contains(&Mode::Launch) || entry.selects {
         return None;
     }
+    let mode = entry.modes.first()?;
     FLAGS
         .iter()
-        .find(|other| other.selects && other.mode == entry.mode)
+        .find(|other| other.selected() == Some(*mode))
         .map(|other| other.long)
 }
 
@@ -313,26 +314,30 @@ mod tests {
 
     #[test]
     fn every_option_of_a_mode_is_refused_by_a_launch_and_taken_by_its_mode() {
-        // The roster is the table's `mode`, so this is what keeps that honest:
-        // every flag it files under a mode must be one a launch refuses and
-        // that mode accepts, or the suggester attributes a flag to the wrong
-        // mode.
+        // The roster is the table's `modes`, so this is what keeps that
+        // honest: every flag it files under a mode must be one a launch
+        // refuses and that mode accepts, or the suggester attributes a flag to
+        // the wrong mode.
         let options: Vec<&Flag> = FLAGS
             .iter()
             .filter(|flag| {
-                !matches!(flag.mode, Mode::Launch | Mode::Help | Mode::Version) && !flag.selects
+                !flag
+                    .modes
+                    .iter()
+                    .any(|mode| matches!(mode, Mode::Launch | Mode::Help | Mode::Version))
+                    && !flag.selects
             })
             .collect();
         assert!(!options.is_empty(), "the roster is not empty");
         for flag in options {
             let long = flag.long;
             let owner = owning_mode_flag(long).expect("a mode's option names its mode");
-            assert_eq!(
-                FLAGS
-                    .iter()
-                    .find(|entry| entry.long == owner)
-                    .map(|entry| entry.mode),
-                Some(flag.mode),
+            let selected = FLAGS
+                .iter()
+                .find(|entry| entry.long == owner)
+                .and_then(Flag::selected);
+            assert!(
+                selected.is_some_and(|mode| flag.modes.contains(&mode)),
                 "{long} is attributed to {owner}, which selects another mode",
             );
             let launch = parse_error(&["--rootfs", "/srv/alpine", long, "/bin/sh"]);
@@ -422,7 +427,10 @@ mod tests {
         // parses or is refused by name, and the ones that parse are the ones
         // --restrict's entry lists.
         let mut taken = Vec::new();
-        for flag in FLAGS.iter().filter(|flag| flag.mode == Mode::Launch) {
+        for flag in FLAGS
+            .iter()
+            .filter(|flag| flag.modes.contains(&Mode::Launch))
+        {
             let mut args = vec!["--restrict", "--landlock-ro", "/usr"];
             args.extend(given(flag));
             args.push("/bin/true");

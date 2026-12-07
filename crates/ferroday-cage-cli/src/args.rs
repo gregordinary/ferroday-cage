@@ -2,8 +2,8 @@
 //! from it, and the parse that turns an argument list into an [`Invocation`],
 //! with the parsers of each flag's value.
 //!
-//! [`FLAGS`] declares each flag once: its spelling, what it takes, the mode it
-//! belongs to and what `--help` says of it. The parser, the help and the
+//! [`FLAGS`] declares each flag once: its spelling, what it takes, the modes
+//! that take it and what `--help` says of it. The parser, the help and the
 //! suggestion of a flag's nearest spelling all read that one table.
 
 mod flags;
@@ -347,8 +347,8 @@ fn selected_mode(args: &[OsString]) -> Option<Mode> {
             // The command.
             break;
         };
-        if flag.selects && selected.is_none() {
-            selected = Some(flag.mode);
+        if selected.is_none() {
+            selected = flag.selected();
         }
         // A separated value is the flag's, not the command.
         if flag.arity() != Arity::Bare && !joined(arg) {

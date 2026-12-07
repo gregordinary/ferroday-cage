@@ -29,8 +29,8 @@
 #
 # A builder's flags are ones a launch takes, unless the builder names the mode
 # it belongs to with `mode`, a `Mode` variant of the CLI's flag table. Such a
-# builder's flags are its mode's own or a launch's, since a mode's parser takes
-# a few launch flags, such as `--identity-map`, as well as its own.
+# builder's flags are ones its mode or a launch takes, as each flag's `modes`
+# in the table names them.
 
 # The launch builder. This is the surface the documentation's parity claim is
 # about, and every setting on it is spelled here.

@@ -736,12 +736,30 @@ fn every_flag_the_help_names_in_prose_is_one_the_parser_accepts() {
 }
 
 #[test]
+fn a_flag_that_selects_a_mode_belongs_to_that_mode_alone() {
+    // The pre-scan routes an invocation on the mode its first selecting flag
+    // names, and a flag that named two would route it nowhere.
+    for flag in FLAGS.iter().filter(|flag| flag.selects) {
+        assert!(
+            flag.selected().is_some(),
+            "{} selects a mode and is taken by {:?}",
+            flag.long,
+            flag.modes,
+        );
+    }
+}
+
+#[test]
 fn every_flag_the_help_names_is_one_the_parser_accepts() {
     // A flag is offered to each mode's vocabulary in turn, since some
     // belong to one mode only -- `--clamp-mtime` is an export's -- and
     // trying all of them is what covers the whole table.
     for flag in FLAGS {
-        if matches!(flag.mode, Mode::Help | Mode::Version) {
+        if flag
+            .modes
+            .iter()
+            .any(|mode| matches!(mode, Mode::Help | Mode::Version))
+        {
             continue;
         }
         let long = flag.long;

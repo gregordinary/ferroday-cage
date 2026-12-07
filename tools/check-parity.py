@@ -20,8 +20,8 @@ shapes and are not settings. A setting taken by reference (`&mut self`
 returning `&mut Self`) would slip past that reading, so one fails the check
 outright: the crate's builders take themselves by value.
 
-A flag is checked for the invocation it belongs to as well as for existing.
-The flag table records each flag's mode, and a flag a launch refuses -- a
+A flag is checked for the invocations that take it as well as for existing.
+The flag table records each flag's modes, and a flag a launch refuses -- a
 removal's, an export's, `--help` -- cannot be what reaches a launch builder's
 setting. A builder of another mode names that mode in the record.
 
@@ -177,11 +177,11 @@ def flag_table() -> tuple[Path, str]:
     return found[0]
 
 
-def flags() -> dict[str, str]:
-    """Every long flag the CLI's own table declares, with the invocation that
-    takes it: `Launch` for one a launch applies, and otherwise its mode.
+def flags() -> dict[str, set[str]]:
+    """Every long flag the CLI's own table declares, with the invocations that
+    take it: `Launch` where a launch applies it, and each other mode it names.
 
-    An entry states its `mode` and its `take` only where they differ from the
+    An entry states its `modes` and its `take` only where they differ from the
     table's defaults, which are a launch and a refusal: a launch takes a flag
     only when its entry gives it a `take` other than `Refused`.
     """
@@ -189,17 +189,19 @@ def flags() -> dict[str, str]:
     found = {}
     for entry in re.split(r"^    Flag \{\n", table, flags=re.MULTILINE)[1:]:
         long = re.search(r'^        long: "(--[a-z0-9-]+)"', entry, re.MULTILINE)
-        mode = re.search(r"^        mode: Mode::(\w+)", entry, re.MULTILINE)
+        modes = re.search(r"^        modes: &\[([^\]]*)\],", entry, re.MULTILINE)
         take = re.search(r"^        take: Take::(\w+)", entry, re.MULTILINE)
         if not long:
             raise SystemExit(f"{path}: a FLAGS entry names no flag")
-        mode = mode.group(1) if mode else "Launch"
+        named = re.findall(r"Mode::(\w+)", modes.group(1)) if modes else ["Launch"]
+        if modes and not named:
+            raise SystemExit(f"{path}: {long.group(1)} names no mode")
         refused = take is None or take.group(1) == "Refused"
-        found[long.group(1)] = "Refused" if mode == "Launch" and refused else mode
+        found[long.group(1)] = {mode for mode in named if mode != "Launch" or not refused}
     return found
 
 
-def check(builder: dict, present: list[str], offered: dict[str, str]) -> list[str]:
+def check(builder: dict, present: list[str], offered: dict[str, set[str]]) -> list[str]:
     """How the record for one builder differs from the two surfaces."""
     recorded = {setting["name"]: setting for setting in builder.get("setting", [])}
     problems = []
@@ -227,7 +229,7 @@ def check(builder: dict, present: list[str], offered: dict[str, str]) -> list[st
         for flag in named:
             if flag not in offered:
                 problems.append(f"    missing     {name}: the CLI has no {flag}")
-            elif offered[flag] not in ("Launch", builder.get("mode", "Launch")):
+            elif not offered[flag] & {"Launch", builder.get("mode", "Launch")}:
                 problems.append(
                     f"    elsewhere   {name}: {flag} is not taken by "
                     f"{'a launch' if 'mode' not in builder else 'a launch or ' + builder['mode']}"

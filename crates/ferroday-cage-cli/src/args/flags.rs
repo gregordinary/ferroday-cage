@@ -1,5 +1,5 @@
 //! The flags `fcage` accepts, each declared once in [`FLAGS`]: its spelling,
-//! the mode it belongs to, the section of `--help` that lists it and what it
+//! the modes that take it, the section of `--help` that lists it and what it
 //! says there, and what a launch does with it and what it takes.
 
 use std::ffi::OsString;
@@ -36,10 +36,10 @@ pub(crate) enum Arity {
     Two,
 }
 
-/// The invocation a flag belongs to.
+/// An invocation a flag can be given to.
 ///
 /// `fcage` is several programs behind one name, and each mode's parser accepts
-/// only its own flags. What the modes share is where the command begins, which
+/// only the flags that name it among their modes. What the modes share is where the command begins, which
 /// is why every flag is here whether a launch takes it or not: the pre-scan
 /// that routes an invocation has to walk past a flag's value to find the first
 /// positional argument, and it can only do that if it knows what each flag
@@ -176,9 +176,14 @@ pub(super) struct Flag {
     /// parser refuses every flag given beside `--restrict` that does not say
     /// so here, and `--restrict`'s entry lists every one that does.
     pub(super) restriction: bool,
-    /// The invocation it belongs to.
-    pub(super) mode: Mode,
-    /// Whether naming this flag is what selects its mode.
+    /// The invocations that take it.
+    ///
+    /// Most flags are a launch's alone. Some settings mean one thing in more
+    /// than one mode, `--json` and the settings `--exec` shares with a launch
+    /// among them, and those name every mode that takes them.
+    pub(super) modes: &'static [Mode],
+    /// Whether naming this flag is what selects its mode, which is then its
+    /// only one.
     pub(super) selects: bool,
     /// What a missing value is reported as: `--flag requires {needs}`.
     pub(super) needs: &'static str,
@@ -196,11 +201,19 @@ impl Flag {
         help: &[],
         roster: None,
         restriction: false,
-        mode: Mode::Launch,
+        modes: &[Mode::Launch],
         selects: false,
         needs: "a value",
         take: Take::Refused(Arity::Bare),
     };
+
+    /// The mode naming this flag selects, where it selects one.
+    pub(super) fn selected(&self) -> Option<Mode> {
+        match (self.selects, self.modes) {
+            (true, [mode]) => Some(*mode),
+            _ => None,
+        }
+    }
 
     /// What follows this flag's name.
     pub(super) const fn arity(&self) -> Arity {
@@ -893,6 +906,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "the trees, so a wrong one is a 404 rather than a",
             "silently different userland",
         ],
+        modes: &[Mode::Launch, Mode::GentooPackages],
         take: Take::One(|options, flag, value| {
             options.gentoo_binhost = Some(into_string(flag, value)?);
             Ok(())
@@ -961,6 +975,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "URL",
         help: &["Archive mirror (default:", "http://distfiles.gentoo.org)"],
+        modes: &[Mode::Launch, Mode::GentooVariants, Mode::GentooPackages],
         take: Take::One(|options, flag, value| {
             options.gentoo_mirror = Some(fetchable_mirror(flag, into_string(flag, value)?)?);
             Ok(())
@@ -976,6 +991,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "primary mirror does not serve a resource (repeatable,",
             "in order)",
         ],
+        modes: &[Mode::Launch, Mode::GentooVariants, Mode::GentooPackages],
         take: Take::One(|options, flag, value| {
             options
                 .gentoo_mirror_fallback
@@ -1011,6 +1027,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "replayed one, which is what an archived mirror needs.",
             "The key that signed it must still be in force",
         ],
+        modes: &[Mode::Launch, Mode::GentooVariants],
         take: Take::One(|options, flag, value| {
             options.gentoo_max_pointer_age = Some(parse_pointer_age(&into_string(flag, value)?)?);
             Ok(())
@@ -1026,7 +1043,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "signed enumeration, and exit. Takes --gentoo-mirror,",
             "--gentoo-mirror-fallback and --gentoo-max-pointer-age",
         ],
-        mode: Mode::GentooVariants,
+        modes: &[Mode::GentooVariants],
         selects: true,
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
@@ -1041,7 +1058,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--gentoo-binhost, --gentoo-mirror and",
             "--gentoo-mirror-fallback",
         ],
-        mode: Mode::GentooPackages,
+        modes: &[Mode::GentooPackages],
         selects: true,
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
@@ -1055,7 +1072,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "installed, from its own package database, and exit.",
             "Reaches no network",
         ],
-        mode: Mode::GentooInstalled,
+        modes: &[Mode::GentooInstalled],
         selects: true,
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
@@ -1068,7 +1085,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "keyring trusts: each one, whether it can still sign,",
             "and when its authority lapses. Reaches no network",
         ],
-        mode: Mode::GentooKeyring,
+        modes: &[Mode::GentooKeyring],
         selects: true,
         take: Take::Refused(Arity::Bare),
         ..Flag::DEFAULTS
@@ -1088,7 +1105,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "so the call is repeatable. Takes no other option: it",
             "removes a rootfs rather than running a command in one",
         ],
-        mode: Mode::Remove,
+        modes: &[Mode::Remove],
         selects: true,
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
@@ -1102,7 +1119,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "contains rootfs trees rather than being one, so that",
             "DIR.lock is an unrelated file the command never named",
         ],
-        mode: Mode::Remove,
+        modes: &[Mode::Remove],
         take: Take::Refused(Arity::Bare),
         ..Flag::DEFAULTS
     },
@@ -1119,7 +1136,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--remove-rootfs and --keep-lock. Removing a path that",
             "is not there succeeds. Takes no other option",
         ],
-        mode: Mode::Remove,
+        modes: &[Mode::Remove],
         selects: true,
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
@@ -1137,7 +1154,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "option: it exports a rootfs rather than running a",
             "command in one",
         ],
-        mode: Mode::Export,
+        modes: &[Mode::Export],
         selects: true,
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
@@ -1151,7 +1168,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "output, so the archive pipes into a compressor without",
             "a temporary file; writing one to a terminal is refused",
         ],
-        mode: Mode::Export,
+        modes: &[Mode::Export],
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
     },
@@ -1164,7 +1181,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "EPOCH, a Unix timestamp in seconds. With it the archive",
             "is byte-reproducible given the tree",
         ],
-        mode: Mode::Export,
+        modes: &[Mode::Export],
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
     },
@@ -1179,7 +1196,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "differs, D removed, T replaced by another type, each",
             "with its path quoted. Takes no other option",
         ],
-        mode: Mode::Changes,
+        modes: &[Mode::Changes],
         selects: true,
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
@@ -1198,7 +1215,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "or a symbolic link leading out of the target refuses",
             "the whole apply, naming each; nothing is written then",
         ],
-        mode: Mode::ApplyChanges,
+        modes: &[Mode::ApplyChanges],
         selects: true,
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
@@ -1208,7 +1225,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Provisioning,
         placeholder: "DIR",
         help: &["Where --apply-changes writes: usually the lower the run started from"],
-        mode: Mode::ApplyChanges,
+        modes: &[Mode::ApplyChanges],
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
     },
@@ -1220,7 +1237,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Refuse an --apply-changes that changes PATH, relative",
             "to the target's top, or what lies beneath it (repeatable)",
         ],
-        mode: Mode::ApplyChanges,
+        modes: &[Mode::ApplyChanges],
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
     },
@@ -1232,7 +1249,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Refuse an --apply-changes that changes an entry named",
             "NAME at any depth, or what lies beneath one (repeatable)",
         ],
-        mode: Mode::ApplyChanges,
+        modes: &[Mode::ApplyChanges],
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
     },
@@ -1243,7 +1260,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Drop the paths --apply-changes protects by default;",
             "--protect and --protect-name still add theirs",
         ],
-        mode: Mode::ApplyChanges,
+        modes: &[Mode::ApplyChanges],
         take: Take::Refused(Arity::Bare),
         ..Flag::DEFAULTS
     },
@@ -1255,7 +1272,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Apply only the changes at PATH, relative to the",
             "target's top, and beneath it (repeatable)",
         ],
-        mode: Mode::ApplyChanges,
+        modes: &[Mode::ApplyChanges],
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
     },
@@ -1268,7 +1285,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "timestamp in seconds, rather than to when the upper",
             "was created: an entry it changed since is refused",
         ],
-        mode: Mode::ApplyChanges,
+        modes: &[Mode::ApplyChanges],
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
     },
@@ -1280,7 +1297,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "out of the target, absolute or climbing above its top,",
             "which it refuses otherwise",
         ],
-        mode: Mode::ApplyChanges,
+        modes: &[Mode::ApplyChanges],
         take: Take::Refused(Arity::Bare),
         ..Flag::DEFAULTS
     },
@@ -1335,6 +1352,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "(repeatable and ordered: the first is the base, each",
             "later one is laid over it). Alternative to --rootfs",
         ],
+        modes: &[Mode::Launch, Mode::Changes, Mode::ApplyChanges],
         take: Take::One(|options, flag, value| {
             options.overlay_lowers.push(tree_value(flag, value)?);
             Ok(())
@@ -1513,6 +1531,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "or explicit extents,",
             "'uid=IN:OUT:COUNT[,...] gid=IN:OUT:COUNT[,...]'",
         ],
+        modes: &[Mode::Launch, Mode::Remove, Mode::Export],
         take: Take::One(|options, flag, value| {
             options.identity_map = Some(parse_identity_map(flag, &into_string(flag, value)?)?);
             Ok(())
@@ -1638,6 +1657,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "Resolve a command with no slash against the sandbox's",
             "PATH, the way a shell does",
         ],
+        modes: &[Mode::Launch, Mode::Exec],
         take: Take::Bare(|options| {
             options.path_lookup = Some(true);
         }),
@@ -1650,6 +1670,7 @@ pub(super) const FLAGS: &[Flag] = &[
         help: &["Set an environment variable for the command"],
         needs: "a name and a value",
         restriction: true,
+        modes: &[Mode::Launch, Mode::Exec],
         take: Take::Two(|options, flag, value, second| {
             check_env_name(flag, &value)?;
             options.process.setenv.push((value, second));
@@ -1674,6 +1695,7 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "DIR",
         help: &["Working directory inside the sandbox (default /)"],
         restriction: true,
+        modes: &[Mode::Launch, Mode::Exec],
         take: Take::One(|options, _flag, value| {
             options.process.chdir = Some(PathBuf::from(value));
             Ok(())
@@ -1694,6 +1716,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "already spells and a profile carries as stdout/stderr",
         ],
         restriction: true,
+        modes: &[Mode::Launch, Mode::Exec],
         take: Take::One(|options, _flag, value| {
             options.process.stdin = Some(parse_stdin(&value)?);
             Ok(())
@@ -1732,6 +1755,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--kill-after seconds later, and exit 124",
         ],
         restriction: true,
+        modes: &[Mode::Launch, Mode::Exec],
         take: Take::One(|options, flag, value| {
             options.timeout = Some(parse_seconds(flag, &value)?);
             Ok(())
@@ -1744,6 +1768,7 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "SECS",
         help: &["Grace between terminate and kill (default 10)"],
         restriction: true,
+        modes: &[Mode::Launch, Mode::Exec],
         take: Take::One(|options, flag, value| {
             options.kill_after = parse_seconds(flag, &value)?;
             options.kill_after_given = true;
@@ -1776,6 +1801,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "to",
         ],
         restriction: true,
+        modes: &[Mode::Launch, Mode::Exec],
         take: Take::One(|options, _flag, value| {
             options.events = Some(PathBuf::from(value));
             Ok(())
@@ -1837,7 +1863,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "is the grace the session gives the command if this",
             "process goes",
         ],
-        mode: Mode::Exec,
+        modes: &[Mode::Exec],
         selects: true,
         take: Take::Refused(Arity::One),
         ..Flag::DEFAULTS
@@ -2696,6 +2722,7 @@ pub(super) const FLAGS: &[Flag] = &[
     Flag {
         long: "--no-path-lookup",
         section: Section::Counterpart,
+        modes: &[Mode::Launch, Mode::Exec],
         take: Take::Bare(|options| {
             options.path_lookup = Some(false);
         }),
@@ -2747,7 +2774,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Help,
         short: Some("-h"),
         help: &["Print this help"],
-        mode: Mode::Help,
+        modes: &[Mode::Help],
         take: Take::Refused(Arity::Bare),
         ..Flag::DEFAULTS
     },
@@ -2756,7 +2783,7 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Help,
         short: Some("-V"),
         help: &["Print the fcage and library versions"],
-        mode: Mode::Version,
+        modes: &[Mode::Version],
         take: Take::Refused(Arity::Bare),
         ..Flag::DEFAULTS
     },
@@ -2770,7 +2797,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "and a security module's confinement. Some answers",
             "fork a child that leaves nothing behind",
         ],
-        mode: Mode::HostReport,
+        modes: &[Mode::HostReport],
         selects: true,
         take: Take::Refused(Arity::Bare),
         ..Flag::DEFAULTS
@@ -2797,6 +2824,12 @@ pub(super) const FLAGS: &[Flag] = &[
             "a line of its own, in place of its text",
         ],
         restriction: true,
+        modes: &[
+            Mode::Launch,
+            Mode::Changes,
+            Mode::ApplyChanges,
+            Mode::HostReport,
+        ],
         take: Take::Bare(|options| options.json = true),
         ..Flag::DEFAULTS
     },
