@@ -866,4 +866,163 @@ mod tests {
             Err(StreamFailure::Stream(Errno::PIPE)),
         );
     }
+
+    /// The metadata block of `encode` and `decode`, at each field's offset and
+    /// width, little-endian, with values whose bytes read as no other field's.
+    const META: [u8; META_LEN] = [
+        0x04, 0x03, 0x02, 0x01, 0x08, 0x07, 0x06, 0x05, 0x0C, 0x0B, 0x0A, 0x09, 0x14, 0x13, 0x12,
+        0x11, 0x10, 0x0F, 0x0E, 0x0D,
+    ];
+
+    /// The owner block, as [`META`] is the metadata block.
+    const OWN: [u8; OWN_LEN] = [
+        0x24, 0x23, 0x22, 0x21, 0x28, 0x27, 0x26, 0x25, 0x30, 0x2F, 0x2E, 0x2D, 0x2C, 0x2B, 0x2A,
+        0x29, 0x38, 0x37, 0x36, 0x35, 0x34, 0x33, 0x32, 0x31,
+    ];
+
+    /// The file block, as [`META`] is the metadata block.
+    #[cfg(feature = "tarball")]
+    const FILE: [u8; FILE_META_LEN] = [
+        0x48, 0x47, 0x46, 0x45, 0x44, 0x43, 0x42, 0x41, 0x50, 0x4F, 0x4E, 0x4D, 0x4C, 0x4B, 0x4A,
+        0x49, 0x58, 0x57, 0x56, 0x55, 0x54, 0x53, 0x52, 0x51, 0x60, 0x5F, 0x5E, 0x5D, 0x5C, 0x5B,
+        0x5A, 0x59,
+    ];
+
+    /// The metadata and owner blocks are laid out as their lengths' tables
+    /// say, and decode back into the fields they were encoded from.
+    #[test]
+    fn the_metadata_and_owner_blocks_hold_each_field_at_its_offset() {
+        let meta = Meta {
+            mode: 0x0102_0304,
+            uid: 0x0506_0708,
+            gid: 0x090A_0B0C,
+            mtime: 0x0D0E_0F10_1112_1314,
+        };
+        assert_eq!(meta.encode(), META);
+        let Meta {
+            mode,
+            uid,
+            gid,
+            mtime,
+        } = Meta::decode(META);
+        assert_eq!(
+            (mode, uid, gid, mtime),
+            (0x0102_0304, 0x0506_0708, 0x090A_0B0C, 0x0D0E_0F10_1112_1314)
+        );
+        // A time before the epoch keeps its sign across the block.
+        let early = Meta { mtime: -2, ..meta };
+        assert_eq!(Meta::decode(early.encode()).mtime, -2);
+
+        let owner = OwnFrame {
+            uid: 0x2122_2324,
+            gid: 0x2526_2728,
+            dev: 0x292A_2B2C_2D2E_2F30,
+            ino: 0x3132_3334_3536_3738,
+        };
+        assert_eq!(owner.encode(), OWN);
+        let OwnFrame { uid, gid, dev, ino } = OwnFrame::decode(OWN);
+        assert_eq!(
+            (uid, gid, dev, ino),
+            (
+                0x2122_2324,
+                0x2526_2728,
+                0x292A_2B2C_2D2E_2F30,
+                0x3132_3334_3536_3738
+            )
+        );
+    }
+
+    /// The export's file block is laid out as its length's table says, and
+    /// decodes back into the fields it was encoded from; its default is the
+    /// zeros a frame without one stands for.
+    #[cfg(feature = "tarball")]
+    #[test]
+    fn the_file_block_holds_each_field_at_its_offset() {
+        let file = FileMeta {
+            size: 0x4142_4344_4546_4748,
+            dev: 0x494A_4B4C_4D4E_4F50,
+            ino: 0x5152_5354_5556_5758,
+            nlink: 0x595A_5B5C_5D5E_5F60,
+        };
+        assert_eq!(file.encode(), FILE);
+        let FileMeta {
+            size,
+            dev,
+            ino,
+            nlink,
+        } = FileMeta::decode(FILE);
+        assert_eq!(
+            (size, dev, ino, nlink),
+            (
+                0x4142_4344_4546_4748,
+                0x494A_4B4C_4D4E_4F50,
+                0x5152_5354_5556_5758,
+                0x595A_5B5C_5D5E_5F60
+            )
+        );
+        assert_eq!(FileMeta::default().encode(), [0; FILE_META_LEN]);
+    }
+
+    /// Parts are laid end to end at the front of the buffer, an empty one
+    /// adding nothing, and parts that do not fit are refused rather than cut.
+    #[test]
+    fn assembled_parts_lie_end_to_end_or_are_refused() {
+        let mut buf = [0xAA; 8];
+        assert_eq!(
+            assemble(&mut buf, [&b"ab"[..], b"", b"cde"]),
+            Ok(&b"abcde"[..])
+        );
+        assert_eq!(
+            assemble(&mut buf, [&b"abcd"[..], b"efgh"]),
+            Ok(&b"abcdefgh"[..])
+        );
+        assert_eq!(
+            assemble(&mut buf, [&b"abcd"[..], b"efghi"]),
+            Err(Errno::MSGSIZE)
+        );
+    }
+
+    /// A header goes as one message: its tag, its name behind the name's
+    /// length, and its blocks in order. A buffer of [`header_len`] holds it, a
+    /// byte less does not, and a name longer than a `u16` counts is refused;
+    /// neither refusal sends anything.
+    #[test]
+    fn a_header_goes_in_one_write_or_not_at_all() {
+        // A seqpacket pair, on which one write is one message, so a header
+        // sent in parts would arrive as its first part alone.
+        let (ours, theirs) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::SEQPACKET,
+            rustix::net::SocketFlags::CLOEXEC,
+            None,
+        )
+        .expect("the socket pair opens");
+        // 300 bytes, a length whose two bytes differ.
+        let name = [b'n'; 300];
+        let blocks: [&[u8]; 2] = [b"ab", b"cde"];
+        let mut buf = [0; header_len(300, 5)];
+        write_header(ours.as_fd(), &mut buf, 0x7E, &name, &blocks).expect("the header is sent");
+        let mut message = [0; 1024];
+        let received = rustix::io::read(&theirs, &mut message).expect("the header arrives");
+        let mut expected = vec![0x7E, 0x2C, 0x01];
+        expected.extend_from_slice(&name);
+        expected.extend_from_slice(b"abcde");
+        assert_eq!(&message[..received], &expected[..]);
+
+        let mut short = [0; header_len(300, 5) - 1];
+        assert_eq!(
+            write_header(ours.as_fd(), &mut short, 0x7E, &name, &blocks),
+            Err(Errno::MSGSIZE)
+        );
+        let long = vec![b'n'; usize::from(u16::MAX) + 1];
+        let mut roomy = vec![0; header_len(long.len(), 0)];
+        assert_eq!(
+            write_header(ours.as_fd(), &mut roomy, 0x7E, &long, &[]),
+            Err(Errno::RANGE)
+        );
+        assert_eq!(
+            rustix::net::recv(&theirs, &mut message, RecvFlags::DONTWAIT).map(|(len, _)| len),
+            Err(Errno::AGAIN)
+        );
+    }
 }
