@@ -2,10 +2,10 @@
 //! network stack its `[netstack]` table configures.
 //!
 //! A profile is the library's sandbox format, in TOML or in JSON, with one
-//! table of `fcage`'s own for the stack. `--restricted-profile` loads one
-//! under the library's restricted policy and refuses the stack's table. A
-//! parser's diagnostic is rendered with its control characters escaped, since
-//! a profile is not always its caller's own writing.
+//! table of `fcage`'s own for the stack. What `fcage` takes of one, trusted
+//! (`--profile`) or restricted (`--restricted-profile`), is decided in one
+//! place, [`admit`]. A parser's diagnostic is rendered with its control
+//! characters escaped, since a profile is not always its caller's own writing.
 
 use std::path::Path;
 
@@ -58,6 +58,9 @@ pub(crate) struct Profile {
     /// What it was written in, which decides what a diagnostic calls that
     /// table.
     pub(crate) format: ProfileFormat,
+    /// Whether the sandbox stops with `fcage`, where the profile states it and
+    /// `fcage` takes that from it, which [`admit`] decides.
+    pub(crate) tie: Option<bool>,
 }
 
 /// The text format a profile is written in.
@@ -99,11 +102,7 @@ impl ProfileFormat {
 /// what a TOML one can: a key stated twice, a `null`, and an integer past
 /// `i64` are refused, as TOML refuses them.
 ///
-/// With `restricted`, the profile is deserialized under the library's
-/// [`RestrictedProfile`] policy, which refuses the operations that map host
-/// resources into the sandbox or share a host namespace, and a `[netstack]`
-/// table is refused, since a stack's settings reach the host's loopback and
-/// its listeners; otherwise it is trusted as code-equivalent configuration.
+/// What is taken of it, with `restricted` or without, [`admit`] decides.
 pub(crate) fn load_profile(path: &Path, restricted: bool) -> Result<Profile, String> {
     let text = crate::input::read_document(path).map_err(|err| {
         format!(
@@ -129,48 +128,61 @@ pub(crate) fn load_profile(path: &Path, restricted: bool) -> Result<Profile, Str
             )
         }),
     };
-    let mut table = parsed?;
+    admit(parsed?, restricted, format)
+        .map_err(|refusal| format!("cannot load profile {}: {refusal}", path.display()))
+}
+
+/// What `fcage` takes of a profile's parsed `table`, by how far it trusts the
+/// profile; the refusal, where it refuses the profile, is the rest of a
+/// `cannot load profile` line.
+///
+/// A trusted profile (`--profile`) is code-equivalent configuration, and every
+/// setting it states is taken. A restricted one (`--restricted-profile`) is
+/// held to three rules, all of them here:
+///
+/// - it is read under the library's [`RestrictedProfile`] policy, which refuses
+///   the operations that map host resources into the sandbox or share a host
+///   namespace;
+/// - its network stack's settings are refused, since a stack's settings reach
+///   the host's loopback and its listeners;
+/// - whether the sandbox stops with `fcage` is not taken from it: how long the
+///   command it confines may outlive `fcage` is the caller's to decide, and a
+///   `timeout 60 fcage --restricted-profile` would otherwise bound nothing.
+fn admit(
+    mut table: toml::Table,
+    restricted: bool,
+    format: ProfileFormat,
+) -> Result<Profile, String> {
     let stack = match table.remove(NETSTACK_TABLE) {
         None => None,
         Some(_) if restricted => {
             return Err(format!(
-                "cannot load profile {}: a restricted profile cannot configure the network \
-                 stack, so its {} is refused",
-                path.display(),
+                "a restricted profile cannot configure the network stack, so its {} is \
+                 refused",
                 format.netstack(),
             ));
         }
         Some(value) => Some(value.try_into::<NetStackBuilder>().map_err(|err| {
-            format!(
-                "cannot load profile {}: in its {}: {}",
-                path.display(),
-                format.netstack(),
-                profile_diagnostic(&err)
-            )
+            format!("in its {}: {}", format.netstack(), profile_diagnostic(&err))
         })?),
     };
-    let builder = if restricted {
-        let profile: RestrictedProfile = table.try_into().map_err(|err| {
-            format!(
-                "cannot load profile {}: {}",
-                path.display(),
-                profile_diagnostic(&err)
-            )
-        })?;
+    let builder: CageBuilder = if restricted {
+        let profile: RestrictedProfile =
+            table.try_into().map_err(|err| profile_diagnostic(&err))?;
         profile.into_builder()
     } else {
-        table.try_into().map_err(|err| {
-            format!(
-                "cannot load profile {}: {}",
-                path.display(),
-                profile_diagnostic(&err)
-            )
-        })?
+        table.try_into().map_err(|err| profile_diagnostic(&err))?
+    };
+    let tie = if restricted {
+        None
+    } else {
+        builder.get_stop_with_caller()
     };
     Ok(Profile {
         builder,
         stack,
         format,
+        tie,
     })
 }
 

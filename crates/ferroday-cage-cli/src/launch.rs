@@ -47,10 +47,8 @@ use start::{Launcher, judge_streams, run_on_a_terminal, run_plainly, start};
 /// author never wrote, leaving a documented profile key unreachable through
 /// `fcage`.
 ///
-/// A restricted profile is not among what answers: the caller passes `None`
-/// for it. How long the command it confines may outlive `fcage` is the
-/// caller's to decide, and a `timeout 60 fcage --restricted-profile` would
-/// otherwise bound nothing.
+/// A restricted profile is not among what answers: the tie it states is not
+/// taken ([`Profile::tie`]), and the caller passes `None` for it.
 fn stop_with_caller(flag: Option<bool>, profile: Option<bool>) -> bool {
     flag.or(profile).unwrap_or(true)
 }
@@ -244,12 +242,14 @@ impl Launch<CageBuilder> {
             mut builder,
             stack: profile_stack,
             format: profile_format,
+            tie: stated,
         } = match &options.profile {
             Some(path) => load_profile(path, options.profile_restricted).map_err(fail)?,
             None => Profile {
                 builder: Cage::builder(),
                 stack: None,
                 format: ProfileFormat::Toml,
+                tie: None,
             },
         };
 
@@ -358,12 +358,8 @@ impl Launch<CageBuilder> {
             }
             builder = builder.overlay(overlay);
         }
-        // What the flags say of the process, which a restriction takes too.
-        // The tie a profile states is read first, and only from a profile
-        // `fcage` trusts.
-        let stated = builder
-            .get_stop_with_caller()
-            .filter(|_| !options.profile_restricted);
+        // What the flags say of the process, which a restriction takes too,
+        // over the tie the profile states where `fcage` takes it.
         builder = apply_process(
             builder,
             options.process,
