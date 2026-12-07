@@ -18,6 +18,8 @@
 //! a source that failed as [`ProvisionError::Io`] ([`read_failure`]). Its
 //! members are ferrotape's [`Entry`] values. [`into_io`] carries a failure
 //! through a `Read`, for an archive read from another archive's member.
+//! [`decoded`] is an archive's stream with its compression read off, for a
+//! reader to be stacked on.
 //!
 //! Writing goes through ferrotape's `Header` and `Writer` directly: nothing
 //! about a header's encoding is decided in this crate.
@@ -30,7 +32,7 @@ use std::path::{Path, PathBuf};
 
 use ferrotape::{Entry, ErrorKind, Level, Reader};
 
-use super::compress::Refusal;
+use super::compress::{self, Codec, Refusal};
 use super::error::ProvisionError;
 
 /// A tar reader over any byte source, with the archive's name for its
@@ -282,6 +284,20 @@ impl<R: Read> TarReader<R> {
             }
         }
     }
+}
+
+/// The archive at `path`, read from `source`, decoded as its first bytes name
+/// its compression ([`compress::decoder`]), with the codec they named.
+///
+/// A failure to read those bytes is a failure at the archive's start, named as
+/// [`read_failure`] names one. What a decoder refuses later reaches the
+/// [`TarReader`] stacked on the stream through its reads, which it names the
+/// same way.
+pub(crate) fn decoded<'r>(
+    source: impl Read + 'r,
+    path: &Path,
+) -> Result<(Codec, Box<dyn Read + 'r>), ProvisionError> {
+    compress::decoder(source).map_err(|err| read_failure(path, 0, err))
 }
 
 /// A failed read beneath the archive at `path`, `offset` bytes into it, as the

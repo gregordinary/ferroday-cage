@@ -102,10 +102,10 @@ use std::path::Path;
 use super::error::GentooError;
 use super::plan::PlannedPackage;
 use super::{atom, installed};
+use crate::provision::ProvisionError;
 use crate::provision::digest::{self, Algorithm, Digest};
 use crate::provision::openpgp::{Keyring, MAX_SIGNED_DOCUMENT_BYTES};
 use crate::provision::tar::{self, TarReader};
-use crate::provision::{ProvisionError, compress};
 use crate::{ErrorChain, path};
 use ferrotape::EntryKind;
 
@@ -349,8 +349,7 @@ impl Package {
             };
             // As in the first pass, a failure under the member is the tar
             // reader's, and says the container is cut short or unreadable.
-            let (_, inner) = compress::decoder(member)
-                .map_err(|err| unreadable(path, tar::read_failure(path, 0, err)))?;
+            let (_, inner) = tar::decoded(member, path).map_err(|err| unreadable(path, err))?;
             return Ok(TarReader::new(inner, path));
         }
         Err(GentooError::container(
@@ -742,8 +741,8 @@ impl Manifest {
 /// not before.
 fn read_metadata(path: &Path, scan: &Scan) -> Result<BTreeMap<String, Vec<u8>>, GentooError> {
     let mut files = BTreeMap::new();
-    let (_, inner) = compress::decoder(scan.metadata.as_slice())
-        .map_err(|err| unreadable(path, tar::read_failure(path, 0, err)))?;
+    let (_, inner) =
+        tar::decoded(scan.metadata.as_slice(), path).map_err(|err| unreadable(path, err))?;
     let mut inner = TarReader::new(inner, path);
     // What the entries may hold between them, which is what each is read
     // under: the metadata is one budget, however the archive divides it. An

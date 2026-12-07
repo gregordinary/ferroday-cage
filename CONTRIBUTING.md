@@ -628,6 +628,7 @@ report name a package and its version bare.
 | Which names does a Debian or Alpine index offer, real or virtual? | `provision::Available` |
 | Why can a bootstrap for a foreign architecture not run on this host? | `provision::binfmt::preflight` |
 | Read a tar archive, naming the archive a failure belongs to | `provision::tar::TarReader`, over ferrotape's `Reader`, and `tar::read_failure` and `tar::into_io` for a failure beneath it |
+| Read a tar archive whatever its compression, as its first bytes name it | `provision::tar::decoded`, then a `TarReader` over the stream it gives; an apk's data segment, one gzip member, through `alpine::apk::data_reader` |
 | Hold a tar entry whole, bounded | `provision::tar::TarReader::read_entry` |
 | Write a tar member's header | ferrotape's `Header`, through its `Writer` |
 | Which compression does a stream begin with, and what does it decode to? | `provision::compress::decoder`, or `compress::Codec::of` for a document already in memory, and `compress::lzma` for a stream its container names as LZMA, which carries no magic |

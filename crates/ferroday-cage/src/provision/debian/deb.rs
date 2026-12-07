@@ -80,9 +80,7 @@ pub(crate) fn extract_deb<R: Read + Seek>(
     let decoded = if suffix == LZMA_SUFFIX {
         compress::lzma(member)
     } else {
-        compress::decoder(member)
-            .map_err(|err| tar::read_failure(path, 0, err))?
-            .1
+        tar::decoded(member, path)?.1
     };
     let mut archive = TarReader::new(decoded, path);
     extraction.extract(&mut archive, on_entry, cancelled)
@@ -408,7 +406,7 @@ pub(crate) fn read_control_from<R: Read + Seek>(
 /// link to the directory itself, so a control file beneath a directory, which
 /// no package ships, is refused whatever the directory is.
 fn control_from_tar(path: &Path, at: u64, member: &[u8]) -> Result<String, ProvisionError> {
-    let (_, decoded) = compress::decoder(member).map_err(|err| tar::read_failure(path, 0, err))?;
+    let (_, decoded) = tar::decoded(member, path)?;
     // A byte past the ceiling, which is a whole number of the archive's blocks:
     // an archive it cuts ends inside a block, and is refused there, where one
     // cut between two entries could read as ending after the first.

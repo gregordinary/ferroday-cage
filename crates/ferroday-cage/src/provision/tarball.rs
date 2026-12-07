@@ -293,8 +293,7 @@ impl Provisioner for Tarball {
 
         // The compression is named by the stream's leading bytes, never by a
         // file name.
-        let (codec, decoded) =
-            compress::decoder(source).map_err(|err| tar::read_failure(&subject, 0, err))?;
+        let (codec, decoded) = tar::decoded(source, &subject)?;
 
         let mut archive = TarReader::new(BufReader::with_capacity(64 * 1024, decoded), &subject)
             .with_level(self.level);
