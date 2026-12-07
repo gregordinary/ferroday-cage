@@ -2,12 +2,14 @@
 //! configured): a provisioner fills a directory staged beside the destination,
 //! and a rename gives it the destination's name once it is whole.
 
-use std::ffi::OsString;
+use std::ffi::{CString, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
 
-use rustix::io::Errno;
+use rustix::fs::CWD;
 
+use super::containment;
 use super::error::ProvisionError;
 use super::removal::remove_tree;
 use super::staging::{create_private_dirs, lock_exclusive, lock_path};
@@ -142,9 +144,9 @@ impl<'obs> Provision<'obs> {
 ///
 /// The rename replaces nothing. A process that does not take the lock may
 /// create `dest` after the check, and the publication then fails and leaves
-/// what it made in place. A filesystem that does not support
-/// `RENAME_NOREPLACE`, such as NFS, takes a plain rename instead, which
-/// replaces such a directory if it is empty.
+/// what it made in place. On a filesystem that does not support
+/// `RENAME_NOREPLACE`, such as NFS, `dest` is looked up just before a plain
+/// rename, which replaces an empty directory made there between the two.
 ///
 /// # Errors
 ///
@@ -265,27 +267,20 @@ fn ensure_inner(
 ///
 /// [`ensure`] found nothing at `dest` under the lock, but the lock binds only
 /// callers that take it. A plain `rename(2)` would replace an empty directory
-/// another process made there since, so the rename is `RENAME_NOREPLACE`, and
-/// whatever is at `dest` by then is left as it is. A filesystem that cannot
-/// promise that, such as NFS, refuses the flag with `EINVAL`. There the
-/// rename is a plain one, which still refuses a non-empty directory.
+/// another process made there since, so the rename is
+/// [`containment::rename_noreplace`], and whatever is at `dest` by then is left
+/// as it is.
 fn publish(staging: &Path, dest: &Path) -> Result<(), ProvisionError> {
     let staging_dir = fs::File::open(staging).map_err(ProvisionError::at("opening", staging))?;
     rustix::fs::syncfs(&staging_dir).map_err(ProvisionError::at("syncing", staging))?;
     drop(staging_dir);
 
-    let cwd = rustix::fs::CWD;
-    let renamed = match rustix::fs::renameat_with(
-        cwd,
-        staging,
-        cwd,
-        dest,
-        rustix::fs::RenameFlags::NOREPLACE,
-    ) {
-        Err(Errno::INVAL) => fs::rename(staging, dest),
-        renamed => renamed.map_err(io::Error::from),
-    };
-    renamed.map_err(ProvisionError::at("publishing", dest))
+    let staging_c = CString::new(staging.as_os_str().as_bytes())
+        .map_err(ProvisionError::at("publishing", dest))?;
+    let dest_c = CString::new(dest.as_os_str().as_bytes())
+        .map_err(ProvisionError::at("publishing", dest))?;
+    containment::rename_noreplace(CWD, &staging_c, CWD, &dest_c)
+        .map_err(ProvisionError::at("publishing", dest))
 }
 
 /// Provisioners the tests of a publication, and of a removal, run.
@@ -404,12 +399,30 @@ mod tests {
 
     #[test]
     fn a_publication_replaces_nothing_and_leaves_no_staging_behind() {
+        publish_preempted("preempted");
+    }
+
+    #[test]
+    #[cfg(all(feature = "hardening", target_pointer_width = "64"))]
+    fn a_publication_without_rename_noreplace_replaces_nothing() {
+        // The destination is looked up first, and the rename made plainly.
+        if !crate::provision::containment::without_noreplace::stood_in(
+            "provision::publish::tests::a_publication_without_rename_noreplace_replaces_nothing",
+        ) {
+            return;
+        }
+        publish_preempted("preempted-without-noreplace");
+    }
+
+    /// Publishes a tree where a directory was made at the destination after
+    /// the check, empty and then not, in scratch directories tagged `tag`.
+    fn publish_preempted(tag: &str) {
         // The lock binds only the callers that take it. A directory another
         // process made at the destination after the check stays as it is,
         // empty or not, and the tree that could not be published goes rather
         // than staying beside it.
         for occupant in [None, Some("theirs")] {
-            let dir = Scratch::for_test("provision", "preempted");
+            let dir = Scratch::for_test("provision", tag);
             let dest = dir.join("rootfs");
             let mut provisioner = Preempted {
                 dest: dest.clone(),

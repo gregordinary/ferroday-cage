@@ -710,7 +710,11 @@ pub(crate) fn rename_noreplace(
     new_dir: BorrowedFd<'_>,
     new: &CStr,
 ) -> Result<(), Errno> {
-    match rustix::fs::renameat_with(old_dir, old, new_dir, new, RenameFlags::NOREPLACE) {
+    // The call `clippy.toml` sends every other site here for: this is that
+    // answer.
+    #[expect(clippy::disallowed_methods)]
+    let renamed = rustix::fs::renameat_with(old_dir, old, new_dir, new, RenameFlags::NOREPLACE);
+    match renamed {
         Err(Errno::INVAL) => match rustix::fs::statat(new_dir, new, AtFlags::SYMLINK_NOFOLLOW) {
             Err(Errno::NOENT) => rustix::fs::renameat(old_dir, old, new_dir, new),
             Ok(_) => Err(Errno::EXIST),
@@ -760,12 +764,13 @@ pub(crate) mod without_noreplace {
     pub(crate) fn stood_in(test: &str) -> bool {
         if std::env::var_os(UNDER).is_some() {
             // The kernel answers a rename of nothing with `ENOENT`; only the
-            // filter answers `EINVAL` before it looks.
-            assert_eq!(
-                rustix::fs::renameat_with(CWD, c"", CWD, c"", RenameFlags::NOREPLACE),
-                Err(Errno::INVAL),
-                "the filter stands in",
-            );
+            // filter answers `EINVAL` before it looks. The call is made
+            // directly to see that answer, which `rename_noreplace`, where
+            // `clippy.toml` sends every other call, falls back from rather
+            // than returns.
+            #[expect(clippy::disallowed_methods)]
+            let renamed = rustix::fs::renameat_with(CWD, c"", CWD, c"", RenameFlags::NOREPLACE);
+            assert_eq!(renamed, Err(Errno::INVAL), "the filter stands in");
             return true;
         }
         if !ferroday_cage_testkit::require::seccomp() {

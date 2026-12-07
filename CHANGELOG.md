@@ -993,6 +993,11 @@ consumer upgrading can skip it.
   report a `ProvisionError::Io` whose source says so, `data provided contains
   a nul byte`, where it said only `invalid input parameter`. Its kind is
   `InvalidInput` as before.
+- `provision::ensure` and `Provision::run`, on a filesystem that refuses
+  `RENAME_NOREPLACE`, such as NFS, look the destination up before the plain
+  rename that publishes the tree, and fail with `ProvisionError::Io` where a
+  directory was made there after the check, empty or not, as they do on any
+  other filesystem. They replaced an empty one.
 
 ### Fixed
 
