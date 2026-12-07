@@ -83,7 +83,7 @@ impl<'a> Candidates<'a> {
     /// passed over like an excluded one, so the group is left to a later
     /// alternative, or to [`resolve_group`] to refuse as the pin's.
     ///
-    /// [`resolve_group`]: crate::provision::debian::resolve::resolve_group
+    /// [`resolve_group`]: crate::provision::debian::resolve::group::resolve_group
     pub(super) fn target(&mut self, package: &'a Package, release: &str, excluded: &HashSet<&str>) {
         // Depth first, each switched version's groups walked before the next
         // group of the version that switched it, since what a switch changes
