@@ -52,9 +52,9 @@ use smoltcp::iface::{SocketHandle, SocketSet};
 use smoltcp::socket::udp;
 use smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint};
 
-use super::Plan;
 use super::nameserver::Nameserver;
 use super::pins::Pins;
+use super::plan::Plan;
 use super::policy::Transport;
 use super::pump::{Carried, Refused, host_target};
 use super::report::{FlowRefusal, NetStackReport, Reporter};

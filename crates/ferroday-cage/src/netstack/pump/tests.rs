@@ -515,8 +515,9 @@ use smoltcp::wire::{
 };
 use std::net::{Ipv6Addr as StdIpv6Addr, SocketAddr as StdSocketAddr, TcpListener, UdpSocket};
 
+use super::super::plan::{GUEST_MAC, Publication};
 use super::super::policy::Hold;
-use super::super::{GUEST_MAC, Publication, PumpExit, listen};
+use super::super::{PumpExit, listen};
 use super::sniff::classify;
 use crate::reports::Reports;
 

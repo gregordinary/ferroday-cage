@@ -60,21 +60,20 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use rustix::net::SocketFlags;
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
-use smoltcp::socket::tcp as tcp_socket;
-use smoltcp::socket::udp as udp_socket;
+use smoltcp::socket::{tcp as tcp_socket, udp as udp_socket};
 use smoltcp::time::Instant;
 use smoltcp::wire::{EthernetAddress, HardwareAddress, IpAddress, IpCidr, IpEndpoint};
 
 use super::device::TapDevice;
 use super::nameserver::{self, Nameserver};
 use super::pins::Pins;
+use super::plan::{GATEWAY_MAC, Plan, PlanV4};
 use super::policy::Transport;
-use super::prefix;
 use super::report::{FlowAdmission, FlowRefusal, NetStackReport, Reporter};
 use super::sniff::{self, Sniff};
 use super::tcp::{self, TcpFlow};
 use super::udp::UdpTables;
-use super::{GATEWAY_MAC, Listener, Plan, PlanV4, PumpExit};
+use super::{Listener, PumpExit, prefix};
 
 /// The most frames ingested from the tap per loop iteration, so servicing
 /// and transmission interleave with heavy receive traffic.

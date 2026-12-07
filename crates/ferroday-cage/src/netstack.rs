@@ -88,6 +88,7 @@ mod held_stream;
 mod nameserver;
 mod own;
 mod pins;
+mod plan;
 mod policy;
 mod prefix;
 mod pump;
@@ -102,7 +103,6 @@ pub use error::NetStackError;
 pub use policy::{DestinationRule, ParseDestinationRuleError, Transport};
 pub use report::{FlowAdmission, FlowRefusal, NetStackReport};
 
-use std::collections::BTreeSet;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::OwnedFd;
@@ -111,43 +111,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use smoltcp::wire::{IpAddress, IpEndpoint};
-
 use crate::reports::Reports;
 use crate::running::Pending;
-
-/// The guest interface's MAC address: locally administered and stable, so
-/// the guest side of every exchange is deterministic.
-const GUEST_MAC: [u8; 6] = [0x02, 0xfc, 0x0d, 0x00, 0x00, 0x0f];
-
-/// The gateway MAC address the stack's interface answers with.
-const GATEWAY_MAC: [u8; 6] = [0x02, 0xfc, 0x0d, 0x00, 0x00, 0x02];
-
-/// The host part of the guest's IPv4 address within the configured network.
-const GUEST_HOST_V4: u32 = 15;
-/// The host part of the gateway's IPv4 address. The stack's interface owns
-/// this address; the guest's default route points at it.
-const GATEWAY_HOST_V4: u32 = 2;
-/// The host part of the guest's IPv6 address (`::15`).
-const GUEST_HOST_V6: u128 = 0x15;
-/// The host part of the gateway's IPv6 address (`::2`).
-const GATEWAY_HOST_V6: u128 = 0x2;
-/// The host part of the nameserver's IPv4 address. The stack's interface owns
-/// this address where the stack serves the guest's DNS.
-const NAMESERVER_HOST_V4: u32 = 3;
-/// The host part of the nameserver's IPv6 address (`::3`).
-const NAMESERVER_HOST_V6: u128 = 0x3;
-
-/// The widest IPv4 prefix that leaves room for the address plan: the
-/// gateway at host 2 and the guest at host 15, below the broadcast address.
-const MAX_PREFIX_V4: u8 = 27;
-/// The widest IPv6 prefix that leaves the address plan a full final byte.
-const MAX_PREFIX_V6: u8 = 120;
-
-/// Written out as 27 and 120 in `NetStackBuilder::ipv4_cidr`'s and
-/// `ipv6_cidr`'s documentation and in the refusals `build` gives a prefix
-/// past them.
-const _: () = assert!(MAX_PREFIX_V4 == 27 && MAX_PREFIX_V6 == 120);
+use plan::{
+    GATEWAY_HOST_V4, GATEWAY_HOST_V6, GUEST_HOST_V4, GUEST_HOST_V6, HostLoopback, MAX_PREFIX_V4,
+    MAX_PREFIX_V6, NAMESERVER_HOST_V4, NAMESERVER_HOST_V6, Plan, PlanV4, PlanV6, Publication,
+};
 
 /// The smallest usable MTU with IPv4 alone (RFC 791's reassembly minimum).
 const MIN_MTU_V4: u16 = 576;
@@ -179,132 +148,6 @@ const MIN_MTU_V6: u16 = 1280;
 #[derive(Debug, Clone)]
 pub struct NetStack {
     plan: Plan,
-}
-
-/// The validated address and interface plan an attachment executes.
-#[derive(Debug, Clone)]
-struct Plan {
-    /// The IPv4 side, when enabled.
-    v4: Option<PlanV4>,
-    /// The IPv6 side, when enabled.
-    v6: Option<PlanV6>,
-    /// The tap interface's MTU.
-    mtu: u16,
-    /// The tap interface's name inside the sandbox.
-    interface: String,
-    /// Which ports of the gateway address map to host loopback.
-    host_loopback: HostLoopback,
-    /// The guest ports published on the host, in the order they were asked
-    /// for.
-    publish: Vec<Publication>,
-    /// Whether the stack serves the guest's DNS at its nameserver addresses.
-    nameserver: bool,
-    /// The resolver the nameserver asks, where the configuration names one;
-    /// otherwise the host's, read when the stack attaches.
-    upstream: Option<SocketAddr>,
-    /// The caller's destination rules.
-    policy: policy::Policy,
-}
-
-impl Plan {
-    /// The addresses the stack's interface holds, each with its network's
-    /// prefix length: in each enabled family the gateway, then the
-    /// nameserver where the stack serves one.
-    fn held(&self) -> impl Iterator<Item = (IpAddr, u8)> + '_ {
-        let v4 = self.v4.iter().flat_map(move |v4| {
-            let nameserver = self.nameserver.then_some(IpAddr::V4(v4.nameserver));
-            [Some(IpAddr::V4(v4.gateway)), nameserver]
-                .into_iter()
-                .flatten()
-                .map(move |address| (address, v4.prefix_len))
-        });
-        let v6 = self.v6.iter().flat_map(move |v6| {
-            let nameserver = self.nameserver.then_some(IpAddr::V6(v6.nameserver));
-            [Some(IpAddr::V6(v6.gateway)), nameserver]
-                .into_iter()
-                .flatten()
-                .map(move |address| (address, v6.prefix_len))
-        });
-        v4.chain(v6)
-    }
-
-    /// Whether `destination` is the stack's nameserver: port 53 of a
-    /// nameserver address, where the stack serves one.
-    fn serves(&self, destination: IpEndpoint) -> bool {
-        self.nameserver
-            && destination.port == nameserver::PORT
-            && match IpAddr::from(destination.addr) {
-                IpAddr::V4(addr) => self.v4.as_ref().is_some_and(|v4| v4.nameserver == addr),
-                IpAddr::V6(addr) => self.v6.as_ref().is_some_and(|v6| v6.nameserver == addr),
-            }
-    }
-
-    /// Whether `addr` is the guest's own address in its family.
-    ///
-    /// TCP and UDP are carried from that address alone. A segment or datagram
-    /// from any other source names a peer the stack has no route to: the
-    /// guest's link holds no other host, and the stack resolves no neighbor but
-    /// the guest. Anything sent back to such a source waits on a hardware
-    /// address that never arrives, and a UDP reply waiting at the head of its
-    /// port's transmit ring holds up every reply queued behind it.
-    fn is_guest(&self, addr: IpAddress) -> bool {
-        match IpAddr::from(addr) {
-            IpAddr::V4(addr) => self.v4.as_ref().is_some_and(|v4| v4.guest == addr),
-            IpAddr::V6(addr) => self.v6.as_ref().is_some_and(|v6| v6.guest == addr),
-        }
-    }
-}
-
-/// Which connections to the gateway address the stack carries to the host's
-/// loopback, port preserved.
-#[derive(Debug, Clone, Default)]
-struct HostLoopback {
-    /// Every port, from [`NetStackBuilder::host_loopback`].
-    all: bool,
-    /// The ports named one at a time, from
-    /// [`NetStackBuilder::host_loopback_port`].
-    ports: BTreeSet<u16>,
-}
-
-impl HostLoopback {
-    /// Whether a connection to the gateway on `port` maps to host loopback.
-    fn admits(&self, port: u16) -> bool {
-        self.all || self.ports.contains(&port)
-    }
-}
-
-/// One guest port published on the host: the stack listens on `host` and
-/// carries each connection it accepts to `guest_port` on the guest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "kebab-case", deny_unknown_fields)
-)]
-struct Publication {
-    /// The host address to listen on.
-    host: SocketAddr,
-    /// The guest port each accepted connection is carried to.
-    guest_port: u16,
-}
-
-/// The IPv4 half of the plan: the guest address the tap carries, and the
-/// gateway and nameserver addresses the stack's interface answers for.
-#[derive(Debug, Clone)]
-struct PlanV4 {
-    guest: Ipv4Addr,
-    gateway: Ipv4Addr,
-    nameserver: Ipv4Addr,
-    prefix_len: u8,
-}
-
-/// The IPv6 half of the plan.
-#[derive(Debug, Clone)]
-struct PlanV6 {
-    guest: Ipv6Addr,
-    gateway: Ipv6Addr,
-    nameserver: Ipv6Addr,
-    prefix_len: u8,
 }
 
 impl NetStack {
@@ -1458,35 +1301,6 @@ mod tests {
             .build()
             .expect("a stack without a nameserver");
         assert!(off.nameservers().is_empty());
-    }
-
-    #[test]
-    fn the_plan_holds_and_serves_the_nameserver_only_where_it_is_on() {
-        let on = NetStack::default().plan;
-        let held: Vec<IpAddr> = on.held().map(|(address, _)| address).collect();
-        assert_eq!(
-            held,
-            [
-                IpAddr::from([10, 0, 2, 2]),
-                IpAddr::from([10, 0, 2, 3]),
-                "fd00::2".parse().unwrap(),
-                "fd00::3".parse().unwrap(),
-            ],
-            "the gateway first in each family",
-        );
-        let server =
-            |address: &str, port| IpEndpoint::new(address.parse::<IpAddr>().unwrap().into(), port);
-        assert!(on.serves(server("10.0.2.3", 53)));
-        assert!(on.serves(server("fd00::3", 53)));
-        assert!(!on.serves(server("10.0.2.3", 54)), "port 53 alone");
-        assert!(
-            !on.serves(server("10.0.2.2", 53)),
-            "the gateway is not the nameserver"
-        );
-
-        let off = NetStack::builder().nameserver(false).build().unwrap().plan;
-        assert_eq!(off.held().count(), 2, "the two gateways alone");
-        assert!(!off.serves(server("10.0.2.3", 53)));
     }
 
     #[test]
