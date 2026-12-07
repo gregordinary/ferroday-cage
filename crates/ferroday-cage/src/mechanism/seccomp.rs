@@ -1643,7 +1643,9 @@ pub(crate) mod eval {
     /// ever takes them. A scratch word must be stored on every path to an
     /// instruction that loads it: the kernel tracks which words each
     /// instruction is reached with, joining the words at each jump's targets,
-    /// as this does.
+    /// as this does. Only a jump ends the straight line it tracks. A return
+    /// does not, though nothing runs on past it: the instruction after one is
+    /// taken to be reached with the return's words as well as each jump's.
     pub(crate) fn accepted(program: &[SockFilter]) -> bool {
         let len = program.len();
         if len == 0 || len > MAX_INSNS {
@@ -2722,6 +2724,52 @@ mod tests {
         ];
         assert_eq!(answered(&stored_on_both), Some(5));
         assert_eq!(answered(&[allow; 4096]), Some(RET_ALLOW));
+    }
+
+    #[test]
+    fn the_evaluator_tracks_scratch_words_as_the_running_kernel_does() {
+        use bpf::more::{LD_MEM, ST};
+        if !ferroday_cage_testkit::require::seccomp() {
+            return;
+        }
+        let allow = stmt(bpf::RET_K, RET_ALLOW);
+        // Each program stores a scratch word on the branch that runs on and
+        // jumps from there to a load of it, past one instruction, which the
+        // other branch reaches with no word stored.
+        let past = |other| {
+            [
+                stmt(bpf::LD_W_ABS, 0),
+                jump(bpf::JMP_JEQ_K, u32::MAX, 2, 0),
+                stmt(ST, 0),
+                stmt(bpf::JMP_JA, 1),
+                other,
+                stmt(LD_MEM, 0),
+                allow,
+            ]
+        };
+        for (program, taken) in [
+            // A return carries no word to the load.
+            (past(allow), false),
+            (past(stmt(bpf::RET_A, 0)), false),
+            // A jump over the load reaches it with nothing.
+            (past(stmt(bpf::JMP_JA, 1)), true),
+            // A store beside the jump's.
+            (past(stmt(ST, 0)), true),
+            (past(stmt(ST, 1)), false),
+        ] {
+            assert_eq!(eval::accepted(&program), taken, "{program:?}");
+            // SAFETY: the child makes raw syscalls over a program allocated
+            // before the fork, with no allocation, no lock, no libc and no
+            // panic, and every program here that installs allows its exit.
+            let installed = unsafe {
+                sys::probe(|| {
+                    let installed =
+                        rustix::thread::set_no_new_privs(true).is_ok() && install(&program).is_ok();
+                    i32::from(installed)
+                })
+            };
+            assert_eq!(installed, Ok(Some(i32::from(taken))), "{program:?}");
+        }
     }
 
     #[cfg(feature = "hardening")]
