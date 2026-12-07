@@ -9,6 +9,7 @@
 //! torn down before the error is returned.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::sync::Arc;
 
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
@@ -759,31 +760,14 @@ pub(crate) struct PendingLaunch {
     stderr: Option<OwnedFd>,
     /// Write end of the proceed pipe: a write releases the command.
     proceed_write: OwnedFd,
-    /// Whether the sandbox has its own PID namespace, deciding the reap.
-    pid_namespace: bool,
-    /// The network the sandbox was built with, which decides whether it has a
-    /// network namespace of its own and a loopback up in it.
-    network: Network,
+    /// The plan launched: whether the sandbox has its own PID namespace, which
+    /// decides the reap; its network; and the labels a setup step that fails
+    /// after release is named by.
+    plan: Arc<LaunchPlan>,
     /// The caller's terminal, where the launch lent the sandbox its
     /// foreground. Handed to the running handle at proceed, and handed back
     /// when the launch fails or is abandoned.
     foreground: Option<Foreground>,
-    /// The mount labels, for naming a setup step that fails after release.
-    op_labels: Vec<String>,
-    /// The command label, for naming an exec step that fails after release.
-    exec_label: String,
-    /// The resource-limit labels, for naming an rlimit step that fails after
-    /// release.
-    rlimit_labels: Vec<String>,
-    /// The Landlock rule labels, for naming a rule the command stage fails to
-    /// add after release.
-    #[cfg(feature = "hardening")]
-    landlock_labels: Vec<String>,
-    /// The handled mask of the launch's Landlock network grants, zero where it
-    /// has none, for a network stack attaching to it to check against the
-    /// kernel.
-    #[cfg(all(feature = "hardening", feature = "netstack"))]
-    landlock_net_handled: u64,
     /// The receiving end of the seccomp filter's reports, where they are made:
     /// the listener thread waits for the listener the command stage sends once
     /// it is released.
@@ -809,7 +793,7 @@ pub(crate) struct PendingLaunch {
 /// `created` as for [`spawn`]. Every target is reported before the command is
 /// held, so a pending launch has them all.
 pub(crate) fn spawn_pending(
-    plan: &LaunchPlan,
+    plan: &Arc<LaunchPlan>,
     observe: bool,
     terminal: Option<&Terminal>,
     cgroup_procs: Option<BorrowedFd<'_>>,
@@ -929,16 +913,8 @@ pub(crate) fn spawn_pending(
             stdout: parent.stdout,
             stderr: parent.stderr,
             proceed_write,
-            pid_namespace: plan.pid_namespace,
-            network: plan.network,
+            plan: Arc::clone(plan),
             foreground: parent.foreground,
-            op_labels: plan.op_labels.clone(),
-            exec_label: plan.exec_label.clone(),
-            rlimit_labels: plan.rlimit_labels.clone(),
-            #[cfg(feature = "hardening")]
-            landlock_labels: plan.hardening.landlock_labels.clone(),
-            #[cfg(all(feature = "hardening", feature = "netstack"))]
-            landlock_net_handled: plan.hardening.landlock_net_handled,
             #[cfg(feature = "hardening")]
             seccomp_reports,
         },
@@ -955,14 +931,14 @@ impl PendingLaunch {
 
     /// The network the sandbox was built with.
     pub(crate) fn network(&self) -> Network {
-        self.network
+        self.plan.network
     }
 
     /// The handled mask of the launch's Landlock network grants, zero where it
     /// has none.
     #[cfg(all(feature = "hardening", feature = "netstack"))]
     pub(crate) fn landlock_net_handled(&self) -> u64 {
-        self.landlock_net_handled
+        self.plan.hardening.landlock_net_handled
     }
 
     /// The supervisor's pidfd.
@@ -993,7 +969,7 @@ impl PendingLaunch {
                     status: self.status_read,
                     stdout: self.stdout,
                     stderr: self.stderr,
-                    reap: reap_after(self.pid_namespace, self.stage),
+                    reap: reap_after(self.plan.pid_namespace, self.stage),
                     foreground: self.foreground,
                     #[cfg(feature = "hardening")]
                     seccomp_reports: self.seccomp_reports,
@@ -1006,25 +982,15 @@ impl PendingLaunch {
             }) => {
                 let _ = self.stage.reap();
                 let _ = await_exit(self.pidfd.as_fd());
-                // Assembled field by field rather than from `&self`: the
-                // proceed pipe was moved out of `self` above, so `self` as a
-                // whole can no longer be borrowed — which is what a helper
-                // taking `&self` would need. `Labels::of` does not apply
-                // either; it reads a plan, and this side holds only the labels
-                // the plan was built with.
                 Err(setup_error(
                     step,
                     errno,
                     detail,
                     Labels {
-                        ops: &self.op_labels,
-                        exec: &self.exec_label,
-                        rlimits: &self.rlimit_labels,
                         // The cgroup is joined before the launch is held, so
                         // no step after release names it.
                         cgroup_parent: None,
-                        #[cfg(feature = "hardening")]
-                        landlock: &self.landlock_labels,
+                        ..Labels::of(&self.plan)
                     },
                 ))
             }
