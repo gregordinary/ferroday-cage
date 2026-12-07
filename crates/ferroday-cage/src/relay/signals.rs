@@ -685,4 +685,42 @@ mod tests {
         expected.sort_by_key(|signal| signal.as_raw());
         assert_eq!(read, expected);
     }
+
+    /// The marker the hold test's child process takes its hold under.
+    const COPIED_STOP: &str = "FERRODAY_CAGE_TEST_COPIED_STOP";
+
+    /// Ending a hold stops its watching thread by writing its eventfd, not by
+    /// closing it, so a copy of the descriptor open elsewhere, as a fork's
+    /// would be, keeps neither the thread nor the drop that joins it waiting.
+    /// The hold is taken in a child process of its own, under a deadline,
+    /// since a drop that waited would never return.
+    #[test]
+    fn a_hold_ends_while_a_copy_of_its_stop_is_open() {
+        if std::env::var_os(COPIED_STOP).is_some() {
+            let interrupt = Interrupt::hold().expect("the hold is taken");
+            let held = interrupt.held.as_ref().expect("SIGINT is not ignored");
+            let copy = held.stop.try_clone().expect("the eventfd duplicates");
+            drop(interrupt);
+            drop(copy);
+            return;
+        }
+        if sys::is_ignored(Signal::INT).expect("the disposition reads") {
+            ferroday_cage_testkit::require::premise_unmet("this process ignores SIGINT");
+            return;
+        }
+        let child = ferroday_cage_testkit::process::run_bounded(
+            ferroday_cage_testkit::process::rerun(
+                "relay::signals::tests::a_hold_ends_while_a_copy_of_its_stop_is_open",
+            )
+            .env(COPIED_STOP, "1"),
+            Duration::from_secs(30),
+        );
+        assert!(
+            child.status.success(),
+            "the hold did not end in the child: {}\n{}{}",
+            child.status,
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr),
+        );
+    }
 }
