@@ -1265,6 +1265,20 @@ enum HelperPrivilege {
 #[cfg(feature = "subid")]
 const VFS_CAP_FLAGS_EFFECTIVE: u32 = 0x0000_0001;
 
+/// The revision field of that word, and the two revisions the kernel reports.
+/// The provisioners read the attribute by the same constants, in a module only
+/// their features build.
+#[cfg(feature = "subid")]
+const VFS_CAP_REVISION_MASK: u32 = 0xFF00_0000;
+/// The plain form: the file's capabilities are its exec's in the reader's own
+/// user namespace.
+#[cfg(feature = "subid")]
+const VFS_CAP_REVISION_2: u32 = 0x0200_0000;
+/// The namespaced form, which names the root of the user namespace its
+/// capabilities count in.
+#[cfg(feature = "subid")]
+const VFS_CAP_REVISION_3: u32 = 0x0300_0000;
+
 /// Determines a helper's privilege: the setuid bit, or the needed capability
 /// in its `security.capability` extended attribute. Podman's probe accepts
 /// either, and so does this one; a mode check alone would misreport
@@ -1293,18 +1307,36 @@ fn helper_privilege(
 /// What a helper's `security.capability` attribute grants it, for a helper
 /// that needs `capability`.
 ///
-/// The attribute is a little-endian magic/version word, then per-word
-/// permitted and inheritable masks. `CAP_SETUID` and `CAP_SETGID` both live in
-/// the low word, the attribute's second `u32`.
+/// The attribute is a little-endian magic/version word, then two words each of
+/// the permitted and inheritable masks, and in the namespaced form the uid of a
+/// user namespace's root. `CAP_SETUID` and `CAP_SETGID` both live in the low
+/// words, and the permitted one is the attribute's second `u32`.
+///
+/// The kernel reports a capability that counts in the reader's user namespace
+/// in the plain form, whichever it is stored in, and one that counts only in
+/// another in the namespaced form, with that namespace's root. Executed here,
+/// a helper carrying the second is granted nothing. Neither the obsolete first
+/// revision nor a value of another length is one the kernel reports.
 #[cfg(feature = "subid")]
 fn file_capability_privilege(
     attribute: &[u8],
     capability: rustix::thread::CapabilitySet,
 ) -> HelperPrivilege {
-    let (Some(magic), Some(permitted_low)) = (attribute.get(0..4), attribute.get(4..8)) else {
-        return HelperPrivilege::None;
+    let (words, _) = attribute.as_chunks::<4>();
+    let words: Vec<u32> = words.iter().map(|word| u32::from_le_bytes(*word)).collect();
+    let (magic, permitted_low) = match (words.as_slice(), attribute.len()) {
+        (&[magic, permitted_low, _, _, _], 20)
+            if magic & VFS_CAP_REVISION_MASK == VFS_CAP_REVISION_2 =>
+        {
+            (magic, permitted_low)
+        }
+        (&[magic, permitted_low, _, _, _, 0], 24)
+            if magic & VFS_CAP_REVISION_MASK == VFS_CAP_REVISION_3 =>
+        {
+            (magic, permitted_low)
+        }
+        _ => return HelperPrivilege::None,
     };
-    let magic = u32::from_le_bytes(magic.try_into().expect("slice length is 4"));
     // The effective bit rides in the magic word. Without it the capability is
     // permitted but not raised at exec, so a helper that is not itself
     // capability-aware — and `newuidmap` is not — runs without it and fails.
@@ -1313,7 +1345,6 @@ fn file_capability_privilege(
     if magic & VFS_CAP_FLAGS_EFFECTIVE == 0 {
         return HelperPrivilege::None;
     }
-    let permitted_low = u32::from_le_bytes(permitted_low.try_into().expect("slice length is 4"));
     if u64::from(permitted_low) & capability.bits() == 0 {
         return HelperPrivilege::None;
     }
@@ -1610,7 +1641,6 @@ mod tests {
     /// inheritable masks of the low and high words.
     #[cfg(feature = "subid")]
     fn capability_attribute(effective: bool, permitted_low: u32) -> Vec<u8> {
-        const VFS_CAP_REVISION_2: u32 = 0x0200_0000;
         let flags = if effective {
             VFS_CAP_FLAGS_EFFECTIVE
         } else {
@@ -1660,6 +1690,56 @@ mod tests {
                 CapabilitySet::SETUID
             ),
             HelperPrivilege::None,
+        );
+    }
+
+    /// `newuidmap` installed with its file capability from inside a user
+    /// namespace carries one that counts in that namespace alone, which the
+    /// kernel reports with the namespace's root and grants nothing for here.
+    #[cfg(feature = "subid")]
+    #[test]
+    fn a_capability_of_another_user_namespace_grants_a_helper_nothing() {
+        use rustix::thread::CapabilitySet;
+
+        let setuid = u32::try_from(CapabilitySet::SETUID.bits()).expect("a low-word capability");
+        let plain = capability_attribute(true, setuid);
+        let rooted = |root: u32| {
+            let mut attribute = plain.clone();
+            attribute[..4]
+                .copy_from_slice(&(VFS_CAP_REVISION_3 | VFS_CAP_FLAGS_EFFECTIVE).to_le_bytes());
+            attribute.extend(root.to_le_bytes());
+            attribute
+        };
+        let privilege =
+            |attribute: &[u8]| file_capability_privilege(attribute, CapabilitySet::SETUID);
+        assert_eq!(privilege(&rooted(1000)), HelperPrivilege::None);
+        assert_eq!(privilege(&rooted(0)), HelperPrivilege::FileCaps);
+
+        // The obsolete first revision, one no kernel has, and a value whose
+        // length is not its revision's.
+        let revised = |revision: u32| {
+            let mut attribute = plain.clone();
+            attribute[..4].copy_from_slice(&(revision | VFS_CAP_FLAGS_EFFECTIVE).to_le_bytes());
+            attribute
+        };
+        assert_eq!(
+            privilege(&revised(VFS_CAP_REVISION_2)),
+            HelperPrivilege::FileCaps
+        );
+        assert_eq!(privilege(&revised(0x0100_0000)), HelperPrivilege::None);
+        assert_eq!(
+            privilege(&revised(0x0100_0000)[..12]),
+            HelperPrivilege::None
+        );
+        assert_eq!(privilege(&revised(0x0400_0000)), HelperPrivilege::None);
+        assert_eq!(
+            privilege(&revised(VFS_CAP_REVISION_3)),
+            HelperPrivilege::None
+        );
+        assert_eq!(privilege(&plain[..12]), HelperPrivilege::None);
+        assert_eq!(
+            privilege(&[plain.as_slice(), &[0]].concat()),
+            HelperPrivilege::None
         );
     }
 

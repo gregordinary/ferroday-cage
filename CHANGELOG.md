@@ -1297,6 +1297,9 @@ consumer upgrading can skip it.
   maps, rather than failing the build as the delegate's defect. One whose count
   is wider than an id is read as shadow reads it, up to the same id, rather
   than passed over.
+- `host::range_map_blocker` and `SubidMapper` report a shadow helper whose file
+  capability counts only in another user namespace as unprivileged, as it runs,
+  rather than as a working helper whose map the kernel then refuses.
 
 ### Internal
 
