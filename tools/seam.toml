@@ -282,7 +282,7 @@ why = "The confined tree writer `Tarball` uses: each layer's package members, an
 [[reach]]
 item = "provision::extract::Extraction::new"
 code = 3
-tests = 3
+tests = 4
 cost = "share"
 why = "As above."
 
@@ -301,7 +301,7 @@ why = "The run's cancellation check, which each layer's extraction asks through 
 [[reach]]
 item = "provision::extract::Placement"
 code = 11
-tests = 2
+tests = 3
 cost = "share"
 why = "What that callback answers."
 
@@ -489,7 +489,7 @@ why = "A scratch directory that removes itself."
 
 [[reach]]
 item = "scratch::Scratch::for_test"
-tests = 85
+tests = 86
 cost = "test"
 why = "As above."
 

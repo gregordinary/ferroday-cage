@@ -577,6 +577,57 @@ mod tests {
     }
 
     #[test]
+    fn a_data_member_that_fails_to_read_is_the_hosts_failure_naming_the_deb() {
+        // At the data member's first byte, which its compression is read
+        // from, plain or compressed, and inside it: either way the failure is
+        // the file's, not the package's, and it names the file.
+        let data = ferroday_cage_testkit::tar::Tar::new()
+            .file("./file", 0o644, &[b'x'; 4096])
+            .finish();
+        for (case, name, member, past) in [
+            ("plain-first", "data.tar", data.clone(), 0),
+            (
+                "gz-first",
+                "data.tar.gz",
+                ferroday_cage_testkit::compress::gzip(&data),
+                0,
+            ),
+            ("plain-later", "data.tar", data.clone(), 1024),
+        ] {
+            let archive = ferroday_cage_testkit::deb::ar(&[
+                ("debian-binary", b"2.0\n"),
+                ("control.tar", &control_tar(b"Package: tool\n")),
+                (name, &member),
+            ]);
+            // A member's bytes follow its 60-byte header, which begins with
+            // its name.
+            let header = archive
+                .windows(name.len() + 1)
+                .position(|at| at == [name.as_bytes(), b" "].concat())
+                .expect("the data member's header");
+            let mut failing = FailingPast {
+                inner: Cursor::new(archive.clone()),
+                good: (header + 60 + past) as u64,
+            };
+            let root = crate::scratch::Scratch::for_test("deb", case);
+            let mut extraction = Extraction::new(&root).expect("the root opens");
+            match extract_deb(
+                Path::new("/pool/tool.deb"),
+                &mut failing,
+                &mut extraction,
+                &mut |_, _| Ok(crate::provision::extract::Placement::Write),
+                &mut || false,
+            ) {
+                Err(ProvisionError::Io { path, source, .. }) => {
+                    assert_eq!(path, Path::new("/pool/tool.deb"), "{case}");
+                    assert_eq!(source.raw_os_error(), Some(5), "{case}");
+                }
+                other => panic!("{case}: expected the host's failure, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
     fn a_refused_deb_is_named_by_its_path_in_the_rendered_chain() {
         // A bootstrap extracts hundreds of packages, and a refusal that named
         // no `.deb` left whoever read it to guess which one. The path is the
