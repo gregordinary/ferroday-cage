@@ -4,13 +4,14 @@
 //! [`DestinationRule`] is the one grammar the builder, the stack's profile
 //! format and `fcage` share. [`Policy`] holds a configuration's allow and deny
 //! rules and decides by them: a flow, after the refusals no rule overrides
-//! ([`host_target`](super::pump::host_target)), a question the stack's
-//! nameserver would relay, the answer it would give one, by the aliases the
-//! answer passes through, and each server a TCP flow asks for
-//! ([`server_name`](super::server_name)).
+//! ([`host_target`]), a question the stack's nameserver would relay, the
+//! answer it would give one, by the aliases the answer passes through, and
+//! each server a TCP flow asks for ([`server_name`](super::server_name)).
 
+mod fixed;
 mod rule;
 
+pub(super) use fixed::{Carried, Refused, host_target};
 pub use rule::{DestinationRule, ParseDestinationRuleError, Transport};
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

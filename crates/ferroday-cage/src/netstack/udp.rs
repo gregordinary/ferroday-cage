@@ -55,8 +55,7 @@ use smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint};
 use super::nameserver::Nameserver;
 use super::pins::Pins;
 use super::plan::Plan;
-use super::policy::Transport;
-use super::pump::{Carried, Refused, host_target};
+use super::policy::{Carried, Refused, Transport, host_target};
 use super::report::{FlowRefusal, NetStackReport, Reporter};
 use crate::mechanism::netns::socket_for;
 

@@ -82,8 +82,7 @@ use smoltcp::socket::tcp;
 use smoltcp::wire::IpEndpoint;
 
 use super::held_stream::{HeldStream, Standing};
-use super::policy::{Hold, Policy};
-use super::pump::Refused;
+use super::policy::{Hold, Policy, Refused};
 use super::report::FlowRefusal;
 use super::server_name::{self, Protocol};
 use crate::mechanism::netns::socket_for;

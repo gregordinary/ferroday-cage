@@ -191,7 +191,7 @@ impl NetStack {
     /// assert!(!bounded.forwards(Transport::Udp, "192.0.2.53:53".parse().unwrap()));
     /// ```
     pub fn forwards(&self, transport: Transport, destination: SocketAddr) -> bool {
-        pump::host_target(transport, destination.into(), &self.plan, None).is_ok()
+        policy::host_target(transport, destination.into(), &self.plan, None).is_ok()
     }
 
     /// The addresses the stack's nameserver answers on, for the sandbox's
