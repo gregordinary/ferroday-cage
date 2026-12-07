@@ -64,9 +64,9 @@ use std::sync::Arc;
 use rustix::fs::Stat;
 
 use super::error::AlpineError;
+use super::event::{AlpineEvent, AlpineObserver};
 use super::installed::{DB_DIR, Database, EXEC_DIR};
 use super::repository::Repository;
-use super::{AlpineEvent, AlpineObserver};
 
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
