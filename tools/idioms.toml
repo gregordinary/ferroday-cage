@@ -531,7 +531,7 @@ count = 1
 why = "The answer."
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/relay/mod.rs"
+path = "crates/ferroday-cage/src/relay.rs"
 count = 1
 why = """\
 The relay's sandbox-bound direction, which is not a short-write loop at all: \
