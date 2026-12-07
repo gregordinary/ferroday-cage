@@ -12,6 +12,8 @@ mod fixed;
 mod rule;
 
 pub(super) use fixed::{Carried, Refused, host_target};
+#[cfg(any(test, fuzzing))]
+pub(super) use rule::exercise;
 pub use rule::{DestinationRule, ParseDestinationRuleError, Transport};
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};

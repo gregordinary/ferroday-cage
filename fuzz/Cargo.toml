@@ -130,3 +130,10 @@ path = "fuzz_targets/restricted_profile.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "destination_rule"
+path = "fuzz_targets/destination_rule.rs"
+test = false
+doc = false
+bench = false

@@ -490,6 +490,33 @@ impl fmt::Display for ParseDestinationRuleError {
 
 impl std::error::Error for ParseDestinationRuleError {}
 
+/// Reads `bytes` as a destination rule's text, for a fuzz target: it may not
+/// panic, a refusal names the text refused, the text reads as the same rule
+/// whatever the case of its ASCII letters, and a rule that parses is written
+/// back in text that parses to an equal rule and is written back the same.
+#[cfg(any(test, fuzzing))]
+pub(in crate::netstack) fn exercise(bytes: &[u8]) {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return;
+    };
+    let parsed = text.parse::<DestinationRule>();
+    let upper = text.to_ascii_uppercase().parse::<DestinationRule>();
+    assert_eq!(parsed.as_ref().ok(), upper.as_ref().ok(), "{text:?}");
+    let rule = match parsed {
+        Ok(rule) => rule,
+        Err(err) => {
+            assert_eq!(err.text(), text);
+            return;
+        }
+    };
+    let written = rule.to_string();
+    let reread = written
+        .parse::<DestinationRule>()
+        .unwrap_or_else(|err| panic!("{text:?} is written {written:?}, which is refused: {err}"));
+    assert_eq!(reread, rule, "{text:?} is written {written:?}");
+    assert_eq!(reread.to_string(), written);
+}
+
 /// A rule read from its text, for the tests of the rules and of their decisions.
 #[cfg(test)]
 pub(super) mod fixture {
@@ -776,5 +803,42 @@ mod tests {
         assert!(every.matches_name("com") && every.matches_name("www.example.com"));
         assert!(!every.matches_name("."), "the root is below nothing");
         assert!(!rule("192.0.2.0/24").matches_name("example.com"));
+    }
+
+    #[test]
+    fn the_fuzz_targets_own_reading_holds_the_tests_rules() {
+        // The oracle over each form a rule takes, each spelling written back
+        // another way, a host named as a transport, and text refused, so that
+        // it is held to what the parser and the writer do as the tests above
+        // are.
+        for text in [
+            "192.0.2.0/24:22,80,8000-8999",
+            "[2001:db8::/32]:443",
+            "2001:db8::1:443",
+            "::ffff:192.0.2.1",
+            "tcp:*.example.com:443",
+            "udp:[2001:db8::53]:53",
+            "TCP:[2001:DB8::/32]:443,8000-8999",
+            "*.Example.COM.",
+            "example.com.:80",
+            "tcp:tcp:80",
+            "tcp:udp.:53",
+            "tcp.:80-90",
+            "TCP.:80,443",
+            "udp.:53",
+            "udp.:80-90",
+            "tcp.",
+            "_service._tcp.example.com",
+            "xn--bcher-kva.example:443-443",
+            "192.0.2.7/32",
+            "example.com:9000-8000",
+            "udp:example.com",
+            "127.1",
+            "tcé:example.com",
+            "",
+        ] {
+            exercise(text.as_bytes());
+        }
+        exercise(b"\xff.example");
     }
 }

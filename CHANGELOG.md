@@ -1783,6 +1783,9 @@ consumer upgrading can skip it.
   from a source nothing vouches for, both as a `RestrictedProfile` and as a
   builder converted under the restricted policy, holds the two to each other,
   and holds an admitted profile to writing back and reading back the same.
+- A fuzz target, `destination_rule`, reads its input as a destination rule and
+  holds a rule that parses to the text it is written back in, which parses to
+  an equal rule.
 - One decoder of a `security.capability` value, `file_capability::FileCapability`,
   serves the host probe's privilege check and the provisioners' restating of a
   capability's root, each of which decoded the value itself.

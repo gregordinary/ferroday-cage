@@ -37,3 +37,9 @@ pub fn guest_frame(frame: &[u8]) {
 pub fn dns_stream(input: &[u8]) {
     super::nameserver::exercise(input);
 }
+
+/// Reads `text` as a destination rule, as the stack's builder and a profile
+/// read one, and writes the rule back.
+pub fn destination_rule(text: &[u8]) {
+    super::policy::exercise(text);
+}
