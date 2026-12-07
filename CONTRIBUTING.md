@@ -448,10 +448,25 @@ therefore replaces the crate page with that line's metadata.
   is a file of its own named for it, such as `foo/tests.rs`, declared where the
   inline module would stand, so the file it tests reads as its code. The module
   keeps its path, and its tests their names.
-- **Visibility is the narrowest that compiles.** An item a sibling module needs
-  is `pub(super)` before it is `pub(crate)`, and `pub(crate)` before `pub`. A
-  visibility states who may depend on an item, so one wider than its uses claims
-  a dependency nothing has.
+- **Visibility names the narrowest audience that compiles.** A private item
+  belongs to its module and that module's children, `pub(super)` reaches the
+  parent's subtree where that is narrower than the crate, `pub(crate)` reaches
+  the crate, and `pub` other crates. In a child of the crate root the parent's
+  subtree is the crate, so an item its siblings use is `pub(crate)`. A
+  visibility states who may depend on an item, wherever its file sits, so one
+  wider than its uses claims a dependency nothing has.
+- **A module's re-exports are its interface.** Its children are private, and
+  an item the rest of the crate uses is `pub(crate)` in its child and named
+  again in the parent, as `pub(crate) use child::Item;`. Callers outside reach
+  it as `parent::Item`, so an item moving between the module's files changes
+  none of them. A re-export nothing uses draws `unused_imports`, and its item
+  then narrows. Within the module, a child names its siblings through
+  `super::`. A child is visible itself only where callers qualify with its
+  name, as `mechanism::frame` is. A module's private imports are its own: a
+  private `use` is visible to every module below it, so a path through one,
+  `super::Name`, or `crate::Name` through the crate root's, would compile and
+  bypass the module that owns the item. Only a test module's `use super::*`
+  reaches them, on purpose.
 - **One name for one thing.** A concept the workspace already has an answer for
   is reached through that answer rather than answered again. The table under
   [The shared vocabulary](#the-shared-vocabulary) is the list of them. Where a
