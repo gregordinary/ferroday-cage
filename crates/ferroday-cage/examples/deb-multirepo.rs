@@ -461,3 +461,131 @@ fn report_launch_error(error: &Error) {
         other => eprintln!("deb-multirepo: {}", ErrorChain::new(other)),
     }
 }
+
+/// The command lines this file documents, held to the parser.
+///
+/// Provisioning reaches a live archive, which a test does not, so these go as
+/// far as the configuration a command line parses to.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parses `line` as a run invocation.
+    fn parse_run(line: &[&str]) -> Config {
+        match parse(line.iter().map(OsString::from)) {
+            Ok(Invocation::Run(config)) => config,
+            Ok(_) => panic!("{line:?} is a run invocation"),
+            Err(message) => panic!("{line:?}: {message}"),
+        }
+    }
+
+    /// What `line` is refused with.
+    fn refusal(line: &[&str]) -> String {
+        match parse(line.iter().map(OsString::from)) {
+            Err(message) => message,
+            Ok(_) => panic!("{line:?} parses"),
+        }
+    }
+
+    #[test]
+    fn the_documented_invocation_parses() {
+        let config = parse_run(&[
+            "--rootfs",
+            "./trixie",
+            "--cache",
+            "./deb-cache",
+            "--local-repo",
+            "./my-debs",
+            "--include",
+            "my-package",
+        ]);
+        assert_eq!(config.suite, DEFAULT_SUITE);
+        assert_eq!(config.rootfs, Path::new("./trixie"));
+        assert_eq!(config.cache.as_deref(), Some(Path::new("./deb-cache")));
+        assert_eq!(config.mirror, None, "the primary mirror is the default");
+        assert_eq!(config.snapshot, None);
+        assert_eq!(config.local_repos, [Path::new("./my-debs")]);
+        assert_eq!(config.includes, ["my-package"]);
+        assert!(!config.plan_only);
+        assert_eq!(
+            config.command, None,
+            "with no command it provisions and exits"
+        );
+    }
+
+    #[test]
+    fn the_options_the_usage_lists_parse() {
+        let config = parse_run(&[
+            "--suite",
+            "bookworm",
+            "--rootfs=/r",
+            "--mirror",
+            "https://deb.example/debian",
+            "--snapshot=https://snapshot.example/archive/debian/20250101T000000Z",
+            "--local-repo",
+            "/a",
+            "--local-repo=/b",
+            "--include",
+            "one",
+            "--include=two",
+            "--plan",
+        ]);
+        assert_eq!(config.suite, "bookworm");
+        assert_eq!(config.rootfs, Path::new("/r"));
+        assert_eq!(config.mirror.as_deref(), Some("https://deb.example/debian"));
+        assert_eq!(
+            config.snapshot.as_deref(),
+            Some("https://snapshot.example/archive/debian/20250101T000000Z")
+        );
+        // Merged in the order given.
+        assert_eq!(config.local_repos, [Path::new("/a"), Path::new("/b")]);
+        assert_eq!(config.includes, ["one", "two"]);
+        assert!(config.plan_only);
+
+        // Everything after `--` is the command's, flags included.
+        let config = parse_run(&["--rootfs", "/r", "--", "/usr/bin/apt-get", "--version"]);
+        assert_eq!(
+            config.command,
+            Some(vec!["/usr/bin/apt-get".into(), "--version".into()])
+        );
+
+        for line in [&["--help"][..], &["-h"], &["--rootfs", "/r", "--help"]] {
+            assert!(
+                matches!(parse(line.iter().map(OsString::from)), Ok(Invocation::Help)),
+                "{line:?}"
+            );
+        }
+        for line in [&["--version"][..], &["-V"]] {
+            assert!(
+                matches!(
+                    parse(line.iter().map(OsString::from)),
+                    Ok(Invocation::Version)
+                ),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_line_the_example_cannot_run_is_a_usage_error() {
+        for (line, said) in [
+            (&[][..], "--rootfs DIR is required"),
+            (&["--plan"], "--rootfs DIR is required"),
+            (&["--rootfs"], "--rootfs requires a value"),
+            (
+                &["--rootfs", "/r", "--no-such-flag"],
+                "unrecognized option --no-such-flag",
+            ),
+            (&["--rootfs", "/r", "--"], "-- requires a command"),
+            (
+                &["--rootfs", "/r", "--local-repo"],
+                "--local-repo requires a value",
+            ),
+        ] {
+            assert_eq!(refusal(line), said, "{line:?}");
+        }
+        // A command is named after `--`, never as a bare word.
+        let message = refusal(&["--rootfs", "/r", "/bin/bash"]);
+        assert!(message.contains("a command goes after --"), "{message}");
+    }
+}
