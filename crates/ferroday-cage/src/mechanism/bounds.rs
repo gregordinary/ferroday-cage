@@ -30,7 +30,10 @@ pub(crate) const DATA_BUF: usize = 65536;
 /// The symbolic-link target and hardlink anchor buffer; either is at most
 /// `PATH_MAX`.
 ///
-/// A sandbox's own symlink op shares it: the build refuses a target that does
+/// A link's target is read into one through
+/// [`containment::read_link`](crate::provision::containment::read_link), which
+/// tells a target that fills it, one it may have cut short, from one read
+/// whole. A sandbox's own symlink op shares it: the build refuses a target that does
 /// not fit, and the launch reads a link already at the op's path back into a
 /// buffer of this size to compare it.
 pub(crate) const LINK_BUF: usize = 4096;

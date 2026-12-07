@@ -24,6 +24,7 @@ use super::super::overlay::{OverlayLayers, mount_overlay};
 use super::super::{FreshFs, FsParam, OverlayPlan, resolve, sys};
 use super::stack::fd_path;
 use crate::error::SetupStep;
+use crate::provision::containment;
 
 /// Mounts the filesystem instance `fs` describes onto the directory `target`
 /// names, reporting a failure of the mount as `step`, and returns the mount.
@@ -97,14 +98,14 @@ pub(in crate::mechanism) fn attach(
 /// Whether the entry `leaf` names in `dir` is a symbolic link to `content`.
 ///
 /// Read into a buffer on the stack, since this runs after the fork. The build
-/// refused a `content` that does not fit it, so a target that fills it is a
-/// longer one, truncated, and not `content`.
+/// refused a `content` that does not fit it, so a target too long to read
+/// whole is a longer one, and not `content`.
 pub(super) fn links_to(dir: BorrowedFd<'_>, leaf: &CStr, content: &CStr) -> bool {
-    let mut target = [0u8; LINK_BUF];
-    match fs::readlinkat_raw(dir, leaf, &mut target[..]) {
-        Ok(len) => len < target.len() && &target[..len] == content.to_bytes(),
-        Err(_) => false,
-    }
+    let mut buffer = [0u8; LINK_BUF];
+    matches!(
+        containment::read_link(dir, leaf, &mut buffer),
+        Ok(Some(target)) if target == content.to_bytes()
+    )
 }
 
 /// Binds the host tree at `source`, with every mount beneath it, onto the

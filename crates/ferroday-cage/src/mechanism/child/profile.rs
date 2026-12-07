@@ -780,9 +780,11 @@ mod tests {
     use rustix::thread;
 
     use super::*;
+    use crate::mechanism::bounds::LINK_BUF;
     use crate::mechanism::child::fixture::open_root;
     use crate::mechanism::child::userns::{HOST_PROCFS, MapDuty, enter_mapped_namespace};
     use crate::mechanism::{FreshFs, sys};
+    use crate::provision::containment;
     use crate::scratch::Scratch;
 
     /// A frozen op with nothing to create, performing `action`.
@@ -1163,9 +1165,9 @@ mod tests {
             None,
             || {},
             |_| {
-                let mut target = [0u8; 8];
-                match fs::readlinkat_raw(fs::CWD, marker.as_c_str(), &mut target[..]) {
-                    Ok(len) if &target[..len] == b"made" => 0,
+                let mut buffer = [0u8; LINK_BUF];
+                match containment::read_link(fs::CWD, marker.as_c_str(), &mut buffer) {
+                    Ok(Some(b"made")) => 0,
                     _ => 1,
                 }
             },

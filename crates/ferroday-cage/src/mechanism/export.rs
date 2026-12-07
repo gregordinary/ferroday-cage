@@ -735,19 +735,11 @@ impl<'a> Walker<'a> {
         name: &CStr,
         stat: &fs::Stat,
     ) -> Result<(), (ExportStep, Errno)> {
-        let mut target = [0u8; LINK_BUF];
-        let len = fs::readlinkat_raw(dir, name, &mut target[..])
-            .map_err(|e| (ExportStep::ReadLink, e))?;
-        // `readlinkat` truncates a target too long for the buffer and reports
-        // the truncated length as success, so a full buffer is the only signal
-        // there is and one that exactly fills it cannot be told from one that
-        // did not fit. Refused rather than exported, because a truncated target
-        // extracts as a link pointing somewhere else entirely. Linux caps a
-        // symlink's target at `PATH_MAX - 1`, one byte short of this buffer, so
-        // what this guards is a filesystem that answers for a longer one.
-        if len == target.len() {
-            return Err((ExportStep::ReadLink, Errno::NAMETOOLONG));
-        }
+        let mut buffer = [0u8; LINK_BUF];
+        // A target too long to read whole is refused as a name too long.
+        let target = containment::read_link(dir, name, &mut buffer)
+            .map_err(|e| (ExportStep::ReadLink, e))?
+            .ok_or((ExportStep::ReadLink, Errno::NAMETOOLONG))?;
         let stream = self.stream;
         put(stream, &[FRAME_SYMLINK])?;
         put_bytes_u16(stream, name.to_bytes())?;
@@ -755,7 +747,7 @@ impl<'a> Walker<'a> {
         put(stream, &stat.st_uid.to_le_bytes())?;
         put(stream, &stat.st_gid.to_le_bytes())?;
         put(stream, &stat.st_mtime.to_le_bytes())?;
-        put_bytes_u16(stream, &target[..len])
+        put_bytes_u16(stream, target)
     }
 
     /// Waits for the parent's [reply](self#replies) to the entry just emitted:

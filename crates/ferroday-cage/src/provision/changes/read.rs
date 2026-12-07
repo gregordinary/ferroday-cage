@@ -557,15 +557,15 @@ fn listable(dir: BorrowedFd<'_>, name: &CStr) -> bool {
 /// The target of the symbolic link `held`, refusing one too long to read whole.
 fn link_target(held: &Held<'_>, path: &Path) -> Result<Vec<u8>, ProvisionError> {
     let mut buffer = [0u8; LINK_BUF];
-    let read = fs::readlinkat_raw(held.dir, held.name, &mut buffer[..])
-        .map_err(ProvisionError::at("reading", path))?;
-    if read == buffer.len() {
+    let Some(target) = containment::read_link(held.dir, held.name, &mut buffer)
+        .map_err(ProvisionError::at("reading", path))?
+    else {
         return Err(ProvisionError::EntryRefused {
             path: path.to_path_buf(),
             reason: "the symlink target is longer than the reader reads".to_string(),
         });
-    }
-    Ok(buffer[..read].to_vec())
+    };
+    Ok(target.to_vec())
 }
 
 /// Compares the upper's entry `held`, listed as `change`, with `before`, the

@@ -220,14 +220,14 @@ impl Fork<'_> {
             }
             FileType::Symlink => {
                 let mut buffer = [0u8; LINK_BUF];
-                let read = fs::readlinkat_raw(source, name, &mut buffer[..]).map_err(io)?;
-                if read == buffer.len() {
+                let Some(target) = containment::read_link(source, name, &mut buffer).map_err(io)?
+                else {
                     return Err(ProvisionError::EntryRefused {
                         path: self.from.join(path),
                         reason: "the symlink target is longer than the fork reads".to_string(),
                     });
-                }
-                fs::symlinkat(OsStr::from_bytes(&buffer[..read]), dest, name).map_err(io)?;
+                };
+                fs::symlinkat(OsStr::from_bytes(target), dest, name).map_err(io)?;
             }
             // A whiteout, which the kernel lets an unprivileged process make.
             FileType::CharacterDevice if overlay::is_whiteout(&stat) => {

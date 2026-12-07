@@ -45,7 +45,9 @@
 //! caller has just looked at, and [`open_created_fifo`] a named pipe it has
 //! just made. Neither waits on whatever has taken the name, and each refuses
 //! anything but the entry the caller meant. Both allocate nothing, so the
-//! mechanism's post-fork walks use them as the host-side steps do.
+//! mechanism's post-fork walks use them as the host-side steps do, and so does
+//! [`read_link`], which reads the target of a link a walk found into a buffer
+//! of the caller's and says when the target did not fit it.
 
 use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
@@ -53,6 +55,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, Stat};
 use rustix::io::Errno;
 
+use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::resolve;
 
 /// How many times a create is retried when something already occupies the name.
@@ -492,6 +495,33 @@ pub(crate) fn open_typed_file(
         return Err(Errno::STALE);
     }
     Ok(file)
+}
+
+/// The target of the symbolic link `name` names in `dir`, read into `buffer`,
+/// or `None` where the target fills it.
+///
+/// The one answer to reading a link's target into a buffer of a bound's size.
+/// `readlinkat` truncates a target too long for the buffer and reports the
+/// truncated length as a success, so a full buffer is the only signal there is,
+/// and a target that exactly fills one cannot be told from one that did not
+/// fit. Every caller refuses `None` rather than take what was read for the
+/// target, which would make a link that points somewhere else entirely. Linux
+/// stores a target of at most `PATH_MAX - 1` bytes, one short of the buffer,
+/// so `None` answers for a filesystem that holds a longer one.
+///
+/// The buffer is the caller's and the read allocates nothing, so the export's
+/// post-fork walk and the sandbox's symlink op call it as the host-side steps
+/// do.
+pub(crate) fn read_link<'b>(
+    dir: BorrowedFd<'_>,
+    name: &CStr,
+    buffer: &'b mut [u8; LINK_BUF],
+) -> Result<Option<&'b [u8]>, Errno> {
+    // The call `clippy.toml` sends every other site here for: this is that
+    // answer.
+    #[expect(clippy::disallowed_methods)]
+    let read = rustix::fs::readlinkat_raw(dir, name, &mut buffer[..])?;
+    Ok((read < LINK_BUF).then_some(&buffer[..read]))
 }
 
 /// The path that names the entry `held` is a descriptor of: its `proc` entry,

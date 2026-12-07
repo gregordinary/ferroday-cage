@@ -617,19 +617,14 @@ impl Walk<'_> {
             put_attributes(stream, &attributes.carried, &entry)?;
         } else if kind == fs::FileType::Symlink {
             let mut buffer = [0u8; LINK_BUF];
-            let read = fs::readlinkat_raw(dir, &leaf, &mut buffer[..])
-                .map_err(ProvisionError::at("reading", &entry))?;
-            // `readlinkat` truncates a target too long for the buffer and
-            // reports the truncated length as a success, so a full buffer is
-            // the only signal there is: a target that fills it is refused
-            // rather than copied as a link pointing somewhere else.
-            if read == buffer.len() {
+            let Some(target) = containment::read_link(dir, &leaf, &mut buffer)
+                .map_err(ProvisionError::at("reading", &entry))?
+            else {
                 return Err(ProvisionError::EntryRefused {
                     path: entry,
                     reason: "the symlink target is longer than a frame can carry".to_string(),
                 });
-            }
-            let target = &buffer[..read];
+            };
             // Nothing a link holds can be carried; this names what it held.
             let path = by_path(dir, &leaf);
             self.attributes(Holder::Path(&path), kind, &meta, &entry)?;
