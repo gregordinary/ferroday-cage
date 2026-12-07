@@ -3291,3 +3291,252 @@ fn a_sandbox_with_two_faults_reports_its_environment_first() {
         );
     }
 }
+
+/// A delegate that refuses every request.
+#[derive(Debug)]
+struct RefusingMapper;
+
+impl crate::IdMapper for RefusingMapper {
+    fn resolve(&self, _request: &IdentityMap) -> Result<crate::ResolvedMap, crate::IdMapError> {
+        Err(crate::IdMapError::unsatisfiable("refused"))
+    }
+
+    fn apply(&self, _pid: u32, _map: &crate::ResolvedMap) -> Result<(), crate::IdMapError> {
+        Ok(())
+    }
+}
+
+/// A configuration with several faults reports the one `build` checks first,
+/// and nothing is created on the host for any of them.
+///
+/// Each rung below is a fault and the refusal it draws, in the order `build`
+/// reports them: what the configuration contradicts in itself, the root it
+/// names, the command and what it runs with, the root and the mounts as the
+/// host holds them, the identity, the nested namespace, the hardening, and
+/// last the overlay's layers, the one thing a build creates. The
+/// configuration starts with every fault and loses the one just reported,
+/// down to one that builds. A fault is applied after the faults below it, as
+/// the last word on whatever setting they share, and is stated so that it
+/// leaves them standing.
+#[test]
+fn a_configuration_with_several_faults_reports_the_one_build_checks_first() {
+    type Fault<'a> = (
+        &'static str,
+        Box<dyn Fn(CageBuilder) -> CageBuilder + 'a>,
+        fn(&ConfigError) -> bool,
+    );
+
+    let scratch = Scratch::new("build-fault-order");
+    let base = scratch.join("base");
+    std::fs::create_dir(&base).unwrap();
+    let absent = scratch.join("absent");
+    let fresh = scratch.join("fresh");
+    let upper = fresh.join("upper");
+    let sound = || {
+        Cage::builder()
+            .overlay_rootfs(&base, &upper)
+            .command("/bin/sh")
+    };
+    // Four servers where three are read, one of them the unspecified address.
+    let servers = || -> [IpAddr; 4] {
+        [
+            "0.0.0.0".parse().unwrap(),
+            "10.0.0.1".parse().unwrap(),
+            "10.0.0.2".parse().unwrap(),
+            "10.0.0.3".parse().unwrap(),
+        ]
+    };
+    // A range map of the one id 0, which a delegate resolves as it is asked.
+    let ranged = || {
+        let own = || {
+            vec![crate::IdRange {
+                inside: 0,
+                outside: 1000,
+                count: 1,
+            }]
+        };
+        IdentityMap::ranges(own(), own())
+    };
+
+    let mut faults: Vec<Fault<'_>> = vec![
+        (
+            "a managed mount asked for with the profile declined",
+            Box::new(|builder| builder.managed_mounts(false).mount_proc(true)),
+            |err| {
+                matches!(
+                    err,
+                    ConfigError::ManagedMountsContradiction {
+                        toggle: "mount_proc"
+                    }
+                )
+            },
+        ),
+        (
+            "nameservers for a resolv.conf that is declined",
+            Box::new(|builder| builder.resolv_conf(false).nameservers(servers())),
+            |err| matches!(err, ConfigError::ResolvConfContradiction),
+        ),
+        (
+            "more nameservers than are read",
+            Box::new(|builder| builder.nameservers(servers())),
+            |err| matches!(err, ConfigError::TooManyNameservers { count: 4, max: 3 }),
+        ),
+        (
+            "the unspecified address as a nameserver",
+            Box::new(|builder| builder.nameservers(servers().into_iter().take(1))),
+            |err| matches!(err, ConfigError::NameserverInvalid { .. }),
+        ),
+        (
+            "two roots named, as a profile can name them",
+            Box::new(|mut builder| {
+                builder.empty_rootfs = true;
+                builder.host_rootfs = true;
+                builder
+            }),
+            |err| matches!(err, ConfigError::RootContradiction),
+        ),
+        (
+            "no root named",
+            Box::new(|mut builder| {
+                builder.rootfs = None;
+                builder.overlay = None;
+                builder
+            }),
+            |err| matches!(err, ConfigError::RootfsMissing),
+        ),
+        (
+            "an empty command",
+            Box::new(|builder| builder.command("")),
+            |err| matches!(err, ConfigError::CommandMissing),
+        ),
+        (
+            "a variable's name holding an equals sign",
+            Box::new(|builder| builder.env("BAD=NAME", "x")),
+            |err| matches!(err, ConfigError::EnvNameInvalid { .. }),
+        ),
+        (
+            "a bare command and a PATH with no absolute entry",
+            Box::new(|builder| {
+                builder
+                    .command("sh")
+                    .path_lookup(true)
+                    .env("PATH", "relative")
+            }),
+            |err| matches!(err, ConfigError::SearchPathUnusable { .. }),
+        ),
+        (
+            "a soft limit above its hard limit",
+            Box::new(|builder| builder.rlimit(Resource::OpenFiles, Limit::of(10), Limit::of(5))),
+            |err| matches!(err, ConfigError::RlimitInvalid { .. }),
+        ),
+        (
+            "a cgroup limit with no cgroup to hold it",
+            Box::new(|builder| builder.cgroup_limit(crate::CgroupLimit::PidsMax(8))),
+            |err| matches!(err, ConfigError::CgroupLimitInvalid { .. }),
+        ),
+        (
+            "an argument holding a NUL",
+            Box::new(|builder| builder.arg("a\0b")),
+            |err| matches!(err, ConfigError::EmbeddedNul { .. }),
+        ),
+        (
+            "an empty hostname",
+            Box::new(|builder| builder.hostname("")),
+            |err| matches!(err, ConfigError::HostnameInvalid { .. }),
+        ),
+        (
+            "a relative working directory",
+            Box::new(|builder| builder.current_dir("relative")),
+            |err| matches!(err, ConfigError::WorkdirNotAbsolute { .. }),
+        ),
+        (
+            "a root that is not there",
+            Box::new(|builder| builder.overlay_rootfs(&absent, &upper)),
+            |err| matches!(err, ConfigError::RootfsUnusable { .. }),
+        ),
+        (
+            "a path taken back that nothing hides",
+            Box::new(|builder| builder.reveal("/home")),
+            |err| matches!(err, ConfigError::RevealUnhidden { .. }),
+        ),
+        (
+            "a bind whose source is not there",
+            Box::new(|builder| builder.bind(&absent, "/mnt")),
+            |err| matches!(err, ConfigError::BindSourceUnusable { .. }),
+        ),
+        (
+            "a presented identity under a range map",
+            Box::new(|builder| {
+                builder
+                    .identity_map(ranged())
+                    .id_mapper(FakeMapper)
+                    .present_as(PresentedIdentity::ids(1000, 1000))
+            }),
+            |err| matches!(err, ConfigError::PresentAsWithRangeMap),
+        ),
+        (
+            "a range map its delegate refuses",
+            Box::new(|builder| builder.identity_map(ranged()).id_mapper(RefusingMapper)),
+            |err| matches!(err, ConfigError::IdentityMapUnavailable { .. }),
+        ),
+        (
+            "a run-as identity the map does not hold",
+            Box::new(|builder| {
+                builder
+                    .identity_map(ranged())
+                    .id_mapper(FakeMapper)
+                    .run_as(Identity::new(5, 5))
+            }),
+            |err| {
+                matches!(
+                    err,
+                    ConfigError::RunAsUnmapped {
+                        id: 5,
+                        space: "uid"
+                    }
+                )
+            },
+        ),
+        (
+            "no procfs for the nested map to be written through",
+            Box::new(|builder| builder.mount_proc(false)),
+            |err| matches!(err, ConfigError::NestedUsernsNeedsProcfs),
+        ),
+    ];
+    #[cfg(feature = "hardening")]
+    faults.push((
+        "a Landlock grant of no access",
+        Box::new(|builder| builder.landlock_fs(crate::hardening::FsAccess::empty(), "/srv")),
+        |err| matches!(err, ConfigError::LandlockGrantEmpty { .. }),
+    ));
+    faults.push((
+        "an upper layer inside its lower",
+        Box::new(|builder| builder.overlay_rootfs(&base, base.join("upper"))),
+        |err| matches!(err, ConfigError::OverlayLayersOverlap { .. }),
+    ));
+
+    for (rung, (fault, _, is_its_refusal)) in faults.iter().enumerate() {
+        let builder = faults[rung..]
+            .iter()
+            .rev()
+            .fold(sound(), |builder, (_, apply, _)| apply(builder));
+        match builder.build() {
+            Err(Error::Config(err)) if is_its_refusal(&err) => {}
+            Err(err) => panic!("{fault}: refused for another reason: {err:?}"),
+            Ok(_) => panic!("{fault}: the configuration built"),
+        }
+        assert!(!fresh.exists(), "{fault}: something was created");
+    }
+
+    match sound().build() {
+        Ok(_) => assert!(upper.is_dir(), "the upper layer is created"),
+        // A host that cannot establish an unprivileged overlay refuses the
+        // sound configuration too, once everything else has accepted it.
+        Err(Error::Config(ConfigError::OverlayUnavailable { blocker })) => {
+            ferroday_cage_testkit::require::OVERLAY.skip(format!(
+                "an unprivileged overlay is unavailable here: {blocker}"
+            ));
+        }
+        Err(err) => panic!("the sound configuration builds: {err}"),
+    }
+}
