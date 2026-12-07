@@ -387,10 +387,11 @@ fn a_mirror_without_the_by_hash_copies_serves_the_index_by_name() {
 /// One index stanza for `name` at `version`, its digest standing in for a
 /// package nothing downloads, with `extra` fields.
 fn index_stanza(name: &str, version: &str, extra: &str) -> String {
-    format!(
-        "Package: {name}\nVersion: {version}\nArchitecture: amd64\n\
-             Filename: pool/{name}_{version}.deb\nSHA256: {}\n{extra}\n",
-        Algorithm::Sha256.hex_of(format!("{name}{version}").as_bytes()),
+    index::fixture::stanza(
+        name,
+        version,
+        &index::fixture::digest_of(&format!("{name}{version}")),
+        extra,
     )
 }
 
@@ -411,14 +412,14 @@ fn trixie_with_experimental(scratch: &Scratch) -> DebianBuilder {
     use crate::provision::openpgp::fixture;
     let primary = format!(
         "{}{}",
-        index_stanza("base-files", "13.8", "Priority: required\n"),
-        index_stanza("libc6", "2.41", "Priority: required\n"),
+        index_stanza("base-files", "13.8", "Priority: required"),
+        index_stanza("libc6", "2.41", "Priority: required"),
     );
     let experimental = format!(
         "{}{}{}",
-        index_stanza("libc6", "2.43", "Priority: required\n"),
-        index_stanza("tool", "2.0", "Depends: libc6 (>= 2.43)\n"),
-        index_stanza("vendor-required", "1.0", "Priority: required\n"),
+        index_stanza("libc6", "2.43", "Priority: required"),
+        index_stanza("tool", "2.0", "Depends: libc6 (>= 2.43)"),
+        index_stanza("vendor-required", "1.0", "Priority: required"),
     );
     let key = fixture::signing_key("experimental <archive@test.invalid>");
     let keyring = scratch.join("experimental.gpg");
@@ -472,7 +473,7 @@ fn a_release_older_than_one_the_cache_recorded_from_its_mirror_is_refused() {
     use crate::provision::openpgp::fixture;
 
     let scratch = Scratch::new("debian-newest-release");
-    let index = index_stanza("base-files", "13.8", "Priority: required\n");
+    let index = index_stanza("base-files", "13.8", "Priority: required");
     let key = fixture::signing_key("trixie <archive@test.invalid>");
     let keyring = scratch.join("trixie.gpg");
     std::fs::write(&keyring, fixture::binary([key.to_public_key()])).unwrap();
