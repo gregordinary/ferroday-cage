@@ -27,8 +27,12 @@ use super::plan::{LaunchPlan, SockFilter};
 use super::sys::{self, errno};
 
 mod mount;
+#[cfg(feature = "hardening")]
+mod prologue;
 
 pub(crate) use mount::{MOUNT_FILTER, MOUNT_FILTER_REFUSALS, installs_mount_filter};
+#[cfg(feature = "hardening")]
+pub(crate) use prologue::{errno_prologue, x32_deny_prologue};
 
 /// Classic-BPF opcodes and `seccomp_data` field offsets.
 pub(crate) mod bpf {
@@ -298,7 +302,7 @@ const GENERIC_KEY_CALLS: KeyCalls = KeyCalls {
 };
 
 /// One instruction that takes no branch.
-pub(crate) const fn stmt(code: u16, k: u32) -> SockFilter {
+const fn stmt(code: u16, k: u32) -> SockFilter {
     SockFilter {
         code,
         jt: 0,
@@ -309,7 +313,7 @@ pub(crate) const fn stmt(code: u16, k: u32) -> SockFilter {
 
 /// One conditional jump: forward `jt` instructions when the test holds, `jf`
 /// when it does not, each counted from the instruction after this one.
-pub(crate) const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
+const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
     SockFilter { code, jt, jf, k }
 }
 
