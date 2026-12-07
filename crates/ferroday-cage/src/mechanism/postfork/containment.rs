@@ -8,8 +8,8 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, ResolveFlags, Stat};
 use rustix::io::Errno;
 
+use super::resolve;
 use crate::mechanism::bounds::LINK_BUF;
-use crate::mechanism::resolve;
 
 /// How many times a create is retried when something already occupies the name.
 ///

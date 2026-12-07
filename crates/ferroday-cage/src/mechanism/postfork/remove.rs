@@ -9,13 +9,14 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use rustix::fs::{self, AtFlags, Mode, OFlags, RawDir, SeekFrom};
 use rustix::io::Errno;
 
-use super::super::postfork::child::{MapDuty, MapFailure, StackBuf};
-use super::super::{frame, sys};
-use super::RemoveStep;
+use super::child::{MapDuty, MapFailure, StackBuf};
+use super::frame;
+use super::sys;
+use crate::mechanism::remove::RemoveStep;
 use crate::provision::containment;
 
 /// The child: unshare, map, delete, report. Never returns.
-pub(super) fn removal_child(
+pub(in crate::mechanism) fn removal_child(
     gate: BorrowedFd<'_>,
     parent: &CStr,
     leaf: &CStr,
@@ -282,7 +283,7 @@ mod tests {
         // A directory renamed up has its name looked up first, and the rename
         // made plainly.
         if !crate::provision::containment::without_noreplace::stood_in(
-            "mechanism::remove::child::tests::a_tree_nested_deep_and_wide_is_removed_without_rename_noreplace",
+            "mechanism::postfork::remove::tests::a_tree_nested_deep_and_wide_is_removed_without_rename_noreplace",
         ) {
             return;
         }

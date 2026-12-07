@@ -10,15 +10,15 @@ use rustix::ioctl;
 use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
 use rustix::thread::LinkNameSpaceType;
 
-use super::super::frame::{self, RECORD_DONE};
-use super::super::postfork::child::sweep_fds_keeping;
-use super::super::sys;
-use super::{JoinSteps, ListenStep, Namespaces};
+use super::child::sweep_fds_keeping;
+use super::frame::{self, RECORD_DONE};
+use super::sys;
+use crate::mechanism::netns::{JoinSteps, ListenStep, Namespaces};
 
 /// The helper: joins the namespaces, runs the work, and sends its descriptor
 /// back, or the step it failed at. Never returns; there is no one to report a
 /// failure to report to.
-pub(super) fn helper(
+pub(in crate::mechanism) fn helper(
     namespaces: &Namespaces,
     socket: BorrowedFd<'_>,
     steps: &JoinSteps,
@@ -83,7 +83,9 @@ const BACKLOG: i32 = 128;
 
 /// Creates, binds, and listens on a TCP socket, in whatever network namespace
 /// the calling process is in.
-pub(super) fn make_listener(address: &SocketAddr) -> Result<OwnedFd, (ListenStep, Errno)> {
+pub(in crate::mechanism) fn make_listener(
+    address: &SocketAddr,
+) -> Result<OwnedFd, (ListenStep, Errno)> {
     let socket = socket_for(address, SocketType::STREAM, SocketFlags::CLOEXEC)
         .map_err(|errno| (ListenStep::Socket, errno))?;
     rustix::net::bind(&socket, address).map_err(|errno| (ListenStep::Bind, errno))?;

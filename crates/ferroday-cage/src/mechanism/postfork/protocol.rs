@@ -6,11 +6,11 @@ use std::os::fd::BorrowedFd;
 use rustix::fs;
 use rustix::io::Errno;
 
-use super::super::sys;
-use super::{
+use super::sys;
+use crate::error::SetupStep;
+use crate::mechanism::protocol::{
     REPORT_CREATED, REPORT_CREATED_LEN, REPORT_FAILURE_LEN, REPORT_HELD, STATUS_RECORD_LEN,
 };
-use crate::error::SetupStep;
 
 /// Encodes the status record [`STATUS_RECORD_LEN`] lays out.
 ///

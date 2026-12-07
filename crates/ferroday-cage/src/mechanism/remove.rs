@@ -28,9 +28,7 @@
 //! caller's own first attempt at a removal runs it too, in process, before
 //! anything here is forked.
 
-mod child;
-
-pub(crate) use child::delete_tree;
+pub(crate) use super::postfork::remove::delete_tree;
 
 use std::ffi::CStr;
 use std::os::fd::{AsFd, OwnedFd};
@@ -41,10 +39,10 @@ use rustix::net::{AddressFamily, SocketFlags, SocketType};
 use super::frame;
 use super::gate::ChildMap;
 use super::postfork::process::Forked;
+use super::postfork::remove::removal_child;
 use super::sys::{self, PidfdFork};
 use crate::idmap::IdMapError;
 use crate::wire::wire_enum;
-use child::removal_child;
 
 wire_enum! {
     /// What a failed map-assisted removal was doing, for the caller's error.

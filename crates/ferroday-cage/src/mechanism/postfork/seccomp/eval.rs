@@ -1,5 +1,5 @@
-use super::super::plan::SockFilter;
-use super::bpf::{self, more};
+use crate::mechanism::plan::SockFilter;
+use crate::mechanism::seccomp::bpf::{self, more};
 
 /// The size of `seccomp_data`, which `BPF_LEN` loads.
 const DATA_LEN: u32 = 64;
@@ -169,7 +169,7 @@ pub(crate) fn answer(program: &[SockFilter], call: &Call) -> Option<u32> {
 /// kernel's does, and a shift by the index register takes its low five
 /// bits. Every jump goes forward, so the run ends within the program's
 /// length.
-pub(super) fn execute(program: &[SockFilter], call: &Call) -> Option<u32> {
+pub(in crate::mechanism) fn execute(program: &[SockFilter], call: &Call) -> Option<u32> {
     let data = call.data();
     let mut accumulator = 0u32;
     let mut index = 0u32;
@@ -253,8 +253,9 @@ pub(crate) fn run(program: &[SockFilter], call: &Call) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{RET_ALLOW, install, jump, stmt};
+    use super::super::install;
     use super::*;
+    use crate::mechanism::seccomp::{RET_ALLOW, jump, stmt};
     use crate::mechanism::sys;
 
     // -- The evaluator: every instruction the kernel's verifier accepts -------

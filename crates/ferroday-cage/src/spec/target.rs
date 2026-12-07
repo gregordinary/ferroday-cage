@@ -2,9 +2,7 @@
 //! slash, read from an absolute sandbox path and named back as one, and
 //! [`covers`], whether a path is at or under a target.
 
-mod cover;
-
-pub(crate) use cover::{beneath, covers};
+pub(crate) use crate::mechanism::postfork::cover::{beneath, covers};
 
 use std::ffi::{CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;

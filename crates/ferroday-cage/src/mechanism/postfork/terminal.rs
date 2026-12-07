@@ -12,7 +12,7 @@ use rustix::termios::{
     Winsize,
 };
 
-use super::{BASELINE_VEOF, Terminal};
+use crate::terminal::{BASELINE_VEOF, Terminal};
 
 /// The conventional line-discipline speed, and the one the kernel's own
 /// `tty_std_termios` states. A pseudoterminal has no wire, so this is a value

@@ -7,9 +7,7 @@
 //! there, the replica's device node is one the sandbox can name, so a program
 //! that resolves a path for its terminal finds it; see [`Terminal`].
 
-mod child;
-
-pub(crate) use child::allocate;
+pub(crate) use crate::mechanism::postfork::terminal::allocate;
 
 use std::fmt;
 use std::io;
@@ -105,9 +103,9 @@ pub(crate) const BASELINE_VEOF: u8 = 0o004;
 #[non_exhaustive]
 pub struct Terminal {
     /// The window height in character cells.
-    rows: u16,
+    pub(crate) rows: u16,
     /// The window width in character cells.
-    cols: u16,
+    pub(crate) cols: u16,
 }
 
 impl Terminal {

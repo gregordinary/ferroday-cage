@@ -137,7 +137,7 @@ is counted against the directories above the link, where `tree_components` \
 refuses one outright, and a leading `/` is the answer rather than a refusal."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/copyin/child.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/copyin.rs"
 count = 2
 why = """\
 Both run post-fork, where nothing may allocate. The hardlink anchor's check \
@@ -320,7 +320,7 @@ count = 2
 why = "The answer, over a whole path and over one component."
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/copyin/child.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/copyin.rs"
 count = 1
 why = """\
 Writing arbitrary bytes into a stack buffer as a `CStr`, post-fork: the refusal \
@@ -443,7 +443,7 @@ the caller holds, never through a link and only as a directory, and allocates \
 nothing given a `&CStr`, so a post-fork child calls it too."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/containment/postfork.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/containment.rs"
 count = 2
 why = """\
 The answer, and `open_child_dir_on_mount`, the form of it a removal opens a \
@@ -673,7 +673,7 @@ network stack's tap both raise an interface with it, and the tap passes its \
 tun flags to `TUNSETIFF` through the same view."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/netns/child.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/netns.rs"
 count = 2
 why = """\
 The answer: the opcode's definition, and its one use in \
@@ -785,7 +785,7 @@ caller resolves entries against, or opens `.` again for its own, and leaves \
 the two names out again."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/export/child.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/export.rs"
 count = 1
 why = """\
 The export child's walk, after the fork: it reads each directory with \
@@ -793,7 +793,7 @@ The export child's walk, after the fork: it reads each directory with \
 `Dir` allocates its buffer."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/remove/child.rs"
+path = "crates/ferroday-cage/src/mechanism/postfork/remove.rs"
 count = 2
 why = """\
 The removal child's two passes over a directory, after the fork: each \

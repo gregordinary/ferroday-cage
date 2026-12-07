@@ -101,8 +101,6 @@
 //! a frame: the data pipe runs the other way, so there is nothing to write a
 //! frame to.
 
-mod child;
-
 use std::ffi::CStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
@@ -112,11 +110,11 @@ use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType};
 use super::bounds::LINK_BUF;
 use super::frame;
 use super::gate::ChildMap;
+use super::postfork::copyin::copy_child;
 use super::postfork::process::Forked;
 use super::sys::{self, PidfdFork};
 use crate::idmap::IdMapError;
 use crate::wire::wire_enum;
-use child::copy_child;
 
 /// Frame tag: enter a directory.
 pub(crate) const COPY_DIR: u8 = 1;
@@ -326,7 +324,7 @@ fn reported_outcome(gate: BorrowedFd<'_>) -> Option<CopyFailure> {
 
 /// The most bytes an outcome message takes: the record, and the path of the
 /// entry it names, which the copy child's `Trail` bounds.
-const OUTCOME_MAX: usize = frame::RECORD_LEN + LINK_BUF;
+pub(super) const OUTCOME_MAX: usize = frame::RECORD_LEN + LINK_BUF;
 
 /// An outcome message as received: the record, and the path of the entry it
 /// names, empty where it names none.

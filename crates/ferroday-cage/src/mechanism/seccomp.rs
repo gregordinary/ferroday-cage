@@ -18,14 +18,15 @@
 //! rather than taken from a binding, so the crate's raw BPF is self-contained
 //! and reviewable.
 
-mod child;
 mod mount;
 #[cfg(feature = "hardening")]
 mod prologue;
 
-pub(crate) use child::install;
+#[cfg(any(feature = "hardening", test))]
+pub(crate) use super::postfork::seccomp::eval;
+pub(crate) use super::postfork::seccomp::install;
 #[cfg(feature = "hardening")]
-pub(crate) use child::{hands_over, install_listening};
+pub(crate) use super::postfork::seccomp::{hands_over, install_listening};
 pub(crate) use mount::{MOUNT_FILTER, MOUNT_FILTER_REFUSALS, installs_mount_filter};
 #[cfg(feature = "hardening")]
 pub(crate) use prologue::{errno_prologue, x32_deny_prologue};
@@ -33,10 +34,10 @@ pub(crate) use prologue::{errno_prologue, x32_deny_prologue};
 use rustix::thread::UnshareFlags;
 
 use super::plan::{LaunchPlan, SockFilter};
-use super::sys;
-use child::install_in_probe;
+use super::postfork::seccomp::install_in_probe;
 #[cfg(feature = "hardening")]
-use child::install_listening_in_probe;
+use super::postfork::seccomp::install_listening_in_probe;
+use super::sys;
 
 /// Classic-BPF opcodes and `seccomp_data` field offsets.
 pub(crate) mod bpf {
@@ -306,7 +307,7 @@ const GENERIC_KEY_CALLS: KeyCalls = KeyCalls {
 };
 
 /// One instruction that takes no branch.
-const fn stmt(code: u16, k: u32) -> SockFilter {
+pub(super) const fn stmt(code: u16, k: u32) -> SockFilter {
     SockFilter {
         code,
         jt: 0,
@@ -317,7 +318,7 @@ const fn stmt(code: u16, k: u32) -> SockFilter {
 
 /// One conditional jump: forward `jt` instructions when the test holds, `jf`
 /// when it does not, each counted from the instruction after this one.
-const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
+pub(super) const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
     SockFilter { code, jt, jf, k }
 }
 
@@ -1476,23 +1477,6 @@ pub(crate) fn listener_installable() -> bool {
     let installed = unsafe { sys::probe(install_listening_in_probe) };
     installed == Ok(Some(0))
 }
-
-/// A classic-BPF seccomp program, run the way the kernel runs it.
-///
-/// Three users: the listener of a filter whose refusals are reported, which
-/// answers each notification with what the policy as compiled answers the
-/// call; the command stage, which checks before installing such a filter that
-/// it lets the stage hand the listener over (`hands_over`); and the unit tests
-/// of every program the crate writes or compiles.
-///
-/// Every instruction the kernel's seccomp verifier accepts is interpreted, so a
-/// caller's precompiled program is run as faithfully as the crate's own. A
-/// program the verifier would refuse answers `None` for every call, whichever
-/// path the call takes through it, since the verifier reads the whole program
-/// before it runs any of it. [`accepted`] states what it refuses. Post-fork
-/// safe: nothing here allocates, locks, or panics.
-#[cfg(any(feature = "hardening", test))]
-pub(crate) mod eval;
 
 #[cfg(test)]
 mod tests {

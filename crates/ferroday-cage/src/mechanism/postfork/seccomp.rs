@@ -9,17 +9,15 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use rustix::io::Errno;
 use syscalls::Sysno;
 
-use super::super::plan::SockFilter;
-use super::super::sys::errno;
-use super::NetworkFilter;
+use super::sys::errno;
+use crate::mechanism::plan::SockFilter;
+use crate::mechanism::seccomp::NetworkFilter;
 #[cfg(feature = "hardening")]
-use super::RET_ACTION_FULL;
+use crate::mechanism::seccomp::RET_ACTION_FULL;
 #[cfg(feature = "hardening")]
-use super::RET_LOG;
+use crate::mechanism::seccomp::RET_LOG;
 #[cfg(feature = "hardening")]
-use super::eval;
-#[cfg(feature = "hardening")]
-use super::{RET_ALLOW, bpf, stmt};
+use crate::mechanism::seccomp::{RET_ALLOW, bpf, stmt};
 
 /// `SECCOMP_SET_MODE_FILTER`: install a classic BPF filter.
 const SECCOMP_SET_MODE_FILTER: usize = 1;
@@ -151,7 +149,7 @@ pub(crate) fn hands_over(program: &[SockFilter], arch: u32, channel: RawFd) -> b
 /// that fails, as one does where `/proc` is not mounted, changes no answer.
 ///
 /// [`installable`]: crate::mechanism::seccomp::installable
-pub(super) fn install_in_probe() -> i32 {
+pub(in crate::mechanism) fn install_in_probe() -> i32 {
     let _ = crate::mechanism::postfork::child::sweep_fds_keeping(&[]);
     let installed = rustix::thread::set_no_new_privs(true).is_ok()
         && install(NetworkFilter::Namespace.program()).is_ok();
@@ -165,13 +163,30 @@ pub(super) fn install_in_probe() -> i32 {
 /// [`installable`]: crate::mechanism::seccomp::installable
 /// [`listener_installable`]: crate::mechanism::seccomp::listener_installable
 #[cfg(feature = "hardening")]
-pub(super) fn install_listening_in_probe() -> i32 {
+pub(in crate::mechanism) fn install_listening_in_probe() -> i32 {
     const ALLOW_ALL: [SockFilter; 1] = [stmt(bpf::RET_K, RET_ALLOW)];
     let _ = crate::mechanism::postfork::child::sweep_fds_keeping(&[]);
     let installed = rustix::thread::set_no_new_privs(true).is_ok()
         && install_with(&ALLOW_ALL, FILTER_FLAG_NEW_LISTENER).is_ok();
     if installed { 0 } else { 1 }
 }
+
+/// A classic-BPF seccomp program, run the way the kernel runs it.
+///
+/// Three users: the listener of a filter whose refusals are reported, which
+/// answers each notification with what the policy as compiled answers the
+/// call; the command stage, which checks before installing such a filter that
+/// it lets the stage hand the listener over (`hands_over`); and the unit tests
+/// of every program the crate writes or compiles.
+///
+/// Every instruction the kernel's seccomp verifier accepts is interpreted, so a
+/// caller's precompiled program is run as faithfully as the crate's own. A
+/// program the verifier would refuse answers `None` for every call, whichever
+/// path the call takes through it, since the verifier reads the whole program
+/// before it runs any of it. [`accepted`] states what it refuses. Post-fork
+/// safe: nothing here allocates, locks, or panics.
+#[cfg(any(feature = "hardening", test))]
+pub(crate) mod eval;
 
 #[cfg(test)]
 mod tests {

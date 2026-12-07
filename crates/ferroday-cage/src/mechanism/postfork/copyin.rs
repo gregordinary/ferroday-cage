@@ -9,20 +9,20 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags, Timestamps};
 use rustix::io::Errno;
 
-use super::super::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
-use super::super::frame::{self, Meta, OwnFrame, StreamFailure};
-use super::super::gate::ChildMap;
-use super::super::postfork::child::MapFailure;
-use super::super::sys;
-use super::{
+use super::child::MapFailure;
+use super::frame::{self, Meta, OwnFrame, StreamFailure};
+use super::sys;
+use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
+use crate::mechanism::copyin::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_OWN, COPY_SYMLINK,
     CopyStep, OUTCOME_MAX,
 };
+use crate::mechanism::gate::ChildMap;
 use crate::path;
 use crate::provision::containment;
 
 /// The child: unshare, gate, create, report. Never returns.
-pub(super) fn copy_child(
+pub(in crate::mechanism) fn copy_child(
     stream: BorrowedFd<'_>,
     gate: BorrowedFd<'_>,
     rootfs: &CStr,

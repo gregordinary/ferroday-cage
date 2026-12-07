@@ -10,14 +10,12 @@
 //! the same write and exits. The child keeps the post-fork discipline the
 //! launch stages keep (see [`child`](super::postfork::child)).
 
-mod child;
-
 use std::os::fd::BorrowedFd;
 
 use rustix::io::Errno;
 
+use super::postfork::cgroup::join_child;
 use super::sys;
-use child::join_child;
 
 /// The outcome of the join probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,9 +30,9 @@ pub(crate) enum JoinProbe {
 }
 
 /// The child moved itself in.
-const EXIT_JOINED: i32 = 0;
+pub(super) const EXIT_JOINED: i32 = 0;
 /// The child could not prepare to try the move.
-const EXIT_SETUP_FAILED: i32 = 255;
+pub(super) const EXIT_SETUP_FAILED: i32 = 255;
 
 /// Forks a child that moves itself into the cgroup whose `cgroup.procs` is
 /// `procs`, the sandbox's leaf as the launch stage joins it, and reports

@@ -20,13 +20,11 @@
 //!
 //! [`MountAction::Procfs`]: super::MountAction::Procfs
 
-mod child;
-
 use rustix::mount::MountAttrFlags;
 
 use super::plan::FreshFs;
+use super::postfork::procfs::probe_child;
 use super::sys;
-use child::probe_child;
 
 /// The outcome of the procfs probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,11 +51,11 @@ pub(super) const FRESH_PROCFS: FreshFs = FreshFs {
 };
 
 /// The grandchild mounted the procfs.
-const EXIT_MOUNTED: i32 = 0;
+pub(super) const EXIT_MOUNTED: i32 = 0;
 /// The grandchild reached the mount and it was refused.
-const EXIT_REFUSED: i32 = 1;
+pub(super) const EXIT_REFUSED: i32 = 1;
 /// A child could not establish what the mount is tried in.
-const EXIT_SETUP_FAILED: i32 = 2;
+pub(super) const EXIT_SETUP_FAILED: i32 = 2;
 
 /// Forks a child that mounts a fresh procfs in namespaces of its own, as a
 /// launch with a PID namespace does, and reports whether the kernel allowed it.

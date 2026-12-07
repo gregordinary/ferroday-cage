@@ -29,11 +29,9 @@
 //! the step in the caller's own vocabulary, and the caller turns it into its
 //! typed error.
 
-mod child;
-
-pub(crate) use child::raise_interface;
+pub(crate) use super::postfork::netns::raise_interface;
 #[cfg(feature = "netstack")]
-pub(crate) use child::{IfreqFlags, RaiseStep, socket_for};
+pub(crate) use super::postfork::netns::{IfreqFlags, RaiseStep, socket_for};
 
 use std::net::SocketAddr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -43,9 +41,9 @@ use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
 use super::frame::{self, RECORD_DONE, RECORD_LEN};
+use super::postfork::netns::{helper, make_listener};
 use super::sys::{self, PidfdFork};
 use crate::wire::wire_enum;
-use child::{helper, make_listener};
 
 /// The sandbox's user and network namespaces, opened for a helper to join.
 ///
@@ -53,9 +51,9 @@ use child::{helper, make_listener};
 /// namespace's join demands; the network namespace is where the helper works.
 pub(crate) struct Namespaces {
     /// The sandbox's user namespace.
-    user: OwnedFd,
+    pub(super) user: OwnedFd,
     /// The sandbox's network namespace.
-    net: OwnedFd,
+    pub(super) net: OwnedFd,
 }
 
 impl Namespaces {
@@ -98,7 +96,7 @@ impl Namespaces {
 ///
 /// Each caller reports every failure of its helper in one vocabulary of its
 /// own, the steps the helper shares with the other caller's included, as each
-/// mapped-namespace helper names `child::MapStep` in its own.
+/// mapped-namespace helper names `super::postfork::netns::MapStep` in its own.
 pub(crate) struct JoinSteps {
     /// Closing the helper's inherited descriptors.
     pub(crate) sweep_fds: u32,

@@ -11,15 +11,15 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RawDir};
 use rustix::io::Errno;
 
-use super::super::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_SIZE_MAX};
-use super::super::frame::{self, FILE_META_LEN, FileMeta, Holes, META_LEN, Meta, StreamFailure};
-use super::super::gate::ChildMap;
-use super::super::postfork::child::MapFailure;
-use super::super::sys;
-use super::{
+use super::child::MapFailure;
+use super::frame::{self, FILE_META_LEN, FileMeta, Holes, META_LEN, Meta, StreamFailure};
+use super::sys;
+use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_SIZE_MAX};
+use crate::mechanism::export::{
     ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE, FRAME_SYMLINK,
     REPLY_SEND, REPLY_SKIP,
 };
+use crate::mechanism::gate::ChildMap;
 use crate::provision::containment;
 
 /// Whether the child asks the parent before streaming a file's data: always
@@ -31,17 +31,17 @@ pub(crate) fn asks_for_file(filtered: bool, nlink: u64) -> bool {
 }
 
 /// The child's ends of its two pipes, and whether the export is filtered.
-pub(super) struct Ends<'a> {
-    pub(super) stream: BorrowedFd<'a>,
-    pub(super) replies: BorrowedFd<'a>,
-    pub(super) filtered: bool,
+pub(in crate::mechanism) struct Ends<'a> {
+    pub(in crate::mechanism) stream: BorrowedFd<'a>,
+    pub(in crate::mechanism) replies: BorrowedFd<'a>,
+    pub(in crate::mechanism) filtered: bool,
 }
 
 /// The child: unshare, establish the map, walk, and stream. Never returns.
 ///
 /// Takes the gate by value so the handshake can close it: past the go byte the
 /// gate has nothing left to say, and the walk that follows is long.
-pub(super) fn export_child(
+pub(in crate::mechanism) fn export_child(
     ends: Ends<'_>,
     gate: Option<OwnedFd>,
     rootfs: &CStr,
@@ -109,10 +109,10 @@ const DIRENTS_BUF: usize = 2048;
 /// Each name costs its length and two bytes. Sixteen MiB holds several hundred
 /// thousand names of an ordinary length; a rootfs directory with five figures
 /// of entries uses a few percent of it.
-pub(super) const NAMES_ARENA: usize = 16 << 20;
+pub(in crate::mechanism) const NAMES_ARENA: usize = 16 << 20;
 /// How many entries the walk can hold at once, across the directories it is
 /// inside, and so the most one directory may have.
-pub(super) const ORDER_ARENA: usize = 1 << 20;
+pub(in crate::mechanism) const ORDER_ARENA: usize = 1 << 20;
 
 // A stored name's length is one byte.
 const _: () = assert!(NAME_MAX <= u8::MAX as usize);
@@ -124,11 +124,11 @@ const _: () = assert!(NAME_MAX <= u8::MAX as usize);
 /// from the front and hands the rest to the directories below it. A tree whose
 /// open directories together need more than the arenas hold fails the export
 /// with [`ExportStep::Crowded`] rather than being walked out of order.
-pub(super) struct Arena<'a> {
+pub(in crate::mechanism) struct Arena<'a> {
     /// Each name as a length byte, the name, and a NUL, back to back.
-    pub(super) names: &'a mut [u8],
+    pub(in crate::mechanism) names: &'a mut [u8],
     /// The offset in `names` of each entry, sorted in place by the name there.
-    pub(super) order: &'a mut [u32],
+    pub(in crate::mechanism) order: &'a mut [u32],
 }
 
 /// Carries the frame stream through the recursive walk. Holds no growing

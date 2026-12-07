@@ -30,17 +30,15 @@
 //! [`overlay_work_dir`] names the work directory an overlay keeps beside its
 //! upper, for what creates one and what removes one.
 
-mod child;
-
-pub(crate) use child::{MAX_LOWERS, OverlayLayers, mount_overlay};
+pub(crate) use super::postfork::overlay::{MAX_LOWERS, OverlayLayers, mount_overlay};
 
 use std::ffi::{CStr, OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 use rustix::io::Errno;
 
+use super::postfork::overlay::probe_child;
 use super::sys;
-use child::probe_child;
 
 /// The outcome of the overlay mount probe.
 pub(crate) enum OverlayProbe {
@@ -55,11 +53,11 @@ pub(crate) enum OverlayProbe {
 }
 
 /// The child exited having mounted the overlay.
-const EXIT_MOUNTED: i32 = 0;
+pub(super) const EXIT_MOUNTED: i32 = 0;
 /// The child reached the mount and it was refused.
-const EXIT_MOUNT_FAILED: i32 = 1;
+pub(super) const EXIT_MOUNT_FAILED: i32 = 1;
 /// The child could not establish the namespace to test in.
-const EXIT_SETUP_FAILED: i32 = 2;
+pub(super) const EXIT_SETUP_FAILED: i32 = 2;
 
 /// Forks a child that mounts an unprivileged overlay of `lower`, writing into
 /// `upper` with `work` beside it, and reports whether it succeeded.

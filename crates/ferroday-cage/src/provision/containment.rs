@@ -49,11 +49,9 @@
 //! [`read_link`], which reads the target of a link a walk found into a buffer
 //! of the caller's and says when the target did not fit it.
 
-mod postfork;
-
 #[cfg(feature = "tarball")]
-pub(crate) use postfork::remove_at;
-pub(crate) use postfork::{
+pub(crate) use crate::mechanism::postfork::containment::remove_at;
+pub(crate) use crate::mechanism::postfork::containment::{
     link_replacing, open_child_dir, open_child_dir_on_mount, open_created_fifo, open_dir_path,
     open_typed_file, read_link, rename_noreplace, replacing,
 };

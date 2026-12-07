@@ -16,10 +16,8 @@
 //! Every multi-byte field is little-endian, and every record is shorter than
 //! `PIPE_BUF`, so the one write that carries it is atomic.
 
-mod child;
-
-pub(crate) use child::encode_status;
-pub(super) use child::{report, report_created, report_held};
+pub(crate) use super::postfork::protocol::encode_status;
+pub(super) use super::postfork::protocol::{report, report_created, report_held};
 
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::Duration;

@@ -124,7 +124,7 @@ pub(crate) mod netns;
 mod overlay;
 pub(crate) mod peer;
 mod plan;
-mod postfork;
+pub(crate) mod postfork;
 
 mod procfs;
 mod protocol;

@@ -9,11 +9,11 @@ use rustix::io::Errno;
 use rustix::mount::{self, MountFlags, MountPropagationFlags, UnmountFlags};
 use rustix::thread::UnshareFlags;
 
-use super::super::postfork::child::{
+use super::child::{
     HOST_PROCFS, MapDuty, StackBuf, attach_over_root, empty_tmpfs, enter_mapped_namespace, fd_path,
     open_frozen,
 };
-use super::{EXIT_MOUNT_FAILED, EXIT_MOUNTED, EXIT_SETUP_FAILED};
+use crate::mechanism::overlay::{EXIT_MOUNT_FAILED, EXIT_MOUNTED, EXIT_SETUP_FAILED};
 
 /// The probe child: unshare a user and mount namespace, single-identity-map it,
 /// and mount the overlay. Returns the exit code the parent classifies.
@@ -21,7 +21,7 @@ use super::{EXIT_MOUNT_FAILED, EXIT_MOUNTED, EXIT_SETUP_FAILED};
 /// Runs under the post-fork constraints of
 /// [`child`](crate::mechanism::postfork::child): raw syscalls over frozen data,
 /// no allocation, no panic.
-pub(super) fn probe_child(
+pub(in crate::mechanism) fn probe_child(
     lower: &CStr,
     upper: &CStr,
     work: &CStr,

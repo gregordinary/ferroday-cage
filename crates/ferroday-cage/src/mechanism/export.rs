@@ -65,9 +65,7 @@
 //! discarded, which nothing the archive was written to could bound: a sparse
 //! file of terabytes, linked a thousand times, cost its writer nothing.
 
-mod child;
-
-pub(crate) use child::asks_for_file;
+pub(crate) use super::postfork::export::asks_for_file;
 
 use std::ffi::CStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -78,11 +76,11 @@ use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
 use super::frame;
 use super::gate::ChildMap;
+use super::postfork::export::{Arena, Ends, NAMES_ARENA, ORDER_ARENA, export_child};
 use super::postfork::process::Forked;
 use super::sys::{self, PidfdFork};
 use crate::idmap::IdMapError;
 use crate::wire::wire_enum;
-use child::{Arena, Ends, NAMES_ARENA, ORDER_ARENA, export_child};
 
 /// Frame tag: a directory is entered.
 pub(crate) const FRAME_DIR: u8 = 1;

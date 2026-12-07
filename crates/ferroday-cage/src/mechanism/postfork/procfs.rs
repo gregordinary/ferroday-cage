@@ -8,18 +8,16 @@ use rustix::io::Errno;
 use rustix::mount::{self, MountPropagationFlags};
 use rustix::thread::UnshareFlags;
 
-use super::super::postfork::child::{
-    HOST_PROCFS, MapDuty, attach, enter_mapped_namespace, fresh_mount,
-};
-use super::super::sys;
-use super::{EXIT_MOUNTED, EXIT_REFUSED, EXIT_SETUP_FAILED, FRESH_PROCFS};
+use super::child::{HOST_PROCFS, MapDuty, attach, enter_mapped_namespace, fresh_mount};
+use super::sys;
+use crate::mechanism::procfs::{EXIT_MOUNTED, EXIT_REFUSED, EXIT_SETUP_FAILED, FRESH_PROCFS};
 
 /// The probe child: unshares the three namespaces, maps itself, and forks the
 /// grandchild that tries the mount, answering with the grandchild's code.
 ///
 /// Runs under the post-fork constraints of
 /// [`child`](crate::mechanism::postfork::child).
-pub(super) fn probe_child(uid_line: &[u8], gid_line: &[u8]) -> i32 {
+pub(in crate::mechanism) fn probe_child(uid_line: &[u8], gid_line: &[u8]) -> i32 {
     // A procfs belongs to the PID namespace of the process that mounts it, and
     // mounting one takes `CAP_SYS_ADMIN` over that namespace's owner. Only a
     // PID namespace this user namespace owns grants it, so the mount is made by
