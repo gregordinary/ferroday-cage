@@ -389,11 +389,7 @@ pub(super) fn parse_rlimit(spec: &str) -> Result<(Resource, Limit, Limit), Strin
     >::new(name.trim()))
     .map_err(|error| format!("--rlimit: {error}"))?;
     let limit = |text: &str| -> Result<Limit, String> {
-        if text == "unlimited" {
-            return Ok(Limit::UNLIMITED);
-        }
-        text.parse::<u64>()
-            .map(Limit::of)
+        text.parse::<Limit>()
             .map_err(|_| format!("--rlimit: {text:?} is not a limit value or 'unlimited'"))
     };
     let (soft, hard) = match values.split_once(':') {
