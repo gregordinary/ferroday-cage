@@ -108,11 +108,12 @@ use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags, Timestamps
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType};
 
+use super::Forked;
 use super::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
 use super::child::MapFailure;
 use super::frame::{self, StreamFailure};
+use super::gate::ChildMap;
 use super::sys::{self, PidfdFork};
-use super::{ChildMap, Forked};
 use crate::idmap::IdMapError;
 use crate::path;
 use crate::provision::containment;
@@ -407,17 +408,18 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
             drop(stream_read);
             drop(gate_child);
             if let ChildMap::Delegated { mapper, map } = &map {
-                let driven = super::drive_map_gate(gate_caller.as_fd(), child.pid(), *mapper, map);
+                let driven =
+                    super::gate::drive_map_gate(gate_caller.as_fd(), child.pid(), *mapper, map);
                 // Anything but a released child leaves one blocked at the gate
                 // in an unmapped namespace, having created nothing.
                 let failure = match driven {
-                    Ok(super::Gated::Released) => None,
+                    Ok(super::gate::Gated::Released) => None,
                     // A record before ready is a failure the child hit on the
                     // way to the gate — its sweep, or its unshare — and it
                     // names the step it reached. Decoding it here is what keeps
                     // that diagnostic rather than reporting a child that
                     // vanished.
-                    Ok(super::Gated::EarlyRecord(record)) => {
+                    Ok(super::gate::Gated::EarlyRecord(record)) => {
                         // A success record before ready is not something a
                         // child sends; it is a malformed conversation.
                         Some(
@@ -426,22 +428,22 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
                                 .unwrap_or(CopyFailure::Malformed),
                         )
                     }
-                    Ok(super::Gated::ChildLost) => Some(CopyFailure::Step {
+                    Ok(super::gate::Gated::ChildLost) => Some(CopyFailure::Step {
                         step: CopyStep::AwaitMap,
                         errno: Errno::PROTO.raw_os_error(),
                         entry: Vec::new(),
                     }),
-                    Err(super::GateFailure::Io(errno)) => Some(CopyFailure::Step {
+                    Err(super::gate::GateFailure::Io(errno)) => Some(CopyFailure::Step {
                         step: CopyStep::AwaitMap,
                         errno: errno.raw_os_error(),
                         entry: Vec::new(),
                     }),
-                    Err(super::GateFailure::Map(err)) => Some(CopyFailure::Map(err)),
+                    Err(super::gate::GateFailure::Map(err)) => Some(CopyFailure::Map(err)),
                 };
                 if let Some(err) = failure {
                     drop(gate_caller);
                     drop(stream_write);
-                    super::abandon_gated_child(&child);
+                    super::gate::abandon_gated_child(&child);
                     return Err(err);
                 }
             }

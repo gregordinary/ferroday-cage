@@ -37,9 +37,9 @@ use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
 use super::child::{MapDuty, MapFailure, StackBuf};
-use super::frame;
+use super::gate::ChildMap;
 use super::sys::{self, PidfdFork};
-use super::{ChildMap, Forked};
+use super::{Forked, frame};
 use crate::idmap::IdMapError;
 use crate::wire::wire_enum;
 
@@ -153,7 +153,7 @@ pub(crate) fn remove_tree_mapped(
 /// gate until the go byte arrives, and a caller that simply stopped writing
 /// would strand it there and hang the wait that follows — which is why a caller
 /// that gives up on the child kills it rather than closing the gate, as
-/// [`abandon_gated_child`](super::abandon_gated_child) explains.
+/// [`abandon_gated_child`](super::gate::abandon_gated_child) explains.
 ///
 /// The result record that follows the go byte is this removal's own: past the
 /// gate the child is deleting rather than waiting, and it exits when it is done
@@ -166,18 +166,18 @@ fn drive_removal(gate: OwnedFd, child: &Forked, map: &ChildMap<'_>) -> Result<()
     };
 
     if let ChildMap::Delegated { mapper, map } = map {
-        let failure = match super::drive_map_gate(gate.as_fd(), child.pid(), *mapper, map) {
-            Ok(super::Gated::Released) => None,
+        let failure = match super::gate::drive_map_gate(gate.as_fd(), child.pid(), *mapper, map) {
+            Ok(super::gate::Gated::Released) => None,
             // A record before ready is the failure the child hit on the way to
             // the gate: it names the step it reached, and no kill is owed to a
             // child that has already exited reporting it.
-            Ok(super::Gated::EarlyRecord(record)) => return Err(decode_record(record)),
-            Ok(super::Gated::ChildLost) => Some(io_failure(RemoveStep::Spawn, Errno::PROTO)),
-            Err(super::GateFailure::Io(errno)) => Some(io_failure(RemoveStep::Spawn, errno)),
-            Err(super::GateFailure::Map(err)) => Some(RemoveFailure::Map(err)),
+            Ok(super::gate::Gated::EarlyRecord(record)) => return Err(decode_record(record)),
+            Ok(super::gate::Gated::ChildLost) => Some(io_failure(RemoveStep::Spawn, Errno::PROTO)),
+            Err(super::gate::GateFailure::Io(errno)) => Some(io_failure(RemoveStep::Spawn, errno)),
+            Err(super::gate::GateFailure::Map(err)) => Some(RemoveFailure::Map(err)),
         };
         if let Some(failure) = failure {
-            super::abandon_gated_child(child);
+            super::gate::abandon_gated_child(child);
             return Err(failure);
         }
     }

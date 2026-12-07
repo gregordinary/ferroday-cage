@@ -73,11 +73,12 @@ use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RawDir};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
+use super::Forked;
 use super::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_SIZE_MAX};
 use super::child::MapFailure;
 use super::frame::{self, Holes, StreamFailure};
+use super::gate::ChildMap;
 use super::sys::{self, PidfdFork};
-use super::{ChildMap, Forked};
 use crate::idmap::IdMapError;
 use crate::provision::containment;
 use crate::wire::wire_enum;
@@ -290,24 +291,24 @@ pub(crate) fn start_export(
             drop((names, order));
             if let (Some((caller, child_end)), ChildMap::Delegated { mapper, map }) = (gate, &map) {
                 drop(child_end);
-                let driven = super::drive_map_gate(caller.as_fd(), child.pid(), *mapper, map);
+                let driven = super::gate::drive_map_gate(caller.as_fd(), child.pid(), *mapper, map);
                 // Anything but a released child leaves one blocked at the gate
                 // in an unmapped namespace, having read nothing and written
                 // nothing the caller will read.
                 let failure = match driven {
-                    Ok(super::Gated::Released) => None,
+                    Ok(super::gate::Gated::Released) => None,
                     // The export child reports its failures on the stream, not
                     // on the gate, so a record here is a malfunction rather
                     // than a step it named. Both read as a lost child.
-                    Ok(super::Gated::EarlyRecord(_) | super::Gated::ChildLost) => {
+                    Ok(super::gate::Gated::EarlyRecord(_) | super::gate::Gated::ChildLost) => {
                         Some(StartError::Spawn(Errno::PROTO))
                     }
-                    Err(super::GateFailure::Io(errno)) => Some(StartError::Spawn(errno)),
-                    Err(super::GateFailure::Map(err)) => Some(StartError::Map(err)),
+                    Err(super::gate::GateFailure::Io(errno)) => Some(StartError::Spawn(errno)),
+                    Err(super::gate::GateFailure::Map(err)) => Some(StartError::Map(err)),
                 };
                 if let Some(err) = failure {
                     drop(caller);
-                    super::abandon_gated_child(&child);
+                    super::gate::abandon_gated_child(&child);
                     // A child that failed on its way to the gate reported on
                     // the stream, as it reports every other failure — and this
                     // caller was blocked on the gate, so it has not read it.
