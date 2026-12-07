@@ -2629,7 +2629,36 @@ fn overlays_that_reach_into_each_other_are_refused_before_anything_is_created() 
             tree.clone()
         ),
     );
-    for created in ["root-up", ".root-up.work", "up", ".up.work", "a-up"] {
+    // A mount's lower beneath another mount's upper, which writes into it.
+    let under_upper = tree.join("lower");
+    std::fs::create_dir(&under_upper).unwrap();
+    assert_eq!(
+        refusal(
+            Cage::builder()
+                .rootfs(&base)
+                .overlay_at("/a", Overlay::new().lower(&base).upper(&tree))
+                .overlay_at(
+                    "/b",
+                    Overlay::new().lower(&under_upper).upper(root.join("b-up"))
+                ),
+        ),
+        (
+            OverlayLayer::Lower,
+            under_upper,
+            OverlayLayer::Upper,
+            tree.clone()
+        ),
+    );
+    for created in [
+        "root-up",
+        ".root-up.work",
+        "up",
+        ".up.work",
+        "a-up",
+        "b-up",
+        ".b-up.work",
+        ".tree.work",
+    ] {
         assert!(!root.join(created).exists(), "{created} is not created");
     }
     assert!(!tree.join("up").exists(), "nothing is created in the tree");
