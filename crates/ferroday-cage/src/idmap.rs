@@ -34,12 +34,14 @@
 mod presented;
 #[cfg(feature = "subid")]
 mod subid;
+mod text;
 
 pub use presented::{ParsePresentedIdentityError, PresentedIdentity};
 #[cfg(feature = "subid")]
 pub use subid::SubidMapper;
 #[cfg(feature = "subid")]
 pub(crate) use subid::{AllocationUnusable, probe_allocation};
+pub(crate) use text::{format_map, reflect_inside, single_identity_lines};
 
 use std::fmt;
 use std::io;
@@ -764,64 +766,6 @@ pub(crate) fn caller_undumpable() -> bool {
     ) && !rustix::process::geteuid().is_root()
 }
 
-/// The single-identity map's `uid_map` and `gid_map` contents, in that order:
-/// root inside as the caller's effective uid and gid outside.
-///
-/// The kernel's one-id exception admits exactly this map, naming the writer's
-/// own effective ids. A child that writes it has unshared by then, and its
-/// `geteuid` answers inside the new namespace, so the lines are formatted
-/// before the fork, where the ids are still the caller's, and the child only
-/// writes them.
-pub(crate) fn single_identity_lines() -> (Vec<u8>, Vec<u8>) {
-    let line = |outside| {
-        format_map(&[IdRange {
-            inside: 0,
-            outside,
-            count: 1,
-        }])
-    };
-    (
-        line(rustix::process::geteuid().as_raw()),
-        line(rustix::process::getegid().as_raw()),
-    )
-}
-
-/// Formats an extent list as the kernel map-file text: one `inside outside
-/// count` line per extent.
-pub(crate) fn format_map(ranges: &[IdRange]) -> Vec<u8> {
-    let mut text = String::new();
-    for range in ranges {
-        text.push_str(&format!(
-            "{} {} {}\n",
-            range.inside, range.outside, range.count
-        ));
-    }
-    text.into_bytes()
-}
-
-/// The map a namespace nested inside one these extents describe must carry to
-/// leave the inside view unchanged: each extent reproduced as an identity
-/// mapping of its own inside ids.
-///
-/// A nested user namespace maps against its parent's id space, not the host's,
-/// so the parent's outside ids are not the ids to name. Reproducing each
-/// extent as `inside inside count` gives the nested namespace exactly the ids
-/// the outer one has, under the same names, and a process inside sees no
-/// change at all.
-///
-/// The extent count is preserved, so a map within the kernel's
-/// [`MAX_EXTENTS`] ceiling reflects to one that is too.
-pub(crate) fn reflect_inside(ranges: &[IdRange]) -> Vec<IdRange> {
-    ranges
-        .iter()
-        .map(|range| IdRange {
-            inside: range.inside,
-            outside: range.inside,
-            count: range.count,
-        })
-        .collect()
-}
-
 /// Opens `path` and writes `data` in a single `write`, as the map files
 /// require: they accept the whole map in one write and nothing else. The write
 /// is [`frame::write_whole`](crate::mechanism::frame::write_whole), the one the
@@ -1371,34 +1315,6 @@ mod tests {
             ConfigError::IdentityMapInvalid { reason }
                 if reason.contains("delegate resolved an invalid map")
         ));
-    }
-
-    #[test]
-    fn format_map_emits_one_line_per_extent() {
-        let text = format_map(&[range(0, 1000, 1), range(1, 100000, 65536)]);
-        assert_eq!(text, b"0 1000 1\n1 100000 65536\n");
-    }
-
-    #[test]
-    fn a_reflected_map_names_the_inside_ids_on_both_sides() {
-        // The nested namespace maps against the outer one's id space, so the
-        // map that leaves the inside view unchanged names each extent's inside
-        // ids twice. The outside column of the outer map — the host's ids — has
-        // no meaning one namespace deeper.
-        let outer = [range(0, 1000, 1), range(1, 100000, 65536)];
-        assert_eq!(reflect_inside(&outer), [range(0, 0, 1), range(1, 1, 65536)],);
-        assert_eq!(format_map(&reflect_inside(&outer)), b"0 0 1\n1 1 65536\n",);
-
-        // The reflection preserves the extent count, so a map the kernel
-        // accepts reflects to one it accepts. Checked at the ceiling, where a
-        // reflection that split or merged extents would show.
-        let ceiling: Vec<IdRange> = (0..MAX_EXTENTS as u32)
-            .map(|i| range(i * 2, 100_000 + i * 2, 1))
-            .collect();
-        let reflected = reflect_inside(&ceiling);
-        assert_eq!(reflected.len(), MAX_EXTENTS);
-        validate_resolved(&ResolvedMap::new(reflected.clone(), reflected))
-            .expect("a reflected map at the ceiling is still a valid one");
     }
 
     #[test]
