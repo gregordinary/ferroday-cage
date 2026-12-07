@@ -1915,4 +1915,26 @@ mod tests {
     fn clone3_number() -> i64 {
         SeccompRules::syscall("clone3").expect("the host has clone3")
     }
+
+    /// A request with two faults reports the one the restriction checks first:
+    /// a NUL in an argument, or an invalid resource limit, before a bad
+    /// environment name. A sandbox checks the environment first.
+    #[test]
+    fn a_restriction_with_two_faults_reports_its_arguments_and_limits_first() {
+        let base = || RestrictionBuilder::default().command("/bin/sh");
+        let err = base().arg("a\0b").env("BAD=NAME", "x").build().unwrap_err();
+        assert!(
+            matches!(err, Error::Config(ConfigError::EmbeddedNul { .. })),
+            "{err:?}"
+        );
+        let err = base()
+            .rlimit(Resource::OpenFiles, Limit::of(10), Limit::of(5))
+            .env("BAD=NAME", "x")
+            .build()
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Config(ConfigError::RlimitInvalid { .. })),
+            "{err:?}"
+        );
+    }
 }

@@ -679,6 +679,12 @@ impl Cage {
         ResolvedInputs::project(&self.plan)
     }
 
+    /// The frozen plan, for the crate's unit tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn plan(&self) -> &LaunchPlan {
+        &self.plan
+    }
+
     /// Runs the command inside the sandbox and blocks until it terminates.
     ///
     /// Returns `Ok` with the command's [`ExitStatus`] whenever the command was
@@ -10477,6 +10483,24 @@ mod tests {
                 command_host_uid(&IdentityPlan::Single, inside),
                 Some(caller),
                 "inside uid {inside}"
+            );
+        }
+    }
+
+    /// A request with two faults reports the one the sandbox's lowering checks
+    /// first: the environment, before the arguments and the resource limits.
+    /// A restriction checks its own in another order.
+    #[test]
+    fn a_sandbox_with_two_faults_reports_its_environment_first() {
+        let base = || Cage::builder().rootfs("/r").command("/bin/sh");
+        for builder in [
+            base().arg("a\0b"),
+            base().rlimit(Resource::OpenFiles, Limit::of(10), Limit::of(5)),
+        ] {
+            let err = builder.env("BAD=NAME", "x").build().unwrap_err();
+            assert!(
+                matches!(err, Error::Config(ConfigError::EnvNameInvalid { .. })),
+                "{err:?}"
             );
         }
     }

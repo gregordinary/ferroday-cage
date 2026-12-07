@@ -304,3 +304,122 @@ impl Exec {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Cage;
+    use crate::scratch::Scratch;
+
+    /// A sandbox with a hostname, a working directory and a variable of its
+    /// own, as `CageBuilder::build` freezes it, over a scratch root that lives
+    /// as long as it.
+    fn sandbox() -> (Scratch, Cage) {
+        let root = Scratch::new("exec-plan");
+        let cage = Cage::builder()
+            .rootfs(&*root)
+            .command("/bin/sh")
+            .hostname("box")
+            .current_dir("/work")
+            .env("FROM", "sandbox")
+            .build()
+            .expect("the sandbox builds");
+        (root, cage)
+    }
+
+    /// A plan's environment, as variables.
+    fn vars(plan: &LaunchPlan) -> Vec<(OsString, OsString)> {
+        spec::env_pairs(&plan.env)
+    }
+
+    #[test]
+    fn the_command_s_environment_is_composed_over_the_sandbox_s() {
+        let (_root, cage) = sandbox();
+        let plan = Exec::new("/bin/true")
+            .env("FROM", "exec")
+            .env("ONLY", "exec")
+            .plan(cage.plan())
+            .expect("the exec plans");
+        let vars = vars(&plan);
+        let value = |name: &str| {
+            vars.iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        };
+        assert_eq!(value("FROM"), Some("exec".into()), "{vars:?}");
+        assert_eq!(value("ONLY"), Some("exec".into()), "{vars:?}");
+        assert_eq!(value("PATH"), Some(spec::BASE_PATH.into()), "{vars:?}");
+        assert_eq!(vars.iter().filter(|(key, _)| key == "FROM").count(), 1);
+    }
+
+    #[test]
+    fn the_setup_is_the_sandbox_s_and_is_not_made_again() {
+        let (_root, cage) = sandbox();
+        assert!(cage.plan().hostname.is_some());
+        let plan = Exec::new("/bin/true")
+            .plan(cage.plan())
+            .expect("the exec plans");
+        assert!(plan.hostname.is_none());
+        assert!(!plan.configure_loopback);
+        assert!(plan.ops.is_empty() && plan.op_labels.is_empty());
+        assert!(plan.cgroup.is_none() && plan.cgroup_unapplied.is_empty());
+        assert!(plan.runs_command);
+    }
+
+    #[test]
+    fn an_unset_working_directory_is_the_sandbox_s() {
+        let (_root, cage) = sandbox();
+        let inherited = Exec::new("/bin/true")
+            .plan(cage.plan())
+            .expect("the exec plans");
+        assert_eq!(inherited.workdir, cage.plan().workdir);
+        let own = Exec::new("/bin/true")
+            .current_dir("/elsewhere")
+            .plan(cage.plan())
+            .expect("the exec plans");
+        assert_eq!(own.workdir.as_deref(), Some(c"/elsewhere"));
+    }
+
+    #[test]
+    fn the_session_follows_standard_input_alone() {
+        let (_root, cage) = sandbox();
+        let inherit = Exec::new("/bin/true")
+            .plan(cage.plan())
+            .expect("the exec plans");
+        assert!(!inherit.own_session);
+        let null = Exec::new("/bin/true")
+            .stdin(Stdio::Null)
+            .plan(cage.plan())
+            .expect("the exec plans");
+        assert!(null.own_session);
+    }
+
+    #[test]
+    fn what_the_command_does_not_set_is_the_sandbox_s() {
+        let (_root, cage) = sandbox();
+        let plan = Exec::new("/bin/true")
+            .plan(cage.plan())
+            .expect("the exec plans");
+        let sandbox = cage.plan();
+        assert_eq!(plan.unshare, sandbox.unshare);
+        assert_eq!(
+            format!("{:?}", plan.identity),
+            format!("{:?}", sandbox.identity)
+        );
+        assert_eq!(
+            format!("{:?}", plan.rlimits),
+            format!("{:?}", sandbox.rlimits)
+        );
+    }
+
+    #[test]
+    fn a_relative_command_is_refused_unless_it_is_looked_up() {
+        let (_root, cage) = sandbox();
+        let err = Exec::new("true").plan(cage.plan()).unwrap_err();
+        assert!(matches!(err, Error::Config(_)), "{err:?}");
+        Exec::new("true")
+            .path_lookup(true)
+            .plan(cage.plan())
+            .expect("a bare name is looked up over the composed PATH");
+    }
+}
