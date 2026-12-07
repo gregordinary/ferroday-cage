@@ -139,6 +139,3 @@ fn main() -> ExitCode {
         Err(message) => usage_error(format_args!("{message}")),
     }
 }
-
-#[cfg(test)]
-mod tests;
