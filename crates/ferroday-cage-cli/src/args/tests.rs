@@ -2580,10 +2580,16 @@ fn a_restriction_takes_exactly_the_flags_its_help_lists() {
             flag.long,
         );
     }
+    // What --restrict's entry lists is its roster, which the help renders.
+    let listed = FLAGS
+        .iter()
+        .find(|flag| flag.long == "--restrict")
+        .and_then(|flag| flag.roster)
+        .expect("--restrict's entry lists the flags it takes")();
     taken.retain(|flag| *flag != "--restrict");
-    assert_eq!(taken, restriction_flags());
+    assert_eq!(taken, listed);
     assert!(
-        usage().contains(&wrapped(&restriction_flags())),
+        usage().contains(&wrapped(&listed)),
         "--restrict's entry does not list the flags it takes",
     );
 }
