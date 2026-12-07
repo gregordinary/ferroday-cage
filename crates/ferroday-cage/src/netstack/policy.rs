@@ -58,19 +58,10 @@ const PRIVATE: [(IpAddr, u8); 5] = [
     (IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)), 7),
 ];
 
-/// The IPv4 address `address` reaches through NAT64's well-known prefix, where
-/// it is under that prefix ([`prefix::nat64_embedded`]).
-fn translated(address: IpAddr) -> Option<IpAddr> {
-    match address {
-        IpAddr::V6(address) => prefix::nat64_embedded(address).map(IpAddr::V4),
-        IpAddr::V4(_) => None,
-    }
-}
-
 /// Whether `address` is in one of the [`PRIVATE`] ranges, as itself or as the
 /// IPv4 address it reaches through NAT64.
 fn is_private(address: IpAddr) -> bool {
-    let embedded = translated(address);
+    let embedded = prefix::translated(address);
     PRIVATE.iter().any(|&(network, prefix_len)| {
         prefix::contains(network, prefix_len, address)
             || embedded.is_some_and(|embedded| prefix::contains(network, prefix_len, embedded))
@@ -179,7 +170,7 @@ impl Policy {
         names: impl Iterator<Item = &'a Arc<str>> + Clone,
         aliases: impl Iterator<Item = &'a Arc<str>> + Clone,
     ) -> (Result<FlowAdmission, FlowRefusal>, Option<&'a Arc<str>>) {
-        let embedded = translated(address);
+        let embedded = prefix::translated(address);
         let by_address = |rule: &DestinationRule| {
             rule.matches_address(transport, address, port)
                 || embedded.is_some_and(|embedded| rule.matches_address(transport, embedded, port))

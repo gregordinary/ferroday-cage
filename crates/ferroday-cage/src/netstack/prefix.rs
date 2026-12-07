@@ -80,6 +80,15 @@ pub(super) fn nat64_embedded(addr: Ipv6Addr) -> Option<Ipv4Addr> {
     }
 }
 
+/// The IPv4 address `address` reaches through NAT64's well-known prefix, where
+/// it is under that prefix ([`nat64_embedded`]).
+pub(super) fn translated(address: IpAddr) -> Option<IpAddr> {
+    match address {
+        IpAddr::V6(address) => nat64_embedded(address).map(IpAddr::V4),
+        IpAddr::V4(_) => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
