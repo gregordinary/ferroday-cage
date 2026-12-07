@@ -1,10 +1,8 @@
 use std::path::Path;
 
-use ferroday_cage::{Cage, ResolvedCgroup, SeccompRules};
+use ferroday_cage::{Cage, IdRange, ResolvedCgroup, SeccompRules};
 
-use super::fixture::{
-    flags_stack, given, parse_args, parse_error, parse_run, rules_of, run_options, sysno,
-};
+use super::fixture::{given, parse_args, parse_error, parse_run, rules_of, run_options, sysno};
 use super::flags::Section;
 use super::*;
 use crate::restriction_builder;
@@ -665,34 +663,6 @@ fn a_mode_answers_help_rather_than_taking_it_as_a_path() {
     ));
 }
 
-#[test]
-fn an_alpine_key_set_that_names_nothing_is_a_usage_error() {
-    // Read as a path, an empty selector names the working directory: the
-    // run then ends at an io failure about a directory the caller never
-    // typed, exit 125, rather than at the usage error it is.
-    let error = parse_error(&[
-        "--rootfs",
-        "/r",
-        "--alpine-repository",
-        "release=v3.23 mirror=http://dl-cdn.alpinelinux.org/alpine keys=",
-        "/bin/true",
-    ]);
-    assert!(error.contains("names no key set"), "{error}");
-    // The three forms it does take still parse.
-    assert_eq!(
-        parse_alpine_keys("--flag", "alpine"),
-        Ok(AlpineKeys::Alpine)
-    );
-    assert_eq!(
-        parse_alpine_keys("--flag", "postmarketos"),
-        Ok(AlpineKeys::PostmarketOs)
-    );
-    assert_eq!(
-        parse_alpine_keys("--flag", "keys"),
-        Ok(AlpineKeys::Dir(PathBuf::from("keys")))
-    );
-}
-
 /// The flag names a stretch of the help's prose spells, in order: each
 /// whitespace-separated token that is one once the punctuation around it
 /// is trimmed.
@@ -1195,39 +1165,6 @@ fn remove_rootfs_still_answers_help_and_version() {
 }
 
 #[test]
-fn rlimit_parses_a_shared_and_a_split_value() {
-    let (resource, soft, hard) = parse_rlimit("processes=64").unwrap();
-    assert_eq!(resource, Resource::Processes);
-    assert_eq!(soft, Limit::of(64));
-    assert_eq!(
-        hard,
-        Limit::of(64),
-        "an omitted hard limit repeats the soft"
-    );
-
-    let (resource, soft, hard) = parse_rlimit("cpu-time=10:unlimited").unwrap();
-    assert_eq!(resource, Resource::CpuTime);
-    assert_eq!(soft, Limit::of(10));
-    assert_eq!(hard, Limit::UNLIMITED);
-}
-
-#[test]
-fn rlimit_rejects_bad_input() {
-    for bad in ["processes", "nonsense=1", "processes=x", "processes=1:x"] {
-        assert!(parse_rlimit(bad).is_err(), "{bad:?} must be rejected");
-    }
-}
-
-#[test]
-fn rlimit_names_the_resources_it_accepts() {
-    // The list comes from the library's own `Deserialize`, so it stays
-    // correct as resources are added rather than being restated here.
-    let error = parse_rlimit("nonsense=1").unwrap_err();
-    assert!(error.contains("address-space"), "{error}");
-    assert!(error.contains("stack"), "{error}");
-}
-
-#[test]
 fn identity_map_parses_the_unit_and_range_forms() {
     assert!(matches!(
         parse_identity_map("--identity-map", "single").unwrap(),
@@ -1265,17 +1202,6 @@ fn identity_map_rejects_a_half_specified_range() {
 }
 
 #[test]
-fn run_as_parses_ids_and_groups() {
-    let identity = parse_run_as("250:250").unwrap();
-    assert_eq!(identity, Identity::new(250, 250));
-    let with_groups = parse_run_as("250:250:10,20").unwrap();
-    assert_eq!(with_groups, Identity::new(250, 250).groups([10, 20]));
-    for bad in ["", "250", "250:", "x:1", "250:250:x"] {
-        assert!(parse_run_as(bad).is_err(), "{bad:?} must be rejected");
-    }
-}
-
-#[test]
 fn present_as_takes_ids_or_own() {
     let presented = |value: &str| {
         run_options(&["--rootfs", "/r", "--present-as", value, "--", "/bin/true"]).present_as
@@ -1299,79 +1225,6 @@ fn present_as_cannot_be_used_with_restrict() {
         error.contains("--present-as cannot be used with --restrict"),
         "{error}"
     );
-}
-
-#[test]
-fn raw_mount_parses_its_fields() {
-    let mount = parse_raw_mount("target=/sys fstype=sysfs flags=0xE").unwrap();
-    assert_eq!(mount.get_target(), Path::new("/sys"));
-    assert_eq!(mount.get_fstype(), Some("sysfs"));
-    assert_eq!(mount.get_flags(), 0xE);
-    assert_eq!(mount.get_source(), None);
-    // A target is the one required field, and an unknown field is named.
-    assert!(parse_raw_mount("fstype=sysfs").is_err());
-    assert!(parse_raw_mount("target=/sys nonsense=1").is_err());
-}
-
-#[test]
-fn repository_requires_a_suite_and_orders_its_mirrors() {
-    let repository = parse_repository(
-        "suite=trixie mirror=file:///srv/pool mirror-fallback=file:///srv/snapshot \
-             components=main,contrib trust-unsigned name=local",
-    )
-    .unwrap();
-    let rendered = format!("{repository:?}");
-    assert!(rendered.contains("file:///srv/pool"), "{rendered}");
-    assert!(rendered.contains("trust: Unsigned"), "{rendered}");
-    assert!(parse_repository("mirror=file:///srv/pool").is_err());
-}
-
-#[test]
-fn a_snapshot_backstop_is_tried_after_the_others_and_needs_a_primary() {
-    let repository = parse_repository(
-        "suite=trixie mirror=file:///srv/live snapshot-fallback=file:///srv/snapshot \
-             mirror-fallback=file:///srv/other trust-unsigned",
-    )
-    .unwrap();
-    let rendered = format!("{repository:?}");
-    assert!(
-        rendered.contains(
-            "mirrors: [\"file:///srv/live\", \"file:///srv/other\", \"file:///srv/snapshot\"]"
-        ),
-        "{rendered}",
-    );
-    assert!(
-        rendered.contains("snapshots: [\"file:///srv/snapshot\"]"),
-        "{rendered}"
-    );
-    let refused =
-        parse_repository("suite=trixie snapshot-fallback=file:///srv/snapshot").unwrap_err();
-    assert!(refused.contains("snapshot-fallback="), "{refused}");
-}
-
-#[test]
-fn a_field_that_takes_no_value_refuses_one() {
-    // `trust-unsigned=false` reads as the field being present, so a value
-    // meaning the opposite turned archive signature verification off. A
-    // field with no off state cannot honour one, so it is a usage error.
-    for spec in [
-        "suite=trixie mirror=file:///srv/pool trust-unsigned=false",
-        "suite=trixie mirror=file:///srv/pool allow-stale-release=no",
-    ] {
-        let error = parse_repository(spec).expect_err("a value on a bare field is refused");
-        assert!(error.contains("takes no value"), "{error}");
-    }
-    // Bare is the spelling, and it still means what it says.
-    let repository = parse_repository("suite=trixie mirror=file:///srv/pool trust-unsigned")
-        .expect("the bare field parses");
-    assert!(format!("{repository:?}").contains("trust: Unsigned"));
-}
-
-#[test]
-fn priority_parses_the_archive_bands() {
-    assert_eq!(parse_priority("required").unwrap(), Priority::Required);
-    assert_eq!(parse_priority("optional").unwrap(), Priority::Optional);
-    assert!(parse_priority("urgent").is_err());
 }
 
 #[test]
@@ -1656,18 +1509,6 @@ fn seconds_reject_bad_values() {
 }
 
 #[test]
-fn cidr_rejects_an_out_of_range_prefix() {
-    let (addr, len) = parse_cidr("10.0.2.0/24").unwrap();
-    assert_eq!(addr, Ipv4Addr::new(10, 0, 2, 0));
-    assert_eq!(len, 24);
-    // A prefix past /32 is a usage error caught at parse time, not deferred
-    // to the library's build-time rejection.
-    for bad in ["10.0.2.0/33", "10.0.2.0/255"] {
-        assert!(parse_cidr(bad).is_err(), "{bad:?} must be rejected");
-    }
-}
-
-#[test]
 fn a_syscall_list_naming_none_is_refused() {
     // What an unset variable expands to asks for a policy and names
     // nothing in it, so it is refused rather than read as no flag at all,
@@ -1909,97 +1750,6 @@ fn a_forward_listens_on_a_loopback_port_of_the_isolated_network() {
 }
 
 #[test]
-fn a_published_host_side_is_an_address_or_a_loopback_port() {
-    // A bare port stays on loopback, the address that reaches least; any
-    // wider exposure is written out.
-    assert_eq!(
-        parse_host_address("--netstack-publish", "8080").expect("a bare port"),
-        "127.0.0.1:8080".parse::<SocketAddr>().unwrap(),
-    );
-    assert_eq!(
-        parse_host_address("--netstack-publish", "0.0.0.0:8080").expect("an explicit wildcard"),
-        "0.0.0.0:8080".parse::<SocketAddr>().unwrap(),
-    );
-    assert!(
-        parse_host_address("--netstack-publish", "::1:8080").is_err(),
-        "IPv6 needs brackets"
-    );
-    assert!(
-        parse_host_address("--netstack-publish", "localhost:8080").is_err(),
-        "no name lookup"
-    );
-    let err = parse_run(&[
-        "--rootfs",
-        "/r",
-        "--netstack",
-        "--netstack-publish",
-        "8080",
-        "/bin/true",
-    ])
-    .err()
-    .expect("the flag takes a host and a guest port");
-    assert!(err.contains("--netstack-publish"), "{err}");
-    // Port 0 asks the kernel for a free port on the host side, and means
-    // nothing on the guest's: refused here, it is a usage error rather than
-    // a stack that cannot be built.
-    let err = parse_run(&[
-        "--rootfs",
-        "/r",
-        "--netstack",
-        "--netstack-publish",
-        "0",
-        "0",
-        "/bin/true",
-    ])
-    .err()
-    .expect("a guest port of 0 is refused");
-    assert!(
-        err.contains("--netstack-publish") && err.contains("guest port"),
-        "{err}"
-    );
-    assert!(
-        parse_run(&[
-            "--rootfs",
-            "/r",
-            "--netstack",
-            "--netstack-publish",
-            "0",
-            "80",
-            "/bin/true"
-        ])
-        .is_ok()
-    );
-}
-
-#[test]
-fn netstack_cidr_and_mtu_reject_bad_values() {
-    assert!(
-        parse_cidr("10.0.2.0").is_err(),
-        "a CIDR needs a prefix length"
-    );
-    assert!(parse_cidr("not-an-ip/24").is_err());
-    assert!(parse_cidr("10.0.2.0/schwa").is_err());
-    parse_cidr("10.0.2.0/24").expect("a well-formed CIDR parses");
-    assert!(parse_mtu("70000").is_err(), "an MTU must fit a u16");
-    parse_mtu("1500").expect("a valid MTU parses");
-
-    assert!(
-        parse_cidr6("fd00::").is_err(),
-        "a CIDR needs a prefix length"
-    );
-    assert!(
-        parse_cidr6("10.0.2.0/24").is_err(),
-        "that is not an IPv6 address"
-    );
-    assert!(parse_cidr6("fd00::/schwa").is_err());
-    assert!(
-        parse_cidr6("fd00::/129").is_err(),
-        "129 is past the ceiling"
-    );
-    parse_cidr6("fd00::/64").expect("a well-formed CIDR parses");
-}
-
-#[test]
 fn netstack_conflicts_with_share_net() {
     let err = parse_run(&["--rootfs", "/r", "--netstack", "--share-net", "/bin/true"])
         .err()
@@ -2032,52 +1782,6 @@ fn nameserver_takes_addresses_in_order() {
         err.contains("IP address") && err.contains("ns.example"),
         "{err}"
     );
-}
-
-#[test]
-fn the_nameserver_flags_reach_the_stack() {
-    assert_eq!(
-        parse_upstream("--netstack-upstream", "127.0.0.53").unwrap(),
-        "127.0.0.53:53".parse::<SocketAddr>().unwrap(),
-        "a bare address is asked on port 53",
-    );
-    assert_eq!(
-        parse_upstream("--netstack-upstream", "[::1]:5353").unwrap(),
-        "[::1]:5353".parse::<SocketAddr>().unwrap(),
-    );
-    // An IPv6 address and a port need the brackets: without them, the
-    // value is an address of its own.
-    assert_eq!(
-        parse_upstream("--netstack-upstream", "::1:5353").unwrap(),
-        "[::1:5353]:53".parse::<SocketAddr>().unwrap(),
-    );
-    for value in ["resolver.example", "[::1]", "127.0.0.1:"] {
-        let err = parse_upstream("--netstack-upstream", value).unwrap_err();
-        assert!(err.contains("ADDRESS:PORT"), "{err}");
-    }
-
-    let options = run_options(&[
-        "--rootfs",
-        "/r",
-        "--netstack",
-        "--netstack-upstream",
-        "192.0.2.53",
-        "/bin/true",
-    ]);
-    flags_stack(&options).expect("a stack asking that resolver");
-    // The library refuses an upstream for a nameserver turned off, and the
-    // flags reach it as they stand.
-    let options = run_options(&[
-        "--rootfs",
-        "/r",
-        "--netstack",
-        "--netstack-no-nameserver",
-        "--netstack-upstream",
-        "192.0.2.53",
-        "/bin/true",
-    ]);
-    let err = flags_stack(&options).expect_err("an upstream nothing asks");
-    assert!(err.to_string().contains("turned off"), "{err}");
 }
 
 #[test]

@@ -287,7 +287,7 @@ address may be of either family and whose length defaults to the family's \
 width, which the profile's single-family network above does not take."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage-cli/src/args.rs"
+path = "crates/ferroday-cage-cli/src/args/values.rs"
 count = 2
 why = "Not paths: `--netstack-cidr` and `--netstack-cidr6`, each an `address/length`."
 
@@ -662,7 +662,7 @@ count = 1
 why = "The answer."
 
 [[idiom.site]]
-path = "crates/ferroday-cage-cli/src/args.rs"
+path = "crates/ferroday-cage-cli/src/args/values.rs"
 count = 1
 why = """\
 `fcage`'s parse of `--debian-source-date-epoch` and \
