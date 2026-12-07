@@ -583,6 +583,11 @@ fn priority_parses_case_insensitively() {
         .parse::<Priority>()
         .expect_err("bogus is no priority");
     assert_eq!(err.text(), "bogus");
+    assert_eq!(
+        err.to_string(),
+        "unknown priority \"bogus\": expected one of required, important, standard, optional, \
+         extra"
+    );
     // The ordering is most-essential-first, so a lower band compares
     // greater and a floor admits everything at least as essential.
     assert!(Priority::Required < Priority::Important);

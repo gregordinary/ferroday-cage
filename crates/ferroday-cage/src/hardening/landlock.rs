@@ -668,9 +668,9 @@ mod tests {
         );
         let err = "signals".parse::<LandlockScope>().unwrap_err();
         assert_eq!(err.text(), "signals");
-        assert!(
-            err.to_string().contains("signal, abstract-unix-socket"),
-            "{err}"
+        assert_eq!(
+            err.to_string(),
+            "unknown Landlock scope \"signals\", expected one of signal, abstract-unix-socket"
         );
         // The kernel's own bits, distinct from each other.
         assert_eq!(LandlockScope::AbstractUnixSocket.to_landlock(), 1);
