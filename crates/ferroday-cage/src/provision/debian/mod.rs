@@ -43,6 +43,7 @@ mod bootstrap;
 mod deb;
 mod digests;
 mod index;
+mod keyring;
 mod layer;
 mod pin;
 mod plan;
@@ -52,18 +53,18 @@ mod repository;
 mod resolve;
 mod version;
 
-use layer::{Base, InstalledSet};
-use std::fs::File;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::{fmt, io};
-
 pub use arch::{Interpreter, foreign_interpreter, host_architecture};
 pub use index::{ParsePriorityError, Priority, build_depend_names};
+pub(crate) use keyring::EMBEDDED_KEYRING;
 pub use pin::{UnheldPin, UnheldReason};
 pub use plan::{Plan, PlannedPackage, ResolvedArchive};
 pub use pool::Pool;
 pub use repository::{Repository, RepositoryBuilder};
+
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::{fmt, io};
 
 use super::coordinate::{self, Nesting};
 use super::document::Carried;
@@ -86,6 +87,7 @@ use crate::{IdMapper, IdentityMap};
 use bootstrap::{Installable, StatOverride};
 use digests::Digests;
 use index::{Index, Package};
+use layer::{Base, InstalledSet};
 use pin::Pins;
 
 /// The suffix a run-owned `.deb` cache takes on the tree it is building.
@@ -99,15 +101,6 @@ use release::{Release, ReleasePriority};
 /// rather than read off whichever package was extracted last; see
 /// [`extract_packages`].
 const ROOTFS_ROOT_MODE: u32 = 0o755;
-
-/// The Debian archive keyring shipped with the crate, the binary
-/// `debian-archive-keyring`. A caller can substitute their own with
-/// [`DebianBuilder::keyring`].
-///
-/// Visible to the crate because the verification apparatus is tested against it:
-/// a real archive keyring exercises the subkey walk and the expiry arithmetic in
-/// ways a synthesized certificate cannot.
-pub(crate) const EMBEDDED_KEYRING: &[u8] = include_bytes!("keyring/debian-archive-keyring.gpg");
 
 /// The default mirror: the Debian content-delivery front end.
 const DEFAULT_MIRROR: &str = "http://deb.debian.org/debian";

@@ -21,12 +21,12 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use super::DebianError;
 use super::bootstrap::{self, PACKAGE_KEYRING_STEM, TRUST_ANCHOR_STEM};
-use super::{DebianError, EMBEDDED_KEYRING};
-use crate::provision::compose_mirrors;
-use crate::provision::coordinate;
+use super::keyring::EMBEDDED_KEYRING;
 use crate::provision::coordinate::Nesting;
 use crate::provision::openpgp::Keyring;
+use crate::provision::{compose_mirrors, coordinate};
 
 /// A repository's trust anchor: the keyring its signature is verified against,
 /// or an explicit decision to trust it unsigned.

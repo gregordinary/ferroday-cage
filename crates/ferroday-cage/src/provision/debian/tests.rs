@@ -1246,26 +1246,6 @@ fn a_verified_release_reports_the_mirror_the_digest_and_the_signing_key() {
 }
 
 #[test]
-fn the_embedded_keyring_parses() {
-    // The vendored keyring must be a valid binary OpenPGP keyring that
-    // irongall reads; parsing succeeds only with at least one key whose
-    // signatures can be verified.
-    Keyring::parse(EMBEDDED_KEYRING).expect("the embedded keyring parses");
-}
-
-#[test]
-fn unsigned_input_does_not_verify() {
-    // A release body with no cleartext signature is refused, not accepted
-    // as if unsigned content were trusted.
-    let keyring = Keyring::parse(EMBEDDED_KEYRING).unwrap();
-    assert!(
-        keyring
-            .verify(b"Suite: trixie\nComponents: main\n", true)
-            .is_err()
-    );
-}
-
-#[test]
 fn the_builder_requires_a_suite() {
     // A whitespace-only suite is rejected. `Debian` is not `Debug`
     // (it holds trait objects), so this matches rather than unwraps.
