@@ -363,3 +363,57 @@ fn every_provisioner_renders_its_delegates_by_presence() {
         assert!(built.contains("id_mapper: None"), "{built}");
     }
 }
+
+/// A provisioner given an identity-map delegate renders it by presence, as a
+/// builder and once built, and never through the delegate's own rendering.
+#[cfg(any(feature = "debian", feature = "alpine"))]
+#[test]
+fn a_delegate_that_is_set_renders_by_presence_alone() {
+    let mut renderings: Vec<String> = Vec::new();
+    #[cfg(feature = "debian")]
+    {
+        let builder = Debian::builder("trixie").id_mapper(DirectMapper::new());
+        renderings.push(format!("{builder:?}"));
+        let built = builder.build().expect("the bootstrap configures");
+        renderings.push(format!("{built:?}"));
+    }
+    #[cfg(feature = "alpine")]
+    {
+        use ferroday_cage::provision::alpine::Alpine;
+        let builder = Alpine::builder("v3.23").id_mapper(DirectMapper::new());
+        renderings.push(format!("{builder:?}"));
+        let built = builder.build().expect("the bootstrap configures");
+        renderings.push(format!("{built:?}"));
+    }
+    let own = format!("{:?}", DirectMapper::new());
+    for rendering in &renderings {
+        assert!(
+            rendering.contains("id_mapper: Some(<dyn IdMapper>)"),
+            "{rendering}"
+        );
+        assert!(!rendering.contains(&own), "{rendering}");
+    }
+}
+
+/// A Gentoo bootstrap holds the service keys it verifies the archive with,
+/// embedded in the crate, and its rendering shows none of them.
+#[cfg(feature = "gentoo")]
+#[test]
+fn a_gentoo_bootstrap_renders_no_keyring_bytes() {
+    use ferroday_cage::provision::gentoo::Gentoo;
+
+    const SERVICE_KEYS: &[u8] = include_bytes!("../src/provision/gentoo/keyring/service-keys.gpg");
+    let built = Gentoo::builder("amd64")
+        .build()
+        .expect("the bootstrap configures");
+    let rendering = format!("{built:?}");
+    let dumped = format!("{:?}", &SERVICE_KEYS[..16]);
+    let dumped = dumped.trim_end_matches(']');
+    assert!(!rendering.contains(dumped), "{rendering}");
+    assert!(!rendering.contains("keyring"), "{rendering}");
+    assert!(
+        rendering.len() < 2000,
+        "a bootstrap rendered {} characters: {rendering}",
+        rendering.len()
+    );
+}
