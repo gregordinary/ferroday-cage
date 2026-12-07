@@ -295,6 +295,20 @@ impl Plan {
         }
     }
 
+    /// What the plan's packages weigh on the wire in total, from the sizes the
+    /// index published: what a run fetches where its cache holds none of them.
+    ///
+    /// Saturating, because the figures are a mirror's own: a package's size is
+    /// read as a `u64` and nothing bounds a sum of them, so an index
+    /// publishing two packages at the largest one overflows the total. The
+    /// largest total there is says exactly as much as the arithmetic could.
+    pub fn size(&self) -> u64 {
+        self.packages
+            .iter()
+            .map(|package| package.size)
+            .fold(0, u64::saturating_add)
+    }
+
     /// Renders the plan as a document.
     ///
     /// One header stanza and one stanza per package, in install order. Two

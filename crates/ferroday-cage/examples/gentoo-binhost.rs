@@ -337,7 +337,7 @@ fn sandbox(rootfs: &Path, program: &OsStr, arguments: &[OsString]) -> CageBuilde
 /// Prints what a provisioning run is doing, one line per step.
 fn report(event: &GentooEvent<'_>) {
     match event {
-        GentooEvent::Resolved { stage3, .. } => eprintln!(
+        GentooEvent::Stage3Chosen { stage3, .. } => eprintln!(
             "{PROGRAM}: stage3 {} build {}, vouched for by {}",
             stage3.variant(),
             stage3.build_id(),
@@ -348,9 +348,11 @@ fn report(event: &GentooEvent<'_>) {
         }
         // The count is what the root is *missing* rather than what was asked
         // for, which is the whole shape of this layer's resolution.
-        GentooEvent::Planned {
-            packages, bytes, ..
-        } => eprintln!("{PROGRAM}: installing {packages} packages ({bytes} bytes)"),
+        GentooEvent::Resolved { plan, .. } => eprintln!(
+            "{PROGRAM}: installing {} packages ({} bytes)",
+            plan.packages.len(),
+            plan.size(),
+        ),
         GentooEvent::Merging {
             package, version, ..
         } => eprintln!("{PROGRAM}: merging {package}-{version}"),
@@ -358,10 +360,10 @@ fn report(event: &GentooEvent<'_>) {
         // binhost cannot answer rather than the first.
         GentooEvent::Unsatisfiable {
             atom,
-            wanted_by,
+            required_by,
             reason,
             ..
-        } => eprintln!("{PROGRAM}: {wanted_by} requires {atom}, and no build {reason}"),
+        } => eprintln!("{PROGRAM}: {required_by} requires {atom}, and no build {reason}"),
         GentooEvent::Conflict {
             atom,
             stated_by,

@@ -97,6 +97,7 @@ impl Gentoo {
         if let Some(plan) = &self.plan {
             let mut replay = plan.clone();
             replay.packages = resolve::missing(installed, &plan.packages);
+            observer.progress(GentooEvent::Resolved { plan: &replay });
             return Ok(replay);
         }
         let Some(binhost) = self.binhost.clone() else {
@@ -117,6 +118,7 @@ impl Gentoo {
             skipped: index.skipped(),
             generated: index.preamble().generated,
         });
+        observer.progress(GentooEvent::Resolving);
         let (resolved, refusals) =
             resolve::resolve(&index, installed, &self.install, &self.prefer_use);
         for cycle in &resolved.cycles {
@@ -125,12 +127,14 @@ impl Gentoo {
         if !refusals.is_empty() {
             return Err(refused(&refusals, observer));
         }
-        Ok(Plan::project(
+        let plan = Plan::project(
             &self.architecture,
             &binhost,
             index.preamble().generated,
             &resolved.packages,
-        ))
+        );
+        observer.progress(GentooEvent::Resolved { plan: &plan });
+        Ok(plan)
     }
 
     /// Fetches and parses the binary-package index.
@@ -272,10 +276,6 @@ impl Gentoo {
             None => installed::installed(root)?,
         };
         let plan = self.resolve_install(&installed, observer)?;
-        observer.progress(GentooEvent::Planned {
-            packages: plan.packages.len(),
-            bytes: planned_bytes(&plan.packages),
-        });
         // The resolution is one document and the downloads are not, so a caller
         // who cancelled during it is not committed to them by having asked what
         // would be installed.
@@ -384,8 +384,7 @@ impl Gentoo {
         // Here the check is the merge's: a container is held to the targets
         // the root's packages were built for, which the wave settles as it
         // goes, so it is verified as it is merged, and one that does not
-        // verify there is fetched again. Nothing is announced,
-        // since this layer has no download event. Each entry's directory is
+        // verify there is fetched again. Each entry's directory is
         // resolved without following a link and held for the one use made of
         // it, and the entry is downloaded into it and read from it, refusing a
         // link at the entry itself. Held for the wave instead, they would be a
@@ -407,6 +406,16 @@ impl Gentoo {
             if !held {
                 missing.push((planned, path));
             }
+        }
+        // Each package the cache does not hold, by its position among them, as
+        // the other layers announce theirs: a position among every planned
+        // package would count the ones cached as fetched.
+        for (position, (planned, _)) in missing.iter().enumerate() {
+            observer.progress(GentooEvent::Downloading {
+                package: &planned.name,
+                index: position + 1,
+                total: missing.len(),
+            });
         }
 
         // Fetched several at a time first, each from the first mirror, which is
@@ -666,21 +675,6 @@ fn merge_phases_defined(defined: &[u8]) -> Vec<&'static str> {
         .collect()
 }
 
-/// What a plan's packages weigh on the wire in total.
-///
-/// Saturating, because the figures are a mirror's own: `SIZE` is read as a
-/// `u64` and nothing bounds a sum of them, so an index publishing two packages
-/// at the largest one overflows the total — a panic in a debug build and a
-/// wrapped figure in a release one, from a number that only ever reaches a
-/// progress event. Reported as the largest total there is, which says exactly
-/// as much as the arithmetic could.
-fn planned_bytes(packages: &[PlannedPackage]) -> u64 {
-    packages
-        .iter()
-        .map(|package| package.size)
-        .fold(0, u64::saturating_add)
-}
-
 /// Reports every refusal a resolution or a replayed plan met, each as its own
 /// event, and returns the failure they come to.
 ///
@@ -690,7 +684,7 @@ fn refused(refusals: &resolve::Refusals, observer: &mut dyn GentooObserver) -> G
     for unmet in &refusals.unsatisfied {
         observer.progress(GentooEvent::Unsatisfiable {
             atom: &unmet.atom,
-            wanted_by: &unmet.required_by,
+            required_by: &unmet.required_by,
             reason: &unmet.reason,
         });
     }
@@ -711,7 +705,7 @@ fn refused(refusals: &resolve::Refusals, observer: &mut dyn GentooObserver) -> G
             second: &taken.second,
             installed: taken.installed,
             atom: &taken.atom,
-            wanted_by: &taken.required_by,
+            required_by: &taken.required_by,
         });
     }
     GentooError::Resolve {
@@ -755,13 +749,18 @@ mod tests {
     fn a_planned_total_saturates_rather_than_overflowing() {
         // `SIZE` is a mirror's own number, read as a u64 and bounded by nothing
         // else. Two packages at the largest one overflow the sum, which panics
-        // a debug build over a figure that only ever reaches a progress event.
-        assert_eq!(planned_bytes(&[weighing(2), weighing(3)]), 5);
+        // a debug build.
+        let planned = |packages: Vec<PlannedPackage>| {
+            let mut plan = Plan::project("amd64", "amd64", None, &[]);
+            plan.packages = packages;
+            plan.size()
+        };
+        assert_eq!(planned(vec![weighing(2), weighing(3)]), 5);
         assert_eq!(
-            planned_bytes(&[weighing(u64::MAX), weighing(u64::MAX)]),
+            planned(vec![weighing(u64::MAX), weighing(u64::MAX)]),
             u64::MAX,
         );
-        assert_eq!(planned_bytes(&[]), 0);
+        assert_eq!(planned(Vec::new()), 0);
     }
 
     #[test]
@@ -1185,11 +1184,11 @@ mod tests {
                 second,
                 installed,
                 atom,
-                wanted_by,
+                required_by,
                 ..
             } = event
             {
-                occupied.push(format!("{held} {second} {installed} {atom} {wanted_by}"));
+                occupied.push(format!("{held} {second} {installed} {atom} {required_by}"));
             }
         })
         .expect_err("the slot is the root's");
@@ -1259,10 +1258,10 @@ mod tests {
         )
         .install_wave(&root, None, &mut |event: GentooEvent<'_>| {
             if let GentooEvent::Unsatisfiable {
-                atom, wanted_by, ..
+                atom, required_by, ..
             } = event
             {
-                unmet.push(format!("{wanted_by} {atom}"));
+                unmet.push(format!("{required_by} {atom}"));
             }
         })
         .expect_err("glibc is missing");
@@ -1545,6 +1544,81 @@ mod tests {
                 binhost_url("app-misc/second/second-1-1.gpkg.tar"),
             ])],
         );
+    }
+
+    /// A wave reports its resolution as the other layers report theirs: that
+    /// it is resolving, the plan it resolved, and each package the cache lacks
+    /// as it is downloaded, by its position among those.
+    #[test]
+    fn a_wave_reports_its_resolution_and_each_download() {
+        let scratch = Scratch::for_test("gentoo", "wave-events");
+        let key = fixture::signing_key("releng <releng@test.invalid>");
+        let cache = scratch.join("cache");
+        let directory = index::directory(ARCH, BINHOST);
+        let mut index = String::from("TIMESTAMP: 1787145736\nPACKAGES: 3\n");
+        let mut served = HashMap::new();
+        let mut size = 0;
+        for name in ["held", "first", "second"] {
+            let (planned, bytes) = named(&key, &scratch, name, gpkg::fixture::CHOST);
+            if name == "held" {
+                let entry = cache_entry(&cache, &directory, &planned);
+                std::fs::create_dir_all(entry.parent().expect("a parent")).unwrap();
+                cache::seed(&entry, &bytes);
+            }
+            index.push_str(&format!(
+                "\nBUILD_ID: 1\nBUILD_TIME: {}\nCPV: app-misc/{name}-1\nMD5: {}\nPATH: {}\n\
+                 RDEPEND: {}\nSIZE: {}\nSLOT: {}\nUSE: {}\n",
+                planned.build_time,
+                planned.md5,
+                planned.path,
+                planned.rdepend,
+                planned.size,
+                planned.slot,
+                planned.use_flags,
+            ));
+            size += planned.size;
+            served.insert(binhost_url(&planned.path), bytes);
+        }
+        served.insert(binhost_url("Packages"), index.into_bytes());
+        let mut gentoo = provisioner(&key, Box::new(Canned::new(served)));
+        gentoo.binhost = Some(BINHOST.to_string());
+        gentoo.install = ["app-misc/held", "app-misc/first", "app-misc/second"]
+            .into_iter()
+            .map(|atom| super::super::atom::parse(atom).expect("a fixture atom"))
+            .collect();
+        gentoo.cache_dir = Some(cache);
+
+        let root = supplied_root(&scratch, "root");
+        let mut seen: Vec<String> = Vec::new();
+        let mut downloads: Vec<String> = Vec::new();
+        gentoo
+            .install_wave(&root, None, &mut |event: GentooEvent<'_>| match event {
+                GentooEvent::Resolving => seen.push("resolving".to_string()),
+                GentooEvent::Resolved { plan } => {
+                    seen.push(format!("resolved {} {}", plan.packages.len(), plan.size()));
+                }
+                GentooEvent::Downloading {
+                    package,
+                    index,
+                    total,
+                } => {
+                    seen.push(format!("downloading {index}/{total}"));
+                    downloads.push(package.to_string());
+                }
+                _ => {}
+            })
+            .unwrap_or_else(|err| panic!("the wave installs: {}", ErrorChain::new(&err)));
+        assert_eq!(
+            seen,
+            [
+                "resolving".to_string(),
+                format!("resolved 3 {size}"),
+                "downloading 1/2".to_string(),
+                "downloading 2/2".to_string(),
+            ],
+        );
+        downloads.sort();
+        assert_eq!(downloads, ["app-misc/first", "app-misc/second"]);
     }
 
     #[test]

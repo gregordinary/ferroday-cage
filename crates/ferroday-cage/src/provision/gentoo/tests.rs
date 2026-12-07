@@ -620,7 +620,7 @@ fn a_bootstrap_resolves_first_when_the_caller_did_not() {
     let mut sink = |event: GentooEvent<'_>| {
         seen.push(match event {
             GentooEvent::Fetching { .. } => "fetching".to_string(),
-            GentooEvent::Resolved { stage3 } => format!("resolved {}", stage3.build_id()),
+            GentooEvent::Stage3Chosen { stage3 } => format!("resolved {}", stage3.build_id()),
             GentooEvent::Verifying { .. } => "verifying".to_string(),
             GentooEvent::Extracting { .. } => "extracting".to_string(),
             // The install wave's own events, which a bootstrap with no
@@ -656,7 +656,7 @@ fn a_run_cancelled_at_a_step_boundary_never_reaches_the_download() {
 
     impl GentooObserver for StopOnResolve {
         fn progress(&mut self, event: GentooEvent<'_>) {
-            if let GentooEvent::Resolved { .. } = event {
+            if let GentooEvent::Stage3Chosen { .. } = event {
                 self.resolved = true;
             }
         }
@@ -826,7 +826,7 @@ fn a_cached_tarball_that_does_not_verify_is_downloaded_again() {
     let mut sink = |event: GentooEvent<'_>| {
         seen.push(match event {
             GentooEvent::Fetching { .. } => "fetching",
-            GentooEvent::Resolved { .. } => "resolved",
+            GentooEvent::Stage3Chosen { .. } => "resolved",
             GentooEvent::Verifying { .. } => "verifying",
             GentooEvent::Extracting { .. } => "extracting",
             _ => "other",

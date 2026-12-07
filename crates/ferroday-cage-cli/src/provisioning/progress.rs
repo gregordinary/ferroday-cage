@@ -247,7 +247,7 @@ fn gentoo<'e>(event: &'e ferroday_cage::provision::gentoo::GentooEvent<'_>) -> O
     use ferroday_cage::provision::gentoo::GentooEvent;
     Some(match event {
         GentooEvent::Fetching { url, .. } => fetching(url),
-        GentooEvent::Resolved { stage3, .. } => Step::Line(format!(
+        GentooEvent::Stage3Chosen { stage3, .. } => Step::Line(format!(
             "fcage: resolved {} to build {} ({} bytes), vouched for by {}",
             stage3.variant(),
             stage3.build_id(),
@@ -280,11 +280,18 @@ fn gentoo<'e>(event: &'e ferroday_cage::provision::gentoo::GentooEvent<'_>) -> O
                 skipped => format!(", skipping {skipped} entries that name no package"),
             },
         )),
-        GentooEvent::Planned {
-            packages, bytes, ..
-        } => Step::Line(format!(
-            "fcage: installing {packages} packages ({bytes} bytes)"
+        GentooEvent::Resolving => resolving(),
+        GentooEvent::Resolved { plan, .. } => Step::Line(format!(
+            "fcage: installing {} packages ({} bytes)",
+            plan.packages.len(),
+            plan.size(),
         )),
+        GentooEvent::Downloading {
+            package,
+            index,
+            total,
+            ..
+        } => downloading(package, *index, *total),
         GentooEvent::Merging {
             package, version, ..
         } => Step::Line(format!("fcage: merging {package}-{version}")),
@@ -318,11 +325,11 @@ fn gentoo<'e>(event: &'e ferroday_cage::provision::gentoo::GentooEvent<'_>) -> O
         // sees every atom the binhost cannot answer rather than the first.
         GentooEvent::Unsatisfiable {
             atom,
-            wanted_by,
+            required_by,
             reason,
             ..
         } => Step::Line(format!(
-            "fcage: {wanted_by} requires {atom}, and no build {reason}"
+            "fcage: {required_by} requires {atom}, and no build {reason}"
         )),
         GentooEvent::Conflict {
             atom,
@@ -345,10 +352,10 @@ fn gentoo<'e>(event: &'e ferroday_cage::provision::gentoo::GentooEvent<'_>) -> O
             second,
             installed,
             atom,
-            wanted_by,
+            required_by,
             ..
         } => Step::Line(format!(
-            "fcage: {wanted_by} requires {atom}, and {second} would occupy slot {slot:?} of \
+            "fcage: {required_by} requires {atom}, and {second} would occupy slot {slot:?} of \
              {package}, which {held} already takes {}",
             if *installed {
                 "in the root"

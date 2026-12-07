@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use super::plan::Plan;
 use super::stage3::Stage3;
 
 /// Something the Gentoo provisioner is doing, reported to a [`GentooObserver`].
@@ -22,22 +23,22 @@ pub enum GentooEvent<'a> {
         /// The URL.
         url: &'a str,
     },
-    /// The variant has been resolved to a build, carrying what a bootstrap will
-    /// install.
+    /// The install closure has been resolved, carrying the plan the install
+    /// wave will merge, or a replayed plan has been held to what the root
+    /// already has.
     ///
-    /// Emitted mid-bootstrap, once the resolution has produced an answer and
-    /// before the tarball is downloaded, so a consumer sees exactly what
-    /// [`provision::ensure`](crate::provision::ensure) chose without a separate
-    /// [`Gentoo::resolve`] pass. Where the caller carried a [`Stage3`] over with
-    /// [`GentooBuilder::stage3`] that answer is the one they supplied, and
-    /// nothing was fetched or verified to arrive at it.
+    /// Emitted once the resolution has produced an answer and before the first
+    /// package is downloaded, so a consumer sees exactly what a run installs
+    /// without a separate [`Gentoo::resolve_packages`] pass, as the other
+    /// layers report theirs. The plan holds what the root is missing rather
+    /// than what the request names, since a stage3 already answers most of a
+    /// closure, and [`Plan::size`] is what its packages weigh on the wire.
     ///
-    /// [`Gentoo::resolve`]: crate::provision::gentoo::Gentoo::resolve
-    /// [`GentooBuilder::stage3`]: crate::provision::gentoo::GentooBuilder::stage3
+    /// [`Gentoo::resolve_packages`]: crate::provision::gentoo::Gentoo::resolve_packages
     #[non_exhaustive]
     Resolved {
-        /// The stage3 the bootstrap will install.
-        stage3: &'a Stage3,
+        /// The plan the install wave will merge.
+        plan: &'a Plan,
     },
     /// A tarball is being digested and compared against the signed document.
     ///
@@ -102,22 +103,10 @@ pub enum GentooEvent<'a> {
         atom: &'a str,
         /// Who asked for it: the install list, or the package whose dependency
         /// it is.
-        wanted_by: &'a str,
+        required_by: &'a str,
         /// What the wall was, in the sentence "no build ...": the name, the
         /// version, the slot, or a USE flag.
         reason: &'a str,
-    },
-    /// The install set has been resolved, and the wave is about to download it.
-    #[non_exhaustive]
-    Planned {
-        /// How many packages it holds, which is what the root is missing rather
-        /// than what the request names: a stage3 already answers most of a
-        /// closure.
-        packages: usize,
-        /// What they weigh on the wire in total, from the sizes the index
-        /// published. Saturating: the figures are a mirror's, and nothing
-        /// bounds their sum.
-        bytes: u64,
     },
     /// A verified package is being merged into the root and registered.
     #[non_exhaustive]
@@ -139,6 +128,11 @@ pub enum GentooEvent<'a> {
         stated_by: &'a str,
         /// Whether the package that states it is already in the root, rather
         /// than a build this same resolution chose.
+        ///
+        /// The root, and not a base: an install wave resolves against
+        /// everything the tree it merges into holds, a layered build's base
+        /// and its upper together, where a Debian layer's
+        /// `DebianEvent::Conflict` tells the base apart from the increment.
         stated_in_root: bool,
         /// What it matched, as `category/name-version`.
         blocks: &'a str,
@@ -174,7 +168,7 @@ pub enum GentooEvent<'a> {
         /// The atom that asked for the second, as it was written.
         atom: &'a str,
         /// Who asked for it: the caller, or the package whose dependency it is.
-        wanted_by: &'a str,
+        required_by: &'a str,
     },
     /// The root's own package database has been read, before a resolution or
     /// a replayed plan is held to it.
@@ -228,6 +222,36 @@ pub enum GentooEvent<'a> {
         /// The paths it replaced, relative to the root, as its image names
         /// them, in the order it laid them down.
         paths: &'a [String],
+    },
+    /// The variant has been resolved to a build, carrying the stage3 a
+    /// bootstrap will install.
+    ///
+    /// Emitted mid-bootstrap, once the resolution has produced an answer and
+    /// before the tarball is downloaded, so a consumer sees exactly what
+    /// [`provision::ensure`](crate::provision::ensure) chose without a separate
+    /// [`Gentoo::resolve`] pass. Where the caller carried a [`Stage3`] over with
+    /// [`GentooBuilder::stage3`] that answer is the one they supplied, and
+    /// nothing was fetched or verified to arrive at it.
+    ///
+    /// [`Gentoo::resolve`]: crate::provision::gentoo::Gentoo::resolve
+    /// [`GentooBuilder::stage3`]: crate::provision::gentoo::GentooBuilder::stage3
+    #[non_exhaustive]
+    Stage3Chosen {
+        /// The stage3 the bootstrap will install.
+        stage3: &'a Stage3,
+    },
+    /// The install closure is being resolved, the binary-package index read.
+    Resolving,
+    /// A package is being downloaded into the package cache.
+    #[non_exhaustive]
+    Downloading {
+        /// The package, as `category/name`.
+        package: &'a str,
+        /// Its position among the packages being downloaded, from 1.
+        index: usize,
+        /// How many packages are being downloaded, which is the plan's total
+        /// less whatever the cache already held.
+        total: usize,
     },
 }
 

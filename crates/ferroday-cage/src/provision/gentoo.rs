@@ -490,7 +490,7 @@ impl Gentoo {
         )
         .map_err(|reason| ProvisionError::from(GentooError::config(reason)))?;
         let Resolution { stage3, fetched } = self.resolve_reporting(observer)?;
-        observer.progress(GentooEvent::Resolved { stage3: &stage3 });
+        observer.progress(GentooEvent::Stage3Chosen { stage3: &stage3 });
         // The resolution is two small documents and the download is not, so a
         // caller who cancelled during it should not be committed to the
         // download by having asked what would be downloaded.

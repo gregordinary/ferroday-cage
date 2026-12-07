@@ -958,7 +958,8 @@ use ferroday_cage::provision::gentoo::{Gentoo, GentooEvent};
 let mut gentoo = Gentoo::builder("amd64").variant("amd64-openrc").build()?;
 let mut sink = |event: GentooEvent<'_>| match event {
     GentooEvent::Fetching { url, .. } => eprintln!("fetching {url}"),
-    GentooEvent::Resolved { stage3, .. } => eprintln!("build {}", stage3.build_id()),
+    GentooEvent::Stage3Chosen { stage3, .. } => eprintln!("build {}", stage3.build_id()),
+    GentooEvent::Resolved { plan, .. } => eprintln!("{} packages", plan.packages.len()),
     _ => {}
 };
 Provision::new("/var/lib/machines/gentoo").run(&mut gentoo.observe(&mut sink))?;

@@ -1071,6 +1071,15 @@ consumer upgrading can skip it.
   prefix length with a leading `+` is refused. `fcage --netstack-cidr` and
   `--netstack-cidr6` refuse a subnet the stack cannot take as a usage error,
   exit 2, where a prefix the family's width allowed failed at build, exit 125.
+- **Breaking.** A Gentoo run reports its progress in the events the other
+  layers report for the same facts. `GentooEvent::Unsatisfiable` and
+  `GentooEvent::Occupied` carry `required_by` where they carried `wanted_by`.
+  The stage3 a bootstrap chose is `GentooEvent::Stage3Chosen`, and
+  `GentooEvent::Resolved` carries the install wave's plan, resolved or
+  replayed, in place of `GentooEvent::Planned`, whose byte total is the new
+  `Plan::size`. A wave reports `GentooEvent::Resolving` before it resolves, and
+  `GentooEvent::Downloading` for each package its cache does not hold. `fcage`
+  prints a Gentoo download's progress as it prints the other layers'.
 
 ### Fixed
 
