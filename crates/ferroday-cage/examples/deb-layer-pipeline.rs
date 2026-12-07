@@ -505,3 +505,127 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Invocation, String>
         network,
     }))
 }
+
+/// The command lines this file documents, held to the parser.
+///
+/// A pipeline needs a base an archive supplies, which a test does not reach,
+/// so these go as far as the configuration a command line parses to.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parses `line` as a run invocation.
+    fn parse_run(line: &[&str]) -> Config {
+        match parse(line.iter().map(OsString::from)) {
+            Ok(Invocation::Run(config)) => config,
+            Ok(_) => panic!("{line:?} is a run invocation"),
+            Err(message) => panic!("{line:?}: {message}"),
+        }
+    }
+
+    /// What `line` is refused with.
+    fn refusal(line: &[&str]) -> String {
+        match parse(line.iter().map(OsString::from)) {
+            Err(message) => message,
+            Ok(_) => panic!("{line:?} parses"),
+        }
+    }
+
+    #[test]
+    fn the_documented_invocation_parses() {
+        let config = parse_run(&[
+            "--base",
+            "./base-trixie",
+            "--cache",
+            "./deb-cache",
+            "--pool",
+            "./pool",
+            "--output",
+            "./out",
+            "--component",
+            "./libgreet-1.0",
+            "--component",
+            "./greeter-1.0",
+        ]);
+        assert_eq!(config.suite, DEFAULT_SUITE);
+        assert_eq!(config.base, Path::new("./base-trixie"));
+        assert_eq!(config.cache.as_deref(), Some(Path::new("./deb-cache")));
+        assert_eq!(config.pool, Path::new("./pool"));
+        assert_eq!(config.output, Path::new("./out"));
+        assert_eq!(config.arch, host_architecture());
+        // Built in the order given, which is the order they depend in.
+        assert_eq!(
+            config.components,
+            [Path::new("./libgreet-1.0"), Path::new("./greeter-1.0")]
+        );
+        assert!(!config.network, "a build's network is isolated by default");
+    }
+
+    #[test]
+    fn the_options_the_usage_lists_parse() {
+        let config = parse_run(&[
+            "--suite",
+            "bookworm",
+            "--base=/b",
+            "--pool=/p",
+            "--arch",
+            "arm64",
+            "--component=/c",
+            "--output=/o",
+            "--network",
+        ]);
+        assert_eq!(config.suite, "bookworm");
+        assert_eq!(config.base, Path::new("/b"));
+        assert_eq!(config.pool, Path::new("/p"));
+        assert_eq!(config.cache, None);
+        assert_eq!(config.arch, "arm64");
+        assert_eq!(config.components, [Path::new("/c")]);
+        assert_eq!(config.output, Path::new("/o"));
+        assert!(config.network);
+
+        for line in [&["--help"][..], &["-h"], &["--base", "/b", "--help"]] {
+            assert!(
+                matches!(parse(line.iter().map(OsString::from)), Ok(Invocation::Help)),
+                "{line:?}"
+            );
+        }
+        for line in [&["--version"][..], &["-V"]] {
+            assert!(
+                matches!(
+                    parse(line.iter().map(OsString::from)),
+                    Ok(Invocation::Version)
+                ),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_line_the_example_cannot_run_is_a_usage_error() {
+        for (line, said) in [
+            (&[][..], "--base DIR is required"),
+            (
+                &["--pool", "/p", "--output", "/o", "--component", "/c"],
+                "--base DIR is required",
+            ),
+            (
+                &["--base", "/b", "--output", "/o", "--component", "/c"],
+                "--pool DIR is required",
+            ),
+            (
+                &["--base", "/b", "--pool", "/p", "--component", "/c"],
+                "--output DIR is required",
+            ),
+            (
+                &["--base", "/b", "--pool", "/p", "--output", "/o"],
+                "at least one --component DIR is required",
+            ),
+            (&["--component"], "--component requires a value"),
+            (&["--no-such-flag"], "unrecognized argument --no-such-flag"),
+            // The pipeline runs its own build, and takes no command.
+            (&["--", "/bin/bash"], "unrecognized argument --"),
+        ] {
+            assert_eq!(refusal(line), said, "{line:?}");
+        }
+    }
+}

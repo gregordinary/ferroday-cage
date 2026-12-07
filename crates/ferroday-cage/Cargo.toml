@@ -313,10 +313,12 @@ required-features = ["debian"]
 # one base, stages each component's build dependencies over it as a disposable
 # overlay layer, and feeds each built package into the next through a local pool.
 # It exercises the Debian provisioner's layered build path and pool writer, so it
-# builds only when the `debian` feature is enabled.
+# builds only when the `debian` feature is enabled. Its tests hold the command
+# lines it documents to its parser, and `test` runs them.
 [[example]]
 name = "deb-layer-pipeline"
 required-features = ["debian"]
+test = true
 
 # A worked consumer: a fetch sandbox that provisions an Alpine root and runs
 # wget through the native network stack. It provisions through the tarball
