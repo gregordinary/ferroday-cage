@@ -1623,6 +1623,33 @@ one is refused, never read short.
 
 A different keyring is supplied with [`keyring`]. `build` reads and parses it, so
 a file that holds no usable key is refused there, before anything is fetched.
+The embedded keyring is parsed there too, and every release is verified against
+the keyring its repository parsed when it was built.
+
+A keyring has a shelf life. The archive signs each stable release with keys it
+adds to `debian-archive-keyring` years ahead and retires as they expire, so the
+copy this library embeds ages with the library. Each repository reports its
+keyring's horizon, per certificate, as Gentoo's layer reports its own:
+
+```rust
+use ferroday_cage::provision::debian::Debian;
+
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let debian = Debian::builder("trixie").build()?;
+for held in debian.repositories()[0].keyring_horizon().unwrap_or_default() {
+    println!(
+        "{} {} {:?}",
+        held.fingerprint,
+        if held.signs { "signs" } else { "cannot sign" },
+        held.expires,
+    );
+}
+# Ok(())
+# }
+```
+
+A repository trusted unsigned has no keyring and reports `None`. The report does
+not reduce to one date, for the reason the [Gentoo chapter](gentoo.md) gives.
 [`trust_unsigned`] accepts an unsigned `Release` for a local mirror under the
 caller's control, the equivalent of apt's `trusted=yes`. It removes the only
 authenticity check, leaving the transport to supply one. So `build` requires a

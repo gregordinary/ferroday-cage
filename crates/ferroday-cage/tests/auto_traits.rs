@@ -198,6 +198,7 @@ mod debian {
 
     use super::*;
 
+    const _: () = assert_send_sync::<debian::CertificateHorizon>();
     const _: () = assert_send_sync::<debian::DebianError>();
     const _: () = assert_send_sync::<debian::Plan>();
     const _: () = assert_send_sync::<debian::PlannedPackage>();
@@ -206,6 +207,7 @@ mod debian {
     const _: () = assert_send_sync::<debian::RepositoryBuilder>();
     const _: () = assert_send_sync::<debian::Pool>();
     const _: () = assert_send_sync::<debian::DebianEvent<'_>>();
+    const _: () = assert_send_sync::<debian::Expiry>();
     const _: () = assert_send_sync::<debian::Interpreter>();
     const _: () = assert_send_sync::<debian::ParsePriorityError>();
     const _: () = assert_send_sync::<debian::ResolvedArchive>();

@@ -17,7 +17,6 @@ use irongall::cert;
 use irongall::document;
 use irongall::keyring::Refusal;
 use irongall::packet::PacketError;
-#[cfg(feature = "gentoo")]
 use irongall::policy::Authority;
 use irongall::policy::{Policy, Reason};
 
@@ -259,7 +258,6 @@ impl Keyring {
     /// epoch itself, before any of them existed, so each reports that it
     /// cannot sign: on such a clock [`verify`](Self::verify) refuses every
     /// document.
-    #[cfg(feature = "gentoo")]
     pub(crate) fn horizon(&self) -> Vec<CertificateHorizon> {
         let policy = policy(true);
         let now = now().unwrap_or(0);
@@ -271,7 +269,6 @@ impl Keyring {
     }
 }
 
-#[cfg(feature = "gentoo")]
 impl CertificateHorizon {
     /// Reads one certificate's horizon off its authority.
     fn of(authority: &Authority<'_>) -> CertificateHorizon {
@@ -305,23 +302,22 @@ impl CertificateHorizon {
     }
 }
 
-/// What one certificate this layer trusts can still be trusted to do, and
-/// until when.
+/// What one certificate a layer trusts can still be trusted to do, and until
+/// when: Gentoo's report of its keyring and a Debian repository's of its own.
 ///
-/// The vendored keyring is a trust anchor with a shelf life, and nothing makes
-/// its certificates lapse together. Reporting per certificate rather than as a
+/// A keyring is a trust anchor with a shelf life, and nothing makes its
+/// certificates lapse together. Reporting per certificate rather than as a
 /// single earliest expiry is what keeps a keyring whose signing key is good for
 /// years from reading as nearly expired because a certificate it never meets
 /// is.
 ///
 /// There is no sound reduction of the list to one date. Every certificate
-/// reported is an equally trusted anchor and this layer accepts a signature
+/// reported is an equally trusted anchor and the layer accepts a signature
 /// from any of them, so which one the archive signs with is not recorded here,
 /// and an earliest-expiry number is pulled down by whichever short-dated
 /// certificate the set happens to hold. A caller wanting the date its own
 /// provisioning rests on reads it from the certificate that verified a document
 /// it fetched.
-#[cfg(feature = "gentoo")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CertificateHorizon {
@@ -362,7 +358,7 @@ pub struct CertificateHorizon {
     ///
     /// This is a property of the key material and not a statement about what
     /// the archive signs with. Every certificate here is an equally trusted
-    /// anchor, and this layer accepts a signature from any of them, so a `true`
+    /// anchor, and the layer accepts a signature from any of them, so a `true`
     /// says the certificate *could* produce an accepted signature rather than
     /// that anything currently rests on it. A caller wanting the date its own
     /// provisioning depends on takes it from the certificate that verified a
@@ -370,10 +366,8 @@ pub struct CertificateHorizon {
     pub signs: bool,
 }
 
-/// When a certificate's authority lapses, as
-/// [`CertificateHorizon::expires`](crate::provision::gentoo::CertificateHorizon::expires)
+/// When a certificate's authority lapses, as [`CertificateHorizon::expires`]
 /// reports it.
-#[cfg(feature = "gentoo")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Expiry {
@@ -387,7 +381,6 @@ pub enum Expiry {
     Unknown,
 }
 
-#[cfg(feature = "gentoo")]
 impl Expiry {
     /// The epoch, where the expiry is one.
     pub fn epoch(self) -> Option<i64> {
@@ -1472,8 +1465,6 @@ mod tests {
         assert!(reason.contains(&fingerprint), "{reason}");
     }
 
-    // The horizon is the Gentoo layer's report.
-    #[cfg(feature = "gentoo")]
     #[test]
     fn a_revoked_certificate_reports_its_fingerprint_alone() {
         // A certificate that grants nothing states nothing a report can rest

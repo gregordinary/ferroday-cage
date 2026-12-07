@@ -25,7 +25,7 @@ use super::bootstrap::{self, PACKAGE_KEYRING_STEM, TRUST_ANCHOR_STEM};
 use super::error::DebianError;
 use super::keyring::EMBEDDED_KEYRING;
 use crate::provision::coordinate::Nesting;
-use crate::provision::openpgp::Keyring;
+use crate::provision::openpgp::{CertificateHorizon, Keyring};
 use crate::provision::{compose_mirrors, coordinate, read_within};
 
 /// A repository's trust anchor: the keyring its signature is verified against,
@@ -204,6 +204,23 @@ impl Repository {
         self.name
             .clone()
             .unwrap_or_else(|| format!("fcage-repo-{index}"))
+    }
+
+    /// What each certificate of the keyring this repository's releases are
+    /// verified against can still be trusted to do, and until when, in the order
+    /// the keyring holds them; `None` for a repository trusted unsigned.
+    ///
+    /// A keyring is a trust anchor with a shelf life. The Debian archive signs
+    /// each stable release with keys it adds to `debian-archive-keyring` years
+    /// ahead and retires as they expire, so the keyring this library ships,
+    /// the primary's anchor where the caller names none, ages as the library
+    /// does. This is how a caller learns the anchor is ageing before a fetch
+    /// is refused. [`CertificateHorizon`] says why the list does not reduce to
+    /// one date.
+    ///
+    /// The judgement is the verification's own, as of the system clock.
+    pub fn keyring_horizon(&self) -> Option<Vec<CertificateHorizon>> {
+        self.keyring().map(Keyring::horizon)
     }
 
     /// Whether the repository is trusted without a signature.

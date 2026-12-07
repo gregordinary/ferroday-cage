@@ -59,6 +59,7 @@ mod repository;
 mod resolve;
 mod version;
 
+pub use super::openpgp::{CertificateHorizon, Expiry};
 pub use arch::{Interpreter, foreign_interpreter, host_architecture};
 pub use builder::DebianBuilder;
 pub use error::DebianError;
@@ -177,6 +178,15 @@ impl fmt::Debug for Debian {
 }
 
 impl Debian {
+    /// The repositories a resolution reads, the primary first and then each
+    /// [`repository`](DebianBuilder::repository) in the order it was added.
+    ///
+    /// The primary is the one the builder's own settings describe: its suite,
+    /// mirrors, components and keyring.
+    pub fn repositories(&self) -> &[Repository] {
+        &self.repositories
+    }
+
     /// Resolves the install plan for the configured suite, downloading and
     /// unpacking nothing.
     ///

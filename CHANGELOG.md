@@ -811,6 +811,12 @@ consumer upgrading can skip it.
   and `SeccompCompareError`, whose variants say whether the name was unknown,
   `masked-eq` lacked a mask, or another comparison was given one.
 - `CageBuilder::get_seccomp_reports` reads back the `seccomp_reports` setting.
+- `Repository::keyring_horizon` reports what each certificate of the keyring a
+  Debian repository's releases are verified against can still be trusted to
+  do, and until when, as `Gentoo::keyring_horizon` reports Gentoo's, and `None`
+  for a repository trusted unsigned. `Debian::repositories` reads a
+  provisioner's repositories back, the primary first. `CertificateHorizon` and
+  `Expiry` are re-exported from `provision::debian` as well.
 
 ### Changed
 

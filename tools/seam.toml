@@ -507,7 +507,7 @@ why = "As above."
 
 [[reach]]
 item = "scratch::Scratch::new"
-tests = 89
+tests = 90
 cost = "test"
 why = "As above."
 

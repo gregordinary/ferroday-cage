@@ -551,6 +551,19 @@ impl<'a> core::marker::Unpin for ferroday_cage::provision::debian::DebianEvent<'
 impl<'a> core::marker::UnsafeUnpin for ferroday_cage::provision::debian::DebianEvent<'a>
 impl<'a> core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::debian::DebianEvent<'a>
 impl<'a> core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::DebianEvent<'a>
+#[non_exhaustive] pub enum ferroday_cage::provision::debian::Expiry
+pub ferroday_cage::provision::debian::Expiry::At(i64)
+pub ferroday_cage::provision::debian::Expiry::Never
+pub ferroday_cage::provision::debian::Expiry::Unknown
+impl ferroday_cage::provision::debian::Expiry
+pub fn ferroday_cage::provision::debian::Expiry::epoch(self) -> core::option::Option<i64>
+impl core::marker::Freeze for ferroday_cage::provision::debian::Expiry
+impl core::marker::Send for ferroday_cage::provision::debian::Expiry
+impl core::marker::Sync for ferroday_cage::provision::debian::Expiry
+impl core::marker::Unpin for ferroday_cage::provision::debian::Expiry
+impl core::marker::UnsafeUnpin for ferroday_cage::provision::debian::Expiry
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::debian::Expiry
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::Expiry
 #[non_exhaustive] pub enum ferroday_cage::provision::debian::Priority
 pub ferroday_cage::provision::debian::Priority::Extra
 pub ferroday_cage::provision::debian::Priority::Important
@@ -593,9 +606,22 @@ impl core::marker::Unpin for ferroday_cage::provision::debian::UnheldReason
 impl core::marker::UnsafeUnpin for ferroday_cage::provision::debian::UnheldReason
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::debian::UnheldReason
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::UnheldReason
+#[non_exhaustive] pub struct ferroday_cage::provision::debian::CertificateHorizon
+pub ferroday_cage::provision::debian::CertificateHorizon::expires: ferroday_cage::provision::debian::Expiry
+pub ferroday_cage::provision::debian::CertificateHorizon::fingerprint: alloc::string::String
+pub ferroday_cage::provision::debian::CertificateHorizon::signs: bool
+pub ferroday_cage::provision::debian::CertificateHorizon::user_id: core::option::Option<alloc::string::String>
+impl core::marker::Freeze for ferroday_cage::provision::debian::CertificateHorizon
+impl core::marker::Send for ferroday_cage::provision::debian::CertificateHorizon
+impl core::marker::Sync for ferroday_cage::provision::debian::CertificateHorizon
+impl core::marker::Unpin for ferroday_cage::provision::debian::CertificateHorizon
+impl core::marker::UnsafeUnpin for ferroday_cage::provision::debian::CertificateHorizon
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::debian::CertificateHorizon
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::CertificateHorizon
 pub struct ferroday_cage::provision::debian::Debian
 impl ferroday_cage::provision::debian::Debian
 pub fn ferroday_cage::provision::debian::Debian::available(&mut self) -> core::result::Result<ferroday_cage::provision::Available, ferroday_cage::provision::debian::DebianError>
+pub fn ferroday_cage::provision::debian::Debian::repositories(&self) -> &[ferroday_cage::provision::debian::Repository]
 pub fn ferroday_cage::provision::debian::Debian::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::debian::Plan, ferroday_cage::provision::debian::DebianError>
 pub fn ferroday_cage::provision::debian::Debian::resolve_layer(&mut self) -> core::result::Result<ferroday_cage::provision::debian::Plan, ferroday_cage::provision::debian::DebianError>
 pub fn ferroday_cage::provision::debian::Debian::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
@@ -748,6 +774,7 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::
 #[non_exhaustive] pub struct ferroday_cage::provision::debian::Repository
 impl ferroday_cage::provision::debian::Repository
 pub fn ferroday_cage::provision::debian::Repository::builder(impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::debian::RepositoryBuilder
+pub fn ferroday_cage::provision::debian::Repository::keyring_horizon(&self) -> core::option::Option<alloc::vec::Vec<ferroday_cage::provision::debian::CertificateHorizon>>
 impl core::fmt::Debug for ferroday_cage::provision::debian::Repository
 pub fn ferroday_cage::provision::debian::Repository::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::Freeze for ferroday_cage::provision::debian::Repository
@@ -841,15 +868,15 @@ pub mod ferroday_cage::provision::gentoo
 pub ferroday_cage::provision::gentoo::Expiry::At(i64)
 pub ferroday_cage::provision::gentoo::Expiry::Never
 pub ferroday_cage::provision::gentoo::Expiry::Unknown
-impl ferroday_cage::provision::gentoo::Expiry
-pub fn ferroday_cage::provision::gentoo::Expiry::epoch(self) -> core::option::Option<i64>
-impl core::marker::Freeze for ferroday_cage::provision::gentoo::Expiry
-impl core::marker::Send for ferroday_cage::provision::gentoo::Expiry
-impl core::marker::Sync for ferroday_cage::provision::gentoo::Expiry
-impl core::marker::Unpin for ferroday_cage::provision::gentoo::Expiry
-impl core::marker::UnsafeUnpin for ferroday_cage::provision::gentoo::Expiry
-impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::gentoo::Expiry
-impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::gentoo::Expiry
+impl ferroday_cage::provision::debian::Expiry
+pub fn ferroday_cage::provision::debian::Expiry::epoch(self) -> core::option::Option<i64>
+impl core::marker::Freeze for ferroday_cage::provision::debian::Expiry
+impl core::marker::Send for ferroday_cage::provision::debian::Expiry
+impl core::marker::Sync for ferroday_cage::provision::debian::Expiry
+impl core::marker::Unpin for ferroday_cage::provision::debian::Expiry
+impl core::marker::UnsafeUnpin for ferroday_cage::provision::debian::Expiry
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::debian::Expiry
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::Expiry
 #[non_exhaustive] pub enum ferroday_cage::provision::gentoo::GentooError
 pub ferroday_cage::provision::gentoo::GentooError::Cancelled
 #[non_exhaustive] pub ferroday_cage::provision::gentoo::GentooError::Config
@@ -981,21 +1008,21 @@ impl core::marker::UnsafeUnpin for ferroday_cage::provision::gentoo::Catalogue
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::gentoo::Catalogue
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::gentoo::Catalogue
 #[non_exhaustive] pub struct ferroday_cage::provision::gentoo::CertificateHorizon
-pub ferroday_cage::provision::gentoo::CertificateHorizon::expires: ferroday_cage::provision::gentoo::Expiry
+pub ferroday_cage::provision::gentoo::CertificateHorizon::expires: ferroday_cage::provision::debian::Expiry
 pub ferroday_cage::provision::gentoo::CertificateHorizon::fingerprint: alloc::string::String
 pub ferroday_cage::provision::gentoo::CertificateHorizon::signs: bool
 pub ferroday_cage::provision::gentoo::CertificateHorizon::user_id: core::option::Option<alloc::string::String>
-impl core::marker::Freeze for ferroday_cage::provision::gentoo::CertificateHorizon
-impl core::marker::Send for ferroday_cage::provision::gentoo::CertificateHorizon
-impl core::marker::Sync for ferroday_cage::provision::gentoo::CertificateHorizon
-impl core::marker::Unpin for ferroday_cage::provision::gentoo::CertificateHorizon
-impl core::marker::UnsafeUnpin for ferroday_cage::provision::gentoo::CertificateHorizon
-impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::gentoo::CertificateHorizon
-impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::gentoo::CertificateHorizon
+impl core::marker::Freeze for ferroday_cage::provision::debian::CertificateHorizon
+impl core::marker::Send for ferroday_cage::provision::debian::CertificateHorizon
+impl core::marker::Sync for ferroday_cage::provision::debian::CertificateHorizon
+impl core::marker::Unpin for ferroday_cage::provision::debian::CertificateHorizon
+impl core::marker::UnsafeUnpin for ferroday_cage::provision::debian::CertificateHorizon
+impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::provision::debian::CertificateHorizon
+impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::debian::CertificateHorizon
 pub struct ferroday_cage::provision::gentoo::Gentoo
 impl ferroday_cage::provision::gentoo::Gentoo
 pub fn ferroday_cage::provision::gentoo::Gentoo::architecture(&self) -> &str
-pub fn ferroday_cage::provision::gentoo::Gentoo::keyring_horizon(&self) -> alloc::vec::Vec<ferroday_cage::provision::gentoo::CertificateHorizon>
+pub fn ferroday_cage::provision::gentoo::Gentoo::keyring_horizon(&self) -> alloc::vec::Vec<ferroday_cage::provision::debian::CertificateHorizon>
 pub fn ferroday_cage::provision::gentoo::Gentoo::packages(&mut self) -> core::result::Result<ferroday_cage::provision::gentoo::Catalogue, ferroday_cage::provision::gentoo::GentooError>
 pub fn ferroday_cage::provision::gentoo::Gentoo::resolve_packages(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::gentoo::Plan, ferroday_cage::provision::gentoo::GentooError>
 pub fn ferroday_cage::provision::gentoo::Gentoo::variants(&mut self) -> core::result::Result<ferroday_cage::provision::gentoo::Variants, ferroday_cage::provision::gentoo::GentooError>

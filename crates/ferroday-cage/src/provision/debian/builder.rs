@@ -1109,6 +1109,42 @@ mod tests {
         assert!(!debian.architecture.is_empty());
     }
 
+    /// Each repository reports the horizon of the keyring its releases are
+    /// verified against: the shipped keyring's for the default primary, the
+    /// same for a caller who names those bytes, and none for a repository
+    /// trusted unsigned.
+    #[test]
+    fn each_repository_reports_its_keyrings_horizon() {
+        let default = Debian::builder("trixie").build().unwrap();
+        let shipped = default.repositories()[0]
+            .keyring_horizon()
+            .expect("the default primary is signed");
+        assert!(!shipped.is_empty());
+        for held in &shipped {
+            assert!(
+                held.fingerprint.len() == 40
+                    && held
+                        .fingerprint
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte.is_ascii_uppercase()),
+                "{held:?}"
+            );
+        }
+
+        let scratch = Scratch::new("repository-horizon");
+        let path = scratch.join("caller.gpg");
+        std::fs::write(&path, EMBEDDED_KEYRING).unwrap();
+        let named = Debian::builder("trixie").keyring(&path).build().unwrap();
+        assert_eq!(named.repositories()[0].keyring_horizon(), Some(shipped));
+
+        let unsigned = Debian::builder("trixie")
+            .mirror("file:///srv/mirror")
+            .trust_unsigned(true)
+            .build()
+            .unwrap();
+        assert_eq!(unsigned.repositories()[0].keyring_horizon(), None);
+    }
+
     #[test]
     fn the_primary_anchor_records_whose_keyring_it_is() {
         // The finished root names the keyring package's file for the embedded
