@@ -340,7 +340,7 @@ mod tests {
         opaque.write("etc/hostname", b"recreated\n").unwrap();
         if let Err(errno) = rustix::fs::setxattr(
             opaque_dir.join("etc"),
-            crate::provision::containment::OPAQUE,
+            crate::provision::overlay::OPAQUE,
             b"y",
             rustix::fs::XattrFlags::empty(),
         ) {

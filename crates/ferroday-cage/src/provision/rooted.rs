@@ -69,6 +69,7 @@ use crate::path::{self, LeadingSlash};
 
 use super::containment;
 use super::identity::Ownership;
+use super::overlay;
 use super::reown::{Owed, reown};
 
 /// The mode an intermediate directory is left at.
@@ -134,7 +135,7 @@ impl Rooted {
     /// link in the merged view, exactly as an extraction's would. Over a base,
     /// the parents a write creates are first walked through the merged view,
     /// with the upper made to hold what the view holds along them
-    /// ([`containment::copy_up`]). `lib/apk/db/installed`, over a base whose
+    /// ([`overlay::copy_up`]). `lib/apk/db/installed`, over a base whose
     /// `lib` is `usr/lib`, then lands in the upper's `usr/lib` beside a copy
     /// of the link. A directory carried up from the base keeps what an
     /// extraction's carry keeps: the base's extended attributes, its mode, and
@@ -480,7 +481,7 @@ impl Rooted {
     /// refusal.
     fn regular_stat(&self, parent: &OwnedFd, leaf: &CString, relative: &Path) -> io::Result<Stat> {
         let stat = rustix::fs::statat(parent, leaf, AtFlags::SYMLINK_NOFOLLOW)?;
-        if containment::is_whiteout(&stat) {
+        if overlay::is_whiteout(&stat) {
             return Err(Errno::NOENT.into());
         }
         if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
@@ -611,7 +612,7 @@ impl Rooted {
     /// so a tree that is an overlay's upper shows nothing of the layers beneath
     /// it there.
     ///
-    /// [`containment::is_opaque`] is the answer; this resolves the directory as
+    /// [`overlay::is_opaque`] is the answer; this resolves the directory as
     /// every path here is resolved and asks it through a descriptor opened for
     /// reading, since an `O_PATH` one cannot be asked for an attribute. A
     /// directory is the one kind opened, so nothing here can wait on a named
@@ -619,7 +620,7 @@ impl Rooted {
     pub(crate) fn is_opaque(&self, relative: impl AsRef<Path>) -> io::Result<bool> {
         let components = components(relative.as_ref())?;
         let dir = self.open_read_dir(&components)?;
-        Ok(containment::is_opaque(dir.as_fd())?)
+        Ok(overlay::is_opaque(dir.as_fd())?)
     }
 
     /// Creates an overlay whiteout at `relative`: a character device numbered
@@ -697,10 +698,10 @@ impl Rooted {
     /// A whiteout in a tree that is an overlay's upper is an absent entry to
     /// every reader of the merged root. Opening one for reading fails with
     /// `ENXIO`, since no driver backs the device. The predicate form of
-    /// [`containment::is_whiteout`], which is the definition, for the callers
+    /// [`overlay::is_whiteout`], which is the definition, for the callers
     /// that hold a `Stat` from [`stat`](Self::stat) or [`remove_if`](Self::remove_if).
     pub(crate) fn is_whiteout(stat: &Stat) -> bool {
-        containment::is_whiteout(stat)
+        overlay::is_whiteout(stat)
     }
 
     /// Renames `from` to `to` within the tree, replacing whatever occupies the
@@ -868,7 +869,7 @@ impl Rooted {
     /// up from it.
     ///
     /// [`containment::create_dirs`] is the walk, preceded over a base by
-    /// [`containment::copy_up`]; what is here is the mode this side leaves a
+    /// [`overlay::copy_up`]; what is here is the mode this side leaves a
     /// directory at. It is recorded in `chain` with a descriptor of the
     /// directory just made, as is the ownership an entry carried up from the
     /// base is owed, for the caller to [`settle`](Self::settle) once its write
@@ -877,7 +878,7 @@ impl Rooted {
         let mut made = |made: containment::Made<'_>| {
             let mode = made.copied.map_or(DIR_MODE, |below| below.st_mode & 0o7777);
             #[cfg(feature = "tarball")]
-            let modified = made.copied.map(containment::modified);
+            let modified = made.copied.map(overlay::modified);
             #[cfg(not(feature = "tarball"))]
             let modified = None;
             chain.dirs.push(MadeDir {
@@ -889,7 +890,7 @@ impl Rooted {
         };
         #[cfg(feature = "tarball")]
         if let Some(lower) = &self.lower {
-            containment::copy_up(
+            overlay::copy_up(
                 self.fd.as_fd(),
                 lower.as_fd(),
                 components,

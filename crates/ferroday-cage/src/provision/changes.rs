@@ -29,6 +29,7 @@ use rustix::io::Errno;
 
 use super::containment;
 use super::error::ProvisionError;
+use super::overlay;
 use super::walk::{by_path, read_names};
 use super::xattr::{self, Holder};
 use crate::mechanism::bounds::LINK_BUF;
@@ -451,7 +452,7 @@ impl Reader {
         for lower in &lowers {
             refuse_records(lower.fd.as_fd(), Path::new(""), Layer::Lower(lower.layer))?;
         }
-        let opaque = containment::is_opaque(upper.as_fd())
+        let opaque = overlay::is_opaque(upper.as_fd())
             .map_err(|errno| ProvisionError::io("reading", top, errno.into()))?;
         let mut stack = vec![open_level(upper, lowers, PathBuf::new(), opaque)?];
         while let Some(at) = stack.len().checked_sub(1) {
@@ -491,7 +492,7 @@ impl Reader {
         let stat = fs::statat(&level.upper, name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|errno| ProvisionError::io("reading", &path, errno.into()))?;
         let before = lookup(&level.lowers, name, &path)?;
-        if containment::is_whiteout(&stat) {
+        if overlay::is_whiteout(&stat) {
             if let Some(before) = before {
                 self.removed(path, file_type(&before.stat));
             }
@@ -537,7 +538,7 @@ impl Reader {
         let opaque = match &dir {
             Some(dir) => {
                 level.opaque
-                    || containment::is_opaque(dir.as_fd()).map_err(|errno| {
+                    || overlay::is_opaque(dir.as_fd()).map_err(|errno| {
                         ProvisionError::io("reading", &change.path, errno.into())
                     })?
             }
@@ -685,7 +686,7 @@ fn lower_names(
                 fs::statat(&lower.fd, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
                     ProvisionError::io("reading", lower.layer.join(&entry), errno.into())
                 })?;
-            let kind = (!containment::is_whiteout(&stat)).then(|| file_type(&stat));
+            let kind = (!overlay::is_whiteout(&stat)).then(|| file_type(&stat));
             seen.insert(name, kind);
         }
     }
@@ -713,7 +714,7 @@ fn lookup(
 ) -> Result<Option<Before>, ProvisionError> {
     for (at, lower) in lowers.iter().enumerate() {
         match fs::statat(&lower.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if containment::is_whiteout(&stat) => return Ok(None),
+            Ok(stat) if overlay::is_whiteout(&stat) => return Ok(None),
             Ok(stat) => return Ok(Some(Before { stat, at })),
             Err(Errno::NOENT) => {}
             Err(errno) => {
@@ -755,7 +756,7 @@ fn descend<'a>(
             }
         };
         refuse_records(fd.as_fd(), path, Layer::Lower(lower.layer))?;
-        let opaque = containment::is_opaque(fd.as_fd())
+        let opaque = overlay::is_opaque(fd.as_fd())
             .map_err(|errno| ProvisionError::io("reading", lower.layer.join(path), errno.into()))?;
         found.push(Lower {
             fd,

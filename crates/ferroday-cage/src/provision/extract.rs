@@ -59,9 +59,10 @@ use crate::path::{self, LeadingSlash, Refused};
 use super::accounts;
 #[cfg(any(feature = "debian", feature = "alpine"))]
 use super::compress::read_fully;
-use super::containment::{self, Made, Reached};
+use super::containment::{self, Made};
 use super::error::ProvisionError;
 use super::identity::{Ownership, Translation};
+use super::overlay::{self, Reached};
 use super::reown::{Owed, reown};
 use super::rooted::Rooted;
 use super::tar::TarReader;
@@ -549,7 +550,7 @@ impl Extraction {
     /// the increment's files and nothing else, the dynamic linker among what
     /// it lost. So each entry's chain is first walked through the merged view,
     /// with the upper made to hold what the view holds along it
-    /// ([`containment::copy_up`]), and the entry lands where it would in the
+    /// ([`overlay::copy_up`]), and the entry lands where it would in the
     /// mounted overlay: at `usr/lib64` in the upper, beside the upper's copy
     /// of the base's link.
     ///
@@ -987,7 +988,7 @@ struct Parent {
 /// chain, absolute or climbing with `..`, resolves inside the root as the root
 /// itself resolves it, and nothing resolves outside. Where the tree is layered, the
 /// chain is first walked through the merged view with the root made to hold
-/// what that view holds along it ([`containment::copy_up`]), so the kernel's
+/// what that view holds along it ([`overlay::copy_up`]), so the kernel's
 /// resolution then goes where the mounted overlay would.
 ///
 /// A directory created here is a parent the archive implied but never named,
@@ -1017,7 +1018,7 @@ fn open_parent(
 }
 
 /// Makes the root hold, along `components`, what the merged view of a layered
-/// extraction shows there ([`containment::copy_up`]), recording what it carries
+/// extraction shows there ([`overlay::copy_up`]), recording what it carries
 /// up; `None` where the extraction is not layered and the root is all there is.
 fn walk_merged(
     tree: Tree<'_>,
@@ -1027,7 +1028,7 @@ fn walk_merged(
     let Some(base) = tree.lower else {
         return Ok(None);
     };
-    containment::copy_up(
+    overlay::copy_up(
         tree.root,
         base,
         components,
@@ -1054,10 +1055,7 @@ fn place_made(made: Made<'_>, dir_meta: &mut DeferredDirs) -> Result<(), Errno> 
         Some(stat) => dir_meta.carry(
             &rustix::fs::fstat(made.dir)?,
             made.path.to_vec(),
-            DirMeta::of(
-                stat.st_mode & 0o7777,
-                Some(containment::modified(stat).tv_sec),
-            ),
+            DirMeta::of(stat.st_mode & 0o7777, Some(overlay::modified(stat).tv_sec)),
         ),
         None => rustix::fs::fchmod(made.dir, Mode::from_raw_mode(IMPLIED_DIR_MODE))?,
     }
@@ -1148,7 +1146,7 @@ fn make_replacement_dir(
     if tree.lower.is_some() {
         let dir = crate::provision::containment::open_child_dir(parent, leaf, OFlags::RDONLY)
             .map_err(creating)?;
-        containment::mark_opaque(dir.as_fd()).map_err(creating)?;
+        overlay::mark_opaque(dir.as_fd()).map_err(creating)?;
     }
     Ok(())
 }
@@ -1177,7 +1175,7 @@ fn refuse_superseding_a_base_directory(
     match rustix::fs::statat(&parent.dir, leaf, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::Directory => return Ok(()),
         Ok(_) => {
-            if containment::child_is_opaque(parent.dir.as_fd(), leaf).map_err(inspecting)? {
+            if overlay::child_is_opaque(parent.dir.as_fd(), leaf).map_err(inspecting)? {
                 return Ok(());
             }
         }

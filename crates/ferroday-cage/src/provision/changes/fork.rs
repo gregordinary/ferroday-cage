@@ -12,6 +12,7 @@ use rustix::io::Errno;
 
 use super::super::ProvisionError;
 use super::super::containment;
+use super::super::overlay;
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
 use super::apply::{carries, copy_data, drop_inherited_lists, resolve, split};
@@ -264,7 +265,7 @@ impl Fork<'_> {
                 fs::symlinkat(OsStr::from_bytes(&buffer[..read]), dest, name).map_err(io)?;
             }
             // A whiteout, which the kernel lets an unprivileged process make.
-            FileType::CharacterDevice if containment::is_whiteout(&stat) => {
+            FileType::CharacterDevice if overlay::is_whiteout(&stat) => {
                 fs::mknodat(dest, name, FileType::CharacterDevice, mode, 0).map_err(io)?;
             }
             // Made owner-only, as a file is, and given its mode after its

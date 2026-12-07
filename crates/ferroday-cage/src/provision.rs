@@ -99,6 +99,7 @@ mod layer;
 // of this, so the gate names the two layers whose trust chains are OpenPGP.
 #[cfg(any(feature = "debian", feature = "gentoo"))]
 mod openpgp;
+mod overlay;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod preflight;
 mod publish;

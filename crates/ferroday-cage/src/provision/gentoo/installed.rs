@@ -992,7 +992,7 @@ pub(super) fn slot_parts(slot: &str) -> (&str, &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::provision::containment;
+    use crate::provision::overlay;
     use crate::scratch::Scratch;
 
     /// Writes a vdb entry into `root`.
@@ -1580,7 +1580,7 @@ mod tests {
         std::fs::create_dir_all(&crypt).unwrap();
         let marked = rustix::fs::setxattr(
             &crypt,
-            containment::OPAQUE,
+            overlay::OPAQUE,
             b"x",
             rustix::fs::XattrFlags::empty(),
         );
@@ -1597,7 +1597,7 @@ mod tests {
         );
         rustix::fs::setxattr(
             &crypt,
-            containment::OPAQUE,
+            overlay::OPAQUE,
             b"y",
             rustix::fs::XattrFlags::empty(),
         )
@@ -1675,7 +1675,7 @@ mod tests {
         );
         if let Err(errno) = rustix::fs::setxattr(
             &pinentry,
-            containment::OPAQUE,
+            overlay::OPAQUE,
             b"y",
             rustix::fs::XattrFlags::empty(),
         ) {

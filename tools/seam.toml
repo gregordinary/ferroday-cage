@@ -238,7 +238,7 @@ cost = "move"
 why = "The raw LZMA a `.deb` member may be compressed with."
 
 [[reach]]
-item = "provision::containment::OPAQUE"
+item = "provision::overlay::OPAQUE"
 tests = 4
 cost = "test"
 why = "The overlay attribute a test marks a lower directory opaque with."
