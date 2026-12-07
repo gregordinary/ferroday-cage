@@ -15,7 +15,6 @@ use ferroday_cage::{
     Capability, CgroupLimit, DestinationRule, ErrorChain, IdRange, Identity, IdentityMap,
     LandlockScope, Limit, RawMount, Resource, Stdio,
 };
-use serde::Deserialize as _;
 
 use super::extend_comma;
 use super::seccomp::parse_u64_literal;
@@ -380,14 +379,14 @@ pub(super) fn parse_rlimit(spec: &str) -> Result<(Resource, Limit, Limit), Strin
     let (name, values) = spec
         .split_once('=')
         .ok_or_else(|| format!("--rlimit expects RESOURCE=SOFT[:HARD], not {spec:?}"))?;
-    // Resolved through the library's own `Deserialize`, which is the same name
-    // table a profile's `[rlimit]` keys use. A resource added to the library is
-    // then spelled identically here without a change, and its rejection message
-    // lists the accepted names.
-    let resource = Resource::deserialize(serde::de::value::StrDeserializer::<
-        serde::de::value::Error,
-    >::new(name.trim()))
-    .map_err(|error| format!("--rlimit: {error}"))?;
+    // Read by the library's own `FromStr`, which takes the names a profile's
+    // `[rlimit]` keys use. A resource added to the library is then spelled
+    // identically here without a change, and its refusal lists the accepted
+    // names.
+    let resource = name
+        .trim()
+        .parse::<Resource>()
+        .map_err(|error| format!("--rlimit: {error}"))?;
     let limit = |text: &str| -> Result<Limit, String> {
         text.parse::<Limit>()
             .map_err(|_| format!("--rlimit: {text:?} is not a limit value or 'unlimited'"))
@@ -826,9 +825,9 @@ mod tests {
         );
         assert_eq!(
             refused("nonsense=1"),
-            "--rlimit: unknown variant `nonsense`, expected one of `address-space`, \
-             `core-dump`, `cpu-time`, `data`, `file-size`, `locked-memory`, `open-files`, \
-             `pending-signals`, `processes`, `stack`"
+            "--rlimit: unknown resource \"nonsense\", expected one of address-space, \
+             core-dump, cpu-time, data, file-size, locked-memory, open-files, \
+             pending-signals, processes, stack"
         );
     }
 
@@ -841,8 +840,8 @@ mod tests {
 
     #[test]
     fn rlimit_names_the_resources_it_accepts() {
-        // The list comes from the library's own `Deserialize`, so it stays
-        // correct as resources are added rather than being restated here.
+        // The list comes from the library's own `ParseResourceError`, so it
+        // stays correct as resources are added rather than being restated here.
         let error = parse_rlimit("nonsense=1").unwrap_err();
         assert!(error.contains("address-space"), "{error}");
         assert!(error.contains("stack"), "{error}");

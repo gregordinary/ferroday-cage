@@ -1008,6 +1008,9 @@ consumer upgrading can skip it.
   as a removal names its spawn. It said `waiting for the identity map to be
   applied`, which is the copy process's own step, and which it still reports
   where its own wait fails.
+- `fcage --rlimit` refuses an unknown resource as `unknown resource "NAME",
+  expected one of address-space, ...`, the library's `ParseResourceError`,
+  where it gave serde's `unknown variant` message (`ferroday-cage-cli`).
 
 ### Fixed
 
