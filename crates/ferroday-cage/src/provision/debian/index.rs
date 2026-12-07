@@ -651,10 +651,13 @@ impl Index {
         for source in sources {
             releases.insert(source.origin, (source.suite.to_string(), source.priority));
             for stanza in document::parse(source.text) {
-                for name in mentions(&stanza) {
-                    let next = mentioned.len();
-                    mentioned.entry(name).or_insert(next);
-                }
+                mentions(&stanza, |name| {
+                    // Most mentions are of a name already met, so the name is
+                    // copied only where it is not.
+                    if !mentioned.contains_key(name) {
+                        mentioned.insert(name.to_string(), mentioned.len());
+                    }
+                });
                 let Some(mut package) = Package::from_stanza(&stanza, architecture) else {
                     skipped += 1;
                     continue;
@@ -961,16 +964,16 @@ impl Index {
     }
 }
 
-/// The names one stanza mentions, in the order apt 2.8.4's cache meets them:
-/// the package's own, then each relation field's in turn, `Pre-Depends`,
-/// `Depends`, `Conflicts`, `Breaks`, `Recommends`, `Suggests`, `Replaces`,
-/// `Enhances`, then `Provides`, each left to right. `Built-Using` names a
-/// source and mentions nothing.
+/// Hands `meet` the names one stanza mentions, in the order apt 2.8.4's cache
+/// meets them: the package's own, then each relation field's in turn,
+/// `Pre-Depends`, `Depends`, `Conflicts`, `Breaks`, `Recommends`, `Suggests`,
+/// `Replaces`, `Enhances`, then `Provides`, each left to right. `Built-Using`
+/// names a source and mentions nothing.
 ///
 /// The order is apt's whatever order the stanza writes its fields in, and was
 /// measured pair by pair, as the name a provider is ranked by
 /// ([`Index::mentioned`]).
-fn mentions(stanza: &Stanza<'_>) -> Vec<String> {
+fn mentions(stanza: &Stanza<'_>, mut meet: impl FnMut(&str)) {
     const FIELDS: [&str; 9] = [
         "Pre-Depends",
         "Depends",
@@ -982,20 +985,15 @@ fn mentions(stanza: &Stanza<'_>) -> Vec<String> {
         "Enhances",
         "Provides",
     ];
-    let mut names: Vec<String> = stanza
-        .get("Package")
-        .map(|name| name.trim().to_string())
-        .into_iter()
-        .collect();
-    for value in stanza.get_each(FIELDS).into_iter().flatten() {
-        names.extend(
-            value
-                .split([',', '|'])
-                .filter_map(|text| parse_atom(text, ""))
-                .map(|atom| atom.name),
-        );
+    if let Some(name) = stanza.get("Package") {
+        meet(name.trim());
     }
-    names
+    for value in stanza.get_each(FIELDS).into_iter().flatten() {
+        value
+            .split([',', '|'])
+            .filter_map(atom_name)
+            .for_each(&mut meet);
+    }
 }
 
 /// Whether `offered` is a higher version than `held`.
@@ -1111,14 +1109,21 @@ pub(super) fn parse_clashes(
     clashes
 }
 
+/// The name one relation entry starts with, `libc6` in
+/// `libc6:arm64 (>= 2.36)`, or `None` where it starts with none.
+fn atom_name(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let end = text
+        .find(|c: char| c.is_whitespace() || matches!(c, '(' | ':' | '[' | '<'))
+        .unwrap_or(text.len());
+    (end > 0).then_some(&text[..end])
+}
+
 /// The architecture qualifier of one relation entry, `arm64` in
 /// `libc6:arm64 (>= 2.36)`, where it carries one.
 fn qualifier(text: &str) -> Option<&str> {
     let text = text.trim();
-    let after = text
-        .find(|c: char| c.is_whitespace() || matches!(c, '(' | ':' | '[' | '<'))
-        .filter(|&at| text[at..].starts_with(':'))?;
-    let rest = &text[after + 1..];
+    let rest = text[atom_name(text)?.len()..].strip_prefix(':')?;
     let end = rest
         .find(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '<'))
         .unwrap_or(rest.len());
@@ -1159,19 +1164,10 @@ fn source_name(value: &str, package: &str) -> Option<String> {
 /// constraint into a silently missing dependency; the resolver's job is to
 /// report what it cannot satisfy, not to lose the relationship.
 fn parse_atom(text: &str, native: &str) -> Option<DepAtom> {
-    let text = text.trim();
-    let name: String = text
-        .chars()
-        .take_while(|c| !c.is_whitespace() && !matches!(c, '(' | ':' | '[' | '<'))
-        .collect();
-    if name.is_empty() {
-        return None;
-    }
-    let constraint = parse_constraint(text);
     Some(DepAtom {
-        name,
+        name: atom_name(text)?.to_string(),
         qualifier: Qualifier::of(text, native),
-        constraint,
+        constraint: parse_constraint(text),
     })
 }
 

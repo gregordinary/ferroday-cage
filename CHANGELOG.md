@@ -783,6 +783,9 @@ consumer upgrading can skip it.
 
 ### Changed
 
+- Parsing a Debian archive's package indexes takes about a sixth less time: a
+  name that a package's relations mention is copied only the first time it is
+  met, rather than parsed out with its version and qualifier at every mention.
 - Extracting an archive, and laying a pre-configure overlay, copies every
   file's data through one buffer rather than one cleared for each entry. An
   uncompressed archive of some hundred and thirty thousand small files extracts

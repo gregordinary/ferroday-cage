@@ -315,6 +315,61 @@ fn relations_parse_alternatives_and_keep_constraints() {
 }
 
 #[test]
+fn a_stanza_mentions_the_names_its_relations_parse_to() {
+    let mentioned = |text: &str| -> Vec<String> {
+        let mut names = Vec::new();
+        let stanza = document::parse(text).next().expect("a stanza");
+        mentions(&stanza, |name| names.push(name.to_string()));
+        names
+    };
+    // The package's own name, then each field's in apt's order rather than the
+    // stanza's, a name mentioned twice named twice.
+    assert_eq!(
+        mentioned(
+            "Package: own\nProvides: prov (= 1)\nEnhances: enh\nReplaces: repl (<< 2)\n\
+             Suggests: sugg | own\nRecommends: rec\nBreaks: brk:any\nConflicts: conf\n\
+             Built-Using: src (= 1)\nDepends: dep (>= 1) | alt, own\nPre-Depends: pre\n"
+        ),
+        [
+            "own", "pre", "dep", "alt", "own", "conf", "brk", "rec", "sugg", "own", "repl", "enh",
+            "prov",
+        ],
+    );
+    // What ends a name, what stands around one, and what names nothing.
+    for (value, names) in [
+        ("a", &["a"][..]),
+        ("a (>= 1), b(= 2) ,c\t(<< 3)", &["a", "b", "c"]),
+        ("a:any, b:i386 (>= 1), c:", &["a", "b", "c"]),
+        ("a [amd64 !i386], b[arm64], c<!nocheck>", &["a", "b", "c"]),
+        ("a|b | c|d:any(>= 1)|e", &["a", "b", "c", "d", "e"]),
+        ("  a  , \u{a0}b\u{2003}c", &["a", "b"]),
+        ("a b, c (", &["a", "c"]),
+        ("a,\n b,\n  c\n | d", &["a", "b", "c", "d"]),
+        (",, |a||, b|", &["a", "b"]),
+        (
+            "(>= 1), :any, [amd64], <nocheck>, \u{e9}=\u{1f4a9}",
+            &["\u{e9}=\u{1f4a9}"],
+        ),
+        ("", &[]),
+    ] {
+        let stanza = format!("Depends: {value}\n");
+        assert_eq!(mentioned(&stanza), names, "{value:?}");
+        let atoms: Vec<String> = parse_relations(value, "amd64")
+            .into_iter()
+            .flatten()
+            .map(|atom| atom.name)
+            .collect();
+        assert_eq!(atoms, names, "{value:?}");
+    }
+
+    // A name's place is that of its first mention, whatever mentions it later.
+    let text = "Package: one\nDepends: two, three\n\nPackage: two\nDepends: four, one, three\n";
+    let index = Index::parse(text, "amd64");
+    let places = ["one", "two", "three", "four"].map(|name| index.mentioned(name));
+    assert_eq!(places, [0, 1, 2, 3]);
+}
+
+#[test]
 fn a_dependency_s_qualifier_is_read_against_the_native_architecture() {
     let read = |text: &str| -> Vec<(String, Qualifier)> {
         parse_relations(text, "amd64")
