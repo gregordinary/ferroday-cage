@@ -10100,12 +10100,374 @@ mod tests {
         assert_eq!(op.dirs.len(), 2, "both /a and /a/b are created");
         assert!(op.dirs.iter().all(|dir| dir.mode == 0o755));
     }
+
+    #[test]
+    fn a_process_count_limit_on_the_host_s_root_user_is_refused() {
+        // The kernel lets a process whose real user is the host's root fork
+        // past `RLIMIT_NPROC`, so a limit there would hold nothing.
+        let limited = BTreeMap::from([(Resource::Processes, (Limit::of(64), Limit::of(64)))]);
+        assert!(matches!(
+            ensure_rlimits_hold(&limited, 0),
+            Err(ConfigError::RlimitRootExempt {
+                resource: Resource::Processes
+            })
+        ));
+        assert!(ensure_rlimits_hold(&limited, 1000).is_ok());
+        // An unlimited one asks for nothing, and other limits hold for root.
+        let unlimited =
+            BTreeMap::from([(Resource::Processes, (Limit::UNLIMITED, Limit::UNLIMITED))]);
+        assert!(ensure_rlimits_hold(&unlimited, 0).is_ok());
+        let files = BTreeMap::from([(Resource::OpenFiles, (Limit::of(64), Limit::of(64)))]);
+        assert!(ensure_rlimits_hold(&files, 0).is_ok());
+    }
+
+    /// Under the host's own root, a link of the caller's can be made only
+    /// inside a filesystem the sandbox mounts, and a bind target outside one
+    /// creates nothing: its directories are not made, and one missing is
+    /// refused.
+    #[test]
+    fn the_host_root_creates_mount_targets_only_inside_the_sandbox_s_own_filesystems() {
+        let refused = Cage::builder()
+            .host_rootfs()
+            .symlink("/usr/bin/env", "/usr/local/bin/ferroday-cage-test-link")
+            .command("/bin/true")
+            .build()
+            .unwrap_err();
+        assert!(
+            matches!(
+                &refused,
+                Error::Config(ConfigError::SymlinkInHostRoot { path, .. })
+                    if path == Path::new("/usr/local/bin/ferroday-cage-test-link")
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            std::error::Error::source(&refused)
+                .and_then(std::error::Error::source)
+                .is_none(),
+            "nothing failed beneath the refusal: {refused:?}",
+        );
+
+        let cage = Cage::builder()
+            .host_rootfs()
+            .symlink("/usr/bin/env", "/tmp/links/env")
+            .bind_ro("/etc/passwd", "/home/user/passwd")
+            .bind_ro("/usr", "/usr")
+            .command("/bin/true")
+            .build()
+            .expect("targets inside the sandbox's own filesystems, or present on the host");
+        let op = |label: &str| {
+            let at = cage
+                .plan
+                .op_labels
+                .iter()
+                .position(|named| named.contains(label))
+                .expect("the op is planned");
+            &cage.plan.ops[at]
+        };
+        // The link's directory is made inside the managed /tmp.
+        let link = op("symlink at \"/tmp/links/env\"");
+        assert_eq!(link.dirs.len(), 1, "{:?}", link.dirs);
+        assert_eq!(link.dirs[0].leaf.as_bytes(), b"links");
+        // The file target is made inside the hidden /home, its directory too.
+        let file = op("/home/user/passwd");
+        assert_eq!(file.dirs.len(), 1, "{:?}", file.dirs);
+        assert_eq!(file.create_file.as_deref(), Some(c"home/user/passwd"));
+        // The host's own /usr is the target, and nothing is made for it.
+        let usr = op("\"/usr\" at \"/usr\"");
+        assert!(usr.dirs.is_empty() && usr.create_file.is_none());
+    }
+
+    #[test]
+    fn an_overlay_without_a_lower_names_what_is_missing() {
+        // "no rootfs was provided" reads as an oversight to an author who
+        // provided an overlay table and forgot its base layer.
+        let err = Cage::builder()
+            .overlay(Overlay::new().upper("/tmp/upper"))
+            .command("/bin/sh")
+            .build()
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Config(ConfigError::OverlayLowerMissing)),
+            "{err}"
+        );
+    }
+
+    /// Resolves and creates one layer directory as an overlay build does,
+    /// keeping whatever it creates.
+    fn prepare_layer(layer: OverlayLayer, path: &Path) -> Result<PathBuf, Error> {
+        let mut created = CreatedDirs::default();
+        let at = layer_path(layer, path)?;
+        created
+            .create_all(&at.parent)
+            .map_err(|err| overlay_unusable(layer, &at.parent, err))?;
+        create_layer_dir(layer, &at, &mut created)?;
+        created.keep();
+        Ok(at.path())
+    }
+
+    #[test]
+    fn an_overlay_layer_directory_is_created_fresh_and_owned() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = Scratch::new("overlay-layer-dir");
+
+        // A layer directory the library creates: made here, at the stated mode.
+        // (The umask is not set here to prove the chmod that follows the
+        // `mkdir`: it is process-global, and this suite runs its tests in
+        // parallel threads, so narrowing it would reach every directory another
+        // test created meanwhile.)
+        let fresh = scratch.join("nested/fresh");
+        let prepared = prepare_layer(OverlayLayer::Upper, &fresh).unwrap();
+        assert_eq!(prepared, std::fs::canonicalize(&fresh).unwrap());
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&fresh), OVERLAY_DIR_MODE);
+        assert_eq!(
+            mode(&scratch.join("nested")),
+            crate::provision::PRIVATE_DIR_MODE,
+            "a missing directory above the layer is made owner-only",
+        );
+
+        // Preparing it a second time adopts it: it is a directory this user
+        // owns, which is exactly what the first call left. An adopted directory
+        // keeps the mode its owner gave it — only a directory this created is
+        // chmod-ed, so a caller reusing a layer of its own does not find the
+        // mode changed underneath it.
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            prepare_layer(OverlayLayer::Upper, &fresh).unwrap(),
+            prepared
+        );
+        assert_eq!(mode(&fresh), 0o700, "an adopted layer keeps its own mode");
+
+        // A symbolic link at the path is refused rather than followed. Left
+        // followed, `upperdir=` would name the destination and every write the
+        // sandbox made would land there instead.
+        let destination = scratch.join("elsewhere");
+        std::fs::create_dir(&destination).unwrap();
+        let planted = scratch.join("planted");
+        std::os::unix::fs::symlink(&destination, &planted).unwrap();
+        let err = prepare_layer(OverlayLayer::Upper, &planted).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Config(ConfigError::OverlayDirUnowned {
+                    layer: OverlayLayer::Upper,
+                    ..
+                })
+            ),
+            "{err}"
+        );
+
+        // So is an entry that is not a directory at all.
+        let file = scratch.join("file");
+        std::fs::write(&file, b"").unwrap();
+        let err = prepare_layer(OverlayLayer::Work, &file).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Config(ConfigError::OverlayDirUnowned {
+                    layer: OverlayLayer::Work,
+                    ..
+                })
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_overlay_layer_at_the_filesystem_root_is_refused_by_its_layer() {
+        // `/` has no parent, so there is nowhere for the work directory beside
+        // the upper or for the host preflight's scratch entries — and an upper
+        // there would put the sandbox's writes over the whole host root. The
+        // refusal names the layer the path was given for.
+        let scratch = Scratch::new("overlay-layer-root");
+        let err = Cage::builder()
+            .overlay_rootfs(&*scratch, "/")
+            .command("/bin/sh")
+            .build()
+            .unwrap_err();
+        match err {
+            Error::Config(ConfigError::OverlayLayerIsRoot { layer, path }) => {
+                assert_eq!(
+                    (layer, path.as_path()),
+                    (OverlayLayer::Upper, Path::new("/"))
+                );
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+
+        let err = Cage::builder()
+            .overlay(
+                Overlay::new()
+                    .lower(&*scratch)
+                    .upper(scratch.join("upper"))
+                    .work("/"),
+            )
+            .command("/bin/sh")
+            .build()
+            .unwrap_err();
+        match err {
+            Error::Config(ConfigError::OverlayLayerIsRoot { layer, path }) => {
+                assert_eq!(
+                    (layer, path.as_path()),
+                    (OverlayLayer::Work, Path::new("/"))
+                );
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(
+            !scratch.join("upper").exists(),
+            "a refused build leaves no upper behind"
+        );
+    }
+
+    #[test]
+    fn a_build_refused_for_any_reason_leaves_no_layer_directory_behind() {
+        // The layer directories are the one thing a build creates on the host,
+        // so they are created once everything else has been accepted.
+        let scratch = Scratch::new("overlay-refused");
+        let base = scratch.join("base");
+        std::fs::create_dir(&base).unwrap();
+        let upper = scratch.join("fresh/parent/upper");
+        let err = Cage::builder()
+            .overlay_rootfs(&base, &upper)
+            .command("/bin/sh")
+            .hostname("")
+            .build()
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Config(ConfigError::HostnameInvalid { .. })),
+            "{err}"
+        );
+        assert!(!scratch.join("fresh").exists(), "nothing was created");
+
+        // A refusal inside the overlay's own preparation is made before the
+        // layers' parents are created: a stack deeper than a launch can mount.
+        let deep = (0..crate::mechanism::MAX_LOWERS)
+            .fold(Overlay::new().lower(&base), |overlay, _| {
+                overlay.lower(&base)
+            });
+        let err = Cage::builder()
+            .overlay(deep.upper(&upper))
+            .command("/bin/sh")
+            .build()
+            .unwrap_err();
+        match err {
+            Error::Config(ConfigError::OverlayTooManyLowers { count, max }) => {
+                assert_eq!((count, max), (crate::mechanism::MAX_LOWERS + 1, 160));
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(
+            !scratch.join("fresh").exists(),
+            "nothing is created for the upper"
+        );
+    }
+
+    #[test]
+    fn a_layer_refused_after_creation_is_removed_again() {
+        // A caller-named work directory on another filesystem is refused once
+        // both layer directories exist, since the device comparison needs them;
+        // the refusal takes both away again, and the parents created for them.
+        let scratch = Scratch::new("overlay-exdev");
+        let other = Path::new("/dev/shm");
+        let device = |path: &Path| rustix::fs::stat(path).map(|stat| stat.st_dev);
+        let (Ok(here), Ok(there)) = (device(&scratch), device(other)) else {
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("no second filesystem to place the work directory on");
+            return;
+        };
+        if here == there {
+            ferroday_cage_testkit::require::premise_unmet(
+                "/dev/shm shares the scratch directory's filesystem",
+            );
+            return;
+        }
+        let elsewhere = other.join(format!("fcage-exdev-{}", crate::host::unique_hex()));
+        let base = scratch.join("base");
+        std::fs::create_dir(&base).unwrap();
+        let upper = scratch.join("fresh/upper");
+        let built = Cage::builder()
+            .overlay(
+                Overlay::new()
+                    .lower(&base)
+                    .upper(&upper)
+                    .work(elsewhere.join("work")),
+            )
+            .command("/bin/sh")
+            .build();
+        let leftover = elsewhere.exists();
+        let _ = crate::provision::remove_tree(&elsewhere, &IdentityMap::Single, None);
+        match built {
+            Err(Error::Config(ConfigError::OverlayWorkOnAnotherFilesystem { work, .. })) => {
+                assert_eq!(work, elsewhere.join("work"));
+            }
+            Err(Error::Config(ConfigError::OverlayUnavailable { blocker })) => {
+                ferroday_cage_testkit::require::OVERLAY.skip(format!(
+                    "an unprivileged overlay is unavailable here: {blocker}"
+                ));
+                return;
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert!(!leftover, "the work directory and its parent are removed");
+        assert!(
+            !scratch.join("fresh").exists(),
+            "so are the upper and its parent"
+        );
+    }
+
+    #[test]
+    fn a_layer_path_holding_an_option_separator_is_frozen_as_named() {
+        // The launch hands the kernel each layer as a descriptor, so nothing
+        // the overlay's option syntax gives a meaning to, a `\`, a `:` or a
+        // `,`, is read in a layer's path.
+        let scratch = Scratch::new("overlay-separators");
+        let base = scratch.join("ba:se");
+        std::fs::create_dir(&base).unwrap();
+        let built = Cage::builder()
+            .overlay_rootfs(&base, scratch.join(r"up\x,y"))
+            .command("/bin/sh")
+            .build();
+        let cage = match built {
+            Ok(cage) => cage,
+            Err(Error::Config(ConfigError::OverlayUnavailable { blocker })) => {
+                ferroday_cage_testkit::require::OVERLAY.skip(format!(
+                    "an unprivileged overlay is unavailable here: {blocker}"
+                ));
+                return;
+            }
+            Err(err) => panic!("unexpected error: {err}"),
+        };
+        let RootPlan::Overlay { overlay, .. } = &cage.plan.root else {
+            panic!("an overlay-rooted cage plans an overlay root");
+        };
+        let canonical = std::fs::canonicalize(&*scratch).unwrap();
+        assert_eq!(overlay.lower_paths(), [canonical.join("ba:se")]);
+        assert_eq!(overlay.upper_path(), canonical.join(r"up\x,y"));
+        assert_eq!(overlay.work_path(), canonical.join(r".up\x,y.work"));
+        assert!(scratch.join(r"up\x,y").is_dir());
+    }
+
+    #[test]
+    fn overriding_the_rootfs_clears_an_overlay() {
+        // A consumer overriding an untrusted profile's rootfs must not be left
+        // with the overlay that profile configured; the last root call wins.
+        let builder = Cage::builder()
+            .overlay_rootfs("/srv/base", "/tmp/upper")
+            .rootfs("/srv/rootfs/alpine");
+        assert_eq!(builder.overlay, None);
+        assert_eq!(
+            builder.rootfs.as_deref(),
+            Some(Path::new("/srv/rootfs/alpine"))
+        );
+    }
 }
 
 #[cfg(all(test, feature = "serde"))]
 pub(crate) mod serde_tests {
     use super::*;
-    use crate::scratch::Scratch;
 
     /// Every key a rendered TOML document carries, as a sorted list of dotted
     /// paths, with an array index rendered as `[]`.
@@ -10832,26 +11194,6 @@ read-only = true
     }
 
     #[test]
-    fn a_process_count_limit_on_the_host_s_root_user_is_refused() {
-        // The kernel lets a process whose real user is the host's root fork
-        // past `RLIMIT_NPROC`, so a limit there would hold nothing.
-        let limited = BTreeMap::from([(Resource::Processes, (Limit::of(64), Limit::of(64)))]);
-        assert!(matches!(
-            ensure_rlimits_hold(&limited, 0),
-            Err(ConfigError::RlimitRootExempt {
-                resource: Resource::Processes
-            })
-        ));
-        assert!(ensure_rlimits_hold(&limited, 1000).is_ok());
-        // An unlimited one asks for nothing, and other limits hold for root.
-        let unlimited =
-            BTreeMap::from([(Resource::Processes, (Limit::UNLIMITED, Limit::UNLIMITED))]);
-        assert!(ensure_rlimits_hold(&unlimited, 0).is_ok());
-        let files = BTreeMap::from([(Resource::OpenFiles, (Limit::of(64), Limit::of(64)))]);
-        assert!(ensure_rlimits_hold(&files, 0).is_ok());
-    }
-
-    #[test]
     fn a_profile_carries_resource_limits_in_both_forms() {
         let builder: CageBuilder = toml::from_str(FULL_PROFILE).unwrap();
         assert_eq!(
@@ -11405,63 +11747,6 @@ read-only = true
         ));
     }
 
-    /// Under the host's own root, a link of the caller's can be made only
-    /// inside a filesystem the sandbox mounts, and a bind target outside one
-    /// creates nothing: its directories are not made, and one missing is
-    /// refused.
-    #[test]
-    fn the_host_root_creates_mount_targets_only_inside_the_sandbox_s_own_filesystems() {
-        let refused = Cage::builder()
-            .host_rootfs()
-            .symlink("/usr/bin/env", "/usr/local/bin/ferroday-cage-test-link")
-            .command("/bin/true")
-            .build()
-            .unwrap_err();
-        assert!(
-            matches!(
-                &refused,
-                Error::Config(ConfigError::SymlinkInHostRoot { path, .. })
-                    if path == Path::new("/usr/local/bin/ferroday-cage-test-link")
-            ),
-            "{refused:?}"
-        );
-        assert!(
-            std::error::Error::source(&refused)
-                .and_then(std::error::Error::source)
-                .is_none(),
-            "nothing failed beneath the refusal: {refused:?}",
-        );
-
-        let cage = Cage::builder()
-            .host_rootfs()
-            .symlink("/usr/bin/env", "/tmp/links/env")
-            .bind_ro("/etc/passwd", "/home/user/passwd")
-            .bind_ro("/usr", "/usr")
-            .command("/bin/true")
-            .build()
-            .expect("targets inside the sandbox's own filesystems, or present on the host");
-        let op = |label: &str| {
-            let at = cage
-                .plan
-                .op_labels
-                .iter()
-                .position(|named| named.contains(label))
-                .expect("the op is planned");
-            &cage.plan.ops[at]
-        };
-        // The link's directory is made inside the managed /tmp.
-        let link = op("symlink at \"/tmp/links/env\"");
-        assert_eq!(link.dirs.len(), 1, "{:?}", link.dirs);
-        assert_eq!(link.dirs[0].leaf.as_bytes(), b"links");
-        // The file target is made inside the hidden /home, its directory too.
-        let file = op("/home/user/passwd");
-        assert_eq!(file.dirs.len(), 1, "{:?}", file.dirs);
-        assert_eq!(file.create_file.as_deref(), Some(c"home/user/passwd"));
-        // The host's own /usr is the target, and nothing is made for it.
-        let usr = op("\"/usr\" at \"/usr\"");
-        assert!(usr.dirs.is_empty() && usr.create_file.is_none());
-    }
-
     /// A link is made before any confinement applies, and on a plain rootfs it
     /// stays on the host, so a restricted profile carries none, whatever root
     /// it names.
@@ -11534,292 +11819,6 @@ read-only = true
         // A plain root renders no empty-rootfs key at all.
         let plain = toml::to_string(&Cage::builder().rootfs("/srv")).unwrap();
         assert!(!plain.contains("empty-rootfs"), "{plain}");
-    }
-
-    #[test]
-    fn an_overlay_without_a_lower_names_what_is_missing() {
-        // "no rootfs was provided" reads as an oversight to an author who
-        // provided an overlay table and forgot its base layer.
-        let err = Cage::builder()
-            .overlay(Overlay::new().upper("/tmp/upper"))
-            .command("/bin/sh")
-            .build()
-            .unwrap_err();
-        assert!(
-            matches!(err, Error::Config(ConfigError::OverlayLowerMissing)),
-            "{err}"
-        );
-    }
-
-    /// Resolves and creates one layer directory as an overlay build does,
-    /// keeping whatever it creates.
-    fn prepare_layer(layer: OverlayLayer, path: &Path) -> Result<PathBuf, Error> {
-        let mut created = CreatedDirs::default();
-        let at = layer_path(layer, path)?;
-        created
-            .create_all(&at.parent)
-            .map_err(|err| overlay_unusable(layer, &at.parent, err))?;
-        create_layer_dir(layer, &at, &mut created)?;
-        created.keep();
-        Ok(at.path())
-    }
-
-    #[test]
-    fn an_overlay_layer_directory_is_created_fresh_and_owned() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let scratch = Scratch::new("overlay-layer-dir");
-
-        // A layer directory the library creates: made here, at the stated mode.
-        // (The umask is not set here to prove the chmod that follows the
-        // `mkdir`: it is process-global, and this suite runs its tests in
-        // parallel threads, so narrowing it would reach every directory another
-        // test created meanwhile.)
-        let fresh = scratch.join("nested/fresh");
-        let prepared = prepare_layer(OverlayLayer::Upper, &fresh).unwrap();
-        assert_eq!(prepared, std::fs::canonicalize(&fresh).unwrap());
-        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode(&fresh), OVERLAY_DIR_MODE);
-        assert_eq!(
-            mode(&scratch.join("nested")),
-            crate::provision::PRIVATE_DIR_MODE,
-            "a missing directory above the layer is made owner-only",
-        );
-
-        // Preparing it a second time adopts it: it is a directory this user
-        // owns, which is exactly what the first call left. An adopted directory
-        // keeps the mode its owner gave it — only a directory this created is
-        // chmod-ed, so a caller reusing a layer of its own does not find the
-        // mode changed underneath it.
-        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(
-            prepare_layer(OverlayLayer::Upper, &fresh).unwrap(),
-            prepared
-        );
-        assert_eq!(mode(&fresh), 0o700, "an adopted layer keeps its own mode");
-
-        // A symbolic link at the path is refused rather than followed. Left
-        // followed, `upperdir=` would name the destination and every write the
-        // sandbox made would land there instead.
-        let destination = scratch.join("elsewhere");
-        std::fs::create_dir(&destination).unwrap();
-        let planted = scratch.join("planted");
-        std::os::unix::fs::symlink(&destination, &planted).unwrap();
-        let err = prepare_layer(OverlayLayer::Upper, &planted).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::Config(ConfigError::OverlayDirUnowned {
-                    layer: OverlayLayer::Upper,
-                    ..
-                })
-            ),
-            "{err}"
-        );
-
-        // So is an entry that is not a directory at all.
-        let file = scratch.join("file");
-        std::fs::write(&file, b"").unwrap();
-        let err = prepare_layer(OverlayLayer::Work, &file).unwrap_err();
-        assert!(
-            matches!(
-                err,
-                Error::Config(ConfigError::OverlayDirUnowned {
-                    layer: OverlayLayer::Work,
-                    ..
-                })
-            ),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn an_overlay_layer_at_the_filesystem_root_is_refused_by_its_layer() {
-        // `/` has no parent, so there is nowhere for the work directory beside
-        // the upper or for the host preflight's scratch entries — and an upper
-        // there would put the sandbox's writes over the whole host root. The
-        // refusal names the layer the path was given for.
-        let scratch = Scratch::new("overlay-layer-root");
-        let err = Cage::builder()
-            .overlay_rootfs(&*scratch, "/")
-            .command("/bin/sh")
-            .build()
-            .unwrap_err();
-        match err {
-            Error::Config(ConfigError::OverlayLayerIsRoot { layer, path }) => {
-                assert_eq!(
-                    (layer, path.as_path()),
-                    (OverlayLayer::Upper, Path::new("/"))
-                );
-            }
-            other => panic!("unexpected error: {other}"),
-        }
-
-        let err = Cage::builder()
-            .overlay(
-                Overlay::new()
-                    .lower(&*scratch)
-                    .upper(scratch.join("upper"))
-                    .work("/"),
-            )
-            .command("/bin/sh")
-            .build()
-            .unwrap_err();
-        match err {
-            Error::Config(ConfigError::OverlayLayerIsRoot { layer, path }) => {
-                assert_eq!(
-                    (layer, path.as_path()),
-                    (OverlayLayer::Work, Path::new("/"))
-                );
-            }
-            other => panic!("unexpected error: {other}"),
-        }
-        assert!(
-            !scratch.join("upper").exists(),
-            "a refused build leaves no upper behind"
-        );
-    }
-
-    #[test]
-    fn a_build_refused_for_any_reason_leaves_no_layer_directory_behind() {
-        // The layer directories are the one thing a build creates on the host,
-        // so they are created once everything else has been accepted.
-        let scratch = Scratch::new("overlay-refused");
-        let base = scratch.join("base");
-        std::fs::create_dir(&base).unwrap();
-        let upper = scratch.join("fresh/parent/upper");
-        let err = Cage::builder()
-            .overlay_rootfs(&base, &upper)
-            .command("/bin/sh")
-            .hostname("")
-            .build()
-            .unwrap_err();
-        assert!(
-            matches!(err, Error::Config(ConfigError::HostnameInvalid { .. })),
-            "{err}"
-        );
-        assert!(!scratch.join("fresh").exists(), "nothing was created");
-
-        // A refusal inside the overlay's own preparation is made before the
-        // layers' parents are created: a stack deeper than a launch can mount.
-        let deep = (0..crate::mechanism::MAX_LOWERS)
-            .fold(Overlay::new().lower(&base), |overlay, _| {
-                overlay.lower(&base)
-            });
-        let err = Cage::builder()
-            .overlay(deep.upper(&upper))
-            .command("/bin/sh")
-            .build()
-            .unwrap_err();
-        match err {
-            Error::Config(ConfigError::OverlayTooManyLowers { count, max }) => {
-                assert_eq!((count, max), (crate::mechanism::MAX_LOWERS + 1, 160));
-            }
-            other => panic!("unexpected error: {other}"),
-        }
-        assert!(
-            !scratch.join("fresh").exists(),
-            "nothing is created for the upper"
-        );
-    }
-
-    #[test]
-    fn a_layer_refused_after_creation_is_removed_again() {
-        // A caller-named work directory on another filesystem is refused once
-        // both layer directories exist, since the device comparison needs them;
-        // the refusal takes both away again, and the parents created for them.
-        let scratch = Scratch::new("overlay-exdev");
-        let other = Path::new("/dev/shm");
-        let device = |path: &Path| rustix::fs::stat(path).map(|stat| stat.st_dev);
-        let (Ok(here), Ok(there)) = (device(&scratch), device(other)) else {
-            ferroday_cage_testkit::require::FILESYSTEM
-                .skip("no second filesystem to place the work directory on");
-            return;
-        };
-        if here == there {
-            ferroday_cage_testkit::require::premise_unmet(
-                "/dev/shm shares the scratch directory's filesystem",
-            );
-            return;
-        }
-        let elsewhere = other.join(format!("fcage-exdev-{}", crate::host::unique_hex()));
-        let base = scratch.join("base");
-        std::fs::create_dir(&base).unwrap();
-        let upper = scratch.join("fresh/upper");
-        let built = Cage::builder()
-            .overlay(
-                Overlay::new()
-                    .lower(&base)
-                    .upper(&upper)
-                    .work(elsewhere.join("work")),
-            )
-            .command("/bin/sh")
-            .build();
-        let leftover = elsewhere.exists();
-        let _ = crate::provision::remove_tree(&elsewhere, &IdentityMap::Single, None);
-        match built {
-            Err(Error::Config(ConfigError::OverlayWorkOnAnotherFilesystem { work, .. })) => {
-                assert_eq!(work, elsewhere.join("work"));
-            }
-            Err(Error::Config(ConfigError::OverlayUnavailable { blocker })) => {
-                ferroday_cage_testkit::require::OVERLAY.skip(format!(
-                    "an unprivileged overlay is unavailable here: {blocker}"
-                ));
-                return;
-            }
-            other => panic!("unexpected outcome: {other:?}"),
-        }
-        assert!(!leftover, "the work directory and its parent are removed");
-        assert!(
-            !scratch.join("fresh").exists(),
-            "so are the upper and its parent"
-        );
-    }
-
-    #[test]
-    fn a_layer_path_holding_an_option_separator_is_frozen_as_named() {
-        // The launch hands the kernel each layer as a descriptor, so nothing
-        // the overlay's option syntax gives a meaning to, a `\`, a `:` or a
-        // `,`, is read in a layer's path.
-        let scratch = Scratch::new("overlay-separators");
-        let base = scratch.join("ba:se");
-        std::fs::create_dir(&base).unwrap();
-        let built = Cage::builder()
-            .overlay_rootfs(&base, scratch.join(r"up\x,y"))
-            .command("/bin/sh")
-            .build();
-        let cage = match built {
-            Ok(cage) => cage,
-            Err(Error::Config(ConfigError::OverlayUnavailable { blocker })) => {
-                ferroday_cage_testkit::require::OVERLAY.skip(format!(
-                    "an unprivileged overlay is unavailable here: {blocker}"
-                ));
-                return;
-            }
-            Err(err) => panic!("unexpected error: {err}"),
-        };
-        let RootPlan::Overlay { overlay, .. } = &cage.plan.root else {
-            panic!("an overlay-rooted cage plans an overlay root");
-        };
-        let canonical = std::fs::canonicalize(&*scratch).unwrap();
-        assert_eq!(overlay.lower_paths(), [canonical.join("ba:se")]);
-        assert_eq!(overlay.upper_path(), canonical.join(r"up\x,y"));
-        assert_eq!(overlay.work_path(), canonical.join(r".up\x,y.work"));
-        assert!(scratch.join(r"up\x,y").is_dir());
-    }
-
-    #[test]
-    fn overriding_the_rootfs_clears_an_overlay() {
-        // A consumer overriding an untrusted profile's rootfs must not be left
-        // with the overlay that profile configured; the last root call wins.
-        let builder = Cage::builder()
-            .overlay_rootfs("/srv/base", "/tmp/upper")
-            .rootfs("/srv/rootfs/alpine");
-        assert_eq!(builder.overlay, None);
-        assert_eq!(
-            builder.rootfs.as_deref(),
-            Some(Path::new("/srv/rootfs/alpine"))
-        );
     }
 
     #[test]
