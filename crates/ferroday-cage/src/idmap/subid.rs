@@ -543,7 +543,8 @@ mod tests {
         // Still a map the kernel accepts, with the caller's own id at
         // inside id 0 where every map this library builds has it.
         let resolved = ResolvedMap::new(map.clone(), map);
-        crate::idmap::validate_resolved(&resolved).expect("a truncated map is still a valid one");
+        crate::idmap::checks::validate_resolved(&resolved)
+            .expect("a truncated map is still a valid one");
     }
 
     /// `newuidmap` honours an entry under the caller's name and one under
@@ -631,7 +632,7 @@ mod tests {
             ]
         );
         for map in [duplicated, straddling] {
-            crate::idmap::validate_resolved(&ResolvedMap::new(map.clone(), map))
+            crate::idmap::checks::validate_resolved(&ResolvedMap::new(map.clone(), map))
                 .expect("a composed map never overlaps itself");
         }
     }

@@ -68,8 +68,9 @@ pub(crate) fn reflect_inside(ranges: &[IdRange]) -> Vec<IdRange> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::idmap::checks::validate_resolved;
     use crate::idmap::fixture::range;
-    use crate::idmap::{MAX_EXTENTS, ResolvedMap, validate_resolved};
+    use crate::idmap::{MAX_EXTENTS, ResolvedMap};
 
     #[test]
     fn format_map_emits_one_line_per_extent() {
