@@ -11,13 +11,13 @@
 use crate::number;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::io::{self, Read as _};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use super::digests::{Digests, RECORDED};
 use super::error::DebianError;
 use crate::provision::digest::Algorithm;
-use crate::provision::{cache, document, lock_exclusive, now_epoch, write_atomically};
+use crate::provision::{cache, document, lock_exclusive, now_epoch, read_within, write_atomically};
 
 /// Why a release cannot be used: it is malformed, expired, or does not offer
 /// what was asked.
@@ -472,7 +472,7 @@ const NEWEST_PREFIX: &str = ".fcage-release.";
 /// The name of the lock beside the records.
 const NEWEST_LOCK: &str = ".fcage-release.lock";
 
-/// The most of a record read: three short fields.
+/// The most of a record read, past which it is refused: three short fields.
 const NEWEST_MAX_BYTES: u64 = 4096;
 
 impl Newest {
@@ -565,10 +565,19 @@ impl Newest {
             }
             Err(err) => return Err(unreadable(err)),
         };
-        let mut text = String::new();
-        file.take(NEWEST_MAX_BYTES)
-            .read_to_string(&mut text)
-            .map_err(unreadable)?;
+        let held = read_within(file, NEWEST_MAX_BYTES)
+            .map_err(unreadable)?
+            .ok_or_else(|| {
+                unreadable(io::Error::new(
+                    io::ErrorKind::FileTooLarge,
+                    format!(
+                        "it holds more than the {NEWEST_MAX_BYTES} bytes a record is read to; \
+                         remove it to record the next release afresh"
+                    ),
+                ))
+            })?;
+        // A record that is not text is refused as one of another mirror is.
+        let text = String::from_utf8(held).unwrap_or_default();
         let stanza = document::parse(&text).next();
         let field = |name: &str| {
             stanza
@@ -926,6 +935,28 @@ mod tests {
         mode(0o644);
         std::fs::write(&newest.path, b"Mirror: elsewhere\n").unwrap();
         refused("Sat, 31 May 2025 10:00:00 UTC");
+
+        // A record is read whole up to the bound, and refused past it, or where
+        // it is not text, with what to do about it, rather than cut or misread.
+        let bound = usize::try_from(NEWEST_MAX_BYTES).unwrap();
+        let padded = |length| {
+            let mut padded = held.clone();
+            padded.resize(length, b'\n');
+            padded
+        };
+        std::fs::write(&newest.path, padded(bound)).unwrap();
+        newest
+            .hold(&date("Sat, 31 May 2025 10:00:00 UTC"), "at the bound")
+            .unwrap();
+        std::fs::write(&newest.path, padded(bound + 1)).unwrap();
+        let err = refused("Sat, 31 May 2025 10:00:00 UTC");
+        assert_eq!(err.kind(), io::ErrorKind::FileTooLarge, "{err}");
+        assert!(err.to_string().contains("remove it"), "{err}");
+        let mut binary = held.clone();
+        binary.push(0xff);
+        std::fs::write(&newest.path, binary).unwrap();
+        let err = refused("Sat, 31 May 2025 10:00:00 UTC");
+        assert!(err.to_string().contains("remove it"), "{err}");
 
         // Removed, as the refusals say, the next release is recorded, at a mode
         // no other user can write.

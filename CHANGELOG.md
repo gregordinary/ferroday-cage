@@ -1025,6 +1025,11 @@ consumer upgrading can skip it.
   (`ferroday-cage-cli`).
 - `GentooBuilder`'s `Debug` output ends its field list without `..`, as it
   withholds no field.
+- A Debian run refuses a record of the newest release in its cache that holds
+  more than 4 KiB, or that is not UTF-8, with `DebianError::Io` naming the
+  record and saying to remove it, as it refuses a record of another mirror. It
+  read the first 4 KiB of a longer one, and refused one that was not UTF-8
+  without saying what to do about it.
 
 ### Fixed
 
