@@ -58,16 +58,6 @@ const PRIVATE: [(IpAddr, u8); 5] = [
     (IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)), 7),
 ];
 
-/// Whether `address` is in one of the [`PRIVATE`] ranges, as itself or as the
-/// IPv4 address it reaches through NAT64.
-fn is_private(address: IpAddr) -> bool {
-    let embedded = prefix::translated(address);
-    PRIVATE.iter().any(|&(network, prefix_len)| {
-        prefix::contains(network, prefix_len, address)
-            || embedded.is_some_and(|embedded| prefix::contains(network, prefix_len, embedded))
-    })
-}
-
 impl Policy {
     /// Whether any rule, allow or deny, is a name rule.
     pub(super) fn has_names(&self) -> bool {
@@ -207,10 +197,7 @@ impl Policy {
             let rule = rule.clone();
             let refusal = if transport == Transport::Udp {
                 FlowRefusal::NameOverUdp { rule }
-            } else if is_private(address)
-                || prefix::holds(&self.own, address)
-                || embedded.is_some_and(|embedded| prefix::holds(&self.own, embedded))
-            {
+            } else if prefix::holds(&PRIVATE, address) || prefix::holds(&self.own, address) {
                 FlowRefusal::PrivateBehindName { rule }
             } else {
                 return (Ok(FlowAdmission::Allowed { rule }), Some(name));

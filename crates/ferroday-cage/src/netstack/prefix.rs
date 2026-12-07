@@ -89,11 +89,18 @@ pub(super) fn translated(address: IpAddr) -> Option<IpAddr> {
     }
 }
 
-/// Whether `address` is on one of `networks`.
+/// Whether `address` is on one of `networks`, as itself or as the IPv4 address
+/// it reaches through NAT64's well-known prefix ([`translated`]).
+///
+/// The fold is here rather than with each caller. A translator carries a flow
+/// to the embedded address, so a network that holds an IPv4 address holds its
+/// translated spelling too, and a caller asking this cannot leave that out.
 pub(super) fn holds(networks: &[(IpAddr, u8)], address: IpAddr) -> bool {
-    networks
-        .iter()
-        .any(|&(network, prefix_len)| contains(network, prefix_len, address))
+    let embedded = translated(address);
+    networks.iter().any(|&(network, prefix_len)| {
+        contains(network, prefix_len, address)
+            || embedded.is_some_and(|embedded| contains(network, prefix_len, embedded))
+    })
 }
 
 #[cfg(test)]
