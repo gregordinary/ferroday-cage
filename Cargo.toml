@@ -14,6 +14,19 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/gregordinary/ferroday-cage"
 homepage = "https://gregordinary.github.io/ferroday-cage/"
 
+# What a release build of `fcage` is made with. Measured on x86_64, it takes a
+# third off the binary and leaves a launch and an extraction as quick. Stripping
+# the symbols is most of that, and costs a panic's backtrace its function names;
+# a build that wants them sets CARGO_PROFILE_RELEASE_STRIP=none. Panics unwind: a
+# forked child ends itself as one unwinds, which an abort does not let it do.
+#
+# The profile is the workspace's, so it makes what is built from a checkout. A
+# published crate is built with the profile of whoever builds it.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+strip = "symbols"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"

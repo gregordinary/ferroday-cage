@@ -1472,6 +1472,11 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- A release build from a checkout is made with one codegen unit, link-time
+  optimization across crates, and no symbols, which takes a third off `fcage`. A
+  panic's backtrace then names no function, unless the build sets
+  `CARGO_PROFILE_RELEASE_STRIP=none`. A published crate is built with the profile
+  of whoever builds it, as before.
 - Fuzz targets read a tar archive as an extraction does, an access control
   list as an attribute's value and as a `SCHILY.acl.*` record's text, and a
   Gentoo dependency class, each holding its reader to an invariant beyond not
