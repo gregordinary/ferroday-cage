@@ -310,6 +310,21 @@ struct Config {
     command: Vec<OsString>,
 }
 
+impl Config {
+    /// What the run asks of its sandbox beyond the working tree.
+    fn posture(&self) -> Posture<'_> {
+        Posture {
+            empty_root: self.empty_root,
+            expose: &self.expose,
+            overlay: self.overlay.as_deref(),
+            hide: &self.hide,
+            read_only: &self.read_only,
+            relax: &self.relax,
+            env: &self.env,
+        }
+    }
+}
+
 /// Why a run did not reach the command's outcome.
 enum Failure {
     /// The library's error, which carries the code a launcher reports.
@@ -850,7 +865,7 @@ fn launch(
         None
     };
     let cage = posture(
-        config,
+        &config.posture(),
         worktree,
         session,
         cgroup.as_deref(),
@@ -898,29 +913,52 @@ fn launch(
     })
 }
 
+/// What a run asks of its sandbox beyond the working tree it runs over: what
+/// the command sees of the host, what it may do, and what it is given.
+struct Posture<'a> {
+    /// A root composed from the host's `/usr` and `/etc` alone, rather than
+    /// the host's whole tree.
+    empty_root: bool,
+    /// Paths of the host bound read-only at their own paths.
+    expose: &'a [PathBuf],
+    /// The directory the command's writes land in, where the working tree is
+    /// overlaid rather than bound.
+    overlay: Option<&'a Path>,
+    /// Paths hidden, so they read empty and cannot be written, beside the
+    /// default ones; a relative one is in the working tree.
+    hide: &'a [PathBuf],
+    /// Paths made read-only; a relative one is in the working tree.
+    read_only: &'a [PathBuf],
+    /// Syscalls whose entries the curated seccomp roster leaves out, so the
+    /// command may make them.
+    relax: &'a [i64],
+    /// Variables set in the command's environment.
+    env: &'a [(OsString, OsString)],
+}
+
 /// The sandbox a tool command runs in, short of the command itself, with its
 /// limits on the whole tree in a cgroup beneath `cgroup` where one is given,
 /// and its `resolv.conf` naming the nameserver of `stack` where one is attached.
 fn posture(
-    config: &Config,
+    wanted: &Posture<'_>,
     worktree: &Path,
     session: Option<&git::Session>,
     cgroup: Option<&Path>,
     resolve_unix: bool,
     stack: Option<&NetStack>,
 ) -> CageBuilder {
-    let mut builder = if config.empty_root {
+    let mut builder = if wanted.empty_root {
         host_userland()
     } else {
         Cage::builder().host_rootfs()
     };
-    for path in &config.expose {
+    for path in wanted.expose {
         builder = builder.bind_ro(path, path);
     }
     // The caller's tree, or an isolated session's checkout of it, at the
     // working tree's path.
     let tree = session.map_or(worktree, git::Session::tree);
-    builder = match &config.overlay {
+    builder = match wanted.overlay {
         Some(upper) => builder.overlay_at(worktree, Overlay::new().lower(tree).upper(upper)),
         None => builder.bind(tree, worktree),
     }
@@ -929,10 +967,10 @@ fn posture(
         builder = session.mount(builder);
     }
     // In order: each hide and read-only path lands on the working tree's bind.
-    for path in defaults(worktree, HIDDEN).chain(within(worktree, &config.hide)) {
+    for path in defaults(worktree, HIDDEN).chain(within(worktree, wanted.hide)) {
         builder = builder.hide(path);
     }
-    for path in within(worktree, &config.read_only) {
+    for path in within(worktree, wanted.read_only) {
         builder = builder.read_only(path);
     }
 
@@ -940,7 +978,7 @@ fn posture(
         .present_as(PresentedIdentity::Own)
         .network(Network::Isolated)
         .seccomp(SeccompPolicy::Rules(
-            config
+            wanted
                 .relax
                 .iter()
                 .fold(SeccompRules::curated(), |rules, &syscall| {
@@ -963,7 +1001,7 @@ fn posture(
         // The base environment gives a command that is not root inside no HOME,
         // and the caller's own is hidden.
         .env("HOME", HOME)
-        .envs(config.env.iter().map(|(name, value)| (name, value)));
+        .envs(wanted.env.iter().map(|(name, value)| (name, value)));
 
     if let Some(stack) = stack {
         // The name rules admit the addresses the stack's nameserver resolved,
@@ -1575,7 +1613,7 @@ mod tests {
                 let mut config = parse_run(&["git", "status"]);
                 config.empty_root = empty_root;
                 let built = posture(
-                    &config,
+                    &config.posture(),
                     &tree,
                     None,
                     cgroup,
@@ -1606,7 +1644,7 @@ mod tests {
         let tree = worktree("registries");
         let config = parse_run(&["--registries", "cargo", "fetch"]);
         let built = posture(
-            &config,
+            &config.posture(),
             &tree,
             None,
             None,
@@ -1677,7 +1715,7 @@ mod tests {
                 None => from_profile,
             };
             let example = posture(
-                &parse_run(&["git"]),
+                &parse_run(&["git"]).posture(),
                 &tree,
                 Some(&session),
                 cgroup,
