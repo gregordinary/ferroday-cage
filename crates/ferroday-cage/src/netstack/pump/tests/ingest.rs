@@ -113,30 +113,8 @@ fn a_datagram_from_another_source_opens_no_flow_whatever_carries_it() {
 /// A neighbor solicitation from the guest for `target`, sent to its
 /// solicited-node group with the hop limit neighbor discovery requires.
 fn solicit(target: StdIpv6Addr) -> Vec<u8> {
-    let guest: StdIpv6Addr = "fd00::15".parse().unwrap();
-    let [.., a, b, c] = target.octets();
-    let group = StdIpv6Addr::new(
-        0xff02,
-        0,
-        0,
-        0,
-        0,
-        1,
-        0xff00 | u16::from(a),
-        u16::from_be_bytes([b, c]),
-    );
-    let message = Icmpv6Repr::Ndisc(NdiscRepr::NeighborSolicit {
-        target_addr: target,
-        lladdr: Some(EthernetAddress(GUEST_MAC).into()),
-    });
-    let mut icmp = vec![0u8; message.buffer_len()];
-    message.emit(
-        &guest,
-        &group,
-        &mut Icmpv6Packet::new_unchecked(&mut icmp),
-        &ChecksumCapabilities::default(),
-    );
-    ipv6(guest, group, IpProtocol::Icmpv6, 255, false, &icmp)
+    let (message, group) = solicitation(target);
+    icmpv6(group, &message, false)
 }
 
 /// Whether the stack advertises `target` to the guest within `within`.

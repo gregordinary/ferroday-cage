@@ -24,16 +24,17 @@ use crate::poll::Stop;
 // there is testable without a tap device or a sandbox.
 
 use rustix::net::{AddressFamily, SocketType};
-use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::wire::{
-    ArpOperation, ArpPacket, ArpRepr, EthernetFrame, EthernetProtocol, Icmpv6Message, Icmpv6Packet,
-    Icmpv6Repr, IpProtocol, Ipv4Packet, Ipv6Packet, NdiscRepr, TcpControl, TcpPacket, UdpPacket,
+    ArpOperation, EthernetFrame, EthernetProtocol, Icmpv6Message, Icmpv6Packet, IpProtocol,
+    Ipv4Packet, Ipv6Packet, TcpControl, TcpPacket, UdpPacket,
 };
 use std::net::{Ipv6Addr as StdIpv6Addr, SocketAddr as StdSocketAddr, TcpListener, UdpSocket};
 
 use super::super::builder::fixture::ruled;
-use super::super::frames::{GUEST, GUEST_WINDOW, datagram, ethernet, ipv4, ipv6, segment};
-use super::super::plan::{GUEST_MAC, Publication};
+use super::super::frames::{
+    GUEST, GUEST_WINDOW, arp, datagram, icmpv6, ipv4, ipv6, segment, solicitation,
+};
+use super::super::plan::Publication;
 use super::super::policy::Hold;
 use super::super::{PumpExit, listen};
 use super::sniff::classify;
@@ -349,16 +350,7 @@ fn sent_to_guest(guest: &OwnedFd) -> Vec<Sent> {
 /// is how the stack learns the guest's own: a guest resolves its gateway
 /// before it sends anything through it.
 fn resolve_gateway() -> Vec<u8> {
-    let repr = ArpRepr::EthernetIpv4 {
-        operation: ArpOperation::Request,
-        source_hardware_addr: EthernetAddress(GUEST_MAC),
-        source_protocol_addr: GUEST,
-        target_hardware_addr: EthernetAddress([0; 6]),
-        target_protocol_addr: GATEWAY,
-    };
-    let mut packet = vec![0u8; repr.buffer_len()];
-    repr.emit(&mut ArpPacket::new_unchecked(&mut packet));
-    ethernet(EthernetProtocol::Arp, &packet)
+    arp(ArpOperation::Request, GATEWAY)
 }
 
 /// Hands `frame` to the engine as ingestion does: classified first, so a

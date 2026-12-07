@@ -6,9 +6,10 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::wire::{
-    EthernetAddress, EthernetFrame, EthernetProtocol, EthernetRepr, IpEndpoint, IpProtocol,
-    Ipv4Packet, Ipv4Repr, Ipv6Packet, Ipv6Repr, TcpControl, TcpPacket, TcpRepr, TcpSeqNumber,
-    UdpPacket, UdpRepr,
+    ArpOperation, ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol,
+    EthernetRepr, Icmpv6Packet, Icmpv6Repr, IpEndpoint, IpProtocol, Ipv4Packet, Ipv4Repr,
+    Ipv6Packet, Ipv6Repr, NdiscRepr, TcpControl, TcpPacket, TcpRepr, TcpSeqNumber, UdpPacket,
+    UdpRepr,
 };
 
 use super::plan::{GATEWAY_MAC, GUEST_MAC};
@@ -16,12 +17,15 @@ use super::plan::{GATEWAY_MAC, GUEST_MAC};
 /// The guest's own IPv4 address under the default plan.
 pub(super) const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
 
+/// The guest's own IPv6 address under the default plan.
+const GUEST_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x15);
+
 /// The window the guest advertises: small, so a transfer toward it stops
 /// well short of the stack's transmit buffer.
 pub(super) const GUEST_WINDOW: u16 = 4096;
 
 /// Wraps an IP packet in the Ethernet frame the guest would send it in.
-pub(super) fn ethernet(protocol: EthernetProtocol, packet: &[u8]) -> Vec<u8> {
+fn ethernet(protocol: EthernetProtocol, packet: &[u8]) -> Vec<u8> {
     let repr = EthernetRepr {
         src_addr: EthernetAddress(GUEST_MAC),
         dst_addr: EthernetAddress(GATEWAY_MAC),
@@ -142,4 +146,54 @@ pub(super) fn segment(
         &ChecksumCapabilities::default(),
     );
     segment
+}
+
+/// An ICMPv6 message from the guest to `dst`, checksummed, at the hop limit
+/// neighbor discovery requires, and behind a hop-by-hop options header when
+/// `hop_by_hop` is set.
+pub(super) fn icmpv6(dst: Ipv6Addr, message: &Icmpv6Repr<'_>, hop_by_hop: bool) -> Vec<u8> {
+    let mut icmp = vec![0u8; message.buffer_len()];
+    message.emit(
+        &GUEST_V6,
+        &dst,
+        &mut Icmpv6Packet::new_unchecked(&mut icmp),
+        &ChecksumCapabilities::default(),
+    );
+    ipv6(GUEST_V6, dst, IpProtocol::Icmpv6, 255, hop_by_hop, &icmp)
+}
+
+/// A neighbor solicitation from the guest for `target`, for [`icmpv6`], and
+/// the solicited-node group it goes to.
+pub(super) fn solicitation(target: Ipv6Addr) -> (Icmpv6Repr<'static>, Ipv6Addr) {
+    let [.., a, b, c] = target.octets();
+    let group = Ipv6Addr::new(
+        0xff02,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0xff00 | u16::from(a),
+        u16::from_be_bytes([b, c]),
+    );
+    let message = Icmpv6Repr::Ndisc(NdiscRepr::NeighborSolicit {
+        target_addr: target,
+        lladdr: Some(EthernetAddress(GUEST_MAC).into()),
+    });
+    (message, group)
+}
+
+/// An ARP packet of `operation` from the guest, naming `target` as the
+/// address whose hardware address it is about.
+pub(super) fn arp(operation: ArpOperation, target: Ipv4Addr) -> Vec<u8> {
+    let repr = ArpRepr::EthernetIpv4 {
+        operation,
+        source_hardware_addr: EthernetAddress(GUEST_MAC),
+        source_protocol_addr: GUEST,
+        target_hardware_addr: EthernetAddress([0; 6]),
+        target_protocol_addr: target,
+    };
+    let mut packet = vec![0u8; repr.buffer_len()];
+    repr.emit(&mut ArpPacket::new_unchecked(&mut packet));
+    ethernet(EthernetProtocol::Arp, &packet)
 }
