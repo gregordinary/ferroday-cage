@@ -1120,6 +1120,12 @@ consumer upgrading can skip it.
   stage3 a layered build never downloads.
 - Applying the removal of a directory with more subdirectories than the caller's
   descriptor limit failed with `EMFILE`.
+- A change set lists a named pipe, a socket or a device that became another of
+  them, as `ChangeKind::Replaced` with `EntryKind::Other` on both sides, and a
+  device whose number changed, as modified in content. Both were left out. An
+  apply writes none of the three, and leaves what the target holds where a run
+  put one: it removed the entry the run had replaced, and reported the path as
+  skipped.
 
 ### Internal
 

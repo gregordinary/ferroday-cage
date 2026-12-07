@@ -20,7 +20,7 @@ use super::super::ProvisionError;
 use super::super::containment;
 use super::super::copyin::read_names;
 use super::super::xattr::{self, Holder};
-use super::{Change, ChangeKind, ChangeSet, EntryKind};
+use super::{Change, ChangeKind, ChangeSet, EntryKind, file_type};
 use crate::mechanism::delete_tree;
 use crate::path::is_ordinary_component;
 
@@ -400,7 +400,8 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// access control lists, without those the host assigns, and no list that a
 /// default list in the target would give a new entry. Owners and times are not
 /// carried: what is written is the caller's, written now. A named pipe, a
-/// socket or a device is not written, and the report lists it as skipped.
+/// socket or a device is not written, and the report lists it as skipped: what
+/// the target holds where the run left one stays as it is.
 /// Names that share an inode in the upper are linked in the target where each
 /// is applied. A modified file is replaced by a new one, so another name the
 /// target gave the old one keeps the old content.
@@ -621,7 +622,7 @@ impl ApplyReport {
     }
 
     /// The paths of chosen changes not written: a named pipe, a socket, or a
-    /// device the run made.
+    /// device the run made. What the target held at each is still there.
     pub fn skipped(&self) -> &[PathBuf] {
         &self.skipped
     }
@@ -843,14 +844,11 @@ impl Plan<'_> {
             (ChangeKind::Added, None) => None,
             (ChangeKind::Added, Some(_)) => Some(ApplyRefusalReason::Occupied),
             (_, None) => Some(ApplyRefusalReason::Missing),
-            (_, Some(stat)) if Some(EntryKind::of(&stat)) != change.before() => {
+            (_, Some(stat)) if Some(file_type(&stat)) != change.before => {
                 Some(ApplyRefusalReason::Missing)
             }
             (_, Some(stat)) if changed_at(&stat) >= self.fence => Some(ApplyRefusalReason::Changed),
-            (kind, Some(stat))
-                if removes(kind)
-                    && FileType::from_raw_mode(stat.st_mode) == FileType::Directory =>
-            {
+            (kind, Some(stat)) if removes(kind) && file_type(&stat) == FileType::Directory => {
                 self.beneath(dir.as_fd(), &leaf, change.path(), &named)?
             }
             _ => None,
@@ -869,9 +867,7 @@ impl Plan<'_> {
     /// nothing, since an overlay whose layers lie on several filesystems gives
     /// a file that of its layer.
     fn is_elsewhere(&self, dir: BorrowedFd<'_>, name: &CStr, stat: &Stat) -> Result<bool, Errno> {
-        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory
-            && stat.st_dev != self.target_dev
-        {
+        if file_type(stat) == FileType::Directory && stat.st_dev != self.target_dev {
             return Ok(true);
         }
         Ok(match (mount_id(dir, name)?, self.target_mount) {
@@ -939,7 +935,7 @@ impl Plan<'_> {
             if changed_at(&stat) >= self.fence {
                 return Ok(Some(ApplyRefusalReason::Changed));
             }
-            if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            if file_type(&stat) == FileType::Directory {
                 let child =
                     containment::open_child_dir(&at.dir, &name, OFlags::RDONLY).map_err(io)?;
                 let next = level(child, entry)?;
@@ -1089,12 +1085,13 @@ impl Plan<'_> {
         let failed = |change: &Change, err: io::Error| (change.path().to_path_buf(), err);
 
         // What the changes take away, deepest first, so nothing is removed
-        // from beneath a directory already gone.
+        // from beneath a directory already gone. What is replaced by an entry
+        // that is not written stays.
         for change in self
             .chosen
             .iter()
             .rev()
-            .filter(|change| removes(change.kind()))
+            .filter(|change| removes(change.kind()) && change.now() != Some(EntryKind::Other))
         {
             let (parent, leaf) =
                 split(change.path()).map_err(|errno| failed(change, errno.into()))?;
@@ -1225,7 +1222,7 @@ impl Plan<'_> {
             Err(Errno::NOENT) => return Err(missing()),
             Err(errno) => return Err(errno.into()),
         };
-        if Some(EntryKind::of(&stat)) != change.before() {
+        if Some(file_type(&stat)) != change.before {
             return Err(missing());
         }
         if self.is_elsewhere(dir, leaf, &stat)? {
@@ -2166,6 +2163,84 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(names(&lower), ["a-first", "locked"]);
+    }
+
+    /// What a run replaced by an entry an apply does not write stays in the
+    /// target, and the report lists it as skipped.
+    #[test]
+    fn what_is_replaced_by_an_entry_not_written_stays() {
+        let (_scratch, overlay, lower, upper) = layers("apply-replaced-by-special");
+        write(lower.join("file"), "lower\n");
+        write(lower.join("dir/f"), "lower\n");
+        let special = |path: PathBuf, kind: FileType| {
+            fs::mknodat(fs::CWD, path, kind, Mode::from_raw_mode(0o600), 0).unwrap();
+        };
+        special(lower.join("pipe"), FileType::Fifo);
+        special(upper.join("file"), FileType::Fifo);
+        special(upper.join("dir"), FileType::Socket);
+        special(upper.join("pipe"), FileType::Socket);
+
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let report = changes.apply(&lower).since(later()).run().unwrap();
+        assert_eq!(report.skipped(), ["dir", "file", "pipe"].map(Path::new));
+        assert!(report.applied().is_empty(), "{:?}", report.applied());
+        assert_eq!(
+            std::fs::read_to_string(lower.join("file")).unwrap(),
+            "lower\n"
+        );
+        assert_eq!(names(&lower.join("dir")), ["f"]);
+        let held = fs::lstat(lower.join("pipe")).unwrap();
+        assert_eq!(file_type(&held), FileType::Fifo);
+
+        // A target holding another special file there than the lowers did is
+        // not what the change replaces.
+        std::fs::remove_file(lower.join("pipe")).unwrap();
+        special(lower.join("pipe"), FileType::Socket);
+        let refusals = changes
+            .apply(&lower)
+            .since(later())
+            .filter(|change| change.path() == Path::new("pipe"))
+            .check()
+            .unwrap();
+        assert_eq!(refusals.len(), 1);
+        assert_eq!(refusals[0].reason(), &ApplyRefusalReason::Missing);
+    }
+
+    /// A device of another number is another device: its content differs. The
+    /// rerun binds two of the host's over files of the layers, since making one
+    /// takes a privilege no namespace gives.
+    #[test]
+    fn a_device_of_another_number_is_a_change() {
+        with_mounts("a_device_of_another_number_is_a_change", |dir| {
+            let (overlay, lower, upper) = layers_in(dir);
+            for (name, theirs, ours) in [
+                ("same", "/dev/null", "/dev/null"),
+                ("other", "/dev/zero", "/dev/null"),
+            ] {
+                for (layer, device) in [(&lower, theirs), (&upper, ours)] {
+                    write(layer.join(name), "");
+                    rustix::mount::mount_bind(device, layer.join(name)).unwrap();
+                }
+            }
+            let changes = ChangeSet::read(&overlay).unwrap();
+            let listed: Vec<_> = changes
+                .changes()
+                .iter()
+                .map(|change| {
+                    (
+                        change.path(),
+                        change.kind(),
+                        change.content_differs(),
+                        change.mode_differs(),
+                        change.owner_differs(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                listed,
+                [(Path::new("other"), ChangeKind::Modified, true, false, false)]
+            );
+        });
     }
 
     /// Set, in a rerun under a lowered descriptor limit, to the scratch

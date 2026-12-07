@@ -1019,7 +1019,7 @@ An added path is one no lower holds. A modified path holds an entry of the
 type the lowers held, and the change names whether its content, mode, owner or
 extended attributes differ. A removed path is one the run deleted, and a
 removed directory is one change. A replaced path changed type, such as a file
-that became a directory.
+that became a directory, or a named pipe that became a socket.
 
 The list holds only what the merged view shows differently from the lowers. A
 directory the overlay copied up for a change beneath it is not a change. Nor is
@@ -1078,7 +1078,9 @@ what was applied. Apply to a tree no sandbox has mounted as a lower.
 A file keeps its holes, and names that share an inode stay one file. The
 permission bits are carried without the set-id bits, and so are `user.`
 attributes and access control lists. Owners and times are not. A new entry takes
-no list that a default list in the target would give it.
+no list that a default list in the target would give it. A named pipe, a socket
+or a device is not written. The report lists it as skipped, and what the target
+holds there stays.
 
 ### Forking an upper
 

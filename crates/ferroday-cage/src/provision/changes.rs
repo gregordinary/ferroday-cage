@@ -48,8 +48,8 @@ use crate::{Overlay, OverlayLayer};
 ///   which the change names;
 /// - **removed**: the run deleted what a lower shows. A removed directory is
 ///   one change, its contents with it;
-/// - **replaced**: the entry's type changed, a file become a directory, or a
-///   directory a symbolic link.
+/// - **replaced**: the entry's type changed, a file become a directory, a
+///   directory a symbolic link, or a named pipe a socket.
 ///
 /// An entry beneath an added or replaced directory is a change of its own,
 /// added. A directory the overlay copied up only because something beneath it
@@ -58,8 +58,8 @@ use crate::{Overlay, OverlayLayer};
 ///
 /// # What is compared
 ///
-/// Content is a file's bytes, compared only where the sizes match, and a
-/// symbolic link's target. The mode is the permission and set-id bits. The
+/// Content is a file's bytes, compared only where the sizes match, a symbolic
+/// link's target, and a device's number. The mode is the permission and set-id bits. The
 /// owner is the uid and gid as the host stores them. The extended attributes
 /// are compared without those the host assigns rather than the tree carries,
 /// which include the overlay's own bookkeeping: an attribute a command named
@@ -194,8 +194,11 @@ impl ChangeSet {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
     path: PathBuf,
-    before: Option<EntryKind>,
-    now: Option<EntryKind>,
+    /// The types of the entries the lowers held and the merged view holds now.
+    /// [`EntryKind`] gives several types one name, and a change from one of
+    /// those to another is a replacement as any other is.
+    before: Option<FileType>,
+    now: Option<FileType>,
     size: Option<u64>,
     differs: Differs,
     readable: bool,
@@ -266,13 +269,13 @@ impl Change {
 
     /// What the lowers held at the path, or `None` for an added entry.
     pub fn before(&self) -> Option<EntryKind> {
-        self.before
+        self.before.map(EntryKind::of)
     }
 
     /// What the merged view holds at the path now, or `None` for a removed
     /// entry.
     pub fn now(&self) -> Option<EntryKind> {
-        self.now
+        self.now.map(EntryKind::of)
     }
 
     /// The size of the file the merged view holds now, or `None` where it holds
@@ -281,8 +284,9 @@ impl Change {
         self.size
     }
 
-    /// Whether a modified entry's content differs: a file's bytes, or a
-    /// symbolic link's target. `false` for every other kind of change.
+    /// Whether a modified entry's content differs: a file's bytes, a symbolic
+    /// link's target, or a device's number. `false` for every other kind of
+    /// change.
     pub fn content_differs(&self) -> bool {
         self.differs.content
     }
@@ -343,20 +347,26 @@ pub enum EntryKind {
     Directory,
     /// A symbolic link.
     Symlink,
-    /// A named pipe, a socket, or a device.
+    /// A named pipe, a socket, or a device. A [`Replaced`](ChangeKind::Replaced)
+    /// change from one of them to another has this on both sides.
     Other,
 }
 
 impl EntryKind {
-    /// The kind of the entry `stat` describes.
-    fn of(stat: &Stat) -> EntryKind {
-        match FileType::from_raw_mode(stat.st_mode) {
+    /// The kind of an entry of type `kind`.
+    fn of(kind: FileType) -> EntryKind {
+        match kind {
             FileType::RegularFile => EntryKind::File,
             FileType::Directory => EntryKind::Directory,
             FileType::Symlink => EntryKind::Symlink,
             _ => EntryKind::Other,
         }
     }
+}
+
+/// The type of the entry `stat` describes.
+fn file_type(stat: &Stat) -> FileType {
+    FileType::from_raw_mode(stat.st_mode)
 }
 
 /// What a modified entry differs from the lowers' in.
@@ -404,7 +414,7 @@ enum Item {
     Upper(Vec<u8>),
     /// A name only the lowers hold, beneath an opaque directory of the upper,
     /// where the merged view no longer shows it.
-    Hidden(Vec<u8>, EntryKind),
+    Hidden(Vec<u8>, FileType),
 }
 
 impl Item {
@@ -483,16 +493,16 @@ impl Reader {
         let before = lookup(&level.lowers, name, &path)?;
         if containment::is_whiteout(&stat) {
             if let Some(before) = before {
-                self.removed(path, EntryKind::of(&before.stat));
+                self.removed(path, file_type(&before.stat));
             }
             return Ok(None);
         }
-        let now = EntryKind::of(&stat);
+        let now = file_type(&stat);
         let mut change = Change {
             path,
-            before: before.as_ref().map(|before| EntryKind::of(&before.stat)),
+            before: before.as_ref().map(|before| file_type(&before.stat)),
             now: Some(now),
-            size: (now == EntryKind::File).then_some(stat.st_size as u64),
+            size: (now == FileType::RegularFile).then_some(stat.st_size as u64),
             differs: Differs::default(),
             readable: true,
             upper: Some(UpperEntry::of(&stat)),
@@ -504,11 +514,11 @@ impl Reader {
         // caller cannot both list and search is not descended into at all,
         // since its entries could be named and not read.
         let dir = match now {
-            EntryKind::Directory if listable(level.upper.as_fd(), name) => Some(
+            FileType::Directory if listable(level.upper.as_fd(), name) => Some(
                 containment::open_child_dir(&level.upper, name, OFlags::RDONLY)
                     .map_err(|errno| ProvisionError::io("reading", &change.path, errno.into()))?,
             ),
-            EntryKind::Directory => {
+            FileType::Directory => {
                 change.readable = false;
                 None
             }
@@ -521,7 +531,7 @@ impl Reader {
             opened: dir.as_ref().map(AsFd::as_fd),
         };
         let attributes = held.attributes(&change.path, Layer::Upper)?;
-        if now == EntryKind::Symlink {
+        if now == FileType::Symlink {
             change.link = Some(link_target(&held, &change.path)?);
         }
         let opaque = match &dir {
@@ -548,15 +558,18 @@ impl Reader {
                 // `None` where the caller could not read what the comparison
                 // needs.
                 let content = match now {
-                    EntryKind::File if stat.st_size != before.stat.st_size => Some(true),
-                    EntryKind::File => {
+                    FileType::RegularFile if stat.st_size != before.stat.st_size => Some(true),
+                    FileType::RegularFile => {
                         same_bytes(&held, &theirs, &change.path, lower.layer)?.map(|same| !same)
                     }
-                    EntryKind::Symlink => Some(
+                    FileType::Symlink => Some(
                         change.link.as_deref()
                             != Some(&*link_target(&theirs, &lower.layer.join(&change.path))?),
                     ),
-                    EntryKind::Directory | EntryKind::Other => Some(false),
+                    FileType::CharacterDevice | FileType::BlockDevice => {
+                        Some(stat.st_rdev != before.stat.st_rdev)
+                    }
+                    _ => Some(false),
                 };
                 let attributes_differ = match (&attributes, &lower_attributes) {
                     (Some(ours), Some(theirs)) => Some(ours != theirs),
@@ -598,7 +611,7 @@ impl Reader {
     }
 
     /// Lists the removal of what the lowers held at `path`.
-    fn removed(&mut self, path: PathBuf, before: EntryKind) {
+    fn removed(&mut self, path: PathBuf, before: FileType) {
         self.changes.push(Change {
             path,
             before: Some(before),
@@ -625,7 +638,7 @@ fn open_level<'a>(
     names.sort();
     let mut items: Vec<Item> = Vec::with_capacity(names.len());
     if opaque && !lowers.is_empty() {
-        let hidden: Vec<(Vec<u8>, EntryKind)> = lower_names(&lowers, &path)?
+        let hidden: Vec<(Vec<u8>, FileType)> = lower_names(&lowers, &path)?
             .into_iter()
             .filter(|(name, _)| names.binary_search(name).is_err())
             .collect();
@@ -650,13 +663,13 @@ fn open_level<'a>(
 }
 
 /// Every name the lowers alone show in the directory they hold at `path`, with
-/// its kind, sorted: the first lower holding a name decides it, and a whiteout
+/// its type, sorted: the first lower holding a name decides it, and a whiteout
 /// there hides it from those below.
 fn lower_names(
     lowers: &[Lower<'_>],
     path: &Path,
-) -> Result<Vec<(Vec<u8>, EntryKind)>, ProvisionError> {
-    let mut seen: std::collections::BTreeMap<Vec<u8>, Option<EntryKind>> =
+) -> Result<Vec<(Vec<u8>, FileType)>, ProvisionError> {
+    let mut seen: std::collections::BTreeMap<Vec<u8>, Option<FileType>> =
         std::collections::BTreeMap::new();
     for lower in lowers {
         for name in read_names(lower.fd.as_fd(), path)? {
@@ -672,7 +685,7 @@ fn lower_names(
                 fs::statat(&lower.fd, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(|errno| {
                     ProvisionError::io("reading", lower.layer.join(&entry), errno.into())
                 })?;
-            let kind = (!containment::is_whiteout(&stat)).then(|| EntryKind::of(&stat));
+            let kind = (!containment::is_whiteout(&stat)).then(|| file_type(&stat));
             seen.insert(name, kind);
         }
     }
@@ -792,15 +805,15 @@ impl Held<'_> {
         path: &Path,
         layer: Layer<'_>,
     ) -> Result<Option<xattr::Named>, ProvisionError> {
-        let read = match EntryKind::of(self.stat) {
-            EntryKind::Directory => match self.opened {
+        let read = match file_type(self.stat) {
+            FileType::Directory => match self.opened {
                 Some(dir) => xattr::read_all(Holder::Fd(dir)),
                 None => match containment::open_child_dir(self.dir, self.name, OFlags::RDONLY) {
                     Ok(dir) => xattr::read_all(Holder::Fd(dir.as_fd())),
                     Err(errno) => Err(errno),
                 },
             },
-            EntryKind::File => {
+            FileType::RegularFile => {
                 match containment::open_typed_file(self.dir, self.name, self.stat, OFlags::RDONLY) {
                     Ok(file) => xattr::read_all(Holder::Fd(file.as_fd())),
                     Err(errno) => Err(errno),
@@ -808,7 +821,7 @@ impl Held<'_> {
             }
             // A link, a pipe, a socket or a device is asked by path, without
             // following the link or opening the pipe.
-            EntryKind::Symlink | EntryKind::Other => {
+            _ => {
                 let named = by_path(self.dir, self.name.to_bytes(), &layer.name(path))?;
                 xattr::read_all(Holder::Path(&named))
             }
@@ -1035,6 +1048,49 @@ mod tests {
     fn write(path: PathBuf, content: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, content).unwrap();
+    }
+
+    /// Makes a named pipe or a socket at `path`, at a mode no umask narrows.
+    fn special(path: PathBuf, kind: FileType) {
+        fs::mknodat(fs::CWD, path, kind, fs::Mode::RUSR | fs::Mode::WUSR, 0).unwrap();
+    }
+
+    /// A named pipe become a socket is replaced, though one kind names both,
+    /// and one still a named pipe is no change.
+    #[test]
+    fn a_special_file_become_one_of_another_type_is_replaced() {
+        let (scratch, overlay) = layers("changes-special", &["base"]);
+        special(scratch.join("base/becomes-socket"), FileType::Fifo);
+        special(scratch.join("upper/becomes-socket"), FileType::Socket);
+        special(scratch.join("base/stays"), FileType::Fifo);
+        special(scratch.join("upper/stays"), FileType::Fifo);
+        write(scratch.join("base/file"), "base\n");
+        special(scratch.join("upper/file"), FileType::Fifo);
+
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let listed: Vec<_> = changes
+            .changes()
+            .iter()
+            .map(|change| {
+                (
+                    change.path().to_str().unwrap(),
+                    change.kind(),
+                    change.before(),
+                    change.now(),
+                )
+            })
+            .collect();
+        let other = Some(EntryKind::Other);
+        assert_eq!(
+            listed,
+            [
+                ("becomes-socket", ChangeKind::Replaced, other, other),
+                ("file", ChangeKind::Replaced, Some(EntryKind::File), other),
+            ]
+        );
+        assert!(changes.changes().iter().all(|change| {
+            !change.content_differs() && !change.mode_differs() && change.is_readable()
+        }));
     }
 
     /// A lower stacked over the base hides what its own whiteouts and opaque
