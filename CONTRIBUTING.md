@@ -665,7 +665,7 @@ report name a package and its version bare.
 | Read this process's mount table | `host::MountEntry::parse`, one line of the kernel's `mountinfo` at a time |
 | Where does a mount table mount the cgroup v2 hierarchy? | `host::cgroup2_mounts`, over `host::MountEntry::parse` |
 | Can a restriction's command write its cgroup's files or start a process in another cgroup? | `restrict::ensure_cgroup_held`, which names the `CgroupReach` left open |
-| Can the shadow helpers establish a range map on this host at all? | `host::helper_blocker`, which `SubidMapper` and `host::range_map_blocker` both ask |
+| Can the shadow helpers establish a range map on this host at all, and where are they? | `host::shadow_helpers`, which `SubidMapper` and `host::range_map_blocker` both ask, and whose paths `SubidMapper` runs |
 | Can this caller write a range map directly, without a delegate? | `idmap::direct_write_refusal`, over `idmap::effective_capabilities`, which `DirectMapper` asks of a request and `host::range_map_blocker` of no extent at all |
 | Is a gid map the caller's own gid alone, under which no group list can be set? | `idmap::is_own_gid_alone` |
 | Can a child of this process write an identity map, or does the caller's dumpability refuse it? | `idmap::caller_undumpable`, which a launch asks before it forks, and a provisioning child through `provision::identity::ChildMapSource::ensure_writable` |

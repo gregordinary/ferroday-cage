@@ -124,7 +124,10 @@ consults them in order when none is configured:
   only route to a range map for an ordinary unprivileged caller on an
   ordinary host. This is the one place the crate executes an external
   binary, which is why it is a non-default feature: it keeps the default
-  build self-contained.
+  build self-contained. `resolve` finds the helpers among the absolute entries
+  of `PATH` and judges whether they can work, and `apply` runs the ones it
+  judged. They, and the tools the allocation is read with, see nothing of the
+  caller's environment but `PATH`.
 
 A caller with site-specific machinery — a privileged broker of its own, a
 different helper — supplies its own implementation through

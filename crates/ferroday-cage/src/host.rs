@@ -1169,7 +1169,7 @@ pub fn range_map_blocker() -> Option<RangeMapBlocker> {
 /// helpers themselves, then the allocation.
 #[cfg(feature = "subid")]
 fn delegated_blocker() -> Option<RangeMapBlocker> {
-    if let Some(blocker) = helper_blocker() {
+    if let Err(blocker) = shadow_helpers() {
         return Some(blocker);
     }
 
@@ -1195,8 +1195,19 @@ fn delegated_blocker() -> Option<RangeMapBlocker> {
     None
 }
 
-/// Why the shadow suite's helpers cannot establish a map on this host, or
-/// `None` when nothing known stands in their way.
+/// The shadow suite's helpers, at the absolute paths they were found and judged
+/// at.
+#[cfg(feature = "subid")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ShadowHelpers {
+    /// The helper that writes a uid map.
+    pub(crate) newuidmap: PathBuf,
+    /// The helper that writes a gid map.
+    pub(crate) newgidmap: PathBuf,
+}
+
+/// The shadow suite's helpers on this host, or why they cannot establish a map
+/// where something known stands in their way.
 ///
 /// The conditions are the caller's own `no_new_privs`, a helper absent from
 /// `PATH` or holding no privilege, and a subordinate file the helpers refuse to
@@ -1208,38 +1219,39 @@ fn delegated_blocker() -> Option<RangeMapBlocker> {
 /// map, so a build and a provisioner's preflight refuse a host the launch would
 /// fail on. [`range_map_blocker`] asks it before the allocation, so the probe
 /// and the delegate name the same condition. A helper is judged at the path
-/// [`find_on_path`] resolves, which is the path the delegate executes.
+/// [`find_on_path`] resolves, which the answer carries: the delegate executes
+/// the helper there, and looks for it no second time.
 #[cfg(feature = "subid")]
-pub(crate) fn helper_blocker() -> Option<RangeMapBlocker> {
+pub(crate) fn shadow_helpers() -> Result<ShadowHelpers, RangeMapBlocker> {
     use rustix::thread::CapabilitySet;
 
     // First, since it defeats every helper whatever the helper's own state.
     if crate::idmap::no_new_privs() {
-        return Some(RangeMapBlocker::NoNewPrivileges);
+        return Err(RangeMapBlocker::NoNewPrivileges);
     }
 
-    for (helper, capability) in [
-        ("newuidmap", CapabilitySet::SETUID),
-        ("newgidmap", CapabilitySet::SETGID),
-    ] {
-        let Some(path) = find_on_path(helper) else {
-            return Some(RangeMapBlocker::HelperMissing { helper });
-        };
-        if helper_privilege(&path, capability) == HelperPrivilege::None {
-            return Some(RangeMapBlocker::HelperUnprivileged { path });
+    let found = |helper, capability| {
+        let path = find_on_path(helper).ok_or(RangeMapBlocker::HelperMissing { helper })?;
+        match helper_privilege(&path, capability) {
+            HelperPrivilege::None => Err(RangeMapBlocker::HelperUnprivileged { path }),
+            HelperPrivilege::SetuidRoot | HelperPrivilege::FileCaps => Ok(path),
         }
-    }
+    };
+    let helpers = ShadowHelpers {
+        newuidmap: found("newuidmap", CapabilitySet::SETUID)?,
+        newgidmap: found("newgidmap", CapabilitySet::SETGID)?,
+    };
 
     for path in ["/etc/subuid", "/etc/subgid"] {
         if std::fs::symlink_metadata(path)
             .map(|meta| meta.file_type().is_symlink())
             .unwrap_or(false)
         {
-            return Some(RangeMapBlocker::SubordinateFileSymlink { path });
+            return Err(RangeMapBlocker::SubordinateFileSymlink { path });
         }
     }
 
-    None
+    Ok(helpers)
 }
 
 /// How a shadow helper holds its privilege, if at all.
@@ -1353,10 +1365,8 @@ fn file_capability_privilege(
 
 /// Finds an executable on `PATH`, returning its absolute path.
 ///
-/// Shared by the probe above and by the delegate that executes the helper, so
-/// the binary whose privilege the probe judged is the one chosen by the same
-/// rules — a probe describing a different binary from the one that runs is a
-/// verdict about nothing.
+/// What the helpers are found by, and the tools the delegate asks for the
+/// caller's allocation.
 ///
 /// Only absolute `PATH` entries are searched. An empty or relative entry names
 /// the process's working directory, and resolving a privileged helper against

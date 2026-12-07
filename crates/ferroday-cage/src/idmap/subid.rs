@@ -1,8 +1,11 @@
 //! The subordinate-id delegate: `newuidmap` and `newgidmap`.
 
+use std::path::Path;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use super::{IdMapError, IdMapper, IdRange, IdentityMap, ResolvedMap};
+use crate::host::ShadowHelpers;
 
 /// The delegated mapper: establishes range maps through the shadow
 /// suite's privileged `newuidmap` and `newgidmap` helpers.
@@ -33,23 +36,48 @@ use super::{IdMapError, IdMapper, IdRange, IdentityMap, ResolvedMap};
 /// for a consumer running this from a daemon with an inherited environment.
 /// They are looked up by name among the absolute `PATH` entries — a relative
 /// entry is skipped rather than resolved against the process's working
-/// directory — and the resolved absolute path is what executes. `resolve`
-/// judges a helper's privilege through the same lookup, so the binary it
-/// judged is the one `apply` runs; a `PATH` that changes between the build
-/// and the launch is the caller's to keep still. The two auxiliary tools
-/// `resolve` consults — `id` for the caller's user name, and `getsubids`
-/// for the allocation itself — are resolved by the same rule.
+/// directory. `resolve` judges a helper's privilege at the path the lookup
+/// finds, and `apply` runs the helper at that path, so a `PATH` that changes
+/// between the build and the launch runs nothing `resolve` did not judge. A
+/// clone shares what `resolve` found, and an `apply` with no `resolve` before
+/// it looks and judges for itself. The two auxiliary tools `resolve` consults —
+/// `id` for the caller's user name, and `getsubids` for the allocation itself —
+/// are looked up by the same rule.
+///
+/// Each of the four runs with nothing of the caller's environment but `PATH`,
+/// in the `C` locale.
 ///
 /// [`host::range_map_blocker`](crate::host::range_map_blocker) explains
 /// a host on which this delegate cannot work.
 #[derive(Debug, Clone, Default)]
 #[non_exhaustive]
-pub struct SubidMapper;
+pub struct SubidMapper {
+    /// The helpers the latest [`resolve`](IdMapper::resolve) judged, which
+    /// [`apply`](IdMapper::apply) runs.
+    helpers: Arc<Mutex<Option<ShadowHelpers>>>,
+}
 
 impl SubidMapper {
     /// Returns the subordinate-id delegate.
     pub fn new() -> SubidMapper {
-        SubidMapper
+        SubidMapper::default()
+    }
+
+    /// Finds and judges the helpers, and keeps them for
+    /// [`apply`](IdMapper::apply).
+    fn judge_helpers(&self) -> Result<ShadowHelpers, IdMapError> {
+        let helpers = crate::host::shadow_helpers()
+            .map_err(|blocker| IdMapError::unsatisfiable(blocker.to_string()))?;
+        *self.held() = Some(helpers.clone());
+        Ok(helpers)
+    }
+
+    /// The helpers kept. A thread that panicked holding them left them whole,
+    /// since they are only ever replaced.
+    fn held(&self) -> std::sync::MutexGuard<'_, Option<ShadowHelpers>> {
+        self.helpers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
@@ -58,10 +86,8 @@ impl IdMapper for SubidMapper {
         // A condition that stops the helpers themselves fails every map
         // they are asked to write, so it is a refusal here rather than an
         // `EPERM` or a missing binary at the launch.
-        if !matches!(request, IdentityMap::Single)
-            && let Some(blocker) = crate::host::helper_blocker()
-        {
-            return Err(IdMapError::unsatisfiable(blocker.to_string()));
+        if !matches!(request, IdentityMap::Single) {
+            self.judge_helpers()?;
         }
         match request {
             IdentityMap::Single => Err(IdMapError::unsatisfiable(
@@ -107,24 +133,42 @@ impl IdMapper for SubidMapper {
     }
 
     fn apply(&self, pid: u32, map: &ResolvedMap) -> Result<(), IdMapError> {
-        run_helper("newuidmap", pid, map.uid())?;
-        run_helper("newgidmap", pid, map.gid())
+        let held = self.held().clone();
+        let helpers = match held {
+            Some(helpers) => helpers,
+            None => self.judge_helpers()?,
+        };
+        run_helper("newuidmap", &helpers.newuidmap, pid, map.uid())?;
+        run_helper("newgidmap", &helpers.newgidmap, pid, map.gid())
     }
 }
 
-/// Executes one helper with the extent triples for one map file.
+/// A command running the tool at `path` with nothing of the caller's
+/// environment but `PATH`, which a tool that is a script needs, in the `C`
+/// locale.
 ///
-/// The helper is resolved to an absolute path first, by the same lookup
-/// [`host::helper_blocker`](crate::host::helper_blocker) uses to judge its
-/// privilege at `resolve`, rather than handed to `Command` as a bare name
-/// for it to resolve again on its own terms. The two would otherwise be free
-/// to differ — `Command` searches every `PATH` entry, this lookup only the
-/// absolute ones — and the build's verdict would describe a binary that is
-/// not the one that runs.
-fn run_helper(helper: &'static str, pid: u32, ranges: &[IdRange]) -> Result<(), IdMapError> {
-    let resolved = crate::host::find_on_path(helper)
-        .ok_or_else(|| IdMapError::helper_spawn(helper, Some(rustix::io::Errno::NOENT.into())))?;
-    let mut command = Command::new(resolved);
+/// A setuid helper's loader drops what would redirect it, and the other tools
+/// are given what the helpers are left with: what they answer decides which
+/// ids the caller is taken to hold, and what they say of a failure is carried
+/// in an error.
+fn tool(path: &Path) -> Command {
+    let mut command = Command::new(path);
+    command.env_clear().env("LC_ALL", "C");
+    if let Some(path) = std::env::var_os("PATH") {
+        command.env("PATH", path);
+    }
+    command
+}
+
+/// Executes one helper, at the path it was judged at, with the extent triples
+/// for one map file.
+fn run_helper(
+    helper: &'static str,
+    path: &Path,
+    pid: u32,
+    ranges: &[IdRange],
+) -> Result<(), IdMapError> {
+    let mut command = tool(path);
     command.arg(pid.to_string());
     for range in ranges {
         command
@@ -229,7 +273,7 @@ pub(crate) fn allocation(kind: Kind) -> Result<Vec<(u32, u32)>, AllocationUnusab
     // binary of that name the process's working directory happens to hold.
     let mut keys: Vec<String> = Vec::new();
     if let Some(id) = crate::host::find_on_path("id")
-        && let Ok(output) = Command::new(id).arg("-un").output()
+        && let Ok(output) = tool(&id).arg("-un").output()
         && output.status.success()
         && let Ok(name) = String::from_utf8(output.stdout)
     {
@@ -301,7 +345,7 @@ fn query_getsubids(kind: Kind, keys: &[String]) -> Result<Vec<(u32, u32)>, Getsu
     };
     let mut ranges = Vec::new();
     for key in keys {
-        let mut command = Command::new(&getsubids);
+        let mut command = tool(&getsubids);
         if kind == Kind::Gid {
             command.arg("-g");
         }
@@ -821,6 +865,108 @@ mod tests {
         .expect("the no_new_privs thread asserts");
     }
 
+    /// An executable shell script named `name` in `dir`.
+    ///
+    /// Written by a process of its own. A process another test forks meanwhile
+    /// holds this one's descriptors until it executes, and a script some
+    /// process holds open for writing is one the kernel refuses to execute.
+    fn script(dir: &Path, name: &str, text: &str) -> std::path::PathBuf {
+        let path = dir.join(name);
+        let written = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "printf '#!/bin/sh\n%s' \"$1\" > \"$0\" && chmod 755 \"$0\"",
+            ])
+            .arg(&path)
+            .arg(text)
+            .status()
+            .expect("the shell runs");
+        assert!(written.success(), "{}: {written}", path.display());
+        path
+    }
+
+    /// The build judges a helper, and the launch runs that one, whatever a
+    /// search would find by then.
+    #[test]
+    fn the_helper_judged_is_the_one_that_runs() {
+        let dir = Scratch::new("helpers-judged");
+        let recorded = |name| script(&dir, name, "echo \"$@\" > \"$0.args\"\n");
+        let helpers = ShadowHelpers {
+            newuidmap: recorded("newuidmap"),
+            newgidmap: recorded("newgidmap"),
+        };
+        let mapper = SubidMapper::new();
+        *mapper.held() = Some(helpers);
+        // A clone runs them as well, as the one delegate of a build and of its
+        // launch may be two.
+        let map = ResolvedMap::new(vec![range(0, 1000, 1)], vec![range(0, 2000, 1)]);
+        mapper
+            .clone()
+            .apply(4_000_000, &map)
+            .expect("the helpers judged run");
+        let args = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+        assert_eq!(args("newuidmap.args"), "4000000 0 1000 1\n");
+        assert_eq!(args("newgidmap.args"), "4000000 0 2000 1\n");
+
+        // What a resolution keeps is what it judged.
+        match crate::host::shadow_helpers() {
+            Ok(judged) => {
+                let _ = mapper.resolve(&IdentityMap::Subordinate);
+                assert_eq!(*mapper.held(), Some(judged));
+            }
+            Err(blocker) => ferroday_cage_testkit::require::SUBID.skip(blocker),
+        }
+    }
+
+    /// Marks the child run of the environment test below, carrying the
+    /// directory its tools record in.
+    const TOOL_ENVIRONMENT: &str = "FERRODAY_CAGE_TEST_TOOL_ENVIRONMENT";
+
+    /// The tools that say what the caller's allocation is run in an
+    /// environment that says nothing of the caller's but where to find
+    /// programs.
+    #[test]
+    fn the_allocation_s_tools_see_nothing_of_the_caller_s_environment() {
+        if let Some(dir) = std::env::var_os(TOOL_ENVIRONMENT) {
+            let keys = [(100_000, 65_536)];
+            let allocation = subordinate_ranges(Kind::Uid).expect("the stand-in answers");
+            assert!(allocation.starts_with(&keys), "{allocation:?}");
+            for tool in ["id", "getsubids"] {
+                let seen = std::fs::read_to_string(Path::new(&dir).join(format!("{tool}.env")))
+                    .expect("the tool ran");
+                assert!(seen.contains("LC_ALL='C'"), "{tool}: {seen}");
+                assert!(seen.contains("PATH="), "{tool}: {seen}");
+                for leaked in [TOOL_ENVIRONMENT, "LD_LIBRARY_PATH", "LANG"] {
+                    assert!(!seen.contains(leaked), "{tool}: {seen}");
+                }
+            }
+            return;
+        }
+        let dir = Scratch::new("tool-environment");
+        script(&dir, "id", "export -p > \"$0.env\"\necho alice\n");
+        script(
+            &dir,
+            "getsubids",
+            "export -p > \"$0.env\"\necho \"0: $1 100000 65536\"\n",
+        );
+        let output = ferroday_cage_testkit::process::run_bounded(
+            ferroday_cage_testkit::process::rerun(
+                "idmap::subid::tests::the_allocation_s_tools_see_nothing_of_the_caller_s_environment",
+            )
+            .env("PATH", dir.path())
+            .env("LANG", "C")
+            .env("LD_LIBRARY_PATH", dir.path())
+            .env(TOOL_ENVIRONMENT, dir.path()),
+            std::time::Duration::from_secs(60),
+        );
+        assert!(
+            output.status.success(),
+            "the child's tools saw otherwise:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
     /// Marks the child run of the helper test below, carrying the text the
     /// refusal must name.
     const HELPER_REFUSAL: &str = "FERRODAY_CAGE_TEST_HELPER_REFUSAL";
@@ -836,7 +982,7 @@ mod tests {
     fn helpers_that_cannot_work_refuse_the_build_and_the_preflight() {
         if let Some(expected) = std::env::var_os(HELPER_REFUSAL) {
             let expected = expected.to_str().expect("the expectation is text");
-            let blocker = crate::host::helper_blocker().expect("the helpers cannot work here");
+            let blocker = crate::host::shadow_helpers().expect_err("the helpers cannot work here");
             assert!(blocker.to_string().contains(expected), "{blocker}");
             if !effective_capabilities().contains(rustix::thread::CapabilitySet::SETUID) {
                 assert_eq!(crate::host::range_map_blocker(), Some(blocker.clone()));
@@ -908,10 +1054,7 @@ mod tests {
         // host, so the helpers are all that can refuse.
         let stripped = Scratch::new("helpers-stripped");
         for helper in ["newuidmap", "newgidmap"] {
-            let path = stripped.join(helper);
-            std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
+            script(&stripped, helper, "exit 1\n");
         }
         for tool in ["id", "getsubids"] {
             if let Some(real) = crate::host::find_on_path(tool) {

@@ -356,6 +356,12 @@ consumer upgrading can skip it.
   inside another layer. The link was taken for a directory's name, so an upper
   or a work directory spelled that way was created inside a lower the launch
   holds read-only.
+- `SubidMapper` runs `newuidmap` and `newgidmap` at the paths `resolve` judged
+  them at, rather than looking for them again at the launch, when a changed
+  `PATH` or a new file earlier on it could name another. They, `id` and
+  `getsubids` run with nothing of the caller's environment but `PATH`, in the
+  `C` locale. An `apply` with no `resolve` before it refuses a host whose
+  helpers cannot work, as `resolve` does.
 
 ### Added
 
