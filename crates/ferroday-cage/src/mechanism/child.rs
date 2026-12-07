@@ -95,7 +95,10 @@ use syscalls::Sysno;
 
 use super::bounds::LINK_BUF;
 use super::overlay::{OverlayLayers, mount_overlay};
-use super::protocol::{STATUS_DUMPED, STATUS_EXITED, STATUS_SIGNALED, encode_status};
+use super::protocol::{
+    CONTROL_END, CONTROL_SIGNAL, CONTROL_TERMINATE, STATUS_DUMPED, STATUS_EXITED, STATUS_SIGNALED,
+    encode_status, report, report_created, report_held,
+};
 use super::sys::{self, Disposition, How, SigSet};
 use super::{
     FreshFs, FsParam, IdentityPlan, JoinTarget, LaunchPlan, MountAction, MountOp, OverlayPlan,
@@ -2574,21 +2577,6 @@ fn supervise(
     }
 }
 
-/// The control-socket request byte for graceful termination.
-pub(crate) const CONTROL_TERMINATE: u8 = b'T';
-
-/// The control-socket request byte that delivers a signal to the command, the
-/// signal's number the request's second byte.
-pub(crate) const CONTROL_SIGNAL: u8 = b'S';
-
-/// The control-socket request byte that ends the sandbox, as a hangup does
-/// under [`stop_with_caller`](crate::CageBuilder::stop_with_caller).
-///
-/// The caller sends it where it holds the control socket but not the
-/// supervisor's pidfd, which is the one other way to end a launch: a launch
-/// whose pidfd did not arrive; see `mechanism::end_unreceived`.
-pub(super) const CONTROL_END: u8 = b'E';
-
 /// Ends the sandbox from its supervisor, without waiting for the command.
 ///
 /// As the init, the supervisor exits, and its exit has the kernel kill every
@@ -4344,36 +4332,6 @@ fn bring_up_loopback() -> Result<(), Errno> {
     )?;
     super::netns::raise_interface(socket.as_fd(), *b"lo\0\0\0\0\0\0\0\0\0\0\0\0\0\0")
         .map_err(|(_, errno)| errno)
-}
-
-/// Writes the failure record: the step discriminant, the errno, and the detail
-/// index, all little-endian. Smaller than `PIPE_BUF`, the write is atomic. If it
-/// fails the caller is gone and there is no one to report to.
-fn report(fd: BorrowedFd<'_>, step: SetupStep, errno: Errno, detail: u32) {
-    let mut record = [0u8; super::protocol::REPORT_FAILURE_LEN];
-    record[0..4].copy_from_slice(&(step as u32).to_le_bytes());
-    record[4..8].copy_from_slice(&errno.raw_os_error().to_le_bytes());
-    record[8..12].copy_from_slice(&detail.to_le_bytes());
-    let _ = rustix::io::write(fd, &record);
-}
-
-/// Writes the created-target record for the `op`th mount op's file: the tag,
-/// the op index, and the file's inode number, all little-endian. Smaller than
-/// `PIPE_BUF`, the write is atomic. If it fails the caller is gone, and the file
-/// stays in the root for want of anyone to remove it.
-fn report_created(fd: BorrowedFd<'_>, op: usize, file: &fs::Stat) {
-    let mut record = [0u8; super::protocol::REPORT_CREATED_LEN];
-    record[0..4].copy_from_slice(&super::protocol::REPORT_CREATED.to_le_bytes());
-    record[4..8].copy_from_slice(&u32::try_from(op).unwrap_or(u32::MAX).to_le_bytes());
-    record[8..16].copy_from_slice(&file.st_ino.to_le_bytes());
-    let _ = rustix::io::write(fd, &record);
-}
-
-/// Writes the held record: the command is at its gate, with every setup step
-/// behind it. If the write fails the caller is gone, and the gate's read reports
-/// that next.
-fn report_held(fd: BorrowedFd<'_>) {
-    let _ = rustix::io::write(fd, &super::protocol::REPORT_HELD.to_le_bytes());
 }
 
 #[cfg(test)]

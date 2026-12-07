@@ -129,7 +129,6 @@ pub(crate) mod seccomp;
 pub(crate) mod sys;
 
 pub(crate) use cgroup::{JoinProbe, probe_cgroup_join};
-pub(crate) use child::{CONTROL_SIGNAL, CONTROL_TERMINATE};
 pub(crate) use copyin::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_OWN, COPY_SYMLINK,
     CopyFailure, start_copy_in,
@@ -146,7 +145,9 @@ pub(crate) use overlay::{
     xattr_unsupported,
 };
 pub(crate) use procfs::{ProcfsProbe, probe_procfs_mount};
-pub(crate) use protocol::{CreatedTarget, STATUS_RECORD_LEN, decode_status};
+pub(crate) use protocol::{
+    CONTROL_SIGNAL, CONTROL_TERMINATE, CreatedTarget, STATUS_RECORD_LEN, decode_status,
+};
 #[cfg(test)]
 pub(crate) use protocol::{STATUS_EXITED, encode_status};
 pub(crate) use remove::{RemoveFailure, delete_tree, remove_tree_mapped};
@@ -174,7 +175,9 @@ use crate::host;
 use crate::idmap::{IdMapper, ResolvedMap};
 use crate::observer::Progress;
 use crate::terminal::Terminal;
-use protocol::{MAP_GO_BYTE, MAP_READY_BYTE, PROCEED_BYTE, Report, TERMINAL_BYTE, read_report};
+use protocol::{
+    CONTROL_END, MAP_GO_BYTE, MAP_READY_BYTE, PROCEED_BYTE, Report, TERMINAL_BYTE, read_report,
+};
 use sys::PidfdFork;
 
 /// What the launch stages build around the command.
@@ -2451,7 +2454,7 @@ fn give_up(
 /// could not receive, keeping in `created` only what is free once it returns.
 ///
 /// The supervisor runs and supervises, and the control socket is the one
-/// channel to it left, so [`CONTROL_END`](child::CONTROL_END) asks it to end
+/// channel to it left, so [`CONTROL_END`] asks it to end
 /// the sandbox, as a hangup does under
 /// [`stop_with_caller`](crate::CageBuilder::stop_with_caller). The init exits,
 /// and its exit ends every process of the namespace. Without a PID namespace
@@ -2473,7 +2476,7 @@ fn end_unreceived(
     created: &mut Vec<CreatedTarget>,
 ) {
     // A supervisor already gone answers `EPIPE`, which ends nothing more.
-    let _ = rustix::net::send(control, &[child::CONTROL_END], SendFlags::NOSIGNAL);
+    let _ = rustix::net::send(control, &[CONTROL_END], SendFlags::NOSIGNAL);
     let _ = stage.reap();
     if plan.pid_namespace {
         created.clear();

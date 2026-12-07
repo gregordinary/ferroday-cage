@@ -6,16 +6,20 @@
 //!   command's outcome and what it used ([`encode_status`],
 //!   [`decode_status`]).
 //! - The report pipe carries the setup's account of itself as tagged records,
-//!   which [`read_report`] reads up to the one that settles the launch.
+//!   which the stages write ([`report`], [`report_created`], [`report_held`])
+//!   and [`read_report`] reads up to the one that settles the launch.
+//! - The control socket carries the caller's requests to the supervisor, each
+//!   opening with one of three bytes.
 //! - The terminal and listener channels, the proceed pipe and the map gate
 //!   each carry single bytes, whose values are stated here.
 //!
 //! Every multi-byte field is little-endian, and every record is shorter than
 //! `PIPE_BUF`, so the one write that carries it is atomic.
 
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::Duration;
 
+use rustix::fs;
 use rustix::io::Errno;
 
 use super::{frame, sys, wait_syscall_error};
@@ -119,6 +123,36 @@ pub(super) const REPORT_CREATED_LEN: usize = 16;
 /// The length of a failure record: the step's wire value as the tag, the
 /// errno, and the detail index.
 pub(super) const REPORT_FAILURE_LEN: usize = 12;
+
+/// Writes the failure record: the step discriminant, the errno, and the detail
+/// index, all little-endian. Smaller than `PIPE_BUF`, the write is atomic. If it
+/// fails the caller is gone and there is no one to report to.
+pub(super) fn report(fd: BorrowedFd<'_>, step: SetupStep, errno: Errno, detail: u32) {
+    let mut record = [0u8; REPORT_FAILURE_LEN];
+    record[0..4].copy_from_slice(&(step as u32).to_le_bytes());
+    record[4..8].copy_from_slice(&errno.raw_os_error().to_le_bytes());
+    record[8..12].copy_from_slice(&detail.to_le_bytes());
+    let _ = rustix::io::write(fd, &record);
+}
+
+/// Writes the created-target record for the `op`th mount op's file: the tag,
+/// the op index, and the file's inode number, all little-endian. Smaller than
+/// `PIPE_BUF`, the write is atomic. If it fails the caller is gone, and the file
+/// stays in the root for want of anyone to remove it.
+pub(super) fn report_created(fd: BorrowedFd<'_>, op: usize, file: &fs::Stat) {
+    let mut record = [0u8; REPORT_CREATED_LEN];
+    record[0..4].copy_from_slice(&REPORT_CREATED.to_le_bytes());
+    record[4..8].copy_from_slice(&u32::try_from(op).unwrap_or(u32::MAX).to_le_bytes());
+    record[8..16].copy_from_slice(&file.st_ino.to_le_bytes());
+    let _ = rustix::io::write(fd, &record);
+}
+
+/// Writes the held record: the command is at its gate, with every setup step
+/// behind it. If the write fails the caller is gone, and the gate's read reports
+/// that next.
+pub(super) fn report_held(fd: BorrowedFd<'_>) {
+    let _ = rustix::io::write(fd, &REPORT_HELD.to_le_bytes());
+}
 
 /// A file-bind target the setup created in the root, as it reported it.
 ///
@@ -230,6 +264,21 @@ pub(super) fn read_report(
         }
     }
 }
+
+/// The control-socket request byte for graceful termination.
+pub(crate) const CONTROL_TERMINATE: u8 = b'T';
+
+/// The control-socket request byte that delivers a signal to the command, the
+/// signal's number the request's second byte.
+pub(crate) const CONTROL_SIGNAL: u8 = b'S';
+
+/// The control-socket request byte that ends the sandbox, as a hangup does
+/// under [`stop_with_caller`](crate::CageBuilder::stop_with_caller).
+///
+/// The caller sends it where it holds the control socket but not the
+/// supervisor's pidfd, which is the one other way to end a launch: a launch
+/// whose pidfd did not arrive; see `mechanism::end_unreceived`.
+pub(super) const CONTROL_END: u8 = b'E';
 
 /// The payload byte the primary rides on over the terminal channel. Its value
 /// is immaterial; a message of one byte with a descriptor is the primary, and
