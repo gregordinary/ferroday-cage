@@ -14,7 +14,8 @@ use crate::args::{
     parse_pointer_age,
 };
 use crate::exit::fail;
-use crate::{gentoo_archive, output};
+use crate::output;
+use crate::provisioning::gentoo_archive;
 
 /// Parses a `--gentoo-variants` command line, excluding the program name.
 ///

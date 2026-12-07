@@ -560,12 +560,10 @@ pub(crate) struct AlpineRepositorySpec {
 /// Reads a key-set selector: `alpine`, `postmarketos`, or a directory path.
 ///
 /// A path is accepted without being examined, since whether a directory holds
-/// usable keys is [`alpine_key_set`]'s question and its answer names the file.
+/// usable keys is `alpine_key_set`'s question and its answer names the file.
 /// An empty selector is not a path, though: read as one it names the working
 /// directory, and the run ends at an io failure about a directory the caller
 /// never typed rather than at the usage error it is.
-///
-/// [`alpine_key_set`]: crate::alpine_key_set
 pub(super) fn parse_alpine_keys(flag: &str, value: &str) -> Result<AlpineKeys, String> {
     Ok(match value {
         "alpine" => AlpineKeys::Alpine,

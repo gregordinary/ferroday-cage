@@ -1,8 +1,10 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+use ferroday_cage::provision::ProvisionError;
 use ferroday_cage::{DestinationRule, IdentityMap, SeccompRules};
 
 use super::*;
+use crate::args::AlpineKeys;
 use crate::args::fixture::{
     flags_stack, parse_args, parse_error, parse_run, rules_of, run_options, sysno,
 };
@@ -261,82 +263,6 @@ fn a_listing_whose_reader_stops_early_ends_quietly() {
         125,
     );
     assert_eq!(output::stdout_status("a listing", Ok(())), 0);
-}
-
-#[test]
-fn a_provisioning_run_whose_progress_reader_has_gone_stops() {
-    use ferroday_cage::provision::debian::{DebianEvent, DebianObserver as _};
-
-    // The reader goes first, so the first line of progress finds the pipe
-    // closed, as a `2>&1 | head` does once `head` has its lines. A process
-    // another test starts meanwhile holds a copy of the read end until it
-    // execs, which the wait outlasts.
-    let (reader, writer) = std::io::pipe().expect("a pipe");
-    drop(reader);
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    assert!(
-        ferroday_cage_testkit::fd::readerless_by(&writer, deadline),
-        "the reader has gone",
-    );
-    let mut progress = Progress::new(writer);
-    assert!(!progress.cancelled(), "nothing has been written yet");
-    progress.progress(DebianEvent::Resolving);
-    assert!(
-        progress.cancelled(),
-        "a run whose progress nobody reads goes on to the end",
-    );
-
-    // A reader still there sees the progress, and the run goes on.
-    let (mut reader, writer) = std::io::pipe().expect("a pipe");
-    let mut progress = Progress::new(writer);
-    progress.progress(DebianEvent::Resolving);
-    assert!(!progress.cancelled());
-    drop(progress);
-    let mut seen = String::new();
-    std::io::Read::read_to_string(&mut reader, &mut seen).expect("the line arrives");
-    assert_eq!(seen, "fcage: resolving the package set\n");
-}
-
-#[test]
-fn a_provisioning_run_with_an_event_stream_writes_its_progress_there() {
-    use ferroday_cage::provision::Stream;
-    use ferroday_cage::provision::debian::{DebianEvent, DebianObserver as _};
-
-    let kept = output::tests::Kept::default();
-    // Standard error's stand-in, which must stay empty.
-    let (mut reader, writer) = std::io::pipe().expect("a pipe");
-    let mut progress = Progress::new(writer);
-    progress.events = Some(Arc::new(output::EventStream::new(kept.clone())));
-    progress.progress(DebianEvent::Resolving);
-    progress
-        .output(Stream::Stderr, b"dpkg: \xff not text\n")
-        .expect("the stream takes it");
-    drop(progress);
-    let mut said = String::new();
-    std::io::Read::read_to_string(&mut reader, &mut said).expect("the pipe closes");
-    assert_eq!(said, "", "nothing goes to standard error");
-
-    let lines: Vec<serde_json::Value> = kept
-        .text()
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("JSON"))
-        .collect();
-    assert_eq!(
-        lines,
-        [
-            serde_json::json!({
-                "event": "provision",
-                "report": "progress",
-                "text": "fcage: resolving the package set",
-            }),
-            serde_json::json!({
-                "event": "provision",
-                "report": "output",
-                "stream": "stderr",
-                "output": {"base64": "ZHBrZzog/yBub3QgdGV4dAo="},
-            }),
-        ]
-    );
 }
 
 #[test]
