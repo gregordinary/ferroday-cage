@@ -36,9 +36,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use super::error::DebianError;
+use super::event::{DebianEvent, DebianObserver};
 use super::installed::{MAX_STATUS, STATUS, is_configured};
 use super::repository::Repository;
-use super::{DebianEvent, DebianObserver};
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
 use crate::provision::rooted::Rooted;
