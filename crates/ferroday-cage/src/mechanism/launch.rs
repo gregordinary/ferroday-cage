@@ -459,7 +459,7 @@ fn hand_listener(listening: Option<listener::Awaiting>, parent: &mut ParentSide)
 /// what is awaited or exits, and its exit closes the end. Only a stage blocked
 /// in the kernel holds one open, a mount against an unresponsive server for
 /// instance, and the launch then waits as long as that mount does.
-fn establish_identity_map(plan: &LaunchPlan, parent: &ParentSide) -> Result<(), Error> {
+fn delegate_identity_map(plan: &LaunchPlan, parent: &ParentSide) -> Result<(), Error> {
     let Some(gate) = &parent.map_gate else {
         return Ok(());
     };
@@ -556,7 +556,7 @@ pub(crate) fn spawn(
     hand_listener(listening, &mut parent);
     // A range map is established before the supervisor is published, so a
     // published sandbox always has a fully mapped user namespace.
-    establish_identity_map(plan, &parent)?;
+    delegate_identity_map(plan, &parent)?;
     let received = receive_supervisor(&parent.host_sock);
     if let Ok(publication) = &received
         && let Some(foreground) = &mut parent.foreground
@@ -826,7 +826,7 @@ pub(crate) fn spawn_pending(
     // caller holds a Pending, /proc/<pid>/ns/user is fully mapped — the
     // ordering the network stack's helper relies on when it enters the
     // namespace.
-    establish_identity_map(plan, &parent)?;
+    delegate_identity_map(plan, &parent)?;
     let proceed_write = parent
         .proceed_write
         .take()

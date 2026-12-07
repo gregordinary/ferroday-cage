@@ -434,7 +434,7 @@ pub(super) fn delegate_nested_map(
             SetupStep::NestedWriteUidMap,
         ),
     ] {
-        write_map_file(procfs, pid, file, lines).map_err(|errno| (step, errno, 0))?;
+        write_map_in_procfs(procfs, pid, file, lines).map_err(|errno| (step, errno, 0))?;
     }
 
     // Release the command.
@@ -448,7 +448,12 @@ pub(super) fn delegate_nested_map(
 
 /// Writes one of another process's identity-map files, addressed relative to a
 /// descriptor for the procfs that indexes it.
-fn write_map_file(procfs: BorrowedFd<'_>, pid: u32, file: &[u8], data: &[u8]) -> Result<(), Errno> {
+fn write_map_in_procfs(
+    procfs: BorrowedFd<'_>,
+    pid: u32,
+    file: &[u8],
+    data: &[u8],
+) -> Result<(), Errno> {
     write_in_procfs(procfs, map_file_path(pid, file).as_cstr(), data)
 }
 

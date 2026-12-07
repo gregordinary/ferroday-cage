@@ -13,7 +13,7 @@ use super::{IdMapError, IdMapper, IdRange, IdentityMap, ResolvedMap};
 /// require: they accept the whole map in one write and nothing else. The write
 /// is [`frame::write_whole`](crate::mechanism::frame::write_whole), the one the
 /// post-fork stages make for the same files.
-fn write_map_file(path: &str, which: &'static str, data: &[u8]) -> Result<(), IdMapError> {
+fn write_map_by_path(path: &str, which: &'static str, data: &[u8]) -> Result<(), IdMapError> {
     let map_write = |errno: Errno| IdMapError::map_write(which, errno.into());
     let fd = rustix::fs::open(path, OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty())
         .map_err(map_write)?;
@@ -101,12 +101,12 @@ impl IdMapper for DirectMapper {
         // A privileged writer needs no setgroups denial, and none is
         // performed: a range gid map deliberately leaves `setgroups` at
         // `allow` so supplementary groups work inside.
-        write_map_file(
+        write_map_by_path(
             &format!("/proc/{pid}/uid_map"),
             "uid_map",
             &format_map(map.uid()),
         )?;
-        write_map_file(
+        write_map_by_path(
             &format!("/proc/{pid}/gid_map"),
             "gid_map",
             &format_map(map.gid()),
