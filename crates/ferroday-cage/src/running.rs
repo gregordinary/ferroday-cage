@@ -248,16 +248,16 @@ impl Readiness {
     }
 
     /// Adds `fd`, the channel `watch` names, to the set.
-    fn add(&mut self, watch: Watch, fd: BorrowedFd<'_>) -> Result<(), Error> {
+    fn add(&mut self, watch: Watch, fd: BorrowedFd<'_>) -> Result<(), Errno> {
         let data = epoll::EventData::new_u64(watch as u64);
-        epoll::add(&self.set, fd, data, epoll::EventFlags::IN).map_err(wait_syscall_error)?;
+        epoll::add(&self.set, fd, data, epoll::EventFlags::IN)?;
         self.registered |= Readiness::bit(watch);
         Ok(())
     }
 
     /// Takes `fd`, the channel `watch` names, out of the set, leaving it open.
-    fn remove(&mut self, watch: Watch, fd: BorrowedFd<'_>) -> Result<(), Error> {
-        epoll::delete(&self.set, fd).map_err(wait_syscall_error)?;
+    fn remove(&mut self, watch: Watch, fd: BorrowedFd<'_>) -> Result<(), Errno> {
+        epoll::delete(&self.set, fd)?;
         self.registered &= !Readiness::bit(watch);
         Ok(())
     }
@@ -270,7 +270,7 @@ impl Readiness {
             return Ok(());
         };
         match self.holds(watch) {
-            true => self.remove(watch, fd.as_fd()),
+            true => self.remove(watch, fd.as_fd()).map_err(wait_syscall_error),
             false => Ok(()),
         }
     }
@@ -327,14 +327,14 @@ impl<'obs> Running<'obs> {
             started.primary.is_none(),
             "a launch with no terminal returns none"
         );
-        Ok(Running::from_launched(
+        Running::from_launched(
             started.launched,
             observer,
             started.placeholders,
             ready,
             started.cgroup.map(Arc::new),
             Sandbox::of(plan),
-        ))
+        )
     }
 
     /// Launches the plan capturing both streams whole, waits for it, and
@@ -388,7 +388,7 @@ impl<'obs> Running<'obs> {
                 ready,
                 started.cgroup.map(Arc::new),
                 Sandbox::of(plan),
-            ),
+            )?,
             Pty::new(primary),
         ))
     }
@@ -397,6 +397,10 @@ impl<'obs> Running<'obs> {
     ///
     /// `cgroup` is the cgroup this handle kills and removes, and `sandbox` what
     /// a further command joins through it.
+    ///
+    /// The channels join the readiness set here, so the handle's descriptor
+    /// reports its work from the moment there is a handle. Where one cannot,
+    /// the sandbox is ended, as a launch that fails leaves nothing running.
     fn from_launched(
         launched: mechanism::Launched,
         observer: Option<&'obs mut dyn Observer>,
@@ -404,13 +408,13 @@ impl<'obs> Running<'obs> {
         ready: Readiness,
         cgroup: Option<Arc<Cgroup>>,
         sandbox: Option<Sandbox>,
-    ) -> Running<'obs> {
+    ) -> Result<Running<'obs>, Error> {
         let buf = if observer.is_some() {
             vec![0; PUMP_BUF]
         } else {
             Vec::new()
         };
-        Running {
+        let mut running = Running {
             pidfd: launched.pidfd,
             pid: launched.pid,
             control: launched.control,
@@ -434,6 +438,27 @@ impl<'obs> Running<'obs> {
             #[cfg(feature = "hardening")]
             seccomp_reports: launched.seccomp_reports,
             sandbox,
+        };
+        match running.sync_readiness() {
+            Ok(()) => Ok(running),
+            Err(errno) => {
+                running.abandon();
+                Err(Error::Spawn {
+                    source: errno.into(),
+                })
+            }
+        }
+    }
+
+    /// Ends a sandbox no handle to which reaches the caller, and waits until
+    /// its supervisor is gone. The handle's fields release the rest as it
+    /// drops.
+    fn abandon(mut self) {
+        if self.kill().is_ok() {
+            let _ = mechanism::await_exit(self.pidfd.as_fd());
+            if let Some(stage) = self.reap.take() {
+                let _ = stage.reap();
+            }
         }
     }
 
@@ -571,8 +596,8 @@ impl<'obs> Running<'obs> {
     ///
     /// It is the non-blocking half of the readiness descriptor
     /// [`as_fd`](AsFd::as_fd) returns. A caller registers that descriptor
-    /// with its event loop, calls `try_wait` once, and calls it again each
-    /// time the descriptor is readable, until it returns the outcome:
+    /// with its event loop, and calls `try_wait` each time the descriptor is
+    /// readable, until it returns the outcome:
     ///
     /// ```no_run
     /// # fn main() -> ferroday_cage::Result<()> {
@@ -582,11 +607,11 @@ impl<'obs> Running<'obs> {
     ///
     /// let mut running = cage.spawn()?;
     /// let status = loop {
+    ///     // The event loop's wait for the descriptor to be readable.
+    ///     readable(running.as_fd());
     ///     if let Some(status) = running.try_wait()? {
     ///         break status;
     ///     }
-    ///     // The event loop's wait for the descriptor to be readable.
-    ///     readable(running.as_fd());
     /// };
     /// # let _ = status;
     /// # Ok(())
@@ -601,7 +626,7 @@ impl<'obs> Running<'obs> {
             let now = poll::timeout(Duration::ZERO);
             self.pass(Some(&now), None)?;
         }
-        self.sync_readiness()?;
+        self.sync_readiness().map_err(wait_syscall_error)?;
         self.outcome_if_settled()
     }
 
@@ -830,7 +855,7 @@ impl<'obs> Running<'obs> {
             // else it answers `ECHILD`.
             let _ = mechanism::reap_via_pidfd(self.pidfd.as_fd());
         }
-        self.sync_readiness()?;
+        self.sync_readiness().map_err(wait_syscall_error)?;
         Ok(match ready[Watch::Wake as usize] {
             true => Pass::Woken,
             false => Pass::Served,
@@ -847,9 +872,10 @@ impl<'obs> Running<'obs> {
     /// ready, and the set drops it then too. A stream and the status pipe
     /// leave the set as the pump closes them, through [`Readiness::close`].
     ///
-    /// Run after every pass and by [`try_wait`](Self::try_wait), so the set
-    /// follows the handle however it is driven.
-    fn sync_readiness(&mut self) -> Result<(), Error> {
+    /// Run as the handle is made, after every pass and by
+    /// [`try_wait`](Self::try_wait), so the set follows the handle however it
+    /// is driven.
+    fn sync_readiness(&mut self) -> Result<(), Errno> {
         for (watch, fd) in [
             (Watch::Stdout, &self.stdout),
             (Watch::Stderr, &self.stderr),
@@ -940,10 +966,10 @@ impl AsFd for Running<'_> {
     /// [`try_wait`](Running::try_wait) has work: output to deliver, the
     /// outcome to read, or the teardown to observe.
     ///
-    /// It is an epoll set the handle owns, over the channels a wait polls,
-    /// and it follows them as each closes. Register it with an event loop as
-    /// readable, level-triggered, and call `try_wait` once before the first
-    /// wait on it and again each time it is readable. Once `try_wait` has
+    /// It is an epoll set the handle owns, over the channels a wait polls. It
+    /// holds them from the moment there is a handle, and follows them as each
+    /// closes. Register it with an event loop as readable, level-triggered,
+    /// and call `try_wait` each time it is readable. Once `try_wait` has
     /// returned the outcome the set is empty, and it never becomes readable
     /// again. A duplicate, such as one an event loop that owns its descriptors
     /// takes, watches the same set.
@@ -1162,7 +1188,8 @@ mod tests {
             Readiness::new().expect("an epoll set"),
             None,
             None,
-        );
+        )
+        .expect("the channels join the readiness set");
 
         let thread = rustix::thread::gettid().as_raw_nonzero().get();
         let before = ferroday_cage_testkit::process::thread_ticks(thread);
@@ -1221,7 +1248,8 @@ mod tests {
             Readiness::new().expect("an epoll set"),
             None,
             None,
-        );
+        )
+        .expect("the channels join the readiness set");
         // One wait reads the record and the next sees the supervisor gone.
         let outcome = (0..3).find_map(|_| {
             running
@@ -1229,6 +1257,49 @@ mod tests {
                 .expect("the channels are served")
         });
         assert_eq!(outcome.and_then(|status| status.code()), Some(3));
+    }
+
+    /// A handle whose readiness set cannot hold its channels never reaches the
+    /// caller, so the sandbox it would have been a handle to is ended.
+    #[test]
+    fn a_handle_that_cannot_be_made_leaves_nothing_running() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let mut supervisor = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("a process to stand for the supervisor");
+        // A regular file is nothing an epoll set holds.
+        let status = std::fs::File::open("/proc/self/exe").expect("the test binary opens");
+        let (control, _peer) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::STREAM,
+            rustix::net::SocketFlags::CLOEXEC,
+            None,
+        )
+        .expect("a socket pair stands in for the control channel");
+        let made = Running::from_launched(
+            mechanism::Launched {
+                pidfd: pidfd_of(&supervisor),
+                pid: supervisor.id(),
+                control,
+                status: status.into(),
+                stdout: None,
+                stderr: None,
+                reap: None,
+                foreground: None,
+                #[cfg(feature = "hardening")]
+                seccomp_reports: None,
+            },
+            None,
+            PlaceholderGuard::default(),
+            Readiness::new().expect("an epoll set"),
+            None,
+            None,
+        );
+        assert!(matches!(made, Err(Error::Spawn { .. })), "{made:?}");
+        let ended = supervisor.wait().expect("the stand-in is reaped");
+        assert_eq!(ended.signal(), Some(Signal::KILL.as_raw()));
     }
 
     /// A fork copies the descriptor table, so a process the caller forks while
@@ -1278,7 +1349,8 @@ mod tests {
             Readiness::new().expect("an epoll set"),
             None,
             None,
-        );
+        )
+        .expect("the channels join the readiness set");
         let quiet = |running: &Running<'_>| {
             !readable_by(running, Instant::now() + Duration::from_millis(100))
         };

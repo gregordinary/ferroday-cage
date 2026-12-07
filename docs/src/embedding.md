@@ -81,7 +81,7 @@ deliver, the outcome to read, or the teardown to observe.
 once it is known.
 
 In tokio, the descriptor goes to an `AsyncFd`, and the task calls `try_wait`
-once and again each time the descriptor is readable:
+each time the descriptor is readable:
 
 ```rust,ignore
 use std::os::fd::AsFd;
@@ -94,10 +94,10 @@ async fn run(cage: &Cage) -> Result<ExitStatus, Box<dyn std::error::Error>> {
     let mut running = cage.spawn()?;
     let ready = AsyncFd::new(running.as_fd().try_clone_to_owned()?)?;
     loop {
+        ready.readable().await?.clear_ready();
         if let Some(status) = running.try_wait()? {
             return Ok(status);
         }
-        ready.readable().await?.clear_ready();
     }
 }
 ```

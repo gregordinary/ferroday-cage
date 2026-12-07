@@ -7,7 +7,7 @@ use common::{Collect, process_exists, wait_gone};
 
 use std::time::{Duration, Instant};
 
-use ferroday_cage::{Cage, Error, Running, Stdio};
+use ferroday_cage::{Cage, Error, Exec, Running, Stdio, Terminal};
 use rustix::io::Errno;
 use rustix::pipe::{PipeFlags, pipe_with};
 use rustix::process::Signal;
@@ -183,6 +183,62 @@ fn the_readiness_descriptor_drives_a_capturing_launch_to_its_outcome() {
 }
 
 #[test]
+fn the_readiness_descriptor_reports_work_before_any_wait_asks_for_it() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    // However the handle is made, its descriptor is readable once the command
+    // it runs has ended, with nothing asked of the handle first.
+    fn ends(running: &mut Running<'_>, made: &str) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        assert!(
+            common::readable_by(&*running, deadline),
+            "{made}: the descriptor never became readable",
+        );
+        let (status, _) = drive(running);
+        assert!(status.success(), "{made}: {status}");
+    }
+    let brief = common::shell(rootfs, "exit 0");
+    ends(&mut brief.spawn().expect("the sandbox launches"), "spawn");
+    let pending = brief.spawn_pending().expect("the launch is held");
+    ends(&mut pending.proceed().expect("the command runs"), "proceed");
+    let (mut running, pty) = brief
+        .spawn_terminal(&Terminal::new())
+        .expect("the sandbox launches");
+    ends(&mut running, "spawn_terminal");
+    drop(pty);
+
+    let mut sandbox = common::shell(rootfs, "sleep 30")
+        .spawn()
+        .expect("the sandbox launches");
+    let exec = Exec::new("/bin/true");
+    ends(&mut sandbox.exec(&exec).expect("the command runs"), "exec");
+    let (mut running, pty) = sandbox
+        .exec_terminal(&exec, &Terminal::new())
+        .expect("the command runs");
+    ends(&mut running, "exec_terminal");
+    drop(pty);
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+
+    // A captured stream is reported as well, while the command runs on.
+    let speaking = common::shell(rootfs, "echo out; sleep 30");
+    let mut observer = Collect::default();
+    let mut running = speaking
+        .spawn_with(&mut observer)
+        .expect("the sandbox launches");
+    assert!(
+        common::readable_by(&running, Instant::now() + Duration::from_secs(30)),
+        "the descriptor reports the output",
+    );
+    assert_eq!(running.try_wait().expect("the output is served"), None);
+    running.kill().expect("the kill is delivered");
+    running.wait().expect("the outcome is collected");
+    drop(running);
+    assert_eq!(observer.stdout, b"out\n");
+}
+
+#[test]
 fn the_readiness_descriptor_reports_a_kill() {
     let Some(rootfs) = common::fixture_rootfs() else {
         return;
@@ -190,7 +246,6 @@ fn the_readiness_descriptor_reports_a_kill() {
     let mut running = common::shell(rootfs, "sleep 30")
         .spawn()
         .expect("the sandbox launches");
-    assert_eq!(running.try_wait().expect("nothing is ready"), None);
     assert!(
         !common::readable_by(&running, Instant::now() + Duration::from_millis(100)),
         "nothing is ready while the command sleeps",

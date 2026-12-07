@@ -293,7 +293,7 @@ impl<'obs> Running<'obs> {
             ready,
             cgroup.map(Arc::new),
             Some(Sandbox::Joined(joinable)),
-        );
+        )?;
         Ok((running, primary))
     }
 }

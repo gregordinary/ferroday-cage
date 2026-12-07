@@ -1287,6 +1287,11 @@ consumer upgrading can skip it.
   calling thread's signal mask with the installing thread's, and left the
   installing thread's signals blocked with nothing reading them. `Signals` is
   still `Send` and `Sync`: a session may be relayed on any thread.
+- `Running`'s readiness descriptor reports the handle's work from the moment
+  there is a handle, however the launch made it. Until the first `try_wait` it
+  watched nothing, so an event loop that waited on it before asking the handle
+  anything waited for good. A launch whose descriptor cannot watch the sandbox
+  fails with `Error::Spawn` and ends the sandbox.
 
 ### Internal
 

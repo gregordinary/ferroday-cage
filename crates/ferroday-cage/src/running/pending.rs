@@ -332,14 +332,14 @@ impl<'obs> Pending<'obs> {
                 observer.progress(event);
             }
         })?;
-        Ok(Running::from_launched(
+        Running::from_launched(
             launched,
             observer,
             std::mem::take(&mut self.placeholders),
             ready,
             self.cgroup.take().map(Arc::new),
             self.sandbox.take(),
-        ))
+        )
     }
 }
 
