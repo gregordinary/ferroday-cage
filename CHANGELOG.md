@@ -1413,6 +1413,8 @@ consumer upgrading can skip it.
   network namespace but the host's, which a test measures, and that no caller's
   profile raises a hard resource limit, the command's being set inside the
   sandbox's user namespace.
+- A `binfmt_misc` registration's fields are read from its second line on, the
+  first saying whether the handler is enabled.
 
 ## [0.6.0] - 2026-11-13
 

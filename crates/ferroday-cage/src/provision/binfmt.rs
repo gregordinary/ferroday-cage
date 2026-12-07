@@ -243,7 +243,7 @@ pub(crate) fn parse(registration: &str) -> Registration {
     let enabled = lines.next() == Some("enabled");
     let mut interpreter = None;
     let mut flags = String::new();
-    for line in registration.lines().map(str::trim) {
+    for line in lines {
         if let Some(path) = line.strip_prefix("interpreter ") {
             interpreter = Some(PathBuf::from(path.trim()));
         } else if let Some(letters) = line.strip_prefix("flags:") {
