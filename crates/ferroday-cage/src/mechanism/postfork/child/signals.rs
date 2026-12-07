@@ -16,6 +16,7 @@ use rustix::io::Errno;
 use rustix::process::{self, Signal};
 
 use super::super::sys::{self, Disposition, How, SigSet};
+use super::Failure;
 use crate::error::SetupStep;
 
 /// The signal mask every supervisor runs under: `SIGCHLD` alone.
@@ -116,10 +117,10 @@ fn unblock_signals() -> Result<(), Errno> {
 /// What remains is a stop: `SIGSTOP` takes no mask, and a process of the
 /// sandbox can still hold the command short of its exec, and the launch
 /// waiting for it.
-pub(super) fn withhold_image() -> Result<(), (SetupStep, Errno)> {
+pub(super) fn withhold_image() -> Result<(), Failure> {
     process::set_dumpable_behavior(process::DumpableBehavior::NotDumpable)
-        .map_err(|errno| (SetupStep::SetNotDumpable, errno))?;
-    unblock_signals().map_err(|errno| (SetupStep::ResetSignals, errno))
+        .map_err(|errno| (SetupStep::SetNotDumpable, errno, 0))?;
+    unblock_signals().map_err(|errno| (SetupStep::ResetSignals, errno, 0))
 }
 
 /// Makes a launch stage that supervises from outside, and holds nothing a

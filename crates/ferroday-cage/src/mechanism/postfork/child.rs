@@ -93,8 +93,10 @@ use std::os::fd::BorrowedFd;
 
 use rustix::io::Errno;
 
+use super::sys;
 use crate::error::SetupStep;
 use crate::mechanism::plan::{JoinTarget, LaunchPlan};
+use crate::mechanism::protocol::report;
 
 /// Everything the stages touch: the frozen plan plus the pointer arrays,
 /// identity-map lines, and channel descriptors assembled by the caller
@@ -219,7 +221,23 @@ impl Context<'_> {
 /// A failed setup step: the step, the errno, and the 1-based index of the
 /// subject it was operating on within its own list — the mount op, the resource
 /// limit, the Landlock rule — or zero when the step has no subject.
-type Failure = (SetupStep, Errno, u32);
+pub(super) type Failure = (SetupStep, Errno, u32);
+
+/// Ends a stage at the step that failed: writes the failure record to the
+/// report pipe and exits with 127, a status the caller does not read, since
+/// the record says what failed.
+///
+/// A stage calls it where the step fails, so nothing the stage holds is
+/// closed before the record is written. A descriptor a stage holds can be its
+/// end of a channel another process waits on, such as the command's end of
+/// the gate its nested map is established across; closed first, it would let
+/// that process fail as well and report first. The launch stage returns its
+/// failures to its edge instead, since it ends what it forked before it
+/// returns.
+fn fail(context: &Context<'_>, (step, errno, detail): Failure) -> ! {
+    report(context.report_fd, step, errno, detail);
+    sys::exit_group(127)
+}
 
 /// The detail a [`Failure`] on the `index`th subject of its list carries: the
 /// subject's position counted from one, which the caller resolves against the

@@ -44,18 +44,12 @@ use rustix::io::Errno;
 use rustix::thread::{CapabilitiesSecureBits, CapabilitySet, CapabilitySets};
 use syscalls::Sysno;
 
+use super::child::Failure;
 use super::landlock::{fs_access, fs_access_for_abi, net_access_for_abi, scope_for_abi};
 use super::sys::errno;
 use crate::error::SetupStep;
 use crate::mechanism::plan::HardeningPlan;
 use crate::mechanism::seccomp;
-
-/// A failed hardening step: the step, the errno, and the 1-based position of
-/// the Landlock rule it was adding, zero when the step has no rule.
-///
-/// The position counts the filesystem rules first and the network rules after
-/// them, which is the order [`HardeningPlan::landlock_labels`] names them in.
-type Failure = (SetupStep, Errno, u32);
 
 /// Applies the hardening that precedes the identity switch: securebits,
 /// no-new-privileges, and Landlock. `LaunchPlan::sets_no_new_privileges`
@@ -317,6 +311,10 @@ const _: () = assert!(size_of::<LandlockNetPortAttr>() == 16);
 /// and network alike, and the frozen scopes. A single ruleset governs every
 /// kind; each rule's access and the scopes are masked to the running kernel's
 /// ABI, and a rule that masks to nothing is skipped.
+///
+/// A rule that fails names its 1-based position, which counts the filesystem
+/// rules first and the network rules after them, the order
+/// [`HardeningPlan::landlock_labels`] names them in.
 fn apply_landlock(plan: &HardeningPlan) -> Result<(), Failure> {
     // Query the kernel's supported ABI. ENOSYS (or any error) here means the
     // Landlock LSM is unavailable; a requested restriction that cannot apply

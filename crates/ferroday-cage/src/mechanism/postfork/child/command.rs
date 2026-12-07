@@ -19,9 +19,9 @@ use super::session::{open_terminal, start_own_session};
 use super::setup::setup_sandbox;
 use super::signals::withhold_image;
 use super::userns::enter_nested_namespace;
-use super::{Context, Failure, detail};
+use super::{Context, Failure, detail, fail};
 use crate::error::SetupStep;
-use crate::mechanism::protocol::{report, report_held};
+use crate::mechanism::protocol::report_held;
 use crate::mechanism::{StdioPlan, seccomp};
 
 /// Stage command, supervised from outside by the launch stage: setup and exec
@@ -39,14 +39,10 @@ pub(super) fn stage_command(context: &Context<'_>, nested_gate: Option<OwnedFd>)
         #[cfg(feature = "hardening")]
         crate::mechanism::Confinement::Restriction => enter_workdir(context),
     });
-    let replica = setup.and_then(|()| open_terminal(context));
-    match replica {
-        Ok(replica) => exec_command(context, nested_gate, replica),
-        Err((step, errno, detail)) => {
-            report(context.report_fd, step, errno, detail);
-            sys::exit_group(127)
-        }
-    }
+    let replica = setup
+        .and_then(|()| open_terminal(context))
+        .unwrap_or_else(|failure| fail(context, failure));
+    exec_command(context, nested_gate, replica)
 }
 
 /// The setup of a command whose root is in place already: no namespaces to
@@ -86,10 +82,8 @@ pub(super) fn exec_command(
     nested_gate: Option<OwnedFd>,
     terminal: Option<OwnedFd>,
 ) -> ! {
-    if let Err(errno) = wire_stdio(context, terminal.as_ref().map(AsFd::as_fd)) {
-        report(context.report_fd, SetupStep::WireStdio, errno, 0);
-        sys::exit_group(127)
-    }
+    wire_stdio(context, terminal.as_ref().map(AsFd::as_fd))
+        .unwrap_or_else(|errno| fail(context, (SetupStep::WireStdio, errno, 0)));
 
     // The launch gate, when the caller requested one: block until the caller
     // releases the command. This is the seam at which a userspace network
@@ -101,10 +95,7 @@ pub(super) fn exec_command(
     // process it attaches to is the one the sandbox will run in.
     if let Some(proceed) = context.proceed_fd {
         report_held(context.report_fd);
-        if let Err((step, errno)) = await_proceed(proceed) {
-            report(context.report_fd, step, errno, 0);
-            sys::exit_group(127)
-        }
+        await_proceed(proceed).unwrap_or_else(|failure| fail(context, failure));
     }
 
     // The resource limits, applied before the hardening layer, so no seccomp
@@ -113,10 +104,7 @@ pub(super) fn exec_command(
     // raising one needs CAP_SYS_RESOURCE in the initial user namespace, which
     // no sandbox holds. Each limit is inherited across `execve` and by every
     // process the command starts.
-    if let Err((step, errno, detail)) = apply_rlimits(context) {
-        report(context.report_fd, step, errno, detail);
-        sys::exit_group(127)
-    }
+    apply_rlimits(context).unwrap_or_else(|failure| fail(context, failure));
 
     // The nested user namespace, entered before anything below it and after
     // everything above it. Entering one has the kernel copy the mount tree and
@@ -133,17 +121,11 @@ pub(super) fn exec_command(
     // knows, and the resource limits with it: raising a hard limit needs
     // CAP_SYS_RESOURCE in the initial user namespace, which no sandbox holds at
     // any depth.
-    if let Err((step, errno, detail)) = enter_nested_namespace(context, nested_gate) {
-        report(context.report_fd, step, errno, detail);
-        sys::exit_group(127)
-    }
+    enter_nested_namespace(context, nested_gate).unwrap_or_else(|failure| fail(context, failure));
 
     // Every identity map that needed this process dumpable is written, so it
     // is made not dumpable, and only then are its signals unblocked.
-    if let Err((step, errno)) = withhold_image() {
-        report(context.report_fd, step, errno, 0);
-        sys::exit_group(127)
-    }
+    withhold_image().unwrap_or_else(|failure| fail(context, failure));
 
     // The launch's own filters, each where a boundary the configuration sets
     // leaves a reach open that a filter closes. The network filter, wherever
@@ -178,12 +160,9 @@ pub(super) fn exec_command(
             .then_some((seccomp::MOUNT_FILTER, SetupStep::InstallMountFilter)),
     ];
     for (program, step) in filters.into_iter().flatten() {
-        if let Err(errno) =
-            admit_filter_install(context.plan).and_then(|()| seccomp::install(program))
-        {
-            report(context.report_fd, step, errno, 0);
-            sys::exit_group(127)
-        }
+        admit_filter_install(context.plan)
+            .and_then(|()| seccomp::install(program))
+            .unwrap_or_else(|errno| fail(context, (step, errno, 0)));
     }
 
     // The opt-in hardening layer and the identity switch, applied last so
@@ -196,26 +175,17 @@ pub(super) fn exec_command(
     // preserved CAP_SETPCAP. Without the `hardening` feature only the
     // switch exists.
     #[cfg(feature = "hardening")]
-    if let Err((step, errno, detail)) =
-        crate::mechanism::postfork::harden::apply_pre_switch(&context.plan.hardening)
-    {
-        report(context.report_fd, step, errno, detail);
-        sys::exit_group(127)
-    }
+    crate::mechanism::postfork::harden::apply_pre_switch(&context.plan.hardening)
+        .unwrap_or_else(|failure| fail(context, failure));
 
-    if let Err((step, errno)) = switch_identity(context) {
-        report(context.report_fd, step, errno, 0);
-        sys::exit_group(127)
-    }
+    switch_identity(context).unwrap_or_else(|failure| fail(context, failure));
 
     #[cfg(feature = "hardening")]
-    if let Err((step, errno, detail)) = crate::mechanism::postfork::harden::apply_post_switch(
+    crate::mechanism::postfork::harden::apply_post_switch(
         &context.plan.hardening,
         context.listener_channel_fd,
-    ) {
-        report(context.report_fd, step, errno, detail);
-        sys::exit_group(127)
-    }
+    )
+    .unwrap_or_else(|failure| fail(context, failure));
 
     // `execve` returns only on failure; on success it replaces the process
     // image and never comes back. With a path-lookup search list the candidates
@@ -235,8 +205,7 @@ pub(super) fn exec_command(
     } else {
         exec_search(context)
     };
-    report(context.report_fd, SetupStep::Exec, errno, 0);
-    sys::exit_group(127)
+    fail(context, (SetupStep::Exec, errno, 0))
 }
 
 /// Executes the path-lookup candidates in order, returning the errno to report
@@ -447,21 +416,22 @@ fn wire_stdio(context: &Context<'_>, terminal: Option<BorrowedFd<'_>>) -> Result
 /// across `execve` either.
 ///
 /// `LaunchPlan::sets_no_new_privileges` states every place a launch sets it.
-fn switch_identity(context: &Context<'_>) -> Result<(), (SetupStep, Errno)> {
+fn switch_identity(context: &Context<'_>) -> Result<(), Failure> {
     if context.plan.run_as.is_none() && context.plan.present_as.is_none() {
         return Ok(());
     }
-    rustix::thread::set_no_new_privs(true).map_err(|errno| (SetupStep::SetNoNewPrivs, errno))?;
+    rustix::thread::set_no_new_privs(true).map_err(|errno| (SetupStep::SetNoNewPrivs, errno, 0))?;
     let Some(run_as) = &context.plan.run_as else {
         return Ok(());
     };
     if let Some(groups) = &run_as.groups {
-        rustix::thread::set_thread_groups(groups).map_err(|errno| (SetupStep::SetGroups, errno))?;
+        rustix::thread::set_thread_groups(groups)
+            .map_err(|errno| (SetupStep::SetGroups, errno, 0))?;
     }
     rustix::thread::set_thread_res_gid(Some(run_as.gid), Some(run_as.gid), Some(run_as.gid))
-        .map_err(|errno| (SetupStep::SetGid, errno))?;
+        .map_err(|errno| (SetupStep::SetGid, errno, 0))?;
     rustix::thread::set_thread_res_uid(Some(run_as.uid), Some(run_as.uid), Some(run_as.uid))
-        .map_err(|errno| (SetupStep::SetUid, errno))?;
+        .map_err(|errno| (SetupStep::SetUid, errno, 0))?;
     Ok(())
 }
 
@@ -471,11 +441,11 @@ fn switch_identity(context: &Context<'_>) -> Result<(), (SetupStep, Errno)> {
 /// the launch. A byte is the go signal; end-of-file means the caller left
 /// without proceeding, which is reported as a gate failure so the command
 /// never runs unreleased.
-pub(super) fn await_proceed(fd: BorrowedFd<'_>) -> Result<(), (SetupStep, Errno)> {
+pub(super) fn await_proceed(fd: BorrowedFd<'_>) -> Result<(), Failure> {
     let mut byte = [0u8; 1];
     match frame::retry_on_intr!(rustix::io::read(fd, &mut byte)) {
-        Ok(0) => Err((SetupStep::AwaitNetworkStack, Errno::CANCELED)),
+        Ok(0) => Err((SetupStep::AwaitNetworkStack, Errno::CANCELED, 0)),
         Ok(_) => Ok(()),
-        Err(errno) => Err((SetupStep::AwaitNetworkStack, errno)),
+        Err(errno) => Err((SetupStep::AwaitNetworkStack, errno, 0)),
     }
 }

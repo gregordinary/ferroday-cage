@@ -10,15 +10,15 @@ use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use rustix::process::{self, Pid, PidfdFlags, Signal, WaitOptions};
 
 use super::super::{frame, sys};
-use super::Context;
 use super::command::{await_proceed, exec_command};
 use super::session::{await_launch_stage, open_terminal, start_own_session, take_process_group};
 use super::setup::setup_sandbox;
 use super::signals::{SUPERVISOR_MASK, replace_mask, watch_children};
 use super::supervisor::{Role, supervise, supervisor_hygiene};
 use super::userns::{NestedSeam, delegate_nested_map, nested_seam};
+use super::{Context, fail};
 use crate::error::SetupStep;
-use crate::mechanism::protocol::{report, report_held};
+use crate::mechanism::protocol::report_held;
 
 /// Stage init: PID 1 of the new PID namespace. Leaves the caller's session or
 /// process group, sets the sandbox up, forks the command as PID 2 once the
@@ -32,43 +32,19 @@ use crate::mechanism::protocol::{report, report_held};
 /// supervisor's own mask rather than an empty one: `SIGCHLD` stays blocked for
 /// the descriptor [`supervise`] reads it from.
 pub(super) fn stage_init(context: &Context<'_>, launch_stage: Option<OwnedFd>) -> ! {
-    let detached = start_own_session(context)
+    start_own_session(context)
         .and_then(|()| take_process_group(context))
         .and_then(|()| {
             replace_mask(&SUPERVISOR_MASK).map_err(|errno| (SetupStep::ResetSignals, errno, 0))
-        });
-    if let Err((step, errno, detail)) = detached {
-        report(context.report_fd, step, errno, detail);
-        sys::exit_group(127)
-    }
-    let procfs = match setup_sandbox(context) {
-        Ok(procfs) => procfs,
-        Err((step, errno, detail)) => {
-            report(context.report_fd, step, errno, detail);
-            sys::exit_group(127)
-        }
-    };
-    let replica = match open_terminal(context) {
-        Ok(replica) => replica,
-        Err((step, errno, detail)) => {
-            report(context.report_fd, step, errno, detail);
-            sys::exit_group(127)
-        }
-    };
+        })
+        .unwrap_or_else(|failure| fail(context, failure));
+    let procfs = setup_sandbox(context).unwrap_or_else(|failure| fail(context, failure));
+    let replica = open_terminal(context).unwrap_or_else(|failure| fail(context, failure));
     // The gate the command's nested identity map is established across, created
     // immediately before the fork so that this process and the command are its
     // only holders.
-    let seam = match nested_seam(procfs) {
-        Ok(seam) => seam,
-        Err((step, errno, detail)) => {
-            report(context.report_fd, step, errno, detail);
-            sys::exit_group(127)
-        }
-    };
-    if let Err((step, errno, detail)) = await_launch_stage(launch_stage) {
-        report(context.report_fd, step, errno, detail);
-        sys::exit_group(127)
-    }
+    let seam = nested_seam(procfs).unwrap_or_else(|failure| fail(context, failure));
+    await_launch_stage(launch_stage).unwrap_or_else(|failure| fail(context, failure));
     if !context.plan.runs_command {
         drop(seam);
         drop(replica);
@@ -78,10 +54,7 @@ pub(super) fn stage_init(context: &Context<'_>, launch_stage: Option<OwnedFd>) -
     // SAFETY: as at every fork here: the child process touches only frozen
     // data and raw syscalls, and never returns.
     match unsafe { sys::fork() } {
-        Err(errno) => {
-            report(context.report_fd, SetupStep::ForkCommand, errno, 0);
-            sys::exit_group(127)
-        }
+        Err(errno) => fail(context, (SetupStep::ForkCommand, errno, 0)),
         Ok(sys::Fork::Child) => {
             // The command keeps every signal blocked until its exec is near;
             // see `withhold_image`. It keeps its own end of the gate and drops
@@ -110,15 +83,9 @@ pub(super) fn stage_init(context: &Context<'_>, launch_stage: Option<OwnedFd>) -
             // The descriptors the supervisor sleeps on, the command's pidfd
             // and its children's signals; opened before anything else so a
             // failure is still reportable.
-            let watched = process::pidfd_open(command, PidfdFlags::empty())
-                .and_then(|pidfd| watch_children().map(|children| (pidfd, children)));
-            let (pidfd, children) = match watched {
-                Ok(watched) => watched,
-                Err(errno) => {
-                    report(context.report_fd, SetupStep::WatchCommand, errno, 0);
-                    sys::exit_group(127)
-                }
-            };
+            let (pidfd, children) = process::pidfd_open(command, PidfdFlags::empty())
+                .and_then(|pidfd| watch_children().map(|children| (pidfd, children)))
+                .unwrap_or_else(|errno| fail(context, (SetupStep::WatchCommand, errno, 0)));
             // The nested map, established while the report pipe is still open
             // and a failure is still reportable. The seam drops with it, so
             // neither the procfs nor the gate outlives the step that needed
@@ -130,12 +97,11 @@ pub(super) fn stage_init(context: &Context<'_>, launch_stage: Option<OwnedFd>) -
                     command: command_end,
                 } = seam;
                 drop(command_end);
-                if let Err((step, errno, detail)) =
+                if let Err(failure) =
                     delegate_nested_map(context, procfs.as_fd(), delegate.as_fd(), command)
                 {
                     abandon_command(command);
-                    report(context.report_fd, step, errno, detail);
-                    sys::exit_group(127)
+                    fail(context, failure)
                 }
             }
             supervisor_hygiene(context, Role::Init);
@@ -173,18 +139,10 @@ fn hold_sandbox(context: &Context<'_>) -> ! {
     }
     if let Some(proceed) = context.proceed_fd {
         report_held(context.report_fd);
-        if let Err((step, errno)) = await_proceed(proceed) {
-            report(context.report_fd, step, errno, 0);
-            sys::exit_group(127)
-        }
+        await_proceed(proceed).unwrap_or_else(|failure| fail(context, failure));
     }
-    let children = match watch_children() {
-        Ok(children) => children,
-        Err(errno) => {
-            report(context.report_fd, SetupStep::WatchCommand, errno, 0);
-            sys::exit_group(127)
-        }
-    };
+    let children =
+        watch_children().unwrap_or_else(|errno| fail(context, (SetupStep::WatchCommand, errno, 0)));
     supervisor_hygiene(context, Role::Init);
     supervise(context, None, children.as_fd(), None, Role::Init)
 }

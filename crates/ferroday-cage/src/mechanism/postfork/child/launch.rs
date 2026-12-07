@@ -27,22 +27,16 @@ use super::userns::{
     HOST_PROCFS, NestedSeam, delegate_nested_map, delegates_nested_map, establish_identity_map,
     nested_seam, open_procfs,
 };
-use super::{Context, Failure};
+use super::{Context, Failure, fail};
 use crate::error::SetupStep;
-use crate::mechanism::protocol::report;
 
 /// Stage A: the launch stage, forked directly from the caller.
 ///
 /// Never returns: control ends in `execve` (via a later stage on this
 /// process's path), `exit_group`, or the supervisor loop's exit.
 pub(in crate::mechanism) fn stage_a(context: &Context<'_>) -> ! {
-    match run_stage_a(context) {
-        Ok(never) => match never {},
-        Err((step, errno, detail)) => {
-            report(context.report_fd, step, errno, detail);
-            sys::exit_group(127)
-        }
-    }
+    let Err(failure) = run_stage_a(context);
+    fail(context, failure)
 }
 
 /// The launch stage proper. Returns only on failure, naming the step.
