@@ -20,7 +20,7 @@ use super::DIALECT;
 use super::error::AlpineError;
 use super::index::{self, NOARCH};
 use crate::provision::digest::{Algorithm, Digest};
-use crate::provision::document::{self, Carried, Draft};
+use crate::provision::document::{self, Carried, Draft, Numbered};
 use crate::provision::mirror_url;
 
 /// The suffix every apk file carries.
@@ -34,6 +34,12 @@ const PACKAGE_SUFFIX: &str = ".apk";
 /// misread; adding a field is not one, since a reader carries a field it does
 /// not know through untouched rather than refusing the document or dropping it.
 const FORMAT: &str = "ferroday-cage-alpine-plan 1";
+
+/// The index stanzas, numbered for each package to name the one it came from.
+const INDEXES: Numbered = Numbered {
+    field: "Index",
+    noun: "index",
+};
 
 /// The header fields this version writes and reads.
 ///
@@ -429,14 +435,7 @@ impl Plan {
         }
 
         for package in &self.packages {
-            if package.index >= self.indexes.len() {
-                return Err(AlpineError::plan_document(format!(
-                    "the package {} names index {}, and the plan records {}",
-                    package.name,
-                    package.index,
-                    self.indexes.len(),
-                )));
-            }
+            INDEXES.check_written(&package.name, package.index, self.indexes.len())?;
             let mut stanza = Draft::new();
             stanza.put("Package", &package.name);
             stanza.put("Version", &package.version);
@@ -501,17 +500,7 @@ impl Plan {
             if let Some(name) = stanza.get("Package") {
                 // Quoted until `unaddressable` below has admitted the name.
                 let at_package = format!("the package {name:?}");
-                let at = stanza
-                    .number::<usize>("Index", &at_package)?
-                    .ok_or_else(|| {
-                        AlpineError::plan_document(format!("{at_package} names no index"))
-                    })?;
-                if at >= plan.indexes.len() {
-                    return Err(AlpineError::plan_document(format!(
-                        "{at_package} names index {at}, which the document does not carry — \
-                         index stanzas must precede the packages that refer to them",
-                    )));
-                }
+                let at = INDEXES.origin(&stanza, &at_package, plan.indexes.len())?;
                 let package = PlannedPackage {
                     name: name.to_string(),
                     version: stanza.required("Version", &at_package)?,
@@ -535,20 +524,11 @@ impl Plan {
                 continue;
             }
 
-            let at = stanza.get("Index").ok_or_else(|| {
+            let at = stanza.get(INDEXES.field).ok_or_else(|| {
                 AlpineError::plan_document("a stanza is neither a package nor an index".to_string())
             })?;
-            // The number is written out so the document reads on its own, and
-            // checked rather than trusted: a document whose indexes are out of
-            // order would silently attribute packages to the wrong mirror. It is
-            // held to the spelling the writer gives it, as every number is.
             let expected = plan.indexes.len();
-            if at != expected.to_string() {
-                return Err(AlpineError::plan_document(format!(
-                    "the index stanzas are numbered out of order: expected {expected}, found \
-                     {at:?}",
-                )));
-            }
+            INDEXES.check_number(&at, expected)?;
             let at_index = format!("index {expected}");
             plan.indexes.push(ResolvedIndex {
                 mirror: stanza.required("Mirror", &at_index)?,

@@ -16,7 +16,7 @@ use super::digests::RECORDED;
 use super::error::DebianError;
 use super::index::Package;
 use crate::provision::digest::{Algorithm, Digest};
-use crate::provision::document::{self, Carried, Draft};
+use crate::provision::document::{self, Carried, Draft, Numbered};
 
 /// The document's first field, naming the format and its version.
 ///
@@ -39,6 +39,13 @@ use crate::provision::document::{self, Carried, Draft};
 /// it, so it needed no new version. A package whose archive records a SHA-256
 /// states it as before, so such a plan is written as it always was.
 const FORMAT: &str = "ferroday-cage-plan 2";
+
+/// The archive stanzas, numbered for each package to name the one it came
+/// from.
+const ARCHIVES: Numbered = Numbered {
+    field: "Archive",
+    noun: "archive",
+};
 
 /// The packages a [`Debian`](super::Debian) bootstrap resolves for its suite,
 /// produced without downloading or unpacking anything.
@@ -353,14 +360,7 @@ impl Plan {
         }
 
         for package in &self.packages {
-            if package.archive >= self.archives.len() {
-                return Err(DebianError::plan_document(format!(
-                    "the package {} names archive {}, and the plan records {}",
-                    package.name,
-                    package.archive,
-                    self.archives.len(),
-                )));
-            }
+            ARCHIVES.check_written(&package.name, package.archive, self.archives.len())?;
             let mut stanza = Draft::new();
             stanza.put("Package", &package.name);
             stanza.put("Version", &package.version);
@@ -425,17 +425,7 @@ impl Plan {
                     return Err(DebianError::plan_document(reason));
                 }
                 let at_package = format!("the package {name}");
-                let at = stanza
-                    .number::<usize>("Archive", &at_package)?
-                    .ok_or_else(|| {
-                        DebianError::plan_document(format!("the package {name} names no archive"))
-                    })?;
-                if at >= plan.archives.len() {
-                    return Err(DebianError::plan_document(format!(
-                        "the package {name} names archive {at}, which the document does not \
-                         carry — archive stanzas must precede the packages that refer to them",
-                    )));
-                }
+                let at = ARCHIVES.origin(&stanza, &at_package, plan.archives.len())?;
                 let package = PlannedPackage {
                     name: name.to_string(),
                     version: stanza.required("Version", &at_package)?,
@@ -459,22 +449,13 @@ impl Plan {
                 continue;
             }
 
-            let index = stanza.get("Archive").ok_or_else(|| {
+            let index = stanza.get(ARCHIVES.field).ok_or_else(|| {
                 DebianError::plan_document(
                     "a stanza is neither a package nor an archive".to_string(),
                 )
             })?;
-            // The index is written out so the document reads on its own, and
-            // checked rather than trusted: a document whose archives are out of
-            // order would silently attribute packages to the wrong mirror. It is
-            // held to the spelling the writer gives it, as every number is.
             let expected = plan.archives.len();
-            if index != expected.to_string() {
-                return Err(DebianError::plan_document(format!(
-                    "the archive stanzas are numbered out of order: expected {expected}, \
-                     found {index:?}",
-                )));
-            }
+            ARCHIVES.check_number(&index, expected)?;
             let at_archive = format!("archive {expected}");
             plan.archives.push(ResolvedArchive {
                 mirror: stanza.required("Mirror", &at_archive)?,

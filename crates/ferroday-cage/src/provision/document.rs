@@ -366,6 +366,91 @@ fn number<T: std::str::FromStr + fmt::Display>(
     }
 }
 
+/// Stanzas a plan numbers from zero in the order it writes them, for each
+/// package stanza to name the one it came from: Debian's archives and Alpine's
+/// indexes.
+///
+/// The numbered stanzas come before the packages, so a reader resolves each
+/// package's origin as it reads the package. Each number is written out, so
+/// the document reads on its own, and checked rather than trusted: a document
+/// whose numbered stanzas were out of order would silently attribute packages
+/// to the wrong one, and so to the wrong mirror.
+#[cfg_attr(not(any(feature = "debian", feature = "alpine")), allow(dead_code))]
+pub(crate) struct Numbered {
+    /// The field stating the number, in a numbered stanza and in each
+    /// package's.
+    pub(crate) field: &'static str,
+    /// What a refusal calls a numbered stanza.
+    pub(crate) noun: &'static str,
+}
+
+#[cfg_attr(not(any(feature = "debian", feature = "alpine")), allow(dead_code))]
+impl Numbered {
+    /// Holds a package's origin, the number of the stanza it came from, to the
+    /// `recorded` stanzas a plan writes.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the plan where `origin` is not one of them.
+    pub(crate) fn check_written(
+        &self,
+        package: &str,
+        origin: usize,
+        recorded: usize,
+    ) -> Result<(), Refused> {
+        if origin >= recorded {
+            return Err(Refused(format!(
+                "the package {package} names {} {origin}, and the plan records {recorded}",
+                self.noun,
+            )));
+        }
+        Ok(())
+    }
+
+    /// Reads the origin a package stanza, `at`, names, held to the `read`
+    /// numbered stanzas before it.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the document where the stanza names no origin, or one it has
+    /// not read.
+    pub(crate) fn origin(
+        &self,
+        stanza: &Stanza<'_>,
+        at: &str,
+        read: usize,
+    ) -> Result<usize, Refused> {
+        let noun = self.noun;
+        let origin = stanza
+            .number::<usize>(self.field, at)?
+            .ok_or_else(|| Refused(format!("{at} names no {noun}")))?;
+        if origin >= read {
+            return Err(Refused(format!(
+                "{at} names {noun} {origin}, which the document does not carry — {noun} stanzas \
+                 must precede the packages that refer to them",
+            )));
+        }
+        Ok(origin)
+    }
+
+    /// Holds the number a numbered stanza states, `found`, to its place:
+    /// `expected` stanzas have been read before it. The number is held to the
+    /// spelling the writer gives it, as every number is.
+    ///
+    /// # Errors
+    ///
+    /// Refuses the document where `found` is not `expected` so spelled.
+    pub(crate) fn check_number(&self, found: &str, expected: usize) -> Result<(), Refused> {
+        if found != expected.to_string() {
+            return Err(Refused(format!(
+                "the {} stanzas are numbered out of order: expected {expected}, found {found:?}",
+                self.noun,
+            )));
+        }
+        Ok(())
+    }
+}
+
 /// Splits a plan document's stanzas into its header and the stanzas after it,
 /// holding the header to `format`.
 ///
