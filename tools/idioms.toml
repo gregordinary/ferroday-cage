@@ -709,3 +709,18 @@ well-behaved writer produces (an absolute path, a `..` component, a header \
 whose size its body does not match, an unknown typeflag), which ferrotape's \
 `Header` refuses to write, and a sparse member in GNU's old form, which \
 ferrotape's `Header` does not write. It writes headers and never reads one."""
+
+[[idiom]]
+name = "a read of this process's mount table"
+pattern = '"/proc/self/mountinfo"'
+answer = """\
+`host::mount_table`, which reads the table as bytes, each line read by \
+`host::MountEntry`. The kernel writes a mount's path as it stands but for the \
+four bytes it escapes, so a table read as text is unreadable once anything in \
+the namespace is mounted at a path that is not UTF-8, and every answer drawn \
+from it is lost with it."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/host.rs"
+count = 1
+why = "The answer."

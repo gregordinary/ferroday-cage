@@ -1429,3 +1429,117 @@ fn probe_closed_streams() {
     assert!(findings.is_empty(), "{}", findings.join("\n"));
     println!("probe done");
 }
+
+/// Set, in a rerun of [`probe_mount_table`], to the path the probe mounts a
+/// tmpfs at before it reads its mount table, or empty for no mount.
+const MOUNT_TABLE_PROBE: &str = "FERRODAY_CAGE_TEST_MOUNT_TABLE";
+
+/// What this process's mount table answers does not change with a mount at a
+/// path that is not UTF-8, which the kernel writes into the table as it is:
+/// it escapes only a space, a tab, a newline and a backslash, and root, or a
+/// user through a setuid `fusermount`, can make such a mount.
+///
+/// The probe runs in a user and a mount namespace of its own, as the host's
+/// `unshare` makes them, once with no mount of its own and once with a tmpfs
+/// at such a path, and reports the cgroup [`host::own_cgroup`] places it in
+/// and how a restriction with a cgroup builds. The two reports are equal.
+#[test]
+fn a_mount_at_a_path_that_is_not_utf8_changes_nothing_the_mount_table_answers() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::process::{Command, Stdio};
+
+    if host::own_cgroup().is_none() {
+        common::require::premise_unmet("the tests run in no cgroup v2 hierarchy");
+        return;
+    }
+    if !common::require::userns() {
+        return;
+    }
+    let scratch = common::scratch_dir("cgroup-mount-table");
+    let target = scratch.join(OsStr::from_bytes(b"not-utf8-\xff"));
+    std::fs::create_dir(&target).expect("the scratch directory takes the mount point");
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let run = |mount_at: &OsStr| {
+        let mut command = Command::new("unshare");
+        command
+            .args(["--user", "--map-root-user", "--mount", "--"])
+            .arg(&exe)
+            .args(common::rerun_args("probe_mount_table"))
+            .env(MOUNT_TABLE_PROBE, mount_at)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = common::run_bounded(&mut command, Duration::from_secs(60));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("table done"),
+            "the probe failed: {:?}\n{stdout}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr),
+        );
+        stdout
+            .lines()
+            .filter_map(|line| line.strip_prefix("table "))
+            .filter_map(|line| line.split_once(' '))
+            .map(|(step, outcome)| (step.to_string(), outcome.to_string()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let plain = run(OsStr::new(""));
+    let mut unreadable = run(target.as_os_str());
+    match unreadable.remove("mounted").as_deref() {
+        Some("ok") => {}
+        refused => {
+            common::require::USERNS.skip(format!(
+                "a user namespace's root cannot mount a tmpfs here: {refused:?}"
+            ));
+            return;
+        }
+    }
+    assert!(plain.contains_key("own"), "{plain:?}");
+    assert_eq!(plain, unreadable, "the first without the mount");
+}
+
+/// The probe [`a_mount_at_a_path_that_is_not_utf8_changes_nothing_the_mount_table_answers`]
+/// reruns: mounts a tmpfs where [`MOUNT_TABLE_PROBE`] names, then reports what
+/// its mount table answers.
+#[test]
+fn probe_mount_table() {
+    let Some(mount_at) = std::env::var_os(MOUNT_TABLE_PROBE) else {
+        return;
+    };
+    // The harness has begun a line of its own naming the test.
+    println!();
+    if !mount_at.is_empty() {
+        let mounted = rustix::mount::mount(
+            "none",
+            Path::new(&mount_at),
+            "tmpfs",
+            rustix::mount::MountFlags::empty(),
+            None,
+        );
+        match mounted {
+            Ok(()) => println!("table mounted ok"),
+            Err(errno) => println!("table mounted errno {}", errno.raw_os_error()),
+        }
+    }
+    match host::own_cgroup() {
+        Some(own) => println!("table own {}", own.display()),
+        None => println!("table own none"),
+    }
+    #[cfg(feature = "hardening")]
+    {
+        use ferroday_cage::{FsAccess, Restriction};
+
+        let built = Restriction::builder()
+            .command("/bin/true")
+            .landlock_fs(FsAccess::READ, "/")
+            .cgroup_parent("/sys/fs/cgroup")
+            .build();
+        match built {
+            Ok(_) => println!("table restriction builds"),
+            Err(err) => println!("table restriction {err:?}"),
+        }
+    }
+    println!("table done");
+}

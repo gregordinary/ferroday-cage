@@ -321,8 +321,7 @@ pub fn procfs_blocker() -> Option<ProcfsBlocker> {
 /// mount failed. The mount table is the one the sandbox's mount namespace was
 /// copied from.
 pub(crate) fn procfs_refusal() -> ProcfsBlocker {
-    std::fs::read_to_string("/proc/self/mountinfo")
-        .ok()
+    mount_table()
         .and_then(|table| procfs_covers(&table))
         .map_or(ProcfsBlocker::Refused, |mounts| ProcfsBlocker::Covered {
             mounts,
@@ -470,14 +469,14 @@ pub fn cgroup_blocker(
 /// [`CgroupRefusal::ParentHoldsProcesses`]: crate::CgroupRefusal::ParentHoldsProcesses
 pub fn own_cgroup() -> Option<PathBuf> {
     let membership = std::fs::read_to_string("/proc/self/cgroup").ok()?;
-    let mountinfo = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+    let mountinfo = mount_table()?;
     cgroup_directory(&membership, &mountinfo)
 }
 
 /// Where the cgroup `membership`, a `/proc/self/cgroup`, names in the cgroup
 /// v2 hierarchy lies in `mountinfo`, a `/proc/self/mountinfo` table: beneath
 /// the first cgroup v2 mount whose root holds it.
-fn cgroup_directory(membership: &str, mountinfo: &str) -> Option<PathBuf> {
+fn cgroup_directory(membership: &str, mountinfo: &[u8]) -> Option<PathBuf> {
     // The unified hierarchy's line has hierarchy id 0 and no controller list.
     let own = Path::new(
         membership
@@ -547,13 +546,13 @@ const PROCFS_MOUNT_POINTS: [&str; 2] = ["sys/fs/binfmt_misc", "fs/nfsd"];
 /// its subdirectories is not. What covers it is every mount whose parent it is,
 /// except one on a [permanently empty directory](PROCFS_MOUNT_POINTS). A mount
 /// stacked on such a mount covers that mount and not the procfs.
-fn procfs_covers(mountinfo: &str) -> Option<Vec<PathBuf>> {
-    let mounts: Vec<MountEntry> = mountinfo.lines().filter_map(MountEntry::parse).collect();
+fn procfs_covers(mountinfo: &[u8]) -> Option<Vec<PathBuf>> {
+    let mounts: Vec<MountEntry> = mount_entries(mountinfo).collect();
     let mut covering = Vec::new();
     let mut found = false;
     for procfs in mounts
         .iter()
-        .filter(|entry| entry.fstype == "proc" && entry.root == Path::new("/"))
+        .filter(|entry| entry.fstype == b"proc" && entry.root == Path::new("/"))
     {
         found = true;
         let covers: Vec<&PathBuf> = mounts
@@ -582,11 +581,30 @@ fn procfs_covers(mountinfo: &str) -> Option<Vec<PathBuf>> {
 /// The mounts of the cgroup v2 hierarchy in `mountinfo`, a
 /// `/proc/self/mountinfo` table, in the table's order: the hierarchy's own
 /// mount and every bind of a directory of it.
-pub(crate) fn cgroup2_mounts(mountinfo: &str) -> impl Iterator<Item = MountEntry> + '_ {
+pub(crate) fn cgroup2_mounts(mountinfo: &[u8]) -> impl Iterator<Item = MountEntry> + '_ {
+    mount_entries(mountinfo).filter(|entry| entry.fstype == b"cgroup2")
+}
+
+/// This process's mount table, `/proc/self/mountinfo`, read whole, or `None`
+/// where it cannot be read.
+///
+/// The one read of the table: the procfs diagnostic, [`own_cgroup`] and a
+/// restriction's cgroup check each parse it through [`MountEntry`], and each
+/// keeps its own answer for a table it cannot read. It is read as bytes, not
+/// text. The kernel writes a mount's path as it stands but for the four bytes
+/// it escapes, so a path that is not UTF-8 reaches the table unchanged, and
+/// one such mount anywhere in the namespace would make the whole table
+/// unreadable as text.
+pub(crate) fn mount_table() -> Option<Vec<u8>> {
+    std::fs::read("/proc/self/mountinfo").ok()
+}
+
+/// The lines of `mountinfo`, a `/proc/self/mountinfo` table, that read as
+/// mounts, in the table's order.
+fn mount_entries(mountinfo: &[u8]) -> impl Iterator<Item = MountEntry> + '_ {
     mountinfo
-        .lines()
+        .split(|&byte| byte == b'\n')
         .filter_map(MountEntry::parse)
-        .filter(|entry| entry.fstype == "cgroup2")
 }
 
 /// One line of a `/proc/self/mountinfo` table: the fields of it the crate
@@ -600,8 +618,9 @@ pub(crate) struct MountEntry {
     root: PathBuf,
     /// Where it is mounted.
     pub(crate) mount_point: PathBuf,
-    /// Its filesystem type.
-    fstype: String,
+    /// Its filesystem type, as the table writes it: a FUSE filesystem's
+    /// subtype is its server's to name.
+    fstype: Vec<u8>,
 }
 
 impl MountEntry {
@@ -609,15 +628,17 @@ impl MountEntry {
     ///
     /// The fields are space-separated, with optional fields before a lone `-`
     /// and the filesystem type after it. A path is written with a space, a tab,
-    /// a newline and a backslash as three-digit octal escapes.
-    fn parse(line: &str) -> Option<MountEntry> {
-        let mut fields = line.split(' ');
-        let id = fields.next()?.parse().ok()?;
-        let parent = fields.next()?.parse().ok()?;
+    /// a newline and a backslash as three-digit octal escapes, and every other
+    /// byte as it is.
+    fn parse(line: &[u8]) -> Option<MountEntry> {
+        let number = |field: &[u8]| std::str::from_utf8(field).ok()?.parse().ok();
+        let mut fields = line.split(|&byte| byte == b' ');
+        let id = number(fields.next()?)?;
+        let parent = number(fields.next()?)?;
         let _device = fields.next()?;
         let root = unescape_mount_path(fields.next()?)?;
         let mount_point = unescape_mount_path(fields.next()?)?;
-        let fstype = fields.skip_while(|field| *field != "-").nth(1)?.to_string();
+        let fstype = fields.skip_while(|field| *field != b"-").nth(1)?.to_vec();
         Some(MountEntry {
             id,
             parent,
@@ -635,10 +656,9 @@ impl MountEntry {
 /// backslash in a path as such an escape itself, so the three bytes after a
 /// backslash it wrote are octal digits. The leading `+` `from_str_radix` would
 /// also take is not something the kernel writes there.
-fn unescape_mount_path(field: &str) -> Option<PathBuf> {
+fn unescape_mount_path(bytes: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
 
-    let bytes = field.as_bytes();
     let mut path = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
@@ -1308,7 +1328,7 @@ mod tests {
     fn a_process_s_cgroup_lies_beneath_the_cgroup2_mount_that_holds_it() {
         let table = "24 30 0:22 / /sys rw,nosuid - sysfs sysfs rw\n\
                      31 24 0:27 / /sys/fs/cgroup rw,nosuid shared:9 - cgroup2 cgroup2 rw\n";
-        let at = |membership: &str, table: &str| cgroup_directory(membership, table);
+        let at = |membership: &str, table: &str| cgroup_directory(membership, table.as_bytes());
         assert_eq!(
             at("0::/user.slice/run-r1.scope\n", table),
             Some(PathBuf::from("/sys/fs/cgroup/user.slice/run-r1.scope"))
@@ -1327,6 +1347,47 @@ mod tests {
             at("0::/machine/ct/leaf\n", subtree),
             Some(PathBuf::from("/mnt/cgroup/leaf"))
         );
+    }
+
+    /// A mount table holding a mount at a path that is not UTF-8, which the
+    /// kernel writes as it stands: a byte past ASCII is no escape.
+    const UNREADABLE_AS_TEXT: &[u8] = b"\
+28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/root rw
+22 28 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw
+90 22 0:70 / /proc/not-utf8-\xff rw,relatime - tmpfs none rw
+91 28 0:71 / /mnt/\xfe\\040x rw,relatime - fuse.\xfd /dev/fuse rw
+31 28 0:27 / /sys/fs/cgroup rw,nosuid shared:9 - cgroup2 cgroup2 rw
+";
+
+    #[test]
+    fn a_mount_at_a_path_that_is_not_utf8_leaves_the_rest_of_the_table_read() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let cgroup2: Vec<PathBuf> = cgroup2_mounts(UNREADABLE_AS_TEXT)
+            .map(|entry| entry.mount_point)
+            .collect();
+        assert_eq!(cgroup2, [PathBuf::from("/sys/fs/cgroup")]);
+        assert_eq!(
+            cgroup_directory("0::/user.slice/run-r1.scope\n", UNREADABLE_AS_TEXT),
+            Some(PathBuf::from("/sys/fs/cgroup/user.slice/run-r1.scope"))
+        );
+        assert_eq!(
+            procfs_covers(UNREADABLE_AS_TEXT),
+            Some(vec![PathBuf::from(std::ffi::OsStr::from_bytes(
+                b"/proc/not-utf8-\xff"
+            ))]),
+            "the mount is named with its path's bytes",
+        );
+        // A byte past ASCII and an escape side by side, and a FUSE subtype
+        // that is not UTF-8.
+        let fuse = mount_entries(UNREADABLE_AS_TEXT)
+            .find(|entry| entry.id == 91)
+            .expect("the FUSE mount reads");
+        assert_eq!(
+            fuse.mount_point,
+            Path::new(std::ffi::OsStr::from_bytes(b"/mnt/\xfe x"))
+        );
+        assert_eq!(fuse.fstype, b"fuse.\xfd");
     }
 
     #[test]
@@ -1364,7 +1425,7 @@ mod tests {
     #[test]
     fn a_runtimes_masks_cover_its_procfs() {
         assert_eq!(
-            procfs_covers(CONTAINER_MOUNTINFO),
+            procfs_covers(CONTAINER_MOUNTINFO.as_bytes()),
             Some(
                 [
                     "/proc/bus",
@@ -1386,7 +1447,7 @@ mod tests {
         // The automount sits on a directory the kernel keeps empty for it, and
         // the filesystem on top of that is the automount's child, not the
         // procfs's.
-        assert_eq!(procfs_covers(HOST_MOUNTINFO), None);
+        assert_eq!(procfs_covers(HOST_MOUNTINFO.as_bytes()), None);
     }
 
     #[test]
@@ -1397,18 +1458,18 @@ mod tests {
             "{CONTAINER_MOUNTINFO}700 600 0:48 / /host-proc rw,nosuid,nodev,noexec,relatime - \
              proc proc rw\n"
         );
-        assert_eq!(procfs_covers(&both), None);
+        assert_eq!(procfs_covers(both.as_bytes()), None);
         // A bind of a procfs subdirectory is no procfs root of its own.
         let bound = "\
 1 0 0:1 / / rw - tmpfs tmpfs rw
 2 1 0:48 /sys /proc rw,nosuid - proc proc rw
 ";
         assert_eq!(
-            procfs_covers(bound),
+            procfs_covers(bound.as_bytes()),
             None,
             "no procfs is mounted at its root"
         );
-        assert_eq!(procfs_covers(""), None);
+        assert_eq!(procfs_covers(b""), None);
     }
 
     #[test]

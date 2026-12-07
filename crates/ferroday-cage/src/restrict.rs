@@ -958,13 +958,11 @@ impl RestrictionBuilder {
         )?;
         freeze_grants(&mut hardening, |path| std::fs::canonicalize(path))?;
         if self.cgroup.parent.is_some() || !self.cgroup.limits().is_empty() {
-            let mounts = std::fs::read_to_string("/proc/self/mountinfo")
-                .ok()
-                .map(|table| {
-                    crate::host::cgroup2_mounts(&table)
-                        .map(|mount| mount.mount_point)
-                        .collect::<Vec<_>>()
-                });
+            let mounts = crate::host::mount_table().map(|table| {
+                crate::host::cgroup2_mounts(&table)
+                    .map(|mount| mount.mount_point)
+                    .collect::<Vec<_>>()
+            });
             ensure_cgroup_held(&hardening, self.hardening.seccomp(), mounts.as_deref())?;
         }
         // Always drop to the empty capability set. A restriction runs on the

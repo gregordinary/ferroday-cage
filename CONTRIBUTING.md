@@ -601,6 +601,7 @@ report name a package and its version bare.
 | What Alpine architecture is the host? | `provision::alpine::host_architecture` |
 | Name a filesystem entry no concurrent caller can collide with | `host::unique_hex` |
 | Fill a buffer from the kernel's randomness | `host::fill_random` |
+| Read this process's mount table, and the mounts it lists | `host::mount_table`, read as bytes, each line read by `host::MountEntry` |
 | Fork, exec, exit, change signal state, or read signals from a descriptor, without libc | `mechanism::sys` |
 | Has a process exited, or wait until it has, through its pidfd | `mechanism::has_exited`, `mechanism::is_running` where only a process known to run counts, `mechanism::exits_within` for a bounded wait, `mechanism::await_exit`, and `reap_via_pidfd` to collect a child of the caller's own |
 | Fork a helper child and signal or reap it whatever else in the caller reaps | `mechanism::sys::fork_with_pidfd`, which hands back a `mechanism::Forked`, or `mechanism::sys::probe` for a probe whose exit code is its answer |

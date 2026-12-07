@@ -1070,6 +1070,13 @@ consumer upgrading can skip it.
   the record is already under the flag, as a caller started by `setpriv
   --no-new-privs` is, since the command inherits it. A sandbox that set the
   flag in no other way was recorded without it.
+- `host::own_cgroup` finds this process's cgroup, and a `Restriction` with a
+  cgroup builds, where something in the mount namespace is mounted at a path
+  that is not UTF-8. The kernel writes such a path into the mount table as it
+  stands, and the table was read as text, so one such mount made it unreadable:
+  `own_cgroup` answered `None`, and `fcage --host-report` named no cgroup, every
+  restriction with a cgroup was refused with `CgroupReach::MountTableUnread`,
+  and a refused procfs mount was reported without the mounts covering it.
 
 ### Internal
 
