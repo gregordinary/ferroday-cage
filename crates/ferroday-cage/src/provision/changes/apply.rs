@@ -18,7 +18,7 @@ use rustix::io::Errno;
 
 use super::super::ProvisionError;
 use super::super::containment;
-use super::super::copyin::read_names;
+use super::super::walk::read_names;
 use super::super::xattr::{self, Holder};
 use super::{Change, ChangeKind, ChangeSet, EntryKind, file_type};
 use crate::mechanism::delete_tree;

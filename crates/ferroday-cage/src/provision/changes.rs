@@ -28,8 +28,8 @@ use rustix::fs::{self, AtFlags, FileType, OFlags, Stat};
 use rustix::io::Errno;
 
 use super::containment;
-use super::copyin::{by_path, read_names};
 use super::error::ProvisionError;
+use super::walk::{by_path, read_names};
 use super::xattr::{self, Holder};
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::frame;

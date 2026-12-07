@@ -110,6 +110,7 @@ mod staging;
 mod tar;
 #[cfg(feature = "tarball")]
 mod tarball;
+mod walk;
 mod xattr;
 
 #[cfg(any(feature = "debian", feature = "alpine"))]

@@ -12,7 +12,7 @@ use rustix::io::Errno;
 
 use super::super::ProvisionError;
 use super::super::containment;
-use super::super::copyin::{by_path, read_names};
+use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
 use super::apply::{carries, copy_data, drop_inherited_lists, resolve, split};
 use super::{ChangeSet, UpperEntry, misread_record};

@@ -60,13 +60,13 @@ use super::accounts;
 #[cfg(any(feature = "debian", feature = "alpine"))]
 use super::compress::read_fully;
 use super::containment::{self, Made, Reached};
-#[cfg(any(feature = "debian", feature = "alpine"))]
-use super::copyin::SourceLevel;
 use super::error::ProvisionError;
 use super::identity::{Ownership, Translation};
 use super::reown::{Owed, reown};
 use super::rooted::Rooted;
 use super::tar::TarReader;
+#[cfg(any(feature = "debian", feature = "alpine"))]
+use super::walk::SourceLevel;
 use super::xattr;
 use ferrotape::{AclRecords, Entry, EntryKind, Sparse};
 
