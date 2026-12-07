@@ -1062,6 +1062,9 @@ consumer upgrading can skip it.
 - `fcage --help` says a command run as an identity other than the sandbox's
   root, through `--run-as` or `--present-as`, starts with no `HOME`. It said
   every launch's base environment held `PATH` and `HOME`.
+- `Available::providers` names a Debian package once for a virtual name it
+  provides twice, as `Provides: awk, awk (= 1.3)` does. It named it once for
+  each.
 
 ### Internal
 

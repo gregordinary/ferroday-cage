@@ -311,13 +311,6 @@ impl Index {
                     .push(record.name().to_string());
             }
         }
-        // A name offered at several versions, or by several indexes, is one
-        // provider; and a resolution's report has to be reproducible, so each
-        // list is put in one order.
-        for names in providers.values_mut() {
-            names.sort();
-            names.dedup();
-        }
         Available::new(real, providers)
     }
 }

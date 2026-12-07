@@ -49,7 +49,7 @@ pub struct Available {
     /// Every resolvable name: the real packages of the merged index, plus every
     /// virtual name something in it provides.
     names: HashSet<String>,
-    /// Each virtual name's providers, sorted, as the index indexed them.
+    /// Each virtual name's providers, sorted, each once.
     providers: HashMap<String, Vec<String>>,
 }
 
@@ -69,10 +69,21 @@ impl fmt::Debug for Available {
 
 impl Available {
     /// Builds the projection from a merged index's two name sets: its real
-    /// packages, and each virtual name's providers.
+    /// packages, and each virtual name's providers, as the index lists them.
+    ///
+    /// Each list is put in one order, since a resolution's report has to be
+    /// reproducible, and names each provider once: a package that provides a
+    /// name at two versions, or that two indexes offer, is one provider.
     ///
     /// Called by the layer whose index is being consumed.
-    pub(crate) fn new(real: HashSet<String>, providers: HashMap<String, Vec<String>>) -> Available {
+    pub(crate) fn new(
+        real: HashSet<String>,
+        mut providers: HashMap<String, Vec<String>>,
+    ) -> Available {
+        for names in providers.values_mut() {
+            names.sort();
+            names.dedup();
+        }
         let mut names = real;
         names.extend(providers.keys().cloned());
         Available { names, providers }

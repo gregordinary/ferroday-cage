@@ -909,9 +909,6 @@ impl Index {
                     .push(package.name.clone());
             }
         }
-        for names in providers.values_mut() {
-            names.sort();
-        }
         Available::new(self.by_name.into_keys().collect(), providers)
     }
 
@@ -2396,5 +2393,21 @@ Build-Depends: foo <stage1> | bar | baz,
     fn build_depend_names_tolerates_absent_fields_and_empty_input() {
         assert!(build_depend_names("", "amd64").is_empty());
         assert!(build_depend_names("Source: x\nMaintainer: y\n", "amd64").is_empty());
+    }
+
+    /// A package that provides one name twice, at two versions, is that name's
+    /// provider once.
+    #[test]
+    fn a_name_provided_twice_by_one_package_lists_it_once() {
+        let index = Index::parse(
+            &format!(
+                "Package: mawk\nVersion: 1.3\nArchitecture: amd64\nProvides: awk, awk (= 1.3)\n\
+                 Filename: pool/m.deb\nSHA256: {}\n\n",
+                "a".repeat(64),
+            ),
+            "amd64",
+        );
+        let available = index.into_available();
+        assert_eq!(available.providers("awk").collect::<Vec<_>>(), ["mawk"]);
     }
 }
