@@ -12,8 +12,8 @@
 
 use std::borrow::Cow;
 
-use super::DebianError;
 use super::digests::RECORDED;
+use super::error::DebianError;
 use super::index::Package;
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::document::{self, Carried, Draft};

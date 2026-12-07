@@ -21,8 +21,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use super::DebianError;
 use super::bootstrap::{self, PACKAGE_KEYRING_STEM, TRUST_ANCHOR_STEM};
+use super::error::DebianError;
 use super::keyring::EMBEDDED_KEYRING;
 use crate::provision::coordinate::Nesting;
 use crate::provision::openpgp::Keyring;

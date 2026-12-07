@@ -76,16 +76,14 @@ use rustix::fs::FileType;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
-use super::{DebianError, MAX_INDEX_BYTES, arch, deb, release, version};
+use super::error::DebianError;
+use super::{MAX_INDEX_BYTES, arch, deb, release, version};
 use crate::ErrorChain;
-use crate::provision::ProvisionError;
-use crate::provision::cache;
-use crate::provision::coordinate;
 use crate::provision::coordinate::Nesting;
 use crate::provision::digest::{self, Algorithm, Digest};
 use crate::provision::document::{self, Stanza};
 use crate::provision::rooted::Rooted;
-use crate::provision::{Staged, file_url, write_atomically};
+use crate::provision::{ProvisionError, Staged, cache, coordinate, file_url, write_atomically};
 
 /// A trusted local package pool, configured then published to.
 ///

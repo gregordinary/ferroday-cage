@@ -30,8 +30,8 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use super::DebianError;
 use super::digests::Digests;
+use super::error::DebianError;
 use super::index::{Index, Package};
 use super::plan::Plan;
 use super::version::{self, Constraint};

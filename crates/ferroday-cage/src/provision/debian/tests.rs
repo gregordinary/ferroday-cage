@@ -2,30 +2,6 @@ use super::*;
 use crate::provision::fetch::fixture::{Canned, Uniform};
 use crate::scratch::Scratch;
 
-#[test]
-fn a_failed_wave_reads_as_the_step_and_the_packages() {
-    // The names are the whole point of carrying them, so the rendering is
-    // asserted rather than left to the Display arm's own care.
-    let named = DebianError::Configure {
-        wave: "configure",
-        status: ExitStatus::exited(1),
-        packages: vec!["systemd".to_string(), "udev".to_string()],
-    };
-    assert_eq!(
-        named.to_string(),
-        "the dpkg configure step exited with exit code 1, processing \"systemd\", \"udev\"",
-    );
-    let unnamed = DebianError::Configure {
-        wave: "unpack",
-        status: ExitStatus::exited(2),
-        packages: Vec::new(),
-    };
-    assert_eq!(
-        unnamed.to_string(),
-        "the dpkg unpack step exited with exit code 2",
-    );
-}
-
 /// One package to acquire, and what the mirror will answer for it.
 fn wanted(name: &str, body: &[u8]) -> Wanted {
     Wanted {

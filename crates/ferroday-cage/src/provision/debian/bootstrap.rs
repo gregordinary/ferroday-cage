@@ -35,15 +35,14 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::error::DebianError;
 use super::installed::{MAX_STATUS, STATUS, is_configured};
 use super::repository::Repository;
-use super::{DebianError, DebianEvent, DebianObserver};
-use crate::provision::Stream;
-use crate::provision::document;
+use super::{DebianEvent, DebianObserver};
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
 use crate::provision::rooted::Rooted;
-use crate::provision::shadow;
+use crate::provision::{Stream, document, shadow};
 use crate::{IdMapper, IdentityMap};
 use sources::write_repository_sources;
 

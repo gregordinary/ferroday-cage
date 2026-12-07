@@ -16,7 +16,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use super::DebianError;
+use super::error::DebianError;
 use super::index::{
     Clash, Dependency, Provided, is_multi_arch_allowed, is_package_name, parse_clashes,
     parse_provides, parse_relations,

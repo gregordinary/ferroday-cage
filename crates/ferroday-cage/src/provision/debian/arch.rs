@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::DebianError;
+use super::error::DebianError;
 use crate::provision::binfmt;
 
 /// The Debian architecture name for the host.

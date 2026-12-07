@@ -517,12 +517,12 @@ tests = 1
 why = "As above."
 
 [[reverse]]
-item = "provision::debian::DebianError"
+item = "provision::debian::error::DebianError"
 tests = 6
 why = "As above."
 
 [[reverse]]
-item = "provision::debian::DebianError::io"
+item = "provision::debian::error::DebianError::io"
 tests = 1
 why = "As above."
 
