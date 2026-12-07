@@ -154,10 +154,17 @@ impl Serving {
                     match request.read_line(&mut line) {
                         Ok(0) => continue 'accept,
                         Ok(_) => {}
-                        Err(error) if is_timeout(&error) => match stopping() {
-                            true => return,
-                            false => continue,
-                        },
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                            ) =>
+                        {
+                            match stopping() {
+                                true => return,
+                                false => continue,
+                            }
+                        }
                         Err(_) => continue 'accept,
                     }
                     if line != "\r\n" {
