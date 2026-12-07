@@ -27,7 +27,7 @@ use super::Context;
 /// repoints all three standard numbers at the null descriptor, which would
 /// replace it there and leave the init waiting on `/dev/null`.
 ///
-/// A stream the plan wires replaces its copy through [`wire_stdio`]'s `dup2`,
+/// A stream the plan wires replaces its copy through `wire_stdio`'s `dup2`,
 /// as it replaces whatever the number holds, and a stream the plan leaves
 /// inherited reaches the command closed, as the caller had it, since its copy
 /// closes at the exec. A supervisor's repointing replaces its copies.
@@ -44,7 +44,6 @@ use super::Context;
 /// Post-fork safe: raw syscalls only.
 ///
 /// [`supervisor_hygiene`]: crate::mechanism::child::supervisor::supervisor_hygiene
-/// [`wire_stdio`]: crate::mechanism::child::wire_stdio
 pub(super) fn hold_closed_streams(null: BorrowedFd<'_>) -> Result<(), Errno> {
     loop {
         match rustix::io::fcntl_dupfd_cloexec(null, 0) {
