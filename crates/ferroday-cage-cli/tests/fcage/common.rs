@@ -5,10 +5,6 @@
 //! so the code that reaches them is shared too, not just the files. The
 //! provisioning is this suite's to supply, through the library `fcage` is built
 //! on, as the testkit's documentation explains.
-//!
-//! Compiled into each integration-test binary; not every binary uses every
-//! helper.
-#![allow(unused_imports, dead_code)]
 
 pub use ferroday_cage_testkit::dns;
 pub use ferroday_cage_testkit::fd::readable_by;

@@ -1,8 +1,8 @@
 //! Integration tests for JSON in and out of `fcage`'s modes: a profile written
 //! in JSON, and `--json` on the listings whose text is a TOML document.
 //!
-//! `--changes`' and `--apply-changes`' documents are tested in
-//! `tests/changes.rs`, beside their text.
+//! `--changes`' and `--apply-changes`' documents are tested in the `changes`
+//! module, beside their text.
 
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;

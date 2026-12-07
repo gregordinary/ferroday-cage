@@ -192,8 +192,8 @@ what earlier runs left. Four shapes cover every test:
   guard. The tree outlives the test, and the next run of that test empties it
   before use.
 - **A tree of subordinate-owned entries** comes from `common::ranged_scratch`
-  instead, as `tests/export.rs` and the removal test in `tests/identity.rs` do.
-  Such a tree resists removal by the calling user, `scratch_dir`'s emptying
+  instead, as `tests/export/main.rs` and the removal test in `tests/identity.rs`
+  do. Such a tree resists removal by the calling user, `scratch_dir`'s emptying
   included. So it lives in the system temporary directory under a name carrying
   the process id. Its guard removes it through `provision::Remove` under the
   subordinate map when it drops.
@@ -208,12 +208,12 @@ clears. It holds the root filesystem fixture and every `scratch_dir` tree.
 together. Without it, the download caches sit in the system temporary
 directory. `ranged_scratch` uses the system temporary directory either way.
 
-Both crates' `tests/common/mod.rs` are mostly re-exports of
-`ferroday-cage-testkit`, a workspace member that is never published. It holds
-the root filesystem fixture, the scratch directories, and the skip rule. It also
-holds the tar, `ar` and `.deb` builders, the pseudoterminal harness, and the
-process helpers. The suites and the library's unit tests share them rather than
-keeping a copy each.
+The library's `tests/common/mod.rs` and `fcage`'s `tests/fcage/common.rs` are
+mostly re-exports of `ferroday-cage-testkit`, a workspace member that is never
+published. It holds the root filesystem fixture, the scratch directories, and
+the skip rule. It also holds the tar, `ar` and `.deb` builders, the
+pseudoterminal harness, and the process helpers. The suites and the library's
+unit tests share them rather than keeping a copy each.
 
 The testkit enables none of the library's features. Cargo resolves a
 dev-dependency's features once for all of a package's tests and examples. A
@@ -471,6 +471,12 @@ therefore replaces the crate page with that line's metadata.
   is a file of its own named for it, such as `foo/tests.rs`, declared where the
   inline module would stand, so the file it tests reads as its code. The module
   keeps its path, and its tests their names.
+- **`fcage`'s integration tests are one test binary**,
+  `crates/ferroday-cage-cli/tests/fcage/main.rs`, with a module for each
+  concern. A new suite of them is a module there rather than a file of `tests/`,
+  which Cargo would build and link as a binary of its own. The library's suites
+  are a binary each, since several need a feature, a host facility or a runner
+  of their own.
 - **Visibility names the narrowest audience that compiles.** A private item
   belongs to its module and that module's children, `pub(super)` reaches the
   parent's subtree where that is narrower than the crate, `pub(in crate::path)`
