@@ -1695,6 +1695,10 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- The child that lays a host tree into a root refuses a frame that states
+  `u32::MAX` as an entry's owner, with `EINVAL`. That value is no id: `chown`
+  reads it as leaving the owner as it is, and a debug build asserted against
+  it after the fork. No identity map holds it, so no caller's tree states it.
 - `tools/check-vocabulary.py` holds every name an answer of the contributing
   guide's shared vocabulary writes as code to the crates' source, and runs in
   CI. `tools/vocabulary.toml` records the names that are not the workspace's.

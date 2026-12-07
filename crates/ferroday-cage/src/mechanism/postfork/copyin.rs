@@ -202,11 +202,12 @@ fn consume(
                 // attempt to change it. Both calls resolve the name without
                 // following it, so they act on the link rather than on whatever
                 // it points at.
+                let (uid, gid) = stated_owner(meta.uid, meta.gid)?;
                 fs::chownat(
                     &current,
                     name,
-                    Some(rustix::fs::Uid::from_raw(meta.uid)),
-                    Some(rustix::fs::Gid::from_raw(meta.gid)),
+                    Some(uid),
+                    Some(gid),
                     AtFlags::SYMLINK_NOFOLLOW,
                 )
                 .map_err(|errno| (CopyStep::Chown, errno))?;
@@ -431,10 +432,10 @@ fn parent_in_root<'p>(
 /// it would change what new entries beneath the directory inherit. Nothing else
 /// loses a mode bit to a `chown`.
 fn own_at(root: &OwnedFd, path: &mut [u8], owner: &OwnFrame) -> Result<(), (CopyStep, Errno)> {
+    let (uid, gid) = stated_owner(owner.uid, owner.gid)?;
+    let (uid, gid) = (Some(uid), Some(gid));
     let (dir, leaf) = parent_in_root(root, path, CopyStep::Own)?;
     let dir = dir.as_ref().map_or(root.as_fd(), AsFd::as_fd);
-    let uid = Some(rustix::fs::Uid::from_raw(owner.uid));
-    let gid = Some(rustix::fs::Gid::from_raw(owner.gid));
     let held = match fs::openat(
         dir,
         leaf,
@@ -549,6 +550,21 @@ impl Trail {
     }
 }
 
+/// The owner a frame states, as `chown` takes one, refused with `EINVAL` where
+/// either id is `u32::MAX`.
+///
+/// That value is no id. The kernel reads it as "leave this one as it is", so
+/// an entry stated to belong to it would keep whichever owner created it, and
+/// rustix's constructors assert against it, which in a debug build is a panic
+/// after the fork. No identity map holds it, so the caller never states it,
+/// and a stream that does is not one to act on.
+fn stated_owner(uid: u32, gid: u32) -> Result<(fs::Uid, fs::Gid), (CopyStep, Errno)> {
+    if uid == u32::MAX || gid == u32::MAX {
+        return Err((CopyStep::Chown, Errno::INVAL));
+    }
+    Ok((fs::Uid::from_raw(uid), fs::Gid::from_raw(gid)))
+}
+
 /// Applies ownership, then mode, then modification time to an open entry.
 ///
 /// Ownership first: a `chown` clears the setuid and setgid bits, so applying
@@ -557,12 +573,8 @@ fn apply_meta(fd: BorrowedFd<'_>, meta: &Meta) -> Result<(), (CopyStep, Errno)> 
     // The ids come from the source tree's own metadata and mean whatever the
     // rootfs means by them, which is the point: inside the map this process is
     // root and may set any of them.
-    fs::fchown(
-        fd,
-        Some(rustix::fs::Uid::from_raw(meta.uid)),
-        Some(rustix::fs::Gid::from_raw(meta.gid)),
-    )
-    .map_err(|errno| (CopyStep::Chown, errno))?;
+    let (uid, gid) = stated_owner(meta.uid, meta.gid)?;
+    fs::fchown(fd, Some(uid), Some(gid)).map_err(|errno| (CopyStep::Chown, errno))?;
     fs::fchmod(fd, Mode::from_bits_truncate(meta.mode & 0o7777))
         .map_err(|errno| (CopyStep::Metadata, errno))?;
     let stamp = rustix::fs::Timespec {
@@ -1421,6 +1433,54 @@ mod tests {
                     .is_dir(),
                 "{name} is not a directory",
             );
+        }
+    }
+
+    /// `frame`, one of the builders' above for an entry named `name`, with
+    /// its owner restated as `uid` and `gid`.
+    fn owned_by(mut frame: Vec<u8>, name: &[u8], uid: u32, gid: u32) -> Vec<u8> {
+        // The tag, the name's length and the name, then the mode.
+        let owner = 1 + 2 + name.len() + 4;
+        frame[owner..owner + 4].copy_from_slice(&uid.to_le_bytes());
+        frame[owner + 4..owner + 8].copy_from_slice(&gid.to_le_bytes());
+        frame
+    }
+
+    /// `u32::MAX` is no id: `chown` reads it as "leave this one as it is", so
+    /// an entry stated to belong to it would keep whoever created it, and a
+    /// debug build's rustix asserts against it, after the fork. No identity
+    /// map holds it, so a stream that states it is refused, for every kind of
+    /// frame that states an owner and for either id.
+    #[test]
+    fn an_owner_that_is_no_id_is_refused() {
+        let (uid, gid) = own_ids();
+        for (stated_uid, stated_gid) in [(u32::MAX, gid), (uid, u32::MAX)] {
+            let refused = Err((CopyStep::Chown, Errno::INVAL));
+
+            let mut frames = owned_by(
+                file_frame(b"file", 0o644, b""),
+                b"file",
+                stated_uid,
+                stated_gid,
+            );
+            frames.push(COPY_END);
+            assert_eq!(consume_frames("copyin-no-id-file", &frames), refused);
+
+            let mut frames = owned_by(dir_frame(b"dir", 0o755), b"dir", stated_uid, stated_gid);
+            frames.extend(LEAVE);
+            frames.push(COPY_END);
+            assert_eq!(consume_frames("copyin-no-id-dir", &frames), refused);
+
+            let link = symlink_frame(b"link", b"target", 0);
+            let mut frames = owned_by(link, b"link", stated_uid, stated_gid);
+            frames.push(COPY_END);
+            assert_eq!(consume_frames("copyin-no-id-link", &frames), refused);
+
+            let dir = Scratch::new("copyin-no-id-own");
+            std::fs::write(dir.join("file"), b"").unwrap();
+            let mut frames = own_frame(b"file", stated_uid, stated_gid, &dir.join("file"));
+            frames.push(COPY_END);
+            assert_eq!(consume_frames_in(dir.path(), &frames), refused);
         }
     }
 
