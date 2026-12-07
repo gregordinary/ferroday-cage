@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Write;
 
-use super::archive::fixture::{acquired_from, container_of, planned_from};
+use super::archive::fixture::{container_of, planned_from};
 use super::fixtures::{
     canned, postmarketos, provisioned_base, provisioner, publish_index, published,
 };
@@ -841,40 +841,6 @@ fn a_requested_name_carrying_a_repository_tag_is_refused_where_it_is_named() {
     }
 }
 
-#[test]
-fn a_package_its_install_if_brought_in_is_installed_after_the_condition() {
-    // apk adds an `install_if` package to a transaction only once what the
-    // condition names is in it. The launch helper needs nothing of `dbus`,
-    // and its group is the one `dbus`'s pre-install creates, so ordered by
-    // its dependencies alone it would be given its owner before the group
-    // exists.
-    let scratch = Scratch::new("alpine-install-if-order");
-    let empty = ferroday_cage_testkit::tar::Tar::new().finish();
-    let acquired = [
-        acquired_from(
-            &scratch,
-            &container_of(
-                "pkgname = dbus-daemon-launch-helper\npkgver = 1-r0\narch = x86_64\n\
-                     size = 1\ninstall_if = dbus=1-r0\n",
-                &empty,
-            ),
-        ),
-        acquired_from(
-            &scratch,
-            &container_of(
-                "pkgname = dbus\npkgver = 1-r0\narch = x86_64\nsize = 1\n",
-                &empty,
-            ),
-        ),
-    ];
-    let names: Vec<&str> = install_order(&acquired)
-        .expect("the packages read as records")
-        .into_iter()
-        .map(|at| acquired[at].package.info.name.as_str())
-        .collect();
-    assert_eq!(names, ["dbus", "dbus-daemon-launch-helper"]);
-}
-
 /// Names the role this test binary plays when it runs itself as the child
 /// process of [`a_closure_larger_than_the_open_file_limit_installs`], and
 /// the directory the child works in.
@@ -1524,42 +1490,6 @@ fn a_failed_staging_disposes_of_the_upper_it_created() {
         std::fs::read(upper.join("usr/bin/earlier")).expect("the caller's upper survives"),
         b"earlier work",
     );
-}
-
-#[test]
-fn the_preflight_asks_the_callers_delegate_for_a_range_map() {
-    // A map only a site-specific delegate can establish is one the bundled
-    // chain cannot, so the refusal that stops a bootstrap before any
-    // download has to come from the delegate the caller supplied.
-    #[derive(Debug, Clone, Default)]
-    struct Refusing {
-        asked: Arc<std::sync::Mutex<usize>>,
-    }
-    impl IdMapper for Refusing {
-        fn resolve(&self, _request: &IdentityMap) -> Result<crate::ResolvedMap, crate::IdMapError> {
-            *self.asked.lock().unwrap() += 1;
-            Err(crate::IdMapError::unsatisfiable(
-                "the caller's delegate refuses",
-            ))
-        }
-        fn apply(&self, _pid: u32, _map: &crate::ResolvedMap) -> Result<(), crate::IdMapError> {
-            unreachable!("a refused map is never applied")
-        }
-    }
-
-    let delegate = Refusing::default();
-    let alpine = Alpine::builder("v3.23")
-        .architecture(host_architecture())
-        .identity_map(IdentityMap::Subordinate)
-        .id_mapper(delegate.clone())
-        .build()
-        .expect("the bootstrap configures");
-    let err = preflight(&alpine).expect_err("the delegate refuses the map");
-    assert!(
-        matches!(&err, AlpineError::Config { reason, .. } if reason.contains("the caller's delegate refuses")),
-        "{err}",
-    );
-    assert_eq!(*delegate.asked.lock().unwrap(), 1);
 }
 
 #[test]

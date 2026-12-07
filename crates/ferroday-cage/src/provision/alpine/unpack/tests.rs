@@ -6,7 +6,8 @@ use crate::provision::alpine::archive::fixture::{
 };
 use crate::provision::alpine::base::Base;
 use crate::provision::alpine::fixtures::{provisioned_base, published};
-use crate::provision::alpine::{Alpine, Silent, install, pkginfo, sign};
+use crate::provision::alpine::install::install;
+use crate::provision::alpine::{Alpine, Silent, pkginfo, sign};
 use crate::scratch::Scratch;
 
 #[test]
