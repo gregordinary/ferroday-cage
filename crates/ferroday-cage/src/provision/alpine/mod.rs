@@ -2899,7 +2899,7 @@ pub(super) mod fixtures {
 
 /// Reads `bytes` as an `APKINDEX` and as a `.PKGINFO`, for a fuzz target:
 /// neither may panic.
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(super) fn exercise_metadata(bytes: &[u8]) {
     let _ = index::parse("fuzzed", bytes);
     let _ = pkginfo::PkgInfo::parse("fuzzed", bytes);
@@ -2907,7 +2907,7 @@ pub(super) fn exercise_metadata(bytes: &[u8]) {
 
 /// Reads `bytes` as an `.apk`, its segments and its file tree, for a fuzz
 /// target: it may not panic.
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(super) fn exercise_package(bytes: &[u8]) {
     let _ = apk::read_package(
         "fuzzed",

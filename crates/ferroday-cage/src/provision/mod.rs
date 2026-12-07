@@ -80,8 +80,9 @@ pub mod digest;
 // -- and, for Gentoo, the syntax its archive publishes its binary-package index
 // in as well.
 /// The provisioners' readers of input nothing has verified yet, for the fuzz
-/// targets alone.
-#[cfg(fuzzing)]
+/// targets alone, and for the crate's test that runs every target over the
+/// committed fixtures.
+#[cfg(any(test, fuzzing))]
 pub(crate) mod fuzzing {
     /// Reads `text` as a Gentoo runtime dependency class.
     #[cfg(feature = "gentoo")]

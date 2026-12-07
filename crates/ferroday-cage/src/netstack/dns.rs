@@ -618,7 +618,7 @@ pub(super) fn answers(message: &[u8], id: u16) -> bool {
 /// A query is also read as the answer to itself, and a response as the answer
 /// to the query its own header and question make, so the answer reader meets
 /// the input whichever way its QR bit falls.
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(super) fn exercise(message: &[u8]) {
     match read_query(message) {
         Ok(query) => {

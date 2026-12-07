@@ -714,7 +714,7 @@ fn is_port(port: &[u8]) -> bool {
 /// handshake are never carried unread, a reading of a shorter prefix is
 /// unfinished or the same, and each answer has the shape its protocol gives
 /// one.
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(super) fn exercise(bytes: &[u8]) {
     let whole = read(bytes);
     if whole == Reading::Other {
@@ -758,7 +758,7 @@ pub(super) fn exercise(bytes: &[u8]) {
 /// records of the size `input`'s first byte gives, for a fuzz target: both
 /// read as [`exercise`] requires, and as each other where both fit the bytes
 /// the stack reads.
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(super) fn exercise_client_hello(input: &[u8]) {
     let Some((&size, body)) = input.split_first() else {
         return;
@@ -782,7 +782,7 @@ pub(super) fn exercise_client_hello(input: &[u8]) {
 /// read as [`exercise`] requires, bytes some server may read as a request are
 /// never carried unread, and where they hold no carriage return, they read as
 /// the same bytes with each line feed after one.
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(super) fn exercise_http_head(bytes: &[u8]) {
     exercise(bytes);
     let read_bytes = &bytes[..bytes.len().min(MAX_HEAD)];

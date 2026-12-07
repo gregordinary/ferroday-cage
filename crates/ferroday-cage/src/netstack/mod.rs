@@ -97,9 +97,10 @@ pub use report::{FlowAdmission, FlowRefusal, NetStackReport};
 
 mod device;
 mod dns;
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(crate) mod fuzzing {
-    //! The stack's readers of guest input, for the fuzz targets alone.
+    //! The stack's readers of guest input, for the fuzz targets alone, and for
+    //! the crate's test that runs every target over the committed fixtures.
 
     /// Reads `message` as the stack's nameserver reads a guest's DNS message,
     /// and writes every reply it can write to it.

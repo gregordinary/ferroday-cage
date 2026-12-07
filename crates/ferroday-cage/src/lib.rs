@@ -285,8 +285,13 @@ mod netstack;
 
 /// The library's readers of untrusted input, reached by the fuzz targets under
 /// `fuzz/` and by nothing else: the module exists only where cargo-fuzz builds
-/// with `--cfg fuzzing`, so no build a consumer makes has it.
-#[cfg(fuzzing)]
+/// with `--cfg fuzzing`, and in this crate's own test build, so no build a
+/// consumer makes has it.
+///
+/// The test build runs every target over the files under `tests/fixtures`,
+/// so an oracle's assertion is compiled and run on every change rather than
+/// first meeting input in a fuzzing run.
+#[cfg(any(test, fuzzing))]
 #[doc(hidden)]
 pub mod fuzzing {
     #[cfg(feature = "netstack")]
@@ -301,6 +306,107 @@ pub mod fuzzing {
     pub use crate::provision::fuzzing::{deb, debian_indexes};
     #[cfg(feature = "gentoo")]
     pub use crate::provision::fuzzing::{gentoo_dependencies, gpkg};
+
+    #[cfg(test)]
+    mod tests {
+        use std::path::{Path, PathBuf};
+
+        /// A target the fuzz harness runs: its name there, and its reader.
+        type Target = (&'static str, fn(&[u8]));
+
+        /// Every target the fuzz harness runs, as this build's features
+        /// provide them.
+        const TARGETS: &[Target] = &[
+            #[cfg(feature = "netstack")]
+            ("dns_query", super::dns_query),
+            #[cfg(feature = "netstack")]
+            ("client_hello", super::client_hello),
+            #[cfg(feature = "netstack")]
+            ("http_head", super::http_head),
+            #[cfg(feature = "tarball")]
+            ("decompress", super::decompress),
+            #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+            ("stanza_document", super::stanza_document),
+            #[cfg(feature = "alpine")]
+            ("apk_metadata", super::apk_metadata),
+            #[cfg(feature = "alpine")]
+            ("apk_package", super::apk_package),
+            #[cfg(feature = "debian")]
+            ("deb", super::deb),
+            #[cfg(feature = "debian")]
+            ("debian_indexes", super::debian_indexes),
+            #[cfg(feature = "gentoo")]
+            ("gentoo_dependencies", super::gentoo_dependencies),
+            #[cfg(feature = "gentoo")]
+            ("gpkg", super::gpkg),
+        ];
+
+        /// Every file under `tests/fixtures`, in a stable order. Each is the
+        /// format a suite reads it as, and to every other target it is input
+        /// like any other.
+        fn committed_fixtures() -> Vec<(PathBuf, Vec<u8>)> {
+            let mut pending = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")];
+            let mut files = Vec::new();
+            while let Some(dir) = pending.pop() {
+                for entry in std::fs::read_dir(&dir).expect("the fixtures are readable") {
+                    let path = entry.expect("a fixture").path();
+                    if path.is_dir() {
+                        pending.push(path);
+                    } else {
+                        let bytes = std::fs::read(&path).expect("a fixture is readable");
+                        files.push((path, bytes));
+                    }
+                }
+            }
+            files.sort();
+            files
+        }
+
+        /// Each target over each fixture, whole and cut short at its first
+        /// byte, its middle and its last, as a reader meets a truncated
+        /// download: none may panic, and each oracle's assertions hold.
+        #[test]
+        fn every_target_holds_over_the_committed_fixtures() {
+            let fixtures = committed_fixtures();
+            assert!(!fixtures.is_empty(), "no committed fixtures were found");
+            for &(name, target) in TARGETS {
+                for (path, bytes) in &fixtures {
+                    let n = bytes.len();
+                    for cut in [0, 1.min(n), n / 2, n.saturating_sub(1), n] {
+                        let held = std::panic::catch_unwind(|| target(&bytes[..cut]));
+                        assert!(held.is_ok(), "{name} over {} cut at {cut}", path.display());
+                    }
+                }
+            }
+        }
+
+        /// The targets above are the ones `fuzz/Cargo.toml` declares, so a new
+        /// one is run here too.
+        #[cfg(all(
+            feature = "netstack",
+            feature = "tarball",
+            feature = "debian",
+            feature = "alpine",
+            feature = "gentoo"
+        ))]
+        #[test]
+        fn the_targets_run_here_are_the_harness_s() {
+            let manifest = std::fs::read_to_string(
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/Cargo.toml"),
+            )
+            .expect("the fuzz harness's manifest is readable");
+            let mut declared: Vec<&str> = manifest
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("name = \""))
+                .filter_map(|rest| rest.strip_suffix('"'))
+                .filter(|name| *name != "ferroday-cage-fuzz")
+                .collect();
+            declared.sort_unstable();
+            let mut run: Vec<&str> = TARGETS.iter().map(|(name, _)| *name).collect();
+            run.sort_unstable();
+            assert_eq!(run, declared);
+        }
+    }
 }
 mod observer;
 mod path;

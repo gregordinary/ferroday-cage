@@ -1277,7 +1277,7 @@ pub(super) mod fixture {
 /// Reads `bytes` as a gpkg container, its members and its metadata archive,
 /// for a fuzz target: it may not panic. The signature is not checked, since
 /// what is exercised is what the container's reader does before it is.
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(super) fn exercise(bytes: &[u8]) {
     use std::io::{Seek as _, Write as _};
 

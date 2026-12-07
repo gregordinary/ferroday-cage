@@ -633,7 +633,7 @@ tests = 1
 [[gate]]
 path = "crates/ferroday-cage/src/lib.rs"
 code = 7
-tests = 1
+tests = 9
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/accounts.rs"

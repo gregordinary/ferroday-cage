@@ -3354,7 +3354,7 @@ impl From<crate::Error> for DebianError {
 
 /// Reads `text` as a `Release` and as a `Packages` index, for a fuzz target:
 /// neither may panic.
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(super) fn exercise_indexes(text: &[u8]) {
     let Ok(text) = std::str::from_utf8(text) else {
         return;
@@ -3364,7 +3364,7 @@ pub(super) fn exercise_indexes(text: &[u8]) {
 }
 
 /// Reads `bytes` as a `.deb`, for a fuzz target.
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(super) fn exercise_deb(bytes: &[u8]) {
     deb::exercise(bytes);
 }

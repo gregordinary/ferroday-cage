@@ -434,7 +434,7 @@ fn ascii_field(field: &[u8]) -> String {
 
 /// Reads `bytes` as a `.deb`: its control member, and the way to its data
 /// member, for a fuzz target: neither may panic.
-#[cfg(fuzzing)]
+#[cfg(any(test, fuzzing))]
 pub(super) fn exercise(bytes: &[u8]) {
     let path = Path::new("fuzzed.deb");
     let _ = read_control_from(path, &mut io::Cursor::new(bytes));

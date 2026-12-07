@@ -313,9 +313,12 @@ A reader of input the library does not trust lands with a fuzz target in
 `fuzz/`. What a sandbox sends the network stack is such input, and so is an
 archive or an index a provisioner reads before anything verifies it. A target
 reaches its reader through the `fuzzing` module, which exists only where
-cargo-fuzz builds with `--cfg fuzzing`. CI builds every target on each push and
-runs none. The `Fuzzing` workflow runs each for fifteen minutes, weekly and by
-hand, and prints a failing input in its log. Run one for a while after changing
+cargo-fuzz builds with `--cfg fuzzing`, and in the library's own test build. A
+unit test there runs every target over the files under `tests/fixtures`, so an
+oracle's assertions are compiled and checked with the rest of the suite, and it
+fails where `fuzz/Cargo.toml` declares a target it does not run. CI builds every
+target on each push and fuzzes none. The `Fuzzing` workflow runs each for
+fifteen minutes, weekly and by hand, and prints a failing input in its log. Run one for a while after changing
 the reader it drives, on the nightly the `fuzz` job pins:
 
 ```sh
