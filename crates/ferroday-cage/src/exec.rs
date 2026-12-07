@@ -10,7 +10,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use crate::command;
+use crate::command::{self, CommandRequest};
 use crate::error::Error;
 use crate::mechanism::{LaunchPlan, ManagedPlaceholders, StdioPlan};
 use crate::spec::Stdio;
@@ -258,35 +258,35 @@ impl Exec {
     /// The plan of this command run in the sandbox `sandbox` plans: the
     /// sandbox's own, with the command's fields replaced by this exec's.
     ///
-    /// The command is composed by the answers the builder composes its own
-    /// by, so the two cannot disagree: the command check, the environment's
+    /// The command is lowered by the lowering the builder's own goes through,
+    /// so the two cannot disagree: the command check, the environment's
     /// composition, path lookup over the composed `PATH`, and the working
     /// directory's check. The setup's fields are emptied, since the setup is
     /// the sandbox's and is behind it: a joining launch mounts nothing, places
     /// no target, sets no hostname, and creates no cgroup.
     pub(crate) fn plan(&self, sandbox: &LaunchPlan) -> Result<LaunchPlan, Error> {
-        let command =
-            command::validate_command(Some(self.command.clone()), Some(self.path_lookup))?;
+        // The launch's environment is the base, with nothing of the library's
+        // beneath it a second time.
         let mut vars = command::env_pairs(&sandbox.env);
         vars.extend(self.env.iter().cloned());
-        let env = command::compose_env(&[], &vars)?;
-        let program_search = command::lookup_candidates(&command, &env)?;
-        let exec_label = command::exec_label(&command.path, &program_search);
-        let args = self
-            .args
-            .iter()
-            .map(|arg| command::cstring(arg))
-            .collect::<Result<Vec<_>, _>>()?;
+        let command = CommandRequest {
+            command: Some(&self.command),
+            path_lookup: Some(self.path_lookup),
+            args: &self.args,
+            base_env: &[],
+            env: &vars,
+        }
+        .lower()?;
         let workdir = match &self.workdir {
             Some(path) => command::validate_workdir(path)?,
             None => sandbox.workdir.clone(),
         };
         Ok(LaunchPlan {
             program: command.program,
-            runs_command: true,
-            program_search,
-            args,
-            env,
+            runs_command: command.runs_command,
+            program_search: command.program_search,
+            args: command.args,
+            env: command.env,
             stdin: StdioPlan::of(&self.stdin),
             stdout: StdioPlan::of(&self.stdout),
             stderr: StdioPlan::of(&self.stderr),
@@ -294,7 +294,7 @@ impl Exec {
             own_session: self.stdin.takes_own_session(),
             stop_with_caller: self.stop_with_caller,
             workdir,
-            exec_label,
+            exec_label: command.exec_label,
             hostname: None,
             configure_loopback: false,
             ops: Vec::new(),

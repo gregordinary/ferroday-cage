@@ -3259,9 +3259,9 @@ fn under_the_single_map_the_command_s_host_user_is_the_caller() {
     }
 }
 
-/// A request with two faults reports the one the sandbox's lowering checks
+/// A request with two faults reports the one the command's lowering checks
 /// first: the environment, before the arguments and the resource limits.
-/// A restriction checks its own in another order.
+/// A restriction's goes through the same lowering.
 #[test]
 fn a_sandbox_with_two_faults_reports_its_environment_first() {
     let base = || Cage::builder().rootfs("/r").command("/bin/sh");
@@ -3410,6 +3410,11 @@ fn a_configuration_with_several_faults_reports_the_one_build_checks_first() {
             |err| matches!(err, ConfigError::SearchPathUnusable { .. }),
         ),
         (
+            "an argument holding a NUL",
+            Box::new(|builder| builder.arg("a\0b")),
+            |err| matches!(err, ConfigError::EmbeddedNul { .. }),
+        ),
+        (
             "a soft limit above its hard limit",
             Box::new(|builder| builder.rlimit(Resource::OpenFiles, Limit::of(10), Limit::of(5))),
             |err| matches!(err, ConfigError::RlimitInvalid { .. }),
@@ -3418,11 +3423,6 @@ fn a_configuration_with_several_faults_reports_the_one_build_checks_first() {
             "a cgroup limit with no cgroup to hold it",
             Box::new(|builder| builder.cgroup_limit(crate::CgroupLimit::PidsMax(8))),
             |err| matches!(err, ConfigError::CgroupLimitInvalid { .. }),
-        ),
-        (
-            "an argument holding a NUL",
-            Box::new(|builder| builder.arg("a\0b")),
-            |err| matches!(err, ConfigError::EmbeddedNul { .. }),
         ),
         (
             "an empty hostname",

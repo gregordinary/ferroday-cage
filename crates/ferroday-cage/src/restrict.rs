@@ -185,7 +185,7 @@ use std::sync::Arc;
 use rustix::thread::UnshareFlags;
 
 use crate::cgroup::{CgroupLimit, CgroupReach, CgroupSettings};
-use crate::command;
+use crate::command::{self, CommandRequest};
 use crate::error::{ConfigError, Error};
 use crate::hardening::{FsAccess, LandlockScope, NetAccess, Request, SeccompPolicy};
 use crate::limits::{Limit, Resource};
@@ -914,32 +914,33 @@ impl RestrictionBuilder {
     /// restriction with no grant and no policy is rejected as
     /// [`ConfigError::RestrictionEmpty`].
     pub fn build(self) -> Result<Restriction, Error> {
-        // The rule a sandbox reads its command by, without path lookup: a
+        // A restricted command runs as the calling user, so its base is the
+        // one a sandbox gives a command that is not uid 0.
+        let base_env: &[(&str, &str)] = if self.base_env {
+            &command::BASE_ENV_UNPRIVILEGED
+        } else {
+            &[]
+        };
+        // The lowering a sandbox reads its command by, without path lookup: a
         // restriction never searches the host's `PATH`.
-        let command = command::validate_command(self.command, None)?;
-        let exec_label = command::exec_label(&command.path, &[]);
+        let command = CommandRequest {
+            command: self.command.as_deref(),
+            path_lookup: None,
+            args: &self.args,
+            base_env,
+            env: &self.env,
+        }
+        .lower()?;
         let (rlimits, rlimit_labels) = command::lower_rlimits(&self.rlimits)?;
         // A restriction switches no identity: the command's host user is the
         // caller's real one.
         command::ensure_rlimits_hold(&self.rlimits, rustix::process::getuid().as_raw())?;
         let cgroup = self.cgroup.plan()?;
         let cgroup_unapplied = self.cgroup.unapplied();
-        let args = self
-            .args
-            .iter()
-            .map(|arg| command::cstring(arg))
-            .collect::<Result<Vec<_>, _>>()?;
-        // A restricted command runs as the calling user, so its base is the
-        // one a sandbox gives a command that is not uid 0.
-        let base: &[(&str, &str)] = if self.base_env {
-            &command::BASE_ENV_UNPRIVILEGED
-        } else {
-            &[]
-        };
-        let env = command::compose_env(base, &self.env)?;
         let workdir = self
             .workdir
-            .map(|path| command::validate_workdir(&path))
+            .as_deref()
+            .map(command::validate_workdir)
             .transpose()?
             .flatten();
 
@@ -988,12 +989,12 @@ impl RestrictionBuilder {
                 run_as: None,
                 present_as: None,
                 program: command.program,
-                runs_command: true,
-                // A restriction keeps the absolute-command contract: no PATH
-                // search over the shared host filesystem.
-                program_search: Vec::new(),
-                args,
-                env,
+                runs_command: command.runs_command,
+                // Empty: a restriction keeps the absolute-command contract, with
+                // no PATH search over the shared host filesystem.
+                program_search: command.program_search,
+                args: command.args,
+                env: command.env,
                 // No root is swapped and no namespace is created: the
                 // container fields stay empty and the launch runs the
                 // outside-supervised process shape.
@@ -1022,7 +1023,7 @@ impl RestrictionBuilder {
                 op_labels: Vec::new(),
                 // A restriction establishes no mount, so it creates no target.
                 managed_placeholders: ManagedPlaceholders::default(),
-                exec_label,
+                exec_label: command.exec_label,
                 rlimits,
                 rlimit_labels,
                 cgroup,
@@ -1915,24 +1916,23 @@ mod tests {
         SeccompRules::syscall("clone3").expect("the host has clone3")
     }
 
-    /// A request with two faults reports the one the restriction checks first:
-    /// a NUL in an argument, or an invalid resource limit, before a bad
-    /// environment name. A sandbox checks the environment first.
+    /// A request with two faults reports the one the command's lowering
+    /// checks first, as a sandbox does: the environment before the arguments,
+    /// and the arguments before the resource limits.
     #[test]
-    fn a_restriction_with_two_faults_reports_its_arguments_and_limits_first() {
+    fn a_restriction_with_two_faults_reports_them_in_a_sandbox_s_order() {
         let base = || RestrictionBuilder::default().command("/bin/sh");
-        let err = base().arg("a\0b").env("BAD=NAME", "x").build().unwrap_err();
+        let limited = || base().rlimit(Resource::OpenFiles, Limit::of(10), Limit::of(5));
+        for builder in [base().arg("a\0b"), limited()] {
+            let err = builder.env("BAD=NAME", "x").build().unwrap_err();
+            assert!(
+                matches!(err, Error::Config(ConfigError::EnvNameInvalid { .. })),
+                "{err:?}"
+            );
+        }
+        let err = limited().arg("a\0b").build().unwrap_err();
         assert!(
             matches!(err, Error::Config(ConfigError::EmbeddedNul { .. })),
-            "{err:?}"
-        );
-        let err = base()
-            .rlimit(Resource::OpenFiles, Limit::of(10), Limit::of(5))
-            .env("BAD=NAME", "x")
-            .build()
-            .unwrap_err();
-        assert!(
-            matches!(err, Error::Config(ConfigError::RlimitInvalid { .. })),
             "{err:?}"
         );
     }

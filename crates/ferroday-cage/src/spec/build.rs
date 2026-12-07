@@ -20,18 +20,17 @@ use super::overlay::{
 };
 use super::target::sandbox_target;
 use super::{Cage, CageBuilder};
-use crate::cgroup::{CgroupLimit, CgroupPlan};
 use crate::command::{
-    BASE_ENV, BASE_ENV_UNPRIVILEGED, compose_env, cstring, ensure_rlimits_hold, exec_label,
-    lookup_candidates, lower_rlimits, validate_command, validate_workdir,
+    BASE_ENV, BASE_ENV_UNPRIVILEGED, CommandRequest, LoweredCommand, cstring, ensure_rlimits_hold,
+    lower_rlimits, validate_workdir,
 };
 use crate::error::{ConfigError, Error};
 use crate::idmap::{self, Identity, IdentityMap, PresentedIdentity};
 #[cfg(feature = "hardening")]
 use crate::mechanism::HardeningPlan;
 use crate::mechanism::{
-    Confinement, IdentityPlan, LaunchPlan, ManagedPlaceholders, MountOp, PresentPlan, RlimitPlan,
-    RootPlan, RunAsPlan, StdioPlan,
+    Confinement, IdentityPlan, LaunchPlan, ManagedPlaceholders, MountOp, PresentPlan, RootPlan,
+    RunAsPlan, StdioPlan,
 };
 use crate::placeholder::{RootLayers, created_file_targets};
 
@@ -60,6 +59,9 @@ impl CageBuilder {
         self.check_contradictions()?;
         let rootfs = self.named_root()?;
         let command = self.lower_command()?;
+        let (rlimits, rlimit_labels) = lower_rlimits(&self.rlimits)?;
+        let cgroup = self.cgroup.plan()?;
+        let cgroup_unapplied = self.cgroup.unapplied();
         let hostname = self
             .hostname
             .as_deref()
@@ -107,8 +109,8 @@ impl CageBuilder {
                 nested: Some(nested),
                 run_as,
                 present_as,
-                runs_command: command.program.is_some(),
-                program: command.program.unwrap_or_default(),
+                runs_command: command.runs_command,
+                program: command.program,
                 program_search: command.program_search,
                 args: command.args,
                 env: command.env,
@@ -133,10 +135,10 @@ impl CageBuilder {
                 op_labels: lowering.labels,
                 managed_placeholders,
                 exec_label: command.exec_label,
-                rlimits: command.rlimits,
-                rlimit_labels: command.rlimit_labels,
-                cgroup: command.cgroup,
-                cgroup_unapplied: command.cgroup_unapplied,
+                rlimits,
+                rlimit_labels,
+                cgroup,
+                cgroup_unapplied,
                 #[cfg(feature = "hardening")]
                 hardening,
             }),
@@ -221,20 +223,11 @@ impl CageBuilder {
         }
     }
 
-    /// Lowers the command and what it runs with: the program and the
-    /// candidates a bare name is executed through, the environment, the label
-    /// a failed exec reports, the resource limits, the cgroup and the
-    /// arguments, each checked in that order.
+    /// Lowers the command: the program and the candidates a bare name is
+    /// executed through, the environment over the base its identity starts
+    /// from, the label a failed exec reports, and the arguments, by the one
+    /// lowering every way of running a command goes through.
     fn lower_command(&self) -> Result<LoweredCommand, Error> {
-        // A cage built without a command is a sandbox to start, with
-        // `Cage::start`, and to run further commands in, and a launch that runs
-        // the cage's own command refuses it then. A command given empty is no
-        // command, and is refused here as one.
-        let command = self
-            .command
-            .clone()
-            .map(|command| validate_command(Some(command), Some(self.path_lookup)))
-            .transpose()?;
         // With the base opted out of, the caller's pairs are the whole
         // environment; the library contributes nothing, in this release or a
         // later one. A command that runs as another identity than uid 0 gets
@@ -245,46 +238,23 @@ impl CageBuilder {
                 .run_as
                 .as_ref()
                 .is_none_or(|identity| identity.uid == 0);
-        let base: &[(&str, &str)] = match (self.get_base_env(), runs_as_root) {
+        let base_env: &[(&str, &str)] = match (self.get_base_env(), runs_as_root) {
             (false, _) => &[],
             (true, true) => &BASE_ENV,
             (true, false) => &BASE_ENV_UNPRIVILEGED,
         };
-        // Composed before the search below, so a NUL in `PATH` is reported
-        // against the value that carries it rather than a candidate built
-        // from it.
-        let env = compose_env(base, &self.env)?;
-        let program_search = match &command {
-            Some(command) => lookup_candidates(command, &env)?,
-            None => Vec::new(),
-        };
-        // The label a failed exec step reports. `ENOENT` from `execve` means
-        // either "no such binary" or "no such ELF interpreter", so naming the
-        // command — and, for a path lookup, every candidate that was tried —
-        // is what makes the report actionable.
-        let exec_label = command
-            .as_ref()
-            .map(|command| exec_label(&command.path, &program_search))
-            .unwrap_or_default();
-        let (rlimits, rlimit_labels) = lower_rlimits(&self.rlimits)?;
-        let cgroup = self.cgroup.plan()?;
-        let cgroup_unapplied = self.cgroup.unapplied();
-        let args = self
-            .args
-            .iter()
-            .map(|arg| cstring(arg))
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(LoweredCommand {
-            program: command.map(|command| command.program),
-            program_search,
-            exec_label,
-            args,
-            env,
-            rlimits,
-            rlimit_labels,
-            cgroup,
-            cgroup_unapplied,
-        })
+        // A cage built without a command is a sandbox to start, with
+        // `Cage::start`, and to run further commands in, and a launch that runs
+        // the cage's own command refuses it then. A command given empty is no
+        // command, and is refused here as one.
+        CommandRequest {
+            command: self.command.as_deref(),
+            path_lookup: Some(self.path_lookup),
+            args: &self.args,
+            base_env,
+            env: &self.env,
+        }
+        .lower_optional()
     }
 
     /// The namespaces the sandbox unshares, and whether the launch configures
@@ -629,30 +599,6 @@ impl CageBuilder {
             }
         })
     }
-}
-
-/// A command lowered for a launch, with what it runs with: what
-/// [`CageBuilder::build`] freezes of both into the plan.
-struct LoweredCommand {
-    /// The command as `execve` is handed it, and as `argv[0]`. `None` for a
-    /// cage built without one.
-    program: Option<CString>,
-    /// The candidates a bare name is executed through, in order.
-    program_search: Vec<CString>,
-    /// The label a failed exec step reports as its subject.
-    exec_label: String,
-    /// The arguments after `argv[0]`.
-    args: Vec<CString>,
-    /// The environment, as sorted `NAME=value` strings.
-    env: Vec<CString>,
-    /// The resource limits, in their resources' order.
-    rlimits: Vec<RlimitPlan>,
-    /// What names each limit in a setup error.
-    rlimit_labels: Vec<String>,
-    /// The cgroup the launch creates for the sandbox, where it creates one.
-    cgroup: Option<CgroupPlan>,
-    /// The cgroup limits the launch runs without.
-    cgroup_unapplied: Vec<CgroupLimit>,
 }
 
 /// Who a sandbox's command is, as [`CageBuilder::build`] settles it.

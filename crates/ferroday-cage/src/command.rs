@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::error::{ConfigError, Error};
 use crate::limits::{Limit, Resource};
@@ -53,10 +53,108 @@ pub(crate) const BASE_ENV: [(&str, &str); 2] = [("PATH", BASE_PATH), ("HOME", "/
 /// the caller's to set for every identity.
 pub(crate) const BASE_ENV_UNPRIVILEGED: [(&str, &str); 1] = [("PATH", BASE_PATH)];
 
+/// What a builder states of a command, borrowed for its lowering: the fields
+/// the sandbox's builder, the restriction's and an [`Exec`](crate::Exec) each
+/// hold of their own.
+pub(crate) struct CommandRequest<'a> {
+    /// The command as it was configured, or `None` where none was.
+    pub(crate) command: Option<&'a Path>,
+    /// Whether a bare name is resolved against `PATH`: the builder's setting,
+    /// or `None` for a builder that has none. A restriction never searches the
+    /// host's `PATH`, and its refusal of a bare name says so rather than
+    /// offering a lookup it cannot do.
+    pub(crate) path_lookup: Option<bool>,
+    /// The arguments, excluding `argv[0]`.
+    pub(crate) args: &'a [OsString],
+    /// The deterministic base the environment is composed over.
+    pub(crate) base_env: &'a [(&'a str, &'a str)],
+    /// The variables composed over the base, a later one replacing an earlier.
+    pub(crate) env: &'a [(OsString, OsString)],
+}
+
+/// A command lowered into the form a launch replays.
+pub(crate) struct LoweredCommand {
+    /// Whether there is a command, which only
+    /// [`CommandRequest::lower_optional`] leaves false.
+    pub(crate) runs_command: bool,
+    /// The command as `execve` is handed it, and as `argv[0]`. Empty where
+    /// there is none.
+    pub(crate) program: CString,
+    /// The candidates a bare name is executed through, in order. Empty for a
+    /// command given as a path.
+    pub(crate) program_search: Vec<CString>,
+    /// The label a failed exec step reports as its subject.
+    pub(crate) exec_label: String,
+    /// The arguments, excluding `argv[0]`.
+    pub(crate) args: Vec<CString>,
+    /// The environment, as sorted `NAME=value` strings.
+    pub(crate) env: Vec<CString>,
+}
+
+impl CommandRequest<'_> {
+    /// Lowers a request that must name a command, as a restriction's and an
+    /// exec's must, and refuses one that names none with
+    /// [`ConfigError::CommandMissing`].
+    ///
+    /// The one lowering every way of running a command goes through, so each
+    /// accepts the same commands and reports the first fault of a request in
+    /// the same order: the command, the environment, the candidates a bare
+    /// name is executed through, and the arguments.
+    pub(crate) fn lower(&self) -> Result<LoweredCommand, Error> {
+        let command = validate_command(self.command, self.path_lookup)?;
+        self.lower_around(Some(command))
+    }
+
+    /// Lowers a request that may name no command, as a sandbox's may: one
+    /// built without a command is a sandbox to start, and to run further
+    /// commands in. A command it does name is held to what
+    /// [`lower`](Self::lower) holds one to, in the same order.
+    pub(crate) fn lower_optional(&self) -> Result<LoweredCommand, Error> {
+        let command = self
+            .command
+            .map(|command| validate_command(Some(command), self.path_lookup))
+            .transpose()?;
+        self.lower_around(command)
+    }
+
+    /// Lowers the rest of the request around a command already checked.
+    fn lower_around(&self, command: Option<ValidCommand<'_>>) -> Result<LoweredCommand, Error> {
+        // Composed before the search below, so a NUL in `PATH` is reported
+        // against the value that carries it rather than a candidate built
+        // from it.
+        let env = compose_env(self.base_env, self.env)?;
+        let program_search = match &command {
+            Some(command) => lookup_candidates(command, &env)?,
+            None => Vec::new(),
+        };
+        // The label a failed exec step reports. `ENOENT` from `execve` means
+        // either "no such binary" or "no such ELF interpreter", so naming the
+        // command — and, for a path lookup, every candidate that was tried —
+        // is what makes the report actionable.
+        let exec_label = command
+            .as_ref()
+            .map(|command| exec_label(command.path, &program_search))
+            .unwrap_or_default();
+        let args = self
+            .args
+            .iter()
+            .map(|arg| cstring(arg))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(LoweredCommand {
+            runs_command: command.is_some(),
+            program: command.map(|command| command.program).unwrap_or_default(),
+            program_search,
+            exec_label,
+            args,
+            env,
+        })
+    }
+}
+
 /// Composes a command's environment: the given deterministic base plus the
 /// caller's variables, later entries overriding earlier ones, frozen as
 /// sorted `NAME=value` strings.
-pub(crate) fn compose_env(
+fn compose_env(
     base: &[(&str, &str)],
     vars: &[(OsString, OsString)],
 ) -> Result<Vec<CString>, Error> {
@@ -104,24 +202,20 @@ pub(crate) fn env_pairs(env: &[CString]) -> Vec<(OsString, OsString)> {
 }
 
 /// A command validated for execution.
-pub(crate) struct ValidCommand {
+struct ValidCommand<'a> {
     /// The command as it was configured, for the label a failed exec reports.
-    pub(crate) path: PathBuf,
+    path: &'a Path,
     /// The command as `execve` is handed it, and as `argv[0]`.
-    pub(crate) program: CString,
+    program: CString,
     /// Whether the command is a bare name, resolved against the sandbox's
     /// `PATH` rather than executed as a path.
-    pub(crate) searched: bool,
+    searched: bool,
 }
 
 /// Validates the command a builder was given: present, not empty, holding no
 /// NUL, and either an absolute path or a bare name that `path_lookup` resolves.
 ///
-/// [`CageBuilder::build`] and `RestrictionBuilder::build` both read their
-/// command through this, so the two accept the same commands. `path_lookup` is
-/// the builder's setting, or `None` for a builder that has none: a restriction
-/// never searches the host's `PATH`, and its refusal of a bare name says so
-/// rather than offering a lookup it cannot do.
+/// `path_lookup` is [`CommandRequest::path_lookup`].
 ///
 /// An empty path is the absence of a command written down, and every later
 /// check reads it as something else: it carries no slash, so a path lookup takes
@@ -134,12 +228,10 @@ pub(crate) struct ValidCommand {
 /// are still not names: joined onto a `PATH` entry, each names a directory,
 /// which `execve` refuses only at launch. They are relative paths, and are
 /// refused as one whether path lookup is on or not.
-///
-/// [`CageBuilder::build`]: crate::spec::CageBuilder::build
-pub(crate) fn validate_command(
-    command: Option<PathBuf>,
+fn validate_command(
+    command: Option<&Path>,
     path_lookup: Option<bool>,
-) -> Result<ValidCommand, Error> {
+) -> Result<ValidCommand<'_>, Error> {
     let command = command.ok_or(ConfigError::CommandMissing)?;
     if command.as_os_str().is_empty() {
         return Err(ConfigError::CommandMissing.into());
@@ -148,10 +240,10 @@ pub(crate) fn validate_command(
     // The execvp rule plus the absolute-path requirement: a bare name is
     // resolved against `PATH` only when path lookup is opted into, and anything
     // else must be absolute. A relative path is never searched.
-    let searched = path_lookup == Some(true) && is_command_name(&command);
+    let searched = path_lookup == Some(true) && is_command_name(command);
     if !command.is_absolute() && !searched {
         return Err(ConfigError::CommandNotAbsolute {
-            command,
+            command: command.to_path_buf(),
             lookup_offered: path_lookup.is_some(),
         }
         .into());
@@ -181,10 +273,7 @@ pub(crate) fn is_command_name(command: &Path) -> bool {
 /// an `execve` of the bare name, which the kernel would resolve against the
 /// sandbox's working directory, the relative resolution path lookup exists to
 /// avoid.
-pub(crate) fn lookup_candidates(
-    command: &ValidCommand,
-    env: &[CString],
-) -> Result<Vec<CString>, Error> {
+fn lookup_candidates(command: &ValidCommand<'_>, env: &[CString]) -> Result<Vec<CString>, Error> {
     if !command.searched {
         return Ok(Vec::new());
     }
@@ -193,7 +282,7 @@ pub(crate) fn lookup_candidates(
         .find(|(name, _)| name == "PATH")
         .map(|(_, value)| value)
         .unwrap_or_default();
-    let candidates = search_candidates(&path, &command.path)?;
+    let candidates = search_candidates(&path, command.path)?;
     if candidates.is_empty() {
         return Err(ConfigError::SearchPathUnusable { path }.into());
     }
@@ -207,10 +296,8 @@ pub(crate) fn lookup_candidates(
 /// order by the command stage.
 ///
 /// The list may come back empty, when `path` holds no absolute entry at all;
-/// [`CageBuilder::build`] turns that into a configuration error rather than
+/// [`lookup_candidates`] turns that into a configuration error rather than
 /// letting the command stage fall back to the bare name.
-///
-/// [`CageBuilder::build`]: crate::spec::CageBuilder::build
 fn search_candidates(path: &OsStr, command: &Path) -> Result<Vec<CString>, ConfigError> {
     path.as_bytes()
         .split(|byte| *byte == b':')
@@ -231,7 +318,7 @@ fn search_candidates(path: &OsStr, command: &Path) -> Result<Vec<CString>, Confi
 /// Each is named with `{:?}`, as every configured path a setup error names is:
 /// a profile nothing vouches for can supply the command and the `PATH` the
 /// candidates come from.
-pub(crate) fn exec_label(command: &Path, search: &[CString]) -> String {
+fn exec_label(command: &Path, search: &[CString]) -> String {
     if search.is_empty() {
         return format!("{command:?}");
     }

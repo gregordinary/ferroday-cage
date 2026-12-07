@@ -951,6 +951,12 @@ consumer upgrading can skip it.
   Gentoo binary package's container, a sparse member is
   `ProvisionError::EntryRefused`. `ProvisionError::EntryUnsupported` is
   removed, since no entry is refused for its type any more.
+- The library: a request with more than one fault is refused for the same one
+  whichever builder states it. A `RestrictionBuilder` reports a bad environment
+  variable before a NUL in an argument or an invalid resource limit, as a
+  `CageBuilder` does, where it reported those first. Both report a NUL in an
+  argument before an invalid resource limit or cgroup limit, where a
+  `CageBuilder` reported the limits first.
 
 ### Fixed
 
