@@ -595,7 +595,7 @@ as `%`, `?`, `#`, or one outside ASCII. A server would decode a component spelle
 ### What a published `.deb` must declare
 
 `publish` derives the path a package is stored at, and the `Filename` the index
-records, from the package's own control stanza. Two things follow.
+records, from the package's own control stanza. Three things follow.
 
 `Package` and `Version` are held to the alphabet Debian policy gives them. A
 name is lowercase letters, digits, `+`, `-`, and `.`, at least two characters
@@ -620,7 +620,12 @@ back under whatever name and version it declares. A pool is consumed as
 wins. An entry a package wrote for itself would therefore supersede the primary
 archive's.
 
-Both are `DebianError::Deb`, naming the file and what is wrong with it. No
+The control archive must hold the control file once, as a regular file. `dpkg`
+unpacks the archive and reads the file that is there afterwards, so of two
+entries at the name the later is the one it installs. An index entry taken from
+the earlier would offer one package and install another.
+
+Each is `DebianError::Deb`, naming the file and what is wrong with it. No
 conforming `.deb` is affected. `dpkg-deb` builds a one-paragraph control file,
 and the three appended names are archive fields that a control file has no
 reason to carry.

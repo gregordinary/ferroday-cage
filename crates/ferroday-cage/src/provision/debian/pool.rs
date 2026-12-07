@@ -435,10 +435,12 @@ impl Pool {
     /// policy gives it, since both decide where in the pool the file is written;
     /// one whose control file holds more than one paragraph or names `Filename`,
     /// `Size`, `SHA256`, or `SHA512`, which an index entry takes from the
-    /// archive and a package may not claim for itself; one that was rewritten
-    /// into a different package while it was being published; and one whose
-    /// bytes would replace a pool file another index names at the bytes it
-    /// holds.
+    /// archive and a package may not claim for itself; one whose control
+    /// archive holds its control file twice, or as anything but a regular
+    /// file, since dpkg would then install another package than the one
+    /// indexed; one that was rewritten into a different package while it was
+    /// being published; and one whose bytes would replace a pool file another
+    /// index names at the bytes it holds.
     /// Returns [`DebianError::Io`] for a path that cannot be opened, one
     /// holding anything but a regular file included, and for a failure writing,
     /// locking, or scanning the pool.

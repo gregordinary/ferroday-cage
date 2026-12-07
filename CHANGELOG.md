@@ -367,6 +367,13 @@ consumer upgrading can skip it.
   symbolic link, as `/work/l/b` made read-only covers a bind at `/work/a/b/x`
   where `l` is a link to `a`. It landed in the covered mount, and the command
   read the path's contents in the copy.
+- `Pool::publish` refuses a `.deb` whose control archive holds its control file
+  twice, under any spelling of the name, or as anything but a regular file. It
+  indexed the first and read no further, where dpkg unpacks the whole archive
+  and installs the last, so a `.deb` a build sandbox wrote could be indexed as
+  one package and installed as another. A control archive cut by the ceiling on
+  its decompressed length between two entries is refused too, where it read as
+  ending there.
 
 ### Added
 

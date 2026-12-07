@@ -89,9 +89,9 @@ why = "As above."
 
 [[reach]]
 item = "path::LeadingSlash"
-code = 1
+code = 3
 cost = "copy"
-why = "Whether a cache entry's path may start at the root, for `tree_components`."
+why = "Whether a cache entry's path, or a `.deb`'s control entry's, may start at the root, for `tree_components`."
 
 [[reach]]
 item = "path::is_ordinary_component"
@@ -107,9 +107,9 @@ why = "The directory a cache entry and a layer's upper are named in."
 
 [[reach]]
 item = "path::tree_components"
-code = 1
+code = 2
 cost = "copy"
-why = "A cache entry's path, split as every path inside a tree is."
+why = "A cache entry's path, and a `.deb`'s control entry's, split as every path inside a tree is."
 
 [[reach]]
 item = "provision::Delegate"

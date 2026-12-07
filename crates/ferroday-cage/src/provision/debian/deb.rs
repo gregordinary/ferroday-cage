@@ -24,6 +24,8 @@ use super::super::compress;
 use super::super::extract::{Cancelled, Extraction, OnEntry};
 use super::super::number;
 use super::super::tar::{self, TarReader};
+use crate::path::{self, LeadingSlash};
+use ferrotape::EntryKind;
 
 /// The 8-byte `ar` global header.
 const AR_MAGIC: &[u8] = b"!<arch>\n";
@@ -365,9 +367,9 @@ fn refused(path: &Path, offset: u64, reason: impl Into<String>) -> ProvisionErro
 /// carrying `Package`, `Version`, `Architecture`, the dependency relations, and
 /// the rest — alongside its maintainer scripts and `md5sums`. This unwraps the
 /// `control.tar` from the `ar` container, decompresses it through the same
-/// hardened path as a `data.tar`, and returns the `./control` entry's text. It is
-/// the read a pool writer needs to synthesize a `Packages` stanza from a built
-/// `.deb`.
+/// hardened path as a `data.tar`, and returns the `./control` entry's text, which
+/// is the control file dpkg reads out of the same archive. It is the read a pool
+/// writer needs to synthesize a `Packages` stanza from a built `.deb`.
 ///
 /// The returned text is the control file verbatim, so a caller can emit it into a
 /// `Packages` index without reconstructing deb822 folding, appending only the
@@ -393,28 +395,76 @@ pub(crate) fn read_control_from<R: Read + Seek>(
 
 /// Reads the `control` entry out of the `control.tar` member of the `.deb` at
 /// `path`, held in memory, which begins `at` bytes into the `.deb`.
+///
+/// The archive is read to its end, and is held to one control file: a regular
+/// file, stated once. dpkg unpacks the whole archive into a directory and then
+/// reads the file at `control` there, which is the last entry that landed at
+/// the name, so a reader that took the first would describe another package
+/// than the one dpkg installs. A second one is refused rather than either
+/// being taken, and so is one that is a link to another entry.
+///
+/// An entry's name is read as the path dpkg's `tar` unpacks it to: `./control`,
+/// `control` and `.//control` are one file. So is `x/control` where `x` is a
+/// link to the directory itself, so a control file beneath a directory, which
+/// no package ships, is refused whatever the directory is.
 fn control_from_tar(path: &Path, at: u64, member: &[u8]) -> Result<String, ProvisionError> {
     let (_, decoded) = compress::decoder(member).map_err(|err| tar::read_failure(path, 0, err))?;
-    let mut archive = TarReader::new(decoded.take(CONTROL_MEMBER_LIMIT), path);
+    // A byte past the ceiling, which is a whole number of the archive's blocks:
+    // an archive it cuts ends inside a block, and is refused there, where one
+    // cut between two entries could read as ending after the first.
+    let mut archive = TarReader::new(decoded.take(CONTROL_MEMBER_LIMIT + 1), path);
+    let mut control = None;
     while let Some(entry) = archive.next_entry()? {
-        // The control file is `./control` in a conforming `.deb`; tolerate a
-        // bare `control` as well.
-        let name = entry
-            .path()
-            .strip_prefix(b"./".as_slice())
-            .unwrap_or(entry.path());
-        if name != b"control" {
+        // One that climbs is an entry `tar` refuses, failing the package.
+        let components =
+            path::tree_components(entry.path(), LeadingSlash::TreeRoot).map_err(|_| {
+                refused(
+                    path,
+                    at,
+                    format!(
+                        "the .deb's control.tar holds {:?}, which is no path in it",
+                        String::from_utf8_lossy(entry.path()),
+                    ),
+                )
+            })?;
+        let Some((&b"control", above)) = components.split_last() else {
             continue;
+        };
+        if !above.is_empty() {
+            return Err(refused(
+                path,
+                at,
+                "the .deb's control.tar holds a control file beneath a directory",
+            ));
         }
-        let bytes = archive.read_entry(CONTROL_MEMBER_LIMIT)?;
-        return String::from_utf8(bytes)
-            .map_err(|_| refused(path, at, "the .deb's control file is not UTF-8"));
+        if entry.kind() != EntryKind::File {
+            return Err(refused(
+                path,
+                at,
+                format!(
+                    "the .deb's control file is a {}, where a regular file belongs",
+                    entry.kind()
+                ),
+            ));
+        }
+        if control.is_some() {
+            return Err(refused(
+                path,
+                at,
+                "the .deb's control.tar holds more than one control file",
+            ));
+        }
+        control = Some(archive.read_entry(CONTROL_MEMBER_LIMIT)?);
     }
-    Err(refused(
-        path,
-        at,
-        "the .deb's control.tar has no control file",
-    ))
+    let Some(control) = control else {
+        return Err(refused(
+            path,
+            at,
+            "the .deb's control.tar has no control file",
+        ));
+    };
+    String::from_utf8(control)
+        .map_err(|_| refused(path, at, "the .deb's control file is not UTF-8"))
 }
 
 /// Trims an `ar` member name: trailing spaces and the GNU terminator slash.
@@ -864,6 +914,121 @@ mod tests {
                 .contains("where its control.tar belongs"),
             "{err}"
         );
+    }
+
+    /// What [`read_control_from`] answers for a `.deb` whose `control.tar` is
+    /// `tar`, uncompressed: the control file, or the refusal's reason.
+    fn control_of(tar: &[u8]) -> Result<String, String> {
+        let archive = ferroday_cage_testkit::deb::ar(&[
+            ("debian-binary", b"2.0\n"),
+            ("control.tar", tar),
+            ("data.tar", b"payload!"),
+        ]);
+        read_control_from(Path::new("tool.deb"), &mut Cursor::new(archive))
+            .map_err(|err| ErrorChain::new(&err).to_string())
+    }
+
+    #[test]
+    fn a_control_archive_states_its_control_file_once() {
+        // dpkg 1.22.6 unpacks the archive and reads what is at `control`
+        // afterwards, so of two entries the later is the one it installs, under
+        // every one of these spellings, and the first is the one a reader that
+        // stopped there would index.
+        let (first, second) = (&b"Package: first\n"[..], &b"Package: second\n"[..]);
+        let tar = ferroday_cage_testkit::tar::Tar::new;
+        for spelling in ["./control", "control", "././control", ".//control"] {
+            let archive = tar()
+                .file("./control", 0o644, first)
+                .file("./postinst", 0o755, b"#!/bin/sh\n")
+                .file(spelling, 0o644, second)
+                .finish();
+            let reason = control_of(&archive).expect_err(spelling);
+            assert!(
+                reason.contains("more than one control file"),
+                "{spelling}: {reason}"
+            );
+        }
+        // Through a link to the directory the archive is unpacked into.
+        let through = tar()
+            .file("./control", 0o644, first)
+            .symlink("./x", ".")
+            .file("./x/control", 0o644, second)
+            .finish();
+        let reason = control_of(&through).expect_err("through a link");
+        assert!(reason.contains("beneath a directory"), "{reason}");
+        // Climbing out of a directory, which dpkg-deb fails the package for.
+        let climbing = tar()
+            .file("./control", 0o644, first)
+            .file("./x/../control", 0o644, second)
+            .finish();
+        let reason = control_of(&climbing).expect_err("climbing");
+        assert!(reason.contains("no path in it"), "{reason}");
+        // One stated once is read whichever way it is spelled, with other
+        // members on either side of it.
+        for spelling in ["./control", "control"] {
+            let archive = tar()
+                .dir("./", 0o755)
+                .file("./preinst", 0o755, b"#!/bin/sh\n")
+                .file(spelling, 0o644, first)
+                .file("./md5sums", 0o644, b"")
+                .finish();
+            assert_eq!(control_of(&archive).expect(spelling).as_bytes(), first);
+        }
+    }
+
+    #[test]
+    fn a_control_file_is_a_regular_file() {
+        // dpkg reads through a link to another member, so what the entry itself
+        // holds, which is nothing, is not what it reads.
+        let stanza = b"Package: tool\n";
+        let tar = ferroday_cage_testkit::tar::Tar::new;
+        for (kind, archive) in [
+            (
+                "symbolic link",
+                tar()
+                    .file("./real", 0o644, stanza)
+                    .symlink("./control", "real")
+                    .finish(),
+            ),
+            (
+                "hard link",
+                tar()
+                    .file("./real", 0o644, stanza)
+                    .hardlink("./control", "./real")
+                    .finish(),
+            ),
+            (
+                "hard link",
+                tar()
+                    .file("./control", 0o644, b"Package: other\n")
+                    .file("./real", 0o644, stanza)
+                    .hardlink("./control", "./real")
+                    .finish(),
+            ),
+            ("directory", tar().dir("./control", 0o755).finish()),
+        ] {
+            let reason = control_of(&archive).expect_err(kind);
+            assert!(reason.contains(&format!("is a {kind}")), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_control_file_past_where_the_ceiling_cuts_the_archive_is_not_missed() {
+        // The ceiling falls between two entries here, so what is read up to it
+        // is whole entries, the first control file among them, and the second
+        // is past it.
+        let filler = CONTROL_MEMBER_LIMIT as usize - 3 * 512;
+        let archive = ferroday_cage_testkit::tar::Tar::new()
+            .file("./control", 0o644, b"Package: first\n")
+            .file("./postinst", 0o755, &vec![b'x'; filler])
+            .file("./control", 0o644, b"Package: second\n")
+            .finish();
+        let err = read_control_from(
+            Path::new("tool.deb"),
+            &mut Cursor::new(&gzipped_control(&archive)),
+        )
+        .expect_err("an archive the ceiling cuts is refused");
+        assert!(matches!(err, ProvisionError::Archive { .. }), "{err:?}");
     }
 
     /// A `.deb` whose control member is `tar`, gzipped, asserting that the
