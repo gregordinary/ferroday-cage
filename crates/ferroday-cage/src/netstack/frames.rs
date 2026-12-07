@@ -18,7 +18,7 @@ use super::plan::{GATEWAY_MAC, GUEST_MAC};
 pub(super) const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
 
 /// The guest's own IPv6 address under the default plan.
-const GUEST_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x15);
+pub(super) const GUEST_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 0, 0x15);
 
 /// The window the guest advertises: small, so a transfer toward it stops
 /// well short of the stack's transmit buffer.
