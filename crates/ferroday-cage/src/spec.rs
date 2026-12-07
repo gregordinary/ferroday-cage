@@ -10486,6 +10486,37 @@ mod tests {
 pub(crate) mod serde_tests {
     use super::*;
 
+    /// A value of the wrong type for a type a profile writes as text is
+    /// refused naming what was expected: a presented identity and a
+    /// destination rule name their grammar, and an access set a string.
+    #[test]
+    fn a_text_value_of_the_wrong_type_names_what_was_expected() {
+        use serde::Deserialize as _;
+
+        let wrong = || toml::Value::Integer(7);
+        let expected = |error: toml::de::Error| error.to_string().trim_end().to_string();
+        assert_eq!(
+            expected(crate::PresentedIdentity::deserialize(wrong()).unwrap_err()),
+            "invalid type: integer `7`, expected \"own\" or UID:GID"
+        );
+        #[cfg(feature = "netstack")]
+        assert_eq!(
+            expected(crate::DestinationRule::deserialize(wrong()).unwrap_err()),
+            "invalid type: integer `7`, expected a destination rule: an address, a network or \
+             a name, with optional ports"
+        );
+        #[cfg(feature = "hardening")]
+        for refusal in [
+            crate::FsAccess::deserialize(wrong()).unwrap_err(),
+            crate::NetAccess::deserialize(wrong()).unwrap_err(),
+        ] {
+            assert_eq!(
+                expected(refusal),
+                "invalid type: integer `7`, expected a string"
+            );
+        }
+    }
+
     /// Every key a rendered TOML document carries, as a sorted list of dotted
     /// paths, with an array index rendered as `[]`.
     ///
