@@ -124,28 +124,28 @@ fn consume(
             }
             COPY_DIR => {
                 let (name, meta) = read_named(stream)?;
-                if depth >= MAX_DEPTH {
+                let Some(slot) = stack.get_mut(depth) else {
                     return Err((CopyStep::TooDeep, Errno::NAMETOOLONG));
-                }
+                };
                 let name = name.component()?;
                 at.set_in(&mut trail, name);
                 let (opened, created) = enter_dir(&anchor_root, &current, &mut trail, name)?;
-                stack[depth] = Some(Level {
+                *slot = Some(Level {
                     parent: std::mem::replace(&mut current, opened),
                     meta,
                     created,
                     trail: trail.mark(),
                 });
                 trail.push(name);
-                depth += 1;
+                depth = depth.saturating_add(1);
             }
             COPY_LEAVE => {
-                if depth == 0 {
-                    return Err((CopyStep::ReadFrame, Errno::INVAL));
-                }
-                depth -= 1;
-                let level = stack[depth]
-                    .take()
+                depth = depth
+                    .checked_sub(1)
+                    .ok_or((CopyStep::ReadFrame, Errno::INVAL))?;
+                let level = stack
+                    .get_mut(depth)
+                    .and_then(Option::take)
                     .ok_or((CopyStep::ReadFrame, Errno::INVAL))?;
                 if let Some(left) = trail.current() {
                     at.set(left);
@@ -190,9 +190,9 @@ fn consume(
             COPY_SYMLINK => {
                 let (name, meta) = read_named(stream)?;
                 let mut raw = [0u8; LINK_BUF];
-                let len = read_bytes_u16(stream, &mut raw)?.len();
+                let target = read_bytes_u16(stream, &mut raw)?;
                 let mut terminated = [0u8; LINK_BUF + 1];
-                let target = cstr_in(&mut terminated, &raw[..len])?;
+                let target = cstr_in(&mut terminated, target)?;
                 let name = name.component()?;
                 at.set_in(&mut trail, name);
                 containment::replacing(&current, name, || fs::symlinkat(target, &current, name))
@@ -240,27 +240,23 @@ fn consume(
             COPY_LINK => {
                 let name = read_bare_name(stream)?;
                 let mut raw = [0u8; LINK_BUF + 1];
-                let len = read_bytes_u16(stream, &mut raw[..LINK_BUF])?.len();
-                raw[len] = 0;
-                contained_path(&raw[..=len])?;
+                let anchor = read_path(stream, &mut raw)?;
                 let name = name.component()?;
                 at.set_in(&mut trail, name);
                 // The link shares the anchor's inode, so it carries the
                 // ownership, mode, and modification time already applied to
                 // it — there is nothing further to set, which is the whole
                 // point of recording it as a link.
-                link_to_anchor(&anchor_root, &mut raw[..=len], &current, name)?;
+                link_to_anchor(&anchor_root, anchor, &current, name)?;
             }
             COPY_OWN => {
                 let mut raw = [0u8; LINK_BUF + 1];
-                let len = read_bytes_u16(stream, &mut raw[..LINK_BUF])?.len();
-                raw[len] = 0;
-                contained_path(&raw[..=len])?;
+                let path = read_path(stream, &mut raw)?;
                 let mut block = [0u8; frame::OWN_LEN];
                 read_full(stream, &mut block)?;
                 let owner = OwnFrame::decode(block);
-                at.set(&raw[..len]);
-                own_at(&anchor_root, &mut raw[..=len], &owner)?;
+                at.set(path.split_last().map_or(&[][..], |(_, bare)| bare));
+                own_at(&anchor_root, path, &owner)?;
             }
             _ => return Err((CopyStep::ReadFrame, Errno::INVAL)),
         }
@@ -396,8 +392,12 @@ fn parent_in_root<'p>(
     let Some(split) = path.iter().rposition(|byte| *byte == b'/') else {
         return Ok((None, CStr::from_bytes_with_nul(path).map_err(malformed)?));
     };
-    path[split] = 0;
-    let (dir, leaf) = path.split_at(split + 1);
+    let (dir, leaf) = path
+        .split_at_mut_checked(split.saturating_add(1))
+        .ok_or((CopyStep::BadName, Errno::INVAL))?;
+    if let Some(separator) = dir.last_mut() {
+        *separator = 0;
+    }
     let dir = CStr::from_bytes_with_nul(dir).map_err(malformed)?;
     let leaf = CStr::from_bytes_with_nul(leaf).map_err(malformed)?;
     let dir = containment::open_dir_path(root.as_fd(), dir, OFlags::PATH, ResolveFlags::IN_ROOT)
@@ -517,38 +517,35 @@ impl Trail {
 
     /// Appends a directory the walk has entered.
     fn push(&mut self, name: &CStr) {
-        let Some(len) = self.len else {
-            return;
-        };
-        let name = name.to_bytes();
-        let end = len + name.len() + 1;
-        // Room is kept for the terminator `with` writes after the separator.
-        if end >= self.buf.len() {
-            self.len = None;
-            return;
-        }
-        self.buf[len..end - 1].copy_from_slice(name);
-        self.buf[end - 1] = b'/';
-        self.len = Some(end);
+        self.len = self.len.and_then(|len| {
+            let name = name.to_bytes();
+            // Room is kept for the terminator `with` writes after the separator.
+            let end = len
+                .checked_add(name.len())?
+                .checked_add(1)
+                .filter(|end| *end < self.buf.len())?;
+            let (separator, held) = self.buf.get_mut(len..end)?.split_last_mut()?;
+            held.copy_from_slice(name);
+            *separator = b'/';
+            Some(end)
+        });
     }
 
     /// The current directory's path from the root, without its separator:
     /// empty for the root itself, and `None` once the trail was lost.
     fn current(&self) -> Option<&[u8]> {
-        let len = self.len?;
-        Some(&self.buf[..len.saturating_sub(1)])
+        self.buf.get(..self.len?.saturating_sub(1))
     }
 
     /// `name` in the current directory, as a terminated path from the root.
     fn with(&mut self, name: &CStr) -> Result<&CStr, Errno> {
         let len = self.len.ok_or(Errno::NAMETOOLONG)?;
         let name = name.to_bytes_with_nul();
-        let end = len + name.len();
-        if end > self.buf.len() {
-            return Err(Errno::NAMETOOLONG);
-        }
-        self.buf[len..end].copy_from_slice(name);
-        CStr::from_bytes_with_nul(&self.buf[..end]).map_err(|_| Errno::INVAL)
+        let end = len.checked_add(name.len()).ok_or(Errno::NAMETOOLONG)?;
+        let path = self.buf.get_mut(..end).ok_or(Errno::NAMETOOLONG)?;
+        let (_, tail) = path.split_at_mut_checked(len).ok_or(Errno::NAMETOOLONG)?;
+        tail.copy_from_slice(name);
+        CStr::from_bytes_with_nul(path).map_err(|_| Errno::INVAL)
     }
 }
 
@@ -604,21 +601,21 @@ fn apply_xattrs(
     let mut value = [0u8; XATTR_SIZE_MAX];
     for _ in 0..u16::from_le_bytes(count) {
         let mut raw = [0u8; XATTR_NAME_MAX];
-        let len = read_bytes_u16(stream, &mut raw)?.len();
-        if len == 0 {
+        let name = read_bytes_u16(stream, &mut raw)?;
+        if name.is_empty() {
             return Err((CopyStep::BadName, Errno::INVAL));
         }
         let mut terminated = [0u8; XATTR_NAME_MAX + 1];
-        let name = cstr_in(&mut terminated, &raw[..len])?;
+        let name = cstr_in(&mut terminated, name)?;
         let mut size = [0u8; 4];
         read_full(stream, &mut size)?;
         let size = usize::try_from(u32::from_le_bytes(size)).unwrap_or(usize::MAX);
-        if size > value.len() {
-            return Err((CopyStep::ReadFrame, Errno::TOOBIG));
-        }
-        read_full(stream, &mut value[..size])?;
+        let held = value
+            .get_mut(..size)
+            .ok_or((CopyStep::ReadFrame, Errno::TOOBIG))?;
+        read_full(stream, held)?;
         if let Some(fd) = fd {
-            fs::fsetxattr(fd, name, &value[..size], fs::XattrFlags::empty())
+            fs::fsetxattr(fd, name, held, fs::XattrFlags::empty())
                 .map_err(|errno| (CopyStep::Xattr, errno))?;
         }
     }
@@ -652,7 +649,9 @@ fn set_times_at(dir: &OwnedFd, name: &CStr, mtime: i64) -> Result<(), (CopyStep,
 fn read_bare_name(stream: BorrowedFd<'_>) -> Result<Name, (CopyStep, Errno)> {
     let mut buf = [0u8; NAME_MAX + 1];
     let len = read_bytes_u16(stream, &mut buf[..NAME_MAX])?.len();
-    buf[len] = 0;
+    if let Some(terminator) = buf.get_mut(len) {
+        *terminator = 0;
+    }
     Ok(Name { buf, len })
 }
 
@@ -716,8 +715,11 @@ impl Name {
         if !path::is_ordinary_component(bytes) {
             return Err((CopyStep::BadName, Errno::INVAL));
         }
-        CStr::from_bytes_with_nul(&self.buf[..=self.len])
-            .map_err(|_| (CopyStep::BadName, Errno::INVAL))
+        let terminated = self
+            .buf
+            .get(..=self.len)
+            .ok_or((CopyStep::BadName, Errno::INVAL))?;
+        CStr::from_bytes_with_nul(terminated).map_err(|_| (CopyStep::BadName, Errno::INVAL))
     }
 }
 
@@ -745,7 +747,7 @@ fn contained_path(bytes: &[u8]) -> Result<&CStr, (CopyStep, Errno)> {
         .filter(|(last, _)| **last == 0)
         .map(|(_, rest)| rest)
         .ok_or((CopyStep::BadName, Errno::INVAL))?;
-    if anchor.is_empty() || anchor[0] == b'/' {
+    if matches!(anchor.first(), None | Some(b'/')) {
         return Err((CopyStep::BadName, Errno::INVAL));
     }
     if !anchor
@@ -757,6 +759,26 @@ fn contained_path(bytes: &[u8]) -> Result<&CStr, (CopyStep, Errno)> {
     CStr::from_bytes_with_nul(bytes).map_err(|_| (CopyStep::BadName, Errno::INVAL))
 }
 
+/// Reads a path from the destination root into `buf`, followed by its
+/// terminator, and holds it to [`contained_path`]: the path a
+/// [`COPY_LINK`](crate::mechanism::COPY_LINK) or
+/// [`COPY_OWN`](crate::mechanism::COPY_OWN) frame carries, as
+/// [`parent_in_root`] takes one.
+fn read_path<'b>(
+    stream: BorrowedFd<'_>,
+    buf: &'b mut [u8; LINK_BUF + 1],
+) -> Result<&'b mut [u8], (CopyStep, Errno)> {
+    let len = read_bytes_u16(stream, &mut buf[..LINK_BUF])?.len();
+    let terminated = buf
+        .get_mut(..=len)
+        .ok_or((CopyStep::BadName, Errno::INVAL))?;
+    if let Some(terminator) = terminated.last_mut() {
+        *terminator = 0;
+    }
+    contained_path(terminated)?;
+    Ok(terminated)
+}
+
 /// Fills `buf` completely, treating a short stream as a truncated frame.
 fn read_full(stream: BorrowedFd<'_>, buf: &mut [u8]) -> Result<(), (CopyStep, Errno)> {
     frame::read_full(stream, buf).map_err(|errno| (CopyStep::ReadFrame, errno))
@@ -765,12 +787,15 @@ fn read_full(stream: BorrowedFd<'_>, buf: &mut [u8]) -> Result<(), (CopyStep, Er
 /// Writes a null-terminated copy of `bytes` into `buf` and returns it as a
 /// `CStr`.
 fn cstr_in<'b>(buf: &'b mut [u8], bytes: &[u8]) -> Result<&'b CStr, (CopyStep, Errno)> {
-    if bytes.len() + 1 > buf.len() || bytes.contains(&0) {
-        return Err((CopyStep::BadName, Errno::INVAL));
+    let malformed = (CopyStep::BadName, Errno::INVAL);
+    if bytes.contains(&0) {
+        return Err(malformed);
     }
-    buf[..bytes.len()].copy_from_slice(bytes);
-    buf[bytes.len()] = 0;
-    CStr::from_bytes_with_nul(&buf[..=bytes.len()]).map_err(|_| (CopyStep::BadName, Errno::INVAL))
+    let terminated = buf.get_mut(..=bytes.len()).ok_or(malformed)?;
+    let (terminator, held) = terminated.split_last_mut().ok_or(malformed)?;
+    held.copy_from_slice(bytes);
+    *terminator = 0;
+    CStr::from_bytes_with_nul(terminated).map_err(|_| malformed)
 }
 
 /// Writes the outcome message to the gate, best effort: the record, and
@@ -779,7 +804,7 @@ fn cstr_in<'b>(buf: &'b mut [u8], bytes: &[u8]) -> Result<&'b CStr, (CopyStep, E
 /// One write, so the seqpacket carries it as one message, and the record alone
 /// where `entry` is empty, which is the message every gate reader reads.
 fn report(gate: BorrowedFd<'_>, wire: u32, errno: i32, entry: &[u8]) {
-    let entry = &entry[..entry.len().min(LINK_BUF)];
+    let entry = entry.get(..LINK_BUF).unwrap_or(entry);
     let record = frame::encode_record(wire, errno);
     let mut message = [0u8; OUTCOME_MAX];
     if let Ok(message) = frame::assemble(&mut message, [&record[..], entry]) {
@@ -831,7 +856,7 @@ impl AtEntry {
 
     /// The path named, empty where none is.
     fn path(&self) -> &[u8] {
-        &self.buf[..self.len]
+        self.buf.get(..self.len).unwrap_or_default()
     }
 }
 
