@@ -50,7 +50,7 @@ mod pkginfo;
 mod plan;
 mod release;
 mod repository;
-mod resolution;
+mod resolve;
 mod sign;
 
 use std::borrow::Cow;
@@ -368,7 +368,7 @@ impl Alpine {
         // Before the resolution, so a pin the repositories have moved past
         // refuses it rather than quietly resolving to something else.
         self.pins.check(&index)?;
-        let installs = resolution::resolve(&index, &self.world, &self.excludes, &self.pins, base)?;
+        let installs = resolve::resolve(&index, &self.world, &self.excludes, &self.pins, base)?;
         Ok(Resolved {
             plan: Plan::project(self.release(), &self.architecture, &installs, &indexes),
             // Each an index's record, whose name `index::unusable` admitted as
@@ -2185,7 +2185,7 @@ fn install_order(acquired: &[Acquired]) -> Result<Vec<usize>, AlpineError> {
         })?;
         records.push(record);
     }
-    let request = resolution::request_of(acquired.iter().map(|held| held.planned.name.as_str()))
+    let request = resolve::request_of(acquired.iter().map(|held| held.planned.name.as_str()))
         .map_err(AlpineError::config)?;
     Ok(ferrata::resolve::order(&records, &request))
 }
