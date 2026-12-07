@@ -408,43 +408,15 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
             drop(stream_read);
             drop(gate_child);
             if let ChildMap::Delegated { mapper, map } = &map {
-                let driven =
-                    super::gate::drive_map_gate(gate_caller.as_fd(), child.pid(), *mapper, map);
                 // Anything but a released child leaves one blocked at the gate
                 // in an unmapped namespace, having created nothing.
-                let failure = match driven {
-                    Ok(super::gate::Gated::Released) => None,
-                    // A record before ready is a failure the child hit on the
-                    // way to the gate — its sweep, or its unshare — and it
-                    // names the step it reached. Decoding it here is what keeps
-                    // that diagnostic rather than reporting a child that
-                    // vanished.
-                    Ok(super::gate::Gated::EarlyRecord(record)) => {
-                        // A success record before ready is not something a
-                        // child sends; it is a malformed conversation.
-                        Some(
-                            decode_record(record, Vec::new())
-                                .err()
-                                .unwrap_or(CopyFailure::Malformed),
-                        )
-                    }
-                    Ok(super::gate::Gated::ChildLost) => Some(CopyFailure::Step {
-                        step: CopyStep::AwaitMap,
-                        errno: Errno::PROTO.raw_os_error(),
-                        entry: Vec::new(),
-                    }),
-                    Err(super::gate::GateFailure::Io(errno)) => Some(CopyFailure::Step {
-                        step: CopyStep::AwaitMap,
-                        errno: errno.raw_os_error(),
-                        entry: Vec::new(),
-                    }),
-                    Err(super::gate::GateFailure::Map(err)) => Some(CopyFailure::Map(err)),
-                };
-                if let Some(err) = failure {
+                if let Err(failure) =
+                    super::gate::drive_map_gate(gate_caller.as_fd(), child.pid(), *mapper, map)
+                {
                     drop(gate_caller);
                     drop(stream_write);
                     super::gate::abandon_gated_child(&child);
-                    return Err(err);
+                    return Err(unreleased(failure));
                 }
             }
             Ok(CopyChild {
@@ -453,6 +425,34 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
                 gate: gate_caller,
             })
         }
+    }
+}
+
+/// The copy-in's failure where the map gate did not release its child.
+fn unreleased(failure: super::gate::Unreleased) -> CopyFailure {
+    match failure {
+        // A record before ready is a failure the child hit on the way to the
+        // gate — its sweep, or its unshare — and it names the step it reached.
+        // Decoding it here is what keeps that diagnostic rather than reporting
+        // a child that vanished.
+        super::gate::Unreleased::EarlyRecord(record) => {
+            // A success record before ready is not something a child sends; it
+            // is a malformed conversation.
+            decode_record(record, Vec::new())
+                .err()
+                .unwrap_or(CopyFailure::Malformed)
+        }
+        super::gate::Unreleased::ChildLost => CopyFailure::Step {
+            step: CopyStep::AwaitMap,
+            errno: Errno::PROTO.raw_os_error(),
+            entry: Vec::new(),
+        },
+        super::gate::Unreleased::Io(errno) => CopyFailure::Step {
+            step: CopyStep::AwaitMap,
+            errno: errno.raw_os_error(),
+            entry: Vec::new(),
+        },
+        super::gate::Unreleased::Map(err) => CopyFailure::Map(err),
     }
 }
 

@@ -291,22 +291,13 @@ pub(crate) fn start_export(
             drop((names, order));
             if let (Some((caller, child_end)), ChildMap::Delegated { mapper, map }) = (gate, &map) {
                 drop(child_end);
-                let driven = super::gate::drive_map_gate(caller.as_fd(), child.pid(), *mapper, map);
                 // Anything but a released child leaves one blocked at the gate
                 // in an unmapped namespace, having read nothing and written
                 // nothing the caller will read.
-                let failure = match driven {
-                    Ok(super::gate::Gated::Released) => None,
-                    // The export child reports its failures on the stream, not
-                    // on the gate, so a record here is a malfunction rather
-                    // than a step it named. Both read as a lost child.
-                    Ok(super::gate::Gated::EarlyRecord(_) | super::gate::Gated::ChildLost) => {
-                        Some(StartError::Spawn(Errno::PROTO))
-                    }
-                    Err(super::gate::GateFailure::Io(errno)) => Some(StartError::Spawn(errno)),
-                    Err(super::gate::GateFailure::Map(err)) => Some(StartError::Map(err)),
-                };
-                if let Some(err) = failure {
+                if let Err(failure) =
+                    super::gate::drive_map_gate(caller.as_fd(), child.pid(), *mapper, map)
+                {
+                    let err = unreleased(failure);
                     drop(caller);
                     super::gate::abandon_gated_child(&child);
                     // A child that failed on its way to the gate reported on
@@ -324,6 +315,21 @@ pub(crate) fn start_export(
                 replies: replies_write,
             })
         }
+    }
+}
+
+/// The export's failure to start where the map gate did not release its
+/// child, before the child's own report is looked for.
+fn unreleased(failure: super::gate::Unreleased) -> StartError {
+    match failure {
+        // The export child reports its failures on the stream, not on the
+        // gate, so a record here is a malfunction rather than a step it named.
+        // Both read as a lost child.
+        super::gate::Unreleased::EarlyRecord(_) | super::gate::Unreleased::ChildLost => {
+            StartError::Spawn(Errno::PROTO)
+        }
+        super::gate::Unreleased::Io(errno) => StartError::Spawn(errno),
+        super::gate::Unreleased::Map(err) => StartError::Map(err),
     }
 }
 

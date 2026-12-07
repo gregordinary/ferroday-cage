@@ -18,7 +18,7 @@ use rustix::process::Signal;
 
 use super::diagnose::{Labels, setup_error, spawn_error, wait_syscall_error};
 use super::foreground::Foreground;
-use super::gate::{GateFailure, Gated, abandon_gated_child, drive_map_gate};
+use super::gate::{Unreleased, abandon_gated_child, drive_map_gate};
 #[cfg(feature = "hardening")]
 use super::listener;
 #[cfg(feature = "hardening")]
@@ -470,32 +470,41 @@ fn establish_identity_map(plan: &LaunchPlan, parent: &ParentSide) -> Result<(), 
 
     // The map is written against stage A: the process that unshared, so the
     // process whose /proc map files name the new namespace.
-    let failure = match drive_map_gate(gate.as_fd(), parent.stage.pid(), mapper.as_ref(), map) {
-        Ok(Gated::Released) => return Ok(()),
-        failure => failure,
+    let Err(failure) = drive_map_gate(gate.as_fd(), parent.stage.pid(), mapper.as_ref(), map)
+    else {
+        return Ok(());
     };
     // Stage A is gone, or blocked at the gate in an unmapped namespace, and in
     // neither case has it forked anything. A record it wrote before it exited
     // stays in the report pipe.
     abandon_gated_child(&parent.stage);
-    Err(match failure {
+    Err(unreleased(failure, &parent.report_read, Labels::of(plan)))
+}
+
+/// The launch's error where the map gate did not release stage A, which
+/// [`abandon_gated_child`] has ended: read from the report pipe where stage A
+/// exited before reaching the gate.
+fn unreleased(failure: Unreleased, report: &OwnedFd, labels: Labels<'_>) -> Error {
+    match failure {
         // Stage A exited before reaching the gate, the one way it ends one
         // without a ready byte, since it reports through the report pipe and
         // never on the gate. The pipe holds the step that failed, and no
         // target, since nothing that creates one had been forked.
-        Ok(_) => match read_report(&parent.report_read, &mut Vec::new(), 0) {
-            Ok(Report::SetupFailed {
-                step,
-                errno,
-                detail,
-            }) => setup_error(step, errno, detail, Labels::of(plan)),
-            Ok(Report::ExecSucceeded | Report::Held) => Error::SupervisorLost,
-            Err(err) => err,
-        },
-        Err(GateFailure::Io(errno)) => wait_syscall_error(errno),
+        Unreleased::EarlyRecord(_) | Unreleased::ChildLost => {
+            match read_report(report, &mut Vec::new(), 0) {
+                Ok(Report::SetupFailed {
+                    step,
+                    errno,
+                    detail,
+                }) => setup_error(step, errno, detail, labels),
+                Ok(Report::ExecSucceeded | Report::Held) => Error::SupervisorLost,
+                Err(err) => err,
+            }
+        }
+        Unreleased::Io(errno) => wait_syscall_error(errno),
         // The delegate's error supersedes stage A's report record.
-        Err(GateFailure::Map(err)) => Error::IdentityMap(err),
-    })
+        Unreleased::Map(err) => Error::IdentityMap(err),
+    }
 }
 
 /// Ends a launch this side is giving up on: kills the supervisor and the launch

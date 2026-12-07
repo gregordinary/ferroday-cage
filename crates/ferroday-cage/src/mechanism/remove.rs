@@ -167,21 +167,16 @@ fn drive_removal(gate: OwnedFd, child: &Forked, map: &ChildMap<'_>) -> Result<()
         errno: errno.raw_os_error(),
     };
 
-    if let ChildMap::Delegated { mapper, map } = map {
-        let failure = match super::gate::drive_map_gate(gate.as_fd(), child.pid(), *mapper, map) {
-            Ok(super::gate::Gated::Released) => None,
-            // A record before ready is the failure the child hit on the way to
-            // the gate: it names the step it reached, and no kill is owed to a
-            // child that has already exited reporting it.
-            Ok(super::gate::Gated::EarlyRecord(record)) => return Err(decode_record(record)),
-            Ok(super::gate::Gated::ChildLost) => Some(io_failure(RemoveStep::Spawn, Errno::PROTO)),
-            Err(super::gate::GateFailure::Io(errno)) => Some(io_failure(RemoveStep::Spawn, errno)),
-            Err(super::gate::GateFailure::Map(err)) => Some(RemoveFailure::Map(err)),
-        };
-        if let Some(failure) = failure {
+    if let ChildMap::Delegated { mapper, map } = map
+        && let Err(failure) = super::gate::drive_map_gate(gate.as_fd(), child.pid(), *mapper, map)
+    {
+        // A record before ready is the failure the child hit on the way to the
+        // gate: no kill is owed to a child that has already exited reporting
+        // it.
+        if !matches!(failure, super::gate::Unreleased::EarlyRecord(_)) {
             super::gate::abandon_gated_child(child);
-            return Err(failure);
         }
+        return Err(unreleased(failure));
     }
 
     let record = frame::read_record(gate.as_fd())
@@ -190,6 +185,23 @@ fn drive_removal(gate: OwnedFd, child: &Forked, map: &ChildMap<'_>) -> Result<()
     match frame::decode_record(record) {
         (frame::RECORD_DONE, _) => Ok(()),
         _ => Err(decode_record(record)),
+    }
+}
+
+/// The removal's failure where the map gate did not release its child.
+fn unreleased(failure: super::gate::Unreleased) -> RemoveFailure {
+    match failure {
+        // A record before ready names the step the child reached.
+        super::gate::Unreleased::EarlyRecord(record) => decode_record(record),
+        super::gate::Unreleased::ChildLost => RemoveFailure::Step {
+            step: RemoveStep::Spawn,
+            errno: Errno::PROTO.raw_os_error(),
+        },
+        super::gate::Unreleased::Io(errno) => RemoveFailure::Step {
+            step: RemoveStep::Spawn,
+            errno: errno.raw_os_error(),
+        },
+        super::gate::Unreleased::Map(err) => RemoveFailure::Map(err),
     }
 }
 

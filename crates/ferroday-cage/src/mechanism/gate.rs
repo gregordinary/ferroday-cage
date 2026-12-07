@@ -63,10 +63,12 @@ impl ChildMap<'_> {
     }
 }
 
-/// How driving a map gate ended.
-pub(super) enum Gated {
-    /// The map is in force and the child has been released.
-    Released,
+/// Why a map gate did not release its child.
+///
+/// Each caller translates this into its own error, in a function of its own:
+/// the four step vocabularies differ, and the launch and the export read their
+/// child's diagnostic from another channel.
+pub(super) enum Unreleased {
     /// The child reported a failure before it signalled ready, so it never
     /// reached the gate. The record is the caller's to decode, since only the
     /// caller knows which step vocabulary it names.
@@ -74,10 +76,6 @@ pub(super) enum Gated {
     /// The child is gone, or said something that is neither a ready byte nor a
     /// failure record. Nothing was applied and nothing was released.
     ChildLost,
-}
-
-/// Why driving a map gate failed.
-pub(super) enum GateFailure {
     /// A read or write on the gate itself failed.
     Io(Errno),
     /// The delegate refused to establish the map; its own error is the
@@ -100,10 +98,10 @@ pub(super) enum GateFailure {
 /// could not unshare. Reading the record here is what lets that failure name
 /// its step instead of surfacing as a child that vanished.
 ///
-/// Nothing is killed or reaped here. A caller that gets anything but
-/// [`Gated::Released`] has a child blocked in an unmapped namespace, and
-/// [`abandon_gated_child`] is how it ends it. The child is named by its pid
-/// because the delegate names it that way; see [`Forked`].
+/// Nothing is killed or reaped here. A caller that gets an [`Unreleased`] has
+/// a child blocked in an unmapped namespace, and [`abandon_gated_child`] is how
+/// it ends it. The child is named by its pid because the delegate names it that
+/// way; see [`Forked`].
 ///
 /// The fork that produces the child stays in each helper's own module even
 /// though the three read alike. The child branch runs a different
@@ -116,24 +114,24 @@ pub(super) fn drive_map_gate(
     child: Pid,
     mapper: &dyn crate::idmap::IdMapper,
     map: &crate::idmap::ResolvedMap,
-) -> Result<Gated, GateFailure> {
+) -> Result<(), Unreleased> {
     let mut record = [0u8; RECORD_LEN];
     let received =
-        frame::retry_on_intr!(rustix::io::read(gate, &mut record)).map_err(GateFailure::Io)?;
+        frame::retry_on_intr!(rustix::io::read(gate, &mut record)).map_err(Unreleased::Io)?;
     match received {
         1 if record[0] == MAP_READY_BYTE => {}
-        RECORD_LEN => return Ok(Gated::EarlyRecord(record)),
-        _ => return Ok(Gated::ChildLost),
+        RECORD_LEN => return Err(Unreleased::EarlyRecord(record)),
+        _ => return Err(Unreleased::ChildLost),
     }
 
     let pid = child.as_raw_nonzero().get() as u32;
-    mapper.apply(pid, map).map_err(GateFailure::Map)?;
+    mapper.apply(pid, map).map_err(Unreleased::Map)?;
 
     // A failed write means the child is already gone. Whatever it was going to
     // report, it reports through its own channel or not at all; that is not a
     // failure of the gate.
     let _ = frame::retry_on_intr!(rustix::io::write(gate, &[MAP_GO_BYTE]));
-    Ok(Gated::Released)
+    Ok(())
 }
 
 /// Ends a child left blocked at its map gate, and reaps it.
