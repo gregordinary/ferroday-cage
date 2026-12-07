@@ -22,9 +22,8 @@ cost spelled another way:
   or `"gentoo"` in the rest of the crate is code that knows the userlands
   exist.
 - **Refused outright:** a layer naming another layer, since the three formats
-  are deliberately not shared; and a glob import of anything outside the
-  userland side, whose names the code then uses bare, where no count can see
-  them.
+  are deliberately not shared; and a glob import across the seam, in either
+  direction, whose names the code then uses bare, where no count can see them.
 
 This compares the record against the tree and fails on any difference, so a new
 reach is *chosen*, in a diff a reviewer can see, and a reach that goes away is
@@ -47,7 +46,7 @@ reading text cannot tell whose they are. A reach of that kind is a cost all the
 same; the type it belongs to is recorded here, and the compiler is what lists
 its members. Nor does a glob import reach the items its module defines, only the
 names that module binds: a reach through one is a bare name, which reading text
-cannot place.
+cannot place, and that is why a glob import across the seam is refused.
 
 Counts are of spellings, as a reviewer reads them: each path is one reach,
 whether it names a type, a function or an associated function. A count is kept
@@ -513,11 +512,10 @@ def take_census(userland: list[str], layers: list[str]) -> Census:
                     census.refused.append(f"{relative} names {theirs}: {reach.key()}")
                 elif mine is None and theirs is not None and not reach.reexport:
                     reverse_text[kind][reach.key()] += 1
-            if mine is not None:
-                for glob in globs:
-                    module = tuple(glob.split("::")) if glob != "crate" else ()
-                    if side(module) is None:
-                        census.refused.append(f"{relative} imports {glob}::*")
+            for glob in globs:
+                module = tuple(glob.split("::")) if glob != "crate" else ()
+                if (mine is None) != (side(module) is None):
+                    census.refused.append(f"{relative} imports {glob}::*")
             if mine is None:
                 census.gates.setdefault(relative, Counter())[kind] = gates_in(text)
         reaches += counted(by_text)
@@ -764,8 +762,8 @@ def main() -> int:
         failures.append(
             "\n".join(
                 [
-                    "A layer names another, or the userland side imports a module "
-                    "outside it whole; neither is ever right."
+                    "A layer names another, or a module imports one across the seam "
+                    "whole; neither is ever right."
                 ]
                 + [f"    {line}" for line in census.refused]
             )
