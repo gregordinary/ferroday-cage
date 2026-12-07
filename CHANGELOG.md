@@ -1300,6 +1300,9 @@ consumer upgrading can skip it.
 - `host::range_map_blocker` and `SubidMapper` report a shadow helper whose file
   capability counts only in another user namespace as unprivileged, as it runs,
   rather than as a working helper whose map the kernel then refuses.
+- `host::range_map_blocker` and `SubidMapper` pass over a file on `PATH` the
+  caller has no execute permission on, as executing a bare name does, rather
+  than take it for the helper wherever anyone has the permission.
 
 ### Internal
 

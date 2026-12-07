@@ -1362,20 +1362,28 @@ fn file_capability_privilege(
 /// the process's working directory, and resolving a privileged helper against
 /// whatever directory the process happens to be in is not a lookup this should
 /// perform; [`spec::search_candidates`](crate::spec) takes the same position for
-/// the sandbox's own path lookup, for the same reason.
+/// the sandbox's own path lookup, for the same reason. A file the caller has no
+/// execute permission on is passed over, as an `execvp` of the name passes over
+/// it: the permission is asked of the caller's effective ids, which are what an
+/// exec is judged by, and a permission bit set for someone else is not it.
 #[cfg(feature = "subid")]
 pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
+    find_in(&std::env::var_os("PATH")?, name)
+}
 
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
+/// [`find_on_path`], among the entries of `path`.
+#[cfg(feature = "subid")]
+fn find_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+
+    for dir in std::env::split_paths(path) {
         if !dir.is_absolute() {
             continue;
         }
         let candidate = dir.join(name);
         if let Ok(meta) = std::fs::metadata(&candidate)
             && meta.is_file()
-            && meta.permissions().mode() & 0o111 != 0
+            && accessat(CWD, &candidate, Access::EXEC_OK, AtFlags::EACCESS).is_ok()
         {
             return Some(candidate);
         }
@@ -1634,6 +1642,36 @@ mod tests {
         }
         .to_string();
         assert!(!rendered.contains('\x1b'), "{rendered}");
+    }
+
+    #[cfg(feature = "subid")]
+    #[test]
+    fn a_file_the_caller_cannot_execute_is_passed_over_on_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if rustix::process::geteuid().is_root() {
+            ferroday_cage_testkit::require::premise_unmet(
+                "root executes a file any of whose execute bits is set",
+            );
+            return;
+        }
+        let dir = Scratch::new("find-on-path");
+        // The calling user owns each file, so the owner's bits are its own,
+        // whatever the group's and everyone else's grant.
+        for (entry, mode) in [("first", 0o611), ("second", 0o644), ("third", 0o700)] {
+            std::fs::create_dir(dir.join(entry)).unwrap();
+            let tool = dir.join(entry).join("tool");
+            std::fs::write(&tool, b"#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&tool, PermissionsExt::from_mode(mode)).unwrap();
+        }
+        // A directory is no executable, searchable as it is, and a relative
+        // entry is not searched at all.
+        std::fs::create_dir_all(dir.join("directory/tool")).unwrap();
+        let entries = ["directory", "first", "second", "third"].map(|entry| dir.join(entry));
+        let path = std::env::join_paths(std::iter::once(PathBuf::from("relative")).chain(entries))
+            .expect("the entries join");
+        assert_eq!(find_in(&path, "tool"), Some(dir.join("third/tool")));
+        assert_eq!(find_in(&path, "other"), None);
     }
 
     /// A `security.capability` attribute of the second revision: the magic
