@@ -287,6 +287,11 @@ consumer upgrading can skip it.
   client that offers `h2c` by default, as Java's `HttpClient` does, needs to be
   set to HTTP/1.1. A refusal's text says what the flow asks for rather than
   what its first bytes do.
+- Under name rules the network stack reads three kinds of first line it carried
+  unread, though a server reads a request and a `Host` header from them: a
+  method and a path with no version, which Python's `http.server` and waitress
+  read; a `GET` of any other word, which `http.server` reads; and a line with
+  words behind its version, which Perl's `HTTP::Daemon` reads.
 
 ### Added
 

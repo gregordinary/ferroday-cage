@@ -458,9 +458,9 @@ guest sent:
 - **Anything else** is carried as it stands. Its address was admitted when the
   guest connected. SSH to a Git host is the common case, and Git's own protocol
   is another. Whether bytes that open with a method are an HTTP request is
-  judged as the most lenient server judges it, so those some server reads as one
-  are never carried unread. A protocol that opens with a word and a space, as a
-  method would be, is held until it sends a line feed.
+  judged as a lenient server judges it, so those one reads as a request are not
+  carried unread, but for the two kinds named below. A protocol that opens with
+  a word and a space, as a method would be, is held until it sends a line feed.
 
 The server is held to the rules on the flow's port:
 
@@ -508,7 +508,8 @@ from than the stack would:
   place, made to look like a real one, and that is refused the same way, so a
   browser's TLS is refused on a flow the stack reads.
 - A request line opened by whitespace, spaced by anything but spaces and tabs,
-  or holding a control byte.
+  holding a control byte, or with more words than a method, a target and a
+  version.
 - A header folded onto a further line, or a carriage return that ends no line.
 - A head with lines that end in a line feed alone, and others in a carriage
   return and a line feed.
@@ -530,7 +531,8 @@ reaches:
   carries the body unread.
 - A request is recognized by its method, a token as HTTP has it. A server that
   takes any word as a method, as Python's `wsgiref` does, reads a request from
-  bytes the stack carries as another protocol's.
+  bytes the stack carries as another protocol's. So does one that takes any line
+  of two words as a request line, as Python's waitress does.
 - Only the first ClientHello of a TLS connection is read. A server that answers
   it with a HelloRetryRequest receives a second, which is carried unread. TLS
   1.3 has the client repeat its server name there, and a hostile client need

@@ -13,12 +13,13 @@
 //!   extension is taken. Only the stream's first ClientHello is read: the
 //!   second a client sends after a server's HelloRetryRequest is carried
 //!   unread.
-//! - **HTTP/1**: a request line whose last word is an HTTP version, or a line
-//!   of two words whose target is absolute, as HTTP/0.9 writes one. The head is
-//!   read to the empty line that ends it, and the host of the target, where it
+//! - **HTTP/1**: a request line that names an HTTP version, or one of two words
+//!   without, as HTTP/0.9 writes one ([`is_request_line`]). The head is read to
+//!   the empty line that ends it, and the host of the target, where it
 //!   names one, and the `Host` header are taken. Whether bytes that open with a
 //!   method are a request is judged as the most lenient server judges it, so
-//!   those some server reads as one are never carried unread.
+//!   those some server reads as one are not carried unread, but for the lines
+//!   [`is_request_line`] names.
 //! - **Anything else**, which the stack carries as it stands.
 //!
 //! A connection carries one HTTP/1 request after another, each of which may
@@ -487,14 +488,33 @@ fn lenient_words(line: &[u8]) -> Vec<&[u8]> {
         .collect()
 }
 
-/// Whether `words` are a request line's: a last word naming an HTTP version,
-/// or a method and an absolute target, as HTTP/0.9 writes one.
+/// The version `word` names, where it names an HTTP version.
+fn http_version(word: &[u8]) -> Option<&[u8]> {
+    let (name, version) = word.split_at_checked(5)?;
+    name.eq_ignore_ascii_case(b"HTTP/").then_some(version)
+}
+
+/// Whether `words` are a request line's in some server's reading:
+///
+/// - A word behind the first names an HTTP version. Perl's `HTTP::Daemon` and
+///   gunicorn 20 read a line with more words behind it.
+/// - The second is an absolute target, which is a host without a head.
+/// - The line is two words, and the second is a path or the first is `GET`. It
+///   is HTTP/0.9's, whose request has no head, and waitress reads one behind the
+///   first and Python's `http.server` behind the second, with the `Host` header
+///   in it.
+///
+/// Waitress reads a head behind any two words. A line of two, `EHLO` and a name
+/// say, is the first of most protocols that speak in lines, so one that is
+/// neither is no request here.
 fn is_request_line(words: &[&[u8]]) -> bool {
-    let last = words.last().copied().unwrap_or_default();
-    let versioned = last
-        .get(..5)
-        .is_some_and(|name| name.eq_ignore_ascii_case(b"HTTP/"));
-    versioned || (words.len() == 2 && absolute_authority(words[1]).is_some())
+    let [method, target, ..] = words else {
+        return false;
+    };
+    let versioned = words[1..].iter().any(|word| http_version(word).is_some());
+    versioned
+        || absolute_authority(target).is_some()
+        || (words.len() == 2 && (target.starts_with(b"/") || *method == b"GET"))
 }
 
 /// The line of `bytes` that starts at `at`, without its line feed or a
@@ -513,17 +533,20 @@ pub(super) fn line_at(bytes: &[u8], at: usize) -> Option<(&[u8], usize)> {
 /// [lenient whitespace](is_lenient_space) before the request line are passed
 /// over. The bytes are no request where they do not begin with a token and
 /// lenient whitespace, or where the request line is not one in any server's
-/// reading: its words, split on lenient whitespace, neither end in an HTTP
-/// version nor are a method and an absolute target, and the same holds of the
-/// line cut at a carriage return that ends no line, where a server ending
-/// lines there would cut it.
+/// reading: its words, split on lenient whitespace, are no
+/// [request line's](is_request_line), and the same holds of the line cut at a
+/// carriage return that ends no line, where a server ending lines there would
+/// cut it.
 ///
 /// A request in some server's reading is then read as a strict server reads
 /// it, and refused where the two readings could part: whitespace before it,
 /// words spaced by anything but spaces and tabs, a control byte, or a carriage
-/// return that ends no line. A request line ending in an HTTP version must be
-/// three words of version 1; an HTTP/2 connection without TLS sends one of
-/// version 2, whose host is in compressed headers the stack does not read.
+/// return that ends no line. A request line that names an HTTP version must be
+/// three words, the last of them version 1's; an HTTP/2 connection without TLS
+/// sends one of version 2, whose host is in compressed headers the stack does
+/// not read. One that names none must be two words, and has no head: what a
+/// server would read as one is bytes behind the request, where none belong
+/// ([`Follows::Nothing`]).
 ///
 /// Two kinds of bytes are decided before a line ends, so that a protocol that
 /// writes no line feed is carried on rather than held to the deadline:
@@ -605,13 +628,11 @@ fn read_http(bytes: &[u8]) -> Reading {
     }
     // The line is now words between spaces and tabs, which every server splits
     // as the lenient reading did.
-    let last = words.last().copied().unwrap_or_default();
-    let version = match last.get(..5) {
-        Some(name) if name.eq_ignore_ascii_case(b"HTTP/") => &last[5..],
-        // HTTP/0.9: a method and an absolute target, and no head, which the
-        // lenient reading established.
-        _ => {
-            return match target_host(words[0], words[1]) {
+    let version = match words[..] {
+        [_, _, version] => http_version(version),
+        // HTTP/0.9: a method and a target, and no head.
+        [method, target] if http_version(target).is_none() => {
+            return match target_host(method, target) {
                 Ok(host) => Reading::Request(Request {
                     hosts: host.into_iter().collect(),
                     length: head,
@@ -620,10 +641,11 @@ fn read_http(bytes: &[u8]) -> Reading {
                 Err(reason) => unreadable(reason),
             };
         }
+        _ => None,
     };
-    if words.len() != 3 {
+    let Some(version) = version else {
         return unreadable("its request line is not a method, a target and a version");
-    }
+    };
     match version {
         [b'1', b'.', minor] if minor.is_ascii_digit() => {
             let line = RequestLine {
@@ -1572,8 +1594,10 @@ mod tests {
                 b"\r\n\nPOST /form HTTP/1.1\nUser-Agent: x\nHost: a.example\n\nbody",
                 &["a.example"],
             ),
-            // HTTP/0.9: a method and an absolute target, without a head.
+            // HTTP/0.9: a method and a target, without a head.
             (b"GET http://a.example/\r\n", &["a.example"]),
+            (b"GET /\r\n", &[]),
+            (b"POST /form\r\n", &[]),
             // A packet of git's protocol, but for the line feeds in it.
             (
                 b"0039git-upload-pack /p HTTP/1.1\nHost: b.example\n\n\0aaaaaa\0",
@@ -1617,6 +1641,7 @@ mod tests {
                 Follows::Answer(Switch::WebSocket),
             ),
             (b"GET http://a.example/\r\n", Follows::Nothing),
+            (b"GET /\r\n", Follows::Nothing),
         ] {
             let whole = read(head);
             let Reading::Request(request) = &whole else {
@@ -1827,6 +1852,28 @@ mod tests {
                 b"GET / x HTTP/1.1\r\n\r\n",
                 "its request line is not a method, a target and a version",
             ),
+            // A server may read the version that comes before others, or a
+            // target with no version behind it.
+            (
+                b"GET / HTTP/1.1 x\r\nHost: b.example\r\n\r\n",
+                "its request line is not a method, a target and a version",
+            ),
+            (
+                b"GET / http/1.1 x y\r\nHost: b.example\r\n\r\n",
+                "its request line is not a method, a target and a version",
+            ),
+            (
+                b"GET HTTP/1.1\r\nHost: b.example\r\n\r\n",
+                "its request line is not a method, a target and a version",
+            ),
+            (
+                b"GET http://b.example/ x\r\n",
+                "its request line is not a method, a target and a version",
+            ),
+            (
+                b"GET key\r\nHost: b.example\r\n\r\n",
+                "its request target is neither a path, an absolute URI nor `*`",
+            ),
             (
                 b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
                 "it opens HTTP/2 without TLS, whose host is in compressed headers the stack \
@@ -1959,7 +2006,8 @@ mod tests {
             b"*1\r\n$4\r\nPING\r\n",
             b"PING\r\n",
             b"get key\r\n",
-            b"GET /\r\n",
+            b"EHLO guest\r\n",
+            b"USER /a b\r\n",
             b"\0\0\0\x08\x04\xd2\x16\x2f",
             b"\x80\x2e\x01\x03\x01",
             b"\r\x00",

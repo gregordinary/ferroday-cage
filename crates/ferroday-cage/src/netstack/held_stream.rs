@@ -1001,14 +1001,18 @@ mod tests {
             read(&joined(&[old, b"\r\n\n"]), b""),
             (old.len() + 3, Standing::Read)
         );
-        for behind in [GET, b"x"] {
-            assert_eq!(
-                read(&joined(&[old, behind]), b""),
-                (
-                    old.len(),
-                    unreadable("bytes follow an HTTP/0.9 request, which nothing follows")
-                )
-            );
+        // The header of a head a server may read behind one is refused as
+        // anything else there is.
+        for old in [&old[..], b"GET /\r\n"] {
+            for behind in [GET, b"x", b"Host: b.example\r\n\r\n"] {
+                assert_eq!(
+                    read(&joined(&[old, behind]), b""),
+                    (
+                        old.len(),
+                        unreadable("bytes follow an HTTP/0.9 request, which nothing follows")
+                    )
+                );
+            }
         }
     }
 
