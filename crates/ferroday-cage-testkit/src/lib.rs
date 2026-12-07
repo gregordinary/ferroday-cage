@@ -29,6 +29,17 @@
 //! - `compress`: gzip, xz and zstd encoders, for `compress`.
 //! - `hex`: SHA-256, for `hex` and the repository half of [`deb`].
 //! - `pty`: rustix's terminal calls, for `pty`.
+//!
+//! # What lives in the library instead
+//!
+//! The library's unit tests use this crate as well, but a test double that
+//! implements one of the library's traits cannot serve them from here.
+//! `cargo test --lib` builds the library again, as a test, while this crate
+//! links its ordinary build, so the `ferroday_cage::provision::Fetch` a type
+//! here would implement is not the `crate::provision::Fetch` a unit test hands
+//! a provisioner. Such a double lives in the library under `#[cfg(test)]`,
+//! beside its trait. A helper that deals only in paths, bytes, processes or
+//! text is the same on both sides, and belongs here.
 
 #[cfg(feature = "compress")]
 pub mod compress;

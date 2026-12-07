@@ -223,6 +223,18 @@ that part under its own `#[cfg(feature)]`. Provisioning the fixture root takes
 feature. That is what keeps the `features` job's featureless and powerset checks
 building exactly the combination they name.
 
+The library's unit tests use the testkit too, with one limit. A test double that
+implements one of the library's traits, or a helper that takes or returns one
+of its types, cannot come from the testkit for them. `cargo test --lib` builds
+the library again, as a test, while the testkit links its ordinary build, so
+the testkit's `ferroday_cage::provision::Fetch` is not the
+`crate::provision::Fetch` a unit test hands a provisioner. Such a helper lives
+in the library under `#[cfg(test)]`, beside the trait or type it serves, as the
+stand-in transports in `provision::fetch` do. A helper that deals only in paths,
+bytes, processes or text is the same on both sides, and belongs in the testkit.
+The integration suites link the same build of the library the testkit does, so
+the limit does not reach them.
+
 ### Feature-gating a test
 
 Every command above selects all features. None of them catches a test that uses
