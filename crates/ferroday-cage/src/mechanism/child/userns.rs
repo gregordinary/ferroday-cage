@@ -24,8 +24,9 @@ use rustix::thread;
 use super::super::sys::SigSet;
 use super::super::{IdentityPlan, frame, resolve};
 use super::descriptors::sweep_fds_keeping;
+use super::signals::{ignore_sigpipe, reset_signals};
 use super::stack::StackPath;
-use super::{Context, Failure, ignore_sigpipe, reset_signals};
+use super::{Context, Failure};
 use crate::error::SetupStep;
 
 /// The child's side of the identity-map protocol: what a process that has
