@@ -171,11 +171,11 @@ fn a_certificate_that_can_vouch_for_nothing_says_so() {
 #[test]
 fn the_certificates_do_not_share_one_expiry() {
     // The finding the per-certificate report exists for, read over the
-    // whole bundle. Two certificates lapse about twenty months before the
-    // rest, and the archive signs with neither, so a single earliest-expiry
-    // number over a set holding them would report it as nearly stale while
-    // the key that matters is good for years. The release certificates
-    // share one date today, and nothing makes them keep doing so.
+    // whole bundle. GLSAMaker's certificate lapses a year before the release
+    // certificates, and the archive does not sign with it, so a single
+    // earliest-expiry number over the set would report the bundle as nearer
+    // stale than the keys that matter. The release certificates share one
+    // date today, and nothing makes them keep doing so.
     let horizon = bundle().horizon();
     let mut dates: Vec<i64> = horizon
         .iter()
@@ -186,10 +186,10 @@ fn the_certificates_do_not_share_one_expiry() {
     assert_eq!(
         dates,
         [
-            1_795_718_963, // 2026-11-26, Gentoo Infra (finch)
-            1_795_719_147, // 2026-11-26, Gentoo Infra (petrel)
             1_814_427_500, // 2027-07-01, GLSAMaker
             1_846_022_400, // 2028-07-01, the remaining seven
+            1_858_797_406, // 2028-11-25, Gentoo Infra (petrel)
+            1_858_797_442, // 2028-11-25, Gentoo Infra (finch)
         ],
     );
 }

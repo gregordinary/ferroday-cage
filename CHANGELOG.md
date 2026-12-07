@@ -1685,6 +1685,11 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- The vendored Gentoo service keyring is refreshed to the bytes
+  `qa-reports.gentoo.org` publishes. Gentoo extended two of its infrastructure
+  keys, whose expiry had passed on 2026-11-26, to 2028-11-25; no key was added
+  or removed, and neither is a release certificate the layer trusts, so nothing
+  it vouches for changed.
 - A release build from a checkout is made with one codegen unit, link-time
   optimization across crates, and no symbols, which takes a third off `fcage`. A
   panic's backtrace then names no function, unless the build sets
