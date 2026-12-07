@@ -216,10 +216,7 @@ fn recorded(alpine: &Alpine, base: Option<&Base>) -> (Vec<Vec<u8>>, Vec<String>)
             .map(|name| name.clone().into_bytes())
             .collect(),
     };
-    // Sorted as `apk` writes it, so the merged root's file is one list rather
-    // than the base's followed by the increment's.
-    let mut world = joined(base.map_or(&[], Base::world), wanted);
-    world.sort();
+    let world = joined(base.map_or(&[], Base::world), wanted);
     let sources = joined(
         base.map_or(&[], Base::repositories),
         alpine
