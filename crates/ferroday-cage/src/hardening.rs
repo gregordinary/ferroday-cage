@@ -23,12 +23,16 @@
 //! [`CageBuilder::build`]: crate::CageBuilder::build
 
 mod capability;
+mod enforce;
 mod landlock;
 mod report;
 #[cfg(feature = "serde")]
 pub(crate) mod serde_request;
 
 pub use capability::{Capability, ParseCapabilityError};
+pub(crate) use enforce::{
+    ensure_scopes_enforceable, fs_enforced, net_enforced, scope_enforced, settle_resolve_unix,
+};
 pub use landlock::{
     FsAccess, LandlockScope, NetAccess, ParseFsAccessError, ParseLandlockScopeError,
     ParseNetAccessError,
@@ -42,149 +46,12 @@ use std::path::{Path, PathBuf};
 use rustix::thread::CapabilitySet;
 
 use crate::error::ConfigError;
-use crate::mechanism::landlock::{
-    fs_access, fs_access_for_abi, net_access, net_access_for_abi, scope_for_abi,
-};
+use crate::mechanism::landlock::{fs_access, net_access};
 use crate::mechanism::seccomp::{
     self, AUDIT_ARCH_AARCH64, AUDIT_ARCH_RISCV64, AUDIT_ARCH_X86_64, ENOSYS, EPERM,
     X32_SYSCALL_BIT, bpf,
 };
 use crate::mechanism::{HardeningPlan, LandlockNetRule, LandlockRule, ReportedFilter, SockFilter};
-
-/// Refuses the unix-socket restriction on a kernel that cannot enforce it: one
-/// below Landlock ABI 9, or one without the Landlock LSM (`None`).
-///
-/// For a restriction a caller asked for. It is the only bound on the
-/// pathname sockets a mount does not hide, so it follows the scopes'
-/// precedent rather than a filesystem right's, and is refused rather than
-/// narrowed away. A restriction the library turns on by default is narrowed
-/// instead; see [`settle_resolve_unix`].
-pub(crate) fn ensure_resolve_unix_enforceable(abi: Option<i32>) -> Result<(), ConfigError> {
-    if fs_enforced(FsAccess::RESOLVE_UNIX, abi) {
-        Ok(())
-    } else {
-        Err(ConfigError::LandlockResolveUnixUnenforceable { abi })
-    }
-}
-
-/// Holds a plan's unix-socket restriction to what the kernel at `landlock_abi`
-/// enforces: refused below ABI 9 where `named`, the caller having asked for it,
-/// and otherwise dropped there, the default it is then being a default a
-/// kernel too old for it does without. `landlock_abi` is asked only where the
-/// plan holds the restriction.
-pub(crate) fn settle_resolve_unix(
-    plan: &mut HardeningPlan,
-    named: bool,
-    landlock_abi: impl FnOnce() -> Option<i32>,
-) -> Result<(), ConfigError> {
-    if plan.landlock_handled & fs_access::RESOLVE_UNIX == 0 {
-        return Ok(());
-    }
-    let abi = landlock_abi();
-    if named {
-        return ensure_resolve_unix_enforceable(abi);
-    }
-    if !fs_enforced(FsAccess::RESOLVE_UNIX, abi) {
-        // A rule left allowing nothing is kept, and skipped where the ruleset
-        // is built: a rule is named in a setup error by its position.
-        plan.landlock_handled &= !fs_access::RESOLVE_UNIX;
-        for rule in &mut plan.landlock {
-            rule.access &= !fs_access::RESOLVE_UNIX;
-        }
-    }
-    Ok(())
-}
-
-/// Refuses the first scope in `scoped` that a kernel at `abi` cannot enforce,
-/// where `abi` is `None` when the kernel offers no Landlock LSM at all.
-///
-/// For the scopes nothing but Landlock bounds: [`LandlockScope::Signal`]
-/// without a PID namespace, [`LandlockScope::AbstractUnixSocket`] without a
-/// network namespace of the sandbox's own, and every scope a restriction names.
-/// Dropping one of those would leave the reach it names wide open, so the
-/// build fails with [`ConfigError::LandlockScopeUnenforceable`] instead. The
-/// callers pick which scopes they pass; a scope a namespace also bounds, or a
-/// restriction's default, is masked by [`scope_for_abi`] rather than refused.
-pub(crate) fn ensure_scopes_enforceable(scoped: u64, abi: Option<i32>) -> Result<(), ConfigError> {
-    match LandlockScope::ALL
-        .iter()
-        .find(|scope| scoped & scope.to_landlock() != 0 && !scope_enforced(**scope, abi))
-    {
-        Some(scope) => Err(ConfigError::LandlockScopeUnenforceable {
-            scope: scope.as_str(),
-            abi,
-        }),
-        None => Ok(()),
-    }
-}
-
-/// Whether a requested filesystem grant carrying this handled mask falls
-/// entirely outside `abi`, so a ruleset built at `abi` would govern none of it.
-/// A zero mask means no filesystem grant was requested, so nothing is dropped.
-///
-/// A mask holding any right of ABI 1 keeps it on every Landlock kernel. One
-/// holding only [`FsAccess::RESOLVE_UNIX`] is masked away below ABI 9, the one
-/// way this is true; a restriction settles that right first, through
-/// [`settle_resolve_unix`], so the refusal names it.
-pub(crate) fn fs_grant_masked_away(fs_handled: u64, abi: i32) -> bool {
-    fs_handled != 0 && fs_handled & fs_access_for_abi(abi) == 0
-}
-
-/// Whether a requested network grant carrying this handled mask falls entirely
-/// outside `abi`, so a ruleset built at `abi` would govern none of it. A zero
-/// mask means no network grant was requested, so nothing is dropped.
-///
-/// Network rights first appear in Landlock ABI 4 (Linux 6.7), so a network
-/// grant is masked away on every older kernel. The grant must be judged per
-/// access kind rather than against the whole ruleset: a filesystem grant that
-/// survives the same ABI must not mask this refusal, or a configured network
-/// boundary would silently vanish while the filesystem side enforced.
-///
-/// Callers that treat a masked-away grant as a build error rather than run
-/// unconfined: `HardeningPlan::ensure_landlock_enforceable` (the restriction
-/// fallback) and `HardeningPlan::ensure_sandbox_enforceable` (a host-network
-/// cage, whose only network boundary is Landlock).
-pub(crate) fn net_grant_masked_away(net_handled: u64, abi: i32) -> bool {
-    net_handled != 0 && net_handled & net_access_for_abi(abi) == 0
-}
-
-/// Whether a kernel at `abi` enforces every right in `access`, where `abi` is
-/// `None` when the kernel offers no Landlock LSM.
-///
-/// A right is enforced where the ABI keeps a kernel right it stands for, so a
-/// grant of it is not [masked away](fs_grant_masked_away): the base rights from
-/// ABI 1, and [`FsAccess::RESOLVE_UNIX`] from ABI 9. An empty set is enforced
-/// wherever Landlock is. Answers [`host::landlock_enforces_fs`] and the
-/// library's own refusals alike.
-///
-/// [`host::landlock_enforces_fs`]: crate::host::landlock_enforces_fs
-pub(crate) fn fs_enforced(access: FsAccess, abi: Option<i32>) -> bool {
-    abi.is_some_and(|abi| {
-        FsAccess::EACH
-            .iter()
-            .filter(|right| access.contains(**right))
-            .all(|right| !fs_grant_masked_away(right.to_landlock(), abi))
-    })
-}
-
-/// Whether a kernel at `abi` enforces every right in `access`, where `abi` is
-/// `None` when the kernel offers no Landlock LSM: from ABI 4, which
-/// [`net_access_for_abi`] states. An empty set is enforced wherever Landlock
-/// is.
-pub(crate) fn net_enforced(access: NetAccess, abi: Option<i32>) -> bool {
-    abi.is_some_and(|abi| {
-        NetAccess::EACH
-            .iter()
-            .filter(|right| access.contains(**right))
-            .all(|right| !net_grant_masked_away(right.to_landlock(), abi))
-    })
-}
-
-/// Whether a kernel at `abi` enforces `scope`, where `abi` is `None` when the
-/// kernel offers no Landlock LSM: from ABI 6, which [`scope_for_abi`] states.
-pub(crate) fn scope_enforced(scope: LandlockScope, abi: Option<i32>) -> bool {
-    abi.is_some_and(|abi| scope.to_landlock() & scope_for_abi(abi) != 0)
-}
 
 /// One Landlock filesystem grant, as configured on the builder.
 #[derive(Debug, Clone)]
