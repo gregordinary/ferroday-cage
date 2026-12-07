@@ -532,7 +532,245 @@ Each row is a question the workspace answers once. Before writing something that
 answers one of them, reach for the answer. Before adding a row, check that the
 question is not already here under different words.
 
-Six rows below name one answer per package format rather than one answer
+The rows are in sections by subject, with `fcage`'s own and the tests' last. The
+sections are an aid to reading and no boundary: a question can belong to two
+subjects, so search all of them before concluding that a question is not asked.
+
+#### Paths and held directories
+
+| The question | The answer |
+| --- | --- |
+| What can a configured absolute path contain? | `path::absolute_components` |
+| What can a path naming something inside a tree contain? | `path::tree_components` |
+| What can one path component contain? | `path::is_ordinary_component` |
+| What directory is a path's final component named in, as a path an `open` takes? | `path::parent_of` |
+| Resolve a path the kernel keeps inside a tree, retrying a raced walk | `mechanism::resolve::openat2` |
+| Open a directory inside a tree being provisioned | `provision::containment::open_dir`, or `containment::open_dir_path` after a fork |
+| Open the directory one name of a held directory holds, never through a link | `provision::containment::open_child_dir`, after a fork as well, and `containment::open_child_dir_on_mount` for a walk that removes what it reaches, which refuses a mount point |
+| List the entries of a held directory, `.` and `..` left out | `provision::containment::dir_entries`, which reads through a descriptor of its own; `provision::walk::read_names` for a walk's names, its failure a `ProvisionError`. After a fork, `rustix::fs::RawDir` with a buffer of the caller's |
+| Read a symbolic link's target into a buffer, telling whether all of it fit | `provision::containment::read_link`, after a fork as well, into a buffer of `mechanism::bounds::LINK_BUF`; each caller refuses a target that fills it |
+| Rename an entry where nothing holds the new name | `provision::containment::rename_noreplace`, after a fork as well, which looks the name up first where a filesystem refuses `RENAME_NOREPLACE` |
+| Name an entry as a path, for a call that takes only a path | `provision::containment::held_path` for the entry a descriptor holds, its `/proc/self/fd` entry; `provision::walk::by_path` for an entry of a held directory, that directory's entry followed by the name |
+| Which mount is an entry of a held directory reached through? | `provision::changes::apply::mount_id`, which an apply holds every entry it changes to the target's own by. After a fork, `mechanism::postfork::child::profile` asks of the descriptors it holds, `Identity` and `directory_above` |
+| By what names does a tree hold a directory, with no link among them? | `provision::containment::real_path`, for a directory that is opened again once its links may have moved |
+| Open the directory a change set's path names, however deep | `provision::changes::entry::resolve`, a chain of `containment::open_child_dir`, since such a path can be longer than `PATH_MAX`, which `containment::open_dir` refuses |
+| Create the missing directories of a chain inside a tree | `provision::containment::create_dirs` |
+| Create the missing directories on the host above a tree a sandbox writes, owner-only | `provision::create_private_dirs`, at `provision::PRIVATE_DIR_MODE`, which a launch's overlay layers take a level at a time |
+| Replace whatever holds a name in a tree with a new entry, an empty directory included | `provision::containment::replacing`, over `containment::remove_at`, and `containment::link_replacing` for a hard link, to which a name already holding its target is done |
+| Open the regular file a walk just inspected, refusing whatever took its name | `provision::containment::open_typed_file` |
+| Do something to an entry as its owner, where its mode denies its owner that | `provision::containment::as_owner` |
+| Open a named pipe just created, to set its metadata through a descriptor, or set the mode of a socket just created | `provision::containment::open_created_fifo`, `containment::chmod_created_socket` |
+
+#### Files, staging and locking
+
+| The question | The answer |
+| --- | --- |
+| Copy a file's bytes into another, its holes kept | `provision::changes::entry::copy_data`, where the two are files; `mechanism::frame::stream_exact` where a stream lies between them |
+| Read or write a host-side file in a tree that is not fully trusted | `provision::rooted::Rooted` |
+| What occupies a name in such a tree, without following it? | `Rooted::stat` |
+| Read a file in such a tree, bounded, with absence as an answer | `Rooted::read`, `Rooted::read_if_present`, and `Rooted::read_text`, `Rooted::read_text_if_present` for a file read as text |
+| Remove or empty a file in such a tree only where what holds the name is approved | `Rooted::remove_if`, `Rooted::truncate_if`, judged by `Rooted::is_file_with_content` or `Rooted::is_whiteout` |
+| Rewrite a file in place, keeping the owner and mode a script gave it | `Rooted::overwrite` |
+| Lay a host tree into a root | `provision::CopyIn`, or `extract::overlay_tree` between configure waves. An overlay's upper into a new upper, its records kept, is `provision::ChangeSet::fork` |
+| Walk a host tree to lay it into a root, one directory at a time | `provision::walk::SourceLevel`, on a stack of the walk's own, which a `CopyIn` and the pre-configure overlay both walk by |
+| Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
+| Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |
+| Take a lock file | `provision::lock_exclusive` |
+| Write a file beside its destination and publish it by rename | `provision::Staged`, or `provision::write_atomically` for bytes in hand |
+| Hold what an untrusted producer writes to a ceiling | `provision::LimitedWriter` |
+| Keep what a command writes within a bound, without failing it for writing more | `observer::Capped`, which keeps each stream's beginning and end as an `Excerpt`, where `LimitedWriter` refuses a producer past its ceiling |
+| Read a small file of the host's: whole, or held to a bound? | Whole, where the kernel or root writes it: `std::fs::read`, or `host::mount_table` for the mount table. Held to a bound and refused past it, never cut, where a caller, a mirror or a sandbox can shape it: `Rooted::read` in a tree, and `provision::read_within` for any other reader. The network stack's view of the host's own networks is the one exception: it cuts the kernel's route and address files at a bound, and `netstack::own`'s `MAX_FILE_BYTES` says why |
+| Read a reader to its end, held to a bound and refused past it rather than cut | `provision::read_within`, which leaves the refusal's words to its caller |
+| Fill a buffer from a reader, short only at the end of its input | `provision::compress::read_fully` |
+
+#### Overlays, change sets and extended attributes
+
+| The question | The answer |
+| --- | --- |
+| Write into an overlay upper where the mounted overlay would place it | `provision::overlay::copy_up`, which the extractor and `Rooted::over` take over a base |
+| Is this entry an overlay whiteout, or this directory opaque? | `provision::overlay::is_whiteout`, `overlay::is_opaque`, and `overlay::child_is_opaque` where the caller may not be able to read the directory |
+| What does an overlay's merged view show at a path, and which layer holds it? | `provision::overlay::merged_lookup`, with `AncestorLink` saying what a symbolic link at an ancestor does, and `Rooted::read_merged` for the file it shows. The change-set reader answers it for one name in the directories its walk holds, `changes::read::lookup` and `read::descend`, since it follows no link at any component |
+| What did a run write through an overlay, against what its lowers held? | `provision::ChangeSet::read` |
+| Write a change set into a tree, refusing what the tree changed meanwhile and what a tool would act on | `provision::Apply`, from `ChangeSet::apply`, with `provision::Protected::defaults` the paths it refuses |
+| Is this extended attribute the host's rather than the tree's? | `provision::containment::host_assigned_xattr` |
+| Read an entry's extended attributes, or restate an access control list or a file capability for the other side of an identity map | `provision::xattr::read_all`, `file_acl::Acl::map_ids_partial`, which leaves out an entry the map cannot name (`xattr::narrowed`, a mode, where no list can be given at all), `xattr::capability_mapped` |
+| Is this `security.capability` value one the kernel stores, and what are its effective flag, permitted set and root? | `file_capability::FileCapability::decode`, and `file_capability::NAME` for the attribute's name |
+| Does this extended attribute hold an access control list, and take one off an entry that inherited it | `provision::xattr::is_list`, `xattr::remove_list` |
+| Is this attribute value an access control list the kernel stores and libacl passes, and what is wrong with it if not? Read or write one as the text a `SCHILY.acl.*` record holds | `file_acl::xattr::decode`, its `DecodeError`, and `xattr::encode`; `file_acl::text::parse`, `Parsed::resolve_partial` for a name the root has no account for, and `text::write` |
+| Which list does an archive entry's records give it, in the root's own ids and names? | `provision::extract::lists::ListIds::stated`, over ferrotape's `AclRecords`, held as `lists::ListRecords` |
+
+#### Bytes, text and numbers
+
+| The question | The answer |
+| --- | --- |
+| Spell bytes in base64, or read base64 back | `provision::alpine::base64::encode`, `base64::decode`. `fcage`'s event stream and its JSON listings, a crate apart, spell bytes with `events::base64`, and a session's requests are read back with `events::unbase64`, an encoder and a decoder of its own |
+| Is this text a run of digits, and what number does it spell, without the leading `+` Rust's parsers take? How do two runs of digits compare? | `number::is_digits`, `number::digits`, `number::digits_in` for HTTP's hexadecimal framing, `number::compare_digit_runs`. `fcage` reads a number on its command line by the same rule through `args::values::number`, a second answer it keeps because the library's module is not part of its interface. Portage's merge counters, in a Gentoo root's `COUNTER` files and its counter file, are read as portage's `int()` reads them, sign included, where they are read |
+| Spell bytes as lowercase hex, or read lowercase hex back | `provision::digest::hex`, `digest::unhex`; a percent escape, which either case spells, is `fetch::percent_decode`'s to read |
+| Read a field-and-stanza document one stanza at a time, in place, or carry a stanza on whole, or write a plan document and read its header, its required, number and list fields, and the stanzas its packages name by number | `provision::document::parse`, `Stanza::get`, `Stanza::get_each`, `Stanza::text`, `document::header`, `Stanza::required`, `Stanza::number`, `document::list`, `document::Numbered`; a refusal is a `document::Refused` |
+| Which compression does a stream begin with, and what does it decode to? | `provision::compress::decoder`, or `compress::Codec::of` for a document already in memory, and `compress::lzma` for a stream its container names as LZMA, which carries no magic |
+| Decompress a document held in memory, bounded, telling a stream the decoder refuses from one that decodes past the bound | `provision::compress::inflate` |
+| What time is it, as a Unix timestamp? | `provision::now_epoch` |
+| Name a filesystem entry no concurrent caller can collide with | `host::unique_hex` |
+| Fill a buffer from the kernel's randomness | `host::fill_random` |
+| Declare an enum together with the roster of its own variants | `roster::roster_enum!` |
+| List the names a parse error accepts | `roster::write_names` |
+| Write a value a profile holds as its text, and read it back, refusing a value of another type by naming its grammar | `serde_text::serde_text!`, over the type's `Display` and `FromStr`: `DestinationRule`, `GuestSubnetV4` and `GuestSubnetV6`, `PresentedIdentity`, and the access sets through `letter_set_text!`. A type the crate does not own takes a `#[serde(with = ..)]` module instead |
+
+#### Processes, descriptors and frames
+
+| The question | The answer |
+| --- | --- |
+| Fork, exec, exit, change signal state, or read signals from a descriptor, without libc | `mechanism::sys` |
+| Has a process exited, or wait until it has, through its pidfd | `mechanism::has_exited`, `mechanism::is_running` where only a process known to run counts, `mechanism::exits_within` for a bounded wait, `mechanism::await_exit`, and `reap_via_pidfd` to collect a child of the caller's own |
+| Fork a helper child and signal or reap it whatever else in the caller reaps | `mechanism::sys::fork_with_pidfd`, which hands back a `mechanism::Forked`, or `mechanism::sys::probe` for a probe whose exit code is its answer |
+| Run a forked child's path, ending the child should it unwind | `mechanism::sys::in_child`, around every child branch of a fork |
+| Keep a descriptor the launch creates off the standard streams' numbers | `mechanism::above_stdio` in the caller, and in the sandbox's processes the launch stage's `child::descriptors::hold_closed_streams`, which holds each number the caller left closed before any stage creates a descriptor |
+| Report a `syscalls` errno as the rustix one the crate speaks | `mechanism::sys::errno` |
+| Move framed bytes between a helper child and its caller | `mechanism::frame` |
+| Write all of these bytes to a descriptor, retrying `EINTR` | `mechanism::frame::write_full` |
+| Stream exactly as many bytes of a file as a frame declared, padding or cutting one that changed while it was read, its holes as zeros or as runs | `mechanism::frame::stream_exact`, and `frame::receive_runs` at the far end of runs |
+| Write a file that takes its content in one write, such as an identity map | `mechanism::frame::write_whole` |
+| Fill this buffer from a descriptor, retrying `EINTR` | `mechanism::frame::read_full`, or `read_full_or_eof` where end of input is an ending, and `read_full_or_short` where how much arrived matters |
+| Retry one call a signal interrupted | `mechanism::frame::retry_on_intr!` |
+| Encode, decode, or read a helper child's outcome record | `mechanism::frame::encode_record`, `decode_record`, `read_record` |
+| Encode or decode the supervisor's status record, the command's outcome and what it used | `mechanism::encode_status`, `mechanism::decode_status`, with the usage read by `mechanism::sys::children_usage` |
+| Hand a descriptor across a socket, on a message of its own protocol | `mechanism::frame::send_with_fd`, `recv_with_fd`. A session's connection in `fcage`, a crate apart, carries descriptors on the first byte of a line of JSON: the CLI's `session::send_message` attaches them, and `session::Reader` reads them, for `fcage --serve` and `fcage --exec` alike |
+| What limits do both ends of that protocol agree on? | `mechanism::bounds` |
+| State a `poll` deadline | `poll::timeout` for a duration, `poll::until` for an instant, which is zero once the instant has passed |
+| Stop watching a channel a `poll` loop has finished with | leave it out of the polled slice, as the `poll` module states |
+| Tell a thread that polls in a loop to stop | `poll::Stop`, an eventfd written rather than a descriptor closed, since a fork's copy of a closed descriptor holds the close back; a stop that drops sends as well. The CLI's forwards and stream relays close a pipe, which is as prompt there because every fork `fcage` makes is the library's, as `Forward::stop` states |
+| Stop watching a channel the running handle's readiness set holds | `running::Readiness::close`, which takes it out of the epoll set before closing it, since a fork's copy of the descriptor would keep the registration |
+
+#### Identity maps and ownership
+
+| The question | The answer |
+| --- | --- |
+| Give entries a tree already holds the owner only its identity map can express | `provision::reown::reown`, an `Owed` per entry, `Owner::Host` or `Owner::Tree` |
+| Which identity map, and which delegate, is a tree owned through? | `provision::identity::Ownership` |
+| Which id does a root's `/etc/passwd` or `/etc/group` give a name? | `provision::accounts::ids` |
+| Write a forked child's own identity map, or take the child into a mapped user namespace of its own | `mechanism::postfork::child::userns::establish_map`, and `child::enter_mapped_namespace` for the whole entry, other namespaces beside it included |
+| Resolve a range identity map into the extents a delegate writes, validated | `idmap::resolve_delegate`, through the configured delegate or the bundled chain |
+| Can a provisioner establish its range map, asked before it downloads anything? | `idmap::establishable` |
+| Which ids does the kernel report an owner as to a namespace whose map does not hold it? | `host::overflow_ids` |
+| Can the shadow helpers establish a range map on this host at all, and where are they? | `host::shadow_helpers`, which `SubidMapper` and `host::range_map_blocker` both ask, and whose paths `SubidMapper` runs |
+| Can this caller write a range map directly, without a delegate? | `idmap::direct_write_refusal`, over `idmap::effective_capabilities`, which `DirectMapper` asks of a request and `host::range_map_blocker` of no extent at all |
+| Is a gid map the caller's own gid alone, under which no group list can be set? | `idmap::is_own_gid_alone` |
+| Can a child of this process write an identity map, or does the caller's dumpability refuse it? | `idmap::caller_undumpable`, which a launch asks before it forks, and a provisioning child through `provision::identity::ChildMapSource::ensure_writable` |
+| What does the single-identity map hold, and what does it write? | `idmap::single_identity_extents`, and `idmap::single_identity_lines` for its map files' text |
+| Which id is an id on the other side of an identity map's extents? | `idmap::outside_id` from inside to the host and `idmap::inside_id` back, over `IdRange::outside_of` and `IdRange::inside_of`; `idmap::maps_inside_id`. A provisioning child asks them through `provision::identity::Translation`, which refuses an unmapped id with the path that carries it |
+
+#### The host and cgroups
+
+| The question | The answer |
+| --- | --- |
+| Why can a bootstrap for a foreign architecture not run on this host? | `provision::binfmt::preflight` |
+| What Debian architecture is the host? | `provision::debian::host_architecture` |
+| What Alpine architecture is the host? | `provision::alpine::host_architecture` |
+| Read this process's mount table, and the mounts it lists | `host::mount_table`, read as bytes, each line read by `host::MountEntry` |
+| Can the sandboxes a provisioner runs the target's binaries in launch here, asked before it downloads anything? | `provision::preflight::sandbox_preflight`, over `preflight::network_filter_preflight`, which asks `host::seccomp_available`, and `idmap::establishable`; `preflight::overlay_preflight` for a layered build's overlay |
+| Can this process install a seccomp filter? | `host::seccomp_available`, which installs one in a forked child through `mechanism::seccomp::installable` |
+| Can a sandbox with a PID namespace of its own mount its procfs here, and why not? | `host::procfs_blocker`, which mounts one in a forked child through `mechanism::probe_procfs_mount`, and `host::procfs_refusal` for the explanation alone |
+| Which security module's policy confines this process, in a mode that refuses? | `host::confinement`, over `Confinement::of_apparmor_label`, which a launch asks where only a security module answers a step's `EACCES` |
+| Give a launch a cgroup of its own beneath a delegated parent, read what its tree used, end its tree, and remove it | `cgroup::Cgroup`, which a launch creates before the fork with the limits on it and a leaf beneath it, which the launch stage joins through the leaf's `cgroup.procs`, and which the running handle and its kill handles share until the last of them drops |
+| Would a launch beneath this parent be refused its cgroup, and why? | `host::cgroup_blocker`, which carries out `cgroup::Cgroup::create` and a join through `mechanism::probe_cgroup_join`, with every errno read by `cgroup::refusal` as the launch's own are |
+| Which cgroup does this process run in? | `host::own_cgroup`, over `host::MountEntry::parse` |
+| Does the process at the other end of a unix socket run in this process's own user namespace, as no sandbox's process does? | `host::peer_in_own_user_namespace`, over `mechanism::peer::of_peer`, which reads the peer the newest way the kernel offers |
+| Which user runs the process at the other end of a unix socket? | `host::peer_uid`, over `mechanism::sys::socket_peer_uid`, which places the peer only beside `host::peer_in_own_user_namespace` |
+| Which cgroup limit does `NAME=VALUE` spell? | `CgroupLimit`'s `FromStr`, whose names are the keys of a profile's `[cgroup]` table |
+| Where does a mount table mount the cgroup v2 hierarchy? | `host::cgroup2_mounts`, over `host::MountEntry::parse` |
+| Can a restriction's command write its cgroup's files or start a process in another cgroup? | `restrict::ensure_cgroup_held`, which names the `CgroupReach` left open |
+
+#### Launches, commands and mounts
+
+| The question | The answer |
+| --- | --- |
+| Lower the command a sandbox, a restriction or an `Exec` runs: check it, compose its environment over a base, find the paths a bare name is executed through, and marshal its arguments | `command::CommandRequest::lower`, and `lower_optional` for a sandbox built without a command |
+| Read a composed environment back as variables | `command::env_pairs`, which an `Exec` composes over its launch's environment with |
+| Enter a running sandbox, for a further command run in it | `mechanism::postfork::child::join::join_sandbox`, in the launch stage of a launch whose context names the process holding the sandbox's namespaces, which `Running::exec` makes |
+| Do a profile's mounts rest on a name in a tree the command can write? | `spec::lowering::rests_on_a_name`, over the lowered ops |
+| Mount an overlay of layers, each opened without following a link | `mechanism::overlay::mount_overlay`, which the launch and `mechanism::probe_overlay_mount` share |
+| What does a mount op bring to rest on its target, if anything? | `mechanism::MountAction::arrival`, or `Arrival::of_raw` for a raw mount's flags |
+| Read a raw mount's flags as `mount(2)` acts on them | `mechanism::raw_mount_flags` |
+| Is this path at or under a mount target the launch froze, and where beneath it? | `spec::covers`, and `spec::beneath` for the part of the path beneath the target |
+| Which earlier mount op does a path lie in, as the launch resolves it? | `mechanism::latest_cover`, the latest op whose mount covers the path of those a caller admits, before the fork and after |
+| Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::target::sandbox_target`, and `spec::sandbox_path` back |
+| Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::lowering::claims_resolv_conf` and `lowering::claims_target` |
+| Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |
+| Make a file of the launch's own, empty or holding given bytes, to mount over a target | `mechanism::postfork::child::targets::own_file`, which a hidden file and a placed one share |
+| What process exit code does a launcher report? | `ExitStatus::shell_code`, `Error::shell_code`, and `ExitStatus::signaled` for an outcome of the caller's own, such as a reader gone |
+| What happens when a run's timeout runs out? | `relay::Escalation` |
+| Drive an interactive terminal session from the caller's terminal | `relay::Relay` |
+| Read the signals that end a program as data, in a poll loop of its own | `relay::Signals`, which a relay and `fcage --serve` both read |
+
+#### Seccomp and Landlock
+
+| The question | The answer |
+| --- | --- |
+| Which syscall number, or which errno, does a name spell for a seccomp policy? | `SeccompRules::syscall`, `SeccompRules::errno` |
+| Does a seccomp policy let no call of a syscall run, whatever its arguments? | `SeccompPolicy::never_runs` |
+| Write a classic-BPF seccomp program by hand, or install one | `mechanism::seccomp`, where every program the crate writes by hand is, the prologues a compiled policy carries among them: its `stmt` and `jump`, its `bpf` opcodes and offsets, its audit architectures, and `seccomp::install` |
+| Run a seccomp program over a syscall in a unit test | `mechanism::seccomp::eval` |
+| Would the kernel's verifier take this seccomp program? | `mechanism::seccomp::eval::accepted`, which `eval::answer` asks before it runs one |
+| Does a launch install the network filter, in which form, and what does the filter refuse? | `mechanism::seccomp::NetworkFilter::of`, and the form's `refusals`, which the launch and the provenance record both read |
+| Does a launch install the process filter, and what does it refuse? | `mechanism::seccomp::installs_process_filter` and `seccomp::PROCESS_FILTER_REFUSALS`, which the launch and the provenance record both read |
+| Does a launch install the mount filter, and what does it refuse? | `mechanism::seccomp::installs_mount_filter` and `seccomp::MOUNT_FILTER_REFUSALS`, which the launch and the provenance record both read |
+| What does a launch refuse its sandbox where the sandbox keeps the caller's session keyring? | `mechanism::seccomp::KEYRING_FILTER`, which the launch stage installs where the kernel refuses its keyring join |
+| Does a kernel at a Landlock ABI enforce this right or this scope? | `hardening::fs_enforced`, `hardening::net_enforced`, `hardening::scope_enforced`, which `host::landlock_enforces_fs`, `host::landlock_enforces_net` and `host::landlock_enforces_scope` ask of the running kernel |
+| Can this kernel enforce a Landlock request that is a reach's only bound? | `hardening::enforce`: `HardeningPlan::ensure_sandbox_enforceable` for a sandbox, `HardeningPlan::net_grant_unenforced` for a network grant a stack attaching to one would carry connections past, and `HardeningPlan::ensure_landlock_enforceable` with `ensure_scopes_enforceable` for a restriction, and `settle_resolve_unix` for the unix-socket restriction in either |
+| Read a seccomp condition's width and comparison by name | `SeccompArgLen`'s `FromStr` and `SeccompCompare::named`; a profile's own serde forms, which also write the names, are held to them by a test |
+
+#### The network stack
+
+| The question | The answer |
+| --- | --- |
+| Do work in a sandbox's network namespace and get one descriptor back | `mechanism::netns::in_network_namespace`, after `netns::Namespaces::of` |
+| Open a socket in the family of the address it connects to or binds | `mechanism::netns::socket_for` |
+| Does the network stack carry the guest's traffic over this transport to this destination, and if not, why not? | `NetStack::forwards`, over `netstack::policy::host_target`, which settles the refusals no rule lifts, naming which as a `FlowRefusal`, and then asks `netstack::policy::Policy::decide` of the address, the names pinned at it and the aliases they were reached through, which names the rule that decided |
+| Do the destination rules admit a question the stack's nameserver would relay? | `netstack::policy::Policy::decide_question` |
+| Is what the guest sends on a TCP flow held to the destination rules, and do the rules admit a server it asks for? | `netstack::policy::Policy::hold`, `Policy::decide_servers` |
+| Which server do a TCP flow's first bytes ask for, or a later request's head on it, and what does the stack answer first bytes it refuses with? | `netstack::server_name::read`, `server_name::read_request`, `server_name::answer` |
+| Which of a held TCP flow's bytes may be forwarded, where does each HTTP request on it end, and has the host granted one that asks to leave HTTP? | `netstack::held_stream::HeldStream` |
+| Do the deny rules refuse an answer for the aliases it passes through, and which of them are its addresses' flows held to? | `netstack::policy::Policy::decide_aliases` |
+| Which names did the stack's nameserver resolve to an address, and through which aliases a deny rule matches? | `netstack::pins::Pins`, which the nameserver fills from `netstack::dns::read_answer` |
+| Read a destination rule, or write one back | `DestinationRule`'s `FromStr` and `Display`, which the builder, the stack's profile format and `fcage` share |
+| Is this network one the guest's link can be on, and what is its `address/length` text? | `GuestSubnetV4` and `GuestSubnetV6`: `new`, `FromStr` and `Display`, which hold the address plan's bounds, and which the builder, the stack's profile format and `fcage` share |
+| A prefix length's mask, whether a network holds an address, and the IPv4 address NAT64's well-known prefix embeds | `netstack::prefix` |
+| Read a DNS message a guest sent, or write the reply the stack's nameserver gives in place of an answer | `netstack::dns`: `read_query`, `refusal`, `failure`, `blocked`, `no_records`, `truncated` |
+| Which addresses does an answer give the name its question asked about, and which aliases does it pass through? | `netstack::dns::read_answer` |
+| What spelling is a DNS name compared and reported in? | `netstack::dns::Query::name`, over the module's one name walk, and `dns::host_name_text` for a name a TLS server name or an HTTP host writes |
+| What can a host name contain, as a destination rule, a TLS server name or an HTTP host writes one? | `netstack::dns::host_name_flaw` |
+| Which resolver does the host ask, as its `resolv.conf` names it? | `netstack::nameserver::host_upstream`, over `nameserver::first_nameserver` |
+
+#### Fetching, caches and archives
+
+| The question | The answer |
+| --- | --- |
+| Make the directory an archive entry or an overlay names, keeping a directory or a merged-usr alias at its name and replacing anything else | `provision::extract::place::place_dir`, which says which it did as a `Placed` |
+| Give an extracted entry its mode, its access control lists and its modification time | `provision::extract::deferred::settle`, as a file or a named pipe is written; a directory's wait for `deferred::apply_dir_meta`, the pass after every entry |
+| What can a digest of a given algorithm contain? | `provision::digest::Algorithm::is_hex` |
+| What must a planned package or a stage3 hash to, what did the release or the index a plan records, and which digests does a refusal name? | `provision::digest::Digest`, an `Algorithm` and lowercase hex `Digest::new` held to its width, which `digest::stream` and `Digest::of` give for bytes the crate digests. An Alpine package's `control_identity` and a Gentoo package's `md5` are not one, nor is what names a control identity, as its documentation says |
+| Hold a Debian index or package to every digest its archive records | `provision::debian::digests::Digests`, whose `check_bytes` and `check_stream` compare each, as apt does, and whose `planned` is the one a plan keeps |
+| Is this cleartext-signed document authentic against this keyring? | `provision::openpgp::Keyring::verify` |
+| What bounds a signed document whose length nothing signed states? | `provision::openpgp::MAX_SIGNED_DOCUMENT_BYTES` |
+| Read a tar archive, naming the archive a failure belongs to | `provision::tar::TarReader`, over ferrotape's `Reader`, and `tar::read_failure` and `tar::into_io` for a failure beneath it |
+| Read a tar archive whatever its compression, as its first bytes name it | `provision::tar::decoded`, then a `TarReader` over the stream it gives; an apk's data segment, one gzip member, through `alpine::apk::data_reader` |
+| Hold a tar entry whole, bounded | `provision::tar::TarReader::read_entry` |
+| Write a tar member's header | ferrotape's `Header`, through its `Writer` |
+| Take the first mirror that serves a resource, past those that do not | `provision::walk_mirrors` |
+| Fetch a document into memory, held to the most it may hold, from one URL or from the first mirror that serves it | `provision::fetch_bounded`, `provision::fetch_first`, which state the bound through `FetchRequest::sized` as its rule says |
+| Fetch several resources at once, where the transport can | `provision::Fetch::fetch_all` |
+| Deliver one job of a batch: what it asked for, and where its body goes | `provision::FetchJob::parts` |
+| Join a mirror-relative path onto a mirror | `provision::mirror_url` |
+| Is this failure one to ask the next mirror about? | `provision::Failover` |
+| Name a local path as a `file://` URL | `provision::file_url` |
+| Decode a URL's percent escapes | `provision::fetch::percent_decode` |
+| Where does a run keep its downloads, and is that directory its own? | `provision::cache::PackageCache`, which `PackageCache::beside` creates, the run's own afresh, and `PackageCache::is_derived` for whether a directory a caller named is the run's own |
+| Download into a package cache, checked before it is published there | `provision::cache::download`, or `cache::prefetch` for a batch, and `cache::acquire` for a run's packages: the cache pass, the announcement, the batch and the walk |
+| Create a package cache, or open the regular file at a path in a directory others write, a cache entry or a build's output | `provision::cache::PackageCache::beside`, and `cache::create_dir` for a layer that writes into the cache before a download makes it, `cache::open_entry` |
+
+#### Package formats and layers
+
+Six rows here name one answer per package format rather than one answer
 outright. Three of them are deliberate for one reason. Each format defines its
 own version ordering, so a shared comparator would have to be told which set of
 rules to apply. That is the format's identity rather than a parameter. The rows
@@ -570,55 +808,6 @@ report name a package and its version bare.
 
 | The question | The answer |
 | --- | --- |
-| What can a configured absolute path contain? | `path::absolute_components` |
-| What can a path naming something inside a tree contain? | `path::tree_components` |
-| What can one path component contain? | `path::is_ordinary_component` |
-| What directory is a path's final component named in, as a path an `open` takes? | `path::parent_of` |
-| Resolve a path the kernel keeps inside a tree, retrying a raced walk | `mechanism::resolve::openat2` |
-| Open a directory inside a tree being provisioned | `provision::containment::open_dir`, or `containment::open_dir_path` after a fork |
-| Open the directory one name of a held directory holds, never through a link | `provision::containment::open_child_dir`, after a fork as well, and `containment::open_child_dir_on_mount` for a walk that removes what it reaches, which refuses a mount point |
-| List the entries of a held directory, `.` and `..` left out | `provision::containment::dir_entries`, which reads through a descriptor of its own; `provision::walk::read_names` for a walk's names, its failure a `ProvisionError`. After a fork, `rustix::fs::RawDir` with a buffer of the caller's |
-| Read a symbolic link's target into a buffer, telling whether all of it fit | `provision::containment::read_link`, after a fork as well, into a buffer of `mechanism::bounds::LINK_BUF`; each caller refuses a target that fills it |
-| Rename an entry where nothing holds the new name | `provision::containment::rename_noreplace`, after a fork as well, which looks the name up first where a filesystem refuses `RENAME_NOREPLACE` |
-| Name an entry as a path, for a call that takes only a path | `provision::containment::held_path` for the entry a descriptor holds, its `/proc/self/fd` entry; `provision::walk::by_path` for an entry of a held directory, that directory's entry followed by the name |
-| Which mount is an entry of a held directory reached through? | `provision::changes::apply::mount_id`, which an apply holds every entry it changes to the target's own by. After a fork, `mechanism::postfork::child::profile` asks of the descriptors it holds, `Identity` and `directory_above` |
-| By what names does a tree hold a directory, with no link among them? | `provision::containment::real_path`, for a directory that is opened again once its links may have moved |
-| Open the directory a change set's path names, however deep | `provision::changes::entry::resolve`, a chain of `containment::open_child_dir`, since such a path can be longer than `PATH_MAX`, which `containment::open_dir` refuses |
-| Create the missing directories of a chain inside a tree | `provision::containment::create_dirs` |
-| Create the missing directories on the host above a tree a sandbox writes, owner-only | `provision::create_private_dirs`, at `provision::PRIVATE_DIR_MODE`, which a launch's overlay layers take a level at a time |
-| Replace whatever holds a name in a tree with a new entry, an empty directory included | `provision::containment::replacing`, over `containment::remove_at`, and `containment::link_replacing` for a hard link, to which a name already holding its target is done |
-| Write into an overlay upper where the mounted overlay would place it | `provision::overlay::copy_up`, which the extractor and `Rooted::over` take over a base |
-| Is this entry an overlay whiteout, or this directory opaque? | `provision::overlay::is_whiteout`, `overlay::is_opaque`, and `overlay::child_is_opaque` where the caller may not be able to read the directory |
-| What does an overlay's merged view show at a path, and which layer holds it? | `provision::overlay::merged_lookup`, with `AncestorLink` saying what a symbolic link at an ancestor does, and `Rooted::read_merged` for the file it shows. The change-set reader answers it for one name in the directories its walk holds, `changes::read::lookup` and `read::descend`, since it follows no link at any component |
-| What did a run write through an overlay, against what its lowers held? | `provision::ChangeSet::read` |
-| Write a change set into a tree, refusing what the tree changed meanwhile and what a tool would act on | `provision::Apply`, from `ChangeSet::apply`, with `provision::Protected::defaults` the paths it refuses |
-| Copy a file's bytes into another, its holes kept | `provision::changes::entry::copy_data`, where the two are files; `mechanism::frame::stream_exact` where a stream lies between them |
-| Is this extended attribute the host's rather than the tree's? | `provision::containment::host_assigned_xattr` |
-| Read an entry's extended attributes, or restate an access control list or a file capability for the other side of an identity map | `provision::xattr::read_all`, `file_acl::Acl::map_ids_partial`, which leaves out an entry the map cannot name (`xattr::narrowed`, a mode, where no list can be given at all), `xattr::capability_mapped` |
-| Is this `security.capability` value one the kernel stores, and what are its effective flag, permitted set and root? | `file_capability::FileCapability::decode`, and `file_capability::NAME` for the attribute's name |
-| Does this extended attribute hold an access control list, and take one off an entry that inherited it | `provision::xattr::is_list`, `xattr::remove_list` |
-| Is this attribute value an access control list the kernel stores and libacl passes, and what is wrong with it if not? Read or write one as the text a `SCHILY.acl.*` record holds | `file_acl::xattr::decode`, its `DecodeError`, and `xattr::encode`; `file_acl::text::parse`, `Parsed::resolve_partial` for a name the root has no account for, and `text::write` |
-| Which list does an archive entry's records give it, in the root's own ids and names? | `provision::extract::lists::ListIds::stated`, over ferrotape's `AclRecords`, held as `lists::ListRecords` |
-| Make the directory an archive entry or an overlay names, keeping a directory or a merged-usr alias at its name and replacing anything else | `provision::extract::place::place_dir`, which says which it did as a `Placed` |
-| Give an extracted entry its mode, its access control lists and its modification time | `provision::extract::deferred::settle`, as a file or a named pipe is written; a directory's wait for `deferred::apply_dir_meta`, the pass after every entry |
-| Open the regular file a walk just inspected, refusing whatever took its name | `provision::containment::open_typed_file` |
-| Do something to an entry as its owner, where its mode denies its owner that | `provision::containment::as_owner` |
-| Open a named pipe just created, to set its metadata through a descriptor, or set the mode of a socket just created | `provision::containment::open_created_fifo`, `containment::chmod_created_socket` |
-| Read or write a host-side file in a tree that is not fully trusted | `provision::rooted::Rooted` |
-| What occupies a name in such a tree, without following it? | `Rooted::stat` |
-| Read a file in such a tree, bounded, with absence as an answer | `Rooted::read`, `Rooted::read_if_present`, and `Rooted::read_text`, `Rooted::read_text_if_present` for a file read as text |
-| Remove or empty a file in such a tree only where what holds the name is approved | `Rooted::remove_if`, `Rooted::truncate_if`, judged by `Rooted::is_file_with_content` or `Rooted::is_whiteout` |
-| Rewrite a file in place, keeping the owner and mode a script gave it | `Rooted::overwrite` |
-| Lay a host tree into a root | `provision::CopyIn`, or `extract::overlay_tree` between configure waves. An overlay's upper into a new upper, its records kept, is `provision::ChangeSet::fork` |
-| Walk a host tree to lay it into a root, one directory at a time | `provision::walk::SourceLevel`, on a stack of the walk's own, which a `CopyIn` and the pre-configure overlay both walk by |
-| Give entries a tree already holds the owner only its identity map can express | `provision::reown::reown`, an `Owed` per entry, `Owner::Host` or `Owner::Tree` |
-| Which identity map, and which delegate, is a tree owned through? | `provision::identity::Ownership` |
-| Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
-| Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |
-| Take a lock file | `provision::lock_exclusive` |
-| Write a file beside its destination and publish it by rename | `provision::Staged`, or `provision::write_atomically` for bytes in hand |
-| Hold what an untrusted producer writes to a ceiling | `provision::LimitedWriter` |
-| Keep what a command writes within a bound, without failing it for writing more | `observer::Capped`, which keeps each stream's beginning and end as an `Excerpt`, where `LimitedWriter` refuses a producer past its ceiling |
 | How do two versions of a package format compare? | `provision::gentoo::version::compare`, `ferrata::version::Version`'s order (read with `alpine::DIALECT.version`), `debian::version::compare` |
 | Does this candidate satisfy this dependency's version constraint? | `provision::gentoo::atom::Atom::matches`, `ferrata::dependency::Dependency::admits` (read with `alpine::DIALECT.dependency`) and, for an Alpine package by its own name or a name it provides, `ferrata::record::Record::answers`, `debian::version::Constraint::satisfied_by` |
 | What version does a `Provides`-style entry supply a name at? | `ferrata::record::Provide::version`, `provision::debian::version::Constraint::exact_version` |
@@ -633,168 +822,66 @@ report name a package and its version bare.
 | What does a finished root not keep of the bootstrap that built it? | `provision::debian::bootstrap::clear_run_state`, `alpine::bootstrap::clear_run_state` |
 | Does a dpkg `Status` field mean the package is present and configured? | `provision::debian::installed::is_configured` |
 | Read or rewrite the days a bootstrap's account tools recorded in `/etc/shadow` | `provision::shadow` |
-| Which id does a root's `/etc/passwd` or `/etc/group` give a name? | `provision::accounts::ids` |
 | Where does portage keep its database inside a root? | `provision::gentoo::vdb::DB_DIR` |
 | What can a USE flag's name contain, and what does a candidate answer for one? | `provision::gentoo::atom::is_flag`, `atom::use_flag` |
 | What can a package's name and version contain, as an index, a plan, or a root's package database states them? | `provision::debian::index::is_package_name` and `debian::version::is_version`, `alpine::index::is_package_name` and ferrata's `Dialect::version` (read with `alpine::DIALECT`), `gentoo::atom::is_package` and `gentoo::version::parse`, which `gentoo::installed` holds a database entry's `category/name` and version to |
 | What can a release, a component, or an architecture contain? | `provision::coordinate::check` |
 | Which architecture is a build for, and which of a builder's settings does a plan already decide? | `provision::settings::settle_architecture`, `settings::check_source_date_epoch`, `settings::plan_with_selection`, `settings::plan_architecture`, and `settings::named_twice` for a plan naming one package twice |
-| What can a digest of a given algorithm contain? | `provision::digest::Algorithm::is_hex` |
-| What must a planned package or a stage3 hash to, what did the release or the index a plan records, and which digests does a refusal name? | `provision::digest::Digest`, an `Algorithm` and lowercase hex `Digest::new` held to its width, which `digest::stream` and `Digest::of` give for bytes the crate digests. An Alpine package's `control_identity` and a Gentoo package's `md5` are not one, nor is what names a control identity, as its documentation says |
-| Hold a Debian index or package to every digest its archive records | `provision::debian::digests::Digests`, whose `check_bytes` and `check_stream` compare each, as apt does, and whose `planned` is the one a plan keeps |
-| Is this cleartext-signed document authentic against this keyring? | `provision::openpgp::Keyring::verify` |
-| What bounds a signed document whose length nothing signed states? | `provision::openpgp::MAX_SIGNED_DOCUMENT_BYTES` |
-| Spell bytes in base64, or read base64 back | `provision::alpine::base64::encode`, `base64::decode`. `fcage`'s event stream and its JSON listings, a crate apart, spell bytes with `events::base64`, and a session's requests are read back with `events::unbase64`, an encoder and a decoder of its own |
-| Is this text a run of digits, and what number does it spell, without the leading `+` Rust's parsers take? How do two runs of digits compare? | `number::is_digits`, `number::digits`, `number::digits_in` for HTTP's hexadecimal framing, `number::compare_digit_runs`. `fcage` reads a number on its command line by the same rule through `args::values::number`, a second answer it keeps because the library's module is not part of its interface. Portage's merge counters, in a Gentoo root's `COUNTER` files and its counter file, are read as portage's `int()` reads them, sign included, where they are read |
-| Spell bytes as lowercase hex, or read lowercase hex back | `provision::digest::hex`, `digest::unhex`; a percent escape, which either case spells, is `fetch::percent_decode`'s to read |
-| Read a field-and-stanza document one stanza at a time, in place, or carry a stanza on whole, or write a plan document and read its header, its required, number and list fields, and the stanzas its packages name by number | `provision::document::parse`, `Stanza::get`, `Stanza::get_each`, `Stanza::text`, `document::header`, `Stanza::required`, `Stanza::number`, `document::list`, `document::Numbered`; a refusal is a `document::Refused` |
 | Which names does a Debian or Alpine index offer, real or virtual? | `provision::Available` |
-| Why can a bootstrap for a foreign architecture not run on this host? | `provision::binfmt::preflight` |
-| Read a tar archive, naming the archive a failure belongs to | `provision::tar::TarReader`, over ferrotape's `Reader`, and `tar::read_failure` and `tar::into_io` for a failure beneath it |
-| Read a tar archive whatever its compression, as its first bytes name it | `provision::tar::decoded`, then a `TarReader` over the stream it gives; an apk's data segment, one gzip member, through `alpine::apk::data_reader` |
-| Hold a tar entry whole, bounded | `provision::tar::TarReader::read_entry` |
-| Write a tar member's header | ferrotape's `Header`, through its `Writer` |
-| Which compression does a stream begin with, and what does it decode to? | `provision::compress::decoder`, or `compress::Codec::of` for a document already in memory, and `compress::lzma` for a stream its container names as LZMA, which carries no magic |
-| Decompress a document held in memory, bounded, telling a stream the decoder refuses from one that decodes past the bound | `provision::compress::inflate` |
-| Read a small file of the host's: whole, or held to a bound? | Whole, where the kernel or root writes it: `std::fs::read`, or `host::mount_table` for the mount table. Held to a bound and refused past it, never cut, where a caller, a mirror or a sandbox can shape it: `Rooted::read` in a tree, and `provision::read_within` for any other reader. The network stack's view of the host's own networks is the one exception: it cuts the kernel's route and address files at a bound, and `netstack::own`'s `MAX_FILE_BYTES` says why |
-| Read a reader to its end, held to a bound and refused past it rather than cut | `provision::read_within`, which leaves the refusal's words to its caller |
-| Fill a buffer from a reader, short only at the end of its input | `provision::compress::read_fully` |
-| Which standard stream did a provisioner's in-sandbox output come from? | `provision::Stream` |
-| Take the first mirror that serves a resource, past those that do not | `provision::walk_mirrors` |
-| Fetch a document into memory, held to the most it may hold, from one URL or from the first mirror that serves it | `provision::fetch_bounded`, `provision::fetch_first`, which state the bound through `FetchRequest::sized` as its rule says |
-| Fetch several resources at once, where the transport can | `provision::Fetch::fetch_all` |
-| Deliver one job of a batch: what it asked for, and where its body goes | `provision::FetchJob::parts` |
-| Join a mirror-relative path onto a mirror | `provision::mirror_url` |
-| Is this failure one to ask the next mirror about? | `provision::Failover` |
-| Name a local path as a `file://` URL | `provision::file_url` |
-| Decode a URL's percent escapes | `provision::fetch::percent_decode` |
-| Where does a run keep its downloads, and is that directory its own? | `provision::cache::PackageCache`, which `PackageCache::beside` creates, the run's own afresh, and `PackageCache::is_derived` for whether a directory a caller named is the run's own |
-| Download into a package cache, checked before it is published there | `provision::cache::download`, or `cache::prefetch` for a batch, and `cache::acquire` for a run's packages: the cache pass, the announcement, the batch and the walk |
-| Create a package cache, or open the regular file at a path in a directory others write, a cache entry or a build's output | `provision::cache::PackageCache::beside`, and `cache::create_dir` for a layer that writes into the cache before a download makes it, `cache::open_entry` |
-| What time is it, as a Unix timestamp? | `provision::now_epoch` |
-| What Debian architecture is the host? | `provision::debian::host_architecture` |
-| What Alpine architecture is the host? | `provision::alpine::host_architecture` |
-| Name a filesystem entry no concurrent caller can collide with | `host::unique_hex` |
-| Fill a buffer from the kernel's randomness | `host::fill_random` |
-| Read this process's mount table, and the mounts it lists | `host::mount_table`, read as bytes, each line read by `host::MountEntry` |
-| Fork, exec, exit, change signal state, or read signals from a descriptor, without libc | `mechanism::sys` |
-| Has a process exited, or wait until it has, through its pidfd | `mechanism::has_exited`, `mechanism::is_running` where only a process known to run counts, `mechanism::exits_within` for a bounded wait, `mechanism::await_exit`, and `reap_via_pidfd` to collect a child of the caller's own |
-| Fork a helper child and signal or reap it whatever else in the caller reaps | `mechanism::sys::fork_with_pidfd`, which hands back a `mechanism::Forked`, or `mechanism::sys::probe` for a probe whose exit code is its answer |
-| Run a forked child's path, ending the child should it unwind | `mechanism::sys::in_child`, around every child branch of a fork |
-| Write a forked child's own identity map, or take the child into a mapped user namespace of its own | `mechanism::postfork::child::userns::establish_map`, and `child::enter_mapped_namespace` for the whole entry, other namespaces beside it included |
-| Keep a descriptor the launch creates off the standard streams' numbers | `mechanism::above_stdio` in the caller, and in the sandbox's processes the launch stage's `child::descriptors::hold_closed_streams`, which holds each number the caller left closed before any stage creates a descriptor |
-| Do work in a sandbox's network namespace and get one descriptor back | `mechanism::netns::in_network_namespace`, after `netns::Namespaces::of` |
-| Open a socket in the family of the address it connects to or binds | `mechanism::netns::socket_for` |
-| Report a `syscalls` errno as the rustix one the crate speaks | `mechanism::sys::errno` |
-| Move framed bytes between a helper child and its caller | `mechanism::frame` |
-| Write all of these bytes to a descriptor, retrying `EINTR` | `mechanism::frame::write_full` |
-| Stream exactly as many bytes of a file as a frame declared, padding or cutting one that changed while it was read, its holes as zeros or as runs | `mechanism::frame::stream_exact`, and `frame::receive_runs` at the far end of runs |
-| Write a file that takes its content in one write, such as an identity map | `mechanism::frame::write_whole` |
-| Fill this buffer from a descriptor, retrying `EINTR` | `mechanism::frame::read_full`, or `read_full_or_eof` where end of input is an ending, and `read_full_or_short` where how much arrived matters |
-| Retry one call a signal interrupted | `mechanism::frame::retry_on_intr!` |
-| Encode, decode, or read a helper child's outcome record | `mechanism::frame::encode_record`, `decode_record`, `read_record` |
-| Encode or decode the supervisor's status record, the command's outcome and what it used | `mechanism::encode_status`, `mechanism::decode_status`, with the usage read by `mechanism::sys::children_usage` |
-| Hand a descriptor across a socket, on a message of its own protocol | `mechanism::frame::send_with_fd`, `recv_with_fd`. A session's connection in `fcage`, a crate apart, carries descriptors on the first byte of a line of JSON: the CLI's `session::send_message` attaches them, and `session::Reader` reads them, for `fcage --serve` and `fcage --exec` alike |
-| Reach a session's socket by its path, however long | the CLI's `session::place`, the directory a path names the socket in, `session::open_directory`, and `session::address_in`, the address through that directory's descriptor, which `fcage --serve` binds and `fcage --exec` connects through |
-| What limits do both ends of that protocol agree on? | `mechanism::bounds` |
-| Resolve a range identity map into the extents a delegate writes, validated | `idmap::resolve_delegate`, through the configured delegate or the bundled chain |
-| Can a provisioner establish its range map, asked before it downloads anything? | `idmap::establishable` |
-| Can the sandboxes a provisioner runs the target's binaries in launch here, asked before it downloads anything? | `provision::preflight::sandbox_preflight`, over `preflight::network_filter_preflight`, which asks `host::seccomp_available`, and `idmap::establishable`; `preflight::overlay_preflight` for a layered build's overlay |
 | Build the cage a bootstrap runs a package's command in, and hand its output to the layer's events | `provision::layer::Rooting::script_cage`, `layer::Forward` |
-| Can this process install a seccomp filter? | `host::seccomp_available`, which installs one in a forked child through `mechanism::seccomp::installable` |
-| Can a sandbox with a PID namespace of its own mount its procfs here, and why not? | `host::procfs_blocker`, which mounts one in a forked child through `mechanism::probe_procfs_mount`, and `host::procfs_refusal` for the explanation alone |
-| Which security module's policy confines this process, in a mode that refuses? | `host::confinement`, over `Confinement::of_apparmor_label`, which a launch asks where only a security module answers a step's `EACCES` |
-| Give a launch a cgroup of its own beneath a delegated parent, read what its tree used, end its tree, and remove it | `cgroup::Cgroup`, which a launch creates before the fork with the limits on it and a leaf beneath it, which the launch stage joins through the leaf's `cgroup.procs`, and which the running handle and its kill handles share until the last of them drops |
-| Would a launch beneath this parent be refused its cgroup, and why? | `host::cgroup_blocker`, which carries out `cgroup::Cgroup::create` and a join through `mechanism::probe_cgroup_join`, with every errno read by `cgroup::refusal` as the launch's own are |
-| Which cgroup does this process run in? | `host::own_cgroup`, over `host::MountEntry::parse` |
-| Does the process at the other end of a unix socket run in this process's own user namespace, as no sandbox's process does? | `host::peer_in_own_user_namespace`, over `mechanism::peer::of_peer`, which reads the peer the newest way the kernel offers |
-| Which user runs the process at the other end of a unix socket? | `host::peer_uid`, over `mechanism::sys::socket_peer_uid`, which places the peer only beside `host::peer_in_own_user_namespace` |
-| Which ids does the kernel report an owner as to a namespace whose map does not hold it? | `host::overflow_ids` |
 | Stop a provisioning run on `SIGINT`, removing what it staged | `provision::Interrupt`, which an observer answers `ProvisionObserver::cancelled` from |
-| Which cgroup limit does `NAME=VALUE` spell? | `CgroupLimit`'s `FromStr`, whose names are the keys of a profile's `[cgroup]` table |
-| Where does a mount table mount the cgroup v2 hierarchy? | `host::cgroup2_mounts`, over `host::MountEntry::parse` |
-| Can a restriction's command write its cgroup's files or start a process in another cgroup? | `restrict::ensure_cgroup_held`, which names the `CgroupReach` left open |
-| Can the shadow helpers establish a range map on this host at all, and where are they? | `host::shadow_helpers`, which `SubidMapper` and `host::range_map_blocker` both ask, and whose paths `SubidMapper` runs |
-| Can this caller write a range map directly, without a delegate? | `idmap::direct_write_refusal`, over `idmap::effective_capabilities`, which `DirectMapper` asks of a request and `host::range_map_blocker` of no extent at all |
-| Is a gid map the caller's own gid alone, under which no group list can be set? | `idmap::is_own_gid_alone` |
-| Can a child of this process write an identity map, or does the caller's dumpability refuse it? | `idmap::caller_undumpable`, which a launch asks before it forks, and a provisioning child through `provision::identity::ChildMapSource::ensure_writable` |
-| What does the single-identity map hold, and what does it write? | `idmap::single_identity_extents`, and `idmap::single_identity_lines` for its map files' text |
-| Which id is an id on the other side of an identity map's extents? | `idmap::outside_id` from inside to the host and `idmap::inside_id` back, over `IdRange::outside_of` and `IdRange::inside_of`; `idmap::maps_inside_id`. A provisioning child asks them through `provision::identity::Translation`, which refuses an unmapped id with the path that carries it |
-| Lower the command a sandbox, a restriction or an `Exec` runs: check it, compose its environment over a base, find the paths a bare name is executed through, and marshal its arguments | `command::CommandRequest::lower`, and `lower_optional` for a sandbox built without a command |
-| Read a composed environment back as variables | `command::env_pairs`, which an `Exec` composes over its launch's environment with |
-| Enter a running sandbox, for a further command run in it | `mechanism::postfork::child::join::join_sandbox`, in the launch stage of a launch whose context names the process holding the sandbox's namespaces, which `Running::exec` makes |
-| Which syscall number, or which errno, does a name spell for a seccomp policy? | `SeccompRules::syscall`, `SeccompRules::errno` |
-| Does a seccomp policy let no call of a syscall run, whatever its arguments? | `SeccompPolicy::never_runs` |
-| Write a classic-BPF seccomp program by hand, or install one | `mechanism::seccomp`, where every program the crate writes by hand is, the prologues a compiled policy carries among them: its `stmt` and `jump`, its `bpf` opcodes and offsets, its audit architectures, and `seccomp::install` |
-| Run a seccomp program over a syscall in a unit test | `mechanism::seccomp::eval` |
-| Would the kernel's verifier take this seccomp program? | `mechanism::seccomp::eval::accepted`, which `eval::answer` asks before it runs one |
-| Does a launch install the network filter, in which form, and what does the filter refuse? | `mechanism::seccomp::NetworkFilter::of`, and the form's `refusals`, which the launch and the provenance record both read |
-| Does a launch install the process filter, and what does it refuse? | `mechanism::seccomp::installs_process_filter` and `seccomp::PROCESS_FILTER_REFUSALS`, which the launch and the provenance record both read |
-| Does a launch install the mount filter, and what does it refuse? | `mechanism::seccomp::installs_mount_filter` and `seccomp::MOUNT_FILTER_REFUSALS`, which the launch and the provenance record both read |
-| Do a profile's mounts rest on a name in a tree the command can write? | `spec::lowering::rests_on_a_name`, over the lowered ops |
-| What does a launch refuse its sandbox where the sandbox keeps the caller's session keyring? | `mechanism::seccomp::KEYRING_FILTER`, which the launch stage installs where the kernel refuses its keyring join |
-| Does a kernel at a Landlock ABI enforce this right or this scope? | `hardening::fs_enforced`, `hardening::net_enforced`, `hardening::scope_enforced`, which `host::landlock_enforces_fs`, `host::landlock_enforces_net` and `host::landlock_enforces_scope` ask of the running kernel |
-| Can this kernel enforce a Landlock request that is a reach's only bound? | `hardening::enforce`: `HardeningPlan::ensure_sandbox_enforceable` for a sandbox, `HardeningPlan::net_grant_unenforced` for a network grant a stack attaching to one would carry connections past, and `HardeningPlan::ensure_landlock_enforceable` with `ensure_scopes_enforceable` for a restriction, and `settle_resolve_unix` for the unix-socket restriction in either |
-| Mount an overlay of layers, each opened without following a link | `mechanism::overlay::mount_overlay`, which the launch and `mechanism::probe_overlay_mount` share |
-| What does a mount op bring to rest on its target, if anything? | `mechanism::MountAction::arrival`, or `Arrival::of_raw` for a raw mount's flags |
-| Read a raw mount's flags as `mount(2)` acts on them | `mechanism::raw_mount_flags` |
-| Is this path at or under a mount target the launch froze, and where beneath it? | `spec::covers`, and `spec::beneath` for the part of the path beneath the target |
-| Which earlier mount op does a path lie in, as the launch resolves it? | `mechanism::latest_cover`, the latest op whose mount covers the path of those a caller admits, before the fork and after |
-| Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::target::sandbox_target`, and `spec::sandbox_path` back |
-| Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::lowering::claims_resolv_conf` and `lowering::claims_target` |
-| Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |
-| Make a file of the launch's own, empty or holding given bytes, to mount over a target | `mechanism::postfork::child::targets::own_file`, which a hidden file and a placed one share |
-| Does the network stack carry the guest's traffic over this transport to this destination, and if not, why not? | `NetStack::forwards`, over `netstack::policy::host_target`, which settles the refusals no rule lifts, naming which as a `FlowRefusal`, and then asks `netstack::policy::Policy::decide` of the address, the names pinned at it and the aliases they were reached through, which names the rule that decided |
-| Do the destination rules admit a question the stack's nameserver would relay? | `netstack::policy::Policy::decide_question` |
-| Is what the guest sends on a TCP flow held to the destination rules, and do the rules admit a server it asks for? | `netstack::policy::Policy::hold`, `Policy::decide_servers` |
-| Which server do a TCP flow's first bytes ask for, or a later request's head on it, and what does the stack answer first bytes it refuses with? | `netstack::server_name::read`, `server_name::read_request`, `server_name::answer` |
-| Which of a held TCP flow's bytes may be forwarded, where does each HTTP request on it end, and has the host granted one that asks to leave HTTP? | `netstack::held_stream::HeldStream` |
-| Do the deny rules refuse an answer for the aliases it passes through, and which of them are its addresses' flows held to? | `netstack::policy::Policy::decide_aliases` |
-| Which names did the stack's nameserver resolve to an address, and through which aliases a deny rule matches? | `netstack::pins::Pins`, which the nameserver fills from `netstack::dns::read_answer` |
-| Read a destination rule, or write one back | `DestinationRule`'s `FromStr` and `Display`, which the builder, the stack's profile format and `fcage` share |
-| Is this network one the guest's link can be on, and what is its `address/length` text? | `GuestSubnetV4` and `GuestSubnetV6`: `new`, `FromStr` and `Display`, which hold the address plan's bounds, and which the builder, the stack's profile format and `fcage` share |
-| Hand the caller a report, without its source waiting on a reader | `reports::Reporter`, whose `offer` never waits, and which the caller reads as `Reports`. The network stack's is `netstack::report::Reporter`, and a refused UDP flow is reported once through `netstack::udp::UdpTables::refuse`. `fcage`'s own lines have the CLI's `Reports`, a crate apart, and a session's connection the CLI's `session::Outbox`, which also carries the responses it must not drop |
-| A prefix length's mask, whether a network holds an address, and the IPv4 address NAT64's well-known prefix embeds | `netstack::prefix` |
-| Which IPv4 address of the host's own does a test reach a server on through the network stack? | the testkit's `require::routable_v4` |
-| Write a DNS query in a test, or stand in for the host's resolver | `ferroday_cage_testkit::dns`: `query`, and `Resolver`, which answers on a loopback port |
-| Build a frame the guest writes, in the network stack's unit tests | `netstack::frames`: IPv4 and IPv6 packets, TCP segments, UDP datagrams, ICMPv6 messages, neighbor solicitations and ARP packets, from the guest to the gateway |
-| Read a DNS message a guest sent, or write the reply the stack's nameserver gives in place of an answer | `netstack::dns`: `read_query`, `refusal`, `failure`, `blocked`, `no_records`, `truncated` |
-| Which addresses does an answer give the name its question asked about, and which aliases does it pass through? | `netstack::dns::read_answer` |
-| What spelling is a DNS name compared and reported in? | `netstack::dns::Query::name`, over the module's one name walk, and `dns::host_name_text` for a name a TLS server name or an HTTP host writes |
-| What can a host name contain, as a destination rule, a TLS server name or an HTTP host writes one? | `netstack::dns::host_name_flaw` |
-| Which resolver does the host ask, as its `resolv.conf` names it? | `netstack::nameserver::host_upstream`, over `nameserver::first_nameserver` |
 | Declare what surrounds a layer's observer trait: a closure as an observer, a download's view of it, a run's, and the layer with a sink bound | `provision::observe::layer_observer!` |
+| Declare what every archive layer's error has: its constructors, the failover question, and the conversions from a fetch failure and a plan document's refusal and into a provisioning one | `provision::layer_error::layer_error!`, over `failure::path_io_error!` |
+
+#### Errors and reports
+
+| The question | The answer |
+| --- | --- |
+| Which standard stream did a provisioner's in-sandbox output come from? | `provision::Stream` |
+| Hand the caller a report, without its source waiting on a reader | `reports::Reporter`, whose `offer` never waits, and which the caller reads as `Reports`. The network stack's is `netstack::report::Reporter`, and a refused UDP flow is reported once through `netstack::udp::UdpTables::refuse`. `fcage`'s own lines have the CLI's `Reports`, a crate apart, and a session's connection the CLI's `session::Outbox`, which also carries the responses it must not drop |
 | Render, for `Debug`, a type that holds a caller's delegate | A hand-written impl that opens with an exhaustive destructure, so a field added later does not compile until someone decides how it renders; each delegate through `provision::Delegate`, by its presence; `.finish()`, or `.finish_non_exhaustive()` only where a field is withheld. `CageBuilder` derives its `Debug` instead, and its `id_mapper` field says why |
 | Report a step over a wire, by number | `wire::wire_enum!` |
-| Declare an enum together with the roster of its own variants | `roster::roster_enum!` |
-| List the names a parse error accepts | `roster::write_names` |
-| Read a seccomp condition's width and comparison by name | `SeccompArgLen`'s `FromStr` and `SeccompCompare::named`; a profile's own serde forms, which also write the names, are held to them by a test |
-| Write a value a profile holds as its text, and read it back, refusing a value of another type by naming its grammar | `serde_text::serde_text!`, over the type's `Display` and `FromStr`: `DestinationRule`, `GuestSubnetV4` and `GuestSubnetV6`, `PresentedIdentity`, and the access sets through `letter_set_text!`. A type the crate does not own takes a `#[serde(with = ..)]` module instead |
-| State a `poll` deadline | `poll::timeout` for a duration, `poll::until` for an instant, which is zero once the instant has passed |
-| Stop watching a channel a `poll` loop has finished with | leave it out of the polled slice, as the `poll` module states |
-| Tell a thread that polls in a loop to stop | `poll::Stop`, an eventfd written rather than a descriptor closed, since a fork's copy of a closed descriptor holds the close back; a stop that drops sends as well. The CLI's forwards and stream relays close a pipe, which is as prompt there because every fork `fcage` makes is the library's, as `Forward::stop` states |
-| Stop watching a channel the running handle's readiness set holds | `running::Readiness::close`, which takes it out of the epoll set before closing it, since a fork's copy of the descriptor would keep the registration |
 | Report an OS failure, an `io::Error` or a rustix `Errno`, with its operation and its subject | `failure::path_io_error!`, which declares each error type's `io` and `at` constructors, `at` being the `map_err` argument for either cause. `FetchError`'s, whose subject is a URL, and `RelayError`'s, which has none, are written out in the same shape, and so is `Error::Cgroup`'s, `cgroup::host_failure`, since the launch's error has a variant per subject rather than an `Io` |
-| Declare what every archive layer's error has: its constructors, the failover question, and the conversions from a fetch failure and a plan document's refusal and into a provisioning one | `provision::layer_error::layer_error!`, over `failure::path_io_error!` |
 | Name, in an error or a progress report, a string a mirror, an index, a package, or a sandbox supplied | `{:?}`, which escapes a control character, as the `failure` module states, unless an alphabet without control characters already admitted the value |
 | Render an error with every cause beneath it | `ErrorChain` |
-| What process exit code does a launcher report? | `ExitStatus::shell_code`, `Error::shell_code`, and `ExitStatus::signaled` for an outcome of the caller's own, such as a reader gone |
+
+#### `fcage`
+
+| The question | The answer |
+| --- | --- |
+| Reach a session's socket by its path, however long | the CLI's `session::place`, the directory a path names the socket in, `session::open_directory`, and `session::address_in`, the address through that directory's descriptor, which `fcage --serve` binds and `fcage --exec` connects through |
 | Read a document `fcage`'s command line names, whole and bounded: a profile, a plan, a key | the CLI's `input::read_document` |
 | Write a line of `fcage`'s own, deciding what a reader gone means | the CLI's `output` module: `print_stdout`, and `print_json` for a listing `--json` prints, `say`, `report`, `say_event` and `report_event`, which write to the run's event stream where it has one, `say_received` for an event `fcage --exec` received from a session, and `Reports` for a thread that must not wait on its reader, one per run, which the forwards and the network stack's reports share |
 | Name what `fcage` says for a program to read: a report, an outcome, a failure, a setup step, an errno, a change and an apply's verdict | the CLI's `events` module: `Event`, `Fault`, `events::error_kind`, `events::step_name`, `events::errno_name`, `events::Bytes` for a byte string, and its `listing` module for what `--changes` and `--apply-changes` print, as text and as JSON: `ChangeListing`, `ApplyListing`, `listing::entry_kind`, `listing::differences` |
 | Say how many reports were dropped: those a producer's full queue had no room for, or those `fcage`'s own writer dropped while its reader was not taking them | the CLI's `Event::queue_full` and `Event::not_taken`, one wording each |
-| Make a scratch tree for a test that leaves nothing to accumulate | the testkit's `scratch::Scratch`, removed when it drops, or from a test suite `common::scratch_dir`, emptied when the next run reuses it, and `common::ranged_scratch` for a tree of subordinate-owned entries |
-| What happens when a run's timeout runs out? | `relay::Escalation` |
-| Drive an interactive terminal session from the caller's terminal | `relay::Relay` |
-| Read the signals that end a program as data, in a poll loop of its own | `relay::Signals`, which a relay and `fcage --serve` both read |
 | Is a descriptor `fcage` would hand a command one it hands over as it is, relays through a pipe, or refuses? | the CLI's `streams::handling`, which a launch's standard streams, `fcage --exec`'s, and a session's passed descriptors are all judged by |
 | Give a launch's builder what the flags say of the process it runs, a sandbox's or a restriction's | the CLI's `launch::process::apply_process`, over `ProcessSettings`, which both builders implement; the caller's `TERM` is its to pass, by `launch::passed_term` |
 | Start a launch `fcage` builds, a sandbox's or a restriction's, plainly or on a terminal, wait it out, or print what it resolves to | the CLI's `launch::start::Launcher`, which both builders implement with their stream settings and both ways of starting, under `start`, `run_plainly` and `run_on_a_terminal`; `Launch::run_unheld` and `Launch::print_resolved` take either builder |
 | Start what runs beside a sandbox held at the pending seam, say the ports it publishes, and release it | the CLI's `launch::pending::Beside::release`, from a `Wanted`, which a launch held for the network stack or a forward and `fcage --serve` both go through; `Beside::stop`, with `report_unclean_stop`, once the run is done, and `Beside::abandon` where it fails first |
+
+#### Tests: fixtures and stand-ins
+
+| The question | The answer |
+| --- | --- |
+| Write a DNS query in a test, or stand in for the host's resolver | `ferroday_cage_testkit::dns`: `query`, and `Resolver`, which answers on a loopback port |
+| Build a frame the guest writes, in the network stack's unit tests | `netstack::frames`: IPv4 and IPv6 packets, TCP segments, UDP datagrams, ICMPv6 messages, neighbor solicitations and ARP packets, from the guest to the gateway |
+| Make a scratch tree for a test that leaves nothing to accumulate | the testkit's `scratch::Scratch`, removed when it drops, or from a test suite `common::scratch_dir`, emptied when the next run reuses it, and `common::ranged_scratch` for a tree of subordinate-owned entries |
 | Parse an argument in an example | `examples/common` |
 | Build a fixture a test suite needs | the `ferroday-cage-testkit` crate |
 | Hand a provisioner a transport standing in for a mirror, in a unit test | `provision::fetch::fixture`: `Canned`, `Uniform`, `Unreachable` |
 | Stand in for a caller's identity-map delegate in a test: resolve to the caller alone, to a given map or to the ranges asked for, or refuse; refuse to apply; record what was asked | `Scripted`, with `Asked`: `ferroday_cage_testkit::delegate` in an integration suite, `idmap::testing` in a unit test, both from `scripted_delegate!` |
+| Encode a POSIX access control list, set or read an extended attribute, or ask whether a filesystem holds one, in a test | `ferroday_cage_testkit::xattr` |
+| Lay an overlay whiteout into an upper by hand in a test, or read one a run left | `ferroday_cage_testkit::overlay::whiteout`, `overlay::is_whiteout` |
+| What did a run leave in a directory, and with which permission bits, in a test? | `ferroday_cage_testkit::scratch::entries`, the names it holds, sorted, and `scratch::mode_of`, an entry's permission bits without following a link at it |
+| Write a tar archive for a test to read, a pax extended header among its members | `ferroday_cage_testkit::tar::Tar`, with `Tar::pax` for the header and `tar::pax_record` for each record it holds |
+| Compress a document whole with gzip, xz, LZMA or zstd in a test | `ferroday_cage_testkit::compress`, or an explicit level where a test asserts the size |
+| Hold a text a test renders of what the code does to the file that records it, or rewrite the file | `ferroday_cage_testkit::record::as_recorded`, which rewrites it under `FERRODAY_CAGE_BLESS` |
+
+#### Tests: running and waiting
+
+| The question | The answer |
+| --- | --- |
+| Which IPv4 address of the host's own does a test reach a server on through the network stack? | the testkit's `require::routable_v4` |
 | Skip a test the host cannot run, or fail it where a `REQUIRE` variable says it must run | `ferroday_cage_testkit::require` |
 | A sandbox running a shell script in a test, with nothing else set, or one that keeps running, an observer that keeps what it writes, and its outcome within a patience, killed past it | `ferroday_cage_testkit::sandbox::shell`, `sandbox::sleeper`, `sandbox::Collect`, `sandbox::outcome_within` |
 | Play the user at a pseudoterminal in a test | `ferroday_cage_testkit::pty` |
@@ -808,12 +895,8 @@ report name a package and its version bare.
 | Interrupt a call a thread is blocked in, in a unit test | `mechanism::sys::interruption::interrupt` |
 | What does a process's `stat` record say of it in a test: its processor time, its state, its parent, its controlling terminal? | `ferroday_cage_testkit::process::cpu_ticks`, `thread_ticks`, `process_state`, `process_parent`, `controlling_terminal` |
 | Read a field of the `status` record a command in a sandbox printed | `ferroday_cage_testkit::process::status_field` |
-| Encode a POSIX access control list, set or read an extended attribute, or ask whether a filesystem holds one, in a test | `ferroday_cage_testkit::xattr` |
-| Lay an overlay whiteout into an upper by hand in a test, or read one a run left | `ferroday_cage_testkit::overlay::whiteout`, `overlay::is_whiteout` |
-| What did a run leave in a directory, and with which permission bits, in a test? | `ferroday_cage_testkit::scratch::entries`, the names it holds, sorted, and `scratch::mode_of`, an entry's permission bits without following a link at it |
-| Write a tar archive for a test to read, a pax extended header among its members | `ferroday_cage_testkit::tar::Tar`, with `Tar::pax` for the header and `tar::pax_record` for each record it holds |
-| Compress a document whole with gzip, xz, LZMA or zstd in a test | `ferroday_cage_testkit::compress`, or an explicit level where a test asserts the size |
-| Hold a text a test renders of what the code does to the file that records it, or rewrite the file | `ferroday_cage_testkit::record::as_recorded`, which rewrites it under `FERRODAY_CAGE_BLESS` |
+
+#### What holds the table to the code
 
 Two guards hold the table to the code, and each covers what the other cannot:
 
