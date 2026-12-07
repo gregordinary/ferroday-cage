@@ -1210,6 +1210,9 @@ consumer upgrading can skip it.
 - The network stack's nameserver reads at most eight datagrams of an upstream's
   in one pass in search of an answer, so one that sends others without end
   cannot hold up the sandbox's other traffic or the stack's stop.
+- A query over TCP whose upstream answers with a length of zero is answered with
+  SERVFAIL at once, rather than after five seconds where the upstream holds the
+  connection open.
 
 ### Internal
 

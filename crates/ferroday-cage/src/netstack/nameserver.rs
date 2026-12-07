@@ -970,7 +970,7 @@ fn read_datagram(host: &OwnedFd, id: u16, scratch: &mut [u8]) -> Outcome {
 ///
 /// A send that would block is a connect still in progress or a full buffer,
 /// and both are waited on. A connection that fails, ends before the whole
-/// answer, or answers under another id fails the exchange.
+/// answer, or answers with no bytes or under another id fails the exchange.
 fn advance_stream(host: &OwnedFd, stream: &mut Stream, id: u16, scratch: &mut [u8]) -> Outcome {
     let mut moved = false;
     while stream.written < stream.out.len() {
@@ -986,8 +986,10 @@ fn advance_stream(host: &OwnedFd, stream: &mut Stream, id: u16, scratch: &mut [u
     }
     loop {
         // Read no further than the answer's own end, which its prefix states
-        // once two bytes are in.
+        // once two bytes are in. A prefix of zero states an answer of no
+        // bytes, which nothing follows.
         let wanted = match stream.inbound.get(..2) {
+            Some([0, 0]) => return Outcome::Failed,
             Some(prefix) => 2 + usize::from(u16::from_be_bytes([prefix[0], prefix[1]])),
             None => 2,
         };
@@ -1001,8 +1003,7 @@ fn advance_stream(host: &OwnedFd, stream: &mut Stream, id: u16, scratch: &mut [u
         }
         let room = (wanted - stream.inbound.len()).min(scratch.len());
         match rustix::net::recv(host, &mut scratch[..room], RecvFlags::empty()) {
-            // An end of stream before the answer is whole, a zero-length
-            // answer's included.
+            // An end of stream before the answer is whole.
             Ok((0, _)) => return Outcome::Failed,
             Ok((len, _)) => {
                 stream.inbound.extend_from_slice(&scratch[..len.min(room)]);
@@ -1256,6 +1257,22 @@ mod tests {
                 "{sent:?}",
             );
         }
+    }
+
+    #[test]
+    fn an_answer_of_no_bytes_fails_the_exchange_while_its_stream_is_open() {
+        let (host, upstream) = upstream_pair(SocketType::STREAM);
+        let mut stream = Stream {
+            out: Vec::new(),
+            written: 0,
+            inbound: Vec::new(),
+        };
+        rustix::net::send(&upstream, &[0, 0], SendFlags::empty()).unwrap();
+        let mut scratch = vec![0; MAX_MESSAGE];
+        assert!(matches!(
+            advance_stream(&host, &mut stream, 7, &mut scratch),
+            Outcome::Failed
+        ));
     }
 
     #[test]
