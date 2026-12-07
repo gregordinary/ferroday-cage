@@ -2,13 +2,13 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::time::Duration;
 
 use ferroday_cage_testkit::overlay;
+use ferroday_cage_testkit::scratch::Scratch;
 use ferroday_cage_testkit::scratch::mode_of;
 use ferroday_cage_testkit::test_name;
 
 use super::fixture::{after_a_tick, layers, write};
 use super::*;
 use crate::Overlay;
-use crate::scratch::Scratch;
 
 /// The names a directory holds, sorted.
 fn names(dir: &Path) -> Vec<String> {

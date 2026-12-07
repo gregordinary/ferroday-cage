@@ -862,8 +862,9 @@ impl AtEntry {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     /// A frame's name and metadata block are read as the parent writes them:
     /// the name after its length, then the mode, the owner, the group and the

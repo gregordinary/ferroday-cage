@@ -252,13 +252,13 @@ mod tests {
     use std::os::fd::AsFd;
     use std::os::unix::fs::PermissionsExt;
 
+    use ferroday_cage_testkit::scratch::Scratch;
     use rustix::fs::{Mode, OFlags};
 
     use super::super::super::error::ProvisionError;
     use super::super::super::identity::Ownership;
     use super::super::lists::{Held, ListDisagreement, ListIds};
     use super::{DeferredDirs, DirMeta, apply_dir_meta, apply_meta_fd};
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_mode_the_deferred_pass_cannot_set_names_that_step() {

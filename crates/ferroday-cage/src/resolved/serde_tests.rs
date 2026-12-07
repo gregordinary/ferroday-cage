@@ -2,6 +2,8 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
+use ferroday_cage_testkit::scratch::Scratch;
+
 use super::{
     ResolvedCgroup, ResolvedHardening, ResolvedIdentity, ResolvedInputs, ResolvedLandlockFs,
     ResolvedLandlockNet, ResolvedMount, ResolvedMountFilter, ResolvedMountRefusal,
@@ -11,7 +13,6 @@ use super::{
 use crate::cgroup::CgroupLimit;
 use crate::idmap::{IdRange, Identity};
 use crate::limits::{Limit, Resource};
-use crate::scratch::Scratch;
 use crate::{Cage, CageBuilder, Network, RawMount};
 
 /// The keys the records below render between them, in sorted order.

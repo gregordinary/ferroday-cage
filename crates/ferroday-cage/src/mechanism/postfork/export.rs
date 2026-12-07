@@ -600,8 +600,9 @@ fn emit_error(stream: BorrowedFd<'_>, step: ExportStep, errno: Errno, name: &[u8
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     /// A frame stream into a scratch file, which no reader has to drain.
     fn stream_into(dir: &std::path::Path) -> OwnedFd {

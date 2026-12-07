@@ -1,9 +1,10 @@
 use std::fs;
 
+use ferroday_cage_testkit::scratch::Scratch;
+
 use super::*;
 use crate::provision::debian::repository::fixture::signed_repo;
 use crate::provision::rooted::scratch_tree;
-use crate::scratch::Scratch;
 
 /// An increment's upper over a base, each a scratch tree, the base holding
 /// `base_files` and the upper `upper_files` as the extraction left them,

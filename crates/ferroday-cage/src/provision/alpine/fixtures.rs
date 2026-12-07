@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use ferroday_cage_testkit::scratch::Scratch;
+
 use super::Alpine;
 use super::builder::AlpineBuilder;
 use super::keyring::KeySet;
 use super::repository::Repository;
 use crate::provision::fetch::fixture::Canned;
-use crate::scratch::Scratch;
 
 /// 1320 bytes, and its data segment is an empty tar: the degenerate case a
 /// reader that treats an empty third segment as a missing one fails on.

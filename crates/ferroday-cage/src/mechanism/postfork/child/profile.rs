@@ -768,6 +768,7 @@ fn directory_above(dir: &OwnedFd) -> Result<Option<OwnedFd>, Errno> {
 mod tests {
     use std::os::fd::AsRawFd;
 
+    use ferroday_cage_testkit::scratch::Scratch;
     use rustix::mount::MountPropagationFlags;
     use rustix::net::{AddressFamily, SocketFlags, SocketType};
     use rustix::thread;
@@ -778,7 +779,6 @@ mod tests {
     use crate::mechanism::postfork::child::userns::{HOST_PROCFS, MapDuty, enter_mapped_namespace};
     use crate::mechanism::{FreshFs, sys};
     use crate::provision::containment;
-    use crate::scratch::Scratch;
 
     /// A frozen op with nothing to create, performing `action`.
     fn op(action: MountAction) -> MountOp {

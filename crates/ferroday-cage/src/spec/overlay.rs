@@ -511,7 +511,7 @@ fn overlay_unusable(layer: OverlayLayer, path: &Path, source: impl Into<std::io:
 pub(super) mod fixture {
     use std::path::PathBuf;
 
-    use crate::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::Scratch;
 
     /// A scratch tree holding a base lower with one file in it, and the base's
     /// canonical path.
@@ -527,9 +527,10 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::fixture::overlap_scratch;
     use super::*;
-    use crate::scratch::Scratch;
 
     /// Paths compare by whole components, so a sibling whose name begins with a
     /// lower's is disjoint from it.

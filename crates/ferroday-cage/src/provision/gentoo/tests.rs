@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use ferroday_cage_testkit::scratch::Scratch;
 use pgp::types::KeyDetails as _;
 
 use super::fixture::{
@@ -13,7 +14,6 @@ use crate::ErrorChain;
 use crate::provision::digest::Algorithm;
 use crate::provision::fetch::fixture::{Canned, Unreachable};
 use crate::provision::openpgp::fixture;
-use crate::scratch::Scratch;
 
 /// The provisioner every test below reads the keyring through.
 fn gentoo() -> Gentoo {

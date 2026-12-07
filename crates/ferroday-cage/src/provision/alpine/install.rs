@@ -330,10 +330,11 @@ fn install_order(acquired: &[Acquired]) -> Result<Vec<usize>, AlpineError> {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::IdentityMap;
     use crate::provision::alpine::archive::fixture::{acquired_from, container_of};
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_package_its_install_if_brought_in_is_installed_after_the_condition() {

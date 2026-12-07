@@ -366,8 +366,9 @@ pub(crate) fn kill_export(export: &ExportChild) {
 mod tests {
     use std::io::Read;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     /// Every step decodes back to itself, and every step names itself in prose.
     ///

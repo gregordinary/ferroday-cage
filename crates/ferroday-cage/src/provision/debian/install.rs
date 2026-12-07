@@ -519,10 +519,11 @@ fn absolute_path(components: &[Vec<u8>]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::provision::debian::archive::fixture::{data_tar, deb_of, installables};
     use crate::provision::debian::{Debian, Silent};
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_source_date_epoch_reaches_the_maintainer_scripts_only_when_set() {

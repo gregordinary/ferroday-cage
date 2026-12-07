@@ -695,11 +695,11 @@ fn open_layer(layer: &Path) -> Result<OwnedFd, ProvisionError> {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
 
+    use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::{overlay, xattr};
 
     use super::*;
     use crate::provision::changes::{ChangeKind, EntryKind};
-    use crate::scratch::Scratch;
 
     /// A scratch tree with an upper and the lowers named, each created empty,
     /// and the overlay of them, base first.

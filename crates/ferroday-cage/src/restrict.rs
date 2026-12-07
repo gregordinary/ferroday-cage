@@ -1532,7 +1532,7 @@ mod tests {
     fn a_restriction_freezes_its_grants_where_the_host_s_links_lead() {
         // The links are followed once, at build, and a launch opens what they
         // led to, following none.
-        let scratch = crate::scratch::Scratch::new("frozen-grant");
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("frozen-grant");
         std::fs::create_dir(scratch.join("real")).unwrap();
         std::os::unix::fs::symlink("real", scratch.join("link")).unwrap();
         let restriction = restricted_true()

@@ -322,7 +322,7 @@ mod tests {
 
     use super::*;
     use crate::mechanism::postfork::child::fixture::open_root;
-    use crate::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::scratch::mode_of;
 
     #[test]

@@ -457,34 +457,33 @@ checking what it holds before the rename publishes it."""
 [[idiom]]
 name = "the host's temporary directory"
 # Not anchored on the call: the function passed by name, as a fallback, reads it
-# just the same. The answer is a unit test's scratch directory, built only for
-# the library's tests, so the census, which reads no test code, counts no site
-# for it: the library itself reads the directory nowhere.
+# just the same. The answer is the testkit's scratch directory: the library
+# itself reads the directory nowhere.
 pattern = 'env::temp_dir\b'
 answer = """\
-`Scratch`, which owns the library's one reading of it and removes what it \
-creates. A second reading is a directory nothing cleans up, named by a rule \
-that is no longer stated once."""
+The testkit's `scratch::Scratch`, which owns the tests' reading of it and \
+removes what it creates. A second reading is a directory nothing cleans up, \
+named by a rule that is no longer stated once."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage-testkit/src/scratch.rs"
-count = 2
+count = 3
 why = """\
-The two directories the test suites keep outside `target` on purpose. \
+`Scratch`, the answer, and the two directories the test suites keep outside \
+`target` on purpose. \
 `download_cache` holds a network suite's downloads, half a gigabyte for \
 Gentoo, which survive a `cargo clean` so a second run does not fetch them \
 again; it is one fixed directory per suite, and `FERRODAY_CAGE_FIXTURE_DIR` \
 moves it. `ranged_scratch` holds subordinate-owned trees, which `cargo clean` \
 could not remove; each is named for its process and removed through \
-`provision::Remove` when its guard drops. `Scratch` is the library's own and \
-not public, so a test crate cannot reach it."""
+`provision::Remove` when its guard drops."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage/examples/overlay-race.rs"
 count = 1
 why = """\
-`Scratch` is the library's own and is not public, so an example, which is a \
-consumer of the public API and nothing more, cannot reach it. The tree is \
+`Scratch` is the testkit's, a test's helper, and an example is a consumer of \
+the public API and nothing more. The tree is \
 named for the process and removed through the public API when the run ends, \
 whether it succeeds or fails: a sandbox ran in it, and an overlay's work \
 directory is left mode `0` with something inside it, which the caller cannot \
@@ -495,7 +494,7 @@ path = "crates/ferroday-cage/examples/agent-tools/git.rs"
 count = 1
 why = """\
 A git session's temporary directory, for the reason `overlay-race.rs` gives: \
-`Scratch` is not public, and an example is a consumer of the public API alone. \
+`Scratch` is the testkit's, and an example is a consumer of the public API alone. \
 It is named for the session, by the time, the process and a count, and \
 removed through `provision::Remove` when the session ends, since sandboxes \
 wrote it. The one it keeps is a session whose commits could not be taken in, \

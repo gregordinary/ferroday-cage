@@ -1305,12 +1305,13 @@ pub(super) fn exercise(bytes: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::fixture::{
         Built, CHOST, CPV, metadata_beside, metadata_named, metadata_with, planned, planned_for,
     };
     use super::*;
     use crate::provision::openpgp::fixture;
-    use crate::scratch::Scratch;
 
     /// The targets of a root the fixture containers were built for.
     fn root_targets() -> BTreeSet<String> {

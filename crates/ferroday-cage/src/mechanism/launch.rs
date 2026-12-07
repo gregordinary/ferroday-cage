@@ -1143,7 +1143,7 @@ mod tests {
 
     #[test]
     fn a_directory_is_refused_on_every_stream_that_hands_one_over() {
-        let dir = crate::scratch::Scratch::new("stream-directory");
+        let dir = ferroday_cage_testkit::scratch::Scratch::new("stream-directory");
         let directory = || -> OwnedFd {
             std::fs::File::open(&*dir)
                 .expect("the scratch directory opens")

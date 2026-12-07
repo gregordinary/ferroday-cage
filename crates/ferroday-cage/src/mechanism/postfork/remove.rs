@@ -258,8 +258,9 @@ const HOIST_NAME_LEN: usize = 32;
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     /// A tree with directories nested several deep, each holding a file, and
     /// one of them at the top a writer can move.

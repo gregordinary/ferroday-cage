@@ -596,11 +596,12 @@ fn coalesce(allocation: &[(u32, u32)]) -> Vec<(u32, u32)> {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::error::ConfigError;
     use crate::idmap::fixture::range;
     use crate::idmap::{effective_capabilities, no_new_privs};
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_subordinate_map_is_root_then_the_allocation() {
@@ -652,7 +653,7 @@ mod tests {
     /// in file order, and an entry of another owner is no part of it.
     #[test]
     fn every_entry_under_the_name_or_the_uid_is_the_allocation() {
-        let dir = crate::scratch::Scratch::new("subid-owners");
+        let dir = ferroday_cage_testkit::scratch::Scratch::new("subid-owners");
         let path = dir.join("subuid");
         std::fs::write(
             &path,

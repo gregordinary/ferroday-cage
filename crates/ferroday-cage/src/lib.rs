@@ -444,8 +444,6 @@ mod resolved;
 mod restrict;
 mod roster;
 mod running;
-#[cfg(test)]
-mod scratch;
 #[cfg(feature = "serde")]
 mod serde_os;
 mod serde_text;

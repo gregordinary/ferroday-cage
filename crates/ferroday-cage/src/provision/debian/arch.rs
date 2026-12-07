@@ -266,8 +266,9 @@ pub(crate) fn exists(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     #[test]
     fn merged_usr_dirs_include_multilib() {

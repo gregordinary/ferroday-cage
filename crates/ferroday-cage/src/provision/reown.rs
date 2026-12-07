@@ -186,8 +186,9 @@ pub(crate) fn reown(
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     #[test]
     fn an_owner_the_map_cannot_express_is_passed_over_or_refused_by_where_it_came_from() {

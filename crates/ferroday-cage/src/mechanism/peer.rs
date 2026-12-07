@@ -149,6 +149,7 @@ mod tests {
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::time::Duration;
 
+    use ferroday_cage_testkit::scratch::Scratch;
     use rustix::event::{PollFd, PollFlags};
     use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
     use rustix::thread::UnshareFlags;
@@ -156,7 +157,6 @@ mod tests {
     use super::super::Forked;
     use super::super::sys::PidfdFork;
     use super::*;
-    use crate::scratch::Scratch;
 
     /// How long a test waits for its peer to connect.
     const PATIENCE: Duration = Duration::from_secs(30);

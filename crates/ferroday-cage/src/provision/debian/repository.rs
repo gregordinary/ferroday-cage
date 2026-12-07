@@ -796,7 +796,7 @@ mod tests {
     fn a_keyring_that_does_not_parse_is_refused_when_the_repository_is_built() {
         // Refused here rather than after the first release has been fetched,
         // which is where the keyring is next read.
-        let scratch = crate::scratch::Scratch::new("repository-bad-keyring");
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("repository-bad-keyring");
         let path = scratch.join("not-a-keyring.gpg");
         std::fs::write(&path, b"this is not an OpenPGP keyring").unwrap();
         let err = Repository::builder("trixie")

@@ -411,9 +411,10 @@ impl PlanKind {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::idmap::testing::{Asked, Scripted};
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_single_map_layer_drop_removes_the_upper_and_work_tree() {

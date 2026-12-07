@@ -517,24 +517,6 @@ tests = 2
 cost = "test"
 why = "As above."
 
-[[reach]]
-item = "scratch::Scratch"
-tests = 26
-cost = "test"
-why = "A scratch directory that removes itself."
-
-[[reach]]
-item = "scratch::Scratch::for_test"
-tests = 89
-cost = "test"
-why = "As above."
-
-[[reach]]
-item = "scratch::Scratch::new"
-tests = 90
-cost = "test"
-why = "As above."
-
 # Code outside the userland side that names an item inside it.
 
 [[reverse]]

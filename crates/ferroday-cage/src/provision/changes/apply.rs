@@ -1187,9 +1187,10 @@ pub(super) mod fixture {
     use std::path::PathBuf;
     use std::time::SystemTime;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::CLOCK_MARGIN;
     use crate::Overlay;
-    use crate::scratch::Scratch;
 
     /// A scratch tree holding a lower and an upper, and the overlay of them.
     pub(in crate::provision::changes) fn layers(

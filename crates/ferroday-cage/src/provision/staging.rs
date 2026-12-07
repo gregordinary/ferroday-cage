@@ -514,8 +514,9 @@ pub(crate) fn write_atomically(dest: &Path, bytes: &[u8]) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_lock_is_not_inherited_by_a_process_its_holder_spawns() {

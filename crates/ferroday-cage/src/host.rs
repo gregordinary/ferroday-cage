@@ -1368,10 +1368,11 @@ fn find_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     #[cfg(feature = "subid")]
     use crate::file_capability;
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_process_s_cgroup_lies_beneath_the_cgroup2_mount_that_holds_it() {

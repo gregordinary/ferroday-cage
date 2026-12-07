@@ -798,12 +798,13 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::fixture::{data_tar, deb_of, installables};
     use super::*;
     use crate::provision::debian::keyring::EMBEDDED_KEYRING;
     use crate::provision::debian::{Debian, Silent};
     use crate::provision::fetch::fixture::{Canned, Uniform};
-    use crate::scratch::Scratch;
 
     /// One package to acquire, and what the mirror will answer for it.
     fn wanted(name: &str, body: &[u8]) -> Wanted {

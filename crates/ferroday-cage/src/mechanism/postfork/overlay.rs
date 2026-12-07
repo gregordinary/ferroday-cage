@@ -282,9 +282,10 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::mechanism::sys;
-    use crate::scratch::Scratch;
 
     /// How a probe mounts the overlay it is given.
     #[derive(Clone, Copy)]

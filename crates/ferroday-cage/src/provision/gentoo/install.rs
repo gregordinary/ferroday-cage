@@ -717,6 +717,8 @@ fn refused(refusals: &resolve::Refusals, observer: &mut dyn GentooObserver) -> G
 mod tests {
     use std::collections::HashMap;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::ErrorChain;
     use crate::provision::digest;
@@ -729,7 +731,6 @@ mod tests {
     use crate::provision::gentoo::vdb::DB_DIR;
     use crate::provision::gentoo::{DEFAULT_MIRROR, Silent};
     use crate::provision::openpgp::fixture;
-    use crate::scratch::Scratch;
 
     /// A planned package weighing `size`, otherwise minimal.
     fn weighing(size: u64) -> PlannedPackage {

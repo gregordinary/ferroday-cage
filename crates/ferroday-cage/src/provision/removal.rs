@@ -481,12 +481,13 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::fixture::deep_chain;
     use super::*;
     use crate::provision::Provisioned;
     use crate::provision::publish::ensure;
     use crate::provision::publish::fixture::{Fail, Touch};
-    use crate::scratch::Scratch;
 
     #[test]
     fn remove_is_idempotent_on_a_missing_path() {

@@ -2,12 +2,12 @@ use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
+use ferroday_cage_testkit::scratch::Scratch;
 use ferroday_cage_testkit::tar::Tar;
 use ferroday_cage_testkit::xattr::{self, NO_ID};
 
 use super::{Extraction, Placement};
 use crate::provision::tar::TarReader;
-use crate::scratch::Scratch;
 
 /// Extracts `archive` into `upper` as an overlay upper over `base`,
 /// returning every path the hook was shown.

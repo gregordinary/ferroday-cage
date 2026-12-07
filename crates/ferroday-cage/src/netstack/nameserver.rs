@@ -1237,7 +1237,7 @@ mod tests {
         if !ferroday_cage_testkit::require::userns() {
             return;
         }
-        let scratch = crate::scratch::Scratch::new("resolv-conf-not-utf8");
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("resolv-conf-not-utf8");
         let file = scratch.join("resolv.conf");
         std::fs::write(
             &file,

@@ -515,12 +515,13 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::fixture::{acquired_at, container_of, planned_from};
     use super::*;
     use crate::provision::alpine::Alpine;
     use crate::provision::alpine::fixtures::{provisioner, publish_index};
     use crate::provision::alpine::keyring::KeySet;
-    use crate::scratch::Scratch;
 
     #[test]
     fn an_index_description_is_recorded_on_one_line() {

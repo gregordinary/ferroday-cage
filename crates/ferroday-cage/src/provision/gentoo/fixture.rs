@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use ferroday_cage_testkit::scratch::Scratch;
 use pgp::composed::SignedSecretKey;
 
 use super::vdb::DB_DIR;
@@ -13,7 +14,6 @@ use crate::provision::Fetch;
 use crate::provision::digest::{self, Algorithm};
 use crate::provision::fetch::fixture::Canned;
 use crate::provision::openpgp::fixture;
-use crate::scratch::Scratch;
 
 /// The architecture the layer's tests read.
 pub(super) const ARCH: &str = "amd64";

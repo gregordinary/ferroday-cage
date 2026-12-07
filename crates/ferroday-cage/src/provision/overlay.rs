@@ -215,8 +215,9 @@ pub(super) fn misread_record(name: &[u8], value: &[u8]) -> Option<&'static str> 
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_link_at_an_ancestor_passes_down_or_hides_as_the_caller_says() {

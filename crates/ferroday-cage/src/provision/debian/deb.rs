@@ -642,7 +642,7 @@ mod tests {
                 inner: Cursor::new(archive.clone()),
                 good: (header + 60 + past) as u64,
             };
-            let root = crate::scratch::Scratch::for_test("deb", case);
+            let root = ferroday_cage_testkit::scratch::Scratch::for_test("deb", case);
             let mut extraction = Extraction::new(&root).expect("the root opens");
             match extract_deb(
                 Path::new("/pool/tool.deb"),
@@ -665,7 +665,7 @@ mod tests {
         // A bootstrap extracts hundreds of packages, and a refusal that named
         // no `.deb` left whoever read it to guess which one. The path is the
         // caller's and may hold anything a file name can, so it is quoted.
-        let root = crate::scratch::Scratch::for_test("deb", "named-refusal");
+        let root = ferroday_cage_testkit::scratch::Scratch::for_test("deb", "named-refusal");
         let mut extraction = Extraction::new(&root).expect("the root opens");
         let path = std::path::PathBuf::from(format!(
             "/var/cache/archives/{}.deb",
@@ -963,8 +963,11 @@ mod tests {
 
     /// Extracts the `.deb` `archive` into a fresh tree, returning the tree or
     /// the refusal's rendered chain.
-    fn extracted(archive: &[u8], name: &str) -> Result<crate::scratch::Scratch, String> {
-        let root = crate::scratch::Scratch::for_test("deb", name);
+    fn extracted(
+        archive: &[u8],
+        name: &str,
+    ) -> Result<ferroday_cage_testkit::scratch::Scratch, String> {
+        let root = ferroday_cage_testkit::scratch::Scratch::for_test("deb", name);
         let mut extraction = Extraction::new(&root).expect("the root opens");
         extract_deb(
             Path::new("tool.deb"),

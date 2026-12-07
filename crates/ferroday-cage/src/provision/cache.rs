@@ -1044,9 +1044,10 @@ pub(crate) fn acquire<T, E, W: Watch + ?Sized>(
 mod tests {
     use std::io::Read;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::provision::fetch::fixture::Uniform;
-    use crate::scratch::Scratch;
 
     /// A transport serving one body for every URL but one naming `missing`.
     fn serving(body: &[u8]) -> Uniform {

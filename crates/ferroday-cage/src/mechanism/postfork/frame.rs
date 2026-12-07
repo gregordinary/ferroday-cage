@@ -729,8 +729,9 @@ mod tests {
     use std::os::fd::AsFd;
     use std::os::unix::fs::{FileExt, MetadataExt};
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     /// A sparse file `size` bytes long holding `data` at each offset given.
     fn sparse(path: &std::path::Path, size: u64, data: &[(u64, &[u8])]) -> std::fs::File {

@@ -993,9 +993,10 @@ pub(super) fn slot_parts(slot: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::provision::overlay;
-    use crate::scratch::Scratch;
 
     /// Writes a vdb entry into `root`.
     fn entry(root: &Path, category: &str, pf: &str, slot: Option<&str>, use_flags: &str) {

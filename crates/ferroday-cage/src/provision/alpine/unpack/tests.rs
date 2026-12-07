@@ -1,5 +1,7 @@
 use std::os::unix::fs::PermissionsExt as _;
 
+use ferroday_cage_testkit::scratch::Scratch;
+
 use super::*;
 use crate::provision::alpine::archive::fixture::{
     acquired_at, acquired_from, container_of, planned_from,
@@ -8,7 +10,6 @@ use crate::provision::alpine::base::Base;
 use crate::provision::alpine::fixtures::{provisioned_base, published};
 use crate::provision::alpine::install::install;
 use crate::provision::alpine::{Alpine, Silent, pkginfo, sign};
-use crate::scratch::Scratch;
 
 #[test]
 fn the_database_written_is_the_one_apk_writes() {

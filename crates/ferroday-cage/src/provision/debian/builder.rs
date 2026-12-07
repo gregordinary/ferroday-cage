@@ -1031,9 +1031,10 @@ pub(super) fn validate_pin(
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::provision::debian::keyring::EMBEDDED_KEYRING;
-    use crate::scratch::Scratch;
 
     #[test]
     fn the_builder_requires_a_suite() {

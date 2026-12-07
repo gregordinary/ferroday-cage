@@ -310,10 +310,11 @@ pub(super) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::fixture::{Fail, Touch};
     use super::*;
     use crate::provision::staging::PRIVATE_DIR_MODE;
-    use crate::scratch::Scratch;
 
     #[test]
     fn ensure_creates_then_reuses() {

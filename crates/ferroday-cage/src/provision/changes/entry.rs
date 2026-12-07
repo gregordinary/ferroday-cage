@@ -153,8 +153,9 @@ pub(super) fn split(path: &Path) -> Result<(&Path, CString), Errno> {
 mod tests {
     use std::os::fd::AsFd;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     /// A file cut short since its size was read is refused, however little of
     /// it is left, rather than copied as a hole to the size it had.

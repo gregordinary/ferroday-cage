@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::net::IpAddr;
 
+use ferroday_cage_testkit::scratch::Scratch;
 use rustix::fs::RawMode;
 use rustix::io::Errno;
 use rustix::mount::MountFlags;
@@ -11,7 +12,6 @@ use crate::error::OverlayLayer;
 use crate::idmap::testing::Scripted;
 use crate::limits::{Limit, Resource};
 use crate::mechanism::{self, Arrival, ManagedTarget, MountAction, NestedMap};
-use crate::scratch::Scratch;
 use crate::spec::fixture::{allocation, open_null, placed_file, sh_in};
 use crate::spec::mount::{Overlay, RawMount};
 use crate::spec::overlay::fixture::overlap_scratch;

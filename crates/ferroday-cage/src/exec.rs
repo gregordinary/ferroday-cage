@@ -326,9 +326,10 @@ impl Exec {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::Cage;
-    use crate::scratch::Scratch;
 
     /// A sandbox with a hostname, a working directory and a variable of its
     /// own, as `CageBuilder::build` freezes it, over a scratch root that lives

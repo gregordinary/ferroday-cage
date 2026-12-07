@@ -203,9 +203,10 @@ fn read_own_map(path: &str) -> Option<Vec<(u32, u32)>> {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::idmap::fixture::range;
-    use crate::scratch::Scratch;
 
     #[test]
     fn an_unparsable_map_line_is_skipped_rather_than_abandoning_the_file() {

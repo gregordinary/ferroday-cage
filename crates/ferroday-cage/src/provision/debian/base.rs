@@ -360,8 +360,9 @@ pub(super) fn read_installed_set(
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     fn base_with_status(dir: &Path, status: &str) {
         let dpkg = dir.join("var/lib/dpkg");

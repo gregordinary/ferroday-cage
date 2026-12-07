@@ -525,8 +525,9 @@ fn level_path(stack: &[Level], name: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_marker_another_owner_keeps_to_itself_is_not_guessed() {

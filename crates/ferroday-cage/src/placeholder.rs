@@ -483,12 +483,12 @@ fn remove_placeholder(root: &Rooted, placeholder: &Placeholder) {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
     use rustix::io::Errno;
 
     use super::*;
     use crate::idmap::IdentityMap;
     use crate::running::fixture::pidfd_of;
-    use crate::scratch::Scratch;
 
     /// Marks the directory at `path` opaque, as an unprivileged overlay does,
     /// or says why the filesystem cannot. The attribute is the overlay's own,

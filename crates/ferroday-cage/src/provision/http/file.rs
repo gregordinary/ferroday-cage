@@ -229,12 +229,13 @@ fn local_file_path<'a>(url: &str, rest: &'a str) -> Result<&'a str, FetchError> 
 mod tests {
     use std::time::Duration;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::failure::ErrorChain;
     use crate::provision::fetch::{Fetch, FetchRequest};
     use crate::provision::http::HttpFetch;
     use crate::provision::http::url::after_scheme;
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_file_fetch_is_held_to_the_request_deadline() {

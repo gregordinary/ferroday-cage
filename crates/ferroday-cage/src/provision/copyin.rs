@@ -992,10 +992,11 @@ pub(super) fn put_bytes_u16(
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::idmap::IdRange;
     use crate::provision::walk::read_names;
-    use crate::scratch::Scratch;
 
     /// Streams `path` at a declared `size` into a throwaway pipe and reports
     /// what the copy made of it.

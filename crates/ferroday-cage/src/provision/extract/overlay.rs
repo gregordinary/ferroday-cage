@@ -353,7 +353,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
-    use crate::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::scratch::mode_of;
 
     #[test]

@@ -494,10 +494,11 @@ pub(super) fn counter_of(root: &Path, rooted: &Rooted) -> Result<u64, GentooErro
 mod tests {
     use std::collections::BTreeSet;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::super::gpkg::fixture::{Built, CHOST, CPV, planned_for};
     use super::*;
     use crate::provision::openpgp::fixture;
-    use crate::scratch::Scratch;
 
     /// Merges the fixture container into a fresh root and returns it.
     fn merged(tag: &str, counter: u64) -> Scratch {

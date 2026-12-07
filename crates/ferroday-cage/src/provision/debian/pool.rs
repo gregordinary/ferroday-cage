@@ -1674,8 +1674,9 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), DebianError> {
 mod tests {
     use std::io::Read;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
     #[test]
     fn staging_copies_the_whole_source_from_wherever_it_was_left() {
         // index_deb reads the control member before it stages, so the source's

@@ -552,11 +552,12 @@ mod prefix_tests {
     #[cfg(feature = "gentoo")]
     use std::os::unix::fs::PermissionsExt;
 
+    #[cfg(feature = "gentoo")]
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::strip_prefix;
     #[cfg(feature = "gentoo")]
     use super::{Extraction, Placement, TarReader};
-    #[cfg(feature = "gentoo")]
-    use crate::scratch::Scratch;
 
     #[cfg(feature = "gentoo")]
     #[test]
@@ -671,10 +672,10 @@ mod prefix_tests {
 mod mode_tests {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
+    use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::tar::Tar;
 
     use super::{ListDisagreement, Placement, TarReader, extract_archive};
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_path_through_a_loop_of_links_is_refused_rather_than_called_an_escape() {
@@ -751,11 +752,11 @@ mod mode_tests {
 // Where a cancellation is heard.
 #[cfg(test)]
 mod cancel_tests {
+    use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::tar::Tar;
 
     use super::{CANCEL_EVERY, ListDisagreement, Placement, TarReader, extract_archive};
     use crate::provision::ProvisionError;
-    use crate::scratch::Scratch;
 
     /// What one extraction of a `tar` came to, the check cancelling at its
     /// `cancel_at`th ask.
@@ -842,10 +843,10 @@ mod cancel_tests {
 // What a file is given of the buffer every file's data passes through.
 #[cfg(test)]
 mod data_tests {
+    use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::tar::Tar;
 
     use super::{DATA_BUFFER, ListDisagreement, Placement, TarReader, extract_archive};
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_file_holds_its_own_bytes_and_none_of_those_read_before_it() {
@@ -908,11 +909,11 @@ mod data_tests {
 // Which metadata a directory reached by more than one spelling ends with.
 #[cfg(test)]
 mod alias_tests {
+    use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::scratch::mode_of;
     use ferroday_cage_testkit::tar::Tar;
 
     use super::{ListDisagreement, Placement, TarReader, extract_archive};
-    use crate::scratch::Scratch;
 
     fn extracted(tar: &Tar, name: &str) -> Scratch {
         let root = Scratch::for_test("extract", name);
@@ -977,12 +978,12 @@ mod alias_tests {
 // What a refusal says about an entry whose name is the archive's own text.
 #[cfg(test)]
 mod naming_tests {
+    use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::tar::Tar;
 
     use super::{ListDisagreement, Placement, TarReader, extract_archive};
     use crate::ErrorChain;
     use crate::failure::hostile;
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_refused_entry_is_named_with_its_control_characters_escaped() {
@@ -1021,12 +1022,12 @@ mod naming_tests {
 #[cfg(test)]
 mod list_tests {
     use super::{ListDisagreement, Placement, ProvisionError, TarReader, extract_archive};
-    use crate::scratch::Scratch;
     use ferroday_cage_testkit::scratch::mode_of;
     use ferroday_cage_testkit::tar::{Tar, pax_record};
     use ferrotape::Level;
     use std::path::Path;
 
+    use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::xattr::{self, NO_ID as NONE, acl};
 
     /// `user::rw-,group::---,mask::rw-,other::---`: [`masked`] with its named

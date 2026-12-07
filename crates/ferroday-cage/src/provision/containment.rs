@@ -541,8 +541,9 @@ pub(crate) mod without_noreplace {
 mod tests {
     use std::os::unix::fs::symlink;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_created_chain_ends_at_the_directory_it_made() {

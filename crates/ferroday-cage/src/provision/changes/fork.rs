@@ -464,10 +464,10 @@ fn times(stat: &Stat) -> Timestamps {
 mod tests {
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
+    use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::{overlay, xattr as test_xattr};
 
     use super::*;
-    use crate::scratch::Scratch;
 
     fn write(path: PathBuf, content: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();

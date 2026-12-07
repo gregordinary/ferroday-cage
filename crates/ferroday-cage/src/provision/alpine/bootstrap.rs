@@ -621,9 +621,10 @@ mod trigger;
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::provision::rooted::scratch_tree;
-    use crate::scratch::Scratch;
 
     #[test]
     fn a_script_cage_is_launched_through_the_callers_delegate() {

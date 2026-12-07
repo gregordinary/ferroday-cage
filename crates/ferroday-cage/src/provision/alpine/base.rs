@@ -548,8 +548,9 @@ fn lines(text: Option<String>) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::scratch::Scratch;
 
     /// A tree with `contents` as its apk database, and whatever else the case
     /// wants beside it.

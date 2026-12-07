@@ -1,5 +1,19 @@
 //! Scratch directories that clear themselves, and the fixture cache they sit
 //! beside.
+//!
+//! A test that needs a real filesystem tree takes one here rather than
+//! composing a path under the system temporary directory by hand, so a run
+//! leaves no tree behind to accumulate: an ad-hoc directory that only clears
+//! itself on the *next* run accumulates one tree per run forever, which a
+//! long-lived machine notices.
+//!
+//! - A unit test of the library takes a [`Scratch`], named unpredictably in
+//!   the system temporary directory and removed when it drops.
+//! - An integration test takes a [`scratch_dir`]: one fixed name per test in
+//!   the fixture cache, under `target` unless `FERRODAY_CAGE_FIXTURE_DIR`
+//!   moves it, emptied when the next run reuses it. A fixed name is what keeps
+//!   a tree that outlives its test from accumulating.
+//! - A tree of subordinate-owned entries is a [`ranged_scratch`].
 
 use std::path::{Path, PathBuf};
 
@@ -171,5 +185,148 @@ impl Drop for RangedScratch {
     /// assertion, not a cleanup failure raised while it unwinds.
     fn drop(&mut self) {
         remove_ranged(&self.path);
+    }
+}
+
+/// An empty directory that removes itself and everything under it when
+/// dropped.
+///
+/// Dereferences to its [`Path`], so it substitutes for one at a call site:
+/// `scratch.join("pool")` and a `&scratch` passed where `&Path` is expected
+/// both work.
+pub struct Scratch {
+    path: PathBuf,
+}
+
+impl Scratch {
+    /// Creates an empty scratch directory named after `tag`.
+    ///
+    /// The name carries `unique_hex`, so it is unpredictable as well as
+    /// unique: the system temporary directory is shared with every other local
+    /// user, and a guessable name is one a neighbour can park a symbolic link
+    /// at. `create_dir` then demands a directory this call created itself,
+    /// since `mkdirat` never follows a link and fails on a name already taken.
+    /// It is the rule the library's host probes keep for their own entries in
+    /// the same directory, and one that clearing a fixed name and adopting it
+    /// does not.
+    ///
+    /// Panics if the directory cannot be created: a test that cannot lay out
+    /// its tree has nothing left to assert.
+    pub fn new(tag: &str) -> Scratch {
+        let path = std::env::temp_dir().join(format!("ferroday-cage-test-{tag}-{}", unique_hex(),));
+        std::fs::create_dir(&path).expect("the scratch directory is creatable");
+        Scratch { path }
+    }
+
+    /// Creates an empty scratch directory for `subject`'s test named `tag`.
+    ///
+    /// [`new`](Self::new) with the tag prefixed by the subject. The prefix is
+    /// an argument rather than each test module's own wrapper, so a reader of a
+    /// call site sees which tree it makes.
+    pub fn for_test(subject: &str, tag: &str) -> Scratch {
+        Scratch::new(&format!("{subject}-{tag}"))
+    }
+
+    /// The directory's path.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for Scratch {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl std::fmt::Debug for Scratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Scratch").field(&self.path).finish()
+    }
+}
+
+impl Drop for Scratch {
+    /// Removes the tree the way the library removes one, escalating through
+    /// the single-identity map where the calling user is refused: a test that
+    /// mounted an overlay here can leave a mode-`0` work directory with
+    /// something inside it.
+    ///
+    /// Best effort. A test that has already failed should report its own
+    /// assertion rather than a cleanup failure raised while it unwinds.
+    fn drop(&mut self) {
+        force_remove_dir_all(&self.path);
+    }
+}
+
+/// Sixteen hex digits no other call names, for a [`Scratch`]'s name: this
+/// process's id and a count of its calls keep two names apart, and the
+/// kernel's randomness, combined with them, keeps a neighbour from guessing the
+/// next one.
+///
+/// The library's `host::unique_hex` is the same rule, private to it; the
+/// testkit reaches the library through its public API alone.
+fn unique_hex() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// Distinguishes calls within one process, where the pid cannot.
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let mut random = [0u8; 8];
+    // `clippy.toml` sends every read of the kernel's randomness through the
+    // library's `host::fill_random`, which resumes a short read; it is private
+    // to the library. Eight bytes are read whole once the kernel's pool is
+    // ready, and a failure leaves the seed alone, which keeps the name unique.
+    #[expect(clippy::disallowed_methods)]
+    let _ = rustix::rand::getrandom(&mut random, rustix::rand::GetRandomFlags::empty());
+    let seed = (u64::from(std::process::id()) << 32)
+        | (COUNTER.fetch_add(1, Ordering::Relaxed) & u64::from(u32::MAX));
+    format!("{:016x}", seed ^ u64::from_ne_bytes(random))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dropped_scratch_takes_its_tree_with_it() {
+        let path = {
+            let scratch = Scratch::new("self");
+            std::fs::create_dir_all(scratch.join("a/b")).unwrap();
+            std::fs::write(scratch.join("a/b/file"), b"contents").unwrap();
+            scratch.path().to_path_buf()
+        };
+        assert!(
+            !path.exists(),
+            "the scratch tree outlived its guard: {}",
+            path.display(),
+        );
+    }
+
+    #[test]
+    fn two_scratches_with_one_tag_do_not_collide() {
+        let first = Scratch::new("shared");
+        let second = Scratch::new("shared");
+        assert_ne!(
+            first.path(),
+            second.path(),
+            "two scratch directories share a path, so one clears the other",
+        );
+    }
+
+    #[test]
+    fn a_scratch_is_the_directory_it_created_itself() {
+        // The temporary directory is shared with every other local user, so the
+        // create has to refuse a name already taken rather than adopt what is
+        // there — including a symbolic link a neighbour aimed somewhere else.
+        let taken = Scratch::new("taken");
+        assert!(std::fs::create_dir(taken.path()).is_err());
     }
 }

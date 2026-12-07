@@ -1,9 +1,10 @@
+use ferroday_cage_testkit::scratch::Scratch;
+
 use super::archive::fixture::{data_tar, deb_of};
 use super::*;
 use crate::provision::digest::{Algorithm, Digest};
 use crate::provision::fetch::fixture::Canned;
 use crate::provision::{FetchError, cache};
-use crate::scratch::Scratch;
 
 /// An observer that lets `allowed` checks pass and cancels from then on,
 /// counting how many times it was asked.

@@ -1,11 +1,11 @@
 use std::io::BufRead;
 
+use ferroday_cage_testkit::scratch::Scratch;
 use rustix::fs::{FileType, Mode};
 
 use super::deadline::DEADLINE_ELAPSED;
 use super::*;
 use crate::failure::ErrorChain;
-use crate::scratch::Scratch;
 
 /// Serves one canned response to each of `connections` requests on a
 /// loopback port, and answers the URL to fetch from it.

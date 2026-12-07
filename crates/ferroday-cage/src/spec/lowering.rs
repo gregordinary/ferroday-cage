@@ -790,10 +790,11 @@ fn dir_chain<S: AsRef<OsStr>>(
 mod tests {
     use std::path::Path;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::placeholder::{RootLayers, created_file_targets};
     use crate::provision::rooted::Rooted;
-    use crate::scratch::Scratch;
     use crate::spec::fixture::{placed_file, sh_in};
     use crate::spec::network::Network;
 

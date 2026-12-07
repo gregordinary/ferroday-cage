@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::io::Write;
 
+use ferroday_cage_testkit::scratch::Scratch;
+
 use super::archive::fixture::{container_of, planned_from};
 use super::fixtures::{
     canned, postmarketos, provisioned_base, provisioner, publish_index, published,
@@ -10,7 +12,6 @@ use crate::ErrorChain;
 use crate::provision::digest::Algorithm;
 use crate::provision::fetch::fixture::{Canned, Unreachable};
 use crate::provision::{FetchError, FetchRequest, cache};
-use crate::scratch::Scratch;
 
 /// A transport that refuses one mirror's URLs the way the built-in client
 /// refuses one it cannot parse or whose scheme it does not speak, and

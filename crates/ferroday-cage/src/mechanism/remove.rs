@@ -211,10 +211,11 @@ fn decode_record(record: [u8; frame::RECORD_LEN]) -> RemoveFailure {
 mod tests {
     use std::sync::Mutex;
 
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use crate::idmap::{IdMapper, IdRange, IdentityMap, ResolvedMap};
 
     use super::*;
-    use crate::scratch::Scratch;
 
     /// Every step decodes back to itself, and every step names itself in prose.
     ///

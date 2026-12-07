@@ -857,7 +857,7 @@ mod tests {
 
     #[test]
     fn a_release_older_than_the_newest_a_mirror_served_is_refused() {
-        let scratch = crate::scratch::Scratch::new("debian-newest");
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("debian-newest");
         let cache = scratch.join("cache");
         let mirror = "http://deb.example/debian";
         let newest = Newest::of(&cache, mirror, "trixie");
@@ -898,7 +898,7 @@ mod tests {
     fn a_record_that_cannot_be_trusted_is_not_read_as_none() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let scratch = crate::scratch::Scratch::new("debian-newest-shared");
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("debian-newest-shared");
         let newest = Newest::of(&scratch, "http://deb.example/debian", "trixie");
         let date = |date| dated(Some(date));
         newest
@@ -978,7 +978,7 @@ mod tests {
         if !ferroday_cage_testkit::require::not_root("root reads a file of any mode") {
             return;
         }
-        let scratch = crate::scratch::Scratch::new("debian-newest-unreadable");
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("debian-newest-unreadable");
         let newest = Newest::of(&scratch, "http://deb.example/debian", "trixie");
         std::fs::write(&newest.path, b"").unwrap();
         std::fs::set_permissions(&newest.path, std::fs::Permissions::from_mode(0o000)).unwrap();
