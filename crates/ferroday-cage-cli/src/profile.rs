@@ -176,9 +176,10 @@ pub(crate) fn load_profile(path: &Path, restricted: bool) -> Result<Profile, Str
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::ffi::OsStr;
     use std::path::PathBuf;
+
+    use super::*;
 
     #[test]
     fn a_netstack_table_the_stack_s_format_refuses_names_the_table() {

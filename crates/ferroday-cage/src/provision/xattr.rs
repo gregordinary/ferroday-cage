@@ -247,8 +247,9 @@ pub(super) fn capability_mapped(value: &[u8], uid: impl Fn(u32) -> Option<u32>) 
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use file_acl::{Entry, Perm, Qualifier};
+
+    use super::*;
 
     /// A list from `(qualifier, permission bits)` pairs.
     fn list(entries: &[(Qualifier, u16)]) -> Acl {

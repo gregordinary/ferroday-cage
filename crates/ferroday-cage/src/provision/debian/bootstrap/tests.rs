@@ -1,7 +1,8 @@
+use std::fs;
+
 use super::*;
 use crate::provision::rooted::scratch_tree;
 use crate::scratch::Scratch;
-use std::fs;
 
 /// A signed repository over the given mirror, suite, and components.
 fn signed_repo(

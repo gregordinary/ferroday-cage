@@ -51,8 +51,9 @@
 //! is defined by that archive, so each gets the comparator its own
 //! specification describes.
 
-use crate::provision::number;
 use std::cmp::Ordering;
+
+use crate::provision::number;
 
 /// The suffixes the format defines, in ascending order.
 ///

@@ -917,11 +917,12 @@ impl Direction {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
     use super::*;
     use crate::output::tests::Kept;
     use crate::output::{Destination, Reports};
-    use std::io::{Read, Write};
-    use std::net::TcpStream;
 
     /// A relay over a listener of the host's own, standing in for the
     /// sandbox's, the listener's address, the write end of its stop pipe, and

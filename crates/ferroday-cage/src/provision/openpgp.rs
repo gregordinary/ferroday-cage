@@ -506,8 +506,6 @@ pub(crate) mod fixture {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use fixture::keyring_of;
     #[cfg(feature = "debian")]
     use irongall::cert::Certificate;
     use irongall::packet::PacketErrorKind;
@@ -519,6 +517,9 @@ mod tests {
     use pgp::crypto::hash::HashAlgorithm;
     use pgp::packet::{Signature, SignatureType, SubpacketData};
     use pgp::types::{Duration, KeyDetails, Timestamp};
+
+    use super::*;
+    use fixture::keyring_of;
 
     // The real archive keyring is the Debian layer's.
     #[cfg(feature = "debian")]

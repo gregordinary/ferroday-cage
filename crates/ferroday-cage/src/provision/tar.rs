@@ -353,8 +353,9 @@ impl std::error::Error for Carried {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ferroday_cage_testkit::tar::Tar;
+
+    use super::*;
 
     /// A source that fails every read with `err`.
     struct Failing(fn() -> io::Error);

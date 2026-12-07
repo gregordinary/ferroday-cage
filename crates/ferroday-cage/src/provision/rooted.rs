@@ -1068,9 +1068,10 @@ pub(crate) fn scratch_tree(subject: &str, tag: &str) -> (crate::scratch::Scratch
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
     use super::*;
     use crate::scratch::Scratch;
-    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn a_link_at_an_ancestor_passes_down_or_hides_as_the_caller_says() {

@@ -194,10 +194,11 @@ pub fn send_message(stream: &UnixStream, line: &[u8], fds: &[BorrowedFd<'_>]) ->
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::session::fixture::descriptor;
     use std::net::Shutdown;
     use std::os::fd::AsFd;
+
+    use super::*;
+    use crate::session::fixture::descriptor;
 
     /// Sends `bytes` on `stream` in one message, with `fds` attached to its
     /// first byte.
