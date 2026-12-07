@@ -15,6 +15,7 @@ use crate::cgroup::CgroupLimit;
 use crate::idmap::{IdMapper, Identity, IdentityMap, PresentedIdentity};
 use crate::limits::{Limit, Resource};
 
+/// The configuration's setters and getters.
 impl CageBuilder {
     /// Sets the directory that becomes the sandbox's root filesystem.
     ///

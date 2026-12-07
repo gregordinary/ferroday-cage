@@ -181,6 +181,7 @@ impl<'de> serde::Deserialize<'de> for RestrictedProfile {
     }
 }
 
+/// The restricted policy's check of a configuration.
 impl CageBuilder {
     /// Rejects the profile operations the restricted policy reserves for a
     /// trusted profile, which [`RestrictedProfile`] lists, naming the first one

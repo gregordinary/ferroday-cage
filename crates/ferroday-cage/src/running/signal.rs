@@ -14,6 +14,7 @@ use crate::cgroup::Cgroup;
 use crate::error::Error;
 use crate::mechanism::{self, CONTROL_SIGNAL, CONTROL_TERMINATE};
 
+/// Signalling the command, and the handle that does so from any thread.
 impl<'obs> Running<'obs> {
     /// Requests graceful termination: SIGTERM to the command.
     ///

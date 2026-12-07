@@ -94,6 +94,7 @@ fn sandbox_ended(err: Error, holder: BorrowedFd<'_>) -> Error {
     }
 }
 
+/// Running a further command in the sandbox.
 impl<'obs> Running<'obs> {
     /// Runs a further command in this handle's sandbox, confined as its first
     /// command is, and returns a handle to it.

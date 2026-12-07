@@ -59,6 +59,7 @@ const BASE_ENV_UNPRIVILEGED: [(&str, &str); 1] = [("PATH", BASE_PATH)];
 /// and musl both stop at three (`MAXNS`).
 const MAX_NAMESERVERS: usize = 3;
 
+/// The build: the configuration checked and frozen into a [`Cage`].
 impl CageBuilder {
     /// Validates the configuration and freezes it into a [`Cage`].
     ///

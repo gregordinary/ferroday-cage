@@ -289,6 +289,7 @@ enum Channel {
     Stderr,
 }
 
+/// Launching the command and waiting on it: pid, status, reports and usage.
 impl<'obs> Running<'obs> {
     /// Launches the plan and wraps the caller-side channels.
     pub(crate) fn launch(
