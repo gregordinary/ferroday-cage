@@ -684,8 +684,8 @@ impl MountEntry {
 ///
 /// The kernel writes an escape as a backslash and three octal digits, and a
 /// backslash in a path as such an escape itself, so the three bytes after a
-/// backslash it wrote are octal digits. The leading `+` `from_str_radix` would
-/// also take is not something the kernel writes there.
+/// backslash it wrote are octal digits, and spell one byte. They are read digit
+/// by digit, since `from_str_radix` also takes a leading `+`.
 fn unescape_mount_path(bytes: &[u8]) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
 
@@ -694,8 +694,11 @@ fn unescape_mount_path(bytes: &[u8]) -> Option<PathBuf> {
     while at < bytes.len() {
         if bytes[at] == b'\\' {
             let digits = bytes.get(at + 1..at + 4)?;
-            let text = std::str::from_utf8(digits).ok()?;
-            path.push(u8::from_str_radix(text, 8).ok()?);
+            let byte = digits.iter().try_fold(0u8, |byte, digit| match digit {
+                b'0'..=b'7' => byte.checked_mul(8)?.checked_add(digit - b'0'),
+                _ => None,
+            })?;
+            path.push(byte);
             at += 4;
         } else {
             path.push(bytes[at]);
@@ -1420,6 +1423,22 @@ mod tests {
             Path::new(std::ffi::OsStr::from_bytes(b"/mnt/\xfe x"))
         );
         assert_eq!(fuse.fstype, b"fuse.\xfd");
+    }
+
+    #[test]
+    fn a_mount_path_escape_is_three_octal_digits() {
+        let read = |path: &[u8]| unescape_mount_path(path);
+        assert_eq!(read(b"/a\\040b\\134c"), Some(PathBuf::from("/a b\\c")));
+        for malformed in [
+            &b"/a\\+40"[..],
+            b"/a\\-40",
+            b"/a\\ 40",
+            b"/a\\08x",
+            b"/a\\400",
+            b"/a\\04",
+        ] {
+            assert_eq!(read(malformed), None, "{malformed:?}");
+        }
     }
 
     #[test]
