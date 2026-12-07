@@ -12,6 +12,11 @@
 //! whatever reads it — unparseable where a parser searches the roster, unlisted
 //! where a help text renders it. [`roster_enum`] declares the list once and
 //! derives `ALL` from it, so the omission cannot be written.
+//!
+//! A parse error that lists the names a roster accepts writes them with
+//! [`write_names`].
+
+use std::fmt;
 
 /// Declares an enum together with the roster of its own variants.
 ///
@@ -147,3 +152,18 @@ macro_rules! roster_enum {
 }
 
 pub(crate) use roster_enum;
+
+/// Writes `names` separated by commas: the list a parse error gives of the
+/// names it accepts.
+pub(crate) fn write_names<'a>(
+    f: &mut fmt::Formatter<'_>,
+    names: impl IntoIterator<Item = &'a str>,
+) -> fmt::Result {
+    for (index, name) in names.into_iter().enumerate() {
+        if index > 0 {
+            f.write_str(", ")?;
+        }
+        f.write_str(name)?;
+    }
+    Ok(())
+}

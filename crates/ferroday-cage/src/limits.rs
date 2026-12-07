@@ -40,8 +40,9 @@ The restriction fallback carries the same knob as
 //! privilege and no host configuration.
 
 use std::fmt;
+use std::str::FromStr;
 
-use crate::roster::roster_enum;
+use crate::roster::{roster_enum, write_names};
 
 /// The spelling both the profile format and the command line use for
 /// [`Limit::UNLIMITED`].
@@ -127,6 +128,59 @@ impl fmt::Display for Limit {
     }
 }
 
+impl FromStr for Limit {
+    type Err = ParseLimitError;
+
+    /// Reads a limit as a command line gives one: an amount, as `u64`'s own
+    /// [`FromStr`] reads it, or the word `unlimited`.
+    ///
+    /// A profile reads only the word from a string, since it gives an amount
+    /// as an integer. An amount of `u64::MAX` is the kernel's infinity, and
+    /// reads as [`Limit::UNLIMITED`], as [`Limit::of`] makes it.
+    fn from_str(text: &str) -> Result<Limit, ParseLimitError> {
+        if text == UNLIMITED_NAME {
+            return Ok(Limit::UNLIMITED);
+        }
+        text.parse::<u64>()
+            .map(Limit::of)
+            .map_err(|_| ParseLimitError {
+                text: text.to_string(),
+            })
+    }
+}
+
+/// The error from parsing text that is neither an amount nor `unlimited` as a
+/// [`Limit`].
+///
+/// A profile's string that is not `unlimited` is refused with its message
+/// too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseLimitError {
+    text: String,
+}
+
+impl ParseLimitError {
+    /// The unparsed text, as it was given.
+    ///
+    /// Named `text` on every parse error in this crate, so a caller moving
+    /// between them does not have to check.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+impl fmt::Display for ParseLimitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "expected an amount or {UNLIMITED_NAME:?}, not {:?}",
+            self.text
+        )
+    }
+}
+
+impl std::error::Error for ParseLimitError {}
+
 /// A limit renders as its bare amount, or as the string `"unlimited"`.
 #[cfg(feature = "serde")]
 impl serde::Serialize for Limit {
@@ -172,9 +226,9 @@ impl serde::de::Visitor<'_> for LimitVisitor {
         if text == UNLIMITED_NAME {
             Ok(Limit::UNLIMITED)
         } else {
-            Err(E::custom(format!(
-                "expected an amount or {UNLIMITED_NAME:?}, not {text:?}"
-            )))
+            Err(E::custom(ParseLimitError {
+                text: text.to_string(),
+            }))
         }
     }
 }
@@ -290,6 +344,47 @@ impl fmt::Display for Resource {
         f.write_str(self.kernel_name())
     }
 }
+
+impl FromStr for Resource {
+    type Err = ParseResourceError;
+
+    /// Reads a resource by its [`spelling`](Resource::spelling), exactly: the
+    /// name a profile's `[rlimit]` table reads, in its letter case.
+    fn from_str(name: &str) -> Result<Resource, ParseResourceError> {
+        Resource::ALL
+            .iter()
+            .copied()
+            .find(|resource| resource.spelling() == name)
+            .ok_or_else(|| ParseResourceError {
+                text: name.to_string(),
+            })
+    }
+}
+
+/// The error from parsing an unrecognized [`Resource`] name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseResourceError {
+    text: String,
+}
+
+impl ParseResourceError {
+    /// The unrecognized name, as it was given.
+    ///
+    /// Named `text` on every parse error in this crate, so a caller moving
+    /// between them does not have to check.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+
+impl fmt::Display for ParseResourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "unknown resource {:?}, expected one of ", self.text)?;
+        write_names(f, Resource::ALL.iter().map(|resource| resource.spelling()))
+    }
+}
+
+impl std::error::Error for ParseResourceError {}
 
 /// Serde adapter for a builder's resource-limit map, as the profile's
 /// `[rlimit]` table.
@@ -451,6 +546,57 @@ mod tests {
     fn a_limit_renders_its_amount_or_the_word() {
         assert_eq!(Limit::of(64).to_string(), "64");
         assert_eq!(Limit::UNLIMITED.to_string(), "unlimited");
+    }
+
+    #[test]
+    fn a_limit_reads_an_amount_or_the_word() {
+        assert_eq!("64".parse(), Ok(Limit::of(64)));
+        assert_eq!("+5".parse(), Ok(Limit::of(5)));
+        assert_eq!("unlimited".parse(), Ok(Limit::UNLIMITED));
+        assert_eq!(u64::MAX.to_string().parse(), Ok(Limit::UNLIMITED));
+        for text in ["UNLIMITED", " 64", "-1", "", "18446744073709551616"] {
+            let refused = text.parse::<Limit>().unwrap_err();
+            assert_eq!(refused.text(), text);
+        }
+        assert_eq!(
+            "lots".parse::<Limit>().unwrap_err().to_string(),
+            "expected an amount or \"unlimited\", not \"lots\""
+        );
+    }
+
+    /// A profile gives an amount as an integer, so a string there is the word
+    /// or refused, in the words text that is not a limit is refused with.
+    #[cfg(feature = "serde")]
+    #[test]
+    fn a_profiles_string_limit_is_the_word_alone() {
+        use serde::Deserialize as _;
+        let read = |text| {
+            Limit::deserialize(
+                serde::de::value::StrDeserializer::<serde::de::value::Error>::new(text),
+            )
+        };
+        assert_eq!(read("unlimited"), Ok(Limit::UNLIMITED));
+        assert_eq!(
+            read("64").unwrap_err().to_string(),
+            "expected an amount or \"unlimited\", not \"64\""
+        );
+    }
+
+    #[test]
+    fn a_resource_reads_by_its_spelling_alone() {
+        for resource in Resource::ALL {
+            assert_eq!(resource.spelling().parse(), Ok(*resource));
+        }
+        for name in ["Processes", " processes", "RLIMIT_NPROC", "nproc"] {
+            let refused = name.parse::<Resource>().unwrap_err();
+            assert_eq!(refused.text(), name);
+        }
+        assert_eq!(
+            "nonsense".parse::<Resource>().unwrap_err().to_string(),
+            "unknown resource \"nonsense\", expected one of address-space, core-dump, \
+             cpu-time, data, file-size, locked-memory, open-files, pending-signals, processes, \
+             stack"
+        );
     }
 
     /// Every resource's `spelling` is the name the configuration formats

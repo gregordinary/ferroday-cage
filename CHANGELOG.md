@@ -800,6 +800,10 @@ consumer upgrading can skip it.
   unless the caller is root of its user namespace. Each failed at its identity
   map's first write with `EACCES`, since such a caller's `/proc/<pid>` files,
   and its children's, belong to root. `fcage` names the error `not-dumpable`.
+- `Limit` and `Resource` implement `FromStr`. A limit reads an amount or
+  `unlimited`; a resource reads its `spelling`, the name a profile's
+  `[rlimit]` table uses. They refuse with the new `ParseLimitError` and
+  `ParseResourceError`.
 
 ### Changed
 

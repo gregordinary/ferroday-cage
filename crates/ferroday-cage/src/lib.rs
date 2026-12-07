@@ -453,7 +453,7 @@ pub use idmap::{
     DirectMapper, IdMapError, IdMapper, IdRange, Identity, IdentityMap,
     ParsePresentedIdentityError, PresentedIdentity, ResolvedMap,
 };
-pub use limits::{Limit, Resource};
+pub use limits::{Limit, ParseLimitError, ParseResourceError, Resource};
 #[cfg(feature = "hardening")]
 pub use mechanism::SockFilter;
 #[cfg(feature = "netstack")]
