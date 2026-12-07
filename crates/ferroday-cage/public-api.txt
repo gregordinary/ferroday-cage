@@ -2773,7 +2773,6 @@ pub fn ferroday_cage::CageBuilder::args<I, S>(self, I) -> Self where I: core::it
 pub fn ferroday_cage::CageBuilder::base_env(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::bind(self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::CageBuilder::bind_ro(self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> Self
-pub fn ferroday_cage::CageBuilder::build(self) -> core::result::Result<ferroday_cage::Cage, ferroday_cage::Error>
 pub fn ferroday_cage::CageBuilder::cgroup_limit(self, ferroday_cage::CgroupLimit) -> Self
 pub fn ferroday_cage::CageBuilder::cgroup_parent(self, impl core::convert::AsRef<std::path::Path>) -> Self
 pub fn ferroday_cage::CageBuilder::cgroup_required(self, bool) -> Self
@@ -2848,6 +2847,8 @@ pub fn ferroday_cage::CageBuilder::stdin(self, ferroday_cage::Stdio) -> Self
 pub fn ferroday_cage::CageBuilder::stdout(self, ferroday_cage::Stdio) -> Self
 pub fn ferroday_cage::CageBuilder::stop_with_caller(self, bool) -> Self
 pub fn ferroday_cage::CageBuilder::symlink(self, impl core::convert::AsRef<std::path::Path>, impl core::convert::AsRef<std::path::Path>) -> Self
+impl ferroday_cage::CageBuilder
+pub fn ferroday_cage::CageBuilder::build(self) -> core::result::Result<ferroday_cage::Cage, ferroday_cage::Error>
 impl ferroday_cage::CageBuilder
 pub fn ferroday_cage::CageBuilder::drop_all_capabilities(self) -> Self
 pub fn ferroday_cage::CageBuilder::get_keep_capabilities(&self) -> core::option::Option<&[ferroday_cage::Capability]>
