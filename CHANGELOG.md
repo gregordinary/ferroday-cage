@@ -1219,6 +1219,8 @@ consumer upgrading can skip it.
 - `NetStack::attach` refuses a sandbox that shares the host's network namespace
   before it listens on a published port, which it opened and closed again, and
   as `NetStackError::SharedNamespace` even where the port is already taken.
+- `fcage --serve` reports a termination or a kill of an exec, or a kill of its
+  sandbox, that fails, as it reports a failed request that the sandbox end.
 
 ### Internal
 

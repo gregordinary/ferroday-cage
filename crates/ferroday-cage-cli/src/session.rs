@@ -342,10 +342,7 @@ impl<'a> Session<'a> {
                 Ok(Some(signal)) => signal,
                 Ok(None) => return,
                 Err(error) => {
-                    self.reporter.report(format_args!(
-                        "fcage: reading the signals that end the session: {}",
-                        ferroday_cage::ErrorChain::new(&error)
-                    ));
+                    self.say_failed("reading the signals that end the session", &error);
                     return;
                 }
             };
@@ -358,7 +355,9 @@ impl<'a> Session<'a> {
             match self.ending {
                 None => self.begin_ending(EndReason::Signal(signal)),
                 Some(_) if self.ended.is_none() => {
-                    let _ = self.sandbox.kill();
+                    if let Err(error) = self.sandbox.kill() {
+                        self.say_failed("killing the sandbox", &error);
+                    }
                 }
                 Some(_) => {}
             }
@@ -377,10 +376,7 @@ impl<'a> Session<'a> {
         if self.ended.is_none()
             && let Err(error) = escalation.expire(&mut self.sandbox)
         {
-            self.reporter.report(format_args!(
-                "fcage: asking the sandbox to end: {}",
-                ferroday_cage::ErrorChain::new(&error)
-            ));
+            self.say_failed("asking the sandbox to end", &error);
         }
         self.ending = Some((reason, escalation));
     }
@@ -398,11 +394,10 @@ impl<'a> Session<'a> {
             Ok(None) => {}
             Err(error) => {
                 // The outcome is lost; the sandbox is ended and taken for it.
-                self.reporter.report(format_args!(
-                    "fcage: collecting the sandbox's end: {}",
-                    ferroday_cage::ErrorChain::new(&error)
-                ));
-                let _ = self.sandbox.kill();
+                self.say_failed("collecting the sandbox's end", &error);
+                if let Err(error) = self.sandbox.kill() {
+                    self.say_failed("killing the sandbox", &error);
+                }
                 let status = ExitStatus::signaled(Signal::KILL.as_raw());
                 self.ended = Some(status);
                 if self.ending.is_none() {
@@ -429,17 +424,24 @@ impl<'a> Session<'a> {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
                 Err(error) => {
-                    self.reporter.report(format_args!(
-                        "fcage: reading --serve-until-closed's input, which then ends the \
-                         session: {}",
-                        ferroday_cage::ErrorChain::new(&error)
-                    ));
+                    self.say_failed(
+                        "reading --serve-until-closed's input, which then ends the session",
+                        &error,
+                    );
                     self.until_closed = None;
                     self.begin_ending(EndReason::Closed);
                     return;
                 }
             }
         }
+    }
+
+    /// Reports a failure the session goes on past.
+    fn say_failed(&self, doing: &str, error: &(dyn std::error::Error + 'static)) {
+        self.reporter.report(format_args!(
+            "fcage: {doing}: {}",
+            ferroday_cage::ErrorChain::new(error)
+        ));
     }
 
     /// Takes the connections waiting, each only where its peer runs in the
@@ -456,10 +458,7 @@ impl<'a> Session<'a> {
                 // A connection that went before it was taken, or a limit on
                 // descriptors, which the next wake asks again about.
                 Err(error) => {
-                    self.reporter.report(format_args!(
-                        "fcage: taking a connection: {}",
-                        ferroday_cage::ErrorChain::new(&error)
-                    ));
+                    self.say_failed("taking a connection", &error);
                     return;
                 }
             };
@@ -490,10 +489,9 @@ impl<'a> Session<'a> {
                     gone: false,
                     stops: Vec::new(),
                 }),
-                Err(error) => self.reporter.report(format_args!(
-                    "fcage: starting the thread that writes to a connection: {}",
-                    ferroday_cage::ErrorChain::new(&error)
-                )),
+                Err(error) => {
+                    self.say_failed("starting the thread that writes to a connection", &error);
+                }
             }
         }
     }
@@ -551,7 +549,9 @@ impl<'a> Session<'a> {
         if let Some(flight) = &mut connection.flight {
             flight.reports = None;
             flight.escalation = Escalation::new(Some(Duration::ZERO), flight.kill_after);
-            let _ = flight.escalation.expire(&mut flight.running);
+            if let Err(error) = flight.escalation.expire(&mut flight.running) {
+                self.say_failed("ending the exec of a connection that ended", &error);
+            }
         }
     }
 
@@ -740,18 +740,20 @@ impl<'a> Session<'a> {
     /// and the kill after it, and the session's own kill.
     fn expire(&mut self) {
         let now = Instant::now();
-        for connection in &mut self.connections {
-            if let Some(flight) = &mut connection.flight
+        for index in 0..self.connections.len() {
+            if let Some(flight) = &mut self.connections[index].flight
                 && flight.escalation.deadline().is_some_and(|at| at <= now)
+                && let Err(error) = flight.escalation.expire(&mut flight.running)
             {
-                let _ = flight.escalation.expire(&mut flight.running);
+                self.say_failed("ending an exec past its deadline", &error);
             }
         }
         if self.ended.is_none()
             && let Some((_, escalation)) = &mut self.ending
             && escalation.deadline().is_some_and(|at| at <= now)
+            && let Err(error) = escalation.expire(&mut self.sandbox)
         {
-            let _ = escalation.expire(&mut self.sandbox);
+            self.say_failed("ending the sandbox past its deadline", &error);
         }
     }
 
