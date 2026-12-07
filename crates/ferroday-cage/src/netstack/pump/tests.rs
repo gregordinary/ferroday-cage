@@ -1,3 +1,5 @@
+mod ingest;
+
 use std::net::Ipv4Addr;
 use std::sync::Arc;
 
@@ -34,10 +36,6 @@ use crate::reports::Reports;
 const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
 /// The gateway's IPv4 address under the default plan.
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
-/// An address nothing on the guest's link holds: the source a guest
-/// spoofs.
-const STRANGER: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
-
 /// Wraps an IP packet in the Ethernet frame the guest would send it in.
 fn ethernet(protocol: EthernetProtocol, packet: &[u8]) -> Vec<u8> {
     let repr = EthernetRepr {
@@ -157,45 +155,6 @@ fn tcp_v4(
 /// A connection-opening segment in an IPv4 frame.
 fn syn_v4(src: Ipv4Addr, dst: Ipv4Addr, port: u16) -> Vec<u8> {
     segment_v4(src, dst, port, TcpControl::Syn, GUEST_ISN, None, &[])
-}
-
-/// A UDP datagram in an IPv6 frame, behind a hop-by-hop options header
-/// when `hop_by_hop` is set.
-fn udp_v6(
-    src: StdIpv6Addr,
-    dst: StdIpv6Addr,
-    port: u16,
-    payload: &[u8],
-    hop_by_hop: bool,
-) -> Vec<u8> {
-    let udp = datagram(
-        IpEndpoint::new(src.into(), 40_000),
-        IpEndpoint::new(dst.into(), port),
-        payload,
-    );
-    // Next header UDP, a length of zero (eight bytes in all), and one PadN
-    // option filling the rest.
-    let options: &[u8] = match hop_by_hop {
-        true => &[17, 0, 1, 4, 0, 0, 0, 0],
-        false => &[],
-    };
-    let repr = Ipv6Repr {
-        src_addr: src,
-        dst_addr: dst,
-        next_header: match hop_by_hop {
-            true => IpProtocol::HopByHop,
-            false => IpProtocol::Udp,
-        },
-        payload_len: options.len() + udp.len(),
-        hop_limit: 64,
-    };
-    let mut packet = vec![0u8; repr.buffer_len() + options.len() + udp.len()];
-    let mut ip = Ipv6Packet::new_unchecked(&mut packet);
-    repr.emit(&mut ip);
-    let payload = ip.payload_mut();
-    payload[..options.len()].copy_from_slice(options);
-    payload[options.len()..].copy_from_slice(&udp);
-    ethernet(EthernetProtocol::Ipv6, &packet)
 }
 
 /// One end of a sequenced-packet pair for the engine, as its tap, and the
@@ -335,37 +294,6 @@ fn mapping(port: u16) -> Plan {
         .plan
 }
 
-#[test]
-fn tcp_and_udp_from_another_source_are_withheld() {
-    // A reply to an address nothing on the link holds waits on a neighbor
-    // that never answers, so neither kind of traffic is carried from one.
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
-    let port = listener.local_addr().expect("an address").port();
-    let (tap, _guest) = tap_pair();
-    let mut engine = engine(tap, mapping(port), Vec::new());
-
-    for frame in [
-        syn_v4(STRANGER, GATEWAY, port),
-        udp_v4(STRANGER, GATEWAY, port, b"spoofed"),
-    ] {
-        assert!(
-            !engine.consider(classify(&frame)),
-            "a stranger's frame passed"
-        );
-    }
-    assert!(engine.flows.is_empty(), "a stranger's SYN opened a flow");
-    // Every segment is held to the rule, not only the one that opens a
-    // connection.
-    assert!(!engine.consider(Sniff::TcpSegment {
-        src: STRANGER.into()
-    }));
-
-    // The guest's own address is carried as before.
-    assert!(engine.consider(classify(&syn_v4(GUEST, GATEWAY, port))));
-    assert_eq!(engine.flows.len(), 1, "the guest's SYN opened a flow");
-    assert!(engine.consider(Sniff::TcpSegment { src: GUEST.into() }));
-}
-
 /// Hands `frame` to the engine's interface as ingestion would once
 /// `consider` let it through, and lets the interface and the flows act on
 /// it.
@@ -392,131 +320,6 @@ fn recv_retrying(
     }
 }
 
-#[test]
-fn a_datagram_from_another_source_opens_no_flow_whatever_carries_it() {
-    let Ok(socket) = UdpSocket::bind((StdIpv6Addr::LOCALHOST, 0)) else {
-        ferroday_cage_testkit::require::TUN.skip("the host has no IPv6 loopback");
-        return;
-    };
-    socket
-        .set_read_timeout(Some(Duration::from_secs(2)))
-        .expect("the timeout is settable");
-    let port = socket.local_addr().expect("an address").port();
-    let (tap, _guest) = tap_pair();
-    let mut engine = engine(tap, mapping(port), Vec::new());
-    let guest: StdIpv6Addr = "fd00::15".parse().unwrap();
-    let gateway: StdIpv6Addr = "fd00::2".parse().unwrap();
-    let stranger: StdIpv6Addr = "2001:db8::99".parse().unwrap();
-
-    // The guest's own datagram binds the port's socket and opens a flow.
-    let own = udp_v6(guest, gateway, port, b"from the guest", false);
-    assert!(engine.consider(classify(&own)));
-    deliver(&mut engine, &own);
-    let mut buffer = [0u8; 64];
-    let (len, _) = recv_retrying(&socket, &mut buffer).expect("the guest's datagram arrives");
-    assert_eq!(&buffer[..len], b"from the guest");
-
-    // A stranger's behind a hop-by-hop header is withheld as one without
-    // it is: the classifier reads past that header as the interface does.
-    let spoofed = udp_v6(stranger, gateway, port, b"from a stranger", true);
-    assert!(
-        !engine.consider(classify(&spoofed)),
-        "a stranger's datagram behind a hop-by-hop header passed",
-    );
-
-    // And one that reaches the interface without being classified, as one
-    // behind a header smoltcp walked and the classifier did not would,
-    // reaches the port's socket and still opens no flow.
-    deliver(&mut engine, &spoofed);
-    socket
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .expect("the timeout is settable");
-    match recv_retrying(&socket, &mut buffer) {
-        Ok((len, _)) => panic!(
-            "a stranger's datagram was carried to the host: {:?}",
-            String::from_utf8_lossy(&buffer[..len]),
-        ),
-        Err(error) => assert!(
-            matches!(
-                error.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            ),
-            "{error}",
-        ),
-    }
-}
-
-/// A neighbor solicitation from the guest for `target`, sent to its
-/// solicited-node group with the hop limit neighbor discovery requires.
-fn solicit(target: StdIpv6Addr) -> Vec<u8> {
-    let guest: StdIpv6Addr = "fd00::15".parse().unwrap();
-    let [.., a, b, c] = target.octets();
-    let group = StdIpv6Addr::new(
-        0xff02,
-        0,
-        0,
-        0,
-        0,
-        1,
-        0xff00 | u16::from(a),
-        u16::from_be_bytes([b, c]),
-    );
-    let message = Icmpv6Repr::Ndisc(NdiscRepr::NeighborSolicit {
-        target_addr: target,
-        lladdr: Some(EthernetAddress(GUEST_MAC).into()),
-    });
-    let mut icmp = vec![0u8; message.buffer_len()];
-    message.emit(
-        &guest,
-        &group,
-        &mut Icmpv6Packet::new_unchecked(&mut icmp),
-        &ChecksumCapabilities::default(),
-    );
-    let repr = Ipv6Repr {
-        src_addr: guest,
-        dst_addr: group,
-        next_header: IpProtocol::Icmpv6,
-        payload_len: icmp.len(),
-        hop_limit: 255,
-    };
-    let mut packet = vec![0u8; repr.buffer_len() + icmp.len()];
-    let mut ip = Ipv6Packet::new_unchecked(&mut packet);
-    repr.emit(&mut ip);
-    ip.payload_mut().copy_from_slice(&icmp);
-    ethernet(EthernetProtocol::Ipv6, &packet)
-}
-
-/// Whether the stack advertises `target` to the guest within `within`.
-fn advertised(driven: &Driven, target: StdIpv6Addr, within: Duration) -> bool {
-    let deadline = std::time::Instant::now() + within;
-    let mut buffer = [0u8; 2048];
-    loop {
-        if !ferroday_cage_testkit::fd::readable_by(&driven.guest, deadline) {
-            return false;
-        }
-        let len = match rustix::io::read(&driven.guest, &mut buffer) {
-            Ok(len) => len,
-            Err(Errno::AGAIN | Errno::INTR) => continue,
-            Err(errno) => panic!("the guest's end cannot be read: {errno}"),
-        };
-        let Ok(frame) = EthernetFrame::new_checked(&buffer[..len]) else {
-            continue;
-        };
-        let Ok(packet) = Ipv6Packet::new_checked(frame.payload()) else {
-            continue;
-        };
-        if packet.next_header() != IpProtocol::Icmpv6 {
-            continue;
-        }
-        let Ok(message) = Icmpv6Packet::new_checked(packet.payload()) else {
-            continue;
-        };
-        if message.msg_type() == Icmpv6Message::NeighborAdvert && message.target_addr() == target {
-            return true;
-        }
-    }
-}
-
 /// A fork copies the descriptor table, so a process the caller forks while
 /// the stack runs, another launch's stage before its sweep among them,
 /// holds a copy of whatever the stack's handle holds. The handle's stop
@@ -535,29 +338,6 @@ fn a_stop_reaches_the_pump_while_a_copy_of_the_handles_end_lives() {
     drop(copy);
     assert!(matches!(pump.join(), Ok(PumpExit::Clean)));
     assert!(stopped, "the pump ran on past its stop");
-}
-
-#[test]
-fn neighbor_discovery_answers_for_the_gateway_alone() {
-    let driven = Driven::start(NetStack::default().plan, Vec::new());
-
-    // An on-link address that shares its low sixteen bits with the
-    // gateway's, which is all smoltcp's own check compares; under `any_ip`
-    // the interface would advertise it.
-    let stranger: StdIpv6Addr = "fd00::1:2".parse().unwrap();
-    driven.send(&solicit(stranger));
-    assert!(
-        !advertised(&driven, stranger, Duration::from_millis(500)),
-        "the stack advertised an on-link address it does not hold",
-    );
-
-    // The gateway is the stack, and answers for itself.
-    let gateway: StdIpv6Addr = "fd00::2".parse().unwrap();
-    driven.send(&solicit(gateway));
-    assert!(
-        advertised(&driven, gateway, Duration::from_secs(2)),
-        "the gateway did not answer for itself",
-    );
 }
 
 #[test]
