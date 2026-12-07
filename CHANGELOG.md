@@ -1419,6 +1419,10 @@ consumer upgrading can skip it.
   and a query without a path applied to the base's. A `Location` naming another
   scheme is refused where the scheme has no `//`, rather than requested from
   the mirror as a path. A connection is reused for its host in any case.
+- `Tarball` consults the run's cancellation check before each read of its
+  source, so a run stops in what follows an archive's last entry and in a
+  stretch of a compressed stream that decodes to nothing, where it read on to
+  the end.
 
 ### Internal
 

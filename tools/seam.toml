@@ -679,7 +679,7 @@ tests = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/tar.rs"
-code = 5
+code = 4
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/tarball.rs"

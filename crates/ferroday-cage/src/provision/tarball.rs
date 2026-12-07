@@ -89,9 +89,10 @@ enum Source {
 ///
 /// Extraction reports an [`Entry`](ProvisionEvent::Entry) per extracted entry
 /// and a [`Read`](ProvisionEvent::Read) as it consumes the source, and it
-/// consults the run's cancellation check before each entry and every few
-/// mebibytes of an entry's data, whether it extracts the entry or skips it.
-/// Both reach it
+/// consults the run's cancellation check before each entry, every few
+/// mebibytes of an entry's data, whether it extracts the entry or skips it, and
+/// before each read of the source, so a stretch of the archive that holds no
+/// entry and no data stops as promptly. Both reach it
 /// through the [`ProvisionRequest`], so they are configured on the publication
 /// with [`Provision::observe`](super::Provision::observe) rather than on the
 /// provisioner. Byte progress counts the *source* stream, so for a compressed
@@ -154,7 +155,9 @@ enum Source {
 /// xz block declaring a dictionary larger than 128 MiB, are refused from their
 /// headers before the decoder allocates anything for them. Every frame and every
 /// block is held to the bound, not only the first, so a small archive cannot
-/// name a large memory cost anywhere in it.
+/// name a large memory cost anywhere in it. What a compressed stream holds that
+/// decodes to nothing is bounded too, at 256 MiB beyond what its output accounts
+/// for: padding, skippable frames, empty members, an index.
 pub struct Tarball {
     source: Source,
     /// The level the archive is read at.
@@ -332,11 +335,17 @@ impl Provisioner for Tarball {
     }
 }
 
-/// A reader that counts what passes through it and reports progress.
+/// A reader that counts what passes through it, reports progress, and ends the
+/// run where it has been cancelled.
 ///
 /// Wrapped around the *source* stream rather than the decoded one, so the
 /// count is progress through the archive as it exists on disk or on the wire —
 /// the number a caller can compare against a known total.
+///
+/// The cancellation check belongs here as well as between entries because a
+/// read above this one can pass over any amount of the source without reaching
+/// an entry: what follows the last of them, and the parts of a compressed
+/// stream that decode to nothing.
 struct Counting<'a, 'r> {
     inner: Box<dyn Read + Send>,
     request: &'a ProvisionRequest<'r>,
@@ -361,6 +370,9 @@ impl Counting<'_, '_> {
 
 impl Read for Counting<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.request.cancelled() {
+            return Err(tar::into_io(ProvisionError::Cancelled));
+        }
         let read = self.inner.read(buf)?;
         self.done += read as u64;
         if self.done - self.reported >= REPORT_EVERY {

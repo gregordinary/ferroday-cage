@@ -1291,6 +1291,91 @@ fn a_cancelled_extraction_leaves_no_destination() {
 }
 
 #[test]
+fn a_cancellation_reaches_a_stretch_of_a_stream_that_holds_no_entry() {
+    use std::io::Read;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// What the stream goes on with, past its archive.
+    const TAIL: usize = 32 << 20;
+    /// How far past its archive the run is cancelled.
+    const CANCEL_AT: usize = 1 << 20;
+
+    /// `head`, then `unit` repeated over [`TAIL`] bytes, counting what is read.
+    struct Stream {
+        head: Vec<u8>,
+        unit: Vec<u8>,
+        read: Arc<AtomicUsize>,
+    }
+
+    impl Read for Stream {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let at = self.read.load(Ordering::Relaxed);
+            let got = buf.len().min(self.head.len() + TAIL - at);
+            for (offset, slot) in buf[..got].iter_mut().enumerate() {
+                let at = at + offset;
+                *slot = match self.head.get(at) {
+                    Some(byte) => *byte,
+                    None => self.unit[(at - self.head.len()) % self.unit.len()],
+                };
+            }
+            self.read.store(at + got, Ordering::Relaxed);
+            Ok(got)
+        }
+    }
+
+    /// Cancels once the stream has been read far enough into its tail.
+    struct StopAt {
+        read: Arc<AtomicUsize>,
+        at: usize,
+    }
+
+    impl ProvisionObserver for StopAt {
+        fn cancelled(&mut self) -> bool {
+            self.read.load(Ordering::Relaxed) >= self.at
+        }
+    }
+
+    let mut tar = archive();
+    tar.file("./marker", 0o644, b"x");
+    // What follows an archive's end marker in each format that decodes to
+    // nothing: it is passed over in one read of the decoded stream.
+    let skippable = [
+        &0x184D_2A50u32.to_le_bytes()[..],
+        &4u32.to_le_bytes(),
+        b"more",
+    ]
+    .concat();
+    for (name, head, unit) in [
+        ("gzip", compress::gzip(&tar.finish()), vec![0]),
+        ("xz", compress::xz(&tar.finish()), vec![0]),
+        ("zstd", compress::zstd(&tar.finish()), skippable),
+    ] {
+        let dir = common::scratch_dir(&format!("cancel-{name}"));
+        let dest = dir.join("rootfs");
+        let read = Arc::new(AtomicUsize::new(0));
+        let at = head.len() + CANCEL_AT;
+        let mut observer = StopAt {
+            read: Arc::clone(&read),
+            at,
+        };
+        let err = Provision::new(&dest)
+            .observe(&mut observer)
+            .run(&mut Tarball::from_reader(Stream {
+                head,
+                unit,
+                read: Arc::clone(&read),
+            }))
+            .unwrap_err();
+        assert!(matches!(err, ProvisionError::Cancelled), "{name}: {err}");
+        let read = read.load(Ordering::Relaxed);
+        assert!(read < at + (1 << 20), "{name}: {read} bytes were read");
+        assert!(!dest.exists(), "{name}");
+        common::force_remove_dir_all(&dir);
+    }
+}
+
+#[test]
 fn a_tarball_extracts_from_a_reader() {
     let mut tar = archive();
     tar.file("./etc/greeting", 0o644, b"from a stream\n");

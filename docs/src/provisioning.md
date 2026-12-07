@@ -129,7 +129,8 @@ let outcome = Provision::new("/var/cache/myapp/trixie")
 ```
 
 The check is consulted where stopping is clean, meaning an archive entry
-boundary or a package boundary. A run stopped there fails with
+boundary, a read of the archive's source, or a package boundary. A run stopped
+there fails with
 `ProvisionError::Cancelled`. `ensure` then removes the staging tree exactly as
 it does for any other failure, so the destination is left absent rather than
 half-built. Setting the flag from a watchdog thread is one way to drive it, and

@@ -322,7 +322,9 @@ pub(crate) fn read_failure(path: &Path, offset: u64, err: io::Error) -> Provisio
 /// takes it for; it names the archive again by its own path, the archive that
 /// holds the member. Any other failure is carried whole, and a reader above
 /// returns it as it stands rather than as a failure of its own.
-#[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
+///
+/// It also carries a run's cancellation out of a read of the source beneath a
+/// reader, as [`Tarball`](super::Tarball)'s does.
 pub(crate) fn into_io(err: ProvisionError) -> io::Error {
     match err {
         ProvisionError::Io { source, .. } => source,
