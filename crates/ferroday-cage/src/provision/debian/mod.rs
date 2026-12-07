@@ -74,10 +74,11 @@ use super::layer::Staging;
 use super::layer_error::layer_error;
 use super::observe::layer_observer;
 use super::rooted::Rooted;
+use super::staging::Staged;
 use super::{
     Available, BuildLayer, Delegate, Fetch, FetchError, Fetched, HttpFetch, PackageCache,
-    ProvisionRequest, Provisioner, Staged, Stream, cache, compose_mirrors, fetch_bounded,
-    fetch_first, mirror_url, settings, walk_mirrors,
+    ProvisionRequest, Provisioner, Stream, cache, compose_mirrors, fetch_bounded, fetch_first,
+    mirror_url, settings, walk_mirrors,
 };
 use crate::provision::digest::{Algorithm, Digest};
 use crate::status::ExitStatus;

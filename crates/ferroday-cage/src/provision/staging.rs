@@ -1,0 +1,787 @@
+//! What publishing beside a destination takes: the directories above it, made
+//! for their owner alone ([`create_private_dirs`]); the lock beside it
+//! ([`lock_exclusive`]); and, for a destination that is a file, the file staged
+//! beside it and published by a rename ([`Staged`], and [`write_atomically`]
+//! for bytes in hand).
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::{fs, io};
+
+use rustix::fs::{FlockOperation, Mode, OFlags};
+use rustix::io::Errno;
+
+use crate::mechanism::frame;
+
+/// The name of the publication lock [`ensure`] keeps beside a destination of
+/// this name: `<name>.lock`.
+///
+/// [`ensure`]: crate::provision::ensure
+fn lock_name(name: &std::ffi::OsStr) -> OsString {
+    let mut lock = name.to_os_string();
+    lock.push(".lock");
+    lock
+}
+
+/// The path of the publication lock beside `dest`, or `None` for a path with no
+/// final component, which [`ensure`] refuses to publish at.
+///
+/// [`ensure`]: crate::provision::ensure
+pub(super) fn lock_path(dest: &Path) -> Option<PathBuf> {
+    let name = dest.file_name()?;
+    Some(crate::path::parent_of(dest).join(lock_name(name)))
+}
+
+/// The mode of a directory the library creates on the host above a tree a
+/// sandbox writes: a provisioned root, or an overlay upper.
+///
+/// Owner-only, because what a sandbox writes is live on the host. A file it
+/// makes setuid is setuid to the host id that owns it, the calling user's for
+/// what the sandbox's root made, and a directory it makes world-writable, as
+/// a root's `/tmp` is, any local user can write into. A directory only its
+/// owner can search closes the tree beneath it to every other user. The
+/// tree's own top cannot be that directory: it is the sandbox's `/`, or the
+/// merged directory an upper stands for, and keeps the mode the sandbox's
+/// other ids need there.
+pub(crate) const PRIVATE_DIR_MODE: u32 = 0o700;
+
+/// Creates the directory `dir` and every missing directory above it at
+/// [`PRIVATE_DIR_MODE`]: the directories a tree a sandbox writes lies in, as
+/// far as the library makes them. A directory already there keeps the mode its
+/// owner gave it.
+///
+/// The process umask narrows the mode as it narrows any `mkdir`'s, and can
+/// only remove the owner's own bits from it.
+pub(crate) fn create_private_dirs(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(PRIVATE_DIR_MODE)
+        .create(dir)
+}
+
+/// How many times [`lock_exclusive`] takes its lock again after the file it
+/// locked was removed from the path while it waited.
+///
+/// One retry answers an ordinary removal; each further one needs another
+/// removal to complete in the moment between an open and its lock. The bound
+/// exists for the reason the resolution retries have one: the lock file sits
+/// in a directory this crate does not control, and something deleting it in a
+/// loop must not be able to hold a caller in this one forever.
+const LOCK_ATTEMPTS: u32 = 16;
+
+/// Takes an exclusive `flock` on the lock file at `path`, creating it if
+/// absent, and returns the descriptor that holds it. Dropping the descriptor
+/// releases the lock.
+///
+/// The one answer to taking a lock file, which [`ensure`] serializes
+/// publications on and the Debian pool serializes its publishes on:
+///
+/// - `O_NOFOLLOW`, so a symbolic link pre-planted at the path cannot redirect
+///   the lock, and with it the work the lock serializes, elsewhere.
+/// - `O_CLOEXEC`, so a process the holder spawns does not inherit the
+///   descriptor. A `flock` belongs to the open file description, so an
+///   inherited copy keeps the lock held until that process exits as well,
+///   whenever the holder itself lets go.
+/// - `O_NONBLOCK`, and only a regular file kept, so a named pipe planted at
+///   the path cannot hold the open waiting for a reader that never comes, as
+///   the crate's other opens of names it does not control refuse to wait. The
+///   descriptor does nothing but hold the lock, which the flag leaves alone,
+///   so it is kept.
+/// - Once the lock is granted, the path is checked to still name the file that
+///   was locked. A removal deletes a lock file while it holds it, and a caller
+///   that had opened the file before the deletion is granted a lock no later
+///   caller can see. It takes the lock again on the file now at the path.
+///
+/// The wait for the lock is unbounded, which is what a caller that meets
+/// contention wants: the work behind the lock rather than an error.
+///
+/// [`ensure`]: crate::provision::ensure
+pub(crate) fn lock_exclusive(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
+    for _ in 0..LOCK_ATTEMPTS {
+        let lock = rustix::fs::open(
+            path,
+            OFlags::CREATE
+                | OFlags::WRONLY
+                | OFlags::NOFOLLOW
+                | OFlags::NONBLOCK
+                | OFlags::NOCTTY
+                | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR | Mode::RGRP | Mode::ROTH,
+        )?;
+        let held = rustix::fs::fstat(&lock)?;
+        if rustix::fs::FileType::from_raw_mode(held.st_mode) != rustix::fs::FileType::RegularFile {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the lock file is not a regular file",
+            ));
+        }
+        // The call `clippy.toml` sends every other site here for: this is
+        // that answer.
+        #[expect(clippy::disallowed_methods)]
+        let locked = frame::retry_on_intr!(rustix::fs::flock(&lock, FlockOperation::LockExclusive));
+        locked?;
+        match rustix::fs::lstat(path) {
+            Ok(named) if named.st_dev == held.st_dev && named.st_ino == held.st_ino => {
+                return Ok(lock);
+            }
+            // Removed, or removed and created again, while this waited.
+            Ok(_) | Err(Errno::NOENT) => continue,
+            Err(errno) => return Err(errno.into()),
+        }
+    }
+    Err(Errno::AGAIN.into())
+}
+
+/// A file written beside the entry it is to become, and published by renaming
+/// it onto that entry.
+///
+/// This is how everything the crate publishes into a directory others read is
+/// written: a downloaded package or tarball, a copy of a cached package, a pool
+/// file, an exported archive. The bytes go to the staging file, the caller
+/// checks or syncs what it needs to, and only then does
+/// [`publish`](Self::publish) rename it over the destination. Nothing at the
+/// destination is ever a file still being written, and a destination that
+/// already held a complete file keeps it until the new one is complete too.
+///
+/// The staging name is a hidden sibling of the destination, unique to the call
+/// that made it, so the rename stays within one directory and one filesystem,
+/// and concurrent writers of one destination each stage their own file. It
+/// begins with as much of the destination's name as a name has room for. That is
+/// provisions sharing a package cache, publishers sharing a pool, or two
+/// threads exporting to one archive. A staging name shared between them would
+/// let one writer's rename consume the other's file, publishing a file still
+/// being written and failing the second writer with `ENOENT`. A name keyed to
+/// the process alone is shared that way by every thread in it.
+///
+/// The file is created exclusively, which establishes that the name is this
+/// call's alone and refuses a symbolic link planted at it rather than writing
+/// through it. Nothing already at the name is ever removed to make room. What
+/// is removed is this call's own file, when the value is dropped unpublished,
+/// so a failure at any step leaves nothing behind in a directory that outlives
+/// the call and never reuses the name.
+///
+/// A process killed outright runs no drop, and leaves its staging file. So the
+/// file is held under an `flock` for as long as the value lives, which is what
+/// tells one being written from one whose writer is gone: [`sweep`] removes
+/// those, and a package cache is swept that way each time a run creates it.
+/// A filesystem that keeps no locks stages its files unlocked, and a sweep,
+/// which cannot lock them either, leaves them.
+///
+/// [`sweep`]: Self::sweep
+#[cfg(feature = "tarball")]
+pub(crate) struct Staged {
+    /// The directory the staging file and its destination are in, resolved
+    /// once: the staging file is made, published and removed relative to it,
+    /// so a link put on the directory's path meanwhile redirects none of them.
+    dir: std::os::fd::OwnedFd,
+    /// The staging file's name in `dir`.
+    staging: OsString,
+    /// The destination's name in `dir`, which the rename publishes it at.
+    dest: OsString,
+    /// The staging file's path, which names it in a failure.
+    path: PathBuf,
+    /// Whether the rename happened, after which the name is no longer this
+    /// value's to remove.
+    published: bool,
+    /// A descriptor of the staging file, sharing the open file description the
+    /// lock is held on, so the lock lasts as long as this value does whether
+    /// or not the caller keeps the file it was handed.
+    _held: std::os::fd::OwnedFd,
+}
+
+/// What every staging file's name ends with.
+#[cfg(feature = "tarball")]
+const PARTIAL: &str = ".partial";
+
+/// The most of a destination's name its staging name repeats: what a name of
+/// the longest kind has room for beside the two dots, the unique digits and
+/// [`PARTIAL`]. A destination may have the longest name there is, and what is
+/// repeated only tells whoever lists the directory what the file was for.
+#[cfg(feature = "tarball")]
+const STAGED_NAME: usize =
+    crate::mechanism::bounds::NAME_MAX - 2 - crate::host::UNIQUE_HEX_DIGITS - PARTIAL.len();
+
+/// The mode a staging file is created at, which the umask can only narrow: no
+/// user but its owner can write it, so bytes read back from it after a check
+/// are the bytes the check read, whatever the umask or a shared cache's
+/// directory would otherwise allow. A published file keeps it.
+#[cfg(feature = "tarball")]
+const STAGED_MODE: u32 = 0o644;
+
+/// How many staging names [`Staged::beside`] tries before giving up, each one
+/// lost to a [`Staged::sweep`] that took the file in the moment between its
+/// creation and its lock.
+///
+/// One retry answers that; the bound is there for the reason
+/// [`LOCK_ATTEMPTS`] is.
+#[cfg(feature = "tarball")]
+const STAGE_ATTEMPTS: u32 = 16;
+
+#[cfg(feature = "tarball")]
+impl Staged {
+    /// Creates the staging file for `dest`, returning it with a descriptor open
+    /// for reading and writing.
+    ///
+    /// Readable as well as writable so that what was written can be read back
+    /// and checked through the descriptor that wrote it, before it is
+    /// published, rather than through a second open of a name.
+    ///
+    /// The file is locked before it is handed back, and checked to still be at
+    /// its name once it is: a [`sweep`](Self::sweep) that found it in the
+    /// moment before the lock may have taken it, and a name it removed is
+    /// given up for a fresh one.
+    ///
+    /// A `dest` that names no file, such as `/` or a path ending in `..`, is
+    /// refused with [`io::ErrorKind::InvalidInput`]: a staging name is the
+    /// destination's own name with a suffix, and it has none.
+    pub(crate) fn beside(dest: &Path) -> io::Result<(Staged, fs::File)> {
+        let dir = rustix::fs::open(
+            crate::path::parent_of(dest),
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        Staged::beside_in(dir, dest)
+    }
+
+    /// [`beside`](Self::beside), in `dir`, a directory the caller holds,
+    /// which `dest`'s path names: for a destination whose directory the caller
+    /// resolved without following a link, which a resolution of the path here
+    /// would follow.
+    pub(crate) fn beside_in(
+        dir: std::os::fd::OwnedFd,
+        dest: &Path,
+    ) -> io::Result<(Staged, fs::File)> {
+        use std::os::unix::ffi::OsStrExt as _;
+
+        use rustix::fs::AtFlags;
+
+        let name = dest.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} names no file to stage beside", dest.display()),
+            )
+        })?;
+        let repeated = &name.as_bytes()[..name.len().min(STAGED_NAME)];
+        for _ in 0..STAGE_ATTEMPTS {
+            let mut staging = OsString::from(".");
+            staging.push(std::ffi::OsStr::from_bytes(repeated));
+            staging.push(format!(".{}{PARTIAL}", crate::host::unique_hex()));
+            let file = fs::File::from(rustix::fs::openat(
+                &dir,
+                &staging,
+                OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+                Mode::from_raw_mode(STAGED_MODE),
+            )?);
+            let held = match try_lock(&file) {
+                Ok(Locked::Held | Locked::Unsupported) => {
+                    rustix::io::fcntl_dupfd_cloexec(&file, 0).map_err(io::Error::from)
+                }
+                // A sweep holds it, and is removing it.
+                Ok(Locked::Elsewhere) => continue,
+                Err(err) => Err(err),
+            };
+            let named =
+                held.and_then(|held| still_named(&dir, &staging, &held).map(|named| (held, named)));
+            let held = match named {
+                Ok((held, true)) => held,
+                Ok((_, false)) => continue,
+                Err(err) => {
+                    let _ = rustix::fs::unlinkat(&dir, &staging, AtFlags::empty());
+                    return Err(err);
+                }
+            };
+            let staged = Staged {
+                path: crate::path::parent_of(dest).join(&staging),
+                dir,
+                staging,
+                dest: name.to_os_string(),
+                published: false,
+                _held: held,
+            };
+            return Ok((staged, file));
+        }
+        Err(Errno::AGAIN.into())
+    }
+
+    /// Removes the staging files in `dir` that nothing is writing: what a run
+    /// killed outright, rather than unwound, left behind there.
+    ///
+    /// A staging file is locked for as long as the value that made it lives,
+    /// in this process or another, so one whose lock is free has no writer.
+    /// It is removed only while this holds that lock and its name still holds
+    /// the file that was locked, and only a name of the shape
+    /// [`beside`](Self::beside) gives is looked at, so a file of anyone else's
+    /// that happens to end in `.partial` is left alone. Anything at such a name
+    /// that is not a regular file is left too.
+    ///
+    /// Best effort, as the removal a drop makes is: a directory that cannot be
+    /// read, or a file that cannot be opened, locked, or removed, is left as it
+    /// is, and what the sweep was for, the run, goes on.
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    pub(crate) fn sweep(dir: &Path) {
+        let Ok(handle) = rustix::fs::open(
+            dir,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return;
+        };
+        Staged::sweep_handle(&handle);
+    }
+
+    /// [`sweep`](Self::sweep), of the directory `dir` holds.
+    #[cfg(feature = "gentoo")]
+    pub(crate) fn sweep_in(dir: std::os::fd::BorrowedFd<'_>) {
+        let Ok(handle) = rustix::fs::openat(
+            dir,
+            c".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return;
+        };
+        Staged::sweep_handle(&handle);
+    }
+
+    /// [`sweep`](Self::sweep), of the directory `handle` holds open for
+    /// reading.
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    fn sweep_handle(handle: &std::os::fd::OwnedFd) {
+        use std::os::fd::AsFd as _;
+
+        use rustix::fs::{AtFlags, FileType};
+
+        let Ok(entries) = rustix::fs::Dir::read_from(handle) else {
+            return;
+        };
+        let names: Vec<std::ffi::CString> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_owned())
+            .filter(|name| is_staging_name(name.to_bytes()))
+            .collect();
+        for name in names {
+            let Ok(typed) = rustix::fs::statat(handle, &name, AtFlags::SYMLINK_NOFOLLOW) else {
+                continue;
+            };
+            if FileType::from_raw_mode(typed.st_mode) != FileType::RegularFile {
+                continue;
+            }
+            let Ok(file) = crate::provision::containment::open_typed_file(
+                handle.as_fd(),
+                &name,
+                &typed,
+                OFlags::RDONLY,
+            ) else {
+                continue;
+            };
+            if !matches!(try_lock(&file), Ok(Locked::Held)) {
+                continue;
+            }
+            let still = rustix::fs::statat(handle, &name, AtFlags::SYMLINK_NOFOLLOW);
+            if still.is_ok_and(|now| now.st_dev == typed.st_dev && now.st_ino == typed.st_ino) {
+                let _ = rustix::fs::unlinkat(handle, &name, AtFlags::empty());
+            }
+        }
+    }
+
+    /// The staging file's own name, for a failure that is the staging file's.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Renames the staging file onto its destination.
+    ///
+    /// A descriptor the caller still holds keeps reading the file it opened,
+    /// which after the rename is the published entry. A failed rename leaves
+    /// the destination as it was, and the staging file goes when the value is
+    /// dropped.
+    pub(crate) fn publish(mut self) -> io::Result<()> {
+        rustix::fs::renameat(&self.dir, &self.staging, &self.dir, &self.dest)?;
+        self.published = true;
+        Ok(())
+    }
+}
+
+#[cfg(feature = "tarball")]
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.published {
+            // Best effort, as a drop must be. The name is unique to this call,
+            // so what is removed is this call's own file and nothing else.
+            let _ = rustix::fs::unlinkat(&self.dir, &self.staging, rustix::fs::AtFlags::empty());
+        }
+    }
+}
+
+/// What [`try_lock`] made of a staging file's lock.
+#[cfg(feature = "tarball")]
+enum Locked {
+    /// This descriptor holds it now.
+    Held,
+    /// Another holds it, and the file is being written or being swept.
+    Elsewhere,
+    /// The filesystem keeps no locks.
+    Unsupported,
+}
+
+/// Takes an exclusive `flock` on a staging file without waiting.
+#[cfg(feature = "tarball")]
+fn try_lock(file: &impl std::os::fd::AsFd) -> io::Result<Locked> {
+    // `lock_exclusive` takes a lock file and waits its turn for it. A staging
+    // file is locked by the call that created it, or tried by a sweep that
+    // passes over one in use, and neither waits.
+    #[expect(clippy::disallowed_methods)]
+    let locked = frame::retry_on_intr!(rustix::fs::flock(
+        file,
+        FlockOperation::NonBlockingLockExclusive
+    ));
+    match locked {
+        Ok(()) => Ok(Locked::Held),
+        Err(Errno::WOULDBLOCK) => Ok(Locked::Elsewhere),
+        Err(Errno::NOLCK | Errno::NOTSUP) => Ok(Locked::Unsupported),
+        Err(errno) => Err(errno.into()),
+    }
+}
+
+/// Whether `name` in `dir` still names the file `held` is a descriptor of.
+#[cfg(feature = "tarball")]
+fn still_named(
+    dir: &std::os::fd::OwnedFd,
+    name: &OsString,
+    held: &std::os::fd::OwnedFd,
+) -> io::Result<bool> {
+    let held = rustix::fs::fstat(held)?;
+    match rustix::fs::statat(dir, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(named) => Ok(named.st_dev == held.st_dev && named.st_ino == held.st_ino),
+        Err(Errno::NOENT) => Ok(false),
+        Err(errno) => Err(errno.into()),
+    }
+}
+
+/// Whether `name` has the shape [`Staged::beside`] gives a staging file: a
+/// dot, the destination's name or its beginning, a dot and the lowercase hex digits
+/// [`host::unique_hex`](crate::host::unique_hex) writes, and [`PARTIAL`].
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+fn is_staging_name(name: &[u8]) -> bool {
+    let Some(rest) = name
+        .strip_prefix(b".")
+        .and_then(|rest| rest.strip_suffix(PARTIAL.as_bytes()))
+    else {
+        return false;
+    };
+    let Some(dot) = rest.iter().rposition(|byte| *byte == b'.') else {
+        return false;
+    };
+    let (dest, hex) = (&rest[..dot], &rest[dot + 1..]);
+    !dest.is_empty()
+        && hex.len() == crate::host::UNIQUE_HEX_DIGITS
+        && hex
+            .iter()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Writes bytes to `dest` atomically and durably, through a [`Staged`] file
+/// renamed onto it.
+///
+/// For bytes already in hand, such as a pool's index files or a digest document
+/// a cache keeps. What arrives as a stream is staged the same way at the point
+/// it is written to disk.
+///
+/// The staging file is synced before the rename, and the directory after it, so
+/// once this returns the name holds the new bytes across a crash, and never a
+/// file a crash left short. Not every file written here is checked when it is
+/// read back. A pool's `Release` is the document digests are read from, and no
+/// digest covers it. A publish merges into the `Packages` the pool already
+/// holds without verifying it, so a short one would drop every package
+/// published before. A by-hash index copy is never rewritten once its name
+/// exists, so a short one would never be repaired.
+///
+/// Its errors are bare `io::Error`s, naming no path, for the caller to wrap
+/// against the destination it asked for.
+#[cfg(any(feature = "debian", feature = "gentoo"))]
+pub(crate) fn write_atomically(dest: &Path, bytes: &[u8]) -> io::Result<()> {
+    use std::io::Write as _;
+
+    let (staged, mut file) = Staged::beside(dest)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    staged.publish()?;
+    fs::File::open(crate::path::parent_of(dest))?.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scratch::Scratch;
+
+    #[test]
+    fn a_lock_is_not_inherited_by_a_process_its_holder_spawns() {
+        // A `flock` belongs to the open file description, so a child that
+        // inherited the descriptor would keep the lock held after the holder
+        // let go -- a publish that returned, with its destination still locked
+        // for as long as something it spawned lives on.
+        //
+        // The evidence is the child's own descriptor table, not a probe of the
+        // lock: a probe also fails while another test's child, forked and not
+        // yet executed, holds its copy of the descriptor.
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = Scratch::for_test("provision", "lock-cloexec");
+        let path = dir.join("held.lock");
+        let held = lock_exclusive(&path).expect("the lock is taken");
+        let lock = std::fs::metadata(&path).expect("the lock file is there");
+        // `spawn` returns once the command has executed, so what the child
+        // holds is what survived the exec.
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("a process is spawned while the lock is held");
+        let held_by_child = std::fs::read_dir(format!("/proc/{}/fd", child.id()))
+            .expect("the child's descriptors are listed")
+            .filter_map(|entry| std::fs::metadata(entry.ok()?.path()).ok())
+            .any(|file| (file.dev(), file.ino()) == (lock.dev(), lock.ino()));
+        let _ = child.kill();
+        let _ = child.wait();
+        drop(held);
+        assert!(
+            !held_by_child,
+            "the spawned process holds the lock file open"
+        );
+    }
+
+    #[test]
+    fn a_lock_path_holding_a_named_pipe_is_refused_without_waiting() {
+        // Something that can write the directory a lock sits in can leave a
+        // named pipe at its name. A blocking open of a pipe for writing waits
+        // for a reader, so the lock would never be taken nor refused.
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = Scratch::for_test("provision", "lock-fifo");
+        let path = dir.join("rootfs.lock");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &path,
+            rustix::fs::FileType::Fifo,
+            Mode::RUSR | Mode::WUSR,
+            0,
+        )
+        .expect("a named pipe can be made");
+        let attempt = |path: PathBuf| {
+            let (sent, received) = mpsc::channel();
+            std::thread::spawn(move || sent.send(lock_exclusive(&path).map(drop)));
+            received
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the lock returned rather than waiting on the pipe")
+        };
+        assert!(
+            attempt(path.clone()).is_err(),
+            "a pipe was taken for a lock"
+        );
+
+        // With a reader at its other end the open succeeds, and the pipe is
+        // refused as what it is.
+        let _reader = rustix::fs::open(
+            &path,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .expect("the pipe opens for reading");
+        let err = attempt(path).expect_err("a pipe was taken for a lock");
+        assert!(err.to_string().contains("not a regular file"), "{err}");
+    }
+
+    #[test]
+    fn a_waiter_whose_lock_file_was_removed_takes_the_lock_again() {
+        // A removal deletes the lock file while it holds it. A caller already
+        // queued on that file is then granted a lock on a file no later caller
+        // can open, and must take the lock again on the one at the path, or two
+        // publications proceed at once.
+        use std::time::Duration;
+
+        let dir = Scratch::for_test("provision", "lock-replaced");
+        let path = dir.join("rootfs.lock");
+        let held = lock_exclusive(&path).expect("the lock is taken");
+        let waiter = std::thread::spawn({
+            let path = path.clone();
+            move || {
+                let lock = lock_exclusive(&path).expect("the waiter takes the lock");
+                let locked = rustix::fs::fstat(&lock).expect("the lock stats");
+                let named = rustix::fs::lstat(&path).expect("the path names a lock file");
+                (locked.st_ino, named.st_ino)
+            }
+        });
+        // Long enough for the waiter to have opened the file and queued on it.
+        std::thread::sleep(Duration::from_millis(200));
+        fs::remove_file(&path).expect("the lock file is removable");
+        drop(held);
+
+        let (locked, named) = waiter.join().expect("the waiter finishes");
+        assert_eq!(
+            locked, named,
+            "the waiter holds a lock on a file the path no longer names",
+        );
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn concurrent_writes_of_one_cache_entry_all_succeed() {
+        // The shared-cache race: several provisions download the same package
+        // at once and publish it under the same content-addressed name. Every
+        // writer must succeed, and the published bytes must be the package.
+        let dir = Scratch::for_test("provision", "cache-race");
+        let bytes = vec![0xab; 64 * 1024];
+        let writers: Vec<_> = (0..8)
+            .map(|_| {
+                let dir = dir.to_path_buf();
+                let bytes = bytes.clone();
+                std::thread::spawn(move || write_atomically(&dir.join("entry"), &bytes))
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap().expect("a concurrent write succeeds");
+        }
+        assert_eq!(fs::read(dir.join("entry")).unwrap(), bytes);
+
+        // Nothing is left staged: the cache holds the published entry alone.
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name != "entry")
+            .collect();
+        assert!(leftovers.is_empty(), "staging files remain: {leftovers:?}");
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn a_failed_publish_leaves_nothing_staged() {
+        // Staging names are unique per call, so a failure that left one behind
+        // would accumulate in a cache directory rather than being reused. The
+        // publishing rename is made to fail by occupying the destination with
+        // a non-empty directory.
+        let dir = Scratch::for_test("provision", "cache-publish-failure");
+        fs::create_dir(dir.join("entry")).unwrap();
+        fs::write(dir.join("entry").join("occupant"), b"").unwrap();
+        assert!(write_atomically(&dir.join("entry"), b"payload").is_err());
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name != "entry")
+            .collect();
+        assert!(leftovers.is_empty(), "staging files remain: {leftovers:?}");
+    }
+
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    #[test]
+    fn a_sweep_removes_the_staging_files_nothing_holds() {
+        // A run killed outright leaves its staging file, unlocked once the
+        // process is gone. A live one holds its own, which no sweep may take,
+        // and a file merely ending in `.partial` is not a staging file at all.
+        let dir = Scratch::for_test("provision", "staging-sweep");
+        let (held, file) = Staged::beside(&dir.join("entry")).expect("a staging file");
+        let orphan = dir.join(".entry.0123456789abcdef.partial");
+        fs::write(&orphan, b"part of a download").unwrap();
+        let foreign = dir.join(".notes.partial");
+        fs::write(&foreign, b"the caller's own").unwrap();
+        let shaped_link = dir.join(".link.fedcba9876543210.partial");
+        std::os::unix::fs::symlink(&foreign, &shaped_link).unwrap();
+
+        Staged::sweep(&dir);
+        assert!(!orphan.exists(), "a staging file nothing holds was kept");
+        assert!(
+            held.path().exists(),
+            "a staging file being written was swept"
+        );
+        assert!(foreign.exists(), "a file of another shape was swept");
+        assert!(
+            shaped_link.symlink_metadata().is_ok(),
+            "a link at a staging name was removed"
+        );
+
+        // The lock is the value's: the caller letting go of the file it was
+        // handed, as an export does before it publishes, leaves it held.
+        drop(file);
+        Staged::sweep(&dir);
+        assert!(held.path().exists(), "the lock went with the caller's file");
+    }
+
+    /// A destination may have the longest name a directory holds, and its
+    /// staging name is no longer, so it is staged and published as any other.
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    #[test]
+    fn a_destination_with_the_longest_name_is_staged_and_published() {
+        use std::io::Write as _;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let dir = Scratch::for_test("provision", "staged-long-name");
+        for length in [STAGED_NAME, STAGED_NAME + 1, 255] {
+            let dest = dir.join("n".repeat(length));
+            let (staged, mut file) =
+                Staged::beside(&dest).unwrap_or_else(|err| panic!("{length}: {err}"));
+            let name = staged.path().file_name().unwrap().as_bytes();
+            assert!(is_staging_name(name), "{length}");
+            assert!(name.starts_with(b".nnnn"), "{length}");
+            file.write_all(b"payload").unwrap();
+            staged
+                .publish()
+                .unwrap_or_else(|err| panic!("{length}: {err}"));
+            assert_eq!(fs::read(&dest).unwrap(), b"payload", "{length}");
+        }
+        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 3);
+    }
+
+    /// A destination that names no file has no name to stage beside, and is
+    /// refused rather than staged under a name holding a slash.
+    #[cfg(feature = "tarball")]
+    #[test]
+    fn a_destination_that_names_no_file_is_not_staged() {
+        let dir = Scratch::new("staged-no-name");
+        for dest in [Path::new("/"), &dir.join("x/..")] {
+            let held = rustix::fs::open(
+                &*dir,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .expect("the scratch directory opens");
+            let Err(err) = Staged::beside_in(held, dest) else {
+                panic!("{} was staged", dest.display());
+            };
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::InvalidInput,
+                "{}: {err}",
+                dest.display()
+            );
+        }
+        assert_eq!(
+            fs::read_dir(&*dir).unwrap().count(),
+            0,
+            "a staging file was made"
+        );
+    }
+
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    #[test]
+    fn a_staging_name_has_one_shape() {
+        for (name, staging) in [
+            (&b".entry.0123456789abcdef.partial"[..], true),
+            (b".a.b.0123456789abcdef.partial", true),
+            (b"..0123456789abcdef.partial", false),
+            (b".entry.0123456789ABCDEF.partial", false),
+            (b".entry.0123456789abcde.partial", false),
+            (b"entry.0123456789abcdef.partial", false),
+            (b".entry.0123456789abcdef", false),
+            (b".notes.partial", false),
+        ] {
+            assert_eq!(
+                is_staging_name(name),
+                staging,
+                "{}",
+                String::from_utf8_lossy(name)
+            );
+        }
+    }
+}
