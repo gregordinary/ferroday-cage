@@ -507,6 +507,26 @@ pub(crate) fn recv_with_fd(
     Ok((received.bytes, fd))
 }
 
+/// An entry's ownership, mode, and modification time, as a frame carries them.
+#[derive(Clone, Copy)]
+pub(super) struct Meta {
+    pub(super) mode: u32,
+    pub(super) uid: u32,
+    pub(super) gid: u32,
+    pub(super) mtime: i64,
+}
+
+/// What a [`COPY_OWN`](crate::mechanism::COPY_OWN) frame states: the owner to
+/// give an entry, and the entry it must still be.
+pub(super) struct OwnFrame {
+    pub(super) uid: u32,
+    pub(super) gid: u32,
+    /// The device the entry was on when the parent recorded it.
+    pub(super) dev: u64,
+    /// Its inode number then.
+    pub(super) ino: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use std::os::fd::AsFd;

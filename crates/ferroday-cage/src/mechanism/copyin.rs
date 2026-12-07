@@ -110,7 +110,7 @@ use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType};
 
 use super::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
 use super::child::MapFailure;
-use super::frame::{self, StreamFailure};
+use super::frame::{self, Meta, OwnFrame, StreamFailure};
 use super::gate::ChildMap;
 use super::process::Forked;
 use super::sys::{self, PidfdFork};
@@ -842,17 +842,6 @@ fn parent_in_root<'p>(
     Ok((Some(dir), leaf))
 }
 
-/// What a [`COPY_OWN`] frame states: the owner to give an entry, and the entry
-/// it must still be.
-struct OwnFrame {
-    uid: u32,
-    gid: u32,
-    /// The device the entry was on when the parent recorded it.
-    dev: u64,
-    /// Its inode number then.
-    ino: u64,
-}
-
 /// Gives the entry at `path` — a path from the destination root, as
 /// [`parent_in_root`] takes one — the owner `owner` names, where it is still
 /// the entry `owner` identifies.
@@ -998,15 +987,6 @@ impl Trail {
         self.buf[len..end].copy_from_slice(name);
         CStr::from_bytes_with_nul(&self.buf[..end]).map_err(|_| Errno::INVAL)
     }
-}
-
-/// An entry's ownership, mode, and modification time, as a frame carries them.
-#[derive(Clone, Copy)]
-struct Meta {
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    mtime: i64,
 }
 
 /// Applies ownership, then mode, then modification time to an open entry.
