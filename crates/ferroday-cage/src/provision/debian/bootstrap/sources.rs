@@ -103,10 +103,10 @@ pub(super) fn write_repository_sources(
         };
 
         let mut options = match &repository.trust {
-            Trust::Archive if ships_archive_keyring(tree)? => {
+            Trust::Archive(_) if ships_archive_keyring(tree)? => {
                 format!("signed-by={}", keyring_path(PACKAGE_KEYRING_STEM))
             }
-            Trust::Archive => {
+            Trust::Archive(_) => {
                 write_keyring(
                     tree,
                     &anchor_path,
@@ -114,8 +114,8 @@ pub(super) fn write_repository_sources(
                 )?;
                 format!("signed-by={anchor_path}")
             }
-            Trust::Signed(keyring) => {
-                write_keyring(tree, &anchor_path, keyring)?;
+            Trust::Signed { bytes, .. } => {
+                write_keyring(tree, &anchor_path, bytes)?;
                 format!("signed-by={anchor_path}")
             }
             Trust::Unsigned => "trusted=yes".to_string(),
@@ -232,7 +232,7 @@ mod tests {
             mirrors: vec!["http://deb.debian.org/debian".to_string()],
             suite: "trixie".to_string(),
             components: vec!["main".to_string()],
-            trust: Trust::Archive,
+            trust: Trust::archive().expect("the embedded keyring parses"),
             allow_stale: false,
             snapshots: Vec::new(),
             name: None,

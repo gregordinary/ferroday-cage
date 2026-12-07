@@ -30,6 +30,10 @@ use crate::provision::{compose_mirrors, coordinate, read_within};
 
 /// A repository's trust anchor: the keyring its signature is verified against,
 /// or an explicit decision to trust it unsigned.
+///
+/// A keyring is parsed when the repository is built, and every release is
+/// verified against what that parse made, so a keyring that is not one fails
+/// the build that names it rather than the first fetch.
 #[derive(Clone)]
 pub(crate) enum Trust {
     /// The release signature is verified against the Debian archive keyring
@@ -39,12 +43,35 @@ pub(crate) enum Trust {
     /// Told apart from [`Signed`](Self::Signed) because the finished root has
     /// a better anchor for it than a copy: the `debian-archive-keyring` package
     /// ships the same keys and keeps them current as the archive rotates them.
-    Archive,
-    /// The release signature is verified against these keyring bytes, a
-    /// caller's own.
-    Signed(Vec<u8>),
+    Archive(Keyring),
+    /// The release signature is verified against a caller's own keyring.
+    Signed {
+        /// The keyring as the caller gave it, which an additional repository's
+        /// anchor in the finished root is.
+        bytes: Vec<u8>,
+        /// What it parsed to.
+        keyring: Keyring,
+    },
     /// The release is trusted without a signature, apt's `[trusted=yes]`.
     Unsigned,
+}
+
+impl Trust {
+    /// The embedded archive keyring, parsed.
+    ///
+    /// # Errors
+    ///
+    /// [`DebianError::Config`] where the keyring this library ships does not
+    /// parse, which says the library was built wrong.
+    pub(crate) fn archive() -> Result<Trust, DebianError> {
+        Keyring::parse(EMBEDDED_KEYRING)
+            .map(Trust::Archive)
+            .map_err(|err| {
+                DebianError::config(format!(
+                    "the archive keyring this library ships is not usable as a trust anchor: {err}"
+                ))
+            })
+    }
 }
 
 impl fmt::Debug for Trust {
@@ -54,8 +81,8 @@ impl fmt::Debug for Trust {
     /// otherwise indistinguishable from a whole one.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Trust::Archive => write!(f, "Archive({} bytes)", EMBEDDED_KEYRING.len()),
-            Trust::Signed(keyring) => write!(f, "Signed({} bytes)", keyring.len()),
+            Trust::Archive(_) => write!(f, "Archive({} bytes)", EMBEDDED_KEYRING.len()),
+            Trust::Signed { bytes, .. } => write!(f, "Signed({} bytes)", bytes.len()),
             Trust::Unsigned => f.write_str("Unsigned"),
         }
     }
@@ -186,10 +213,9 @@ impl Repository {
 
     /// The keyring the release is verified against, or `None` when the
     /// repository is trusted unsigned.
-    pub(crate) fn keyring(&self) -> Option<&[u8]> {
+    pub(crate) fn keyring(&self) -> Option<&Keyring> {
         match &self.trust {
-            Trust::Archive => Some(EMBEDDED_KEYRING),
-            Trust::Signed(bytes) => Some(bytes),
+            Trust::Archive(keyring) | Trust::Signed { keyring, .. } => Some(keyring),
             Trust::Unsigned => None,
         }
     }
@@ -499,7 +525,10 @@ pub(crate) fn trust_anchor(
                  whether the release is to be verified; drop one of the two",
             path.display()
         ))),
-        Some(path) => Ok(Trust::Signed(read_keyring(path, op)?)),
+        Some(path) => {
+            let (bytes, keyring) = read_keyring(path, op)?;
+            Ok(Trust::Signed { bytes, keyring })
+        }
         None if trust_unsigned => Ok(Trust::Unsigned),
         None => neither(),
     }
@@ -512,17 +541,20 @@ pub(crate) fn trust_anchor(
 const MAX_KEYRING_BYTES: u64 = 16 << 20;
 
 /// Reads a keyring a caller named, refusing one longer than
-/// [`MAX_KEYRING_BYTES`] and one that does not parse.
+/// [`MAX_KEYRING_BYTES`] and one that does not parse, and returns its bytes and
+/// what they parse to.
 ///
-/// The keyring is parsed again for every release it verifies, so parsing it here
-/// decides nothing on its own. What it buys is the moment of the refusal: a file
-/// that is not a keyring, or one holding no key whose signatures can be verified,
-/// fails the build that named it rather than the first fetch, after a release has
-/// been downloaded. A revoked key is judged only when it signs, so a keyring of
+/// Every release is verified against the keyring parsed here, so a file that is
+/// not a keyring, or one holding no key whose signatures can be verified, fails
+/// the build that named it rather than the first fetch, after a release has been
+/// downloaded. A revoked key is judged only when it signs, so a keyring of
 /// nothing else fails at that first fetch, naming the revocation.
 ///
 /// `op` names the read in the error a failure to read the file reports.
-pub(crate) fn read_keyring(path: &Path, op: &'static str) -> Result<Vec<u8>, DebianError> {
+pub(crate) fn read_keyring(
+    path: &Path,
+    op: &'static str,
+) -> Result<(Vec<u8>, Keyring), DebianError> {
     let bytes = std::fs::File::open(path)
         .and_then(|file| read_within(file, MAX_KEYRING_BYTES))
         .map_err(DebianError::at(op, path))?
@@ -534,13 +566,13 @@ pub(crate) fn read_keyring(path: &Path, op: &'static str) -> Result<Vec<u8>, Deb
                 MAX_KEYRING_BYTES >> 20,
             ))
         })?;
-    Keyring::parse(&bytes).map_err(|err| {
+    let keyring = Keyring::parse(&bytes).map_err(|err| {
         DebianError::config(format!(
             "the keyring {} is not usable as a trust anchor: {err}",
             path.display()
         ))
     })?;
-    Ok(bytes)
+    Ok((bytes, keyring))
 }
 
 /// The mirror schemes that authenticate what they serve, and so are the ones an
@@ -643,7 +675,13 @@ pub(crate) fn validate_distinct_entries(repositories: &[Repository]) -> Result<(
 pub(super) mod fixture {
     use super::{Repository, Trust};
 
-    /// A signed repository over the given mirror, suite, and components.
+    /// A signed repository over the given mirror, suite, and components, whose
+    /// anchor's bytes are `keyring`.
+    ///
+    /// Its keyring is the embedded archive keyring, parsed, whatever the
+    /// bytes: the tests that take one write a repository's anchor into a root
+    /// and verify no release, so the bytes may be a stand-in a reader can
+    /// recognize.
     pub(in crate::provision::debian) fn signed_repo(
         mirror: &str,
         suite: &str,
@@ -655,7 +693,13 @@ pub(super) mod fixture {
             mirrors: vec![mirror.to_string()],
             suite: suite.to_string(),
             components: components.iter().map(|c| c.to_string()).collect(),
-            trust: Trust::Signed(keyring.to_vec()),
+            trust: Trust::Signed {
+                bytes: keyring.to_vec(),
+                keyring: match Trust::archive().expect("the embedded keyring parses") {
+                    Trust::Archive(keyring) => keyring,
+                    _ => unreachable!("the embedded keyring is the archive's anchor"),
+                },
+            },
             allow_stale: false,
             snapshots: Vec::new(),
             name: name.map(str::to_string),

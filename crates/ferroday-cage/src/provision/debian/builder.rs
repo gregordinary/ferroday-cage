@@ -834,7 +834,7 @@ impl DebianBuilder {
             self.keyring_path.as_deref(),
             self.trust_unsigned,
             "reading the keyring",
-            || Ok(repository::Trust::Archive),
+            repository::Trust::archive,
         )?;
         let components = if self.components.is_empty() {
             vec!["main".to_string()]
@@ -1117,7 +1117,7 @@ mod tests {
         let default = Debian::builder("trixie").build().unwrap();
         assert!(matches!(
             default.repositories[0].trust,
-            repository::Trust::Archive
+            repository::Trust::Archive(_)
         ));
 
         let scratch = Scratch::new("primary-anchor-provenance");
@@ -1128,7 +1128,7 @@ mod tests {
         let named = Debian::builder("trixie").keyring(&path).build().unwrap();
         assert!(matches!(
             &named.repositories[0].trust,
-            repository::Trust::Signed(bytes) if bytes == EMBEDDED_KEYRING
+            repository::Trust::Signed { bytes, .. } if bytes == EMBEDDED_KEYRING
         ));
     }
 
@@ -1204,7 +1204,7 @@ mod tests {
             .expect("a keyring alone is a configuration");
         assert!(matches!(
             debian.repositories[0].trust,
-            repository::Trust::Signed(_)
+            repository::Trust::Signed { .. }
         ));
     }
 

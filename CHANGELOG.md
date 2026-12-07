@@ -1722,6 +1722,10 @@ consumer upgrading can skip it.
 - One decoder of a `security.capability` value, `file_capability::FileCapability`,
   serves the host probe's privilege check and the provisioners' restating of a
   capability's root, each of which decoded the value itself.
+- A Debian provisioner parses each repository's keyring once, when it is
+  built, the archive keyring the library ships included, and verifies every
+  release against what that parse made, where it parsed the keyring again for
+  each release and the shipped one only at the first.
 
 ## [0.6.0] - 2026-11-13
 

@@ -28,7 +28,7 @@ use super::release::{Release, ReleasePriority};
 use super::repository::Repository;
 use super::{DEB_CACHE, bootstrap, index, release};
 use crate::provision::digest::{Algorithm, Digest};
-use crate::provision::openpgp::{Keyring, MAX_SIGNED_DOCUMENT_BYTES};
+use crate::provision::openpgp::MAX_SIGNED_DOCUMENT_BYTES;
 
 /// Fetches and verifies every repository's release and index and merges them
 /// into one package set, downloading no package.
@@ -180,7 +180,7 @@ fn fetch_release(
                 },
             )
         }
-        Some(keyring_bytes) => {
+        Some(keyring) => {
             let Fetched {
                 mirror,
                 url,
@@ -188,11 +188,10 @@ fn fetch_release(
             } = fetch_release_document(fetcher, repository, "InRelease", observer)?;
             let mirror = mirror.to_string();
             let sha256 = Digest::of(Algorithm::Sha256, &bytes);
-            // The keyring parsed when the repository was built, so this is a
-            // second parse of the same bytes rather than a new question; a
-            // refusal is reported against the release it was to verify.
-            let verified = Keyring::parse(keyring_bytes)
-                .and_then(|keyring| keyring.verify(&bytes, repository.require_fresh(&mirror)))
+            // The keyring parsed when the repository was built; a refusal is
+            // reported against the release it was to verify.
+            let verified = keyring
+                .verify(&bytes, repository.require_fresh(&mirror))
                 .map_err(|err| DebianError::Signature {
                     subject: url.clone(),
                     reason: err.to_string(),

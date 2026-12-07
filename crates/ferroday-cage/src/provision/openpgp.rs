@@ -97,6 +97,7 @@ fn now() -> Option<u64> {
 }
 
 /// The trust anchor: the certificates a document's signature may be made with.
+#[derive(Clone)]
 pub(crate) struct Keyring {
     certificates: irongall::keyring::Keyring,
 }
