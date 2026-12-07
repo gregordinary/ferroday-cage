@@ -266,6 +266,13 @@ consumer upgrading can skip it.
   entries do not, and an access list denying its owner write failed the fork
   with `EACCES`. A fork made beneath a directory with a default list, and an
   apply to a target with one at its top, no longer give every copy that list.
+- Under name rules the network stack no longer carries a request unread because
+  its request line holds a NUL. Python's `http.server` and Perl's
+  `HTTP::Daemon` take one in a request's target and route by the `Host` header
+  after it, so a guest could reach any site at an admitted address behind one.
+  A line some server reads as a request line is refused, and bytes that open
+  with a word and a space are held until a line ends. Git's own protocol, which
+  opens so and sends a NUL and no line feed, is recognized and carried at once.
 
 ### Added
 

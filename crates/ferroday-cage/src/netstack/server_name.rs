@@ -16,9 +16,9 @@
 //! - **HTTP/1**: a request line whose last word is an HTTP version, or a line
 //!   of two words whose target is absolute, as HTTP/0.9 writes one. The head is
 //!   read to the empty line that ends it, and the host of the target, where it
-//!   names one, and the `Host` header are taken. Whether bytes are a request is
-//!   judged as the most lenient server judges it, so bytes some server reads as
-//!   one are never carried unread.
+//!   names one, and the `Host` header are taken. Whether bytes that open with a
+//!   method are a request is judged as the most lenient server judges it, so
+//!   those some server reads as one are never carried unread.
 //! - **Anything else**, which the stack carries as it stands.
 //!
 //! The bytes come from the guest and are read in the caller's process, within
@@ -465,10 +465,22 @@ fn line_at(bytes: &[u8], at: usize) -> Option<(&[u8], usize)> {
 /// three words of version 1; an HTTP/2 connection without TLS sends one of
 /// version 2, whose host is in compressed headers the stack does not read.
 ///
-/// A first line holding a NUL is no request, finished or not: binary protocols
-/// write one early, and HTTP admits none in a request line. Reading it so
-/// even before the line ends carries such a protocol on, rather than holding
-/// one that sends no line feed to the deadline.
+/// Two kinds of bytes are decided before a line ends, so that a protocol that
+/// writes no line feed is carried on rather than held to the deadline:
+///
+/// - Bytes with anything but a token and lenient whitespace where a method
+///   would be, a NUL among them, as most binary protocols begin. A server that
+///   takes any word as a method, as Python's `wsgiref` does, reads a request
+///   this reader does not from a line whose first word is no token.
+/// - The whole first packet of [git's protocol](opens_git), which opens with a
+///   token and a space and holds NULs. Such a server reads a request from that
+///   packet and a head after it.
+///
+/// Past the method a NUL decides nothing: `http.server` and `wsgiref` take one
+/// as part of a word, and route by the `Host` header after it. So a protocol
+/// that opens with a token and whitespace and writes no line feed, git's apart,
+/// is held until one arrives, and is refused at the deadline or where the bytes
+/// the stack reads run out.
 fn read_http(bytes: &[u8]) -> Reading {
     let unreadable = |reason| Reading::Unreadable {
         protocol: Protocol::Http,
@@ -502,15 +514,12 @@ fn read_http(bytes: &[u8]) -> Reading {
         Some(&byte) if !is_lenient_space(byte) => return Reading::Other,
         Some(_) => {}
     }
-    let Some((line, head)) = line_at(bytes, at) else {
-        return match bytes[at..].contains(&0) {
-            true => Reading::Other,
-            false => Reading::Incomplete,
-        };
-    };
-    if line.contains(&0) {
+    if at == 0 && opens_git(bytes) {
         return Reading::Other;
     }
+    let Some((line, head)) = line_at(bytes, at) else {
+        return Reading::Incomplete;
+    };
     let words = lenient_words(line);
     let cut_at_return = line
         .iter()
@@ -562,6 +571,33 @@ fn read_http(bytes: &[u8]) -> Reading {
         ),
         _ => unreadable("its HTTP version is not 1"),
     }
+}
+
+/// Whether `bytes` begin with the whole packet a client of git's own protocol
+/// opens with: four hexadecimal digits counting the packet's bytes, their own
+/// included, a service, a space, a path, and a NUL, after which the host and
+/// the version the client asks for may follow, each ended by a NUL too. The
+/// packet holds no line feed, so no server has read a line of it.
+fn opens_git(bytes: &[u8]) -> bool {
+    const SERVICES: [&[u8]; 3] = [
+        b"git-upload-pack ",
+        b"git-receive-pack ",
+        b"git-upload-archive ",
+    ];
+    let length = bytes
+        .get(..4)
+        .filter(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+        .and_then(|digits| std::str::from_utf8(digits).ok())
+        .and_then(|digits| usize::from_str_radix(digits, 16).ok());
+    let Some(packet) = length.and_then(|length| bytes.get(4..length)) else {
+        return false;
+    };
+    let path = SERVICES
+        .iter()
+        .find_map(|service| packet.strip_prefix(*service));
+    path.is_some_and(|path| path.starts_with(b"/"))
+        && packet.ends_with(b"\0")
+        && !packet.contains(&b'\n')
 }
 
 /// Reads the head of an HTTP/1 request whose request line was `method` and
@@ -811,9 +847,10 @@ pub(super) fn exercise_http_head(bytes: &[u8]) {
 /// Whether some server may read `bytes` as an HTTP request, stated apart from
 /// [`read_http`]'s walk so a fuzz target can hold one to the other: after any
 /// line feeds and lenient whitespace, a method token and lenient whitespace,
-/// on a first line holding no NUL whose words are a request line's, whole or
-/// cut at a carriage return. The first line must have ended, since a server
-/// reads no request before it does.
+/// on a first line whose words are a request line's, whole or cut at a carriage
+/// return. The first line must have ended, since a server reads no request
+/// before it does, and a server that reads one from bytes git's protocol opens
+/// with is the reader's one exception.
 #[cfg(any(test, fuzzing))]
 fn a_server_may_read_a_request(bytes: &[u8]) -> bool {
     let Some(start) = bytes
@@ -829,7 +866,7 @@ fn a_server_may_read_a_request(bytes: &[u8]) -> bool {
     let line = &rest[..end];
     let method = line.iter().take_while(|&&byte| is_token_byte(byte)).count();
     let spaced = line.get(method).is_some_and(|&byte| is_lenient_space(byte));
-    if method == 0 || !spaced || line.contains(&0) {
+    if method == 0 || !spaced || opens_git(bytes) {
         return false;
     }
     line.split(|&byte| byte == b'\r')
@@ -1242,6 +1279,11 @@ mod tests {
             ),
             // HTTP/0.9: a method and an absolute target, without a head.
             (b"GET http://a.example/\r\n", &["a.example"]),
+            // A packet of git's protocol, but for the line feeds in it.
+            (
+                b"0039git-upload-pack /p HTTP/1.1\nHost: b.example\n\n\0aaaaaa\0",
+                &["b.example"],
+            ),
         ] {
             assert_eq!(
                 read(request),
@@ -1378,7 +1420,28 @@ mod tests {
                 b"GET / HTTP/1.1\r\r\n\r\n",
                 "a carriage return in its request line ends no line",
             ),
-            // A control byte a server may take as part of a word.
+            // A control byte a server may take as part of a word, a NUL as
+            // `http.server` does among them.
+            (
+                b"GET /\0 HTTP/1.1\r\nHost: b.example\r\n\r\n",
+                "its request line holds a control byte",
+            ),
+            (
+                b"GET / \0 HTTP/1.1\r\nHost: b.example\r\n\r\n",
+                "its request line holds a control byte",
+            ),
+            (
+                b"GET / HTTP/1.1\rHost: b.example\r\r\0\n\r\n",
+                "a carriage return in its request line ends no line",
+            ),
+            (
+                b" GET /\0 HTTP/1.1\r\nHost: b.example\r\n\r\n",
+                "whitespace comes before its request line",
+            ),
+            (
+                b"GET\x1f/\0 HTTP/1.1\r\nHost: b.example\r\n\r\n",
+                "its request line spaces its words with more than spaces and tabs",
+            ),
             (
                 b"GET /\x01 HTTP/1.1\r\nHost: b.example\r\n\r\n",
                 "its request line holds a control byte",
@@ -1418,10 +1481,17 @@ mod tests {
             b" hello world\r\n",
             // Cut at its carriage return, the line is no request line either.
             b"FOO bar\rbaz\r\n",
-            // git's protocol: a NUL before any line feed, which HTTP admits
-            // nowhere in a request line, finished or not.
+            // A NUL where a method would be, as binary protocols begin.
+            b"\0GET / HTTP/1.1\r\nHost: b.example\r\n\r\n",
+            b" \0GET / HTTP/1.1\r\nHost: b.example\r\n\r\n",
+            b"G\0ET / HTTP/1.1\r\nHost: b.example\r\n\r\n",
+            b"GET\0 / HTTP/1.1\r\nHost: b.example\r\n\r\n",
+            // A NUL in a line that is no request line whatever the NUL is.
+            b"set key\0 1\r\n",
+            // git's protocol, whose first packet ends in no line feed.
             b"0032git-upload-pack /project.git\0host=example.com\0",
-            b"GET /\0 HTTP/1.1\r\nHost: b.example\r\n\r\n",
+            b"003fgit-receive-pack /a/b.git\0host=git.example:9418\0\0version=2\0",
+            b"0032git-upload-pack /project.git\0host=example.com\0 HTTP/1.1\r\n\r\n",
         ] {
             assert_eq!(read(bytes), Reading::Other, "{}", bytes.escape_ascii());
             assert!(
@@ -1450,6 +1520,20 @@ mod tests {
             b"GET /\x01",
             b"GET / HTTP/1.1\r",
             b"GET / HTTP/1.1\rHost: b.example",
+            // A NUL past the method decides nothing.
+            b"GET /\0",
+            b"GET \0",
+            b"GET /\0 HTTP/1.1",
+            b"GET / HTTP/1.1\rHost: b.example\r\r\0",
+            // Less than git's whole packet, or a packet that is not git's: its
+            // count is not the packet's, its service is not git's, it names no
+            // path, or it ends in no NUL.
+            b"0032git-upload-pack /project.git\0host=example.com",
+            b"0034git-upload-pack /project.git\0host=example.com\0",
+            b"0031git-upload-pack /project.git\0host=example.com\0",
+            b"0032git-upload-park /project.git\0host=example.com\0",
+            b"0032git-upload-pack project.git/\0host=example.com\0",
+            b"+032git-upload-pack /project.git\0host=example.com\0",
         ] {
             assert_eq!(read(bytes), Reading::Incomplete, "{}", bytes.escape_ascii());
         }

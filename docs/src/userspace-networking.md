@@ -456,9 +456,11 @@ guest sent:
 - **HTTP/1**: the `Host` header, and the host of an absolute or a `CONNECT`
   target.
 - **Anything else** is carried as it stands. Its address was admitted when the
-  guest connected. SSH to a Git host is the common case. Whether bytes are an
-  HTTP request is judged as the most lenient server judges it, so bytes some
-  server reads as one are never carried unread.
+  guest connected. SSH to a Git host is the common case, and Git's own protocol
+  is another. Whether bytes that open with a method are an HTTP request is
+  judged as the most lenient server judges it, so those some server reads as one
+  are never carried unread. A protocol that opens with a word and a space, as a
+  method would be, is held until it sends a line feed.
 
 The server is held to the rules on the flow's port:
 
