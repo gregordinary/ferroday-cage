@@ -76,8 +76,9 @@ use rustix::fs::FileType;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
+use super::archive::MAX_INDEX_BYTES;
 use super::error::DebianError;
-use super::{MAX_INDEX_BYTES, arch, deb, release, version};
+use super::{arch, deb, release, version};
 use crate::ErrorChain;
 use crate::provision::coordinate::Nesting;
 use crate::provision::digest::{self, Algorithm, Digest};

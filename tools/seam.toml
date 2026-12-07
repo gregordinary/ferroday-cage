@@ -483,7 +483,7 @@ why = "Declares an enum with its roster: Debian's `Priority` and Alpine's `Scrip
 
 [[reach]]
 item = "scratch::Scratch"
-tests = 23
+tests = 24
 cost = "test"
 why = "A scratch directory that removes itself."
 
