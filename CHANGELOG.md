@@ -1518,6 +1518,10 @@ consumer upgrading can skip it.
 - `CopyIn` copies a source as deep as it descends, 128 levels, on a thread with
   little stack. It needed several kibibytes of stack a level, and a thread of
   musl's default 128 KiB overflowed.
+- `fcage --serve` exits when its session fails before serving: where a
+  publication or the `serving` event has no reader, where the sandbox cannot be
+  released, or where its socket cannot listen. It waited for ever there, with
+  the signals that end a session blocked.
 
 ### Internal
 

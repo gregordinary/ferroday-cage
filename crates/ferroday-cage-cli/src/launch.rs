@@ -549,7 +549,9 @@ impl Launch {
         };
         // The session's own reports, a refused connection among them, go
         // through the run's reports thread as the forwards' do, so the session
-        // never waits on their reader.
+        // never waits on their reader. That thread finishes only once every
+        // reporter of it is gone, so each way out before the session runs
+        // drops this one before what runs beside the sandbox stops.
         let reporter = beside
             .start_forwards_and_reports(&pending, forwards, shown)
             .and_then(|()| beside.reporter());
@@ -570,6 +572,7 @@ impl Launch {
                 .is_err()
             {
                 drop(pending);
+                drop(reporter);
                 let _ = beside.stop();
                 return Failure::ReaderGone.report();
             }
@@ -577,6 +580,7 @@ impl Launch {
         let mut sandbox = match pending.proceed() {
             Ok(sandbox) => sandbox,
             Err(error) => {
+                drop(reporter);
                 let _ = beside.stop();
                 return Failure::from(error).report();
             }
@@ -586,6 +590,7 @@ impl Launch {
             Err(error) => {
                 let _ = sandbox.kill();
                 let _ = sandbox.wait();
+                drop(reporter);
                 let _ = beside.stop();
                 return fail(format_args!(
                     "listening on {}: {}",
@@ -601,6 +606,7 @@ impl Launch {
             drop(listener);
             let _ = sandbox.kill();
             let _ = sandbox.wait();
+            drop(reporter);
             let _ = beside.stop();
             return Failure::ReaderGone.report();
         }

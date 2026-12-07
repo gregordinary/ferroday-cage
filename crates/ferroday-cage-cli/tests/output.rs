@@ -9,6 +9,7 @@
 
 mod common;
 
+use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -122,6 +123,40 @@ fn a_line_before_the_launch_with_no_reader_stops_the_launch() {
         !marks.join("ran").exists(),
         "the command ran with nobody reading the port it was published on",
     );
+}
+
+#[test]
+fn a_session_whose_publication_has_no_reader_never_serves() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    // A session says the port the kernel chose before it serves, as a launch
+    // says it before its command is released. With nobody to read it the
+    // session stops there, and its socket goes with it.
+    let directory = common::scratch_dir("fcage-output-session");
+    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700))
+        .expect("the scratch directory's mode is set");
+    let socket = directory.join("s.sock");
+    let output = fcage(
+        &[
+            "--serve",
+            socket.to_str().expect("a UTF-8 scratch path"),
+            "--rootfs",
+            rootfs.to_str().expect("a UTF-8 fixture path"),
+            "--netstack",
+            "--no-resolv-conf",
+            "--netstack-publish",
+            "0",
+            "8080",
+        ],
+        Stdio::piped(),
+        closed_pipe(),
+    );
+    assert_eq!(output.status.code(), Some(READER_GONE), "{output:?}");
+    assert!(!socket.exists(), "the socket is left behind");
 }
 
 #[test]
