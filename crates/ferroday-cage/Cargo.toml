@@ -266,10 +266,12 @@ test = true
 # portage's own ids exist inside. It provisions the root through the Gentoo
 # provisioner -- or from a tarball already on the host, through the tarball one
 # `gentoo` implies -- and establishes the map through the subid delegate, so it
-# builds only when both features are enabled.
+# builds only when both features are enabled. Its tests hold the command lines
+# it documents to its parser, and `test` runs them.
 [[example]]
 name = "ebuild-sandbox"
 required-features = ["gentoo", "subid"]
+test = true
 
 # A worked consumer: a Gentoo binary-package sandbox that provisions a stage3
 # and installs prebuilt packages into it from the archive's binhost, then runs a

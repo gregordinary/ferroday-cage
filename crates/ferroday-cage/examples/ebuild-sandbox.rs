@@ -442,3 +442,181 @@ fn report_build_error(error: &Error) {
         other => eprintln!("ebuild-sandbox: {}", ErrorChain::new(other)),
     }
 }
+
+/// The command lines this file and the guide document, held to the parser.
+///
+/// A build needs a stage3 the archive supplies and a portage tree of the
+/// reader's own, which a test does not reach, so these go as far as the
+/// configuration a command line parses to.
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// Parses `line` as a run invocation.
+    fn parse_run(line: &[&str]) -> Config {
+        match parse(line.iter().map(OsString::from)) {
+            Ok(Invocation::Run(config)) => *config,
+            Ok(_) => panic!("{line:?} is a run invocation"),
+            Err(message) => panic!("{line:?}: {message}"),
+        }
+    }
+
+    /// What `line` is refused with.
+    fn refusal(line: &[&str]) -> String {
+        match parse(line.iter().map(OsString::from)) {
+            Err(message) => message,
+            Ok(_) => panic!("{line:?} parses"),
+        }
+    }
+
+    #[test]
+    fn the_documented_invocations_parse() {
+        let config = parse_run(&[
+            "--variant",
+            "amd64-openrc",
+            "--rootfs",
+            "./gentoo",
+            "--repo",
+            "/var/db/repos/gentoo",
+            "--distfiles",
+            "./distfiles",
+            "app-misc/hello",
+        ]);
+        assert_eq!(config.variant.as_deref(), Some("amd64-openrc"));
+        assert_eq!(config.architecture, DEFAULT_ARCHITECTURE);
+        assert_eq!(config.stage3, None);
+        assert_eq!(config.stage3_cache, None);
+        assert_eq!(config.rootfs, Path::new("./gentoo"));
+        assert_eq!(config.repo.as_deref(), Some(Path::new(REPO_DEST)));
+        assert_eq!(config.distfiles.as_deref(), Some(Path::new("./distfiles")));
+        assert_eq!(config.binpkgs, None);
+        assert!(config.env.is_empty());
+        assert!(!config.offline, "emerge fetches over the host's network");
+        let Task::Emerge(packages) = &config.task else {
+            panic!("a package atom is what emerge is run over");
+        };
+        assert_eq!(packages, &["app-misc/hello"]);
+
+        // The guide's, which keeps the downloaded stage3.
+        let config = parse_run(&[
+            "--variant",
+            "amd64-openrc",
+            "--rootfs",
+            "./gentoo-root",
+            "--stage3-cache",
+            "./stage3-cache",
+            "--repo",
+            "./gentoo",
+            "--distfiles",
+            "./distfiles",
+            "app-misc/hello",
+        ]);
+        assert_eq!(config.rootfs, Path::new("./gentoo-root"));
+        assert_eq!(
+            config.stage3_cache.as_deref(),
+            Some(Path::new("./stage3-cache"))
+        );
+        assert_eq!(config.repo.as_deref(), Some(Path::new("./gentoo")));
+        assert!(matches!(config.task, Task::Emerge(_)));
+
+        // A shell in the same posture, over a root already provisioned.
+        let config = parse_run(&[
+            "--rootfs",
+            "./gentoo-root",
+            "--repo",
+            "./gentoo",
+            "--",
+            "/bin/bash",
+        ]);
+        assert_eq!(config.variant, None);
+        let Task::Command(command) = &config.task else {
+            panic!("a command after -- is what runs");
+        };
+        assert_eq!(command, &["/bin/bash"]);
+    }
+
+    #[test]
+    fn the_options_the_usage_lists_parse() {
+        let config = parse_run(&[
+            "--arch=arm64",
+            "--stage3",
+            "./stage3.tar.xz",
+            "--rootfs=/r",
+            "--binpkgs",
+            "/b",
+            "--env",
+            "FEATURES",
+            "-sandbox buildpkg",
+            "--env",
+            "MAKEOPTS",
+            "-j4",
+            "--offline",
+            "app-misc/hello",
+            "sys-apps/sed",
+            "--pretend",
+        ]);
+        assert_eq!(config.architecture, "arm64");
+        assert_eq!(config.stage3.as_deref(), Some(Path::new("./stage3.tar.xz")));
+        assert_eq!(config.rootfs, Path::new("/r"));
+        assert_eq!(config.binpkgs.as_deref(), Some(Path::new("/b")));
+        // A variable's value is whatever follows its name, a leading `-` included.
+        assert_eq!(
+            config.env,
+            [
+                (
+                    OsString::from("FEATURES"),
+                    OsString::from("-sandbox buildpkg")
+                ),
+                (OsString::from("MAKEOPTS"), OsString::from("-j4")),
+            ]
+        );
+        assert!(config.offline);
+        // The first package atom ends the options: what follows is emerge's.
+        let Task::Emerge(packages) = &config.task else {
+            panic!("a package atom is what emerge is run over");
+        };
+        assert_eq!(packages, &["app-misc/hello", "sys-apps/sed", "--pretend"]);
+
+        for line in [&["--help"][..], &["-h"], &["--rootfs", "/r", "--help"]] {
+            assert!(
+                matches!(parse(line.iter().map(OsString::from)), Ok(Invocation::Help)),
+                "{line:?}"
+            );
+        }
+        for line in [&["--version"][..], &["-V"]] {
+            assert!(
+                matches!(
+                    parse(line.iter().map(OsString::from)),
+                    Ok(Invocation::Version)
+                ),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_line_the_example_cannot_run_is_a_usage_error() {
+        for (line, said) in [
+            (&[][..], "--rootfs DIR is required"),
+            (&["app-misc/hello"], "--rootfs DIR is required"),
+            (&["--rootfs"], "--rootfs requires a value"),
+            (
+                &["--rootfs", "/r"],
+                "a package atom or a command after -- is required",
+            ),
+            (&["--rootfs", "/r", "--"], "-- requires a command"),
+            (
+                &["--rootfs", "/r", "--no-such-flag", "app-misc/hello"],
+                "unrecognized option --no-such-flag",
+            ),
+            (
+                &["--rootfs", "/r", "--env", "FEATURES"],
+                "--env requires a name and a value",
+            ),
+        ] {
+            assert_eq!(refusal(line), said, "{line:?}");
+        }
+    }
+}
