@@ -585,7 +585,9 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
 ///
 /// Two boundaries leave routes open. A network namespace governs the address
 /// families that route through it, and the launch leaves the sandbox only its
-/// loopback. Landlock's network rights govern TCP sockets alone. Three routes
+/// loopback. Bluetooth and NFC route through none, and the kernel refuses a
+/// socket of either in any namespace but the initial one, with the answer a
+/// filter would give. Landlock's network rights govern TCP sockets alone. Three routes
 /// pass by one or both:
 ///
 /// - **vsock**, past a namespace. An `AF_VSOCK` socket reaches the

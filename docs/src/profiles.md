@@ -306,8 +306,11 @@ is built rather than when the profile is parsed, alongside every other
 configuration error.
 
 A limit is safe in an untrusted profile and `RestrictedProfile` permits it: it
-is set on the command process, and an unprivileged `setrlimit` can only lower a
-hard limit or move a soft one within the hard limit the caller already had.
+is set on the command process, and can only lower a hard limit or move a soft
+one within the hard limit the caller already had. Raising a hard limit takes
+`CAP_SYS_RESOURCE` in the initial user namespace, which a process inside the
+sandbox's does not hold, whoever launched it, so a profile that asks for it
+fails the launch.
 
 A `[cgroup]` table places each launch in a cgroup of its own and holds the whole
 process tree to its limits, as the [hardening

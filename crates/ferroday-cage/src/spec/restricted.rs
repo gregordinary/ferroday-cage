@@ -253,10 +253,13 @@ impl CageBuilder {
             // host id the single-identity map did not already, and the command
             // it presents is less privileged inside, not more.
             present_as: _,
-            // A limit reaches nothing: it is set on the command process, and an
-            // unprivileged `setrlimit` can only lower a hard limit or move a
-            // soft one within the hard limit the caller already had. The worst
-            // a profile can do with one is constrain its own command.
+            // A limit reaches nothing: it is set on the command process, and
+            // can only lower a hard limit or move a soft one within the hard
+            // limit the caller already had. Raising one takes
+            // `CAP_SYS_RESOURCE` in the initial user namespace, and the process
+            // that sets it has entered the sandbox's, which leaves a caller
+            // that is root on the host without it too. The worst a profile can
+            // do with one is constrain its own command.
             rlimits: _,
             // Code, never part of a profile: `serde(skip)` keeps it unset here.
             id_mapper: _,

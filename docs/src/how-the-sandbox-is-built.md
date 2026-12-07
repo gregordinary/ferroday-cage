@@ -265,6 +265,9 @@ enters none.
 Under `Network::Isolated` and `Network::None`, the sandbox has a network
 namespace of its own. The namespace governs every address family that routes
 through it, and vsock does not pass through a network namespace at all.
+Bluetooth and NFC are not divided among namespaces either, and the kernel
+answers `EAFNOSUPPORT` to a socket of either in any but the host's, so the
+filter has nothing to refuse there.
 
 A [Landlock network grant](hardening.md#landlock-network-rules), under any
 network and in a [restriction](restriction-fallback.md), holds the command to

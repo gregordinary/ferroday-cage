@@ -161,6 +161,24 @@ fn probe_native() {
     println!("probe done");
 }
 
+/// Reports whether the command can create a socket of the families no network
+/// namespace divides and no filter refuses: an L2CAP Bluetooth one, and a raw
+/// NFC one.
+// `allow` rather than `expect`, as for `probe_native`.
+#[test]
+#[allow(clippy::useless_conversion)]
+fn probe_undivided_families() {
+    if !probing() {
+        return;
+    }
+    for (route, domain) in [("bluetooth", libc::AF_BLUETOOTH), ("nfc", libc::AF_NFC)] {
+        // SAFETY: socket takes three integers and touches no memory of ours.
+        let fd = unsafe { libc::socket(domain, libc::SOCK_SEQPACKET, 0) };
+        report(route, fd.into());
+    }
+    println!("probe done");
+}
+
 /// Reports whether the command can create a socket of each kind a network
 /// grant leaves to the network filter, and connect a TCP socket and a
 /// Multipath TCP one to the port [`PORT`] names.
@@ -491,6 +509,35 @@ fn an_isolated_network_refuses_vsock_and_io_uring() {
             "this host's kernel has no io_uring, so the io_uring check cannot tell \
              the filter from the kernel",
         );
+    }
+}
+
+#[test]
+fn the_kernel_refuses_bluetooth_and_nfc_in_a_network_namespace() {
+    if !host_runs_the_filter() {
+        return;
+    }
+    let host = probe(Network::Host, "probe_undivided_families").0;
+    let host = host.expect("the host-network probe reports");
+    for network in [Network::Isolated, Network::None] {
+        let filtered = probe(network, "probe_undivided_families").0;
+        let filtered = filtered.expect("the filtered probe reports");
+        for route in ["bluetooth", "nfc"] {
+            assert_eq!(
+                outcome(&filtered, route),
+                Err(libc::EAFNOSUPPORT),
+                "{route}, {network:?}"
+            );
+        }
+    }
+    // A kernel without the family gives the same answer anywhere.
+    for route in ["bluetooth", "nfc"] {
+        if outcome(&host, route).is_err() {
+            common::require::premise_unmet(format!(
+                "this host has no {route} socket to refuse ({:?})",
+                outcome(&host, route)
+            ));
+        }
     }
 }
 

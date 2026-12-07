@@ -1391,6 +1391,10 @@ consumer upgrading can skip it.
   out of time on the pass that gives it up, rather than on the one after.
 - A session's connection holds no more of a message than the eight mebibytes
   the longest may be, where it held up to 64 KiB past it.
+- The guide states that the kernel refuses a Bluetooth and an NFC socket in any
+  network namespace but the host's, which a test measures, and that no caller's
+  profile raises a hard resource limit, the command's being set inside the
+  sandbox's user namespace.
 
 ## [0.6.0] - 2026-11-13
 

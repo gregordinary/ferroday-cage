@@ -23,7 +23,8 @@
 ///
 /// Each answer is the one a kernel without the facility gives, so a program
 /// that probes for one reads it as absent. Every other address family is the
-/// namespace's to govern. A seccomp policy of the hardening layer is installed
+/// namespace's to govern, or, as Bluetooth and NFC are, one the kernel refuses
+/// in any network namespace but the host's. A seccomp policy of the hardening layer is installed
 /// after the filter. Where both refuse a syscall with an errno, the command
 /// sees the policy's. [`ResolvedInputs::network_filter`](crate::ResolvedInputs::network_filter)
 /// records the refusals.
