@@ -391,6 +391,46 @@ mod tests {
     }
 
     #[test]
+    fn seccomp_rule_reads_each_comparison_by_its_name() {
+        for (op, compare) in [
+            ("eq", SeccompCompare::Eq),
+            ("ne", SeccompCompare::Ne),
+            ("ge", SeccompCompare::Ge),
+            ("gt", SeccompCompare::Gt),
+            ("le", SeccompCompare::Le),
+            ("lt", SeccompCompare::Lt),
+        ] {
+            let (_, conditions) = parse_seccomp_rule(
+                "--seccomp-allow-rule",
+                &format!("ioctl arg=1 len=qword op={op} value=7"),
+            )
+            .unwrap();
+            assert_eq!(
+                conditions,
+                vec![SeccompArg::new(1, SeccompArgLen::Qword, compare, 7)],
+                "{op}"
+            );
+        }
+        let refused = |rule: &str| parse_seccomp_rule("--seccomp-deny-rule", rule).unwrap_err();
+        assert_eq!(
+            refused("ioctl arg=1 len=Dword op=eq value=1"),
+            "--seccomp-deny-rule: len must be dword or qword, not \"Dword\""
+        );
+        assert_eq!(
+            refused("ioctl arg=1 len=dword op=EQ value=1"),
+            "--seccomp-deny-rule: op must be eq, ne, ge, gt, le, lt, or masked-eq, not \"EQ\""
+        );
+        assert_eq!(
+            refused("clone arg=0 len=qword op=masked-eq value=0"),
+            "--seccomp-deny-rule: op=masked-eq needs mask="
+        );
+        assert_eq!(
+            refused("ioctl arg=1 len=dword op=ne value=1 mask=3"),
+            "--seccomp-deny-rule: mask= is only valid with op=masked-eq"
+        );
+    }
+
+    #[test]
     fn seccomp_rule_rejects_malformed_conditions() {
         let cases = [
             ("ioctl arg=1 op=eq value=1", "len"),     // missing width
