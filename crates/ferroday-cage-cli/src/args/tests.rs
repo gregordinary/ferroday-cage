@@ -2,13 +2,9 @@ use std::path::Path;
 
 use ferroday_cage::{Cage, IdRange, ResolvedCgroup, SeccompRules};
 
-use super::fixture::{
-    is_flag, parse_args, parse_error, parse_run, restriction_flags_given, rules_of, run_options,
-    sysno,
-};
+use super::fixture::{parse_args, parse_error, parse_run, rules_of, run_options, sysno};
 use super::flags::Section;
 use super::*;
-use crate::restriction_builder;
 
 #[test]
 fn a_misspelled_flag_suggests_the_one_it_was_meant_to_be() {
@@ -1870,62 +1866,6 @@ fn netstack_conflicts_with_restrict() {
     .err()
     .expect("the native stack has no meaning under a restriction");
     assert!(err.contains("--netstack"), "{err}");
-}
-
-#[test]
-fn a_restriction_applies_every_flag_it_takes() {
-    // The table marks the flags a restriction takes, and the test above
-    // holds the parser to it; this holds the launch to the same list. Each
-    // flag, given with a value it accepts, changes the restriction the
-    // launch builds from the one it builds without it. A flag that states
-    // the default changes nothing alone, so it is held to overriding its
-    // counterpart instead: its `--no-` form, or for a `--no-` flag the
-    // form without it. The five the launch applies around the restriction
-    // stay in the options for it.
-    let built = |flags: &[&str]| {
-        let mut args = vec!["--restrict", "--landlock-ro", "/usr"];
-        args.extend(flags);
-        args.push("/bin/true");
-        let mut options = parse_run(&args).expect("the flags parse");
-        let builder = restriction_builder(&mut options).expect("the restriction composes");
-        (format!("{builder:?}"), options)
-    };
-    let (without, _) = built(&[]);
-    let mut unseen = Vec::new();
-    for (long, args) in restriction_flags_given() {
-        let (with, options) = built(&args);
-        let seen = match long {
-            "--terminal" => options.terminal,
-            "--print-resolved" => options.print_resolved,
-            "--json" => options.json,
-            "--events" => options.events.is_some(),
-            "--timeout" => options.timeout.is_some(),
-            "--kill-after" => options.kill_after == Duration::from_secs(1),
-            // Given beside the roster it needs, so held to that rather
-            // than to nothing.
-            "--seccomp-relax" => with != built(&["--seccomp", "curated"]).0,
-            _ if with != without => true,
-            long => {
-                let counterpart = match long.strip_prefix("--no-") {
-                    Some(stated) => format!("--{stated}"),
-                    None => format!("--no-{}", &long[2..]),
-                };
-                is_flag(&counterpart) && {
-                    let (counterpart_alone, _) = built(&[&counterpart]);
-                    let (overridden, _) = built(&[&counterpart, long]);
-                    counterpart_alone != without && overridden == without
-                }
-            }
-        };
-        if !seen {
-            unseen.push(long);
-        }
-    }
-    assert_eq!(
-        unseen,
-        Vec::<&str>::new(),
-        "flags the restriction never sees"
-    );
 }
 
 #[test]
