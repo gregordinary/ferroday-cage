@@ -15,9 +15,11 @@
 
 mod apply;
 mod fork;
+mod protect;
 mod read;
 
-pub use apply::{Apply, ApplyRefusal, ApplyRefusalReason, ApplyReport, Protected};
+pub use apply::{Apply, ApplyRefusal, ApplyRefusalReason, ApplyReport};
+pub use protect::Protected;
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
