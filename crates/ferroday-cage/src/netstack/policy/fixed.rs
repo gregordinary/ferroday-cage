@@ -478,6 +478,54 @@ mod tests {
     }
 
     #[test]
+    fn a_special_destination_in_the_guests_own_subnet_is_refused_for_its_block() {
+        // A configured IPv6 subnet may cover a block refused for a reason of
+        // its own: an instance service, the IPv4-mapped addresses, or NAT64's
+        // prefix. The block's reason is the one given, and an address of the
+        // subnet no block refuses is the guest network's.
+        for (network, dst, why, beside) in [
+            (
+                "fd20:ce::",
+                "fd20:ce::254",
+                FlowRefusal::InstanceServices {
+                    cloud: "Google Cloud",
+                },
+                Some("fd20:ce::7"),
+            ),
+            (
+                "::ffff:0:0",
+                "::ffff:203.0.113.9",
+                FlowRefusal::EmbeddedIpv4,
+                None,
+            ),
+            (
+                "64:ff9b::",
+                "64:ff9b::127.0.0.1",
+                FlowRefusal::Loopback,
+                Some("64:ff9b::203.0.113.9"),
+            ),
+        ] {
+            let plan = NetStack::builder()
+                .ipv6_cidr(network.parse().unwrap(), 96)
+                .build()
+                .expect("an ordinary unicast network")
+                .plan;
+            assert_eq!(
+                refusal(Transport::Tcp, v6(dst, 80), &plan),
+                Some(why),
+                "{dst} in {network}/96"
+            );
+            if let Some(beside) = beside {
+                assert_eq!(
+                    refusal(Transport::Tcp, v6(beside, 80), &plan),
+                    Some(FlowRefusal::GuestNetwork),
+                    "{beside} in {network}/96"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_gateway_is_refused_by_default_and_maps_with_host_loopback() {
         let closed = plan(false);
         assert_eq!(
