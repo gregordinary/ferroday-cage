@@ -675,3 +675,205 @@ fn name_syscall(number: i64) -> Result<String, String> {
         .map(|sysno| sysno.name().to_string())
         .ok_or_else(|| format!("syscall number {number} has no name on this architecture"))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::CageBuilder;
+
+    #[test]
+    fn the_documented_hardening_table_parses_and_round_trips() {
+        // The example the profile adapter's documentation shows, with the keys
+        // a sandbox needs around it.
+        let profile = r#"
+rootfs = "/srv/rootfs"
+command = "/bin/sh"
+
+[hardening]
+drop-caps = true
+landlock-scope = ["signal"]
+
+[hardening.seccomp]
+allow = ["execve", "read", "write", "exit_group"]
+errno = { clone3 = "ENOSYS" }
+
+[[hardening.seccomp.allow-rule]]
+syscall = "ioctl"
+[[hardening.seccomp.allow-rule.arg]]
+index = 1
+len = "dword"
+op = "eq"
+value = 21523
+"#;
+        let builder: CageBuilder = toml::from_str(profile).expect("the example parses");
+        let written = toml::to_string(&builder).expect("the profile serializes");
+        assert!(
+            written.contains("landlock-scope = [\"signal\"]"),
+            "{written}"
+        );
+        assert!(written.contains("clone3 = \"ENOSYS\""), "{written}");
+        let reread: CageBuilder = toml::from_str(&written).expect("it reads back");
+        assert_eq!(toml::to_string(&reread).unwrap(), written);
+    }
+
+    /// An errno with no name, such as 200, is refused where a profile is
+    /// written: a profile names an errno, and could not read a number back.
+    #[test]
+    fn an_errno_with_no_name_is_refused_in_a_written_profile() {
+        use crate::{SeccompPolicy, SeccompRules};
+
+        let clone3 = SeccompRules::syscall("clone3").expect("clone3 has a number");
+        let builder = crate::Cage::builder()
+            .rootfs("/srv/rootfs")
+            .command("/bin/sh")
+            .seccomp(SeccompPolicy::Rules(
+                SeccompRules::curated().errno_for(clone3, 200),
+            ));
+        let err = toml::to_string(&builder).expect_err("errno 200 has no name");
+        assert!(
+            err.to_string()
+                .contains("errno 200 has no name a profile can spell"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn an_errno_table_alone_is_a_denylist() {
+        let profile = r#"
+rootfs = "/srv/rootfs"
+command = "/bin/sh"
+
+[hardening.seccomp]
+errno = { clone3 = "enosys" }
+"#;
+        let builder: CageBuilder = toml::from_str(profile).expect("an errno alone parses");
+        let written = toml::to_string(&builder).unwrap();
+        assert!(written.contains("clone3 = \"ENOSYS\""), "{written}");
+        assert!(!written.contains("allow"), "{written}");
+    }
+
+    /// The seccomp policy a profile's `[hardening.seccomp]` value reads as, and
+    /// the profile it writes back.
+    #[cfg(target_pointer_width = "64")]
+    fn seccomp_round_trip(value: &str) -> (crate::SeccompPolicy, String) {
+        let profile =
+            format!("rootfs = \"/r\"\ncommand = \"/c\"\n[hardening]\nseccomp = {value}\n");
+        let builder: CageBuilder = toml::from_str(&profile).expect("the profile parses");
+        let written = toml::to_string(&builder).expect("the profile serializes");
+        let policy = builder.get_seccomp().expect("a policy").clone();
+        (policy, written)
+    }
+
+    // Names its syscalls by libc's numbers, the `i64` a rule takes on a 64-bit
+    // target alone.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn the_curated_roster_reads_and_writes_by_name() {
+        use crate::{SeccompPolicy, SeccompRules};
+
+        // The string, and the table naming the roster and nothing else, are
+        // the plain roster, which writes back as the string.
+        for value in ["\"curated\"", "{ curated = true }"] {
+            let (policy, written) = seccomp_round_trip(value);
+            let SeccompPolicy::Rules(rules) = policy else {
+                panic!("the curated roster is a rule set");
+            };
+            assert_eq!(
+                format!("{rules:?}"),
+                format!("{:?}", SeccompRules::curated())
+            );
+            assert!(written.contains("seccomp = \"curated\""), "{written}");
+        }
+
+        // An extended roster writes the table, naming the roster rather than
+        // listing it, so a later release's additions reach the profile.
+        let (policy, written) = seccomp_round_trip(
+            "{ curated = true, deny = [\"sethostname\"], errno = { io_uring_setup = \"ENOSYS\" } }",
+        );
+        assert_eq!(
+            format!("{policy:?}"),
+            format!(
+                "{:?}",
+                SeccompPolicy::Rules(
+                    SeccompRules::curated()
+                        .rule(libc::SYS_sethostname, [])
+                        .errno_for(libc::SYS_io_uring_setup, libc::ENOSYS as u16)
+                )
+            )
+        );
+        assert!(written.contains("curated = true"), "{written}");
+        assert!(written.contains("deny = [\"sethostname\"]"), "{written}");
+        assert!(
+            !written.contains("mount"),
+            "the roster was listed out: {written}"
+        );
+        let reread: CageBuilder = toml::from_str(&written).expect("it reads back");
+        assert_eq!(toml::to_string(&reread).unwrap(), written);
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn a_relaxed_roster_reads_and_writes_by_name() {
+        use crate::{SeccompPolicy, SeccompRules};
+
+        let (policy, written) =
+            seccomp_round_trip("{ curated = true, relax = [\"unshare\", \"ptrace\"] }");
+        assert_eq!(
+            format!("{policy:?}"),
+            format!(
+                "{:?}",
+                SeccompPolicy::Rules(
+                    SeccompRules::curated()
+                        .relax(libc::SYS_ptrace)
+                        .relax(libc::SYS_unshare)
+                )
+            )
+        );
+        assert!(written.contains("curated = true"), "{written}");
+        assert!(written.contains("relax = ["), "{written}");
+        let reread: CageBuilder = toml::from_str(&written).expect("it reads back");
+        assert_eq!(toml::to_string(&reread).unwrap(), written);
+        // A relaxation is the roster's, so a table without it is refused.
+        let profile = "rootfs = \"/r\"\ncommand = \"/c\"\n[hardening.seccomp]\n\
+                       deny = [\"ptrace\"]\nrelax = [\"ptrace\"]\n";
+        let err = toml::from_str::<CageBuilder>(profile).unwrap_err();
+        assert!(err.to_string().contains("curated roster"), "{err}");
+    }
+
+    #[test]
+    fn the_curated_roster_is_a_deny_side_only() {
+        use crate::{SeccompAction, SeccompPolicy, SeccompRules};
+
+        let profile = "rootfs = \"/r\"\ncommand = \"/c\"\n[hardening.seccomp]\n\
+                       curated = true\nallow = [\"read\"]\n";
+        let err = toml::from_str::<CageBuilder>(profile).unwrap_err();
+        assert!(err.to_string().contains("curated roster"), "{err}");
+
+        // Rules that start from the roster and change its actions have no
+        // table to say so, and are refused rather than written as a plain list.
+        for rules in [
+            SeccompRules::curated().listed_action(SeccompAction::KillProcess),
+            SeccompRules::curated()
+                .default_action(SeccompAction::Errno(1))
+                .listed_action(SeccompAction::Allow),
+        ] {
+            let builder = CageBuilder::default()
+                .rootfs("/r")
+                .seccomp(SeccompPolicy::Rules(rules));
+            assert!(toml::to_string(&builder).is_err());
+        }
+    }
+
+    #[test]
+    fn an_unknown_errno_or_scope_is_refused() {
+        // A profile names an errno and does not number one, so no table can
+        // spell zero or a number past the range a failed syscall reports.
+        for profile in [
+            "rootfs = \"/r\"\ncommand = \"/c\"\n[hardening.seccomp]\nerrno = { clone3 = \"ENOPE\" }\n",
+            "rootfs = \"/r\"\ncommand = \"/c\"\n[hardening.seccomp]\nerrno = { clone3 = \"0\" }\n",
+            "rootfs = \"/r\"\ncommand = \"/c\"\n[hardening.seccomp]\nerrno = { getpid = \"4096\" }\n",
+            "rootfs = \"/r\"\ncommand = \"/c\"\n[hardening]\nlandlock-scope = [\"signals\"]\n",
+        ] {
+            assert!(toml::from_str::<CageBuilder>(profile).is_err(), "{profile}");
+        }
+    }
+}
