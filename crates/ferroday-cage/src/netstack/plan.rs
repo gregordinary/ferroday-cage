@@ -7,7 +7,8 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use smoltcp::wire::{IpAddress, IpEndpoint};
 
-use super::{nameserver, policy};
+use super::error::NetStackError;
+use super::{nameserver, policy, prefix};
 
 /// The guest interface's MAC address: locally administered and stable, so
 /// the guest side of every exchange is deterministic.
@@ -17,29 +18,29 @@ pub(super) const GUEST_MAC: [u8; 6] = [0x02, 0xfc, 0x0d, 0x00, 0x00, 0x0f];
 pub(super) const GATEWAY_MAC: [u8; 6] = [0x02, 0xfc, 0x0d, 0x00, 0x00, 0x02];
 
 /// The host part of the guest's IPv4 address within the configured network.
-pub(super) const GUEST_HOST_V4: u32 = 15;
+const GUEST_HOST_V4: u32 = 15;
 /// The host part of the gateway's IPv4 address. The stack's interface owns
 /// this address; the guest's default route points at it.
-pub(super) const GATEWAY_HOST_V4: u32 = 2;
+const GATEWAY_HOST_V4: u32 = 2;
 /// The host part of the guest's IPv6 address (`::15`).
-pub(super) const GUEST_HOST_V6: u128 = 0x15;
+const GUEST_HOST_V6: u128 = 0x15;
 /// The host part of the gateway's IPv6 address (`::2`).
-pub(super) const GATEWAY_HOST_V6: u128 = 0x2;
+const GATEWAY_HOST_V6: u128 = 0x2;
 /// The host part of the nameserver's IPv4 address. The stack's interface owns
 /// this address where the stack serves the guest's DNS.
-pub(super) const NAMESERVER_HOST_V4: u32 = 3;
+const NAMESERVER_HOST_V4: u32 = 3;
 /// The host part of the nameserver's IPv6 address (`::3`).
-pub(super) const NAMESERVER_HOST_V6: u128 = 0x3;
+const NAMESERVER_HOST_V6: u128 = 0x3;
 
 /// The widest IPv4 prefix that leaves room for the address plan: the
 /// gateway at host 2 and the guest at host 15, below the broadcast address.
-pub(super) const MAX_PREFIX_V4: u8 = 27;
+const MAX_PREFIX_V4: u8 = 27;
 /// The widest IPv6 prefix that leaves the address plan a full final byte.
-pub(super) const MAX_PREFIX_V6: u8 = 120;
+const MAX_PREFIX_V6: u8 = 120;
 
 /// Written out as 27 and 120 in `NetStackBuilder::ipv4_cidr`'s and
-/// `ipv6_cidr`'s documentation and in the refusals `build` gives a prefix
-/// past them.
+/// `ipv6_cidr`'s documentation and in the refusals [`PlanV4::of`] and
+/// [`PlanV6::of`] give a prefix past them.
 const _: () = assert!(MAX_PREFIX_V4 == 27 && MAX_PREFIX_V6 == 120);
 
 /// The validated address and interface plan an attachment executes.
@@ -163,6 +164,43 @@ pub(super) struct PlanV4 {
     pub(super) prefix_len: u8,
 }
 
+impl PlanV4 {
+    /// The plan of the IPv4 network `network`, `prefix_len` bits long: the
+    /// guest, the gateway and the nameserver at their host parts in it.
+    ///
+    /// A prefix that leaves the plan no room, an address with bits set past
+    /// the prefix, and a network that is not an ordinary unicast range are
+    /// refused, as [`NetStackError::PrefixInvalid`].
+    pub(super) fn of(network: Ipv4Addr, prefix_len: u8) -> Result<PlanV4, NetStackError> {
+        let invalid = |reason| NetStackError::PrefixInvalid {
+            network: IpAddr::V4(network),
+            prefix_len,
+            reason,
+        };
+        if prefix_len == 0 || prefix_len > MAX_PREFIX_V4 {
+            return Err(invalid("the IPv4 prefix length must be between 1 and 27"));
+        }
+        let base = u32::from(network);
+        if !prefix::is_network(IpAddr::V4(network), prefix_len) {
+            return Err(invalid("the address has bits set past the prefix"));
+        }
+        if network.is_loopback()
+            || network.is_multicast()
+            || network.is_broadcast()
+            || network.is_link_local()
+            || network.octets()[0] == 0
+        {
+            return Err(invalid("the network must be an ordinary unicast range"));
+        }
+        Ok(PlanV4 {
+            guest: Ipv4Addr::from(base | GUEST_HOST_V4),
+            gateway: Ipv4Addr::from(base | GATEWAY_HOST_V4),
+            nameserver: Ipv4Addr::from(base | NAMESERVER_HOST_V4),
+            prefix_len,
+        })
+    }
+}
+
 /// The IPv6 half of the plan.
 #[derive(Debug, Clone)]
 pub(super) struct PlanV6 {
@@ -170,6 +208,34 @@ pub(super) struct PlanV6 {
     pub(super) gateway: Ipv6Addr,
     pub(super) nameserver: Ipv6Addr,
     pub(super) prefix_len: u8,
+}
+
+impl PlanV6 {
+    /// The plan of the IPv6 network `network`, `prefix_len` bits long, as
+    /// [`PlanV4::of`] makes an IPv4 one.
+    pub(super) fn of(network: Ipv6Addr, prefix_len: u8) -> Result<PlanV6, NetStackError> {
+        let invalid = |reason| NetStackError::PrefixInvalid {
+            network: IpAddr::V6(network),
+            prefix_len,
+            reason,
+        };
+        if prefix_len == 0 || prefix_len > MAX_PREFIX_V6 {
+            return Err(invalid("the IPv6 prefix length must be between 1 and 120"));
+        }
+        let base = u128::from(network);
+        if !prefix::is_network(IpAddr::V6(network), prefix_len) {
+            return Err(invalid("the address has bits set past the prefix"));
+        }
+        if base == 0 || network.is_multicast() || network.is_unicast_link_local() {
+            return Err(invalid("the network must be an ordinary unicast range"));
+        }
+        Ok(PlanV6 {
+            guest: Ipv6Addr::from(base | GUEST_HOST_V6),
+            gateway: Ipv6Addr::from(base | GATEWAY_HOST_V6),
+            nameserver: Ipv6Addr::from(base | NAMESERVER_HOST_V6),
+            prefix_len,
+        })
+    }
 }
 
 #[cfg(test)]

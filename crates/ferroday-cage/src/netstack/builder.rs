@@ -2,15 +2,12 @@
 //! checks [`build`](NetStackBuilder::build) holds them to before it writes the
 //! plan.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use super::error::NetStackError;
-use super::plan::{
-    GATEWAY_HOST_V4, GATEWAY_HOST_V6, GUEST_HOST_V4, GUEST_HOST_V6, HostLoopback, MAX_PREFIX_V4,
-    MAX_PREFIX_V6, NAMESERVER_HOST_V4, NAMESERVER_HOST_V6, Plan, PlanV4, PlanV6, Publication,
-};
+use super::plan::{HostLoopback, Plan, PlanV4, PlanV6, Publication};
 use super::policy::DestinationRule;
-use super::{NetStack, policy, prefix};
+use super::{NetStack, policy};
 
 /// The smallest usable MTU with IPv4 alone (RFC 791's reassembly minimum).
 const MIN_MTU_V4: u16 = 576;
@@ -461,62 +458,11 @@ impl NetStackBuilder {
         }
         let v4 = self
             .ipv4
-            .then(|| {
-                let (network, prefix_len) = self.ipv4_cidr;
-                let invalid = |reason| NetStackError::PrefixInvalid {
-                    network: IpAddr::V4(network),
-                    prefix_len,
-                    reason,
-                };
-                if prefix_len == 0 || prefix_len > MAX_PREFIX_V4 {
-                    return Err(invalid("the IPv4 prefix length must be between 1 and 27"));
-                }
-                let base = u32::from(network);
-                if !prefix::is_network(IpAddr::V4(network), prefix_len) {
-                    return Err(invalid("the address has bits set past the prefix"));
-                }
-                if network.is_loopback()
-                    || network.is_multicast()
-                    || network.is_broadcast()
-                    || network.is_link_local()
-                    || network.octets()[0] == 0
-                {
-                    return Err(invalid("the network must be an ordinary unicast range"));
-                }
-                Ok(PlanV4 {
-                    guest: Ipv4Addr::from(base | GUEST_HOST_V4),
-                    gateway: Ipv4Addr::from(base | GATEWAY_HOST_V4),
-                    nameserver: Ipv4Addr::from(base | NAMESERVER_HOST_V4),
-                    prefix_len,
-                })
-            })
+            .then(|| PlanV4::of(self.ipv4_cidr.0, self.ipv4_cidr.1))
             .transpose()?;
         let v6 = self
             .ipv6
-            .then(|| {
-                let (network, prefix_len) = self.ipv6_cidr;
-                let invalid = |reason| NetStackError::PrefixInvalid {
-                    network: IpAddr::V6(network),
-                    prefix_len,
-                    reason,
-                };
-                if prefix_len == 0 || prefix_len > MAX_PREFIX_V6 {
-                    return Err(invalid("the IPv6 prefix length must be between 1 and 120"));
-                }
-                let base = u128::from(network);
-                if !prefix::is_network(IpAddr::V6(network), prefix_len) {
-                    return Err(invalid("the address has bits set past the prefix"));
-                }
-                if base == 0 || network.is_multicast() || network.is_unicast_link_local() {
-                    return Err(invalid("the network must be an ordinary unicast range"));
-                }
-                Ok(PlanV6 {
-                    guest: Ipv6Addr::from(base | GUEST_HOST_V6),
-                    gateway: Ipv6Addr::from(base | GATEWAY_HOST_V6),
-                    nameserver: Ipv6Addr::from(base | NAMESERVER_HOST_V6),
-                    prefix_len,
-                })
-            })
+            .then(|| PlanV6::of(self.ipv6_cidr.0, self.ipv6_cidr.1))
             .transpose()?;
         let minimum = if self.ipv6 { MIN_MTU_V6 } else { MIN_MTU_V4 };
         if self.mtu < minimum {
