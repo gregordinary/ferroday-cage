@@ -15,8 +15,7 @@
 //! that the grandchild is the new PID namespace's first process. That process
 //! mounts a procfs as the launch's [`MountAction::Procfs`] step does: the same
 //! [`FRESH_PROCFS`], made through the same mount API calls. The children keep
-//! the post-fork discipline the launch stages keep (see
-//! [`child`](super::postfork::child)).
+//! the post-fork rule [`postfork`](super::postfork) states.
 //!
 //! [`MountAction::Procfs`]: super::MountAction::Procfs
 

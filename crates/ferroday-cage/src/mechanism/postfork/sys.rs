@@ -9,7 +9,7 @@
 //! `syscalls` conduit the crate already carries for `mount_setattr` and the
 //! seccomp install. Every function is inline assembly and a register move:
 //! none allocates, takes a lock, or touches a libc `errno` slot, so each is
-//! usable in the post-fork window [`child`](super::child) documents.
+//! usable under the post-fork rule [`postfork`](super) states.
 //!
 //! The kernel's signal constants and the layout of its `struct sigaction` are
 //! per architecture. The values below are the ones every architecture the

@@ -12,10 +12,10 @@
 //! The work happens on the forked, short-lived helper that
 //! [`mechanism::netns`](crate::mechanism::netns) runs in the sandbox's network
 //! namespace, which explains why a helper is needed. The helper's
-//! configuration therefore runs under the same constraints as the launch
-//! stages (see `mechanism::postfork::child`): everything it needs is
-//! marshaled before the fork, and it allocates nothing, takes no locks, and
-//! never panics.
+//! configuration therefore runs under the post-fork rule
+//! [`mechanism::postfork`](crate::mechanism::postfork) states: everything it
+//! needs is marshaled before the fork, and it allocates nothing, takes no
+//! locks, and never panics.
 //! Failures travel back as a step-and-errno record, and the parent turns them
 //! into typed errors.
 //!

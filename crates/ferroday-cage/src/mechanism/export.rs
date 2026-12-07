@@ -13,11 +13,11 @@
 //!
 //! The division of labor is deliberate. The child does only the privileged,
 //! must-be-in-map work — `statat`, `flistxattr`/`fgetxattr`, `readlinkat`, and
-//! reading file data — under the post-fork discipline this module enforces (no
-//! allocation, no locks, no panic, rustix syscalls only). Its memory is a stack
-//! frame per level of the tree and two arenas its caller allocates before the
-//! fork, which hold the names of the directories it is inside while it sorts
-//! them. It never assembles a path, tracks hardlinks, or formats a tar header:
+//! reading file data — under the post-fork rule [`postfork`](super::postfork)
+//! states (no allocation, no locks, no panic, rustix syscalls only). Its memory
+//! is a stack frame per level of the tree and two arenas its caller allocates
+//! before the fork, which hold the names of the directories it is inside while
+//! it sorts them. It never assembles a path, tracks hardlinks, or formats a tar header:
 //! those want a heap. It emits a flat stream of [frames](#frame-protocol)
 //! instead, and the parent — in ordinary `std` context, with an allocator —
 //! reassembles paths, coalesces hardlinks, and encodes the archive (see

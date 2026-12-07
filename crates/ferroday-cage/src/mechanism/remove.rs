@@ -12,9 +12,9 @@
 //! a single-identity map is worth re-entering: the ids are the caller's own
 //! either way, but a directory whose mode denies the search or write the
 //! deletion needs yields to them. No rootfs, no mounts, no `execve`: the
-//! child performs the deletion itself, in the post-fork discipline this
-//! module already enforces (no allocation, no locks, no panic, rustix
-//! syscalls only).
+//! child performs the deletion itself, under the post-fork rule
+//! [`postfork`](super::postfork) states (no allocation, no locks, no panic,
+//! rustix syscalls only).
 //!
 //! The deletion walks the tree with a few open descriptors and constant
 //! memory, and never climbs: entries are unlinked from a rescanning pass over

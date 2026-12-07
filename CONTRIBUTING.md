@@ -429,10 +429,11 @@ therefore replaces the crate page with that line's metadata.
   `clippy::undocumented_unsafe_blocks` enforces.
   Every consumer of the *library* is safe Rust, and nothing in its public API
   requires a caller to write `unsafe`.
-- **The post-fork stages must not allocate, lock, panic, or call libc.** They
-  run between `fork` and `exec` in a process copied from a possibly
-  multithreaded caller. Everything they need is marshaled by the caller
-  beforehand. The `mechanism` module documentation states the full rule.
+- **Code that runs after a fork must not allocate, lock, panic, or call
+  libc.** It runs in a process copied from a possibly multithreaded caller,
+  between the fork and the `execve` or exit that ends it. Everything it needs
+  is marshaled by the caller beforehand. The `mechanism::postfork`
+  documentation states the full rule.
 - **Errors are typed and name their subject.** A failure reports what failed and
   what it was operating on, rather than an opaque errno: the mount, the resource
   limit, the command path. An OS failure is carried as an `io::Error` and

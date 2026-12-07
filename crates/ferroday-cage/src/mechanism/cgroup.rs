@@ -7,8 +7,8 @@
 //! share, and both must lie inside its cgroup namespace. No file reports that,
 //! so whether a launch could join is a move to attempt. This forks a throwaway
 //! child of the caller, in the caller's cgroup as a launch stage is, that makes
-//! the same write and exits. The child keeps the post-fork discipline the
-//! launch stages keep (see [`child`](super::postfork::child)).
+//! the same write and exits. The child keeps the post-fork rule
+//! [`postfork`](super::postfork) states.
 
 use std::os::fd::BorrowedFd;
 

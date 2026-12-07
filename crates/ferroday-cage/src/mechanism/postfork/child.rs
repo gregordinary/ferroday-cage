@@ -38,27 +38,8 @@
 //! that process creates immediately before the fork; see
 //! [`delegate_nested_map`].
 //!
-//! Everything here executes between [`sys::fork`] and `execve` or
-//! `exit_group`. The caller may be multithreaded, so these processes —
-//! single-threaded copies — must not:
-//!
-//! - allocate from the global allocator, whose lock may be held by a caller
-//!   thread that does not exist in the copy;
-//! - acquire any other lock, for the same reason;
-//! - panic, since unwinding formats and allocates;
-//! - call into libc or the thread runtime, whose state is stale in the
-//!   copy.
-//!
-//! The launch stage runs inside [`sys::in_child`], and every stage forked from
-//! it carries that in the stack the fork copied, so a panic that broke the
-//! rule would end the process with `exit_group(127)` rather than unwind into
-//! the caller's code.
-//!
-//! Every operation below is a raw syscall, through rustix or [`sys`], over
-//! data frozen by the caller before the fork. The exception is a dropped
-//! [`OwnedFd`], which the standard library closes through libc's `close`, an
-//! async-signal-safe wrapper of the one syscall; the [`mechanism`](super)
-//! documentation states why that is safe here.
+//! Every stage runs under the post-fork rule [`postfork`](super) states, over
+//! data the caller froze before the fork.
 //!
 //! Mount targets are resolved against the new-root descriptor with `openat2`
 //! and `RESOLVE_IN_ROOT`, so an absolute symlink inside the rootfs resolves
@@ -79,10 +60,6 @@
 //! [`delegate_nested_map`]: userns::delegate_nested_map
 //! [`Profile`]: profile::Profile
 //! [`fresh_mount`]: mount::fresh_mount
-//! [`sys::fork`]: super::sys::fork
-//! [`sys::in_child`]: super::sys::in_child
-//! [`sys`]: super::sys
-//! [`OwnedFd`]: std::os::fd::OwnedFd
 
 mod command;
 mod descriptors;

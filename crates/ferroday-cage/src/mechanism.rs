@@ -20,8 +20,8 @@
 //! - one unchecked conversion: every signal number, those a libc reserves
 //!   among them, for the reset of their dispositions after a fork.
 //!
-//! Everything after the fork runs in a child process under the constraints
-//! documented in [`child`](postfork::child).
+//! Everything after the fork runs in a child process under the post-fork rule
+//! [`postfork`] states.
 //! Every syscall the stages make themselves is issued with inline assembly,
 //! through rustix's `linux_raw` backend or, for the calls rustix keeps to its
 //! runtime module and those it does not wrap, the `syscalls` crate: [`sys`]
