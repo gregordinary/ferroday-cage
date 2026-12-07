@@ -811,6 +811,32 @@ mod tests {
     }
 
     #[test]
+    fn rlimit_reads_a_name_trimmed_and_a_value_as_an_integer() {
+        let (resource, soft, hard) = parse_rlimit(" processes =+5").unwrap();
+        assert_eq!(resource, Resource::Processes);
+        assert_eq!((soft, hard), (Limit::of(5), Limit::of(5)));
+        let refused = |spec: &str| parse_rlimit(spec).unwrap_err();
+        assert_eq!(
+            refused("processes"),
+            "--rlimit expects RESOURCE=SOFT[:HARD], not \"processes\""
+        );
+        assert_eq!(
+            refused("processes= 64"),
+            "--rlimit: \" 64\" is not a limit value or 'unlimited'"
+        );
+        assert_eq!(
+            refused("processes=1:UNLIMITED"),
+            "--rlimit: \"UNLIMITED\" is not a limit value or 'unlimited'"
+        );
+        assert_eq!(
+            refused("nonsense=1"),
+            "--rlimit: unknown variant `nonsense`, expected one of `address-space`, \
+             `core-dump`, `cpu-time`, `data`, `file-size`, `locked-memory`, `open-files`, \
+             `pending-signals`, `processes`, `stack`"
+        );
+    }
+
+    #[test]
     fn rlimit_rejects_bad_input() {
         for bad in ["processes", "nonsense=1", "processes=x", "processes=1:x"] {
             assert!(parse_rlimit(bad).is_err(), "{bad:?} must be rejected");
