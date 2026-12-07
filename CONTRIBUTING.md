@@ -760,6 +760,7 @@ report name a package and its version bare.
 | Encode a POSIX access control list, set or read an extended attribute, or ask whether a filesystem holds one, in a test | `ferroday_cage_testkit::xattr` |
 | Lay an overlay whiteout into an upper by hand in a test, or read one a run left | `ferroday_cage_testkit::overlay::whiteout`, `overlay::is_whiteout` |
 | Compress a document whole with gzip, xz, LZMA or zstd in a test | `ferroday_cage_testkit::compress`, or an explicit level where a test asserts the size |
+| Hold a text a test renders of what the code does to the file that records it, or rewrite the file | `ferroday_cage_testkit::record::as_recorded`, which rewrites it under `FERRODAY_CAGE_BLESS` |
 
 Two guards hold the table to the code, and each covers what the other cannot:
 

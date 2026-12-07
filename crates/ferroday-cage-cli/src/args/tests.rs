@@ -3035,26 +3035,8 @@ fn every_flag_is_answered_under_every_mode_as_recorded() {
     // and records each refusal's words, so a change to a flag, to what a
     // mode takes, to the pre-scan that finds the mode, or to a suggestion
     // arrives as a diff of it.
-    let recorded = include_str!("flags-by-mode.txt");
-    let answered = flags_by_mode();
-    if std::env::var_os("FERRODAY_CAGE_BLESS").is_some() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/args/flags-by-mode.txt");
-        std::fs::write(path, &answered).expect("flags-by-mode.txt is writable");
-        return;
-    }
-    if recorded != answered {
-        // Split rather than `lines`, which would read a missing last newline
-        // as no difference at all.
-        let line = |text: &str, at: usize| text.split('\n').nth(at).map(str::to_owned);
-        let at = (0..)
-            .find(|&at| line(recorded, at) != line(&answered, at))
-            .expect("two texts that differ differ on a line");
-        panic!(
-            "the parser's answers differ from src/args/flags-by-mode.txt at line {}: {:?} is \
-             now {:?}. FERRODAY_CAGE_BLESS=1 rewrites the file, and its diff is the change.",
-            at + 1,
-            line(recorded, at),
-            line(&answered, at),
-        );
-    }
+    ferroday_cage_testkit::record::as_recorded(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/args/flags-by-mode.txt"),
+        &flags_by_mode(),
+    );
 }
