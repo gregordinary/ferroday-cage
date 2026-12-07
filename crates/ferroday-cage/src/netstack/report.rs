@@ -130,7 +130,9 @@ pub enum NetStackReport {
         refusal: FlowRefusal,
     },
     /// The stack's nameserver answers a question of the guest's for a name's
-    /// HTTPS or SVCB records with none, and relays nothing.
+    /// HTTPS or SVCB records with none, and relays nothing. So it answers a
+    /// question whose answer would hold them beside others: one for every type,
+    /// `ANY`, or for a zone, `AXFR` or `IXFR`.
     ///
     /// Under name rules the stack withholds those records, which carry the keys
     /// a client encrypts its server name with, so a client names its server in
@@ -143,7 +145,7 @@ pub enum NetStackReport {
         /// [`QuestionRelayed`](Self::QuestionRelayed) spells it.
         name: String,
         /// The record type the question asks for, by its number: 64 for SVCB,
-        /// 65 for HTTPS.
+        /// 65 for HTTPS, 251 for IXFR, 252 for AXFR, and 255 for ANY.
         record_type: u16,
     },
 }

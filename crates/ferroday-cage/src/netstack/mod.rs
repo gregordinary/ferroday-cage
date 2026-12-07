@@ -988,7 +988,7 @@ impl NetStackBuilder {
     /// private range, and no address the guest learned other than through the
     /// nameserver: an address rule admits those. Under any name rule the
     /// nameserver answers a question for a name's HTTPS or SVCB records with
-    /// none.
+    /// none, and so a question for its records of every type, or for a zone's.
     ///
     /// Many sites share an address on a content network, and the name a client
     /// sends picks the site. So a TCP flow an allow name rule admits forwards

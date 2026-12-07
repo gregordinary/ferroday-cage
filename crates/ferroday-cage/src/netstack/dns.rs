@@ -45,6 +45,13 @@ const TYPE_OPT: u16 = 41;
 const TYPE_SVCB: u16 = 64;
 const TYPE_HTTPS: u16 = 65;
 
+/// The types a question alone can ask for that stand for records of other
+/// types: a zone's changes or the whole of it (RFC 1995, RFC 5936), and every
+/// type (RFC 1035, section 3.2.3).
+const TYPE_IXFR: u16 = 251;
+const TYPE_AXFR: u16 = 252;
+const TYPE_ANY: u16 = 255;
+
 /// The Internet class, the only one whose address records are read.
 const CLASS_IN: u16 = 1;
 
@@ -189,10 +196,15 @@ impl<'a> Query<'a> {
     }
 }
 
-/// Whether `record_type` is SVCB's or HTTPS's (RFC 9460): the records that
-/// carry a service's keys for Encrypted Client Hello and its transport hints.
-pub(super) fn is_service_binding(record_type: u16) -> bool {
-    matches!(record_type, TYPE_SVCB | TYPE_HTTPS)
+/// Whether the answer to a question for `record_type` can hold an SVCB or an
+/// HTTPS record (RFC 9460), which carries a service's keys for Encrypted Client
+/// Hello and its transport hints: a question for either, for every type, or for
+/// a zone.
+pub(super) fn asks_for_service_bindings(record_type: u16) -> bool {
+    matches!(
+        record_type,
+        TYPE_SVCB | TYPE_HTTPS | TYPE_IXFR | TYPE_AXFR | TYPE_ANY
+    )
 }
 
 /// The mnemonic a zone file writes `record_type` as, for the types a guest
@@ -210,7 +222,9 @@ pub(super) fn type_mnemonic(record_type: u16) -> Option<&'static str> {
         33 => "SRV",
         TYPE_SVCB => "SVCB",
         TYPE_HTTPS => "HTTPS",
-        255 => "ANY",
+        TYPE_IXFR => "IXFR",
+        TYPE_AXFR => "AXFR",
+        TYPE_ANY => "ANY",
         257 => "CAA",
         _ => return None,
     })
@@ -1483,8 +1497,17 @@ mod tests {
         assert_eq!(type_mnemonic(28), Some("AAAA"));
         assert_eq!(type_mnemonic(65), Some("HTTPS"));
         assert_eq!(type_mnemonic(99), None);
-        assert!(is_service_binding(64) && is_service_binding(65));
-        assert!(!is_service_binding(1));
+        assert_eq!(type_mnemonic(251), Some("IXFR"));
+        assert_eq!(type_mnemonic(252), Some("AXFR"));
+        assert_eq!(type_mnemonic(255), Some("ANY"));
+    }
+
+    #[test]
+    fn a_service_binding_answers_a_question_for_it_for_every_type_or_for_a_zone() {
+        let asking: Vec<u16> = (0..=u16::MAX)
+            .filter(|&record_type| asks_for_service_bindings(record_type))
+            .collect();
+        assert_eq!(asking, [64, 65, 251, 252, 255]);
     }
 
     #[test]

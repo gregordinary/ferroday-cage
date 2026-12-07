@@ -38,8 +38,16 @@
 //! the reason as an Extended DNS Error where the guest's resolver reads EDNS,
 //! and nothing is relayed. Under name rules a question for a name's HTTPS or
 //! SVCB records is answered with none, since those records carry the keys a
-//! client would encrypt its server name with. Each question is reported, as it
-//! is relayed, refused or answered with no records.
+//! client would encrypt its server name with. So is a question whose answer
+//! would hold them beside others: one for every type, or for a zone. Each
+//! question is reported, as it is relayed, refused or answered with no records.
+//!
+//! That spares a client a refusal rather than standing in for it: on a flow the
+//! stack reads, a ClientHello encrypted with the keys is refused however the
+//! client came by them ([`server_name`](super::server_name)). An answer to any
+//! other question is therefore relayed as it stands, and its sections are not
+//! searched for such a record, which a client takes from the answer to a
+//! question for it.
 //!
 //! The deny rules decide an answer too, by the aliases it passes through
 //! ([`Policy::decide_aliases`]). One that passes through a name whose own
@@ -327,7 +335,7 @@ impl Nameserver {
                 reports
                     .offer(|| NetStackReport::question_refused(guest, &name, record_type, refusal));
             }
-            Ok(_) if policy.has_names() && dns::is_service_binding(record_type) => {
+            Ok(_) if policy.has_names() && dns::asks_for_service_bindings(record_type) => {
                 self.deliver(origin, dns::no_records(&query));
                 reports.offer(|| NetStackReport::withheld(guest, &name, record_type));
             }
@@ -1465,6 +1473,87 @@ mod tests {
         let (_, _, names, aliases) = answered_through_an_alias("other.example", false, true);
         assert_eq!(names, ["example.com"]);
         assert!(aliases.is_empty());
+    }
+
+    /// What the nameserver makes of a question for `example.com`'s records of
+    /// `record_type` under `policy`, from a TCP connection where `stream`: the
+    /// reply it writes itself, if it writes one, how many queries it then has
+    /// upstream, and the reports.
+    fn asked(
+        policy: &Policy,
+        record_type: u16,
+        stream: bool,
+    ) -> (Option<Vec<u8>>, usize, Vec<NetStackReport>) {
+        let datagrams = std::net::UdpSocket::bind("127.0.0.1:0").expect("a loopback socket");
+        let streams = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback listener");
+        let upstream = match stream {
+            true => streams.local_addr(),
+            false => datagrams.local_addr(),
+        };
+        let mut sockets = SocketSet::new(Vec::new());
+        let mut nameserver = Nameserver::new(upstream.expect("an address"), 1500);
+        let now = Instant::now();
+        assert!(nameserver.open_session(&mut sockets, guest(40000), server(), now));
+        let origin = match stream {
+            true => Origin::Session(nameserver.sessions[0].id),
+            false => Origin::Datagram {
+                guest: guest(40000),
+                server: server(),
+            },
+        };
+        let mut query = query_under(3);
+        let end = query.len();
+        query[end - 4..end - 2].copy_from_slice(&record_type.to_be_bytes());
+        let read = dns::read_query(&query).expect("a query");
+        let (mut reporter, reports) = Reporter::new();
+        nameserver.take(origin, guest(40000), read, policy, &mut reporter, now);
+        let reply = match stream {
+            true => Some(nameserver.sessions[0].backlog.split_off(0))
+                .filter(|backlog| !backlog.is_empty())
+                .map(|mut backlog| backlog.split_off(2)),
+            false => nameserver.outbox.pop_front().map(|sent| sent.message),
+        };
+        (
+            reply,
+            nameserver.exchanges.len(),
+            std::iter::from_fn(|| reports.try_recv().ok()).collect(),
+        )
+    }
+
+    #[test]
+    fn a_question_whose_answer_could_hold_a_service_binding_is_answered_with_none() {
+        let named = Policy {
+            deny: vec!["other.example".parse().unwrap()],
+            ..Policy::default()
+        };
+        for stream in [false, true] {
+            // SVCB, HTTPS, the two zone transfers, and every type.
+            for record_type in [64, 65, 251, 252, 255] {
+                let (reply, upstream, reports) = asked(&named, record_type, stream);
+                let reply = reply.expect("a reply of the nameserver's own");
+                assert_eq!(reply[3] & 0x0f, Rcode::NoError as u8, "{record_type}");
+                assert_eq!(reply[6..8], [0, 0], "{record_type}: no records");
+                assert_eq!(upstream, 0, "{record_type}: nothing is asked upstream");
+                assert_eq!(
+                    reports,
+                    [NetStackReport::withheld(
+                        guest(40000),
+                        "example.com",
+                        record_type
+                    )]
+                );
+            }
+            // Another type is relayed, and so is each of those without a name
+            // rule.
+            let (reply, upstream, _) = asked(&named, 16, stream);
+            assert_eq!((reply, upstream), (None, 1));
+            let addresses = Policy {
+                deny: vec!["192.0.2.0/24".parse().unwrap()],
+                ..Policy::default()
+            };
+            let (reply, upstream, _) = asked(&addresses, 255, stream);
+            assert_eq!((reply, upstream), (None, 1));
+        }
     }
 
     #[test]

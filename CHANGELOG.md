@@ -308,6 +308,12 @@ consumer upgrading can skip it.
   refused for an alias was relayed first, so it is reported twice:
   `QuestionRelayed`, then `QuestionRefused`. A flow refused for one names the
   alias. No allow rule is asked of an alias, so what one admits is unchanged.
+- Under name rules, the network stack's nameserver answers a question for a
+  name's records of every type (`ANY`), or for a zone (`AXFR`, `IXFR`), with no
+  records, as it answers one for HTTPS or SVCB records. Their answers held those
+  records, with the keys a client encrypts its server name with. Each is
+  reported as `QuestionWithheld`, and a report names `AXFR` and `IXFR` by
+  mnemonic.
 
 ### Added
 

@@ -446,7 +446,11 @@ server on the flow ([server names](#server-names)).
 
 Under any name rule, the nameserver answers a question for a name's HTTPS or
 SVCB records with none. Those records carry the keys a client encrypts its
-server name with.
+server name with. A question for every type, `ANY`, or for a zone, `AXFR` or
+`IXFR`, is answered with none as well, since its answer would hold them. An
+answer to any other question is relayed as it stands, whatever its sections
+hold. A client that comes by the keys another way has its ClientHello refused
+on a flow the stack [reads](#server-names).
 
 [`build`][`NetStackBuilder::build`] refuses `*`, and a wildcard over the names
 under one label such as `*.com`, as an allow rule, since either admits nearly
@@ -647,7 +651,7 @@ stack refused it:
   the stack already carries all the flows it holds.
 
 The nameserver's questions are reported too, each once: relayed to the host's
-resolver, refused, or answered with no HTTPS or SVCB records. A question's
+resolver, refused, or answered with no records under name rules. A question's
 report names the guest's end, the name, the record type, and the decision. A
 question whose answer passes through an alias a deny rule refuses is reported a
 second time, refused.
