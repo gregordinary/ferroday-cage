@@ -743,20 +743,12 @@ impl Debian {
             }
         };
         // An empty increment — every requested package already in the base, or a
-        // plan that names none — needs no download and no dpkg wave, which
-        // also keeps dpkg from being handed an empty unpack, which it refuses.
-        // The pre-configure overlay is still the caller's configuration of the
-        // build root, and is laid exactly where a wave would have found it:
+        // plan that names none — takes every step below over no package, and
+        // launches no dpkg wave (`configure_delta`). The pre-configure overlay
+        // is still the caller's configuration of the build root, the root keeps
+        // the mode a rootfs root has, and what a run does not keep is cleared:
         // whether the packages asked for were already in the base is no reason
         // for the root to differ.
-        if wanted.is_empty() {
-            if let Some(source) = config.overlay {
-                let ownership = Ownership::new(config.identity_map, config.id_mapper);
-                super::extract::overlay_tree(upper, source, Some((&base, &ownership)))
-                    .map_err(|err| ProvisionError::from(DebianError::Overlay(err)))?;
-            }
-            return Ok(staging.finish());
-        }
         let installables = acquire_debs(
             fetcher,
             config.repositories,

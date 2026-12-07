@@ -476,6 +476,11 @@ pub(crate) fn configure(
 ///
 /// `overlay_source` is the caller's pre-configure overlay, laid over the upper
 /// between the unpack and configure waves exactly as for a full bootstrap.
+///
+/// An increment with nothing in it runs no wave: there is nothing to register or
+/// configure, dpkg refuses an unpack of nothing, and no maintainer script runs
+/// for a stand-in to serve. It is everything else an increment is, the overlay
+/// and what is cleared and dated after it included.
 pub(crate) fn configure_delta(
     lower: &Path,
     upper: &Path,
@@ -510,32 +515,36 @@ pub(crate) fn configure_delta(
     // holds no file of its own yet.
     let found = found_dates(source_date_epoch, &tree, Some(&base))?;
 
-    // Suppress daemon startup and, under the single-identity map, neutralize
-    // direct chown/chgrp and seed the merged statoverride, before any maintainer
-    // script runs. The base's own base-passwd is already configured, so `root`
-    // resolves from the start; no shadow pre-creation or awk shim is needed.
+    let waves = !installables.is_empty();
     let stand_ins = StandIns { single };
-    write_policy_rc_d(&tree)?;
-    stand_ins.before_unpack(&tree)?;
-    if single {
-        write_delta_statoverride(lower, &tree, statoverride)?;
-    }
+    if waves {
+        // Suppress daemon startup and, under the single-identity map,
+        // neutralize direct chown/chgrp and seed the merged statoverride,
+        // before any maintainer script runs. The base's own base-passwd is
+        // already configured, so `root` resolves from the start; no shadow
+        // pre-creation or awk shim is needed.
+        write_policy_rc_d(&tree)?;
+        stand_ins.before_unpack(&tree)?;
+        if single {
+            write_delta_statoverride(lower, &tree, statoverride)?;
+        }
 
-    // Register the increment against the base's database, seen through the
-    // overlay. The files are already laid in the upper; the unpack wave records
-    // the packages in the database and, honoring the statoverride, keeps their
-    // ownership representable.
-    let mut unpack: Vec<&str> = vec!["--force-depends", "--unpack"];
-    unpack.extend(installables.iter().map(|p| p.deb_path.as_str()));
-    run_dpkg(
-        "unpack",
-        upper,
-        Rooting::Over(lower),
-        &unpack,
-        wave,
-        observer,
-    )?;
-    stand_ins.before_configure(&tree)?;
+        // Register the increment against the base's database, seen through the
+        // overlay. The files are already laid in the upper; the unpack wave
+        // records the packages in the database and, honoring the statoverride,
+        // keeps their ownership representable.
+        let mut unpack: Vec<&str> = vec!["--force-depends", "--unpack"];
+        unpack.extend(installables.iter().map(|p| p.deb_path.as_str()));
+        run_dpkg(
+            "unpack",
+            upper,
+            Rooting::Over(lower),
+            &unpack,
+            wave,
+            observer,
+        )?;
+        stand_ins.before_configure(&tree)?;
+    }
 
     // The caller's pre-configure overlay, after unpack so it overwrites the
     // just-unpacked files — a shipped conffile among them — and before configure
@@ -545,32 +554,38 @@ pub(crate) fn configure_delta(
             .map_err(DebianError::Overlay)?;
     }
 
-    run_dpkg(
-        "configure",
-        upper,
-        Rooting::Over(lower),
-        &[
-            "--configure",
-            "--pending",
-            "--force-configure-any",
-            "--force-depends",
-        ],
-        wave,
-        observer,
-    )?;
+    if waves {
+        run_dpkg(
+            "configure",
+            upper,
+            Rooting::Over(lower),
+            &[
+                "--configure",
+                "--pending",
+                "--force-configure-any",
+                "--force-depends",
+            ],
+            wave,
+            observer,
+        )?;
 
-    // Put back the increment's own programs and reveal the base's, and drop the
-    // daemon-startup policy and what the increment's waves recorded of their
-    // run. Removing a record from the upper reveals whatever copy the base holds
-    // at that path, which is the base's own; a base this library bootstrapped
-    // holds none.
-    stand_ins.restore(&tree)?;
-    remove_policy_rc_d(&tree)?;
+        // Put back the increment's own programs and reveal the base's, and drop
+        // the daemon-startup policy.
+        stand_ins.restore(&tree)?;
+        remove_policy_rc_d(&tree)?;
+    }
+
+    // What the increment's waves recorded of their run. Removing a record from
+    // the upper reveals whatever copy the base holds at that path, which is the
+    // base's own; a base this library bootstrapped holds none.
     clear_run_state(&tree)?;
     if let (Some(epoch), Some(found)) = (source_date_epoch, &found) {
         date_accounts(&tree, found, epoch)?;
     }
 
+    if !waves {
+        return Ok(());
+    }
     // dpkg copied the base's status database up into the upper on its first
     // write, so the merged database — base plus increment — is read from the
     // upper. Verify the increment's own packages reached the installed state.

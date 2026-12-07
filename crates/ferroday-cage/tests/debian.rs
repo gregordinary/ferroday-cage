@@ -1721,8 +1721,13 @@ fn hermetic_stage_layer_empty_increment_stages_without_configuring() {
     let overlay = dir.join("overlay");
     std::fs::create_dir_all(overlay.join("etc")).unwrap();
     std::fs::write(overlay.join("etc/build.conf"), b"jobs=4\n").unwrap();
+    std::fs::write(overlay.join("etc/machine-id"), b"0123456789abcdef\n").unwrap();
 
+    // An upper of the caller's own, at a mode no root has, which is the one the
+    // merged view would show for `/`.
     let upper = dir.join("upper");
+    std::fs::create_dir(&upper).unwrap();
+    std::fs::set_permissions(&upper, std::fs::Permissions::from_mode(0o700)).unwrap();
     let layer = {
         let mut debian = Debian::builder("trixie")
             .architecture(&arch)
@@ -1746,6 +1751,18 @@ fn hermetic_stage_layer_empty_increment_stages_without_configuring() {
         std::fs::read(upper.join("etc/build.conf")).unwrap(),
         b"jobs=4\n",
         "the overlay is laid into an empty increment as into any other",
+    );
+    // So is what comes after the waves an increment of something runs: a root
+    // keeps no machine id, and its root directory is a rootfs's.
+    assert_eq!(
+        std::fs::read(upper.join("etc/machine-id")).unwrap(),
+        b"",
+        "a machine id is emptied as it is after a wave",
+    );
+    assert_eq!(
+        std::fs::metadata(&upper).unwrap().permissions().mode() & 0o7777,
+        0o755,
+        "the root's own mode is the one any increment leaves",
     );
     // Nothing a wave writes is there: no package was installed.
     assert!(!upper.join("var/lib/dpkg").exists());

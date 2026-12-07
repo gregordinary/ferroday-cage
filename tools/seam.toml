@@ -340,7 +340,7 @@ why = "What that callback answers."
 
 [[reach]]
 item = "provision::extract::overlay_tree"
-code = 4
+code = 3
 cost = "share"
 why = "A configure wave's tree laid over a root, by the same rules as an extraction."
 
@@ -358,7 +358,7 @@ why = "As above."
 
 [[reach]]
 item = "provision::identity::Ownership::new"
-code = 4
+code = 3
 tests = 1
 cost = "reroute"
 why = "As above."

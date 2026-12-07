@@ -1368,6 +1368,9 @@ consumer upgrading can skip it.
 - A layered Alpine build whose base already carries every package asked for is
   laid the pre-configure overlay, its root directory's mode, and the rest of
   what an increment of something gets. Only its database was written.
+- A layered Debian build whose base already carries every package asked for
+  leaves its root directory at the mode any increment does, and empties a
+  machine id the pre-configure overlay laid, as after a dpkg wave.
 
 ### Internal
 
