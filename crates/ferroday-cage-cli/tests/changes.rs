@@ -108,6 +108,57 @@ fn apply_changes_refuses_a_protected_path_and_writes_the_rest_without_it() {
     assert!(!lower.join(".envrc").exists());
 }
 
+#[test]
+fn apply_changes_holds_the_target_to_the_time_since_names() {
+    let dir = common::scratch_dir("fcage-apply-changes-since");
+    if layers(&dir).is_none() {
+        return;
+    }
+    let (lower, upper) = (dir.join("lower"), dir.join("upper"));
+    let apply = |since: &str| {
+        fcage(&[
+            "--apply-changes".as_ref(),
+            upper.as_os_str(),
+            "--overlay-lower".as_ref(),
+            lower.as_os_str(),
+            "--to".as_ref(),
+            lower.as_os_str(),
+            "--only".as_ref(),
+            "keep".as_ref(),
+            "--since".as_ref(),
+            since.as_ref(),
+        ])
+    };
+
+    // Held to the epoch's first second, the lower's `keep` changed after the
+    // run began, which the upper's birth time alone would not say.
+    let refused = apply("1");
+    assert_eq!(refused.status.code(), Some(125), "{refused:?}");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("refused \"keep\": the target changed what is there after the run began"),
+        "{stderr}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(lower.join("keep")).unwrap(),
+        "lower\n",
+        "nothing is written"
+    );
+
+    // Held to an hour from now, nothing in the lower changed after it.
+    let later = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a clock after 1970")
+        .as_secs()
+        + 3600;
+    let applied = apply(&later.to_string());
+    assert!(applied.status.success(), "{applied:?}");
+    assert_eq!(
+        std::fs::read_to_string(lower.join("keep")).unwrap(),
+        "upper\n"
+    );
+}
+
 /// The one document `fcage` printed, which is a line of its own.
 fn document(out: &Output) -> serde_json::Value {
     let stdout = String::from_utf8(out.stdout.clone()).expect("the document is UTF-8");
