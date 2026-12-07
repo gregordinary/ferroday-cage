@@ -1407,6 +1407,13 @@ consumer upgrading can skip it.
   its package does. Under a layered build's increment, a directory the base holds
   keeps the base's owner and mode. A package holding one file in another's private
   directory no longer opens it.
+- `HttpFetch` reads a URL and resolves a redirect's target as RFC 3986 does. A
+  fragment is left out of the request, `http://host?x=1` names the host `host`,
+  a port of zero is refused and an empty one is the default, and a `Location`
+  has its dot segments resolved, its path merged with the base's path alone,
+  and a query without a path applied to the base's. A `Location` naming another
+  scheme is refused where the scheme has no `//`, rather than requested from
+  the mirror as a path. A connection is reused for its host in any case.
 
 ### Internal
 

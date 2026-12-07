@@ -111,11 +111,16 @@ impl<'a> FetchRequest<'a> {
 /// client's own routing and from outside through [`FetchRequest::scheme`].
 pub(super) fn scheme_of(url: &str) -> Option<&str> {
     let (scheme, _) = url.split_once("://")?;
-    let mut bytes = scheme.bytes();
-    let first = bytes.next()?;
-    (first.is_ascii_alphabetic()
-        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.')))
-    .then_some(scheme)
+    is_scheme(scheme).then_some(scheme)
+}
+
+/// Whether `text` is the spelling of a scheme (RFC 3986 section 3.1).
+pub(super) fn is_scheme(text: &str) -> bool {
+    let mut bytes = text.bytes();
+    bytes
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
 }
 
 /// Fetches the contents of a URL.

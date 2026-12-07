@@ -1024,6 +1024,64 @@ fn urls_parse() {
 
     // A bare host with no path fetches the root.
     assert_eq!(parse_http_url("http://host").unwrap().path, "/");
+
+    // So does one with a query and no path: the authority ends at the query,
+    // and the request line names the root's.
+    let url = parse_http_url("http://host?x=1").unwrap();
+    assert_eq!((url.host.as_str(), url.port), ("host", 80));
+    assert_eq!(url.path, "/?x=1");
+    let url = parse_http_url("http://host:8080?a=/b").unwrap();
+    assert_eq!((url.host.as_str(), url.port), ("host", 8080));
+    assert_eq!(url.path, "/?a=/b");
+
+    // A fragment is the reader's, and reaches no request line and no host.
+    for (url, path) in [
+        ("http://host/x#frag", "/x"),
+        ("http://host/x?q=1#frag?no/t", "/x?q=1"),
+        ("http://host#frag", "/"),
+        ("http://host?q#frag", "/?q"),
+    ] {
+        let parsed = parse_http_url(url).unwrap_or_else(|reason| panic!("{url}: {reason}"));
+        assert_eq!(parsed.host, "host", "{url}");
+        assert_eq!(parsed.path, path, "{url}");
+    }
+
+    // An authority may end in its colon, which names no port. Port zero is a
+    // port, and none that anything listens on.
+    assert_eq!(parse_http_url("http://host:/x").unwrap().port, 80);
+    assert_eq!(parse_http_url("http://[::1]:/x").unwrap().port, 80);
+    for url in ["http://host:0/x", "http://[::1]:0/x", "http://host:00000/x"] {
+        let reason = parse_http_url(url).err().expect("port zero is refused");
+        assert_eq!(reason, "the port is zero", "{url}");
+    }
+}
+
+#[test]
+fn a_fragment_reaches_no_request_line() {
+    let (url, served) =
+        serving_and_recording(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd".to_vec());
+    HttpFetch::new()
+        .fetch(
+            &FetchRequest::new(&format!("{url}?q=1#place")),
+            &mut Vec::new(),
+        )
+        .expect("the resource is delivered");
+    let request = served.join().expect("the server thread ends");
+    assert_eq!(request[0], "GET /x?q=1 HTTP/1.1");
+}
+
+#[test]
+fn a_host_named_in_another_case_is_the_same_connections() {
+    // A host is compared without its case, as the redirect policy compares
+    // one, so a mirror spelled two ways keeps the one connection.
+    let served = Serving::new(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst".to_vec());
+    let mut fetcher = HttpFetch::new();
+    for host in ["localhost", "LOCALHOST", "LocalHost"] {
+        let url = format!("http://{host}:{}/x", served.port);
+        fetch_repeatedly(&mut fetcher, &url, 1, b"first");
+    }
+    assert_eq!(served.connections(), 1);
+    drop(fetcher);
 }
 
 #[test]
@@ -2075,6 +2133,99 @@ fn relative_redirects_resolve_against_the_base() {
 }
 
 #[test]
+fn a_redirect_resolves_as_rfc_3986_resolves_a_reference() {
+    // The normal and the abnormal examples of section 5.4, against its base,
+    // but for the fragments, which no request carries, and for `http:g`, which
+    // names an `http` URL without an authority and is refused below.
+    let base = "http://a/b/c/d;p?q";
+    for (reference, target) in [
+        ("g", "http://a/b/c/g"),
+        ("./g", "http://a/b/c/g"),
+        ("g/", "http://a/b/c/g/"),
+        ("/g", "http://a/g"),
+        ("//g", "http://g"),
+        ("?y", "http://a/b/c/d;p?y"),
+        ("g?y", "http://a/b/c/g?y"),
+        ("#s", "http://a/b/c/d;p?q"),
+        ("g#s", "http://a/b/c/g"),
+        ("g?y#s", "http://a/b/c/g?y"),
+        (";x", "http://a/b/c/;x"),
+        ("g;x", "http://a/b/c/g;x"),
+        ("g;x?y#s", "http://a/b/c/g;x?y"),
+        ("", "http://a/b/c/d;p?q"),
+        (".", "http://a/b/c/"),
+        ("./", "http://a/b/c/"),
+        ("..", "http://a/b/"),
+        ("../", "http://a/b/"),
+        ("../g", "http://a/b/g"),
+        ("../..", "http://a/"),
+        ("../../", "http://a/"),
+        ("../../g", "http://a/g"),
+        ("../../../g", "http://a/g"),
+        ("../../../../g", "http://a/g"),
+        ("/./g", "http://a/g"),
+        ("/../g", "http://a/g"),
+        ("g.", "http://a/b/c/g."),
+        (".g", "http://a/b/c/.g"),
+        ("g..", "http://a/b/c/g.."),
+        ("..g", "http://a/b/c/..g"),
+        ("./../g", "http://a/b/g"),
+        ("./g/.", "http://a/b/c/g/"),
+        ("g/./h", "http://a/b/c/g/h"),
+        ("g/../h", "http://a/b/c/h"),
+        ("g;x=1/./y", "http://a/b/c/g;x=1/y"),
+        ("g;x=1/../y", "http://a/b/c/y"),
+        ("g?y/./x", "http://a/b/c/g?y/./x"),
+        ("g?y/../x", "http://a/b/c/g?y/../x"),
+        // An authority of the reference's own, its path resolved the same way
+        // and its scheme read in any case.
+        ("//g/a/../h?y", "http://g/h?y"),
+        ("HTTP://g/a/./b/..", "http://g/a/"),
+        ("http://g?y", "http://g?y"),
+        ("http://g/x#s", "http://g/x"),
+        // Another scheme's URL, and an `http` one with no authority, are the
+        // redirect policy's to refuse as they stand.
+        ("g:h", "g:h"),
+        ("mailto:someone@host", "mailto:someone@host"),
+        ("https://g/x", "https://g/x"),
+        ("file:///etc/passwd", "file:///etc/passwd"),
+        ("http:g", "http:g"),
+        // A `:` a path reference holds past its first segment is not a scheme's.
+        ("./g:h", "http://a/b/c/g:h"),
+        ("g/h:i", "http://a/b/c/g/h:i"),
+        ("?a:b", "http://a/b/c/d;p?a:b"),
+    ] {
+        assert_eq!(resolve_redirect(base, reference), target, "{reference:?}");
+    }
+    // A slash in the base's query is no directory of its path, and a base with
+    // no path has the root's.
+    assert_eq!(
+        resolve_redirect("http://host/a/b?x=/c/d", "e"),
+        "http://host/a/e",
+    );
+    assert_eq!(resolve_redirect("http://host", "e"), "http://host/e");
+    assert_eq!(resolve_redirect("http://host?x", "e"), "http://host/e");
+}
+
+#[test]
+fn a_redirect_to_a_scheme_without_an_authority_is_refused_and_not_requested() {
+    // A `Location` naming another scheme has no `//` to tell it by, and read
+    // as a relative path it is a request to the mirror for a file of that name.
+    for location in ["mailto:someone@host", "http:x", "data:,x"] {
+        let response =
+            format!("HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n");
+        let served = Serving::new(response.into_bytes());
+        let err = HttpFetch::new()
+            .fetch(&FetchRequest::new(&served.url), &mut Vec::new())
+            .expect_err("the redirect is refused");
+        let chain = ErrorChain::new(&err).to_string();
+        assert!(chain.contains(&format!("{location:?}")), "{chain}");
+        assert!(err.is_failover(), "{chain}");
+        assert_eq!(served.connections(), 1, "{location}");
+    }
+}
+
+#[test]
 fn cross_host_redirects_are_refused_by_default() {
     let fetch = HttpFetch::new();
     let from = "http://mirror.example/debian/pool/x.deb";
@@ -2127,9 +2278,20 @@ fn a_passed_deadline_fails_the_read() {
 }
 
 #[test]
-fn absolute_urls_are_recognized() {
-    assert!(is_absolute_url("http://host/x"));
-    assert!(is_absolute_url("file:///etc/passwd"));
-    assert!(!is_absolute_url("/relative/path"));
-    assert!(!is_absolute_url("relative"));
+fn a_references_scheme_is_told_from_a_path() {
+    assert_eq!(reference_scheme("http://host/x"), Some("http"));
+    assert_eq!(reference_scheme("file:///etc/passwd"), Some("file"));
+    assert_eq!(reference_scheme("mailto:x"), Some("mailto"));
+    for path in [
+        "/relative/path",
+        "relative",
+        "a/b:c",
+        "?a:b",
+        "#a:b",
+        "1a:b",
+        ":b",
+        "",
+    ] {
+        assert_eq!(reference_scheme(path), None, "{path:?}");
+    }
 }

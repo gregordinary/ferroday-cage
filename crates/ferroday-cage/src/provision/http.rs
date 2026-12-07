@@ -422,6 +422,7 @@ struct HttpUrl {
     /// or an IPv6 literal with its URL brackets removed.
     host: String,
     port: u16,
+    /// The path and query, as the request line names them.
     path: String,
 }
 
@@ -466,7 +467,7 @@ impl HttpFetch {
         let kept = self
             .idle
             .take()
-            .filter(|kept| kept.host == parsed.host && kept.port == parsed.port)
+            .filter(|kept| kept.host.eq_ignore_ascii_case(&parsed.host) && kept.port == parsed.port)
             .filter(Kept::is_quiet);
         let reused = kept.is_some();
         match self.exchange(url, &parsed, kept, sink, cap, deadline) {
@@ -1012,52 +1013,121 @@ fn local_file_path<'a>(url: &str, rest: &'a str) -> Result<&'a str, FetchError> 
     Ok(path)
 }
 
-/// Whether `s` is an absolute URL — a scheme followed by `://` — rather than a
-/// path reference. A relative `Location` has no scheme.
-fn is_absolute_url(s: &str) -> bool {
-    super::fetch::scheme_of(s).is_some()
+/// The scheme a URL reference begins with, or `None` for a relative one (RFC
+/// 3986 section 4.1): what stands before its first `:`, where that is the
+/// spelling of a scheme and no `/`, `?` or `#` comes before it.
+///
+/// A second answer beside [`scheme_of`](super::fetch::scheme_of), which asks
+/// what scheme a URL names and takes one only with the `://` every URL this
+/// crate fetches has. A reference is another grammar: `mailto:x` is a URL of
+/// another scheme, and not a path on the server that sent it.
+fn reference_scheme(reference: &str) -> Option<&str> {
+    let end = reference.find([':', '/', '?', '#'])?;
+    let (scheme, rest) = reference.split_at(end);
+    (rest.starts_with(':') && super::fetch::is_scheme(scheme)).then_some(scheme)
 }
 
-/// Resolves a redirect `location` against the `base` URL it was returned for.
+/// `url` without its fragment, which names a place in the resource for whoever
+/// reads it and is no part of what a server is asked for (RFC 9110 section
+/// 7.1).
+fn without_fragment(url: &str) -> &str {
+    url.split_once('#').map_or(url, |(url, _)| url)
+}
+
+/// Resolves a redirect `location` against the `base` URL it was returned for,
+/// as RFC 3986 section 5.2 resolves a reference.
 ///
-/// An absolute URL is returned unchanged — a non-`http` scheme is then refused
-/// by [`HttpFetch::check_redirect`], so a redirect cannot escape to `file://`. A
-/// network-path reference (`//host/x`, RFC 3986 section 4.2) carries an
-/// authority of its own and inherits only the scheme. Any other path reference
-/// resolves against the base's `http://host[:port]` origin: an absolute path
-/// (`/x`) replaces the base path, a relative one (`x`) resolves against the base
-/// path's directory. This resolves the target only; the same-host redirect
-/// policy is applied separately by [`HttpFetch::check_redirect`], and a
-/// redirected response is still checked against the signed digest, so a redirect
-/// can never substitute content.
+/// A reference naming a scheme is a URL of its own, and a scheme other than
+/// `http` is then refused by [`HttpFetch::check_redirect`], so a redirect cannot
+/// escape to `file://`. A network-path reference (`//host/x`) carries an
+/// authority of its own and inherits only the scheme. Any other resolves against
+/// the base's `http://host[:port]`: an absolute path (`/x`) replaces the base's
+/// path, a relative one (`x`) replaces what follows its last `/`, and a query
+/// alone (`?x`) replaces its query. The `.` and `..` segments of the result's
+/// path are resolved, as a server asked for them as they stand need not. A
+/// fragment is dropped.
+///
+/// This resolves the target only; the same-host redirect policy is applied
+/// separately by [`HttpFetch::check_redirect`], and a redirected response is
+/// still checked against the signed digest, so a redirect can never substitute
+/// content.
 fn resolve_redirect(base: &str, location: &str) -> String {
-    if is_absolute_url(location) {
-        return location.to_string();
-    }
-    // Before the absolute-path arm below, which would otherwise read the
-    // authority as the first two segments of a path and compose
-    // `http://base-host//cdn.example/x` — a request to the wrong resource on
-    // the base's host, which the same-host policy then has no reason to refuse.
-    if let Some(authority_and_path) = location.strip_prefix("//") {
-        return format!("http://{authority_and_path}");
+    let reference = without_fragment(location);
+    // What follows the `//` of a reference with an authority of its own.
+    let hierarchy = match reference_scheme(reference) {
+        Some(_) => match after_scheme(reference, "http") {
+            Some(rest) => Some(rest),
+            None => return reference.to_string(),
+        },
+        None => reference.strip_prefix("//"),
+    };
+    if let Some(rest) = hierarchy {
+        let (authority, path) = split_authority(rest);
+        return format!("http://{authority}{}", without_dot_segments(path));
     }
     let Ok(parsed) = parse_http_url(base) else {
-        return location.to_string();
+        return reference.to_string();
     };
     let origin = if parsed.port == 80 {
         format!("http://{}", parsed.authority_host())
     } else {
         format!("http://{}:{}", parsed.authority_host(), parsed.port)
     };
-    if let Some(absolute) = location.strip_prefix('/') {
-        format!("{origin}/{absolute}")
-    } else {
-        let dir = match parsed.path.rfind('/') {
-            Some(slash) => &parsed.path[..=slash],
-            None => "/",
-        };
-        format!("{origin}{dir}{location}")
+    let (base_path, base_query) = split_query(&parsed.path);
+    let (path, query) = split_query(reference);
+    if path.is_empty() {
+        let query = if query.is_empty() { base_query } else { query };
+        return format!("{origin}{base_path}{query}");
     }
+    let dir = match base_path.rfind('/') {
+        Some(slash) if !path.starts_with('/') => &base_path[..=slash],
+        _ => "",
+    };
+    format!(
+        "{origin}{}",
+        without_dot_segments(&format!("{dir}{path}{query}"))
+    )
+}
+
+/// The path of a URL or a reference, and its query with the `?` that begins
+/// it, empty where there is none.
+fn split_query(path: &str) -> (&str, &str) {
+    path.split_at(path.find('?').unwrap_or(path.len()))
+}
+
+/// The authority that `rest`, a URL past its `scheme://`, begins with, and the
+/// path and query after it.
+fn split_authority(rest: &str) -> (&str, &str) {
+    rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()))
+}
+
+/// The absolute path and query `target`, the path's `.` and `..` segments
+/// resolved (RFC 3986 section 5.2.4). A `..` at the top stays there.
+fn without_dot_segments(target: &str) -> String {
+    let (path, query) = split_query(target);
+    let mut kept: Vec<&str> = Vec::new();
+    let mut segments = path.split('/').skip(1).peekable();
+    while let Some(segment) = segments.next() {
+        match segment {
+            "." | ".." => {
+                if segment == ".." {
+                    kept.pop();
+                }
+                // A path ending in one of them names a directory.
+                if segments.peek().is_none() {
+                    kept.push("");
+                }
+            }
+            segment => kept.push(segment),
+        }
+    }
+    let mut resolved = String::new();
+    for segment in kept {
+        resolved.push('/');
+        resolved.push_str(segment);
+    }
+    resolved.push_str(query);
+    resolved
 }
 
 /// What follows `scheme` and its `://` in `url`, where `url` names that
@@ -1073,8 +1143,9 @@ fn after_scheme<'u>(url: &'u str, scheme: &str) -> Option<&'u str> {
         .then(|| &url[named.len() + "://".len()..])
 }
 
-/// Parses an `http://host[:port]/path` URL, or answers why it is not one this
-/// client fetches.
+/// Parses an `http://host[:port][/path][?query]` URL, or answers why it is not
+/// one this client fetches. A fragment is left out: a request does not carry
+/// one.
 ///
 /// The scheme is matched case-insensitively, as RFC 3986 §3.1 requires and as
 /// [`scheme_of`](super::fetch::scheme_of) documents. A literal comparison would
@@ -1101,11 +1172,24 @@ fn parse_http_url(url: &str) -> Result<HttpUrl, String> {
              of which a request line can hold as written",
         ));
     }
-    let rest = after_scheme(url, "http")
+    let rest = after_scheme(without_fragment(url), "http")
         .ok_or_else(|| format!("this fetcher speaks only http:// and file://; {TLS_REMEDY}"))?;
-    let (authority, path) = match rest.find('/') {
-        Some(slash) => (&rest[..slash], &rest[slash..]),
-        None => (rest, "/"),
+    let (authority, path) = split_authority(rest);
+    // The request line names a path however the URL does: an empty one is the
+    // root, before a query as at the end.
+    let path = match path.strip_prefix('/') {
+        Some(_) => path.to_string(),
+        None => format!("/{path}"),
+    };
+    // An authority that ends in `:` names no port (RFC 3986 section 3.2.3), and
+    // port zero is none a connection is made to.
+    let port = |port: &str| match port {
+        "" => Ok(80),
+        port => match super::number::digits(port) {
+            Some(0) => Err(bad("the port is zero")),
+            Some(port) => Ok(port),
+            None => Err(bad("the port is not a number")),
+        },
     };
     // An IPv6 literal is bracketed precisely so its colons cannot be read as
     // the port separator, so it is split off before the port is looked for. The
@@ -1116,9 +1200,7 @@ fn parse_http_url(url: &str) -> Result<HttpUrl, String> {
             .split_once(']')
             .ok_or_else(|| bad("the bracketed host literal is unterminated"))?;
         let port = match after.strip_prefix(':') {
-            Some(port) => {
-                super::number::digits(port).ok_or_else(|| bad("the port is not a number"))?
-            }
+            Some(stated) => port(stated)?,
             None if after.is_empty() => 80,
             None => return Err(bad("the bracketed host is followed by junk")),
         };
@@ -1128,21 +1210,14 @@ fn parse_http_url(url: &str) -> Result<HttpUrl, String> {
         (literal.to_string(), port)
     } else {
         match authority.rsplit_once(':') {
-            Some((host, port)) => (
-                host.to_string(),
-                super::number::digits(port).ok_or_else(|| bad("the port is not a number"))?,
-            ),
+            Some((host, stated)) => (host.to_string(), port(stated)?),
             None => (authority.to_string(), 80),
         }
     };
     if host.is_empty() {
         return Err(bad("the host is empty"));
     }
-    Ok(HttpUrl {
-        host,
-        port,
-        path: path.to_string(),
-    })
+    Ok(HttpUrl { host, port, path })
 }
 
 /// The response headers this client acts on.
