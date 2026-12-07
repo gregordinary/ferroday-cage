@@ -53,11 +53,11 @@ fn a_supervisor_that_ended_before_a_kill_is_lost_rather_than_killed() {
     let init = rustix::process::Pid::from_raw(i32::try_from(pid).expect("a pid fits"))
         .expect("a pid is not zero");
     rustix::process::kill_process(init, Signal::KILL).expect("the init is signaled");
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while !matches!(common::process_state(pid), None | Some('Z')) {
-        assert!(Instant::now() < deadline, "the init outlived its kill");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    common::wait::until(
+        Duration::from_secs(10),
+        "the init outlived its kill",
+        || matches!(common::process_state(pid), None | Some('Z')),
+    );
     running
         .kill()
         .expect("a kill of an ended sandbox is no failure");

@@ -457,20 +457,16 @@ fn a_cgroup_still_holding_what_the_command_left_stays_beneath_the_parent() {
 /// The kernel refuses the removal with `EBUSY` while it counts a process in
 /// the cgroup, which a killed process leaves only as its exit completes.
 fn remove_once_empty(cgroup: &Path, within: Duration) {
-    let deadline = Instant::now() + within;
-    loop {
-        match std::fs::remove_dir(cgroup) {
-            Ok(()) => return,
-            Err(err) if err.kind() == std::io::ErrorKind::ResourceBusy => {}
-            Err(err) => panic!("{} is not removed: {err}", cgroup.display()),
-        }
-        assert!(
-            Instant::now() < deadline,
-            "{} still holds a process",
-            cgroup.display()
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    let removed = || match std::fs::remove_dir(cgroup) {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::ResourceBusy => false,
+        Err(err) => panic!("{} is not removed: {err}", cgroup.display()),
+    };
+    common::wait::until(
+        within,
+        format_args!("{} still holds a process", cgroup.display()),
+        removed,
+    );
 }
 
 /// The cgroup `pid` runs in, as a path beneath the cgroup v2 mount.

@@ -319,11 +319,11 @@ mod tests {
         assert_eq!(process_parent(child.id()), Some(std::process::id()));
         child.kill().expect("the child is killed");
         let pid = pid_of(&child);
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while !exited(pid) {
-            assert!(Instant::now() < deadline, "the child outlived its kill");
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        crate::wait::until(
+            Duration::from_secs(30),
+            "the child outlived its kill",
+            || exited(pid),
+        );
         // Exited and not yet collected, its record is still there to read.
         assert_eq!(process_state(child.id()), Some('Z'));
         child.wait().expect("the child is collected");

@@ -325,7 +325,7 @@ fn a_caller_descriptor_does_not_survive_the_exec_at_its_own_number() {
 #[test]
 fn the_supervisor_lets_go_of_a_caller_descriptor() {
     use std::os::fd::{AsFd, AsRawFd};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     let Some(rootfs) = common::fixture_rootfs() else {
         return;
@@ -358,15 +358,10 @@ fn the_supervisor_lets_go_of_a_caller_descriptor() {
             .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
             .any(|target| target == pipe)
     };
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mut held = holds();
-    while held && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-        held = holds();
-    }
+    let let_go = common::wait::within(Duration::from_secs(5), || !holds());
     running.kill().expect("the kill is delivered");
     let _ = running.wait();
-    assert!(!held, "the supervisor holds the caller's descriptor");
+    assert!(let_go, "the supervisor holds the caller's descriptor");
 }
 
 #[test]

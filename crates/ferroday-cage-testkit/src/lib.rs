@@ -5,8 +5,8 @@
 //! host cannot run, a tar writer, `ar` and `.deb` writers, a hex encoder, a
 //! pseudoterminal to play the user at, a stand-in resolver for the network
 //! stack's nameserver to ask, the comparison of a rendered text with the file
-//! that records it, and a few descriptor, process, sandbox and
-//! extended-attribute helpers.
+//! that records it, a wait for what a test cannot be told of, and a few
+//! descriptor, process, sandbox and extended-attribute helpers.
 //! One copy of each is what keeps them agreeing: a skip that honors its
 //! `REQUIRE` variable in one suite honors it in every suite.
 //!
@@ -59,4 +59,5 @@ pub mod require;
 pub mod sandbox;
 pub mod scratch;
 pub mod tar;
+pub mod wait;
 pub mod xattr;

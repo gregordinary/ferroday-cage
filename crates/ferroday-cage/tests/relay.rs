@@ -1249,12 +1249,7 @@ fn helper_relay_started_in_the_background() {
             // which is what lets a background group take the foreground.
             let moved = termios::tcsetpgrp(terminal, rustix::process::getpgrp()).is_ok();
             raised(Signal::CONT);
-            let deadline = Instant::now() + PROMPTLY;
-            let mut after_fg = raw_now();
-            while !after_fg && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
-                after_fg = raw_now();
-            }
+            let after_fg = common::wait::within(PROMPTLY, &raw_now);
             raised(Signal::TERM);
             (at_start, after_bg, moved, after_fg)
         });

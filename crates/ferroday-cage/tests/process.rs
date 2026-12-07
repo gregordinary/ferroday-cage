@@ -560,13 +560,9 @@ fn without_a_pid_namespace_the_launch_stage_sleeps_while_a_tracer_holds_the_exit
         .expect("the sandbox launches");
     let command = running.pid();
     let launch_stage = parent_of(command);
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while !is_zombie(command) {
-        if Instant::now() >= deadline {
-            let _ = running.kill();
-            panic!("the command never exited under its tracer");
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    if !common::wait::within(Duration::from_secs(20), || is_zombie(command)) {
+        let _ = running.kill();
+        panic!("the command never exited under its tracer");
     }
     let launch_stage = u32::try_from(launch_stage.as_raw_nonzero().get()).expect("a pid fits");
     let before = common::cpu_ticks(launch_stage).expect("the launch stage is alive");

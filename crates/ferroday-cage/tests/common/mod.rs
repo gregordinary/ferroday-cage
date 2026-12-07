@@ -30,6 +30,7 @@ pub use ferroday_cage_testkit::scratch::{
     RangedScratch, download_cache, entries, force_remove_dir_all, ranged_scratch, scratch_dir,
 };
 pub use ferroday_cage_testkit::tar::Tar;
+pub use ferroday_cage_testkit::wait;
 pub use ferroday_cage_testkit::xattr;
 
 /// The signals a process can be sent that end or stop it at their default

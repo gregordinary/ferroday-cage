@@ -1156,14 +1156,9 @@ mod tests {
 
     /// Waits for `thread` to end, failing the test past `within`.
     fn joined_within(thread: &JoinHandle<()>, within: Duration, what: &str) {
-        let deadline = Instant::now() + within;
-        while !thread.is_finished() {
-            assert!(
-                Instant::now() < deadline,
-                "{what} did not end within {within:?}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        ferroday_cage_testkit::wait::until(within, format_args!("{what} did not end"), || {
+            thread.is_finished()
+        });
     }
 
     #[test]

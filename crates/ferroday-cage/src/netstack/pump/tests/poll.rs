@@ -31,11 +31,8 @@ fn a_stop_reaches_the_pump_while_a_copy_of_the_handles_end_lives() {
     let copy = driven.stop.duplicate().expect("a duplicate");
     driven.stop.send();
     let pump = driven.pump.take().expect("the pump runs");
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while !pump.is_finished() && std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let stopped = pump.is_finished();
+    let stopped =
+        ferroday_cage_testkit::wait::within(Duration::from_secs(2), || pump.is_finished());
     drop(copy);
     assert!(matches!(pump.join(), Ok(PumpExit::Clean)));
     assert!(stopped, "the pump ran on past its stop");

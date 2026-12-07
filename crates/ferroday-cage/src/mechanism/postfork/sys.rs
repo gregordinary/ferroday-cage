@@ -743,8 +743,9 @@ pub(crate) fn errno(err: syscalls::Errno) -> Errno {
 pub(crate) mod interruption {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Once, mpsc};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
+    use ferroday_cage_testkit::wait;
     use rustix::process::Signal;
     use rustix::thread::gettid;
 
@@ -791,19 +792,16 @@ pub(crate) mod interruption {
                 answer
             });
             let tid = announced.recv().expect("the thread starts");
-            let deadline = Instant::now() + PATIENCE;
             let stat = u32::try_from(tid.as_raw_nonzero().get()).expect("a thread id");
-            while ferroday_cage_testkit::process::process_state(stat) != Some('S') {
-                assert!(Instant::now() < deadline, "the thread did not block");
-                std::thread::yield_now();
-            }
+            wait::until(PATIENCE, "the thread did not block", || {
+                ferroday_cage_testkit::process::process_state(stat) == Some('S')
+            });
             let before = HANDLED.load(Ordering::SeqCst);
             // SAFETY: the thread waits for `end`, which is still held.
             unsafe { super::tkill(tid, Signal::USR1) }.expect("the thread is signalled");
-            while HANDLED.load(Ordering::SeqCst) == before {
-                assert!(Instant::now() < deadline, "the signal was not handled");
-                std::thread::yield_now();
-            }
+            wait::until(PATIENCE, "the signal was not handled", || {
+                HANDLED.load(Ordering::SeqCst) != before
+            });
             release();
             drop(end);
             thread.join().expect("the call returns")

@@ -155,14 +155,11 @@ fn helper_caller() {
     let rootfs = common::fixture_rootfs().expect("the fixture root is provisioned");
     let terminal = scenario != "pipe";
     if terminal {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !in_foreground() {
-            assert!(
-                Instant::now() < deadline,
-                "the shell never gave the caller the foreground"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        common::wait::until(
+            Duration::from_secs(10),
+            "the shell never gave the caller the foreground",
+            in_foreground,
+        );
     }
     if scenario == "suspend-subreaper" {
         // The launch stage's children reparent here once it exits: a reaper

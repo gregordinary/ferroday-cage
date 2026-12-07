@@ -100,14 +100,9 @@ impl Run {
     /// Waits until the run has extracted the first entry into its staging
     /// tree, so it is part way through the archive.
     fn await_first_entry(&self) {
-        let deadline = Instant::now() + PATIENCE;
-        while !self.staging.join("etc").is_dir() {
-            assert!(
-                Instant::now() < deadline,
-                "the run never extracted its first entry",
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        common::wait::until(PATIENCE, "the run never extracted its first entry", || {
+            self.staging.join("etc").is_dir()
+        });
     }
 
     /// Sends the run `SIGINT`.
@@ -124,14 +119,9 @@ impl Run {
     /// the archive is what brings it to one, so it is written only once the
     /// interrupt is known to be there to read.
     fn await_interrupt_taken(&self) {
-        let deadline = Instant::now() + PATIENCE;
-        while !self.interrupt_taken() {
-            assert!(
-                Instant::now() < deadline,
-                "the run never took its interrupt"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        common::wait::until(PATIENCE, "the run never took its interrupt", || {
+            self.interrupt_taken()
+        });
     }
 
     /// Whether the run's `interrupt` thread no longer blocks `SIGINT`.

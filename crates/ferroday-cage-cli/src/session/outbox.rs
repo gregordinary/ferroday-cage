@@ -472,6 +472,7 @@ mod tests {
     use std::io::{BufRead as _, BufReader, Read as _};
     use std::net::Shutdown;
 
+    use ferroday_cage_testkit::wait;
     use serde_json::json;
 
     use super::*;
@@ -501,15 +502,6 @@ mod tests {
         (client, server)
     }
 
-    /// Waits until `done`, failing the test past [`PATIENCE`].
-    fn wait_until(what: &str, done: impl Fn() -> bool) {
-        let deadline = Instant::now() + PATIENCE;
-        while !done() {
-            assert!(Instant::now() < deadline, "waited for this: {what}");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
     /// The number each line the client reads carries, up to the connection's
     /// end, past the blank lines [`full_connection`] wrote.
     fn read_lines(client: UnixStream) -> Vec<String> {
@@ -527,7 +519,9 @@ mod tests {
         // The writer takes the first line and waits on the client, and holds
         // the next `MAX_UNWRITTEN`.
         outbox.deliver(b"0\n".to_vec());
-        wait_until("the writer takes a line", || outbox.held.state().owed == 0);
+        wait::until(PATIENCE, "the writer never took a line", || {
+            outbox.held.state().owed == 0
+        });
         for at in 1..=MAX_UNWRITTEN {
             outbox.deliver(format!("{at}\n").into_bytes());
         }
@@ -620,7 +614,9 @@ mod tests {
         let (_client, server) = full_connection();
         let outbox = Outbox::start(&server).expect("the writer starts");
         outbox.deliver(b"0\n".to_vec());
-        wait_until("the writer takes a line", || outbox.held.state().owed == 0);
+        wait::until(PATIENCE, "the writer never took a line", || {
+            outbox.held.state().owed == 0
+        });
         for _ in 0..4 {
             outbox.deliver(vec![b'x'; MAX_UNWRITTEN_BYTES / 4]);
         }
@@ -634,7 +630,9 @@ mod tests {
         let (client, server) = full_connection();
         let outbox = Outbox::start(&server).expect("the writer starts");
         outbox.deliver(b"0\n".to_vec());
-        wait_until("the writer takes a line", || outbox.held.state().owed == 0);
+        wait::until(PATIENCE, "the writer never took a line", || {
+            outbox.held.state().owed == 0
+        });
         let (ended, has_ended) = mpsc::channel();
         std::thread::spawn(move || {
             drop(outbox);
@@ -672,7 +670,7 @@ mod tests {
         handle.deliver(b"2\n".to_vec());
         drop(handle);
         assert_eq!(read_lines(client), ["2"]);
-        wait_until("the connection ends", || outbox.closed());
+        wait::until(PATIENCE, "the connection never ended", || outbox.closed());
     }
 
     #[test]
@@ -688,7 +686,11 @@ mod tests {
             .expect("the client's side shuts");
         drop(client);
         outbox.deliver(b"1\n".to_vec());
-        wait_until("the failed write ends the connection", || outbox.closed());
+        wait::until(
+            PATIENCE,
+            "the failed write never ended the connection",
+            || outbox.closed(),
+        );
     }
 
     #[test]
@@ -698,7 +700,9 @@ mod tests {
         let (client, server) = full_connection();
         let outbox = Outbox::start(&server).expect("the writer starts");
         outbox.deliver(b"0\n".to_vec());
-        wait_until("the writer takes a line", || outbox.held.state().owed == 0);
+        wait::until(PATIENCE, "the writer never took a line", || {
+            outbox.held.state().owed == 0
+        });
         std::thread::scope(|scope| {
             for _ in 0..THREADS {
                 let handle = outbox.handle();

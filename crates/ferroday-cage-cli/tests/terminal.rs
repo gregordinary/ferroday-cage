@@ -655,17 +655,15 @@ impl Session {
     /// stop it consumed would be a stop the harness could not then continue
     /// from.
     fn await_state(&mut self, state: char) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if common::process_state(self.child.id()) == Some(state) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        let pid = self.child.id();
+        if !common::wait::within(Duration::from_secs(5), || {
+            common::process_state(pid) == Some(state)
+        }) {
+            panic!(
+                "the relay never reached state {state}; it is in {:?}",
+                common::process_state(pid),
+            );
         }
-        panic!(
-            "the relay never reached state {state}; it is in {:?}",
-            common::process_state(self.child.id()),
-        );
     }
 
     /// Reads whatever the primary has ready, waiting no later than `deadline`.
