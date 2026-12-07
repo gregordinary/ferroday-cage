@@ -1,5 +1,8 @@
 use std::io::BufRead;
 
+use rustix::fs::{FileType, Mode};
+
+use super::deadline::DEADLINE_ELAPSED;
 use super::*;
 use crate::failure::ErrorChain;
 use crate::scratch::Scratch;
@@ -1297,89 +1300,6 @@ fn a_file_url_naming_anything_but_a_regular_file_is_refused_without_waiting() {
 }
 
 #[test]
-fn a_file_fetch_is_held_to_the_request_deadline() {
-    // `request_timeout` bounds one fetch whatever its scheme. A deadline
-    // already reached fails the open, and one reached part way through
-    // fails the next read rather than copying on.
-    let dir = Scratch::new("http-file-deadline");
-    let path = dir.join("resource");
-    std::fs::write(&path, b"contents").unwrap();
-    let url = format!("file://{}", path.display());
-    let err = HttpFetch::new()
-        .request_timeout(Some(Duration::ZERO))
-        .fetch(&FetchRequest::new(&url), &mut Vec::new())
-        .expect_err("a reached deadline ends the fetch");
-    assert!(
-        ErrorChain::new(&err).to_string().contains(DEADLINE_ELAPSED),
-        "{}",
-        ErrorChain::new(&err),
-    );
-    assert!(err.is_failover(), "{err}");
-
-    let mut reader = LocalReader {
-        file: File::open(&path).unwrap(),
-        deadline: Some(Instant::now() - Duration::from_secs(1)),
-    };
-    let err = reader
-        .read(&mut [0u8; 8])
-        .expect_err("a read past the deadline fails");
-    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-}
-
-#[test]
-fn a_built_file_url_reads_back_as_the_path_it_was_built_from() {
-    // The two directions of the same scheme: what `file_url` writes is what
-    // the fetcher resolves, for a path that exists and for one that does
-    // not yet.
-    let dir = Scratch::new("http-file-url");
-    let path = dir.join("resource");
-    std::fs::write(&path, b"contents").unwrap();
-
-    let url = file_url(&path).unwrap();
-    let mut out = Vec::new();
-    HttpFetch::new()
-        .fetch(&FetchRequest::new(&url), &mut out)
-        .unwrap();
-    assert_eq!(out, b"contents");
-
-    let unwritten = file_url(&dir.join("pool")).unwrap();
-    assert_eq!(
-        local_file_path(&unwritten, unwritten.strip_prefix("file://").unwrap()).unwrap(),
-        dir.join("pool").to_str().unwrap(),
-    );
-}
-
-/// The local path the fetcher reads for `url`, or the refusal.
-fn read_back(url: &str) -> Result<std::path::PathBuf, FetchError> {
-    let rest = after_scheme(url, "file").expect("a file:// URL");
-    decode_file_path(url, local_file_path(url, rest)?)
-}
-
-#[test]
-fn a_relative_path_is_made_absolute_and_every_byte_is_nameable() {
-    // A `file://` URL carries a path from a root, and carries it as text,
-    // so a byte that is not text, or text a URL cannot hold as written, is
-    // an escape.
-    let url = file_url(Path::new("pool")).unwrap();
-    let expected = std::env::current_dir().unwrap().join("pool");
-    assert_eq!(read_back(&url).unwrap(), expected);
-
-    use std::os::unix::ffi::OsStrExt as _;
-    for (path, spelled) in [
-        (&b"/srv/\xff\xfe"[..], "file:///srv/%FF%FE"),
-        (b"/srv/My Pool/100%", "file:///srv/My%20Pool/100%25"),
-        (b"/srv/a\nb", "file:///srv/a%0Ab"),
-        (b"/srv/plain-name_1.0~rc", "file:///srv/plain-name_1.0~rc"),
-    ] {
-        let path = Path::new(std::ffi::OsStr::from_bytes(path));
-        let url = file_url(path).unwrap();
-        assert_eq!(url, spelled);
-        assert!(!url.contains(char::is_whitespace), "{url:?}");
-        assert_eq!(read_back(&url).unwrap(), path, "{url}");
-    }
-}
-
-#[test]
 fn a_path_a_url_must_escape_is_read_through_its_url() {
     // The pool a caller names by path is the one the fetcher reads, however
     // the path is spelled.
@@ -1394,32 +1314,6 @@ fn a_path_a_url_must_escape_is_read_through_its_url() {
         .fetch(&FetchRequest::new(&url), &mut out)
         .unwrap();
     assert_eq!(out, b"contents");
-}
-
-#[test]
-fn an_escape_that_would_change_the_path_is_refused() {
-    // Decoding is one pass over each component as written, and an escape
-    // may spell a name but never the shape of the path: no separator the
-    // written URL does not show, no NUL, and no dot segment.
-    for url in [
-        "file:///srv/pool/a%2F..%2F..%2Fetc/passwd",
-        "file:///srv/pool/%2e%2e/%2E%2E/etc/passwd",
-        "file:///srv/pool/.%2e/etc/passwd",
-        "file:///srv/pool/x%00y",
-        "file:///srv/pool/%zz",
-        "file:///srv/pool/x%",
-    ] {
-        assert!(
-            matches!(read_back(url), Err(FetchError::Url { .. })),
-            "{url} should be refused",
-        );
-    }
-    // A dot segment written as one is the caller's to write, as it was
-    // before any escape was read: `std::path::absolute` keeps one.
-    assert_eq!(
-        read_back("file:///srv/pool/../other").unwrap(),
-        Path::new("/srv/pool/../other"),
-    );
 }
 
 #[test]

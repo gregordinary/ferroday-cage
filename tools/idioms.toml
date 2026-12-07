@@ -89,7 +89,7 @@ answer = """\
 formatting a bare path produces a URL that resolves somewhere else or nowhere."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/http.rs"
+path = "crates/ferroday-cage/src/provision/http/file.rs"
 count = 1
 why = "The answer."
 
@@ -208,7 +208,7 @@ mirror URL rather than a path in a tree, and the check refuses an empty, `.` or 
 `..` segment as a URL path's rules require."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/http.rs"
+path = "crates/ferroday-cage/src/provision/http/file.rs"
 count = 2
 why = """\
 URL syntax rather than paths in a tree. A `file://` URL's path is \
