@@ -842,19 +842,8 @@ fn a_hide_inside_a_bound_directory_is_required_where_the_build_finds_it() {
         .hide("/tmp/scratch")
         .build()
         .unwrap();
-    let required: Vec<(String, bool)> = cage
-        .plan
-        .ops
-        .iter()
-        .filter_map(|op| match &op.action {
-            MountAction::Hide { target, required } => {
-                Some((target.to_string_lossy().into_owned(), *required))
-            }
-            _ => None,
-        })
-        .collect();
     assert_eq!(
-        required,
+        required_hides(&cage.plan.ops),
         [
             // Present, looked up through the path made read-only above it.
             ("work/config/secret".to_string(), true),
@@ -865,6 +854,44 @@ fn a_hide_inside_a_bound_directory_is_required_where_the_build_finds_it() {
             ("tmp/scratch".to_string(), false),
         ],
     );
+}
+
+#[test]
+fn a_hide_beneath_two_binds_is_looked_up_in_the_later() {
+    // The later bind stands inside the earlier one's tree, so a path beneath
+    // both is in the later bind's source, whatever the earlier one's tree holds
+    // at the same place.
+    let outer = Scratch::new("required-hides-outer");
+    let inner = Scratch::new("required-hides-inner");
+    std::fs::create_dir(outer.join("inner")).unwrap();
+    std::fs::write(outer.join("inner/outer-only"), b"").unwrap();
+    std::fs::write(inner.join("inner-only"), b"").unwrap();
+    let cage = sh_in("/tmp")
+        .bind(outer.path(), "/work")
+        .bind(inner.path(), "/work/inner")
+        .hide("/work/inner/inner-only")
+        .hide("/work/inner/outer-only")
+        .build()
+        .unwrap();
+    assert_eq!(
+        required_hides(&cage.plan.ops),
+        [
+            ("work/inner/inner-only".to_string(), true),
+            ("work/inner/outer-only".to_string(), false),
+        ],
+    );
+}
+
+/// Each hide among `ops`, its target and whether the launch requires it found.
+fn required_hides(ops: &[mechanism::MountOp]) -> Vec<(String, bool)> {
+    ops.iter()
+        .filter_map(|op| match &op.action {
+            MountAction::Hide { target, required } => {
+                Some((target.to_string_lossy().into_owned(), *required))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -3080,6 +3107,44 @@ fn the_host_root_creates_mount_targets_only_inside_the_sandbox_s_own_filesystems
     // The host's own /usr is the target, and nothing is made for it.
     let usr = op("\"/usr\" at \"/usr\"");
     assert!(usr.dirs.is_empty() && usr.create_file.is_none());
+}
+
+#[test]
+fn on_the_host_root_a_target_beneath_two_covers_is_placed_by_the_later() {
+    // A directory bound inside a hidden one, the hide a tmpfs of the
+    // sandbox's own: a target beneath the bind is in the bind's source, which
+    // the launch creates nothing in, rather than in the tmpfs, which it would.
+    let source = Scratch::new("host-root-later-cover");
+    let build = || {
+        Cage::builder()
+            .host_rootfs()
+            .hide("/usr/share")
+            .bind(source.path(), "/usr/share/ferroday-cage-test")
+            .bind_ro("/etc/passwd", "/usr/share/ferroday-cage-test/sub/passwd")
+            .command("/bin/true")
+            .build()
+    };
+    let missing = build().unwrap_err();
+    assert!(
+        matches!(
+            &missing,
+            Error::Config(ConfigError::MountTargetMissing { target, .. })
+                if *target == Path::new("/usr/share/ferroday-cage-test/sub/passwd")
+        ),
+        "{missing:?}"
+    );
+
+    std::fs::create_dir(source.join("sub")).unwrap();
+    std::fs::write(source.join("sub/passwd"), b"").unwrap();
+    let cage = build().expect("the target stands in the bind's source");
+    let at = cage
+        .plan
+        .op_labels
+        .iter()
+        .position(|label| label.contains("/usr/share/ferroday-cage-test/sub/passwd"))
+        .expect("the bind is planned");
+    let op = &cage.plan.ops[at];
+    assert!(op.dirs.is_empty() && op.create_file.is_none(), "{op:?}");
 }
 
 #[test]
