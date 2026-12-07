@@ -33,7 +33,7 @@ use serde_json::Value;
 use super::protocol::exec_event;
 use crate::events::{self, Event};
 use crate::output::QUEUED_REPORTS;
-use crate::seccomp::LAST_REPORTS;
+use crate::seccomp::{LAST_REPORTS, LINGERING};
 
 /// The most lines a client is owed that its connection's writer holds
 /// unwritten before the server takes the client for one that does not read,
@@ -455,11 +455,7 @@ fn hand_on(
         outbox.deliver(exec_event(&event, id));
     }
     if lingering {
-        let event = Event::warning(
-            "fcage: a process the command left behind still runs under the seccomp filter, and \
-             what it refuses from here on is not written"
-                .to_string(),
-        );
+        let event = Event::warning(LINGERING.to_string());
         outbox.deliver(exec_event(&event, id));
     }
     let owed = match owed {

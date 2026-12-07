@@ -32,6 +32,11 @@ use crate::output;
 /// run does not wait for it.
 pub(crate) const LAST_REPORTS: Duration = Duration::from_secs(2);
 
+/// What a run, or a session's exec, says where a process the command left
+/// behind still runs under the filter after [`LAST_REPORTS`].
+pub(crate) const LINGERING: &str = "fcage: a process the command left behind still runs under \
+     the seccomp filter, and what it refuses from here on is not written";
+
 /// Runs `wait` over `running`, writing the seccomp filter's refusals while it
 /// waits, where the launch reports them, and the last of them once it has.
 ///
@@ -100,10 +105,7 @@ impl FilterReports {
                 // A thread that panicked has nothing left to write.
                 let _ = self.thread.join();
             }
-            Err(RecvTimeoutError::Timeout) => output::report(format_args!(
-                "fcage: a process the command left behind still runs under the seccomp \
-                 filter, and what it refuses from here on is not written"
-            )),
+            Err(RecvTimeoutError::Timeout) => output::report(format_args!("{LINGERING}")),
         }
     }
 }
