@@ -710,7 +710,9 @@ pub(super) fn parse_rfc5322(text: &str) -> Option<i64> {
 
 /// Parses an RFC 5322 zone into its offset from UTC in seconds. Handles the
 /// `UTC`/`GMT`/`UT`/`Z` forms and a numeric `+HHMM`/`-HHMM` offset; any other
-/// token is unrecognized and returns `None`.
+/// token is unrecognized and returns `None`, one with a sign inside the offset
+/// among them: `+-905` names an instant by whichever half the sign is taken to
+/// belong to.
 fn parse_zone(token: &str) -> Option<i64> {
     match token {
         "UTC" | "GMT" | "UT" | "Z" => Some(0),
@@ -724,8 +726,8 @@ fn parse_zone(token: &str) -> Option<i64> {
                 b'-' => -1,
                 _ => return None,
             };
-            let hours: i64 = token.get(1..3)?.parse().ok()?;
-            let minutes: i64 = token.get(3..5)?.parse().ok()?;
+            let hours: i64 = number::digits(&bytes[1..3])?;
+            let minutes: i64 = number::digits(&bytes[3..5])?;
             if hours >= 24 || minutes >= 60 {
                 return None;
             }
@@ -1316,6 +1318,13 @@ Components: main
         // loudly rather than silently reading the time as UTC.
         assert_eq!(parse_rfc5322("11 Jul 2026 09:02:23"), None);
         assert_eq!(parse_rfc5322("11 Jul 2026 09:02:23 EST"), None);
+        for zone in ["+-9-9", "+-905", "-+905", "+01+2", "--1-2", "+01-2"] {
+            assert_eq!(
+                parse_rfc5322(&format!("11 Jul 2026 09:02:23 {zone}")),
+                None,
+                "{zone}"
+            );
+        }
     }
 
     #[test]

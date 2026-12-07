@@ -1348,6 +1348,8 @@ consumer upgrading can skip it.
   `.`. Each asked a mirror, or a transport of the caller's, for something other
   than the path. A `.` component and a doubled slash, which flat repositories'
   generators write, are accepted as before.
+- A numeric zone offset in a Debian release's date is a sign and four digits. A
+  second sign inside it, as in `+-905`, was read as part of the offset.
 
 ### Internal
 
