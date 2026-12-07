@@ -17,7 +17,7 @@ use serde::Deserialize as _;
 
 use super::extend_comma;
 use super::seccomp::parse_u64_literal;
-use crate::DNS_PORT;
+use crate::launch::DNS_PORT;
 
 /// A path relative to an apply's target that `flag` takes: one that names
 /// something beneath the top, with no `..`.
@@ -700,7 +700,8 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::args::fixture::{flags_stack, parse_error, parse_run, run_options};
+    use crate::args::fixture::{parse_error, parse_run, run_options};
+    use crate::launch::fixture::flags_stack;
 
     #[test]
     fn an_alpine_key_set_that_names_nothing_is_a_usage_error() {

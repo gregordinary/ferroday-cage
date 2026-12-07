@@ -1064,11 +1064,10 @@ pub(crate) mod fixture {
 
     use std::ffi::{OsStr, OsString};
 
-    use ferroday_cage::{NetStack, NetStackError, SeccompPolicy};
+    use ferroday_cage::SeccompPolicy;
 
     use super::flags::{Arity, FLAGS, Flag};
     use super::{Invocation, Options, named, parse};
-    use crate::netstack_builder;
 
     /// Parses an argument list given as string slices.
     pub(crate) fn parse_args(args: &[&str]) -> Result<Invocation, String> {
@@ -1107,12 +1106,6 @@ pub(crate) mod fixture {
             Invocation::Run(options) => Ok(*options),
             _ => panic!("expected a run invocation"),
         }
-    }
-
-    /// The stack the `--netstack-*` flags in `options` compose with no
-    /// profile beneath them.
-    pub(crate) fn flags_stack(options: &Options) -> Result<NetStack, NetStackError> {
-        netstack_builder(options, NetStack::builder()).build()
     }
 
     /// `flag` with a value it accepts, and anything else it needs beside it
