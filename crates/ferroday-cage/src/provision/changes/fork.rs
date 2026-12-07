@@ -123,7 +123,7 @@ struct Level {
     source: OwnedFd,
     dest: OwnedFd,
     path: PathBuf,
-    names: std::vec::IntoIter<Vec<u8>>,
+    names: std::vec::IntoIter<CString>,
 }
 
 impl Fork<'_> {
@@ -151,8 +151,7 @@ impl Fork<'_> {
                 continue;
             };
             let level = &stack[at];
-            let path = level.path.join(OsStr::from_bytes(&name));
-            let name = CString::new(name).map_err(|_| self.io(&path, Errno::INVAL))?;
+            let path = level.path.join(OsStr::from_bytes(name.to_bytes()));
             if let Some((source, dest)) =
                 self.entry(level.source.as_fd(), level.dest.as_fd(), &name, &path)?
             {
@@ -272,14 +271,14 @@ impl Fork<'_> {
             // attributes, which the umask would narrow in its making.
             kind @ (FileType::Fifo | FileType::Socket) => {
                 fs::mknodat(dest, name, kind, Mode::from_raw_mode(0o600), 0).map_err(io)?;
-                let from = by_path(source, name.to_bytes(), &self.from.join(path))?;
+                let from = by_path(source, name);
                 let named = self.attributes(Holder::Path(&from), path)?;
                 if kind == FileType::Fifo {
                     let to = containment::open_created_fifo(dest, name).map_err(io)?;
                     self.set_attributes(Holder::Fd(to.as_fd()), named, path)?;
                     fs::fchmod(&to, mode).map_err(io)?;
                 } else {
-                    let to = by_path(dest, name.to_bytes(), &self.from.join(path))?;
+                    let to = by_path(dest, name);
                     self.set_attributes(Holder::Path(&to), named, path)?;
                     containment::chmod_created_socket(dest, name, mode).map_err(io)?;
                 }

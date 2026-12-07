@@ -2,7 +2,6 @@
 //! the rules an archive's entries are laid down by.
 
 use std::cell::RefCell;
-use std::ffi::CString;
 #[cfg(any(feature = "debian", feature = "alpine"))]
 use std::ffi::{CStr, OsStr};
 use std::fs::File;
@@ -26,8 +25,8 @@ use super::super::xattr;
 use super::deferred::{DeferredDirs, DirMeta, apply_dir_meta};
 use super::lists::{Held, ListIds};
 use super::place::{
-    DirClash, bytes_to_path, classify_existing_dir, component_cstr, create_replacing,
-    entry_refused, join, make_replacement_dir, open_parent, open_root, own_path, prepare_dir,
+    DirClash, bytes_to_path, classify_existing_dir, component_cstr, create_replacing, join,
+    make_replacement_dir, open_parent, open_root, own_path, prepare_dir,
     refuse_superseding_a_base_directory, remove_at,
 };
 use super::{DATA_BUFFER, Tree};
@@ -163,15 +162,13 @@ fn overlay_dir(
     let mut buffer = vec![0; DATA_BUFFER];
 
     while let Some(level) = stack.last_mut() {
-        let Some(name) = level.names.next() else {
+        let Some(leaf) = level.names.next() else {
             stack.pop();
             // The source's own level has no component of its own.
             components.pop();
             continue;
         };
-        let entry = level.path.join(OsStr::from_bytes(&name));
-        let leaf = CString::new(name.clone())
-            .map_err(|_| entry_refused(&name, "the entry name carries a NUL"))?;
+        let entry = level.path.join(OsStr::from_bytes(leaf.to_bytes()));
         let stat = rustix::fs::statat(&level.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(ProvisionError::at("inspecting the overlay entry", &entry))?;
         // The source's access control list is left behind, so the mode the
@@ -186,7 +183,7 @@ fn overlay_dir(
 
         // A name a directory listing returns is a single component other than
         // `.` or `..`, so the pushed component is always a safe leaf.
-        components.push(name);
+        components.push(leaf.to_bytes().to_vec());
         match FileType::from_raw_mode(stat.st_mode) {
             FileType::Symlink => {
                 let target = rustix::fs::readlinkat(&level.dir, &leaf, Vec::new())

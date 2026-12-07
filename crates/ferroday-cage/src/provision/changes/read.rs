@@ -97,14 +97,14 @@ struct Level<'a> {
 /// One name a directory of the walk holds.
 enum Item {
     /// A name the upper holds.
-    Upper(Vec<u8>),
+    Upper(CString),
     /// A name only the lowers hold, beneath an opaque directory of the upper,
     /// where the merged view no longer shows it.
-    Hidden(Vec<u8>, FileType),
+    Hidden(CString, FileType),
 }
 
 impl Item {
-    fn name(&self) -> &[u8] {
+    fn name(&self) -> &CStr {
         match self {
             Item::Upper(name) | Item::Hidden(name, _) => name,
         }
@@ -146,17 +146,13 @@ impl Reader {
                 continue;
             };
             let level = &stack[at];
-            let path = level.path.join(OsStr::from_bytes(item.name()));
-            let name = CString::new(item.name()).map_err(|_| ProvisionError::EntryRefused {
-                path: path.clone(),
-                reason: "the entry name carries a NUL".to_string(),
-            })?;
-            let entry = match item {
+            let path = level.path.join(OsStr::from_bytes(item.name().to_bytes()));
+            let (entry, name) = match item {
                 Item::Hidden(_, kind) => {
                     self.removed(path, kind);
                     continue;
                 }
-                Item::Upper(_) => level,
+                Item::Upper(name) => (level, name),
             };
             if let Some(next) = self.entry(entry, &name, path)? {
                 stack.push(next);
@@ -323,7 +319,7 @@ fn open_level<'a>(
     names.sort();
     let mut items: Vec<Item> = Vec::with_capacity(names.len());
     if opaque && !lowers.is_empty() {
-        let hidden: Vec<(Vec<u8>, FileType)> = lower_names(&lowers, &path)?
+        let hidden: Vec<(CString, FileType)> = lower_names(&lowers, &path)?
             .into_iter()
             .filter(|(name, _)| names.binary_search(name).is_err())
             .collect();
@@ -353,20 +349,16 @@ fn open_level<'a>(
 fn lower_names(
     lowers: &[Lower<'_>],
     path: &Path,
-) -> Result<Vec<(Vec<u8>, FileType)>, ProvisionError> {
-    let mut seen: std::collections::BTreeMap<Vec<u8>, Option<FileType>> =
+) -> Result<Vec<(CString, FileType)>, ProvisionError> {
+    let mut seen: std::collections::BTreeMap<CString, Option<FileType>> =
         std::collections::BTreeMap::new();
     for lower in lowers {
         for name in read_names(lower.fd.as_fd(), path)? {
             if seen.contains_key(&name) {
                 continue;
             }
-            let entry = path.join(OsStr::from_bytes(&name));
-            let leaf = CString::new(name.clone()).map_err(|_| ProvisionError::EntryRefused {
-                path: entry.clone(),
-                reason: "the entry name carries a NUL".to_string(),
-            })?;
-            let stat = fs::statat(&lower.fd, &leaf, AtFlags::SYMLINK_NOFOLLOW)
+            let entry = path.join(OsStr::from_bytes(name.to_bytes()));
+            let stat = fs::statat(&lower.fd, &name, AtFlags::SYMLINK_NOFOLLOW)
                 .map_err(ProvisionError::at("reading", lower.layer.join(&entry)))?;
             let kind = (!overlay::is_whiteout(&stat)).then(|| file_type(&stat));
             seen.insert(name, kind);
@@ -505,7 +497,7 @@ impl Held<'_> {
             // A link, a pipe, a socket or a device is asked by path, without
             // following the link or opening the pipe.
             _ => {
-                let named = by_path(self.dir, self.name.to_bytes(), &layer.name(path))?;
+                let named = by_path(self.dir, self.name);
                 xattr::read_all(Holder::Path(&named))
             }
         };

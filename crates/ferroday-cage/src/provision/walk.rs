@@ -7,7 +7,7 @@
 //! root, on a stack of the walk's own.
 
 use std::ffi::{CStr, CString};
-use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::OFlags;
@@ -24,7 +24,7 @@ pub(super) struct SourceLevel {
     /// resolves nothing.
     pub(super) path: PathBuf,
     /// The names still to visit, in name order.
-    pub(super) names: std::vec::IntoIter<Vec<u8>>,
+    pub(super) names: std::vec::IntoIter<CString>,
 }
 
 impl SourceLevel {
@@ -50,23 +50,18 @@ impl SourceLevel {
 
 /// The path that names the entry `name` of `dir` without following a link at
 /// it, for a call that takes a path where the walk holds a descriptor: the
-/// `proc` entry for the directory's descriptor, then the name.
+/// `proc` entry for the directory's descriptor ([`containment::held_path`]),
+/// then the name.
 ///
 /// The directory is the one the walk holds open, whatever its own path is now,
 /// and the name is resolved in it as every other step of the walk resolves
 /// one. It is how a symbolic link's or a named pipe's attributes are asked
 /// for, since neither can be opened to be asked through a descriptor.
-pub(super) fn by_path(
-    dir: BorrowedFd<'_>,
-    name: &[u8],
-    subject: &Path,
-) -> Result<CString, ProvisionError> {
-    let mut path = format!("/proc/self/fd/{}/", dir.as_raw_fd()).into_bytes();
-    path.extend_from_slice(name);
-    CString::new(path).map_err(|_| ProvisionError::EntryRefused {
-        path: subject.to_path_buf(),
-        reason: "the entry name carries a NUL".to_string(),
-    })
+pub(super) fn by_path(dir: BorrowedFd<'_>, name: &CStr) -> CString {
+    let mut path = containment::held_path(dir).into_bytes();
+    path.push(b'/');
+    path.extend_from_slice(name.to_bytes());
+    CString::new(path).expect("two C strings joined hold no NUL")
 }
 
 /// Opens the directory `name` under `dir` for reading, following no symbolic
@@ -90,11 +85,11 @@ pub(super) fn open_dir_below(
 pub(super) fn read_names(
     dir: BorrowedFd<'_>,
     subject: &Path,
-) -> Result<Vec<Vec<u8>>, ProvisionError> {
+) -> Result<Vec<CString>, ProvisionError> {
     containment::dir_entries(dir)
         .and_then(|entries| {
             entries
-                .map(|entry| entry.map(|entry| entry.file_name().to_bytes().to_vec()))
+                .map(|entry| entry.map(|entry| entry.file_name().to_owned()))
                 .collect()
         })
         .map_err(ProvisionError::at("reading", subject))

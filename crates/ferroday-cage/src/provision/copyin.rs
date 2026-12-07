@@ -554,20 +554,21 @@ impl Walk<'_> {
         Ok(())
     }
 
-    /// Emits the entry `name` of `level`, and answers the level to descend into
+    /// Emits the entry `leaf` of `level`, and answers the level to descend into
     /// where it is a directory, with what is owed as the walk leaves it.
     fn entry(
         &mut self,
         stream: BorrowedFd<'_>,
         level: &SourceLevel,
-        name: Vec<u8>,
+        leaf: CString,
     ) -> Result<Option<(SourceLevel, Leaving)>, ProvisionError> {
         let dir = level.dir.as_fd();
-        let entry = level.path.join(OsStr::from_bytes(&name));
+        let name = leaf.to_bytes();
+        let entry = level.path.join(OsStr::from_bytes(name));
         // The child refuses anything that is not a single ordinary
         // component, and refusing here names the host path that carries it
         // rather than leaving the child to report a name with no context.
-        if !path::is_ordinary_component(&name) {
+        if !path::is_ordinary_component(name) {
             return Err(ProvisionError::EntryRefused {
                 path: entry,
                 reason: "the entry name is not a single path component".to_string(),
@@ -579,7 +580,6 @@ impl Walk<'_> {
                 reason: "the entry name is longer than NAME_MAX".to_string(),
             });
         }
-        let leaf = leaf_cstring(&name, &entry)?;
 
         // `AT_SYMLINK_NOFOLLOW`, so a symlink is typed as a symlink rather
         // than as whatever it points at.
@@ -593,17 +593,17 @@ impl Walk<'_> {
             // the attributes it announces are the directory's own.
             let child = open_dir_below(dir, &leaf, &entry)?;
             let attributes = self.attributes(Holder::Fd(child.as_fd()), kind, &meta, &entry)?;
-            self.emit_named(stream, COPY_DIR, &name, &meta, attributes.mode, &entry)?;
+            self.emit_named(stream, COPY_DIR, name, &meta, attributes.mode, &entry)?;
             let leaving = Leaving {
                 attributes: attributes.carried,
                 prefix: self.prefix.len(),
             };
-            self.prefix.extend_from_slice(&name);
+            self.prefix.extend_from_slice(name);
             self.prefix.push(b'/');
             return Ok(Some((SourceLevel::open(child, entry)?, leaving)));
         }
         if kind == fs::FileType::RegularFile {
-            if self.emit_link(stream, &name, &meta, &entry)? {
+            if self.emit_link(stream, name, &meta, &entry)? {
                 return Ok(None);
             }
             // Opened before the length is announced, so the descriptor the
@@ -611,7 +611,7 @@ impl Walk<'_> {
             let file = open_typed_file(dir, &leaf, &meta, &entry)?;
             let attributes = self.attributes(Holder::Fd(file.as_fd()), kind, &meta, &entry)?;
             let size = meta.st_size as u64;
-            self.emit_named(stream, COPY_FILE, &name, &meta, attributes.mode, &entry)?;
+            self.emit_named(stream, COPY_FILE, name, &meta, attributes.mode, &entry)?;
             put(stream, &size.to_le_bytes(), &entry)?;
             stream_file(stream, file, &entry, size)?;
             put_attributes(stream, &attributes.carried, &entry)?;
@@ -631,18 +631,18 @@ impl Walk<'_> {
             }
             let target = &buffer[..read];
             // Nothing a link holds can be carried; this names what it held.
-            let path = by_path(dir, &name, &entry)?;
+            let path = by_path(dir, &leaf);
             self.attributes(Holder::Path(&path), kind, &meta, &entry)?;
-            self.emit_named(stream, COPY_SYMLINK, &name, &meta, None, &entry)?;
+            self.emit_named(stream, COPY_SYMLINK, name, &meta, None, &entry)?;
             put_bytes_u16(stream, target, &entry)?;
         } else if kind == fs::FileType::Fifo {
             // A named pipe is an ordinary unprivileged creation, so the
             // copy makes one rather than dropping it: a tree that ships a
             // FIFO meant to ship it. Its attributes are read by name, since
             // opening it would wake a writer waiting on its other end.
-            let path = by_path(dir, &name, &entry)?;
+            let path = by_path(dir, &leaf);
             let attributes = self.attributes(Holder::Path(&path), kind, &meta, &entry)?;
-            self.emit_named(stream, COPY_FIFO, &name, &meta, attributes.mode, &entry)?;
+            self.emit_named(stream, COPY_FIFO, name, &meta, attributes.mode, &entry)?;
             put_attributes(stream, &attributes.carried, &entry)?;
         } else {
             let skipped = match kind {
@@ -916,17 +916,6 @@ fn open_typed_file(
     })
 }
 
-/// An entry's name as a `CStr`, for the `*at` calls that resolve it.
-///
-/// The component check above has already refused a name carrying a NUL, so this
-/// is the boundary the bytes cross rather than the rule they are held to.
-fn leaf_cstring(name: &[u8], subject: &Path) -> Result<CString, ProvisionError> {
-    CString::new(name).map_err(|_| ProvisionError::EntryRefused {
-        path: subject.to_path_buf(),
-        reason: "the entry name carries a NUL".to_string(),
-    })
-}
-
 /// Streams exactly `size` bytes of `path` to the child, and refuses to call a
 /// file that changed underneath it copied.
 ///
@@ -1041,10 +1030,7 @@ mod tests {
         // replaced by a symlink after it was opened is not what gets listed.
         let mut names = read_names(source.as_fd(), &dir).expect("the source lists");
         names.sort();
-        assert_eq!(
-            names,
-            [b"as-dir".to_vec(), b"as-file".to_vec(), b"own".to_vec()]
-        );
+        assert_eq!(names, [c"as-dir", c"as-file", c"own"]);
         std::fs::remove_file(dir.join("source/own")).unwrap();
         std::fs::remove_file(dir.join("source/as-dir")).unwrap();
         std::fs::remove_file(dir.join("source/as-file")).unwrap();
@@ -1052,7 +1038,7 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("outside"), dir.join("source")).unwrap();
         assert_eq!(
             read_names(source.as_fd(), &dir).expect("the held directory still lists"),
-            Vec::<Vec<u8>>::new(),
+            Vec::<CString>::new(),
             "the descriptor lists the directory it opened, not the path's new target",
         );
     }
@@ -1071,7 +1057,7 @@ mod tests {
         let root = open_source(&dir.join("named-through")).expect("the link is followed");
         assert_eq!(
             read_names(root.as_fd(), &dir).expect("the source lists"),
-            [b"entry".to_vec()],
+            [c"entry"],
         );
         let err = open_source(&dir.join("a-file")).expect_err("a file is not a source tree");
         assert!(

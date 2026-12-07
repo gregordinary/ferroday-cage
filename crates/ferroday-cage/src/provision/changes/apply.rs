@@ -515,7 +515,7 @@ struct Beneath {
     /// Its path from the target's top.
     path: PathBuf,
     /// The names still to visit.
-    names: std::vec::IntoIter<Vec<u8>>,
+    names: std::vec::IntoIter<CString>,
 }
 
 impl Plan<'_> {
@@ -682,11 +682,10 @@ impl Plan<'_> {
                 stack.pop();
                 continue;
             };
-            let entry = at.path.join(OsStr::from_bytes(&name));
+            let entry = at.path.join(OsStr::from_bytes(name.to_bytes()));
             if let Some(protected) = self.protected.iter().find(|p| p.holds(&entry)) {
                 return Ok(Some(ApplyRefusalReason::Protected(protected.clone())));
             }
-            let name = cstring(&name, &entry)?;
             let stat = fs::statat(&at.dir, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
             if self
                 .is_elsewhere(at.dir.as_fd(), &name, &stat)
@@ -1161,14 +1160,6 @@ fn align_attributes(from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Result<(), Errn
         }
     }
     Ok(())
-}
-
-/// `name` as a `CString`, refusing one that carries a NUL.
-fn cstring(name: &[u8], path: &Path) -> Result<CString, ProvisionError> {
-    CString::new(name).map_err(|_| ProvisionError::EntryRefused {
-        path: path.to_path_buf(),
-        reason: "the entry name carries a NUL".to_string(),
-    })
 }
 
 /// Layers the tests of an apply, and of what it protects, write and read.
