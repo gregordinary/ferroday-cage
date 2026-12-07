@@ -639,7 +639,7 @@ right is stated once, in the masks those read, so a caller asking whether a \
 right is enforced cannot disagree with the build that refuses it."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/hardening.rs"
+path = "crates/ferroday-cage/src/mechanism/landlock.rs"
 count = 6
 why = """\
 The answer's own table: `fs_access_for_abi`, `net_access_for_abi` and \

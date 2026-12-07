@@ -1374,7 +1374,7 @@ pub(crate) const PROCESS_FILTER_REFUSALS: &[ProcessRefusal] = &[
 /// namespace refuses the signal scope.
 pub(crate) fn installs_process_filter(plan: &LaunchPlan) -> bool {
     #[cfg(feature = "hardening")]
-    let scoped = plan.hardening.landlock_scoped & crate::hardening::scope::SIGNAL != 0;
+    let scoped = plan.hardening.landlock_scoped & crate::mechanism::landlock::scope::SIGNAL != 0;
     #[cfg(not(feature = "hardening"))]
     let scoped = false;
     scoped && !plan.pid_namespace

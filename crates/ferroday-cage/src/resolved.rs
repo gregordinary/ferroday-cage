@@ -1051,7 +1051,7 @@ fn project_hardening(plan: &LaunchPlan) -> ResolvedHardening {
                 })
                 .collect(),
             landlock_resolve_unix: plan.hardening.landlock_handled
-                & crate::hardening::fs_access::RESOLVE_UNIX
+                & crate::mechanism::landlock::fs_access::RESOLVE_UNIX
                 != 0,
             landlock_scope: plan.hardening.landlock_scoped,
             seccomp_instructions: plan.hardening.seccomp.as_ref().map(Vec::len),

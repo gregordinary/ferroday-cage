@@ -1062,7 +1062,7 @@ fn settle_landlock(
     if scopes_named {
         crate::hardening::ensure_scopes_enforceable(hardening.landlock_scoped, abi)
     } else {
-        hardening.landlock_scoped &= abi.map_or(0, crate::hardening::scope_for_abi);
+        hardening.landlock_scoped &= abi.map_or(0, crate::mechanism::landlock::scope_for_abi);
         Ok(())
     }
 }
@@ -1120,7 +1120,7 @@ fn ensure_cgroup_held(
 ) -> Result<(), ConfigError> {
     use std::os::unix::ffi::OsStrExt;
 
-    use crate::hardening::fs_access::{RESOLVE_UNIX, WRITE_FILE};
+    use crate::mechanism::landlock::fs_access::{RESOLVE_UNIX, WRITE_FILE};
 
     let refused = |reach| Err(ConfigError::RestrictionCgroupReachable { reach });
     if hardening.landlock_handled & WRITE_FILE == 0 {
@@ -1158,7 +1158,7 @@ fn ensure_cgroup_held(
             grant: Path::new(OsStr::from_bytes(rule.path.to_bytes())).to_path_buf(),
         });
     }
-    if hardening.landlock_scoped & crate::hardening::scope::ABSTRACT_UNIX_SOCKET == 0 {
+    if hardening.landlock_scoped & crate::mechanism::landlock::scope::ABSTRACT_UNIX_SOCKET == 0 {
         return refused(CgroupReach::AbstractSocketsUnscoped);
     }
     Ok(())
@@ -1406,7 +1406,7 @@ mod tests {
 
     #[test]
     fn a_restriction_restricts_unix_sockets_by_default_where_the_kernel_can() {
-        use crate::hardening::fs_access::RESOLVE_UNIX;
+        use crate::mechanism::landlock::fs_access::RESOLVE_UNIX;
         let restricted = |builder: RestrictionBuilder, abi| {
             settled(builder, abi)
                 .map(|hardening| hardening.landlock_handled & RESOLVE_UNIX != 0)
@@ -1432,7 +1432,7 @@ mod tests {
 
     #[test]
     fn a_kernel_without_scopes_drops_the_default_and_refuses_named_ones() {
-        use crate::hardening::scope;
+        use crate::mechanism::landlock::scope;
         let every = scope::SIGNAL | scope::ABSTRACT_UNIX_SOCKET;
         for abi in [None, Some(5)] {
             // The default is every restriction's, asked for or not, so a kernel
@@ -1515,7 +1515,7 @@ mod tests {
                 let restriction = built.expect("a kernel with scopes enforces a named one");
                 assert_eq!(
                     restriction.plan.hardening.landlock_scoped,
-                    crate::hardening::scope::SIGNAL,
+                    crate::mechanism::landlock::scope::SIGNAL,
                 );
             }
             false => assert!(matches!(

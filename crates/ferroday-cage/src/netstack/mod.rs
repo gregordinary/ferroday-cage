@@ -1958,7 +1958,7 @@ mod tests {
     #[cfg(feature = "hardening")]
     #[test]
     fn a_network_grant_the_kernel_cannot_enforce_refuses_the_attachment() {
-        use crate::hardening::net_access;
+        use crate::mechanism::landlock::net_access;
 
         for abi in [None, Some(1), Some(3)] {
             let refused = ensure_net_grant_enforced(net_access::CONNECT_TCP, || abi);

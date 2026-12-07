@@ -230,7 +230,7 @@ impl HardeningPlan {
         host_pids: bool,
         landlock_abi: impl FnOnce() -> Option<i32>,
     ) -> Result<(), crate::error::ConfigError> {
-        use crate::hardening::scope;
+        use crate::mechanism::landlock::scope;
 
         let net_grant = host_network && !self.landlock_net.is_empty();
         let mut unbounded = 0;

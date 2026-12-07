@@ -44,11 +44,11 @@ use rustix::io::Errno;
 use rustix::thread::{CapabilitiesSecureBits, CapabilitySet, CapabilitySets};
 use syscalls::Sysno;
 
+use super::landlock::{fs_access, fs_access_for_abi, net_access_for_abi, scope_for_abi};
 use super::plan::HardeningPlan;
 use super::seccomp;
 use super::sys::errno;
 use crate::error::SetupStep;
-use crate::hardening::{fs_access, fs_access_for_abi, net_access_for_abi, scope_for_abi};
 
 /// A failed hardening step: the step, the errno, and the 1-based position of
 /// the Landlock rule it was adding, zero when the step has no rule.

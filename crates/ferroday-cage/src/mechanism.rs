@@ -121,6 +121,8 @@ pub(crate) mod frame;
 mod gate;
 #[cfg(feature = "hardening")]
 mod harden;
+#[cfg(feature = "hardening")]
+pub(crate) mod landlock;
 mod launch;
 #[cfg(feature = "hardening")]
 mod listener;

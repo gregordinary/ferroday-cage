@@ -246,15 +246,6 @@ fn net_access_parse_rejects_unknown_and_repeated_letters() {
 }
 
 #[test]
-fn net_abi_mask_narrows_by_version() {
-    // Network rights arrive together in ABI 4; nothing below it.
-    assert_eq!(net_access_for_abi(1), 0);
-    assert_eq!(net_access_for_abi(3), 0);
-    assert_eq!(net_access_for_abi(4), net_access::ALL);
-    assert_eq!(net_access_for_abi(5), net_access::ALL);
-}
-
-#[test]
 fn net_grant_masked_away_reflects_the_abi() {
     // A network grant is masked away below ABI 4, but enforceable at ABI 4
     // and above.
@@ -301,22 +292,6 @@ fn a_net_only_request_is_restricting() {
     let mut request = Request::default();
     request.grant_net(NetAccess::BIND, 0);
     assert!(!request.is_unrestricted());
-}
-
-#[test]
-fn abi_mask_narrows_by_version() {
-    // v1 excludes REFER, TRUNCATE, and IOCTL_DEV.
-    let v1 = fs_access_for_abi(1);
-    assert_eq!(v1 & fs_access::REFER, 0);
-    assert_eq!(v1 & fs_access::TRUNCATE, 0);
-    assert_eq!(v1 & fs_access::IOCTL_DEV, 0);
-    // v3 gains REFER and TRUNCATE but not IOCTL_DEV.
-    let v3 = fs_access_for_abi(3);
-    assert_ne!(v3 & fs_access::REFER, 0);
-    assert_ne!(v3 & fs_access::TRUNCATE, 0);
-    assert_eq!(v3 & fs_access::IOCTL_DEV, 0);
-    // v5 is the full set.
-    assert_eq!(fs_access_for_abi(5), fs_access::ALL);
 }
 
 #[test]
@@ -1071,32 +1046,6 @@ fn no_hardening_lowers_to_an_empty_plan() {
 }
 
 #[test]
-fn the_file_rights_are_the_kernels_access_file() {
-    // The kernel accepts these, and only these, on a rule whose target is
-    // not a directory. Every right besides them acts on a directory's
-    // entries.
-    // `RESOLVE_UNIX` among them: a grant on one socket allows that socket,
-    // measured on Linux 7.1.
-    assert_eq!(
-        fs_access::FILE,
-        fs_access::EXECUTE
-            | fs_access::WRITE_FILE
-            | fs_access::READ_FILE
-            | fs_access::TRUNCATE
-            | fs_access::IOCTL_DEV
-            | fs_access::RESOLVE_UNIX,
-    );
-    // Every grant keeps something on a file, so narrowing one never leaves
-    // a rule that permits nothing.
-    for access in [FsAccess::READ, FsAccess::WRITE, FsAccess::EXECUTE] {
-        assert_ne!(
-            access.to_landlock() & fs_access::FILE & fs_access_for_abi(1),
-            0
-        );
-    }
-}
-
-#[test]
 fn rule_labels_name_filesystem_grants_then_network_grants() {
     // The command stage numbers the rules in the order it adds them,
     // filesystem first, and a reported position indexes these labels.
@@ -1137,16 +1086,6 @@ fn a_right_is_enforced_from_the_abi_that_brought_it() {
         assert!(scope_enforced(scope, Some(6)), "{scope}");
         assert!(!scope_enforced(scope, None), "{scope}");
     }
-}
-
-#[test]
-fn scopes_arrive_together_in_abi_6() {
-    assert_eq!(scope_for_abi(5), 0);
-    assert_eq!(
-        scope_for_abi(6),
-        LandlockScope::bits_of(LandlockScope::ALL.iter().copied()),
-    );
-    assert_eq!(scope_for_abi(9), scope_for_abi(6));
 }
 
 /// Whether `result` refuses `scope` on a kernel that reported `abi`.
