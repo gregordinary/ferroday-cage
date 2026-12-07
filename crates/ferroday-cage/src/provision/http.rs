@@ -494,11 +494,7 @@ impl HttpFetch {
             .map_err(io("sending the request"))
             .map_err(Exchange::BeforeBody)?;
 
-        let host_header = if parsed.port == 80 {
-            parsed.authority_host().into_owned()
-        } else {
-            format!("{}:{}", parsed.authority_host(), parsed.port)
-        };
+        let host_header = parsed.authority();
         // No `Connection:` header at all, which is HTTP/1.1's own default of
         // keeping the connection open. A peer that will not is required to say
         // so, and `Headers::close` is what reads that back.

@@ -23,11 +23,22 @@ impl HttpUrl {
     /// The brackets are URL syntax, present to keep the literal's colons from
     /// reading as a port separator, so they belong wherever the authority is
     /// written out and nowhere else.
-    pub(super) fn authority_host(&self) -> Cow<'_, str> {
+    fn authority_host(&self) -> Cow<'_, str> {
         if self.host.contains(':') {
             Cow::Owned(format!("[{}]", self.host))
         } else {
             Cow::Borrowed(&self.host)
+        }
+    }
+
+    /// The authority as a URL and a `Host:` header write it: the host as
+    /// [`authority_host`](Self::authority_host) spells it, then the port after
+    /// a `:`, left out where it is 80, which `http://` implies.
+    pub(super) fn authority(&self) -> String {
+        if self.port == 80 {
+            self.authority_host().into_owned()
+        } else {
+            format!("{}:{}", self.authority_host(), self.port)
         }
     }
 }
@@ -89,11 +100,7 @@ pub(super) fn resolve_redirect(base: &str, location: &str) -> String {
     let Ok(parsed) = parse_http_url(base) else {
         return reference.to_string();
     };
-    let origin = if parsed.port == 80 {
-        format!("http://{}", parsed.authority_host())
-    } else {
-        format!("http://{}:{}", parsed.authority_host(), parsed.port)
-    };
+    let origin = format!("http://{}", parsed.authority());
     let (base_path, base_query) = split_query(&parsed.path);
     let (path, query) = split_query(reference);
     if path.is_empty() {
@@ -314,6 +321,19 @@ mod tests {
                 .authority_host(),
             "deb.debian.org"
         );
+    }
+
+    #[test]
+    fn an_authority_names_its_port_unless_it_is_80() {
+        for (url, authority) in [
+            ("http://host/x", "host"),
+            ("http://host:80/x", "host"),
+            ("http://host:8080/x", "host:8080"),
+            ("http://[::1]/x", "[::1]"),
+            ("http://[::1]:8080/x", "[::1]:8080"),
+        ] {
+            assert_eq!(parse_http_url(url).unwrap().authority(), authority, "{url}");
+        }
     }
 
     #[test]
