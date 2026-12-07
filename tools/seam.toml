@@ -652,7 +652,7 @@ tests = 2
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
-code = 44
+code = 36
 tests = 5
 
 [[gate]]
@@ -672,6 +672,10 @@ code = 1
 path = "crates/ferroday-cage/src/provision/extract.rs"
 code = 13
 tests = 9
+
+[[gate]]
+path = "crates/ferroday-cage/src/provision/fuzzing.rs"
+code = 8
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/identity.rs"
