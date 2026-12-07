@@ -34,7 +34,6 @@ the destination.
 //! ```
 
 use std::fmt;
-use std::io;
 use std::path::Path;
 
 // Read by every layer that extracts an archive: an access control list
@@ -124,7 +123,7 @@ pub(crate) use fetch::fetch_bounded;
 pub(crate) use fetch::no_mirror;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 pub(crate) use fetch::{
-    Failover, Fetched, Watch, compose_mirrors, fetch_first, mirror_url, walk_mirrors,
+    Failover, Fetched, LimitedWriter, Watch, compose_mirrors, fetch_first, mirror_url, walk_mirrors,
 };
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 pub use fetch::{Fetch, FetchError, FetchJob, FetchRequest};
@@ -440,62 +439,6 @@ pub(crate) struct Delegate(pub(crate) &'static str);
 impl fmt::Debug for Delegate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "<{}>", self.0)
-    }
-}
-
-/// A writer that forwards to an inner writer until a byte ceiling is crossed,
-/// then fails.
-///
-/// It bounds what an untrusted producer can make the caller buffer, in the one
-/// place the bound cannot be ignored. A mirror is free to answer a request for
-/// a few megabytes with gigabytes whatever its framing claimed, and a
-/// caller-supplied [`Fetch`] is free to ignore the size a request declares; a
-/// gzip segment is free to expand a kilobyte into a gigabyte. In every case the
-/// digest that would catch the substitution runs only after the bytes have been
-/// spent, so the sink is where the ceiling belongs.
-#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-pub(crate) struct LimitedWriter<W> {
-    inner: W,
-    remaining: u64,
-}
-
-#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-impl<W: io::Write> LimitedWriter<W> {
-    /// Wraps `inner`, failing the write that would carry it past `limit` bytes
-    /// in total.
-    ///
-    /// Generic over the writer rather than fixed to a `&mut dyn Write`, because
-    /// a batched fetch hands each job a sink of its own to own for the length
-    /// of the batch. A borrowed writer still fits: `&mut W` is a `Write`.
-    pub(crate) fn new(inner: W, limit: u64) -> LimitedWriter<W> {
-        LimitedWriter {
-            inner,
-            remaining: limit,
-        }
-    }
-
-    /// The writer back, once the cap has done its work.
-    pub(crate) fn into_inner(self) -> W {
-        self.inner
-    }
-}
-
-#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-impl<W: io::Write> io::Write for LimitedWriter<W> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.len() as u64 > self.remaining {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the stream exceeded the maximum size accepted for it",
-            ));
-        }
-        let written = self.inner.write(buf)?;
-        self.remaining -= written as u64;
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
     }
 }
 

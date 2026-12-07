@@ -639,9 +639,62 @@ pub(crate) fn fetch_bounded(
     let mut bytes = Vec::new();
     fetcher.fetch(
         &FetchRequest::new(url).sized(limit),
-        &mut super::LimitedWriter::new(&mut bytes, limit),
+        &mut LimitedWriter::new(&mut bytes, limit),
     )?;
     Ok(bytes)
+}
+
+/// A writer that forwards to an inner writer until a byte ceiling is crossed,
+/// then fails.
+///
+/// It bounds what an untrusted producer can make the caller buffer, in the one
+/// place the bound cannot be ignored. A mirror is free to answer a request for
+/// a few megabytes with gigabytes whatever its framing claimed, and a
+/// caller-supplied [`Fetch`] is free to ignore the size a request declares; a
+/// gzip segment is free to expand a kilobyte into a gigabyte. In every case the
+/// digest that would catch the substitution runs only after the bytes have been
+/// spent, so the sink is where the ceiling belongs.
+pub(crate) struct LimitedWriter<W> {
+    inner: W,
+    remaining: u64,
+}
+
+impl<W: io::Write> LimitedWriter<W> {
+    /// Wraps `inner`, failing the write that would carry it past `limit` bytes
+    /// in total.
+    ///
+    /// Generic over the writer rather than fixed to a `&mut dyn Write`, because
+    /// a batched fetch hands each job a sink of its own to own for the length
+    /// of the batch. A borrowed writer still fits: `&mut W` is a `Write`.
+    pub(crate) fn new(inner: W, limit: u64) -> LimitedWriter<W> {
+        LimitedWriter {
+            inner,
+            remaining: limit,
+        }
+    }
+
+    /// The writer back, once the cap has done its work.
+    pub(crate) fn into_inner(self) -> W {
+        self.inner
+    }
+}
+
+impl<W: io::Write> io::Write for LimitedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() as u64 > self.remaining {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the stream exceeded the maximum size accepted for it",
+            ));
+        }
+        let written = self.inner.write(buf)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 /// A document as the first mirror that served it delivered it.
@@ -1381,5 +1434,12 @@ mod tests {
         ] {
             assert!(std::error::Error::source(&bare).is_none(), "{bare}");
         }
+    }
+
+    #[test]
+    fn a_limited_writer_stops_at_its_ceiling() {
+        let mut out = Vec::new();
+        let mut limited = crate::provision::LimitedWriter::new(&mut out, 4);
+        assert!(limited.write_all(b"12345").is_err());
     }
 }

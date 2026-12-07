@@ -1410,13 +1410,6 @@ fn chunked_bodies_decode() {
 }
 
 #[test]
-fn a_limited_writer_stops_at_its_ceiling() {
-    let mut out = Vec::new();
-    let mut limited = crate::provision::LimitedWriter::new(&mut out, 4);
-    assert!(limited.write_all(b"12345").is_err());
-}
-
-#[test]
 fn an_oversized_chunk_is_capped_not_buffered() {
     // A chunk announces 16 MiB but only a little data follows. Decoding
     // fails at the sink's ceiling rather than allocating the announced

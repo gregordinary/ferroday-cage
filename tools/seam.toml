@@ -118,19 +118,6 @@ cost = "copy"
 why = "How a `Debug` rendering names a caller's delegate it cannot render: the layers' builders and observers."
 
 [[reach]]
-item = "provision::LimitedWriter"
-code = 2
-cost = "move"
-why = "The ceiling on what a download writes, in the cache and an apk's segments."
-
-[[reach]]
-item = "provision::LimitedWriter::new"
-code = 8
-tests = 3
-cost = "move"
-why = "As above, and in the transports."
-
-[[reach]]
 item = "provision::staging::PRIVATE_DIR_MODE"
 tests = 1
 cost = "share"
@@ -652,7 +639,7 @@ tests = 2
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
-code = 32
+code = 29
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/accounts.rs"
