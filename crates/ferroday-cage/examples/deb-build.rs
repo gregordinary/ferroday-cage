@@ -448,3 +448,151 @@ fn report_build_error(error: &Error) {
         other => eprintln!("deb-build: {}", ErrorChain::new(other)),
     }
 }
+
+/// The command lines this file and the guide document, held to the parser.
+///
+/// A build needs a root an archive supplies, which a test does not reach, so
+/// these go as far as the configuration a command line parses to.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parses `line` as a run invocation.
+    fn parse_run(line: &[&str]) -> Config {
+        match parse(line.iter().map(OsString::from)) {
+            Ok(Invocation::Run(config)) => config,
+            Ok(_) => panic!("{line:?} is a run invocation"),
+            Err(message) => panic!("{line:?}: {message}"),
+        }
+    }
+
+    /// What `line` is refused with.
+    fn refusal(line: &[&str]) -> String {
+        match parse(line.iter().map(OsString::from)) {
+            Err(message) => message,
+            Ok(_) => panic!("{line:?} parses"),
+        }
+    }
+
+    #[test]
+    fn the_documented_invocations_parse() {
+        let config = parse_run(&[
+            "--rootfs",
+            "./trixie-build",
+            "--cache",
+            "./deb-cache",
+            "--source",
+            "./hello-2.10",
+            "--output",
+            "./out",
+        ]);
+        assert_eq!(config.suite, DEFAULT_SUITE);
+        assert_eq!(config.rootfs, Path::new("./trixie-build"));
+        assert_eq!(config.cache.as_deref(), Some(Path::new("./deb-cache")));
+        assert_eq!(config.source, Path::new("./hello-2.10"));
+        assert_eq!(config.output, Path::new("./out"));
+        assert!(config.build_deps.is_empty());
+        assert!(!config.network, "a build's network is isolated by default");
+        assert!(matches!(config.task, Task::Build));
+
+        // A shell in the same posture.
+        let config = parse_run(&[
+            "--rootfs",
+            "./trixie-build",
+            "--source",
+            "./hello-2.10",
+            "--output",
+            "./out",
+            "--",
+            "/bin/bash",
+        ]);
+        assert_eq!(config.cache, None);
+        let Task::Command(command) = &config.task else {
+            panic!("a command after -- is what runs");
+        };
+        assert_eq!(command, &["/bin/bash"]);
+    }
+
+    #[test]
+    fn the_options_the_usage_lists_parse() {
+        let config = parse_run(&[
+            "--suite",
+            "bookworm",
+            "--rootfs=/r",
+            "--source",
+            "/s",
+            "--output",
+            "/o",
+            "--build-dep",
+            "libssl-dev",
+            "--build-dep=zlib1g-dev",
+            "--network",
+            "--",
+            "/bin/sh",
+            "-c",
+            "exit 3",
+        ]);
+        assert_eq!(config.suite, "bookworm");
+        assert_eq!(config.rootfs, Path::new("/r"));
+        assert_eq!(config.build_deps, ["libssl-dev", "zlib1g-dev"]);
+        assert!(config.network);
+        // Everything after `--` is the command's, flags included.
+        let Task::Command(command) = &config.task else {
+            panic!("a command after -- is what runs");
+        };
+        assert_eq!(command, &["/bin/sh", "-c", "exit 3"]);
+
+        for line in [&["--help"][..], &["-h"], &["--rootfs", "/r", "--help"]] {
+            assert!(
+                matches!(parse(line.iter().map(OsString::from)), Ok(Invocation::Help)),
+                "{line:?}"
+            );
+        }
+        for line in [&["--version"][..], &["-V"]] {
+            assert!(
+                matches!(
+                    parse(line.iter().map(OsString::from)),
+                    Ok(Invocation::Version)
+                ),
+                "{line:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_command_line_the_example_cannot_run_is_a_usage_error() {
+        const REQUIRED: [&str; 6] = ["--rootfs", "/r", "--source", "/s", "--output", "/o"];
+        for (line, said) in [
+            (&[][..], "--rootfs DIR is required"),
+            (
+                &["--source", "/s", "--output", "/o"],
+                "--rootfs DIR is required",
+            ),
+            (
+                &["--rootfs", "/r", "--output", "/o"],
+                "--source DIR is required",
+            ),
+            (
+                &["--rootfs", "/r", "--source", "/s"],
+                "--output DIR is required",
+            ),
+            (&["--rootfs"], "--rootfs requires a value"),
+        ] {
+            assert_eq!(refusal(line), said, "{line:?}");
+        }
+        for (rest, said) in [
+            (
+                &["--no-such-flag"][..],
+                "unrecognized option --no-such-flag",
+            ),
+            // A command is named after `--`, never as a bare word.
+            (&["/bin/bash"], "a command goes after --"),
+            (&["--"], "-- requires a command"),
+            (&["--build-dep"], "--build-dep requires a value"),
+        ] {
+            let line = [&REQUIRED[..], rest].concat();
+            let message = refusal(&line);
+            assert!(message.contains(said), "{line:?}: {message}");
+        }
+    }
+}

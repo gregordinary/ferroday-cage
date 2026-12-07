@@ -284,10 +284,12 @@ test = true
 # A worked consumer: a Debian source-package build sandbox that bootstraps a
 # suite with build tooling and builds a .deb from source. It provisions the
 # root through the Debian provisioner, so it builds only when the `debian`
-# feature is enabled.
+# feature is enabled. Its tests hold the command lines it documents to its
+# parser, and `test` runs them.
 [[example]]
 name = "deb-build"
 required-features = ["debian"]
+test = true
 
 # A worked consumer: a foreign-architecture build-and-test sandbox that
 # bootstraps a Debian root for an architecture the host cannot execute and
