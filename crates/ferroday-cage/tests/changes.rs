@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 
 use ferroday_cage::provision::{ChangeKind, ChangeSet, EntryKind};
 use ferroday_cage::{Cage, Overlay};
+// Only a range map gives a run another owner to give a file.
+#[cfg(feature = "subid")]
+use ferroday_cage::IdentityMap;
 
 /// Lays out the tree a run starts from: one entry for each kind of change the
 /// script below makes, and some it leaves alone.
@@ -304,4 +307,61 @@ fn a_forked_upper_continues_from_where_the_run_left_it() {
     assert!(dir.join("fork/only-in-fork").is_file());
     assert!(!dir.join("upper/only-in-fork").exists());
     assert!(run(&overlay, "test ! -e /work/only-in-fork"));
+}
+
+/// A file a run gave another owner, or another group, is a change of its owner
+/// alone. Only a range map holds an id other than the caller's to give it.
+#[cfg(feature = "subid")]
+#[test]
+fn a_file_given_another_owner_or_group_is_a_change_of_its_owner() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let dir = common::scratch_dir("changes-owner");
+    if !common::require::overlay(&dir) || !common::require::range_map() {
+        return;
+    }
+    let tree = dir.join("tree");
+    std::fs::create_dir(&tree).unwrap();
+    for file in ["owner", "group"] {
+        std::fs::write(tree.join(file), b"original\n").unwrap();
+    }
+    let overlay = Overlay::new().lower(&tree).upper(dir.join("upper"));
+    let status = Cage::builder()
+        .rootfs(rootfs)
+        .overlay_at("/work", overlay.clone())
+        .identity_map(IdentityMap::Subordinate)
+        .command("/bin/sh")
+        .args([
+            "-c",
+            "set -e; chown 250:0 /work/owner; chown 0:250 /work/group",
+        ])
+        .build()
+        .expect("a valid overlay mount")
+        .run()
+        .expect("the sandbox launches");
+    assert!(status.success(), "the script gives each file its owner");
+
+    let changes = ChangeSet::read(&overlay).expect("the change set reads");
+    let listed: Vec<_> = changes
+        .changes()
+        .iter()
+        .map(|change| {
+            (
+                change.path().to_str().unwrap(),
+                change.kind(),
+                change.content_differs(),
+                change.mode_differs(),
+                change.owner_differs(),
+                change.attributes_differ(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("group", ChangeKind::Modified, false, false, true, false),
+            ("owner", ChangeKind::Modified, false, false, true, false),
+        ]
+    );
 }

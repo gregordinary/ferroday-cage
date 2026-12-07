@@ -795,6 +795,21 @@ mod tests {
         );
     }
 
+    /// An entry the upper holds again is compared with the lower that holds
+    /// it, wherever that lower stands in the stack.
+    #[test]
+    fn an_entry_is_compared_with_the_lower_that_holds_it() {
+        let (scratch, overlay) = layers("changes-stacked-compare", &["base", "patch"]);
+        write(scratch.join("base/same"), "base\n");
+        write(scratch.join("base/modified"), "base\n");
+        write(scratch.join("upper/same"), "base\n");
+        write(scratch.join("upper/modified"), "the run's\n");
+        assert_eq!(
+            listed(&overlay),
+            [("modified".to_string(), ChangeKind::Modified)]
+        );
+    }
+
     /// An opaque directory removes each name the lowers held beneath it that
     /// the upper does not hold again, down through directories the upper holds
     /// again, and the removals are listed in path order among the rest.
@@ -965,6 +980,67 @@ mod tests {
             [
                 ("d".to_string(), ChangeKind::Added, false, false),
                 ("f".to_string(), ChangeKind::Modified, true, false),
+            ]
+        );
+    }
+
+    /// A change is incomplete wherever the caller cannot read a part of what
+    /// it is compared by: the attributes of an entry no lower holds, those of
+    /// a file whose content differs by its length alone, or the entries of a
+    /// directory it can read but not search.
+    #[test]
+    fn a_change_is_incomplete_wherever_a_part_of_it_cannot_be_read() {
+        if rustix::process::geteuid().is_root() {
+            ferroday_cage_testkit::require::premise_unmet(
+                "root reads a file of mode 000, so nothing is unreadable to it",
+            );
+            return;
+        }
+        let (scratch, overlay) = layers("changes-unreadable-parts", &["base"]);
+        write(scratch.join("upper/added"), "run\n");
+        write(scratch.join("base/longer"), "base\n");
+        write(scratch.join("upper/longer"), "the run's\n");
+        std::fs::create_dir(scratch.join("base/d")).unwrap();
+        std::fs::create_dir(scratch.join("upper/d")).unwrap();
+        let modes = [
+            ("upper/added", 0o000),
+            ("upper/longer", 0o000),
+            ("upper/d", 0o400),
+        ];
+        for (path, mode) in modes {
+            std::fs::set_permissions(scratch.join(path), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        }
+        let changes = ChangeSet::read(&overlay).unwrap();
+        for (path, _) in modes {
+            std::fs::set_permissions(scratch.join(path), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let listed: Vec<_> = changes
+            .changes()
+            .iter()
+            .map(|change| {
+                (
+                    change.path().display().to_string(),
+                    change.kind(),
+                    change.content_differs(),
+                    change.attributes_differ(),
+                    change.is_readable(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("added".to_string(), ChangeKind::Added, false, false, false),
+                ("d".to_string(), ChangeKind::Modified, false, false, false),
+                (
+                    "longer".to_string(),
+                    ChangeKind::Modified,
+                    true,
+                    false,
+                    false
+                ),
             ]
         );
     }
