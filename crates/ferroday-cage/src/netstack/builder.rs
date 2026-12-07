@@ -507,8 +507,7 @@ impl NetStackBuilder {
                 if !prefix::is_network(IpAddr::V6(network), prefix_len) {
                     return Err(invalid("the address has bits set past the prefix"));
                 }
-                if base == 0 || network.is_multicast() || (network.segments()[0] & 0xffc0) == 0xfe80
-                {
+                if base == 0 || network.is_multicast() || network.is_unicast_link_local() {
                     return Err(invalid("the network must be an ordinary unicast range"));
                 }
                 Ok(PlanV6 {
