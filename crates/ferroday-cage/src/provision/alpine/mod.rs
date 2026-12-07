@@ -313,6 +313,9 @@ impl Alpine {
     /// package is downloaded, and no staging tree is created — and returns the
     /// resolved [`Plan`].
     ///
+    /// A [`plan`](AlpineBuilder::plan) set on the builder is the resolution, so
+    /// it is what this returns, and no index is fetched.
+    ///
     /// Because nothing runs, `resolve` needs neither a `qemu-user` binfmt
     /// handler nor an establishable identity map, and so serves an architecture
     /// the host cannot execute.
@@ -327,10 +330,10 @@ impl Alpine {
     ///
     /// # Errors
     ///
-    /// Returns [`AlpineError::Config`] when nothing was included or when a
-    /// [`base_layer`](AlpineBuilder::base_layer) is set — such a provisioner
-    /// stages an increment, and [`resolve_layer`](Self::resolve_layer) is its
-    /// read half — [`AlpineError::Fetch`], [`AlpineError::Container`],
+    /// Returns [`AlpineError::Config`] when nothing was included and no plan is
+    /// set, or when a [`base_layer`](AlpineBuilder::base_layer) is — such a
+    /// provisioner stages an increment, and [`resolve_layer`](Self::resolve_layer)
+    /// is its read half — [`AlpineError::Fetch`], [`AlpineError::Container`],
     /// [`AlpineError::Signature`] or [`AlpineError::Index`] for a repository
     /// that cannot be read or verified, and [`AlpineError::Resolve`] for a
     /// closure the repositories cannot supply.
@@ -396,6 +399,10 @@ impl Alpine {
     /// package and why: an increment installs over a base, and what the base
     /// carries cannot change without rebuilding the base.
     ///
+    /// A [`plan`](AlpineBuilder::plan) set on the builder is the increment, so it
+    /// is what this returns, held to naming no package the base carries as
+    /// [`stage_layer`](Self::stage_layer) holds it.
+    ///
     /// Like [`resolve`](Self::resolve) it downloads no package and runs nothing,
     /// so it needs neither a `qemu-user` binfmt handler nor an establishable
     /// identity map. Use it to preview a layer or to key a build-root cache on
@@ -405,8 +412,8 @@ impl Alpine {
     ///
     /// Returns an [`AlpineError`] for the same fetch, signature, and resolution
     /// failures as [`resolve`](Self::resolve), and [`AlpineError::Config`] when
-    /// no base layer is set or the base is not a provisioned Alpine root of this
-    /// architecture.
+    /// no base layer is set, the base is not a provisioned Alpine root of this
+    /// architecture, or a plan names a package it carries.
     pub fn resolve_layer(&mut self) -> Result<Plan, AlpineError> {
         self.observe(&mut Silent).resolve_layer()
     }
@@ -815,6 +822,11 @@ impl AlpineBuilder {
     /// [`pin`](Self::pin) is the other half of the same pair and answers a
     /// different question: a pin holds a *resolution* to recorded versions while
     /// still computing one, and so still needs the repositories to agree.
+    ///
+    /// Alongside a [`base_layer`](Self::base_layer) a plan is the increment
+    /// rather than the whole root: what [`Alpine::stage_layer`] installs over the
+    /// base and [`Alpine::resolve_layer`] reports, as a plan without one is what
+    /// a bootstrap installs and [`Alpine::resolve`] reports.
     ///
     /// # Errors
     ///
@@ -1613,6 +1625,13 @@ impl Observed<'_> {
             "Alpine::resolve_layer",
         )
         .map_err(AlpineError::config)?;
+        // A plan set with `plan()` is the resolution: a bootstrap installs it
+        // verbatim and reads no index. Resolving here would ask for an answer
+        // no configuration has both of, since a plan takes the place of the
+        // packages a resolution is asked for.
+        if let Some(plan) = &self.alpine.plan {
+            return Ok(plan.clone());
+        }
         Ok(self.alpine.resolve_over(None, self.sink)?.plan)
     }
 
@@ -1631,6 +1650,11 @@ impl Observed<'_> {
     /// [`Alpine::resolve_layer`], reporting to the attached sink.
     pub fn resolve_layer(&mut self) -> Result<Plan, AlpineError> {
         let base = self.alpine.read_base_layer("resolve_layer")?;
+        // As for a whole root, and held to the base staging would hold it to.
+        if let Some(plan) = &self.alpine.plan {
+            refuse_carried(plan, &base)?;
+            return Ok(plan.clone());
+        }
         Ok(self.alpine.resolve_over(Some(&base), self.sink)?.plan)
     }
 
@@ -1792,24 +1816,7 @@ fn install(
     };
 
     if let Some(base) = base {
-        // The resolver reports this as the upgrade it is, with the dependency
-        // that forced it; a plan reaches here without having been resolved
-        // against this base at all, so the check is made against the plan rather
-        // than only inside the resolution.
-        let carried: Vec<&ferrata::Name> = base.records().map(Record::name).collect();
-        let doubled: Vec<&str> = plan
-            .packages
-            .iter()
-            .map(|package| package.name.as_str())
-            .filter(|name| carried.iter().any(|carried| carried == name))
-            .collect();
-        if !doubled.is_empty() {
-            return Err(ProvisionError::from(AlpineError::config(format!(
-                "the increment would install {}, which the base layer already carries; an \
-                     increment installs over a base rather than replacing part of it",
-                doubled.join(", "),
-            ))));
-        }
+        refuse_carried(&plan, base).map_err(ProvisionError::from)?;
         // An increment with nothing in it needs no download and no script — but
         // it still writes its state, so what a caller reads back from the
         // merged view does not depend on whether the delta happened to be
@@ -1888,6 +1895,30 @@ fn install(
         observer,
     )
     .map_err(ProvisionError::from)
+}
+
+/// Refuses an increment that names a package the base already carries.
+///
+/// The resolver reports this as the upgrade it is, with the dependency that
+/// forced it; a plan reaches here without having been resolved against this
+/// base at all, so the check is made against the plan rather than only inside
+/// the resolution.
+fn refuse_carried(plan: &Plan, base: &layer::Base) -> Result<(), AlpineError> {
+    let carried: Vec<&ferrata::Name> = base.records().map(Record::name).collect();
+    let doubled: Vec<&str> = plan
+        .packages
+        .iter()
+        .map(|package| package.name.as_str())
+        .filter(|name| carried.iter().any(|carried| carried == name))
+        .collect();
+    if doubled.is_empty() {
+        return Ok(());
+    }
+    Err(AlpineError::config(format!(
+        "the increment would install {}, which the base layer already carries; an increment \
+         installs over a base rather than replacing part of it",
+        doubled.join(", "),
+    )))
 }
 
 /// A base layer's lines and this run's, in that order and without a repeat.

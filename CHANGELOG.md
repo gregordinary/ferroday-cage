@@ -1361,6 +1361,10 @@ consumer upgrading can skip it.
 - A Gentoo binary package whose image ships one path twice is recorded with one
   `CONTENTS` line for it, describing what is there. It was recorded with a line
   per entry, or failed to merge where a link followed a file.
+- `Alpine::resolve` and `Alpine::resolve_layer` answer with the plan where
+  `AlpineBuilder::plan` set one, as the Debian layer's do, rather than failing
+  for want of an include. `resolve_layer` refuses a plan naming a package the
+  base carries, as `stage_layer` does.
 
 ### Internal
 

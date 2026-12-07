@@ -2405,6 +2405,75 @@ fn a_plan_installs_without_reading_an_index() {
 }
 
 #[test]
+fn a_plan_is_what_a_resolve_of_it_answers() {
+    // A plan is the resolution, and forbids the packages a resolution is asked
+    // for, so the read half answers with the plan an install would lay down
+    // and reads no index: the repository publishes none once the plan is kept.
+    let scratch = Scratch::new("alpine-plan-resolved");
+    let mirror = published(&scratch, &[("musl-1.2.5-r23.apk", fixtures::MUSL)]);
+    let builder = || {
+        Alpine::builder("v3.23")
+            .architecture("x86_64")
+            .mirror(&mirror)
+            .extract_only(true)
+    };
+    let plan = builder()
+        .include(["musl"])
+        .build()
+        .expect("the bootstrap configures")
+        .resolve()
+        .expect("musl resolves");
+    let carrying = provisioned_base(&mirror, &scratch.join("carrying"), &["musl"]);
+    std::fs::remove_file(scratch.join("v3.23/main/x86_64/APKINDEX.tar.gz"))
+        .expect("the index is removable");
+
+    let answered = builder()
+        .plan(plan.clone())
+        .build()
+        .expect("the bootstrap configures")
+        .resolve()
+        .expect("the plan is the answer");
+    assert_eq!(answered, plan);
+
+    // And over a base, which is read as a staging reads it: an increment may
+    // not name a package the base holds, and the read half says so too.
+    let bare = scratch.join("bare");
+    copy_database_of_another(&carrying, &bare);
+    let answered = builder()
+        .plan(plan.clone())
+        .base_layer(&bare)
+        .build()
+        .expect("the increment configures")
+        .resolve_layer()
+        .expect("the plan is the increment");
+    assert_eq!(answered, plan);
+    let err = builder()
+        .plan(plan)
+        .base_layer(&carrying)
+        .build()
+        .expect("the increment configures")
+        .resolve_layer()
+        .expect_err("the base carries musl already");
+    assert!(
+        matches!(&err, AlpineError::Config { reason } if reason.contains("musl")),
+        "{err}",
+    );
+}
+
+/// Lays out at `to` a base recording one package that is not musl: the database
+/// of the root at `from`, with its one record renamed.
+fn copy_database_of_another(from: &Path, to: &Path) {
+    let database = "lib/apk/db/installed";
+    let recorded = std::fs::read_to_string(from.join(database)).expect("the database reads");
+    std::fs::create_dir_all(to.join("lib/apk/db")).expect("the base is creatable");
+    std::fs::write(
+        to.join(database),
+        recorded.replace("\nP:musl\n", "\nP:other\n"),
+    )
+    .expect("the database is writable");
+}
+
+#[test]
 fn a_download_that_is_not_the_package_never_reaches_the_cache() {
     // A download is checked as a cache hit is, before it is renamed into
     // the cache, so a mirror serving another package under the planned
