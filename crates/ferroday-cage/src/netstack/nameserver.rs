@@ -640,11 +640,7 @@ impl Nameserver {
             return None;
         }
         let socket = sockets.get_mut::<tcp::Socket>(session.handle);
-        let mut prefix = [0u8; 2];
-        if socket.peek_slice(&mut prefix).ok()? < 2 {
-            return None;
-        }
-        let length = usize::from(u16::from_be_bytes(prefix));
+        let length = announced(socket)?;
         if length == 0 || length > dns::MAX_QUERY {
             socket.abort();
             session.dead = true;
@@ -680,12 +676,14 @@ impl Nameserver {
                 session.last_active = now;
                 progress = true;
             }
-            // The guest's FIN has arrived and every query before it has been
-            // read: it will ask nothing more. CLOSE-WAIT is the one state that
-            // says so, since this side closes only after the guest has.
-            // Asking whether the socket may still receive would not do: it may
-            // not before its handshake completes either.
-            let finished = socket.state() == tcp::State::CloseWait && socket.recv_queue() == 0;
+            // The guest's FIN has arrived and every whole query before it has
+            // been read: it will ask nothing more, and one the FIN cut short
+            // has no more to come. CLOSE-WAIT is the one state that says so,
+            // since this side closes only after the guest has. Asking whether
+            // the socket may still receive would not do: it may not before its
+            // handshake completes either.
+            let whole = announced(socket).is_some_and(|length| socket.recv_queue() >= 2 + length);
+            let finished = socket.state() == tcp::State::CloseWait && !whole;
             if finished && !session.closing && in_flight == 0 && session.backlog.is_empty() {
                 socket.close();
                 session.closing = true;
@@ -888,6 +886,15 @@ impl Nameserver {
                 }
         });
     }
+}
+
+/// The length of the query that a guest TCP connection's receive buffer begins
+/// with, as its prefix states it and however much of the query has arrived, or
+/// `None` where the prefix itself has not.
+fn announced(socket: &mut tcp::Socket<'_>) -> Option<usize> {
+    let mut prefix = [0u8; 2];
+    let read = socket.peek_slice(&mut prefix).ok()?;
+    (read == prefix.len()).then(|| usize::from(u16::from_be_bytes(prefix)))
 }
 
 /// What a pass over one exchange came to.

@@ -2647,6 +2647,75 @@ fn a_name_rule_admits_what_its_name_resolved_to_and_answers_the_rest() {
     );
 }
 
+/// Opens a connection from the guest's port 30,000 to the nameserver and
+/// completes the guest's side of it. Returns the sequence number the stack's
+/// next byte to the guest carries.
+fn guest_connects_to_the_nameserver(engine: &mut Engine, guest: &OwnedFd) -> u32 {
+    guest_sends(engine, &resolve_gateway());
+    guest_sends(engine, &syn_from(30_000, to(NAMESERVER, nameserver::PORT)));
+    let sent = sent_to_guest(guest);
+    let syn_ack = sent
+        .iter()
+        .find(|segment| segment.syn)
+        .unwrap_or_else(|| panic!("the stack never answered the guest's SYN: {sent:?}"));
+    let next = syn_ack.seq.wrapping_add(1);
+    guest_tells_the_nameserver(engine, TcpControl::None, GUEST_ISN + 1, next, &[]);
+    next
+}
+
+/// A segment of the guest's on its connection to the nameserver.
+fn guest_tells_the_nameserver(
+    engine: &mut Engine,
+    control: TcpControl,
+    seq: u32,
+    ack: u32,
+    payload: &[u8],
+) {
+    let segment = tcp_v4(
+        (GUEST, 30_000),
+        (NAMESERVER, nameserver::PORT),
+        control,
+        seq,
+        Some(ack),
+        payload,
+    );
+    guest_sends(engine, &segment);
+}
+
+/// The stack's sessions with the nameserver: each one's guest end.
+fn sessions(engine: &Engine) -> Vec<IpEndpoint> {
+    let nameserver = engine.nameserver.as_ref().expect("a nameserver");
+    let ends = nameserver.session_ends(&engine.sockets);
+    ends.into_iter().map(|(guest, _)| guest).collect()
+}
+
+#[test]
+fn a_guest_that_ends_its_connection_within_a_query_is_closed_at_once() {
+    let upstream: StdSocketAddr = "127.0.0.1:53".parse().unwrap();
+    // A whole query's prefix and part of it, part of a prefix, and nothing.
+    for cut_short in [&[0, 40, 1, 2, 3][..], &[0], &[]] {
+        let (tap, guest) = tap_pair();
+        let (mut engine, _reports) = naming_engine(tap, NetStack::default().plan, upstream);
+        let next = guest_connects_to_the_nameserver(&mut engine, &guest);
+        assert_eq!(sessions(&engine), [from_guest(30_000)]);
+        guest_tells_the_nameserver(&mut engine, TcpControl::Fin, GUEST_ISN + 1, next, cut_short);
+        engine.service();
+        engine.poll_interface();
+        let sent = sent_to_guest(&guest);
+        assert!(
+            sent.iter().any(|segment| segment.fin),
+            "{cut_short:?} holds the connection open: {sent:?}"
+        );
+        // The guest acknowledges the stack's end, and the session goes.
+        let seq = GUEST_ISN + 2 + u32::try_from(cut_short.len()).unwrap();
+        let last = next.wrapping_add(1);
+        guest_tells_the_nameserver(&mut engine, TcpControl::None, seq, last, &[]);
+        engine.poll_interface();
+        engine.reap(std::time::Instant::now());
+        assert_eq!(sessions(&engine), [], "{cut_short:?}");
+    }
+}
+
 #[test]
 fn a_flow_is_held_to_the_aliases_its_name_resolved_through() {
     let upstream = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a host socket binds");

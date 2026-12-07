@@ -1204,6 +1204,9 @@ consumer upgrading can skip it.
   free at once, where the stack read both from its tap together.
 - The network stack neither connects for, nor reports, a TCP segment of port 0
   at either end or a datagram to port 0, which its interface discards.
+- The network stack closes a guest's connection to its nameserver at once where
+  the guest ended it within a query, rather than holding one of the 16 it serves
+  for 30 seconds.
 
 ### Internal
 
