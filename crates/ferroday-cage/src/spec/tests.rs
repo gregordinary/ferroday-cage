@@ -1,3 +1,5 @@
+use std::os::fd::OwnedFd;
+
 use super::*;
 use crate::mechanism::ManagedTarget;
 use crate::provision::rooted::Rooted;
