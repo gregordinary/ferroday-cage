@@ -3,6 +3,7 @@
 //! network stack beside it, and the wait for its end.
 
 mod pending;
+mod process;
 mod resolved;
 mod restricted;
 mod start;
@@ -11,7 +12,7 @@ pub(crate) use pending::DNS_PORT;
 
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -28,6 +29,7 @@ use crate::profile::{Profile, ProfileFormat, load_profile};
 use crate::provisioning::{provision, provisioner};
 use crate::{forward, netstack, output, session, streams};
 use pending::{Beside, name_the_stacks_nameserver, netstack_builder, run_pending};
+use process::apply_process;
 use resolved::{Around, print_resolved_inputs};
 use restricted::run_restricted;
 use start::{
@@ -284,8 +286,6 @@ impl Launch {
             }
             None
         };
-        // What the profile asked for, read before any flag is applied over it.
-        let profile_sets_term = builder.get_envs().any(|(name, _)| name == "TERM");
         // The parse-time guards reject --netstack with --share-net or
         // --deny-net, but a profile can request either network without any CLI
         // network flag, leaving those checks blind. Reconcile against the
@@ -363,46 +363,22 @@ impl Launch {
             }
             builder = builder.overlay(overlay);
         }
-        // A command on the command line replaces a profile's as a unit, never
-        // mixed with the profile's arguments.
-        let mut command_line = options.process.command_line.into_iter();
-        if let Some(command) = command_line.next() {
-            builder = builder
-                .clear_args()
-                .command(PathBuf::from(command))
-                .args(command_line);
-        }
-        if let Some(base) = options.process.base_env {
-            builder = builder.base_env(base);
-        }
-        // Since `envs` appends (last-wins), adding the host TERM
-        // unconditionally would override the profile's, so it is added only
-        // when neither the profile nor --setenv sets TERM.
-        let mut env = options.process.setenv;
-        let setenv_sets_term = env.iter().any(|(key, _)| key.to_str() == Some("TERM"));
-        if let Some(term) = passed_term(
-            builder.get_base_env(),
-            profile_sets_term || setenv_sets_term,
+        // What the flags say of the process, which a restriction takes too.
+        // The tie a profile states is read first, and only from a profile
+        // `fcage` trusts.
+        let stated = builder
+            .get_stop_with_caller()
+            .filter(|_| !options.profile_restricted);
+        builder = apply_process(
+            builder,
+            options.process,
+            seccomp,
+            stated,
             std::env::var_os("TERM"),
-        ) {
-            env.push((OsString::from("TERM"), term));
-        }
-        builder = builder.envs(env);
+        );
         // One sequence, so a `--raw-mount` written between two `--bind` flags
         // is applied between them.
         builder = builder.mounts(options.mounts);
-        for (resource, soft, hard) in options.process.rlimits {
-            builder = builder.rlimit(resource, soft, hard);
-        }
-        if let Some(parent) = options.process.cgroup_parent {
-            builder = builder.cgroup_parent(parent);
-        }
-        for limit in options.process.cgroup_limits {
-            builder = builder.cgroup_limit(limit);
-        }
-        if let Some(required) = options.process.cgroup_required {
-            builder = builder.cgroup_required(required);
-        }
         if let Some(map) = options.identity_map {
             builder = builder.identity_map(map);
         }
@@ -417,12 +393,6 @@ impl Launch {
         }
         if let Some(hostname) = options.hostname {
             builder = builder.hostname(hostname);
-        }
-        if let Some(chdir) = options.process.chdir {
-            builder = builder.current_dir(chdir);
-        }
-        if let Some(stdin) = options.process.stdin {
-            builder = builder.stdin(stdin);
         }
         if let Some(network) = options.network {
             builder = builder.network(network);
@@ -450,29 +420,6 @@ impl Launch {
         }
         if let Some(filter) = options.mount_filter {
             builder = builder.mount_filter(filter);
-        }
-        let stated = builder
-            .get_stop_with_caller()
-            .filter(|_| !options.profile_restricted);
-        builder =
-            builder.stop_with_caller(stop_with_caller(options.process.stop_with_caller, stated));
-        for (path, access) in options.process.landlock {
-            builder = builder.landlock_fs(access, path);
-        }
-        for (port, access) in options.process.landlock_net {
-            builder = builder.landlock_net(access, port);
-        }
-        if let Some(scopes) = options.process.landlock_scope {
-            builder = builder.landlock_scope(scopes);
-        }
-        if let Some(restrict) = options.process.landlock_resolve_unix {
-            builder = builder.landlock_resolve_unix(restrict);
-        }
-        if let Some(policy) = seccomp {
-            builder = builder.seccomp(policy);
-        }
-        if let Some(reports) = options.process.seccomp_reports {
-            builder = builder.seccomp_reports(reports);
         }
         match options.caps {
             Some(CapsChoice::DropAll) => builder = builder.drop_all_capabilities(),

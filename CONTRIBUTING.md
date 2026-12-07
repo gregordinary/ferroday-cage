@@ -732,6 +732,7 @@ report name a package and its version bare.
 | Drive an interactive terminal session from the caller's terminal | `relay::Relay` |
 | Read the signals that end a program as data, in a poll loop of its own | `relay::Signals`, which a relay and `fcage --serve` both read |
 | Is a descriptor `fcage` would hand a command one it hands over as it is, relays through a pipe, or refuses? | the CLI's `streams::handling`, which a launch's standard streams, `fcage --exec`'s, and a session's passed descriptors are all judged by |
+| Give a launch's builder what the flags say of the process it runs, a sandbox's or a restriction's | the CLI's `launch::process::apply_process`, over `ProcessSettings`, which both builders implement; the caller's `TERM` is its to pass, by `launch::passed_term` |
 | Parse an argument in an example | `examples/common` |
 | Build a fixture a test suite needs | the `ferroday-cage-testkit` crate |
 | Hand a provisioner a transport standing in for a mirror, in a unit test | `provision::fetch::fixture`: `Canned`, `Uniform`, `Unreachable` |

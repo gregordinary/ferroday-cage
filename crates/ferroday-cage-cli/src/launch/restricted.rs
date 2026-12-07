@@ -1,17 +1,15 @@
 //! A restriction, the `--restrict` mode: the builder its flags compose,
 //! `fcage` made non-dumpable before it starts, and its run to the end.
 
-use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
 use ferroday_cage::{ErrorChain, Restriction, RestrictionBuilder};
 
+use super::process::apply_process;
 use super::resolved::{Around, print_resolved_inputs};
 use super::start::{
     RESTRICTION_STREAMS, judge_streams, route_streams, start, supervise, wait_with_deadline,
 };
-use super::{passed_term, stop_with_caller};
 use crate::args::{Joining, Options, compose_seccomp};
 use crate::exit::{Failure, conclude, fail, finish, usage_error};
 use crate::terminal;
@@ -104,61 +102,15 @@ fn restriction_builder(options: &mut Options) -> Result<RestrictionBuilder, Stri
         },
         None,
     )?;
-    let mut builder = Restriction::builder();
-    let mut command_line = std::mem::take(&mut options.process.command_line).into_iter();
-    if let Some(command) = command_line.next() {
-        builder = builder.command(PathBuf::from(command)).args(command_line);
-    }
-    if let Some(base) = options.process.base_env {
-        builder = builder.base_env(base);
-    }
-    // Set first, so a --setenv TERM overrides it. A launch appends it instead,
-    // and only where nothing names TERM, since a profile's TERM is in its
-    // builder before any flag. A restriction takes no profile, so the order
-    // alone settles it, and the composed environment is the same either way.
-    let mut env = std::mem::take(&mut options.process.setenv);
-    if let Some(term) = passed_term(builder.get_base_env(), false, std::env::var_os("TERM")) {
-        env.insert(0, (OsString::from("TERM"), term));
-    }
-    builder = builder.envs(env);
-    if let Some(chdir) = options.process.chdir.take() {
-        builder = builder.current_dir(chdir);
-    }
-    if let Some(stdin) = options.process.stdin.take() {
-        builder = builder.stdin(stdin);
-    }
-    for (resource, soft, hard) in std::mem::take(&mut options.process.rlimits) {
-        builder = builder.rlimit(resource, soft, hard);
-    }
-    if let Some(parent) = options.process.cgroup_parent.take() {
-        builder = builder.cgroup_parent(parent);
-    }
-    for limit in std::mem::take(&mut options.process.cgroup_limits) {
-        builder = builder.cgroup_limit(limit);
-    }
-    if let Some(required) = options.process.cgroup_required {
-        builder = builder.cgroup_required(required);
-    }
-    builder = builder.stop_with_caller(stop_with_caller(options.process.stop_with_caller, None));
-    for (path, access) in std::mem::take(&mut options.process.landlock) {
-        builder = builder.landlock_fs(access, path);
-    }
-    for (port, access) in std::mem::take(&mut options.process.landlock_net) {
-        builder = builder.landlock_net(access, port);
-    }
-    if let Some(scopes) = options.process.landlock_scope.take() {
-        builder = builder.landlock_scope(scopes);
-    }
-    if let Some(restrict) = options.process.landlock_resolve_unix {
-        builder = builder.landlock_resolve_unix(restrict);
-    }
-    if let Some(policy) = seccomp {
-        builder = builder.seccomp(policy);
-    }
-    if let Some(reports) = options.process.seccomp_reports {
-        builder = builder.seccomp_reports(reports);
-    }
-    Ok(builder)
+    // A restriction takes no profile, so nothing states a tie beneath the
+    // flag's own.
+    Ok(apply_process(
+        Restriction::builder(),
+        std::mem::take(&mut options.process),
+        seccomp,
+        None,
+        std::env::var_os("TERM"),
+    ))
 }
 
 /// Makes `fcage` non-dumpable for the rest of its life, ahead of a restricted
