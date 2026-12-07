@@ -181,7 +181,7 @@ Not a caller's path at all: it undoes the extractor's own join of components \
 it had already validated, to key the deferred directory metadata."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/alpine/bootstrap.rs"
+path = "crates/ferroday-cage/src/provision/alpine/bootstrap/trigger.rs"
 count = 1
 why = """\
 A trigger's glob compared with a directory one component at a time, as \
