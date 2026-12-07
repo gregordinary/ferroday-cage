@@ -18,6 +18,46 @@ fn pool_path_shapes_are_validated() {
 }
 
 #[test]
+fn a_pool_path_that_asks_for_something_else_is_refused() {
+    // A query and a fragment end the path where a URL is read, a backslash is a
+    // separator to a server that reads one as such, and a path ending in a
+    // separator or a `.` names a directory. Encoded, each is what the server
+    // decodes it to.
+    for path in [
+        "pool/p.deb?signature=1",
+        "pool/p.deb#fragment",
+        "pool/..\\..\\etc\\passwd",
+        "pool/p.deb%3fx=1",
+        "pool/p.deb%23x",
+        "pool/..%5cetc/passwd",
+        "pool/p/",
+        "pool/p.deb/.",
+        ".",
+        "./",
+        "pool/p%2f",
+    ] {
+        assert!(!is_safe_pool_path(path), "{path} should be refused");
+    }
+}
+
+#[test]
+fn a_pool_path_an_archive_generator_writes_is_accepted() {
+    // `dpkg-scanpackages .` and `apt-ftparchive packages .` write the leading
+    // `./`, a directory given with its slash writes the doubled one, and the
+    // rest are the characters a Debian package's file name holds.
+    for path in [
+        "./hello_2.10-3_amd64.deb",
+        "pool/./hello_2.10-3_amd64.deb",
+        "pool//hello_2.10-3_amd64.deb",
+        "hello_2.10-3_amd64.deb",
+        "pool/g++-14_14.2.0-19~deb13u1_amd64.deb",
+        "pool/hello_1:2.10-3_amd64.deb",
+    ] {
+        assert!(is_safe_pool_path(path), "{path} should be accepted");
+    }
+}
+
+#[test]
 fn a_percent_encoded_traversal_is_refused() {
     // The literal path carries no `..` component, but the server that
     // resolves the request line decodes it first, so the check has to read

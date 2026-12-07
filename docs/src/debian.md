@@ -1152,12 +1152,14 @@ and a pin's refusals name its version.
 Two fields are also held to their shape, because they are what a plan install
 composes rather than merely reports. A package's `Filename` is interpolated
 verbatim into the URL its `.deb` is fetched from, so it is held to the same rule
-an archive index's. That rule is a relative path, no `..` component, and
-printable ASCII only. It holds both as written and as a server that
-percent-decodes it would read it. Its `SHA256` or its `SHA512` must be
-lowercase hex of the algorithm's width, 64 or 128 characters, since that is the
-value the fetched bytes are compared against. A package stating both, or
-neither, is refused. A digest is a `Digest`, which cannot be made in any other
+an archive index's. That rule is a relative path naming a file, no `..`
+component, and printable ASCII without `?`, `#` and `\`, which ask a server for
+something else. It holds both as written and as a server that percent-decodes it
+would read it. The `./hello.deb` a flat repository's generator writes is within
+it, and is asked for as written. Its `SHA256` or its `SHA512` must be lowercase
+hex of the algorithm's width, 64 or 128 characters, since that is the value the
+fetched bytes are compared against. A package stating both, or neither, is
+refused. A digest is a `Digest`, which cannot be made in any other
 shape, so a plan edited in memory has nothing of this to be refused for.
 
 A document is a trust anchor, so neither check is a defense against the plan

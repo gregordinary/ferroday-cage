@@ -1337,6 +1337,11 @@ consumer upgrading can skip it.
 - A member of a `.deb` whose name ends in two slashes, or is padded with
   anything but spaces, is refused as dpkg-deb refuses it, and so is a member
   size padded with anything but spaces. Each was read as the member it is not.
+- A `Filename` in a Debian index or a plan may hold no `?`, `#` or `\`, as
+  written or percent-decoded, and must name a file rather than end in `/` or
+  `.`. Each asked a mirror, or a transport of the caller's, for something other
+  than the path. A `.` component and a doubled slash, which flat repositories'
+  generators write, are accepted as before.
 
 ### Internal
 

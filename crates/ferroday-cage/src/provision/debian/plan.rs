@@ -263,10 +263,10 @@ impl PlannedPackage {
     /// neither of which holds a control character.
     /// [`filename`](Self::filename) is interpolated verbatim into the URL the
     /// `.deb` is fetched from and, for a `file://` mirror, into a local path, so
-    /// one holding a `..`, a leading slash, or a byte a request line ends on
-    /// would fetch from somewhere other than the mirror root. Its
-    /// [`digest`](Self::digest) is held to its algorithm's shape by its type,
-    /// so it has nothing to be refused for here.
+    /// one holding a `..`, a leading slash, or a byte that ends a request line
+    /// or a URL's path would fetch something other than it names under the
+    /// mirror root. Its [`digest`](Self::digest) is held to its algorithm's
+    /// shape by its type, so it has nothing to be refused for here.
     ///
     /// A package resolved from an index passed
     /// [`index::is_package_name`](super::index::is_package_name),

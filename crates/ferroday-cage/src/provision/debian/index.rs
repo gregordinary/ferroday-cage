@@ -494,10 +494,10 @@ pub(super) fn is_package_name(name: &str) -> bool {
             .all(|c| lowercase_or_digit(c) || matches!(c, '+' | '-' | '.'))
 }
 
-/// Whether `filename` is a safe pool path: a non-empty relative path with no
-/// traversal component, no leading slash, and no byte outside the printable
-/// ASCII range — as written, and as a server that percent-decodes it would read
-/// it.
+/// Whether `filename` is a safe pool path: a relative path naming a file, with
+/// no traversal component, no leading slash, and no byte that is outside the
+/// printable ASCII range or that a URL does not carry as part of a path — as
+/// written, and as a server that percent-decodes it would read it.
 ///
 /// A `Filename:` becomes a fetch URL suffix and, for a `file://` mirror, a local
 /// path, so this keeps an index-supplied pool path from escaping a mirror root.
@@ -509,6 +509,18 @@ pub(super) fn is_package_name(name: &str) -> bool {
 /// could end a request line or start a header of its own, no space to split the
 /// request line's three fields, and no NUL to truncate a local path. Real pool
 /// paths — `pool/main/h/hello/hello_2.10-3_amd64.deb` — are within it.
+///
+/// Three printable characters are refused besides, since each asks for
+/// something other than the path: a `?` begins a query and a `#` a fragment,
+/// which end the path where a URL is read, and a `\` is a separator to a server
+/// that reads one as `/`, so `..\` would traverse where no component is `..`.
+///
+/// A `.` component and an empty one between two slashes are admitted, and
+/// asked for as written, as apt 2.8.4 asks for them: `dpkg-scanpackages .`
+/// and `apt-ftparchive packages .` write `./hello_2.10-3_amd64.deb`, and an
+/// archive generator given a directory ending in a slash writes `pool//hello`.
+/// Each resolves to the path without it. At the end of a path either names a
+/// directory, which no package is, and is refused.
 ///
 /// The decoded form is checked because the literal one is not what an HTTP
 /// server resolves: `pool/%2e%2e/%2e%2e/etc/passwd` carries no `..` component
@@ -533,12 +545,15 @@ pub(super) fn is_safe_pool_path(filename: &str) -> bool {
 
 /// The shape rule both the written and the decoded form must satisfy.
 fn is_safe_pool_shape(path: &[u8]) -> bool {
-    !path.is_empty()
+    let components: Vec<&[u8]> = path.split(|byte| *byte == b'/').collect();
+    components
+        .last()
+        .is_some_and(|named| !matches!(*named, b"" | b"."))
+        && !components.contains(&&b".."[..])
         && path[0] != b'/'
-        && path.iter().all(u8::is_ascii_graphic)
-        && !path
-            .split(|byte| *byte == b'/')
-            .any(|component| component == b"..")
+        && path
+            .iter()
+            .all(|byte| byte.is_ascii_graphic() && !matches!(byte, b'?' | b'#' | b'\\'))
 }
 
 /// One repository's part of a merged index: its place in the configured list,
