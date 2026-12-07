@@ -171,7 +171,7 @@ fn install_reporting(
     }
     let listener = seccomp::install_listening(program)
         .map_err(|errno| (SetupStep::InstallSeccompListener, errno, 0))?;
-    super::frame::send_with_fd(channel, &[super::LISTENER_BYTE], listener.as_fd())
+    super::frame::send_with_fd(channel, &[super::protocol::LISTENER_BYTE], listener.as_fd())
         .map_err(|errno| (SetupStep::HandOverSeccompListener, errno, 0))?;
     // Left open: it is close-on-exec, so the exec closes it, and an exit closes
     // it on any failure after. A `close` here would be one more call for the

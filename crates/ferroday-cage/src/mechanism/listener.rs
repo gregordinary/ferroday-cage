@@ -145,7 +145,9 @@ pub(crate) fn prepare(
             let Ok(channel) = handed.recv() else {
                 return;
             };
-            let Ok(Some(listener)) = super::receive_tagged(&channel, super::LISTENER_BYTE) else {
+            let Ok(Some(listener)) =
+                super::receive_tagged(&channel, super::protocol::LISTENER_BYTE)
+            else {
                 return;
             };
             drop(channel);

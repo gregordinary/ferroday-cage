@@ -89,23 +89,17 @@ use rustix::fs::{
 use rustix::io::Errno;
 use rustix::mount::{self, MountFlags, MountPropagationFlags, UnmountFlags};
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
-use rustix::process::Pid;
-use rustix::process::Signal;
-use rustix::process::{self, PidfdFlags, WaitOptions, WaitStatus};
-use rustix::termios;
-use rustix::thread;
+use rustix::process::{self, Pid, PidfdFlags, Signal, WaitOptions, WaitStatus};
+use rustix::{termios, thread};
 use syscalls::Sysno;
 
 use super::bounds::LINK_BUF;
-use super::frame;
 use super::overlay::{OverlayLayers, mount_overlay};
-use super::resolve;
-use super::seccomp;
+use super::protocol::{STATUS_DUMPED, STATUS_EXITED, STATUS_SIGNALED, encode_status};
 use super::sys::{self, Disposition, How, SigSet};
 use super::{
     FreshFs, FsParam, IdentityPlan, JoinTarget, LaunchPlan, MountAction, MountOp, OverlayPlan,
-    RootPlan, STATUS_DUMPED, STATUS_EXITED, STATUS_SIGNALED, STDERR_FILENO, StdioPlan,
-    encode_status,
+    RootPlan, STDERR_FILENO, StdioPlan, frame, resolve, seccomp,
 };
 use crate::error::SetupStep;
 use crate::spec::covers;
@@ -653,7 +647,7 @@ fn open_terminal(context: &Context<'_>) -> Result<Option<OwnedFd>, Failure> {
     }
     process::ioctl_tiocsctty(&replica)
         .map_err(|errno| (SetupStep::SetControllingTerminal, errno, 0))?;
-    frame::send_with_fd(channel, &[super::TERMINAL_BYTE], primary.as_fd())
+    frame::send_with_fd(channel, &[super::protocol::TERMINAL_BYTE], primary.as_fd())
         .map_err(|errno| (SetupStep::SendTerminal, errno, 0))?;
     drop(primary);
     // SAFETY: the raw descriptor is this process's own copy of the channel's
@@ -1614,7 +1608,7 @@ pub(super) fn establish_map(
                 // process must not panic.
                 return Err(MapFailure::Step(MapStep::AwaitMap, Errno::BADF));
             };
-            frame::retry_on_intr!(rustix::io::write(gate, &[super::MAP_READY_BYTE]))
+            frame::retry_on_intr!(rustix::io::write(gate, &[super::protocol::MAP_READY_BYTE]))
                 .map_err(|errno| MapFailure::Step(MapStep::AwaitMap, errno))?;
             let mut byte = [0u8; 1];
             match frame::retry_on_intr!(rustix::io::read(gate, &mut byte)) {
@@ -1864,7 +1858,7 @@ fn delegate_nested_map(
     }
 
     // Release the command.
-    frame::retry_on_intr!(rustix::io::write(gate, &[super::MAP_GO_BYTE]))
+    frame::retry_on_intr!(rustix::io::write(gate, &[super::protocol::MAP_GO_BYTE]))
         .map(|_| ())
         .map_err(|errno| (SetupStep::NestedMapGate, errno, 0))
 }
@@ -4356,7 +4350,7 @@ fn bring_up_loopback() -> Result<(), Errno> {
 /// index, all little-endian. Smaller than `PIPE_BUF`, the write is atomic. If it
 /// fails the caller is gone and there is no one to report to.
 fn report(fd: BorrowedFd<'_>, step: SetupStep, errno: Errno, detail: u32) {
-    let mut record = [0u8; super::REPORT_FAILURE_LEN];
+    let mut record = [0u8; super::protocol::REPORT_FAILURE_LEN];
     record[0..4].copy_from_slice(&(step as u32).to_le_bytes());
     record[4..8].copy_from_slice(&errno.raw_os_error().to_le_bytes());
     record[8..12].copy_from_slice(&detail.to_le_bytes());
@@ -4368,8 +4362,8 @@ fn report(fd: BorrowedFd<'_>, step: SetupStep, errno: Errno, detail: u32) {
 /// `PIPE_BUF`, the write is atomic. If it fails the caller is gone, and the file
 /// stays in the root for want of anyone to remove it.
 fn report_created(fd: BorrowedFd<'_>, op: usize, file: &fs::Stat) {
-    let mut record = [0u8; super::REPORT_CREATED_LEN];
-    record[0..4].copy_from_slice(&super::REPORT_CREATED.to_le_bytes());
+    let mut record = [0u8; super::protocol::REPORT_CREATED_LEN];
+    record[0..4].copy_from_slice(&super::protocol::REPORT_CREATED.to_le_bytes());
     record[4..8].copy_from_slice(&u32::try_from(op).unwrap_or(u32::MAX).to_le_bytes());
     record[8..16].copy_from_slice(&file.st_ino.to_le_bytes());
     let _ = rustix::io::write(fd, &record);
@@ -4379,7 +4373,7 @@ fn report_created(fd: BorrowedFd<'_>, op: usize, file: &fs::Stat) {
 /// behind it. If the write fails the caller is gone, and the gate's read reports
 /// that next.
 fn report_held(fd: BorrowedFd<'_>) {
-    let _ = rustix::io::write(fd, &super::REPORT_HELD.to_le_bytes());
+    let _ = rustix::io::write(fd, &super::protocol::REPORT_HELD.to_le_bytes());
 }
 
 #[cfg(test)]
@@ -5036,13 +5030,16 @@ mod tests {
 
         // The created record: the tag, the op, and the inode of the file
         // the launch made.
-        let mut record = [0u8; super::super::REPORT_CREATED_LEN];
+        let mut record = [0u8; super::super::protocol::REPORT_CREATED_LEN];
         assert_eq!(
             rustix::io::read(&read, &mut record),
             Ok(record.len()),
             "the target was not created anew",
         );
-        assert_eq!(record[0..4], super::super::REPORT_CREATED.to_le_bytes());
+        assert_eq!(
+            record[0..4],
+            super::super::protocol::REPORT_CREATED.to_le_bytes()
+        );
         assert_eq!(record[4..8], 7u32.to_le_bytes());
         let made = std::fs::metadata(&target).expect("the target was created anew");
         assert_eq!(
