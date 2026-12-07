@@ -73,11 +73,11 @@ use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, RawDir};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
-use super::Forked;
 use super::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_SIZE_MAX};
 use super::child::MapFailure;
 use super::frame::{self, Holes, StreamFailure};
 use super::gate::ChildMap;
+use super::process::Forked;
 use super::sys::{self, PidfdFork};
 use crate::idmap::IdMapError;
 use crate::provision::containment;

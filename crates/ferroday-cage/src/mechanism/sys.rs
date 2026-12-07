@@ -25,7 +25,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Signal};
 use syscalls::Sysno;
 
-use super::Forked;
+use super::process::Forked;
 
 /// Which side of a [`fork`] a process is on.
 #[derive(Debug)]

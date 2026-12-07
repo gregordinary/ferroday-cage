@@ -108,11 +108,11 @@ use rustix::fs::{self, AtFlags, FileType, Mode, OFlags, ResolveFlags, Timestamps
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType};
 
-use super::Forked;
 use super::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
 use super::child::MapFailure;
 use super::frame::{self, StreamFailure};
 use super::gate::ChildMap;
+use super::process::Forked;
 use super::sys::{self, PidfdFork};
 use crate::idmap::IdMapError;
 use crate::path;

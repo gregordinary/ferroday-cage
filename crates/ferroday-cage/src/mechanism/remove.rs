@@ -37,9 +37,10 @@ use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
 use super::child::{MapDuty, MapFailure, StackBuf};
+use super::frame;
 use super::gate::ChildMap;
+use super::process::Forked;
 use super::sys::{self, PidfdFork};
-use super::{Forked, frame};
 use crate::idmap::IdMapError;
 use crate::wire::wire_enum;
 

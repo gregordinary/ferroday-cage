@@ -24,11 +24,12 @@ use super::listener;
 #[cfg(feature = "hardening")]
 use super::plan::SeccompReports;
 use super::plan::{IdentityPlan, JoinTarget, LaunchPlan, StdioPlan};
+use super::process::{Forked, above_stdio, await_exit, reap_after};
 use super::protocol::{
     CONTROL_END, CreatedTarget, PROCEED_BYTE, Report, TERMINAL_BYTE, read_report,
 };
 use super::sys::PidfdFork;
-use super::{Forked, above_stdio, await_exit, child, frame, reap_after, sys};
+use super::{child, frame, sys};
 use crate::Network;
 use crate::error::Error;
 use crate::observer::Progress;
