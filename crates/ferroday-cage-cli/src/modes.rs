@@ -9,6 +9,7 @@ mod exec;
 mod export;
 mod gentoo;
 mod host_report;
+mod keyring;
 mod remove;
 
 pub(crate) use changes::{
@@ -18,8 +19,8 @@ pub(crate) use exec::{ExecRequest, exec_invocation};
 pub(crate) use export::{ExportArgs, ExportRequest, export_invocation};
 pub(crate) use gentoo::{
     GentooInstalledRequest, GentooPackagesRequest, GentooVariantsRequest, ListingArgs,
-    gentoo_installed_invocation, gentoo_keyring_horizon, gentoo_packages_invocation,
-    gentoo_variants_invocation,
+    gentoo_installed_invocation, gentoo_packages_invocation, gentoo_variants_invocation,
 };
 pub(crate) use host_report::{HostReportRequest, host_report_invocation};
+pub(crate) use keyring::gentoo_keyring_horizon;
 pub(crate) use remove::{Removal, RemovalArgs, RemoveRequest, removal_invocation};
