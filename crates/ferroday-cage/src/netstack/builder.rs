@@ -464,70 +464,17 @@ impl NetStackBuilder {
             .ipv6
             .then(|| PlanV6::of(self.ipv6_cidr.0, self.ipv6_cidr.1))
             .transpose()?;
-        let minimum = if self.ipv6 { MIN_MTU_V6 } else { MIN_MTU_V4 };
-        if self.mtu < minimum {
-            return Err(NetStackError::MtuInvalid {
-                mtu: self.mtu,
-                minimum,
-            });
-        }
+        validate_mtu(self.mtu, self.ipv6)?;
         if !interface_name_valid(&self.interface) {
             return Err(NetStackError::InterfaceNameInvalid {
                 name: self.interface,
             });
         }
-        for publication in &self.publish {
-            let refused = |reason| NetStackError::PublishInvalid {
-                host: publication.host,
-                guest_port: publication.guest_port,
-                reason,
-            };
-            if publication.guest_port == 0 {
-                return Err(refused("the guest port must not be 0"));
-            }
-            let family_enabled = match publication.host {
-                SocketAddr::V4(_) => v4.is_some(),
-                SocketAddr::V6(_) => v6.is_some(),
-            };
-            if !family_enabled {
-                return Err(refused(
-                    "the host address's family is disabled, so the guest has no address of it to \
-                     carry the connection to",
-                ));
-            }
-        }
+        validate_publications(&self.publish, v4.is_some(), v6.is_some())?;
         if let Some(upstream) = self.upstream {
-            let refused = |reason| NetStackError::UpstreamInvalid { upstream, reason };
-            if !self.nameserver {
-                return Err(refused(
-                    "the nameserver is turned off, so nothing would ask the resolver",
-                ));
-            }
-            if upstream.port() == 0 {
-                return Err(refused("port 0 names no resolver"));
-            }
-            if upstream.ip().is_unspecified() {
-                return Err(refused("the unspecified address names no resolver"));
-            }
+            validate_upstream(upstream, self.nameserver)?;
         }
-        for rule in &self.allow {
-            if rule.is_broad_wildcard() {
-                return Err(NetStackError::RuleInvalid {
-                    rule: rule.clone(),
-                    reason: "an allow rule over every name, or every name under one label, \
-                             admits nearly every destination",
-                });
-            }
-        }
-        if !self.nameserver
-            && let Some(rule) = self.allow.iter().find(|rule| rule.is_name())
-        {
-            return Err(NetStackError::RuleInvalid {
-                rule: rule.clone(),
-                reason: "the stack's nameserver is turned off, and an allow name rule admits only \
-                         the addresses it resolves names to",
-            });
-        }
+        validate_rules(&self.allow, self.nameserver)?;
         Ok(NetStack {
             plan: Plan {
                 v4,
@@ -549,6 +496,86 @@ impl NetStackBuilder {
             },
         })
     }
+}
+
+/// Refuses an MTU below what the enabled protocols need: IPv6's link minimum
+/// where IPv6 is on, IPv4's reassembly minimum otherwise.
+fn validate_mtu(mtu: u16, ipv6: bool) -> Result<(), NetStackError> {
+    let minimum = if ipv6 { MIN_MTU_V6 } else { MIN_MTU_V4 };
+    if mtu < minimum {
+        return Err(NetStackError::MtuInvalid { mtu, minimum });
+    }
+    Ok(())
+}
+
+/// Refuses a publication to guest port 0, or one whose host address is of a
+/// family the plan does not enable (`v4` and `v6` say which it does): the
+/// guest has no address of that family to carry the connection to.
+fn validate_publications(publish: &[Publication], v4: bool, v6: bool) -> Result<(), NetStackError> {
+    for publication in publish {
+        let refused = |reason| NetStackError::PublishInvalid {
+            host: publication.host,
+            guest_port: publication.guest_port,
+            reason,
+        };
+        if publication.guest_port == 0 {
+            return Err(refused("the guest port must not be 0"));
+        }
+        let family_enabled = match publication.host {
+            SocketAddr::V4(_) => v4,
+            SocketAddr::V6(_) => v6,
+        };
+        if !family_enabled {
+            return Err(refused(
+                "the host address's family is disabled, so the guest has no address of it to \
+                 carry the connection to",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an upstream resolver nothing would ask, where the stack's
+/// nameserver is off, and one no address names: port 0, or the unspecified
+/// address.
+fn validate_upstream(upstream: SocketAddr, nameserver: bool) -> Result<(), NetStackError> {
+    let refused = |reason| NetStackError::UpstreamInvalid { upstream, reason };
+    if !nameserver {
+        return Err(refused(
+            "the nameserver is turned off, so nothing would ask the resolver",
+        ));
+    }
+    if upstream.port() == 0 {
+        return Err(refused("port 0 names no resolver"));
+    }
+    if upstream.ip().is_unspecified() {
+        return Err(refused("the unspecified address names no resolver"));
+    }
+    Ok(())
+}
+
+/// Refuses an allow rule the stack cannot use: one over every name, or every
+/// name under one label, which admits nearly every destination, and then any
+/// name rule where the stack's nameserver is off, which resolves the names it
+/// admits addresses by.
+fn validate_rules(allow: &[DestinationRule], nameserver: bool) -> Result<(), NetStackError> {
+    for rule in allow {
+        if rule.is_broad_wildcard() {
+            return Err(NetStackError::RuleInvalid {
+                rule: rule.clone(),
+                reason: "an allow rule over every name, or every name under one label, \
+                         admits nearly every destination",
+            });
+        }
+    }
+    if !nameserver && let Some(rule) = allow.iter().find(|rule| rule.is_name()) {
+        return Err(NetStackError::RuleInvalid {
+            rule: rule.clone(),
+            reason: "the stack's nameserver is turned off, and an allow name rule admits only \
+                     the addresses it resolves names to",
+        });
+    }
+    Ok(())
 }
 
 /// Mirrors the kernel's `dev_valid_name`: 1 to 15 bytes (`IFNAMSIZ` minus
