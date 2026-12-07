@@ -227,44 +227,13 @@ impl Reader {
 
         match &before {
             Some(before) if change.before == change.now => {
-                let lower = &level.lowers[before.at];
-                let theirs = Held {
-                    dir: lower.fd.as_fd(),
-                    name,
-                    stat: &before.stat,
-                    opened: None,
-                };
-                let lower_attributes =
-                    theirs.attributes(&change.path, Layer::Lower(lower.layer))?;
-                // `None` where the caller could not read what the comparison
-                // needs.
-                let content = match now {
-                    FileType::RegularFile if stat.st_size != before.stat.st_size => Some(true),
-                    FileType::RegularFile => {
-                        same_bytes(&held, &theirs, &change.path, lower.layer)?.map(|same| !same)
-                    }
-                    FileType::Symlink => Some(
-                        change.link.as_deref()
-                            != Some(&*link_target(&theirs, &lower.layer.join(&change.path))?),
-                    ),
-                    FileType::CharacterDevice | FileType::BlockDevice => {
-                        Some(stat.st_rdev != before.stat.st_rdev)
-                    }
-                    _ => Some(false),
-                };
-                let attributes_differ = match (&attributes, &lower_attributes) {
-                    (Some(ours), Some(theirs)) => Some(ours != theirs),
-                    _ => None,
-                };
-                change.readable &= content.is_some() && attributes_differ.is_some();
-                change.differs = Differs {
-                    // Content that could not be compared is counted as
-                    // differing: what it holds is not known to match.
-                    content: content.unwrap_or(true),
-                    mode: stat.st_mode & 0o7777 != before.stat.st_mode & 0o7777,
-                    owner: (stat.st_uid, stat.st_gid) != (before.stat.st_uid, before.stat.st_gid),
-                    attributes: attributes_differ.unwrap_or(false),
-                };
+                compare(
+                    &mut change,
+                    &held,
+                    attributes.as_ref(),
+                    &level.lowers[before.at],
+                    before,
+                )?;
             }
             _ => change.readable &= attributes.is_some(),
         }
@@ -597,6 +566,58 @@ fn link_target(held: &Held<'_>, path: &Path) -> Result<Vec<u8>, ProvisionError> 
         });
     }
     Ok(buffer[..read].to_vec())
+}
+
+/// Compares the upper's entry `held`, listed as `change`, with `before`, the
+/// entry of the same type the lower `lower` holds at its path, and records in
+/// `change` how the two differ. `attributes` are those the walk read of
+/// `held`. Where the caller cannot read all the comparison needs, the change
+/// is marked unreadable.
+fn compare(
+    change: &mut Change,
+    held: &Held<'_>,
+    attributes: Option<&xattr::Named>,
+    lower: &Lower<'_>,
+    before: &Before,
+) -> Result<(), ProvisionError> {
+    let (stat, now) = (held.stat, file_type(held.stat));
+    let theirs = Held {
+        dir: lower.fd.as_fd(),
+        name: held.name,
+        stat: &before.stat,
+        opened: None,
+    };
+    let lower_attributes = theirs.attributes(&change.path, Layer::Lower(lower.layer))?;
+    // `None` where the caller could not read what the comparison
+    // needs.
+    let content = match now {
+        FileType::RegularFile if stat.st_size != before.stat.st_size => Some(true),
+        FileType::RegularFile => {
+            same_bytes(held, &theirs, &change.path, lower.layer)?.map(|same| !same)
+        }
+        FileType::Symlink => Some(
+            change.link.as_deref()
+                != Some(&*link_target(&theirs, &lower.layer.join(&change.path))?),
+        ),
+        FileType::CharacterDevice | FileType::BlockDevice => {
+            Some(stat.st_rdev != before.stat.st_rdev)
+        }
+        _ => Some(false),
+    };
+    let attributes_differ = match (attributes, &lower_attributes) {
+        (Some(ours), Some(theirs)) => Some(ours != theirs),
+        _ => None,
+    };
+    change.readable &= content.is_some() && attributes_differ.is_some();
+    change.differs = Differs {
+        // Content that could not be compared is counted as
+        // differing: what it holds is not known to match.
+        content: content.unwrap_or(true),
+        mode: stat.st_mode & 0o7777 != before.stat.st_mode & 0o7777,
+        owner: (stat.st_uid, stat.st_gid) != (before.stat.st_uid, before.stat.st_gid),
+        attributes: attributes_differ.unwrap_or(false),
+    };
+    Ok(())
 }
 
 /// Whether the files `ours` and `theirs`, of one length, hold the same bytes,
