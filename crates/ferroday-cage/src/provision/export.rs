@@ -38,7 +38,7 @@ use file_acl::xattr::DecodeError;
 use super::containment;
 use super::copyin::Translation;
 use super::identity::compose_child_map;
-use super::xattr::{ACCESS_ACL, DEFAULT_ACL};
+use super::xattr::{ACCESS_ACL, DEFAULT_ACL, is_list};
 use super::{Delegate, ProvisionError};
 use crate::failure::ErrorChain;
 use crate::mechanism::{
@@ -818,8 +818,7 @@ impl<'f, W: Write> TarWriter<'f, W> {
             )));
         }
         for (name, value) in &meta.xattrs {
-            if name.as_slice() != ACCESS_ACL.to_bytes() && name.as_slice() != DEFAULT_ACL.to_bytes()
-            {
+            if !is_list(name) {
                 continue;
             }
             match file_acl::xattr::decode(value) {

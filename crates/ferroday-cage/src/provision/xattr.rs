@@ -56,6 +56,22 @@ const VFS_CAP_REVISION_3: u32 = 0x0300_0000;
 const VFS_CAP_V2_LEN: usize = 20;
 const VFS_CAP_V3_LEN: usize = 24;
 
+/// Whether the attribute `name` holds a POSIX access control list: an entry's
+/// own, or the default a directory's new entries inherit.
+pub(super) fn is_list(name: &[u8]) -> bool {
+    name == ACCESS_ACL.to_bytes() || name == DEFAULT_ACL.to_bytes()
+}
+
+/// Takes the access control list the attribute `list` names off the entry `fd`
+/// holds, where it carries one: a directory made where its parent has a default
+/// list inherits both.
+pub(super) fn remove_list(fd: BorrowedFd<'_>, list: &CStr) -> Result<(), Errno> {
+    match rustix::fs::fremovexattr(fd, list) {
+        Ok(()) | Err(Errno::NODATA | Errno::NOTSUP) => Ok(()),
+        Err(errno) => Err(errno),
+    }
+}
+
 /// Extended attributes by name, each with its value.
 pub(super) type Named = Vec<(Vec<u8>, Vec<u8>)>;
 

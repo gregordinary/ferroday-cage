@@ -397,8 +397,9 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// A file's content, with a sparse file's holes kept, and a symbolic link as a
 /// link, never followed. The permission bits, without the set-user-ID and
 /// set-group-ID bits. The extended attributes in the `user.` namespace and the
-/// access control lists, without those the host assigns. Owners and times are
-/// not carried: what is written is the caller's, written now. A named pipe, a
+/// access control lists, without those the host assigns, and no list that a
+/// default list in the target would give a new entry. Owners and times are not
+/// carried: what is written is the caller's, written now. A named pipe, a
 /// socket or a device is not written, and the report lists it as skipped.
 /// Names that share an inode in the upper are linked in the target where each
 /// is applied. A modified file is replaced by a new one, so another name the
@@ -962,7 +963,8 @@ impl Plan<'_> {
         let staging =
             |errno: Errno| ProvisionError::io("staging changes in", self.target_path, errno.into());
         fs::mkdirat(&self.target, &name, Mode::from_raw_mode(0o700)).map_err(staging)?;
-        let dir = containment::open_child_dir(&self.target, &name, OFlags::RDONLY);
+        let dir = containment::open_child_dir(&self.target, &name, OFlags::RDONLY)
+            .and_then(|dir| drop_inherited_lists(dir.as_fd()).map(|()| dir));
         let dir = match dir {
             Ok(dir) => dir,
             Err(errno) => {
@@ -1316,10 +1318,15 @@ fn align_attributes(from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Result<(), Errn
 /// Whether an apply carries the attribute `name`: one in the `user.` namespace
 /// or an access control list, and not one the host assigns.
 pub(super) fn carries(name: &[u8]) -> bool {
-    (name.starts_with(b"user.")
-        || name == xattr::ACCESS_ACL.to_bytes()
-        || name == xattr::DEFAULT_ACL.to_bytes())
-        && !containment::host_assigned_xattr(name)
+    (name.starts_with(b"user.") || xattr::is_list(name)) && !containment::host_assigned_xattr(name)
+}
+
+/// Takes off the directory `dir`, just made, the access control lists it
+/// inherited from the directory it was made in, so what is made in it carries
+/// the lists of what it is copied from and no other.
+pub(super) fn drop_inherited_lists(dir: BorrowedFd<'_>) -> Result<(), Errno> {
+    xattr::remove_list(dir, xattr::DEFAULT_ACL)?;
+    xattr::remove_list(dir, xattr::ACCESS_ACL)
 }
 
 /// Copies the first `size` bytes of `from` into `to`, which is empty, keeping
@@ -2061,6 +2068,53 @@ mod tests {
             Err(ProvisionError::SourceChanged { path, .. }) if path == upper.join("b")
         ));
         assert!(names(&lower).is_empty(), "{:?}", names(&lower));
+    }
+
+    /// What an apply writes carries the access control lists the run left it and
+    /// no other: not those a default list at the target's top, where everything
+    /// is staged, or on a directory it is written in would give a new entry.
+    #[test]
+    fn an_entry_carries_its_own_lists_and_none_of_the_target_s() {
+        use ferroday_cage_testkit::xattr::{ACCESS_ACL, DEFAULT_ACL, NO_ID, acl};
+
+        let (scratch, overlay, lower, upper) = layers("apply-lists");
+        if !ferroday_cage_testkit::xattr::holds_acls(&scratch) {
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("the scratch directory's filesystem holds no access control lists");
+            return;
+        }
+        let shared = |user: u16| {
+            acl(&[
+                (0x01, 7, NO_ID),
+                (0x02, user, 4242),
+                (0x04, 5, NO_ID),
+                (0x10, 7, NO_ID),
+                (0x20, 5, NO_ID),
+            ])
+        };
+        let set = ferroday_cage_testkit::xattr::set;
+        let get = ferroday_cage_testkit::xattr::get;
+        assert!(set(&lower, DEFAULT_ACL, &shared(7)));
+        write(upper.join("plain"), "run\n");
+        write(upper.join("dir/plain"), "run\n");
+        write(upper.join("dir/listed"), "run\n");
+        std::fs::set_permissions(upper.join("plain"), PermissionsExt::from_mode(0o640)).unwrap();
+        assert!(set(&upper.join("dir/listed"), ACCESS_ACL, &shared(4)));
+        assert!(set(&upper.join("dir"), DEFAULT_ACL, &shared(1)));
+
+        let changes = ChangeSet::read(&overlay).unwrap();
+        changes.apply(&lower).since(later()).run().unwrap();
+        for path in ["plain", "dir", "dir/plain", "dir/listed"] {
+            for list in [ACCESS_ACL, DEFAULT_ACL] {
+                assert_eq!(
+                    get(&lower.join(path), list),
+                    get(&upper.join(path), list),
+                    "{list} of {path:?}",
+                );
+            }
+            assert_eq!(mode(lower.join(path)), mode(upper.join(path)), "{path:?}");
+        }
+        assert_eq!(get(&lower, DEFAULT_ACL), Some(shared(7)));
     }
 
     /// A sparse file stays sparse.

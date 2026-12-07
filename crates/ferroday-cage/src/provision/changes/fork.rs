@@ -14,7 +14,7 @@ use super::super::ProvisionError;
 use super::super::containment;
 use super::super::copyin::{by_path, read_names};
 use super::super::xattr::{self, Holder};
-use super::apply::{carries, copy_data, resolve, split};
+use super::apply::{carries, copy_data, drop_inherited_lists, resolve, split};
 use super::{ChangeSet, misread_record};
 use crate::Overlay;
 use crate::mechanism::bounds::LINK_BUF;
@@ -29,8 +29,9 @@ impl ChangeSet {
     /// and opaque markers included, and an attribute a command named
     /// `user.overlay.` kept as the overlay keeps it. Its files keep their
     /// holes, names that share an inode stay one file, and every entry keeps
-    /// its mode and its times. The overlay's other bookkeeping is left behind,
-    /// for the kernel to write afresh. A named pipe and a socket are made
+    /// its mode, its access control lists and its times, whatever a default
+    /// list above `to` would give it. The overlay's other bookkeeping is left
+    /// behind, for the kernel to write afresh. A named pipe and a socket are made
     /// again; a device other than a whiteout cannot be, and is refused.
     ///
     /// `to` must not exist, and its parent must. Copy an upper no sandbox is
@@ -100,9 +101,19 @@ struct Fork<'a> {
     /// The first copy made of each file with several names, by the source's
     /// device and inode, as its path in the copy.
     links: HashMap<(u64, u64), PathBuf>,
-    /// Each directory copied, its path and the source's `stat`, in the order
-    /// made, whose mode and times are set once nothing more is made in it.
-    directories: Vec<(PathBuf, Stat)>,
+    /// Each directory copied, in the order made.
+    directories: Vec<Copied>,
+}
+
+/// A directory copied, and what it is given once nothing more is made in it.
+struct Copied {
+    path: PathBuf,
+    /// The source's `stat`, whose mode and times it is given.
+    stat: Stat,
+    /// The source's access control lists. The directory is made without them:
+    /// what is made beneath a default list inherits it, and a list that denies
+    /// its owner write would refuse what goes into it, as the mode would.
+    lists: xattr::Named,
 }
 
 /// One directory of the source the walk is inside, and its copy.
@@ -124,8 +135,13 @@ impl Fork<'_> {
         let stat = fs::fstat(&source).map_err(|errno| self.io(top, errno))?;
         let dest = containment::open_child_dir(self.dest, c".", OFlags::RDONLY)
             .map_err(|errno| self.io(top, errno))?;
-        self.attributes(Holder::Fd(source.as_fd()), Holder::Fd(dest.as_fd()), top)?;
-        self.directories.push((PathBuf::new(), stat));
+        drop_inherited_lists(dest.as_fd()).map_err(|errno| self.io(top, errno))?;
+        let lists = self.directory_attributes(source.as_fd(), dest.as_fd(), top)?;
+        self.directories.push(Copied {
+            path: PathBuf::new(),
+            stat,
+            lists,
+        });
         let mut stack = vec![self.level(source, dest, PathBuf::new())?];
         while let Some(at) = stack.len().checked_sub(1) {
             let Some(name) = stack[at].names.next() else {
@@ -142,18 +158,22 @@ impl Fork<'_> {
                 stack.push(next);
             }
         }
-        // Deepest first, and each directory's times after its mode, since
-        // every entry made in a directory moves them.
-        for (path, stat) in self.directories.iter().rev() {
+        // Deepest first, and each directory's mode after its lists, which move
+        // it, and its times last, since every entry made in a directory moves
+        // them.
+        for Copied { path, stat, lists } in std::mem::take(&mut self.directories).into_iter().rev()
+        {
+            let path = path.as_path();
             let dir = match split(path) {
                 Ok((parent, leaf)) => resolve(self.dest.as_fd(), parent)
                     .and_then(|parent| containment::open_child_dir(&parent, &leaf, OFlags::RDONLY)),
                 Err(_) => containment::open_child_dir(self.dest, c".", OFlags::RDONLY),
             }
             .map_err(|errno| self.io(path, errno))?;
+            self.set_attributes(Holder::Fd(dir.as_fd()), lists, path)?;
             fs::fchmod(&dir, Mode::from_raw_mode(stat.st_mode & 0o7777))
                 .map_err(|errno| self.io(path, errno))?;
-            fs::futimens(&dir, &times(stat)).map_err(|errno| self.io(path, errno))?;
+            fs::futimens(&dir, &times(&stat)).map_err(|errno| self.io(path, errno))?;
         }
         Ok(())
     }
@@ -194,8 +214,12 @@ impl Fork<'_> {
                 let from = containment::open_child_dir(source, name, OFlags::RDONLY).map_err(io)?;
                 fs::mkdirat(dest, name, Mode::from_raw_mode(0o700)).map_err(io)?;
                 let to = containment::open_child_dir(dest, name, OFlags::RDONLY).map_err(io)?;
-                self.attributes(Holder::Fd(from.as_fd()), Holder::Fd(to.as_fd()), path)?;
-                self.directories.push((path.to_path_buf(), stat));
+                let lists = self.directory_attributes(from.as_fd(), to.as_fd(), path)?;
+                self.directories.push(Copied {
+                    path: path.to_path_buf(),
+                    stat,
+                    lists,
+                });
                 return Ok(Some((from, to)));
             }
             FileType::RegularFile => {
@@ -224,7 +248,8 @@ impl Fork<'_> {
                 )
                 .map_err(io)?;
                 copy_data(from.as_fd(), to.as_fd(), stat.st_size as u64).map_err(io)?;
-                self.attributes(Holder::Fd(from.as_fd()), Holder::Fd(to.as_fd()), path)?;
+                let named = self.attributes(Holder::Fd(from.as_fd()), path)?;
+                self.set_attributes(Holder::Fd(to.as_fd()), named, path)?;
                 fs::fchmod(&to, mode).map_err(io)?;
                 fs::futimens(&to, &times(&stat)).map_err(io)?;
                 if stat.st_nlink > 1 {
@@ -251,7 +276,8 @@ impl Fork<'_> {
                 fs::mknodat(dest, name, kind, mode, 0).map_err(io)?;
                 let from = by_path(source, name.to_bytes(), &self.from.join(path))?;
                 let to = by_path(dest, name.to_bytes(), &self.from.join(path))?;
-                self.attributes(Holder::Path(&from), Holder::Path(&to), path)?;
+                let named = self.attributes(Holder::Path(&from), path)?;
+                self.set_attributes(Holder::Path(&to), named, path)?;
             }
             _ => {
                 return Err(ProvisionError::EntryRefused {
@@ -268,19 +294,30 @@ impl Fork<'_> {
         Ok(None)
     }
 
-    /// Copies the attributes of `from` that a fork keeps onto `to`: those an
-    /// apply carries, the opaque marker, and an attribute a command named
-    /// `user.overlay.`, which the overlay keeps escaped. Refuses a record the
-    /// reader would read otherwise than the kernel.
-    fn attributes(
+    /// Copies the attributes of the directory `from` that a fork keeps onto its
+    /// copy `to`, but for its access control lists, which it returns.
+    fn directory_attributes(
         &self,
-        from: Holder<'_>,
-        to: Holder<'_>,
+        from: BorrowedFd<'_>,
+        to: BorrowedFd<'_>,
         path: &Path,
-    ) -> Result<(), ProvisionError> {
-        let io = |errno: Errno| self.io(path, errno);
-        for (name, value) in xattr::read_all(from).map_err(io)? {
-            if let Some(record) = misread_record(&name, &value) {
+    ) -> Result<xattr::Named, ProvisionError> {
+        let (lists, others): (xattr::Named, xattr::Named) = self
+            .attributes(Holder::Fd(from), path)?
+            .into_iter()
+            .partition(|(name, _)| xattr::is_list(name));
+        self.set_attributes(Holder::Fd(to), others, path)?;
+        Ok(lists)
+    }
+
+    /// The attributes of `from` that a fork keeps: those an apply carries, the
+    /// opaque marker, and an attribute a command named `user.overlay.`, which
+    /// the overlay keeps escaped. Refuses a record the reader would read
+    /// otherwise than the kernel.
+    fn attributes(&self, from: Holder<'_>, path: &Path) -> Result<xattr::Named, ProvisionError> {
+        let mut named = xattr::read_all(from).map_err(|errno| self.io(path, errno))?;
+        for (name, value) in &named {
+            if let Some(record) = misread_record(name, value) {
                 return Err(ProvisionError::EntryRefused {
                     path: self.from.join(path),
                     reason: format!(
@@ -289,12 +326,24 @@ impl Fork<'_> {
                     ),
                 });
             }
-            let kept = carries(&name)
+        }
+        named.retain(|(name, _)| {
+            carries(name)
                 || name == b"user.overlay.opaque"
-                || name.starts_with(b"user.overlay.overlay.");
-            if !kept {
-                continue;
-            }
+                || name.starts_with(b"user.overlay.overlay.")
+        });
+        Ok(named)
+    }
+
+    /// Gives the copy `to` the attributes `named`.
+    fn set_attributes(
+        &self,
+        to: Holder<'_>,
+        named: xattr::Named,
+        path: &Path,
+    ) -> Result<(), ProvisionError> {
+        let io = |errno: Errno| self.io(path, errno);
+        for (name, value) in named {
             let name = CString::new(name).map_err(|_| io(Errno::INVAL))?;
             match &to {
                 Holder::Fd(fd) => fs::fsetxattr(fd, &name, &value, fs::XattrFlags::empty()),
@@ -470,6 +519,105 @@ mod tests {
             ChangeSet::read(&original).unwrap().fork(&fork),
             Err(ProvisionError::Io { .. })
         ));
+    }
+
+    /// Every entry of a fork carries the access control lists of what it copies
+    /// and no other: one a directory's default list, or one above the fork,
+    /// would give a new entry is not given, and a directory whose own list
+    /// denies its owner write is copied with what it holds.
+    #[test]
+    fn a_fork_keeps_each_entry_s_access_control_lists_and_adds_none() {
+        use ferroday_cage_testkit::xattr::{ACCESS_ACL, DEFAULT_ACL, NO_ID, acl};
+
+        let scratch = Scratch::new("fork-lists");
+        if !test_xattr::holds_acls(&scratch) {
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("the scratch directory's filesystem holds no access control lists");
+            return;
+        }
+        let (lower, upper) = (scratch.join("lower"), scratch.join("upper"));
+        std::fs::create_dir(&lower).unwrap();
+        for path in ["open/plain", "open/sub/plain", "denied/inside", "plain"] {
+            write(upper.join(path), "upper\n");
+        }
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            upper.join("open/fifo"),
+            FileType::Fifo,
+            Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        // Everyone the list names may write what is made in the directory.
+        let shared = |user: u16| {
+            acl(&[
+                (0x01, 7, NO_ID),
+                (0x02, user, 4242),
+                (0x04, 5, NO_ID),
+                (0x10, 7, NO_ID),
+                (0x20, 5, NO_ID),
+            ])
+        };
+        let denied = acl(&[
+            (0x01, 5, NO_ID),
+            (0x02, 5, 4242),
+            (0x04, 5, NO_ID),
+            (0x10, 5, NO_ID),
+            (0x20, 0, NO_ID),
+        ]);
+        assert!(test_xattr::set(
+            &upper.join("open"),
+            DEFAULT_ACL,
+            &shared(7)
+        ));
+        assert!(test_xattr::set(&upper.join("denied"), ACCESS_ACL, &denied));
+        // The fork is made where new entries inherit a list of their own.
+        let within = scratch.join("within");
+        std::fs::create_dir(&within).unwrap();
+        assert!(test_xattr::set(&within, DEFAULT_ACL, &shared(6)));
+
+        let original = Overlay::new().lower(&lower).upper(&upper);
+        let forked = ChangeSet::read(&original)
+            .unwrap()
+            .fork(within.join("fork"))
+            .unwrap();
+        let fork = within.join("fork");
+        for path in [
+            "",
+            "open",
+            "open/plain",
+            "open/fifo",
+            "open/sub",
+            "open/sub/plain",
+            "denied",
+            "denied/inside",
+            "plain",
+        ] {
+            for list in [ACCESS_ACL, DEFAULT_ACL] {
+                assert_eq!(
+                    test_xattr::get(&fork.join(path), list),
+                    test_xattr::get(&upper.join(path), list),
+                    "{list} of {path:?}",
+                );
+            }
+            let mode = |tree: &Path| {
+                std::fs::symlink_metadata(tree.join(path))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+            };
+            assert_eq!(mode(&fork), mode(&upper), "the mode of {path:?}");
+        }
+        assert_eq!(
+            test_xattr::get(&fork.join("denied"), ACCESS_ACL),
+            Some(denied)
+        );
+        assert_eq!(listed(&forked), listed(&original));
+        // The scratch tree's guard removes what it can, as its owner.
+        for tree in [&upper, &fork] {
+            std::fs::set_permissions(tree.join("denied"), PermissionsExt::from_mode(0o700))
+                .unwrap();
+        }
     }
 
     /// A refused fork removes what it made.

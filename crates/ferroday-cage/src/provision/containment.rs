@@ -770,12 +770,8 @@ mod layered {
             }
         }
         for (acl, carried) in ACLS.iter().zip(carried) {
-            if carried {
-                continue;
-            }
-            match rustix::fs::fremovexattr(upper, *acl) {
-                Ok(()) | Err(Errno::NODATA | Errno::NOTSUP) => {}
-                Err(errno) => return Err(errno),
+            if !carried {
+                xattr::remove_list(upper, acl)?;
             }
         }
         Ok(())

@@ -950,7 +950,7 @@ fn judge(
             Err(AttributeSkip::Unsettable)
         } else if name.starts_with(b"user.") {
             Ok(value)
-        } else if is(xattr::ACCESS_ACL) || is(xattr::DEFAULT_ACL) {
+        } else if xattr::is_list(&name) {
             match file_acl::xattr::decode(&value) {
                 Err(_) => Err(AttributeSkip::Unsettable),
                 // No entries, which the kernel never reports and takes as no

@@ -260,6 +260,12 @@ consumer upgrading can skip it.
   names the target's top or climbs above it, and a name that is not one name,
   protect everything: the apply refuses every change, and the refusal names the
   entry given.
+- `ChangeSet::fork` gives a directory its access control lists after everything
+  in it is copied. The default list, set first, was inherited by every entry
+  copied beneath it, which gave the users it names access the upper's own
+  entries do not, and an access list denying its owner write failed the fork
+  with `EACCES`. A fork made beneath a directory with a default list, and an
+  apply to a target with one at its top, no longer give every copy that list.
 
 ### Added
 

@@ -1077,14 +1077,15 @@ what was applied. Apply to a tree no sandbox has mounted as a lower.
 
 A file keeps its holes, and names that share an inode stay one file. The
 permission bits are carried without the set-id bits, and so are `user.`
-attributes and access control lists. Owners and times are not.
+attributes and access control lists. Owners and times are not. A new entry takes
+no list that a default list in the target would give it.
 
 ### Forking an upper
 
 `ChangeSet::fork` copies an upper to a new directory and returns the overlay of
 the same lowers over it. Two sessions then continue from one point. The copy
-keeps whiteouts, opaque markers, holes, shared inodes, modes and times. Copy an
-upper no sandbox is writing.
+keeps whiteouts, opaque markers, holes, shared inodes, modes, access control
+lists and times. Copy an upper no sandbox is writing.
 
 On the command line, `--changes` prints a change set, one change a line, and
 `--apply-changes` writes one into a tree. With `--json`, each prints one JSON
