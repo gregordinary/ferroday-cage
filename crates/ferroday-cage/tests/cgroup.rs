@@ -1630,3 +1630,174 @@ fn probe_own_cgroup() {
         other => println!("own {other:?}"),
     }
 }
+
+/// Set in the copy of this test binary that
+/// [`a_cgroup_step_that_fails_is_named_and_leaves_nothing_behind`] starts,
+/// naming the delegated parent its probe makes a parent of its own beneath.
+const STEPS_PROBE: &str = "FERRODAY_CAGE_TEST_CGROUP_STEPS";
+
+#[test]
+fn a_cgroup_step_that_fails_is_named_and_leaves_nothing_behind() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    // The probe is a copy of this test binary, since a descriptor limit is
+    // process-wide.
+    let output = common::run_bounded(
+        common::rerun("probe_cgroup_steps").env(STEPS_PROBE, parent),
+        Duration::from_secs(120),
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("probe done"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// Runs `attempt` with this process's descriptor limit lowered so that `held`
+/// more descriptors fit beneath it and the next one is refused, and puts the
+/// limit back.
+///
+/// A new descriptor takes the lowest number free, so the limit is the number
+/// the descriptor after `held` more would take.
+fn with_descriptors<T>(held: usize, attempt: impl FnOnce() -> T) -> T {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+
+    let limit = getrlimit(Resource::Nofile);
+    let at = (0..)
+        .filter(|&fd| !common::is_open(fd))
+        .nth(held)
+        .expect("a number is free");
+    let lowered = Rlimit {
+        current: Some(u64::try_from(at).expect("a descriptor number is positive")),
+        maximum: limit.maximum,
+    };
+    setrlimit(Resource::Nofile, lowered).expect("the soft limit comes down");
+    let outcome = attempt();
+    setrlimit(Resource::Nofile, limit).expect("the soft limit goes back up");
+    outcome
+}
+
+/// What an attempt that may make a cgroup beneath `parent` came to, a failure
+/// of a cgroup step as its operation and its path relative to `parent`. A name
+/// a launch makes unique, `fcage-<hex>` or `exec-<hex>`, is written with `*`
+/// for its hex.
+fn cgroup_outcome<T>(parent: &Path, outcome: &Result<T, Error>) -> Option<String> {
+    let Err(Error::Cgroup { op, path, .. }) = outcome else {
+        return None;
+    };
+    let relative: Vec<String> = path
+        .strip_prefix(parent)
+        .expect("a path beneath the parent")
+        .iter()
+        .map(|part| {
+            let part = part.to_string_lossy();
+            match part.split_once('-') {
+                Some((prefix @ ("fcage" | "exec"), _)) => format!("{prefix}-*"),
+                _ => part.into_owned(),
+            }
+        })
+        .collect();
+    let relative = match relative.is_empty() {
+        true => String::from("."),
+        false => relative.join("/"),
+    };
+    Some(format!("{op}: {relative}"))
+}
+
+/// The probe [`a_cgroup_step_that_fails_is_named_and_leaves_nothing_behind`]
+/// starts: launches a sandbox in a cgroup, and then a further command in one
+/// beneath it, each again and again with one descriptor more to hold, until
+/// it gets past its cgroup.
+///
+/// Each descriptor a cgroup's making holds open is the first refused in one of
+/// the attempts, so every step whose failure the kernel can produce that way
+/// fails once, in the order the steps run. What a step that fails names is
+/// held to the step, and every attempt is held to leaving no cgroup behind.
+#[test]
+fn probe_cgroup_steps() {
+    let Some(delegated) = std::env::var_os(STEPS_PROBE) else {
+        return;
+    };
+    let parent = own_parent(Path::new(&delegated), "cgroup-steps");
+    let quiet = |builder: ferroday_cage::CageBuilder| {
+        builder
+            .cgroup_limit(CgroupLimit::PidsMax(8))
+            .stdout(Stdio::Null)
+            .stderr(Stdio::Null)
+            .build()
+            .expect("a valid sandbox configuration")
+    };
+
+    let cage = quiet(sh_in(&parent, "exit 0"));
+    let mut failed = Vec::new();
+    for held in 0..64 {
+        let outcome = with_descriptors(held, || cage.spawn());
+        let step = cgroup_outcome(&parent, &outcome);
+        if let Ok(mut running) = outcome {
+            running.wait().expect("the command is waited for");
+        }
+        assert_eq!(
+            sandbox_cgroups(&parent),
+            Vec::<String>::new(),
+            "with {held} descriptors to hold, the launch left its cgroup",
+        );
+        match step {
+            Some(step) => failed.push(step),
+            None if failed.is_empty() => {}
+            None => break,
+        }
+    }
+    assert_eq!(
+        failed,
+        [
+            "opening the cgroup parent: .",
+            "reading the parent's cgroup.controllers: .",
+            "opening a limit of the sandbox's cgroup: fcage-*/pids.max",
+            "opening the leaf cgroup's cgroup.procs: fcage-*/sandbox",
+            "opening the sandbox's cgroup.kill: fcage-*",
+        ],
+    );
+
+    let mut sandbox = quiet(sh_in(&parent, "sleep 60").stop_with_caller(true))
+        .spawn()
+        .expect("the sandbox launches");
+    let (cgroup, _) = sole_sandbox_cgroup(&parent);
+    let further = Exec::new("/bin/true")
+        .stdout(Stdio::Null)
+        .stderr(Stdio::Null);
+    let mut failed = Vec::new();
+    for held in 0..64 {
+        let outcome = with_descriptors(held, || sandbox.exec(&further));
+        let step = cgroup_outcome(&parent, &outcome);
+        if let Ok(mut running) = outcome {
+            running.wait().expect("the further command is waited for");
+        }
+        assert_eq!(
+            further_cgroups(&cgroup),
+            Vec::<PathBuf>::new(),
+            "with {held} descriptors to hold, the further command left its cgroup",
+        );
+        match step {
+            Some(step) => failed.push(step),
+            None if failed.is_empty() => {}
+            None => break,
+        }
+    }
+    assert_eq!(
+        failed,
+        [
+            "opening the sandbox's leaf cgroup: fcage-*/sandbox",
+            "opening a further command's cgroup: fcage-*/sandbox/exec-*",
+            "opening a further command's cgroup.procs: fcage-*/sandbox/exec-*",
+            "opening a further command's cgroup.kill: fcage-*/sandbox/exec-*",
+        ],
+    );
+    sandbox.kill().expect("the sandbox is killed");
+    let _ = sandbox.wait();
+    println!("probe done");
+}
