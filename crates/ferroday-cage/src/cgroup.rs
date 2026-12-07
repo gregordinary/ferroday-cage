@@ -823,6 +823,9 @@ pub(crate) struct Cgroup {
     /// The cgroup's own directory, which holds the limits and the leaf, or a
     /// further command's processes.
     dir: OwnedFd,
+    /// Whether [`LEAF`] is beneath it, made with it and removed with it, as a
+    /// sandbox's is and a further command's is not.
+    leaf: bool,
     /// The `cgroup.procs` the launch's processes join through; see
     /// [`procs`](Self::procs).
     procs: OwnedFd,
@@ -1051,6 +1054,7 @@ impl Cgroup {
                 parent_path: plan.parent.clone(),
                 name,
                 dir,
+                leaf: true,
                 procs,
                 kill,
                 killed: AtomicBool::new(false),
@@ -1147,6 +1151,7 @@ impl Cgroup {
                 parent_path: leaf_path,
                 name,
                 dir,
+                leaf: false,
                 procs,
                 kill,
                 killed: AtomicBool::new(false),
@@ -1195,13 +1200,17 @@ impl Cgroup {
         }
     }
 
-    /// Removes the leaf and then the cgroup, and says whether the cgroup went.
+    /// Removes the leaf, where the cgroup has one, and then the cgroup, and
+    /// says whether the cgroup went.
     ///
     /// The kernel removes neither while it holds a process, nor the cgroup
     /// while the leaf is still there. A cgroup the sandbox created beneath the
-    /// leaf keeps both.
+    /// leaf keeps both, and one a further command created beneath its own
+    /// keeps that, whatever its name.
     fn remove(&self) -> bool {
-        let _ = rustix::fs::unlinkat(&self.dir, LEAF, AtFlags::REMOVEDIR);
+        if self.leaf {
+            let _ = rustix::fs::unlinkat(&self.dir, LEAF, AtFlags::REMOVEDIR);
+        }
         rustix::fs::unlinkat(&self.parent, self.name.as_c_str(), AtFlags::REMOVEDIR).is_ok()
     }
 

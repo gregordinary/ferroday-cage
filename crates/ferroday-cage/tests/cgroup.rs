@@ -629,6 +629,45 @@ fn a_further_commands_kill_ends_what_it_started_and_nothing_else() {
 }
 
 #[test]
+fn a_cgroup_beneath_a_further_commands_is_the_commands_to_keep() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    let own = own_parent(parent, "exec-nested");
+    let mut sandbox = sh_in(&own, "exec sleep 30")
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    let mut further = sandbox
+        .exec(&Exec::new("/bin/sleep").arg("30").stop_with_caller(true))
+        .expect("the further command launches");
+    // A cgroup the command could have made beneath its own, with the name the
+    // sandbox's leaf has beneath the sandbox's.
+    let (cgroup, _) = sole_sandbox_cgroup(&own);
+    let beneath = further_cgroups(&cgroup);
+    let [command] = beneath.as_slice() else {
+        panic!("one further command's cgroup: {beneath:?}");
+    };
+    let nested = command.join(LEAF);
+    std::fs::create_dir(&nested).expect("a cgroup beneath the command's");
+    further.kill().expect("the kill is delivered");
+    further.wait().expect("the outcome is collected");
+    drop(further);
+    assert!(nested.is_dir(), "the cgroup the command made is gone");
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+    std::fs::remove_dir(&nested).expect("nothing is in the cgroup");
+    std::fs::remove_dir(command).expect("nothing is in the command's cgroup");
+    drop(sandbox);
+    remove_once_empty(&own, Duration::from_secs(10));
+}
+
+#[test]
 fn a_further_command_is_held_to_the_sandboxs_limits_and_accounted() {
     if !common::require::userns() {
         return;

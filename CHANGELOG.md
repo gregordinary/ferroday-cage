@@ -1314,6 +1314,9 @@ consumer upgrading can skip it.
 - `host::range_map_blocker` and `SubidMapper` pass over a file on `PATH` the
   caller has no execute permission on, as executing a bare name does, rather
   than take it for the helper wherever anyone has the permission.
+- Removing a further command's cgroup no longer removes one named `sandbox` the
+  command made beneath it, which only the sandbox's own cgroup has for a leaf
+  of the launch's.
 
 ### Internal
 
