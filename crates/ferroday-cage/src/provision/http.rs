@@ -12,6 +12,7 @@
 //! literal (`http://[::1]:8080/debian`), so an IPv6-only local mirror is
 //! addressable.
 
+mod deadline;
 mod url;
 
 use std::fs::File;
@@ -25,6 +26,7 @@ use std::time::{Duration, Instant};
 use rustix::fs::{FileType, Mode, OFlags};
 
 use super::fetch::{Fetch, FetchError, FetchJob, FetchRequest};
+use deadline::{DEADLINE_ELAPSED, DeadlineReader, deadline_elapsed, expired, step_timeout};
 #[cfg(any(test, fuzzing))]
 use url::split_query;
 use url::{HttpUrl, after_scheme, parse_http_url, resolve_redirect};
@@ -1460,98 +1462,6 @@ fn read_chunked<R: BufRead>(reader: &mut R, sink: &mut dyn Write) -> io::Result<
             return Err(malformed("a chunk was not terminated by a bare CRLF"));
         }
     }
-}
-
-/// A connection's reader, holding each read to the fetch's wall-clock deadline
-/// as well as to the per-read timeout.
-///
-/// The per-read timeout alone does not bound a response: a mirror that trickles
-/// bytes just inside it keeps every read alive. So each read waits at most
-/// whichever is nearer, the timeout or what is left of the deadline, and one
-/// started after the deadline fails at once. Total time is therefore bounded
-/// by the deadline, with or without a timeout of the read's own. `None` for
-/// either removes that bound.
-#[derive(Debug)]
-struct DeadlineReader {
-    inner: TcpStream,
-    deadline: Option<Instant>,
-    io_timeout: Option<Duration>,
-}
-
-impl Read for DeadlineReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let timeout = step_timeout(self.io_timeout, self.deadline)?;
-        self.inner.set_read_timeout(timeout)?;
-        match self.inner.read(buf) {
-            // A read the deadline cut short reports the deadline, in the words
-            // every other step it bounds uses, and one its own timeout ended
-            // reports that, each rather than the bare `EAGAIN` a socket timeout
-            // reads as. The fetch's error names the URL around either.
-            Err(err) if is_timeout(&err) && expired(self.deadline) => {
-                Err(io::Error::new(io::ErrorKind::TimedOut, DEADLINE_ELAPSED))
-            }
-            Err(err) if is_timeout(&err) => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!(
-                    "no data arrived within the read timeout{}",
-                    timeout.map_or(String::new(), |timeout| format!(" of {timeout:?}")),
-                ),
-            )),
-            read => read,
-        }
-    }
-}
-
-/// Whether a socket operation failed because its timeout ran out, which Linux
-/// reports as `EAGAIN` for a read and `std` may report as either kind.
-fn is_timeout(err: &io::Error) -> bool {
-    matches!(
-        err.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-    )
-}
-
-/// How long one step of a fetch may wait: its own timeout or what is left of
-/// the fetch's deadline, whichever is nearer, or `None` where neither bounds
-/// it.
-///
-/// A deadline already reached fails the step before it starts, since it could
-/// not finish inside it. The failure is the one [`deadline_elapsed`] reports.
-fn step_timeout(own: Option<Duration>, deadline: Option<Instant>) -> io::Result<Option<Duration>> {
-    match (own, remaining(deadline)) {
-        (_, Some(Duration::ZERO)) => Err(io::Error::new(io::ErrorKind::TimedOut, DEADLINE_ELAPSED)),
-        (Some(own), Some(left)) => Ok(Some(own.min(left))),
-        (own, left) => Ok(own.or(left)),
-    }
-}
-
-/// What a fetch reports when its whole-request deadline has passed. One wording
-/// for every step it bounds, so a caller reads the same sentence whether the
-/// deadline was reached before the connection or part way through the body.
-const DEADLINE_ELAPSED: &str = "the overall fetch deadline elapsed";
-
-/// How much of `deadline` is left, or `None` where there is no deadline at all.
-/// A deadline already reached leaves [`Duration::ZERO`].
-fn remaining(deadline: Option<Instant>) -> Option<Duration> {
-    deadline.map(|deadline| deadline.saturating_duration_since(Instant::now()))
-}
-
-/// Whether `deadline` is set and has passed.
-fn expired(deadline: Option<Instant>) -> bool {
-    remaining(deadline) == Some(Duration::ZERO)
-}
-
-/// The deadline failure, named for the step that could not be started.
-///
-/// A transport failure rather than a `Url` one, because a deadline reached is
-/// what this exchange did rather than how the caller spelled it, and a walk over
-/// interchangeable mirrors is right to ask the next.
-fn deadline_elapsed(op: &'static str, url: &str) -> FetchError {
-    FetchError::io(
-        op,
-        url,
-        io::Error::new(io::ErrorKind::TimedOut, DEADLINE_ELAPSED),
-    )
 }
 
 /// Reads `bytes` as the responses a server sends down one connection, for a

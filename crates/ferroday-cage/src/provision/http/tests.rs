@@ -1962,21 +1962,3 @@ fn cross_host_redirects_are_refused_by_default() {
             .is_ok()
     );
 }
-
-#[test]
-fn a_passed_deadline_fails_the_read() {
-    // A reader whose deadline is already in the past fails before touching
-    // the inner stream, so a trickling body cannot outlast the deadline.
-    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .expect("a loopback listener binds");
-    let stream = TcpStream::connect(listener.local_addr().expect("the listener is bound"))
-        .expect("the loopback connection is made");
-    let mut reader = DeadlineReader {
-        inner: stream,
-        deadline: Some(Instant::now() - Duration::from_secs(1)),
-        io_timeout: None,
-    };
-    let mut buf = [0u8; 8];
-    let err = reader.read(&mut buf).unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-}
