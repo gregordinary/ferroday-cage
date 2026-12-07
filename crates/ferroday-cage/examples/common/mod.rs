@@ -6,6 +6,14 @@
 //! and a reader who meets them once has met them all. They live here so each
 //! example's own file is about the sandbox it builds.
 //!
+//! What reads the library's events, reports its errors and provisions a root is
+//! the library's API in use, so it stays in each example, alike as it is from
+//! one to the next: `print_progress` is the same match in every Debian example
+//! but for the name it prints, and `report_build_error` is nearly so. The
+//! copies are deliberate. An example is read on its own, and how it is told of
+//! a bootstrap's progress, and what it makes of a refusal, is part of what it
+//! shows.
+//!
 //! Cargo builds `examples/*.rs` as binaries and leaves a subdirectory without a
 //! `main.rs` alone, so this file is included with `mod common;` rather than
 //! compiled as an example of its own. Each example includes only what it uses,
