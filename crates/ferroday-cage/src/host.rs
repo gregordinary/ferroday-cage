@@ -1371,7 +1371,7 @@ fn file_capability_privilege(
 /// Only absolute `PATH` entries are searched. An empty or relative entry names
 /// the process's working directory, and resolving a privileged helper against
 /// whatever directory the process happens to be in is not a lookup this should
-/// perform; [`spec::search_candidates`](crate::spec) takes the same position for
+/// perform; [`command::search_candidates`](crate::command) takes the same position for
 /// the sandbox's own path lookup, for the same reason. A file the caller has no
 /// execute permission on is passed over, as an `execvp` of the name passes over
 /// it: the permission is asked of the caller's effective ids, which are what an

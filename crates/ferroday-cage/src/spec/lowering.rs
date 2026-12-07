@@ -13,7 +13,7 @@ use rustix::mount::{MountAttrFlags, MountFlags};
 use super::mount::{Bind, Hide, Mount, OverlayMount, RawMount, ReadOnly, Symlink};
 use super::overlay::{ResolvedOverlay, resolve_overlay};
 use super::target::{covers, join_target, rel_cstring, sandbox_path_components, sandbox_target};
-use super::{cstring, embedded_nul};
+use crate::command::{cstring, embedded_nul};
 use crate::error::{ConfigError, Error};
 use crate::mechanism::{self, Arrival, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan};
 use crate::path;

@@ -421,7 +421,7 @@ fn grant_path_cstring(path: &Path) -> Result<CString, ConfigError> {
     crate::path::absolute_components(path).map_err(|_| ConfigError::LandlockPathInvalid {
         path: path.to_path_buf(),
     })?;
-    crate::spec::cstring(path.as_os_str())
+    crate::command::cstring(path.as_os_str())
 }
 
 #[cfg(test)]

@@ -6,7 +6,8 @@ use std::{fmt, io};
 
 use super::OverlayLayer;
 use crate::cgroup::CgroupReach;
-use crate::spec::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED, is_command_name};
+use crate::command::is_command_name;
+use crate::spec::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED};
 
 /// A configuration refused before anything is launched.
 ///

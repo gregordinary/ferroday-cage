@@ -185,6 +185,7 @@ use std::sync::Arc;
 use rustix::thread::UnshareFlags;
 
 use crate::cgroup::{CgroupLimit, CgroupReach, CgroupSettings};
+use crate::command;
 use crate::error::{ConfigError, Error};
 use crate::hardening::{FsAccess, LandlockScope, NetAccess, Request, SeccompPolicy};
 use crate::limits::{Limit, Resource};
@@ -193,7 +194,7 @@ use crate::mechanism::{
 };
 use crate::observer::{Observer, Output};
 use crate::running::Running;
-use crate::spec::{self, Stdio};
+use crate::spec::Stdio;
 use crate::status::ExitStatus;
 
 /// The base environment every restricted command starts with.
@@ -203,7 +204,7 @@ use crate::status::ExitStatus;
 /// command runs as the real calling user, for whom `/root` would be wrong, and
 /// reading the host's `HOME` would break determinism. A caller that wants
 /// `HOME` sets it.
-const BASE_ENV: [(&str, &str); 1] = [("PATH", spec::BASE_PATH)];
+const BASE_ENV: [(&str, &str); 1] = [("PATH", command::BASE_PATH)];
 
 /// Whether a restriction applies the unix-socket restriction where its caller
 /// leaves it unset: it does, since a restriction has no root of its own to
@@ -924,24 +925,24 @@ impl RestrictionBuilder {
     pub fn build(self) -> Result<Restriction, Error> {
         // The rule a sandbox reads its command by, without path lookup: a
         // restriction never searches the host's `PATH`.
-        let command = spec::validate_command(self.command, None)?;
-        let exec_label = spec::exec_label(&command.path, &[]);
-        let (rlimits, rlimit_labels) = spec::lower_rlimits(&self.rlimits)?;
+        let command = command::validate_command(self.command, None)?;
+        let exec_label = command::exec_label(&command.path, &[]);
+        let (rlimits, rlimit_labels) = command::lower_rlimits(&self.rlimits)?;
         // A restriction switches no identity: the command's host user is the
         // caller's real one.
-        spec::ensure_rlimits_hold(&self.rlimits, rustix::process::getuid().as_raw())?;
+        command::ensure_rlimits_hold(&self.rlimits, rustix::process::getuid().as_raw())?;
         let cgroup = self.cgroup.plan()?;
         let cgroup_unapplied = self.cgroup.unapplied();
         let args = self
             .args
             .iter()
-            .map(|arg| spec::cstring(arg))
+            .map(|arg| command::cstring(arg))
             .collect::<Result<Vec<_>, _>>()?;
         let base: &[(&str, &str)] = if self.base_env { &BASE_ENV } else { &[] };
-        let env = spec::compose_env(base, &self.env)?;
+        let env = command::compose_env(base, &self.env)?;
         let workdir = self
             .workdir
-            .map(|path| spec::validate_workdir(&path))
+            .map(|path| command::validate_workdir(&path))
             .transpose()?
             .flatten();
 
@@ -1094,7 +1095,7 @@ fn freeze_grants(
             path: path.to_path_buf(),
             source,
         })?;
-        rule.path = spec::cstring(canonical.as_os_str())?;
+        rule.path = command::cstring(canonical.as_os_str())?;
     }
     Ok(())
 }
@@ -1624,7 +1625,7 @@ mod tests {
             .iter()
             .map(|entry| entry.to_str().unwrap())
             .collect();
-        assert_eq!(env, ["A=b", &format!("PATH={}", spec::BASE_PATH)]);
+        assert_eq!(env, ["A=b", &format!("PATH={}", command::BASE_PATH)]);
     }
 
     #[test]

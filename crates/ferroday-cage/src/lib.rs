@@ -255,6 +255,7 @@ packages from a binary package host into it.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 mod cgroup;
+mod command;
 mod error;
 mod exec;
 mod failure;

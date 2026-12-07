@@ -8,8 +8,8 @@ use std::path::{Component, Path, PathBuf};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode};
 use rustix::io::Errno;
 
-use super::cstring;
 use super::mount::Overlay;
+use crate::command::cstring;
 use crate::error::{ConfigError, Error, OverlayLayer};
 use crate::mechanism::{OverlayPlan, overlay_work_name};
 

@@ -674,8 +674,8 @@ report name a package and its version bare.
 | Is a gid map the caller's own gid alone, under which no group list can be set? | `idmap::is_own_gid_alone` |
 | Can a child of this process write an identity map, or does the caller's dumpability refuse it? | `idmap::caller_undumpable`, which a launch asks before it forks, and a provisioning child through `provision::identity::ChildMapSource::ensure_writable` |
 | What does the single-identity map write? | `idmap::single_identity_lines` |
-| Validate the command a sandbox or a restriction executes | `spec::validate_command`, and `spec::lookup_candidates` for the paths a bare name is executed through |
-| Compose a command's environment over a base, or read a composed one back as variables | `spec::compose_env`, `spec::env_pairs`, which an `Exec` composes over its launch's environment with |
+| Validate the command a sandbox or a restriction executes | `command::validate_command`, and `command::lookup_candidates` for the paths a bare name is executed through |
+| Compose a command's environment over a base, or read a composed one back as variables | `command::compose_env`, `command::env_pairs`, which an `Exec` composes over its launch's environment with |
 | Enter a running sandbox, for a further command run in it | `mechanism::child::join::join_sandbox`, in the launch stage of a launch whose context names the process holding the sandbox's namespaces, which `Running::exec` makes |
 | Which syscall number, or which errno, does a name spell for a seccomp policy? | `SeccompRules::syscall`, `SeccompRules::errno` |
 | Does a seccomp policy let no call of a syscall run, whatever its arguments? | `SeccompPolicy::never_runs` |

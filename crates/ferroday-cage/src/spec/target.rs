@@ -6,7 +6,7 @@ use std::ffi::{CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::embedded_nul;
+use crate::command::embedded_nul;
 use crate::error::{ConfigError, Error};
 use crate::path;
 

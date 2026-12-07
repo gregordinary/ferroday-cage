@@ -7,8 +7,8 @@ use std::ffi::CStr;
 use rustix::fs::{Mode, OFlags};
 use rustix::mount::MountFlags;
 
-use super::cstring;
 use super::target::{covers, sandbox_path};
+use crate::command::cstring;
 use crate::error::{ConfigError, Error};
 use crate::idmap;
 use crate::mechanism::{

@@ -10,9 +10,10 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use crate::command;
 use crate::error::Error;
 use crate::mechanism::{LaunchPlan, ManagedPlaceholders, StdioPlan};
-use crate::spec::{self, Stdio};
+use crate::spec::Stdio;
 
 /// A further command to run in a sandbox that is already running, confined as
 /// its first command is.
@@ -264,19 +265,20 @@ impl Exec {
     /// the sandbox's and is behind it: a joining launch mounts nothing, places
     /// no target, sets no hostname, and creates no cgroup.
     pub(crate) fn plan(&self, sandbox: &LaunchPlan) -> Result<LaunchPlan, Error> {
-        let command = spec::validate_command(Some(self.command.clone()), Some(self.path_lookup))?;
-        let mut vars = spec::env_pairs(&sandbox.env);
+        let command =
+            command::validate_command(Some(self.command.clone()), Some(self.path_lookup))?;
+        let mut vars = command::env_pairs(&sandbox.env);
         vars.extend(self.env.iter().cloned());
-        let env = spec::compose_env(&[], &vars)?;
-        let program_search = spec::lookup_candidates(&command, &env)?;
-        let exec_label = spec::exec_label(&command.path, &program_search);
+        let env = command::compose_env(&[], &vars)?;
+        let program_search = command::lookup_candidates(&command, &env)?;
+        let exec_label = command::exec_label(&command.path, &program_search);
         let args = self
             .args
             .iter()
-            .map(|arg| spec::cstring(arg))
+            .map(|arg| command::cstring(arg))
             .collect::<Result<Vec<_>, _>>()?;
         let workdir = match &self.workdir {
-            Some(path) => spec::validate_workdir(path)?,
+            Some(path) => command::validate_workdir(path)?,
             None => sandbox.workdir.clone(),
         };
         Ok(LaunchPlan {
@@ -329,7 +331,7 @@ mod tests {
 
     /// A plan's environment, as variables.
     fn vars(plan: &LaunchPlan) -> Vec<(OsString, OsString)> {
-        spec::env_pairs(&plan.env)
+        command::env_pairs(&plan.env)
     }
 
     #[test]
@@ -348,7 +350,7 @@ mod tests {
         };
         assert_eq!(value("FROM"), Some("exec".into()), "{vars:?}");
         assert_eq!(value("ONLY"), Some("exec".into()), "{vars:?}");
-        assert_eq!(value("PATH"), Some(spec::BASE_PATH.into()), "{vars:?}");
+        assert_eq!(value("PATH"), Some(command::BASE_PATH.into()), "{vars:?}");
         assert_eq!(vars.iter().filter(|(key, _)| key == "FROM").count(), 1);
     }
 

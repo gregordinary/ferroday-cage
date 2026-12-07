@@ -15,14 +15,6 @@ mod restricted;
 mod stdio;
 mod target;
 
-#[cfg(any(test, feature = "hardening"))]
-pub(crate) use build::BASE_PATH;
-pub(crate) use build::{
-    compose_env, env_pairs, exec_label, is_command_name, lookup_candidates, validate_command,
-    validate_workdir,
-};
-#[cfg(feature = "hardening")]
-pub(crate) use build::{ensure_rlimits_hold, lower_rlimits};
 pub(crate) use host_root::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED};
 pub use mount::{Bind, Hide, Mount, Overlay, OverlayMount, RawMount, ReadOnly, Symlink};
 pub use network::Network;
@@ -32,9 +24,8 @@ pub use stdio::Stdio;
 pub(crate) use target::{covers, sandbox_path};
 
 use std::collections::BTreeMap;
-use std::ffi::{CString, OsStr, OsString};
+use std::ffi::OsString;
 use std::net::IpAddr;
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -712,18 +703,6 @@ impl Default for CageBuilder {
 #[cfg(feature = "serde")]
 fn identity_map_is_default(map: &IdentityMap) -> bool {
     matches!(map, IdentityMap::Single)
-}
-
-/// Converts an `OsStr` to a `CString`, rejecting interior NUL bytes.
-pub(crate) fn cstring(value: &OsStr) -> Result<CString, ConfigError> {
-    CString::new(value.as_bytes()).map_err(|err| embedded_nul(err.into_vec()))
-}
-
-/// The refusal of a configured value that holds a NUL, naming the value.
-fn embedded_nul(value: Vec<u8>) -> ConfigError {
-    ConfigError::EmbeddedNul {
-        value: OsString::from_vec(value),
-    }
 }
 
 #[cfg(test)]

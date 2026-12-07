@@ -1,3 +1,4 @@
+use std::ffi::OsString;
 use std::net::IpAddr;
 
 use rustix::fs::RawMode;
@@ -5,7 +6,9 @@ use rustix::io::Errno;
 use rustix::mount::MountFlags;
 
 use super::*;
+use crate::command::BASE_PATH;
 use crate::error::OverlayLayer;
+use crate::limits::{Limit, Resource};
 use crate::mechanism::{self, Arrival, ManagedTarget, MountAction, NestedMap};
 use crate::scratch::Scratch;
 use crate::spec::fixture::{FakeMapper, open_null, placed_file, sh_in};
@@ -2990,25 +2993,6 @@ fn a_managed_mount_point_carries_the_mode_of_the_directory_it_stands_for() {
         .expect("the bind op");
     assert_eq!(op.dirs.len(), 2, "both /a and /a/b are created");
     assert!(op.dirs.iter().all(|dir| dir.mode == 0o755));
-}
-
-#[test]
-fn a_process_count_limit_on_the_host_s_root_user_is_refused() {
-    // The kernel lets a process whose real user is the host's root fork
-    // past `RLIMIT_NPROC`, so a limit there would hold nothing.
-    let limited = BTreeMap::from([(Resource::Processes, (Limit::of(64), Limit::of(64)))]);
-    assert!(matches!(
-        ensure_rlimits_hold(&limited, 0),
-        Err(ConfigError::RlimitRootExempt {
-            resource: Resource::Processes
-        })
-    ));
-    assert!(ensure_rlimits_hold(&limited, 1000).is_ok());
-    // An unlimited one asks for nothing, and other limits hold for root.
-    let unlimited = BTreeMap::from([(Resource::Processes, (Limit::UNLIMITED, Limit::UNLIMITED))]);
-    assert!(ensure_rlimits_hold(&unlimited, 0).is_ok());
-    let files = BTreeMap::from([(Resource::OpenFiles, (Limit::of(64), Limit::of(64)))]);
-    assert!(ensure_rlimits_hold(&files, 0).is_ok());
 }
 
 /// Under the host's own root, a link of the caller's can be made only
