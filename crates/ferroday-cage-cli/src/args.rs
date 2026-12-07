@@ -11,13 +11,9 @@ mod help;
 mod seccomp;
 mod values;
 
-pub(crate) use flags::Arity;
-pub(crate) use help::{mode_conflict, usage};
+pub(crate) use help::usage;
 pub(crate) use seccomp::{Joining, compose_seccomp};
-pub(crate) use values::{
-    AlpineKeys, AlpineRepositorySpec, check_env_name, duration_of_seconds, parse_seconds,
-    parse_stdin, tree_value,
-};
+pub(crate) use values::{AlpineKeys, AlpineRepositorySpec, duration_of_seconds, tree_value};
 
 use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -35,12 +31,13 @@ use ferroday_cage::{
 
 use crate::modes::{
     ChangesArgs, ExportArgs, ListingArgs, Removal, RemovalArgs, apply_changes_invocation,
-    changes_invocation, export_invocation, gentoo_installed_invocation, gentoo_packages_invocation,
-    gentoo_variants_invocation, host_report_invocation, parse_exec, removal_invocation,
+    changes_invocation, exec_invocation, export_invocation, gentoo_installed_invocation,
+    gentoo_packages_invocation, gentoo_variants_invocation, host_report_invocation,
+    removal_invocation,
 };
 use crate::{client, forward};
-use flags::{FLAGS, Flag, Mode, Take};
-use help::unrecognized_option;
+use flags::{Arity, FLAGS, Flag, Mode, Take};
+use help::{mode_conflict, unrecognized_option};
 use seccomp::assemble_seccomp;
 
 /// A parsed command line.
@@ -317,6 +314,9 @@ pub(crate) struct Options {
     pub(crate) export: ExportArgs,
     /// What `--changes` and `--apply-changes` take of their own.
     pub(crate) changes: ChangesArgs,
+    /// The serving session's socket an `--exec` names, the one setting it
+    /// takes of its own.
+    pub(crate) exec_socket: Option<PathBuf>,
 }
 
 /// The capability posture requested on the command line.
@@ -440,10 +440,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
     // a flag added to a launch is refused alongside --remove-rootfs, rather
     // than being silently accepted and then ignored by a removal that never
     // reads it.
-    let mode = match selected_mode(&args) {
-        Some(Mode::Exec) => return parse_exec(args),
-        selected => selected.unwrap_or(Mode::Launch),
-    };
+    let mode = selected_mode(&args).unwrap_or(Mode::Launch);
     let (options, applied) = match walk(mode, args)? {
         Walked::Answered(invocation) => return Ok(invocation),
         Walked::Applied(options, applied) => (*options, applied),
@@ -462,9 +459,7 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         Mode::Export => export_invocation(options),
         Mode::Changes => changes_invocation(options),
         Mode::ApplyChanges => apply_changes_invocation(options),
-        Mode::Exec => {
-            unreachable!("each has a parser of its own, called above")
-        }
+        Mode::Exec => exec_invocation(options),
     }
 }
 
@@ -959,24 +954,6 @@ fn help_or_version(args: &[OsString]) -> Option<Invocation> {
     None
 }
 
-/// The value `arg` gives `flag` in a mode's parser, written separated, as
-/// `--flag VALUE`, or joined, as `--flag=VALUE`; `None` where `arg` is not
-/// `flag` at all.
-///
-/// A mode's parser takes each of its flags in both forms, as a launch's does
-/// through [`apply_flag`]. A separated value is the next argument, read by
-/// [`value_for`], which refuses one that is a flag's spelling.
-pub(crate) fn mode_value(
-    flag: &str,
-    arg: &OsStr,
-    args: &mut dyn Iterator<Item = OsString>,
-) -> Result<Option<OsString>, String> {
-    if arg == flag {
-        return value_for(flag, "a value", Arity::One, args).map(Some);
-    }
-    Ok(flag_value(arg, format!("{flag}=").as_bytes()))
-}
-
 /// Consumes the next argument as the value a flag needs, or reports which flag
 /// needed one.
 ///
@@ -996,7 +973,7 @@ pub(crate) fn mode_value(
 /// genuinely is a flag's spelling is written joined, as `--export-to=--odd`.
 /// `arity` decides whether the refusal offers that: a flag taking two values
 /// has no joined form, so its refusal does not suggest one.
-pub(crate) fn value_for(
+fn value_for(
     name: &str,
     needs: &str,
     arity: Arity,

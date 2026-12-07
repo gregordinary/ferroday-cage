@@ -13,7 +13,7 @@ mod remove;
 pub(crate) use changes::{
     ChangesArgs, apply_changes, apply_changes_invocation, changes_invocation, list_changes,
 };
-pub(crate) use exec::parse_exec;
+pub(crate) use exec::exec_invocation;
 pub(crate) use export::{ExportArgs, export_invocation, export_rootfs};
 pub(crate) use gentoo::{
     ListingArgs, gentoo_installed, gentoo_installed_invocation, gentoo_keyring_horizon,

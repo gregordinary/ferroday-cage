@@ -200,7 +200,7 @@ fn owning_mode_flag(flag: &str) -> Option<&'static str> {
 /// miss of one of the mode's own flags is a misspelling instead, and is answered
 /// like any other: the launch parser's suggestion machinery, over this mode's
 /// vocabulary.
-pub(crate) fn mode_conflict(arg: &OsStr, mode: &str, vocabulary: &[&'static str]) -> String {
+pub(super) fn mode_conflict(arg: &OsStr, mode: &str, vocabulary: &[&'static str]) -> String {
     let given = arg.to_string_lossy();
     match nearest_flag(flag_name(&given), vocabulary) {
         Some(flag) => format!("unrecognized option {given}\nTry 'fcage {flag}'."),

@@ -28,7 +28,7 @@ use crate::modes::Removal;
 
 /// What follows a flag's name on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Arity {
+pub(super) enum Arity {
     /// Nothing: the flag is the whole argument.
     Bare,
     /// One value, written `--flag VALUE` or `--flag=VALUE`.
@@ -1923,7 +1923,16 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Exec],
         selects: true,
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            if value.is_empty() {
+                return Err(format!(
+                    "{flag} requires a socket, and was given an empty value, which is what an \
+                     unset variable expands to"
+                ));
+            }
+            options.exec_socket = Some(PathBuf::from(value));
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {

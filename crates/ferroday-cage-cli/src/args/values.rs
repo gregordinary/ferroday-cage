@@ -663,7 +663,7 @@ pub(super) fn parse_alpine_repository(spec: &str) -> Result<AlpineRepositorySpec
 }
 
 /// Parses a `--stdin` mode.
-pub(crate) fn parse_stdin(value: &OsStr) -> Result<Stdio, String> {
+pub(super) fn parse_stdin(value: &OsStr) -> Result<Stdio, String> {
     if value == "inherit" {
         Ok(Stdio::Inherit)
     } else if value == "null" {
@@ -715,7 +715,7 @@ pub(super) fn parse_caps(value: &str) -> Result<Vec<Capability>, String> {
 }
 
 /// Parses a positive decimal duration in seconds.
-pub(crate) fn parse_seconds(name: &str, value: &OsStr) -> Result<Duration, String> {
+pub(super) fn parse_seconds(name: &str, value: &OsStr) -> Result<Duration, String> {
     let seconds: f64 = value
         .to_str()
         .and_then(|value| value.parse().ok())
@@ -747,7 +747,7 @@ pub(crate) fn duration_of_seconds(name: &str, seconds: f64) -> Result<Duration, 
 /// Checked as the command line is read, so a bad name is the usage error it is
 /// (exit 2), rather than the library's refusal when the command is built (exit
 /// 125). The rule is the library's.
-pub(crate) fn check_env_name(flag: &str, name: &OsStr) -> Result<(), String> {
+pub(super) fn check_env_name(flag: &str, name: &OsStr) -> Result<(), String> {
     if name.is_empty() || name.as_bytes().contains(&b'=') {
         return Err(format!(
             "{flag}: {name:?} is not a valid environment variable name (it is empty or contains \
