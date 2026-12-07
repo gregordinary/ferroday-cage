@@ -24,6 +24,8 @@
 //! socket, and the terminal relay one, the caller's input; each sits at one end
 //! of its array, so retiring it shortens the slice.
 
+#[cfg(feature = "netstack")]
+use std::os::fd::OwnedFd;
 use std::time::{Duration, Instant};
 
 use rustix::event::Timespec;
@@ -51,4 +53,45 @@ pub(crate) fn timeout(duration: Duration) -> Timespec {
 /// deadline passing, rather than asking the clock again.
 pub(crate) fn until(deadline: Instant) -> Timespec {
     timeout(deadline.saturating_duration_since(Instant::now()))
+}
+
+/// What stops a pump: an eventfd the pump polls, which its handle writes to.
+///
+/// The signal is a write rather than the close of the handle's descriptor. A
+/// fork copies the caller's whole descriptor table, so a process the caller
+/// forks while the stack runs holds a copy of the handle's descriptor: another
+/// launch's stage until it sweeps its inherited descriptors, a child of the
+/// caller's own until it executes. A close reaches the pump only once every
+/// copy has closed, and a stop, or a dropped handle, would wait on the pump for
+/// that long. A write reaches it at once. Unlike a write to a pipe whose reader
+/// has gone, a write to an eventfd raises no `SIGPIPE` where the pump has
+/// already exited on its own.
+#[cfg(feature = "netstack")]
+#[derive(Debug)]
+pub(crate) struct Stop(OwnedFd);
+
+#[cfg(feature = "netstack")]
+impl Stop {
+    /// A stop, and the descriptor the pump it stops polls.
+    pub(crate) fn new() -> std::io::Result<(Stop, OwnedFd)> {
+        let flags = rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK;
+        let stop = rustix::event::eventfd(0, flags)?;
+        let polled = rustix::io::fcntl_dupfd_cloexec(&stop, 0)?;
+        Ok((Stop(stop), polled))
+    }
+
+    /// Tells the pump to stop. Telling it again, or once it has exited, does
+    /// nothing more.
+    pub(crate) fn send(&self) {
+        // The counter the write adds to would take some 2^64 sends to fill,
+        // which is the one way the write can fail.
+        let _ = rustix::io::write(&self.0, &1u64.to_ne_bytes());
+    }
+
+    /// A copy of the descriptor this writes to, such as a process forked
+    /// while it lives holds.
+    #[cfg(test)]
+    pub(crate) fn duplicate(&self) -> std::io::Result<OwnedFd> {
+        self.0.try_clone()
+    }
 }

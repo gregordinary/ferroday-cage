@@ -113,6 +113,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
+use crate::poll;
 use crate::reports::Reports;
 use crate::running::Pending;
 use plan::{Plan, Publication};
@@ -307,7 +308,7 @@ impl NetStack {
         let tap = tap::create(&namespaces, &self.plan)?;
 
         // What wakes the pump to stop, which stop() and a dropped handle send.
-        let (stop, polled) = pump::Stop::new().map_err(|source| NetStackError::Spawn { source })?;
+        let (stop, polled) = poll::Stop::new().map_err(|source| NetStackError::Spawn { source })?;
         let running = Arc::new(AtomicBool::new(true));
         let running_pump = Arc::clone(&running);
         let mut plan = self.plan.clone();
@@ -438,7 +439,7 @@ pub struct NetStackHandle {
     /// The pump thread; `None` only after `stop` or `drop` takes it.
     pump: Option<JoinHandle<PumpExit>>,
     /// What stops the pump.
-    stop: pump::Stop,
+    stop: poll::Stop,
     /// Cleared by the pump on every exit path.
     running: Arc<AtomicBool>,
     /// The host addresses the published ports listen on, in publication
@@ -602,7 +603,7 @@ mod tests {
     fn a_pump_that_panics_is_reported_as_a_panic_the_stack_caught() {
         let running = Arc::new(AtomicBool::new(true));
         let running_pump = Arc::clone(&running);
-        let (stop, _polled) = pump::Stop::new().expect("an eventfd");
+        let (stop, _polled) = poll::Stop::new().expect("an eventfd");
         let handle = NetStackHandle {
             pump: Some(std::thread::spawn(move || {
                 run_caught(|| panic!("a pump that panics"), &running_pump)

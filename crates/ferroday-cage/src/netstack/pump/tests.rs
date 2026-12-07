@@ -14,6 +14,7 @@ use smoltcp::wire::IpAddress;
 use super::super::NetStack;
 use super::super::report::FlowAdmission;
 use super::*;
+use crate::poll::Stop;
 
 // -- The pump driven over a socket pair ----------------------------------
 //

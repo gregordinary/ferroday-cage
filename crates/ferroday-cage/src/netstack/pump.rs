@@ -3,10 +3,10 @@
 //! One thread owns everything: the tap descriptor, the smoltcp interface
 //! that terminates the guest's flows, and the host sockets those flows are
 //! forwarded onto. Each iteration sleeps in a single `poll` over the eventfd
-//! a [`Stop`] writes to, the tap, and the host sockets that currently want
-//! attention, then ingests tap frames, lets the interface process them, and
-//! services the flows until nothing moves — bounded, so a busy connection
-//! cannot starve the loop.
+//! a [`Stop`](crate::poll::Stop) writes to, the tap, and the host sockets
+//! that currently want attention, then ingests tap frames, lets the interface
+//! process them, and services the flows until nothing moves — bounded, so a
+//! busy connection cannot starve the loop.
 //!
 //! Ingestion classifies every frame before queueing it for the interface
 //! ([`sniff`]): a TCP connection attempt admitted by [`host_target`]
@@ -99,9 +99,9 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(250);
 /// dynamic range, where no guest service is expected to listen.
 const LOCAL_PORTS: std::ops::RangeInclusive<u16> = 49152..=65535;
 
-/// Runs the pump until `stop`, the descriptor a [`Stop`] wakes, becomes
-/// readable. The tap descriptor's lifetime is the attachment's: it closes when
-/// this returns, and so do the published ports' listeners.
+/// Runs the pump until `stop`, the descriptor a [`Stop`](crate::poll::Stop)
+/// wakes, becomes readable. The tap descriptor's lifetime is the attachment's:
+/// it closes when this returns, and so do the published ports' listeners.
 ///
 /// `upstream` is the resolver the stack's nameserver asks, `None` where the
 /// configuration turns the nameserver off, and `reports` where the pump offers
@@ -117,45 +117,6 @@ pub(super) fn run(
     match Engine::new(tap, plan, listeners, upstream, reports) {
         Ok(mut engine) => engine.run(&stop),
         Err(exit) => exit,
-    }
-}
-
-/// What stops a pump: an eventfd the pump polls, which its handle writes to.
-///
-/// The signal is a write rather than the close of the handle's descriptor. A
-/// fork copies the caller's whole descriptor table, so a process the caller
-/// forks while the stack runs holds a copy of the handle's descriptor: another
-/// launch's stage until it sweeps its inherited descriptors, a child of the
-/// caller's own until it executes. A close reaches the pump only once every
-/// copy has closed, and a stop, or a dropped handle, would wait on the pump for
-/// that long. A write reaches it at once. Unlike a write to a pipe whose reader
-/// has gone, a write to an eventfd raises no `SIGPIPE` where the pump has
-/// already exited on its own.
-#[derive(Debug)]
-pub(super) struct Stop(OwnedFd);
-
-impl Stop {
-    /// A stop, and the descriptor the pump it stops polls.
-    pub(super) fn new() -> std::io::Result<(Stop, OwnedFd)> {
-        let flags = rustix::event::EventfdFlags::CLOEXEC | rustix::event::EventfdFlags::NONBLOCK;
-        let stop = rustix::event::eventfd(0, flags)?;
-        let polled = rustix::io::fcntl_dupfd_cloexec(&stop, 0)?;
-        Ok((Stop(stop), polled))
-    }
-
-    /// Tells the pump to stop. Telling it again, or once it has exited, does
-    /// nothing more.
-    pub(super) fn send(&self) {
-        // The counter the write adds to would take some 2^64 sends to fill,
-        // which is the one way the write can fail.
-        let _ = rustix::io::write(&self.0, &1u64.to_ne_bytes());
-    }
-
-    /// A copy of the descriptor this writes to, such as a process forked
-    /// while it lives holds.
-    #[cfg(test)]
-    fn duplicate(&self) -> std::io::Result<OwnedFd> {
-        self.0.try_clone()
     }
 }
 
@@ -180,7 +141,7 @@ struct Inbound {
 /// exchange whose descriptor was polled.
 #[derive(Clone, Copy)]
 enum SlotOwner {
-    /// The descriptor a [`Stop`] wakes.
+    /// The descriptor a [`Stop`](crate::poll::Stop) wakes.
     Stop,
     /// The tap descriptor.
     Tap,
