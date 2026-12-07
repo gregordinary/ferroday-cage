@@ -151,13 +151,19 @@ impl fmt::Debug for CopyIn {
     /// Renders every setting, and the mapper by its presence rather than its
     /// contents: it is a caller's trait object, with nothing useful to show.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let CopyIn {
+            source,
+            rootfs,
+            identity_map,
+            id_mapper,
+        } = self;
         f.debug_struct("CopyIn")
-            .field("source", &self.source)
-            .field("rootfs", &self.rootfs)
-            .field("identity_map", &self.identity_map)
+            .field("source", source)
+            .field("rootfs", rootfs)
+            .field("identity_map", identity_map)
             .field(
                 "id_mapper",
-                &self.id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
+                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
             )
             .finish()
     }

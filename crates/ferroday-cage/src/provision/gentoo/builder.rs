@@ -74,24 +74,37 @@ impl fmt::Debug for GentooBuilder {
     /// Renders the configuration, with the transport named by its presence
     /// rather than its contents.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let GentooBuilder {
+            architecture,
+            variant,
+            binhost,
+            install,
+            prefer_use,
+            plan,
+            base_layer,
+            build_id,
+            stage3,
+            max_pointer_age,
+            mirror,
+            fallbacks,
+            cache_dir,
+            fetcher,
+        } = self;
         f.debug_struct("GentooBuilder")
-            .field("architecture", &self.architecture)
-            .field("variant", &self.variant)
-            .field("binhost", &self.binhost)
-            .field("install", &self.install)
-            .field("prefer_use", &self.prefer_use)
-            .field("plan", &self.plan)
-            .field("base_layer", &self.base_layer)
-            .field("build_id", &self.build_id)
-            .field("stage3", &self.stage3)
-            .field("max_pointer_age", &self.max_pointer_age)
-            .field("mirror", &self.mirror)
-            .field("fallbacks", &self.fallbacks)
-            .field("cache_dir", &self.cache_dir)
-            .field(
-                "fetcher",
-                &self.fetcher.as_ref().map(|_| Delegate("dyn Fetch")),
-            )
+            .field("architecture", architecture)
+            .field("variant", variant)
+            .field("binhost", binhost)
+            .field("install", install)
+            .field("prefer_use", prefer_use)
+            .field("plan", plan)
+            .field("base_layer", base_layer)
+            .field("build_id", build_id)
+            .field("stage3", stage3)
+            .field("max_pointer_age", max_pointer_age)
+            .field("mirror", mirror)
+            .field("fallbacks", fallbacks)
+            .field("cache_dir", cache_dir)
+            .field("fetcher", &fetcher.as_ref().map(|_| Delegate("dyn Fetch")))
             .finish_non_exhaustive()
     }
 }

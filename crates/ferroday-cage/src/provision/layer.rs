@@ -187,12 +187,17 @@ impl fmt::Debug for BuildLayer {
     /// Renders the upper and the map, and the delegate by its presence rather
     /// than its contents: it is a caller's trait object.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let BuildLayer {
+            upper,
+            identity_map,
+            id_mapper,
+        } = self;
         f.debug_struct("BuildLayer")
-            .field("upper", &self.upper)
-            .field("identity_map", &self.identity_map)
+            .field("upper", upper)
+            .field("identity_map", identity_map)
             .field(
                 "id_mapper",
-                &self.id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
+                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
             )
             .finish()
     }

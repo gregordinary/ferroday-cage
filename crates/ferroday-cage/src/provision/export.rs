@@ -153,15 +153,22 @@ impl fmt::Debug for Export<'_> {
     /// rather than their contents: both are a caller's code, with nothing
     /// useful to show.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Export {
+            rootfs,
+            identity_map,
+            id_mapper,
+            clamp_mtime,
+            filter,
+        } = self;
         f.debug_struct("Export")
-            .field("rootfs", &self.rootfs)
-            .field("identity_map", &self.identity_map)
+            .field("rootfs", rootfs)
+            .field("identity_map", identity_map)
             .field(
                 "id_mapper",
-                &self.id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
+                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
             )
-            .field("clamp_mtime", &self.clamp_mtime)
-            .field("filter", &self.filter.as_ref().map(|_| Delegate("dyn Fn")))
+            .field("clamp_mtime", clamp_mtime)
+            .field("filter", &filter.as_ref().map(|_| Delegate("dyn Fn")))
             .finish()
     }
 }

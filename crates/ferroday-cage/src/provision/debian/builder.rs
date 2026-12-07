@@ -90,35 +90,57 @@ impl fmt::Debug for DebianBuilder {
     /// The keyring is named by its path rather than read, and the fetcher — a
     /// caller's trait object — by its presence.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let DebianBuilder {
+            suite,
+            architecture,
+            mirror,
+            fallbacks,
+            snapshot_fallbacks,
+            components,
+            base_priority,
+            includes,
+            excludes,
+            plan,
+            pin,
+            extract_only,
+            identity_map,
+            cache_dir,
+            overlay,
+            source_date_epoch,
+            base_layer,
+            keyring_path,
+            trust_unsigned,
+            allow_stale,
+            repositories,
+            fetcher,
+            id_mapper,
+        } = self;
         f.debug_struct("DebianBuilder")
-            .field("suite", &self.suite)
-            .field("architecture", &self.architecture)
-            .field("mirror", &self.mirror)
-            .field("fallbacks", &self.fallbacks)
-            .field("snapshot_fallbacks", &self.snapshot_fallbacks)
-            .field("components", &self.components)
-            .field("base_priority", &self.base_priority)
-            .field("includes", &self.includes)
-            .field("excludes", &self.excludes)
-            .field("plan", &self.plan)
-            .field("pin", &self.pin)
-            .field("extract_only", &self.extract_only)
-            .field("identity_map", &self.identity_map)
-            .field("cache_dir", &self.cache_dir)
-            .field("overlay", &self.overlay)
-            .field("source_date_epoch", &self.source_date_epoch)
-            .field("base_layer", &self.base_layer)
-            .field("keyring_path", &self.keyring_path)
-            .field("trust_unsigned", &self.trust_unsigned)
-            .field("allow_stale", &self.allow_stale)
-            .field("repositories", &self.repositories)
-            .field(
-                "fetcher",
-                &self.fetcher.as_ref().map(|_| Delegate("dyn Fetch")),
-            )
+            .field("suite", suite)
+            .field("architecture", architecture)
+            .field("mirror", mirror)
+            .field("fallbacks", fallbacks)
+            .field("snapshot_fallbacks", snapshot_fallbacks)
+            .field("components", components)
+            .field("base_priority", base_priority)
+            .field("includes", includes)
+            .field("excludes", excludes)
+            .field("plan", plan)
+            .field("pin", pin)
+            .field("extract_only", extract_only)
+            .field("identity_map", identity_map)
+            .field("cache_dir", cache_dir)
+            .field("overlay", overlay)
+            .field("source_date_epoch", source_date_epoch)
+            .field("base_layer", base_layer)
+            .field("keyring_path", keyring_path)
+            .field("trust_unsigned", trust_unsigned)
+            .field("allow_stale", allow_stale)
+            .field("repositories", repositories)
+            .field("fetcher", &fetcher.as_ref().map(|_| Delegate("dyn Fetch")))
             .field(
                 "id_mapper",
-                &self.id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
+                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
             )
             .finish()
     }

@@ -48,15 +48,22 @@ impl fmt::Debug for Remove {
     /// whether the publication lock is removed with the tree. The mapper
     /// renders by its presence rather than its contents.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Remove {
+            dest,
+            work,
+            identity_map,
+            id_mapper,
+            remove_lock,
+        } = self;
         f.debug_struct("Remove")
-            .field("dest", &self.dest)
-            .field("work", &self.work)
-            .field("identity_map", &self.identity_map)
+            .field("dest", dest)
+            .field("work", work)
+            .field("identity_map", identity_map)
             .field(
                 "id_mapper",
-                &self.id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
+                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
             )
-            .field("remove_lock", &self.remove_lock)
+            .field("remove_lock", remove_lock)
             .finish()
     }
 }

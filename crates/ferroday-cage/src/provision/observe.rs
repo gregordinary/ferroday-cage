@@ -128,8 +128,9 @@ macro_rules! layer_observer {
             /// Renders the provisioner being observed. The sink is a caller's
             /// closure, so it renders as its presence rather than its contents.
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+                let Observed { $field, sink: _ } = self;
                 f.debug_struct("Observed")
-                    .field(stringify!($field), &self.$field)
+                    .field(stringify!($field), $field)
                     .field(
                         "sink",
                         &$crate::provision::Delegate(concat!("dyn ", stringify!($Observer))),

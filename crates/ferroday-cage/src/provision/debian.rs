@@ -230,25 +230,43 @@ impl fmt::Debug for Debian {
     /// caller's trait object and renders as its presence rather than its
     /// contents; each repository names its trust anchor without dumping it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Debian {
+            suite,
+            architecture,
+            base_priority,
+            includes,
+            excludes,
+            extract_only,
+            identity_map,
+            cache_dir,
+            overlay,
+            source_date_epoch,
+            base_layer,
+            plan,
+            pin,
+            repositories,
+            fetcher: _,
+            id_mapper,
+        } = self;
         f.debug_struct("Debian")
-            .field("suite", &self.suite)
-            .field("architecture", &self.architecture)
-            .field("base_priority", &self.base_priority)
-            .field("includes", &self.includes)
-            .field("excludes", &self.excludes)
-            .field("plan", &self.plan)
-            .field("pin", &self.pin)
-            .field("extract_only", &self.extract_only)
-            .field("identity_map", &self.identity_map)
-            .field("cache_dir", &self.cache_dir)
-            .field("overlay", &self.overlay)
-            .field("source_date_epoch", &self.source_date_epoch)
-            .field("base_layer", &self.base_layer)
-            .field("repositories", &self.repositories)
+            .field("suite", suite)
+            .field("architecture", architecture)
+            .field("base_priority", base_priority)
+            .field("includes", includes)
+            .field("excludes", excludes)
+            .field("plan", plan)
+            .field("pin", pin)
+            .field("extract_only", extract_only)
+            .field("identity_map", identity_map)
+            .field("cache_dir", cache_dir)
+            .field("overlay", overlay)
+            .field("source_date_epoch", source_date_epoch)
+            .field("base_layer", base_layer)
+            .field("repositories", repositories)
             .field("fetcher", &Delegate("dyn Fetch"))
             .field(
                 "id_mapper",
-                &self.id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
+                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
             )
             .finish()
     }

@@ -193,19 +193,35 @@ impl fmt::Debug for Gentoo {
     /// transport is named by neither its type nor its state, a `Fetch` being a
     /// caller's value this crate knows nothing renderable about.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Gentoo {
+            architecture,
+            variant,
+            binhost,
+            install,
+            prefer_use,
+            plan,
+            base_layer,
+            build_id,
+            stage3,
+            max_pointer_age,
+            mirrors,
+            cache_dir,
+            keyring: _,
+            fetcher: _,
+        } = self;
         f.debug_struct("Gentoo")
-            .field("architecture", &self.architecture)
-            .field("variant", &self.variant)
-            .field("binhost", &self.binhost)
-            .field("install", &self.install)
-            .field("prefer_use", &self.prefer_use)
-            .field("plan", &self.plan)
-            .field("base_layer", &self.base_layer)
-            .field("build_id", &self.build_id)
-            .field("stage3", &self.stage3)
-            .field("max_pointer_age", &self.max_pointer_age)
-            .field("mirrors", &self.mirrors)
-            .field("cache_dir", &self.cache_dir)
+            .field("architecture", architecture)
+            .field("variant", variant)
+            .field("binhost", binhost)
+            .field("install", install)
+            .field("prefer_use", prefer_use)
+            .field("plan", plan)
+            .field("base_layer", base_layer)
+            .field("build_id", build_id)
+            .field("stage3", stage3)
+            .field("max_pointer_age", max_pointer_age)
+            .field("mirrors", mirrors)
+            .field("cache_dir", cache_dir)
             .field("fetcher", &Delegate("dyn Fetch"))
             .finish_non_exhaustive()
     }

@@ -169,23 +169,39 @@ impl fmt::Debug for Alpine {
     /// delegate by their presence rather than their contents: both are a
     /// caller's code, with nothing useful to show.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Alpine {
+            architecture,
+            repositories,
+            world,
+            excludes,
+            pins,
+            plan,
+            extract_only,
+            identity_map,
+            id_mapper,
+            cache_dir,
+            overlay,
+            source_date_epoch,
+            base_layer,
+            fetcher: _,
+        } = self;
         f.debug_struct("Alpine")
-            .field("architecture", &self.architecture)
-            .field("repositories", &self.repositories)
-            .field("world", &self.world)
-            .field("excludes", &self.excludes)
-            .field("pins", &self.pins)
-            .field("plan", &self.plan)
-            .field("extract_only", &self.extract_only)
-            .field("identity_map", &self.identity_map)
+            .field("architecture", architecture)
+            .field("repositories", repositories)
+            .field("world", world)
+            .field("excludes", excludes)
+            .field("pins", pins)
+            .field("plan", plan)
+            .field("extract_only", extract_only)
+            .field("identity_map", identity_map)
             .field(
                 "id_mapper",
-                &self.id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
+                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
             )
-            .field("cache_dir", &self.cache_dir)
-            .field("overlay", &self.overlay)
-            .field("source_date_epoch", &self.source_date_epoch)
-            .field("base_layer", &self.base_layer)
+            .field("cache_dir", cache_dir)
+            .field("overlay", overlay)
+            .field("source_date_epoch", source_date_epoch)
+            .field("base_layer", base_layer)
             .field("fetcher", &Delegate("dyn Fetch"))
             .finish()
     }

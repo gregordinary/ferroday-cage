@@ -83,32 +83,50 @@ impl fmt::Debug for AlpineBuilder {
     /// them, and the transport and the identity-map delegate by their
     /// presence, as [`Alpine`]'s own rendering does.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let AlpineBuilder {
+            release,
+            architecture,
+            mirror,
+            fallbacks,
+            components,
+            keys,
+            includes,
+            excludes,
+            pin,
+            plan,
+            extract_only,
+            identity_map,
+            id_mapper,
+            cache_dir,
+            overlay,
+            source_date_epoch,
+            base_layer,
+            repositories,
+            fetcher,
+        } = self;
         f.debug_struct("AlpineBuilder")
-            .field("release", &self.release)
-            .field("architecture", &self.architecture)
-            .field("mirror", &self.mirror)
-            .field("fallbacks", &self.fallbacks)
-            .field("components", &self.components)
-            .field("keys", &self.keys)
-            .field("includes", &self.includes)
-            .field("excludes", &self.excludes)
-            .field("pin", &self.pin)
-            .field("plan", &self.plan)
-            .field("extract_only", &self.extract_only)
-            .field("identity_map", &self.identity_map)
+            .field("release", release)
+            .field("architecture", architecture)
+            .field("mirror", mirror)
+            .field("fallbacks", fallbacks)
+            .field("components", components)
+            .field("keys", keys)
+            .field("includes", includes)
+            .field("excludes", excludes)
+            .field("pin", pin)
+            .field("plan", plan)
+            .field("extract_only", extract_only)
+            .field("identity_map", identity_map)
             .field(
                 "id_mapper",
-                &self.id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
+                &id_mapper.as_ref().map(|_| Delegate("dyn IdMapper")),
             )
-            .field("cache_dir", &self.cache_dir)
-            .field("overlay", &self.overlay)
-            .field("source_date_epoch", &self.source_date_epoch)
-            .field("base_layer", &self.base_layer)
-            .field("repositories", &self.repositories)
-            .field(
-                "fetcher",
-                &self.fetcher.as_ref().map(|_| Delegate("dyn Fetch")),
-            )
+            .field("cache_dir", cache_dir)
+            .field("overlay", overlay)
+            .field("source_date_epoch", source_date_epoch)
+            .field("base_layer", base_layer)
+            .field("repositories", repositories)
+            .field("fetcher", &fetcher.as_ref().map(|_| Delegate("dyn Fetch")))
             .finish()
     }
 }

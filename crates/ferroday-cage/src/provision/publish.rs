@@ -47,14 +47,12 @@ impl fmt::Debug for Provision<'_> {
     /// Renders the destination and whether an observer is attached. The
     /// observer itself is a caller's trait object, with nothing useful to show.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Provision { dest, observer } = self;
         f.debug_struct("Provision")
-            .field("dest", &self.dest)
+            .field("dest", dest)
             .field(
                 "observer",
-                &self
-                    .observer
-                    .as_ref()
-                    .map(|_| Delegate("dyn ProvisionObserver")),
+                &observer.as_ref().map(|_| Delegate("dyn ProvisionObserver")),
             )
             .finish()
     }
