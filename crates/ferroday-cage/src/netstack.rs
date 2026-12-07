@@ -83,6 +83,8 @@ mod builder;
 mod device;
 mod dns;
 mod error;
+#[cfg(test)]
+mod frames;
 #[cfg(any(test, fuzzing))]
 pub(crate) mod fuzzing;
 mod held_stream;

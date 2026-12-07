@@ -26,71 +26,22 @@ use crate::poll::Stop;
 use rustix::net::{AddressFamily, SocketType};
 use smoltcp::phy::ChecksumCapabilities;
 use smoltcp::wire::{
-    ArpOperation, ArpPacket, ArpRepr, EthernetFrame, EthernetProtocol, EthernetRepr, Icmpv6Message,
-    Icmpv6Packet, Icmpv6Repr, IpProtocol, Ipv4Packet, Ipv4Repr, Ipv6Packet, Ipv6Repr, NdiscRepr,
-    TcpControl, TcpPacket, TcpRepr, TcpSeqNumber, UdpPacket, UdpRepr,
+    ArpOperation, ArpPacket, ArpRepr, EthernetFrame, EthernetProtocol, Icmpv6Message, Icmpv6Packet,
+    Icmpv6Repr, IpProtocol, Ipv4Packet, Ipv6Packet, Ipv6Repr, NdiscRepr, TcpControl, TcpPacket,
+    TcpRepr, TcpSeqNumber, UdpPacket,
 };
 use std::net::{Ipv6Addr as StdIpv6Addr, SocketAddr as StdSocketAddr, TcpListener, UdpSocket};
 
 use super::super::builder::fixture::ruled;
+use super::super::frames::{GUEST, GUEST_WINDOW, datagram, ethernet, ipv4};
 use super::super::plan::{GUEST_MAC, Publication};
 use super::super::policy::Hold;
 use super::super::{PumpExit, listen};
 use super::sniff::classify;
 use crate::reports::Reports;
 
-/// The guest's own IPv4 address under the default plan.
-const GUEST: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 15);
 /// The gateway's IPv4 address under the default plan.
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
-/// Wraps an IP packet in the Ethernet frame the guest would send it in.
-fn ethernet(protocol: EthernetProtocol, packet: &[u8]) -> Vec<u8> {
-    let repr = EthernetRepr {
-        src_addr: EthernetAddress(GUEST_MAC),
-        dst_addr: EthernetAddress(GATEWAY_MAC),
-        ethertype: protocol,
-    };
-    let mut frame = vec![0u8; repr.buffer_len() + packet.len()];
-    let mut ethernet = EthernetFrame::new_unchecked(&mut frame);
-    repr.emit(&mut ethernet);
-    ethernet.payload_mut().copy_from_slice(packet);
-    frame
-}
-
-/// An IPv4 packet carrying `transport`, a segment or datagram already
-/// checksummed for these addresses.
-fn ipv4(src: Ipv4Addr, dst: Ipv4Addr, protocol: IpProtocol, transport: &[u8]) -> Vec<u8> {
-    let repr = Ipv4Repr {
-        src_addr: src,
-        dst_addr: dst,
-        next_header: protocol,
-        payload_len: transport.len(),
-        hop_limit: 64,
-    };
-    let mut packet = vec![0u8; repr.buffer_len() + transport.len()];
-    let mut ip = Ipv4Packet::new_unchecked(&mut packet);
-    repr.emit(&mut ip, &ChecksumCapabilities::default());
-    ip.payload_mut().copy_from_slice(transport);
-    ethernet(EthernetProtocol::Ipv4, &packet)
-}
-
-/// A UDP datagram from `src` to `dst`, checksummed for their addresses.
-fn datagram(src: IpEndpoint, dst: IpEndpoint, payload: &[u8]) -> Vec<u8> {
-    let repr = UdpRepr {
-        src_port: src.port,
-        dst_port: dst.port,
-    };
-    let mut bytes = vec![0u8; repr.header_len() + payload.len()];
-    repr.emit(
-        &mut UdpPacket::new_unchecked(&mut bytes),
-        &src.addr,
-        &dst.addr,
-        payload.len(),
-        |buffer| buffer.copy_from_slice(payload),
-        &ChecksumCapabilities::default(),
-    );
-    bytes
-}
 
 /// A UDP datagram in an IPv4 frame.
 fn udp_v4(src: Ipv4Addr, dst: Ipv4Addr, port: u16, payload: &[u8]) -> Vec<u8> {
@@ -107,10 +58,6 @@ const GUEST_PORT: u16 = 41_000;
 
 /// The sequence number the guest's connection-opening segment carries.
 const GUEST_ISN: u32 = 7;
-
-/// The window the guest advertises: small, so a transfer toward it stops
-/// well short of the stack's transmit buffer.
-const GUEST_WINDOW: u16 = 4096;
 
 /// A TCP segment from [`GUEST_PORT`] on `src` to `port` on `dst`, in an
 /// IPv4 frame.
