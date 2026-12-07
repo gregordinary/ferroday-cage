@@ -1137,6 +1137,10 @@ consumer upgrading can skip it.
   which the umask narrowed, and fails with `ProvisionError::SourceChanged` where
   a file changes while it is copied. A file cut short was copied as zeros to the
   length it had.
+- The network stack ends a flow whose guest resets it while the host's connect
+  is still in progress, where the guest left nothing for the host. The flow
+  held its slot, its buffers and the connect until the thirty-second establish
+  deadline.
 
 ### Internal
 

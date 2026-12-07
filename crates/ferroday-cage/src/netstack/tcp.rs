@@ -628,7 +628,7 @@ impl TcpFlow {
                 .events
                 .intersects(PollFlags::OUT | PollFlags::ERR | PollFlags::HUP)
             {
-                return false;
+                return self.end_if_abandoned(socket);
             }
             // Writability on a connecting socket means the connect
             // concluded; SO_ERROR says how. The host descriptor is always
@@ -784,6 +784,23 @@ impl TcpFlow {
         }
         self.dead = true;
         true
+    }
+
+    /// Ends a flow the guest has reset before the host connect concluded, where
+    /// it left nothing for the host. Returns whether it ended it.
+    ///
+    /// The guest's handshake completes against the stack's own listener, so a
+    /// guest can give up on a connection whose host side is still being
+    /// connected. Nothing is left to carry, so the connect is abandoned, and the
+    /// flow's slot with it, rather than run to the [`ESTABLISH_DEADLINE`]. Bytes
+    /// the guest sent ahead of the reset are owed to the host, as they are on an
+    /// established flow, and the connect they wait for runs on. A guest that
+    /// has only finished sending still waits for what the host sends.
+    fn end_if_abandoned(&mut self, socket: &tcp::Socket) -> bool {
+        if socket.state() == tcp::State::Closed && !socket.can_recv() {
+            self.dead = true;
+        }
+        self.dead
     }
 
     /// Aborts the flow if it has run out of time, by the nearest of the

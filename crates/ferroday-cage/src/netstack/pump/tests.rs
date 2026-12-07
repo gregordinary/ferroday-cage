@@ -1597,6 +1597,102 @@ fn a_fin_from_the_guest_ends_the_host_peers_stream() {
     );
 }
 
+/// A guest that resets its connection while the host side's connect is in
+/// progress, with nothing of its own left for the host, ends the flow there:
+/// its slot is free and its host side closed, rather than held to the
+/// establish deadline.
+#[test]
+fn a_reset_from_the_guest_abandons_a_host_connect_in_progress() {
+    use std::io::Read as _;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, guest) = tap_pair();
+    let mut engine = engine(tap, mapping(port), Vec::new());
+    let next = guest_connects(&mut engine, &guest, port);
+    let (mut peer, _) = listener.accept().expect("the stack's connect arrives");
+    peer.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("the timeout is settable");
+
+    let rst = segment_v4(
+        GUEST,
+        GATEWAY,
+        port,
+        TcpControl::Rst,
+        GUEST_ISN + 1,
+        Some(next),
+        &[],
+    );
+    guest_sends(&mut engine, &rst);
+    engine.reap(std::time::Instant::now());
+    assert!(engine.flows.is_empty(), "the reset ended the flow");
+    let ended = peer.read(&mut [0; 1]);
+    assert!(
+        matches!(&ended, Err(error) if error.kind() == std::io::ErrorKind::ConnectionReset),
+        "the host side closed: {ended:?}",
+    );
+}
+
+/// A guest that has only finished sending, or that sent bytes before it reset
+/// the connection, leaves the host connect something to run for: the first
+/// still waits for what the host sends, and the second's bytes are owed to the
+/// host, which takes them once its connect concludes.
+#[test]
+fn a_host_connect_the_guest_left_something_for_runs_on() {
+    use std::io::Read as _;
+
+    for endings in [
+        &[TcpControl::Fin][..],
+        &[TcpControl::Rst],
+        &[TcpControl::Fin, TcpControl::Rst],
+    ] {
+        let upload = match endings {
+            [TcpControl::Fin] => &b""[..],
+            _ => UPLOAD,
+        };
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+        let port = listener.local_addr().expect("an address").port();
+        let (tap, guest) = tap_pair();
+        let mut engine = engine(tap, mapping(port), Vec::new());
+        let next = guest_connects(&mut engine, &guest, port);
+        let (mut peer, _) = listener.accept().expect("the stack's connect arrives");
+        peer.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("the timeout is settable");
+
+        let mut seq = GUEST_ISN + 1;
+        let mut send = |control, payload: &[u8]| {
+            guest_sends(
+                &mut engine,
+                &segment_v4(GUEST, GATEWAY, port, control, seq, Some(next), payload),
+            );
+            let length = u32::try_from(payload.len()).expect("a short upload");
+            seq += length + u32::from(control == TcpControl::Fin);
+        };
+        if !upload.is_empty() {
+            send(TcpControl::Psh, upload);
+        }
+        for &ending in endings {
+            send(ending, &[]);
+        }
+        engine.reap(std::time::Instant::now());
+        assert_eq!(engine.flows.len(), 1, "{endings:?}: the connect runs on");
+
+        // The connect concludes, as poll would report it.
+        engine.flows[0].events = PollFlags::OUT;
+        engine.service();
+        engine.reap(std::time::Instant::now());
+        let mut received = vec![0; upload.len()];
+        peer.read_exact(&mut received)
+            .unwrap_or_else(|error| panic!("{endings:?}: the upload never arrived: {error}"));
+        assert_eq!(received, upload, "{endings:?}");
+        assert_eq!(
+            engine.flows.is_empty(),
+            endings.contains(&TcpControl::Rst),
+            "{endings:?}: a reset ends the flow once its bytes are passed on",
+        );
+    }
+}
+
 /// A published connection the guest has accepted, carried by a flow whose
 /// host side takes a few kilobytes and then nothing more until its peer
 /// reads.
