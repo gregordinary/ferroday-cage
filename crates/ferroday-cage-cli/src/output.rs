@@ -678,4 +678,22 @@ pub(crate) mod tests {
         reports.finish();
         assert_eq!(written.text(), "the last word\n");
     }
+
+    #[test]
+    fn a_listing_whose_reader_stops_early_ends_quietly() {
+        // Rust ignores SIGPIPE, so a write to a closed pipe returns EPIPE
+        // rather than killing the process, and `println!` panics on it: exit
+        // 101 and a panic message where a shell expects 141 and silence.
+        // `fcage --gentoo-packages amd64 | head` is the everyday case.
+        assert_eq!(
+            stdout_status("a listing", Err(std::io::ErrorKind::BrokenPipe.into())),
+            141,
+        );
+        // Any other write failure is a real one and says so.
+        assert_eq!(
+            stdout_status("a listing", Err(std::io::ErrorKind::StorageFull.into())),
+            125,
+        );
+        assert_eq!(stdout_status("a listing", Ok(())), 0);
+    }
 }
