@@ -264,9 +264,9 @@ impl<'a> Export<'a> {
     ///
     /// The predicate runs on this side of the export rather than in the walking
     /// child, which is a post-fork reader that can neither call a caller's code
-    /// nor assemble a path to offer it. An excluded subtree is therefore read
-    /// from the tree and dropped here, not left unvisited: the archive is what
-    /// the filter says, and the walk is not made cheaper by it.
+    /// nor assemble a path to offer it. The child offers each entry's metadata
+    /// and waits for the answer, so nothing beneath an excluded directory is
+    /// read, and neither is an excluded file's data.
     ///
     /// A closure rather than a named seam, which is the second answer to a
     /// question [`IdMapper`] answers with a trait. Its `Debug` supertrait is
@@ -759,13 +759,12 @@ struct TarWriter<'f, W: Write> {
     /// The caller's entry filter, consulted once per entry; `None` keeps every
     /// entry the walk reaches.
     filter: Option<&'f EntryPredicate<'f>>,
-    /// How many directory levels of an excluded subtree the walk is inside.
+    /// How many directory levels of an excluded subtree the stream is inside.
     ///
-    /// The child walks the whole tree whatever the filter says — it is a
-    /// post-fork reader with no channel back — so exclusion is a state this end
-    /// holds: nonzero means every frame until the matching `FRAME_LEAVE`s is
-    /// dropped, and a file's data is read off the stream and discarded so the
-    /// next frame starts where it should.
+    /// Nonzero means every frame until the matching `FRAME_LEAVE`s is dropped.
+    /// A child told to skip a directory sends its `FRAME_LEAVE` and nothing
+    /// between, so the state lasts from the frame that excluded the directory,
+    /// which is answered by it ([`pruning`](Self::pruning)), to the next one.
     pruned: u32,
     /// The ids an entry the map does not hold reads as, where the map does not
     /// hold them itself.
@@ -1130,8 +1129,8 @@ impl Overflow {
     }
 }
 
-/// Reads and discards exactly `n` bytes from the stream (a coalesced
-/// hardlink's data).
+/// Reads and discards exactly `n` bytes from the stream: the data of a file
+/// the child streams without asking that the archive does not hold.
 fn discard(reader: &mut impl Read, n: u64) -> Result<(), EncodeError> {
     let mut remaining = n;
     let mut buf = [0u8; 1 << 16];

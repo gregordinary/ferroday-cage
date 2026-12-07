@@ -373,10 +373,9 @@ onto it. Character and block devices, FIFOs, and sockets are never offered at
 all, because the export skips them before any filter runs.
 
 The filter runs on the parent side of the export, where the paths are assembled.
-The walking child is a post-fork reader that cannot call a caller's code. An
-excluded subtree is therefore read from the tree and discarded rather than never
-visited.
-The archive is what the filter says, and the walk is not made cheaper by it.
+The walking child is a post-fork reader that cannot call a caller's code. It
+offers each entry's metadata and waits for the answer, so nothing beneath an
+excluded directory is read, and neither is an excluded file's data.
 
 The archive stays byte-reproducible as long as the predicate is a pure function
 of the entry, which every input it is given already is.
