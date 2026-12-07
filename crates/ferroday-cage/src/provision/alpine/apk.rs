@@ -197,6 +197,12 @@ impl<R: BufRead> BufRead for Tee<'_, R> {
     }
 
     fn consume(&mut self, amount: usize) {
+        // A decoder consumes nothing where it wanted only to look, and may do
+        // so at the end of what is buffered, where asking for the buffer again
+        // would read past what the decoder has asked for.
+        if amount == 0 {
+            return;
+        }
         // The buffer is non-empty whenever `amount` is, since a consume follows
         // a `fill_buf` that returned at least that many bytes and nothing has
         // consumed them since; so this re-obtains what is already in hand
@@ -604,6 +610,29 @@ pub(super) fn read_members(tar: &[u8]) -> Result<Vec<Member>, ProvisionError> {
 mod tests {
     use super::*;
     use crate::provision::alpine::fixtures;
+
+    #[test]
+    fn consuming_nothing_reads_nothing() {
+        // A decoder that stopped exactly at the end of what was buffered
+        // consumes nothing there. The bytes after are not its to ask for, so a
+        // source that fails there has not failed this segment.
+        struct Exhausted;
+        impl Read for Exhausted {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("the source was read"))
+            }
+        }
+        let mut sink = Vec::new();
+        let mut tee = Tee {
+            inner: BufReader::new(Exhausted),
+            sink: &mut sink,
+            consumed: 0,
+            failed: None,
+        };
+        tee.consume(0);
+        assert!(tee.failed.is_none(), "{:?}", tee.failed);
+        assert_eq!(tee.consumed, 0);
+    }
 
     /// The raw compressed bytes of each of `container`'s segments, in order.
     ///

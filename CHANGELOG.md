@@ -1415,6 +1415,8 @@ consumer upgrading can skip it.
   sandbox's user namespace.
 - A `binfmt_misc` registration's fields are read from its second line on, the
   first saying whether the handler is enabled.
+- The reader of an apk container's segments asks its source for nothing where
+  the decoder consumed nothing, where it could read on past the segment.
 
 ## [0.6.0] - 2026-11-13
 
