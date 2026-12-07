@@ -1662,3 +1662,45 @@ fn a_symlink_already_standing_is_kept_and_anything_else_is_refused() {
         "{err:?}"
     );
 }
+
+/// The longest target Linux stores, `PATH_MAX` less its terminator, is read
+/// back whole: a link standing with it is kept, and one that differs from it in
+/// its last byte alone is refused.
+#[test]
+fn a_symlink_with_the_longest_target_already_standing_is_kept() {
+    let Some(rootfs) = common::scratch_rootfs("symlink-longest") else {
+        return;
+    };
+    let launch = |target: &str| {
+        Cage::builder()
+            .rootfs(&rootfs)
+            .symlink(target, "/opt/linked")
+            .command("/bin/sh")
+            .args(["-c", "true"])
+            .build()
+            .expect("a valid sandbox configuration")
+            .output()
+    };
+    let longest = "l".repeat(4095);
+    for _ in 0..2 {
+        let output = launch(&longest).expect("the sandbox runs");
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(
+        std::fs::read_link(rootfs.join("opt/linked")).unwrap(),
+        Path::new(&longest),
+    );
+
+    let differs = format!("{}m", "l".repeat(4094));
+    let err = launch(&differs).expect_err("a link to elsewhere holds the path");
+    assert!(
+        matches!(
+            err,
+            Error::Setup {
+                step: SetupStep::CreateSymlink,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+}

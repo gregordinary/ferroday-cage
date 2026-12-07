@@ -862,6 +862,29 @@ mod tests {
         }
     }
 
+    /// The longest target Linux stores, `PATH_MAX` less its terminator, is
+    /// carried whole.
+    #[test]
+    fn a_fork_carries_the_longest_link_target_whole() {
+        let scratch = Scratch::new("fork-longest-link");
+        let (lower, upper) = (scratch.join("lower"), scratch.join("upper"));
+        for dir in [&lower, &upper] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let longest = "l".repeat(4095);
+        std::os::unix::fs::symlink(&longest, upper.join("link")).unwrap();
+        let original = Overlay::new().lower(&lower).upper(&upper);
+        let forked = ChangeSet::read(&original)
+            .unwrap()
+            .fork(scratch.join("fork"))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_link(scratch.join("fork/link")).unwrap(),
+            Path::new(&longest)
+        );
+        assert_eq!(listed(&forked), listed(&original));
+    }
+
     /// A file written to between its being looked at and its copy's end is not
     /// the file a fork copies: one cut short, and one rewritten at its length.
     #[test]

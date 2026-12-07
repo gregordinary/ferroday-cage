@@ -915,6 +915,42 @@ mod tests {
         assert!(listed(&overlay).is_empty(), "an escaped attribute is none");
     }
 
+    /// The longest target Linux stores, `PATH_MAX` less its terminator, is
+    /// read whole in the upper and in the lower it is compared with: a target
+    /// that differs from the lower's in its last byte alone is a modification.
+    #[test]
+    fn the_longest_link_target_is_read_whole() {
+        let (scratch, overlay) = layers("changes-longest-link", &["base"]);
+        let longest = "l".repeat(4095);
+        let differs = format!("{}m", "l".repeat(4094));
+        for name in ["same", "moved"] {
+            std::os::unix::fs::symlink(&longest, scratch.join("base").join(name)).unwrap();
+        }
+        std::os::unix::fs::symlink(&longest, scratch.join("upper/same")).unwrap();
+        std::os::unix::fs::symlink(&differs, scratch.join("upper/moved")).unwrap();
+        std::os::unix::fs::symlink(&longest, scratch.join("upper/new")).unwrap();
+
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let listed: Vec<_> = changes
+            .changes()
+            .iter()
+            .map(|change| {
+                (
+                    change.path().to_str().unwrap(),
+                    change.kind(),
+                    change.link(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("moved", ChangeKind::Modified, Some(differs.as_bytes())),
+                ("new", ChangeKind::Added, Some(longest.as_bytes())),
+            ]
+        );
+    }
+
     /// A link is read as a link wherever it stands, in the upper or a lower,
     /// and nothing beneath one is looked through it.
     #[test]

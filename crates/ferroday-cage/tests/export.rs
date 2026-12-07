@@ -1202,6 +1202,32 @@ fn a_copy_recreates_an_escaping_symlink_without_following_it() {
     let _ = provision::remove(&dir);
 }
 
+/// The longest target Linux stores, `PATH_MAX` less its terminator, is copied
+/// whole: read on the host, carried in a frame, and made by the child.
+#[test]
+fn a_copy_carries_the_longest_link_target_whole() {
+    if !common::require::userns() {
+        return;
+    }
+    let dir = scratch("copyin-longest-link");
+    let source = dir.join("source");
+    std::fs::create_dir_all(&source).unwrap();
+    let longest = "l".repeat(4095);
+    std::os::unix::fs::symlink(&longest, source.join("longest")).unwrap();
+    let rootfs = dir.join("rootfs");
+    std::fs::create_dir_all(&rootfs).unwrap();
+
+    provision::CopyIn::new(&source, &rootfs)
+        .run()
+        .expect("the copy succeeds");
+
+    assert_eq!(
+        std::fs::read_link(rootfs.join("longest")).unwrap(),
+        Path::new(&longest),
+    );
+    let _ = provision::remove(&dir);
+}
+
 /// The assertion the whole thing exists for: a source entry naming a non-root
 /// uid lands as that uid inside the rootfs, which `cp` running as the caller
 /// cannot produce.
