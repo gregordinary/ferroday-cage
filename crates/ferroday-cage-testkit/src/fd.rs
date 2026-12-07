@@ -1,6 +1,6 @@
 //! Descriptors a test waits on, and the standard descriptors a probe closes.
 
-use std::os::fd::{AsFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, RawFd};
 use std::time::Instant;
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -18,17 +18,40 @@ use rustix::io::Errno;
 /// Where the wait fails for any reason but an interruption, which is a broken
 /// test rather than an answer.
 pub fn readable_by(fd: impl AsFd, deadline: Instant) -> bool {
-    let fd = fd.as_fd();
+    !polled_by(fd.as_fd(), PollFlags::IN, deadline).is_empty()
+}
+
+/// Waits until the pipe whose write end is `fd` has no reader left, and
+/// reports whether that happened before `deadline`.
+///
+/// Dropping a pipe's read end does not by itself leave the pipe without a
+/// reader: a process another test forks meanwhile holds a copy of the
+/// descriptor until it execs or exits. A test that needs a write to find its
+/// reader gone waits here first. A write end with no reader reports `POLLERR`,
+/// which `poll` reports whatever was asked for, so asking for nothing waits for
+/// that alone.
+///
+/// # Panics
+///
+/// As [`readable_by`].
+pub fn readerless_by(fd: impl AsFd, deadline: Instant) -> bool {
+    polled_by(fd.as_fd(), PollFlags::empty(), deadline).contains(PollFlags::ERR)
+}
+
+/// What `poll` reports of `fd` for `events`, or nothing where `deadline`
+/// passes first. An interrupted wait is resumed with what remains of the
+/// deadline.
+fn polled_by(fd: BorrowedFd<'_>, events: PollFlags, deadline: Instant) -> PollFlags {
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let timeout = Timespec {
             tv_sec: i64::try_from(remaining.as_secs()).unwrap_or(i64::MAX),
             tv_nsec: i64::from(remaining.subsec_nanos()),
         };
-        let mut slots = [PollFd::new(&fd, PollFlags::IN)];
+        let mut slots = [PollFd::new(&fd, events)];
         match poll(&mut slots, Some(&timeout)) {
-            Ok(0) => return false,
-            Ok(_) => return true,
+            Ok(0) => return PollFlags::empty(),
+            Ok(_) => return slots[0].revents(),
             Err(Errno::INTR) => {}
             Err(errno) => panic!("waiting on a descriptor failed: {errno}"),
         }
@@ -78,4 +101,25 @@ pub fn with_standard_streams_closed<T>(closed: &[RawFd], run: impl FnOnce() -> T
 /// that could take a closed number: `lstat` of its `/proc/self/fd` entry.
 pub fn is_open(fd: RawFd) -> bool {
     std::fs::symlink_metadata(format!("/proc/self/fd/{fd}")).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_pipe_is_readerless_once_its_last_read_end_closes() {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        let soon = Instant::now() + Duration::from_millis(50);
+        assert!(!readerless_by(&writer, soon), "the reader is still open");
+        let copy = reader.try_clone().expect("the read end is copied");
+        drop(reader);
+        let soon = Instant::now() + Duration::from_millis(50);
+        assert!(!readerless_by(&writer, soon), "a copy still reads");
+        drop(copy);
+        let later = Instant::now() + Duration::from_secs(10);
+        assert!(readerless_by(&writer, later), "no reader is left");
+    }
 }

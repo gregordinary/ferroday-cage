@@ -10,7 +10,9 @@
 mod common;
 
 use std::process::{Command, Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+use ferroday_cage_testkit::fd::readerless_by;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
@@ -22,9 +24,16 @@ const PATIENCE: Duration = Duration::from_secs(60);
 const READER_GONE: i32 = 141;
 
 /// The write end of a pipe whose reader has already gone.
+///
+/// A process another test starts meanwhile holds a copy of the read end until
+/// it execs, so the pipe is waited on until no reader is left.
 fn closed_pipe() -> Stdio {
     let (reader, writer) = std::io::pipe().expect("a pipe");
     drop(reader);
+    assert!(
+        readerless_by(&writer, Instant::now() + PATIENCE),
+        "the reader has gone",
+    );
     Stdio::from(writer)
 }
 

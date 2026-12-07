@@ -267,9 +267,16 @@ fn a_provisioning_run_whose_progress_reader_has_gone_stops() {
     use ferroday_cage::provision::debian::{DebianEvent, DebianObserver as _};
 
     // The reader goes first, so the first line of progress finds the pipe
-    // closed, as a `2>&1 | head` does once `head` has its lines.
+    // closed, as a `2>&1 | head` does once `head` has its lines. A process
+    // another test starts meanwhile holds a copy of the read end until it
+    // execs, which the wait outlasts.
     let (reader, writer) = std::io::pipe().expect("a pipe");
     drop(reader);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    assert!(
+        ferroday_cage_testkit::fd::readerless_by(&writer, deadline),
+        "the reader has gone",
+    );
     let mut progress = Progress::new(writer);
     assert!(!progress.cancelled(), "nothing has been written yet");
     progress.progress(DebianEvent::Resolving);
