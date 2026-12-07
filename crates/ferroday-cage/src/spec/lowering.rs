@@ -12,12 +12,12 @@ use rustix::mount::{MountAttrFlags, MountFlags};
 
 use super::mount::{Bind, Hide, Mount, OverlayMount, RawMount, ReadOnly, Symlink};
 use super::overlay::{ResolvedOverlay, resolve_overlay};
-use super::target::{
-    beneath, covers, join_target, rel_cstring, sandbox_path_components, sandbox_target,
-};
+use super::target::{covers, join_target, rel_cstring, sandbox_path_components, sandbox_target};
 use crate::command::{cstring, embedded_nul};
 use crate::error::{ConfigError, Error};
-use crate::mechanism::{self, Arrival, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan};
+use crate::mechanism::{
+    self, Arrival, Cover, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan, latest_cover,
+};
 use crate::path;
 
 /// The character devices bound from the host into the sandbox's `/dev`.
@@ -605,23 +605,19 @@ pub(super) fn require_found_hides(ops: &mut [MountOp]) {
         let MountAction::Hide { target, .. } = &ops[at].action else {
             continue;
         };
-        let cover = ops[..at]
-            .iter()
-            .rev()
-            .filter(|earlier| !matches!(earlier.action, MountAction::ReadOnly { .. }))
-            .find(|earlier| {
-                earlier
-                    .action
-                    .arrival()
-                    .is_some_and(|(over, _)| covers(over, target))
-            });
-        let found = match cover.map(|earlier| &earlier.action) {
-            Some(MountAction::Bind {
-                source,
-                target: over,
+        let cover = latest_cover(&ops[..at], target, |cover| {
+            !matches!(cover.op.action, MountAction::ReadOnly { .. })
+        });
+        let found = match cover {
+            Some(Cover {
+                op:
+                    MountOp {
+                        action: MountAction::Bind { source, .. },
+                        ..
+                    },
+                rest,
                 ..
-            }) => beneath(over, target)
-                .is_some_and(|rest| !rest.is_empty() && found_beneath(source, rest)),
+            }) => !rest.is_empty() && found_beneath(source, rest),
             _ => false,
         };
         if let MountAction::Hide { required, .. } = &mut ops[at].action {
@@ -684,17 +680,12 @@ pub(super) fn rests_on_a_name(ops: &[MountOp], root: &RootPlan) -> bool {
         // The mount the target lies inside: the latest whose own target is above
         // it. One at the target itself is what this one covers, and stands at
         // the same entry. A path made read-only shows the tree it found.
-        let within = earlier
-            .iter()
-            .rev()
-            .filter(|op| !matches!(op.action, MountAction::ReadOnly { .. }))
-            .find(|op| {
-                op.action
-                    .arrival()
-                    .is_some_and(|(over, _)| over != target.as_c_str() && covers(over, target))
-            });
+        let within = latest_cover(earlier, target, |cover| {
+            !matches!(cover.op.action, MountAction::ReadOnly { .. })
+                && cover.over != target.as_c_str()
+        });
         match within {
-            Some(op) => brings_writable(op),
+            Some(cover) => brings_writable(cover.op),
             None => root_writable && hidden,
         }
     })

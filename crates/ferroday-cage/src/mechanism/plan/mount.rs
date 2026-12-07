@@ -14,6 +14,7 @@ use rustix::fs::RawMode;
 use rustix::mount::{MountAttrFlags, MountFlags, MountPropagationFlags};
 
 use super::OverlayPlan;
+use crate::spec::beneath;
 
 /// One frozen mount operation.
 ///
@@ -22,8 +23,8 @@ use super::OverlayPlan;
 /// cannot escape into the host during the pre-pivot window: against the
 /// new-root descriptor, or, beneath an earlier op's mount, against that mount's
 /// descriptor, from the part of the path beneath that op's target. Which op
-/// that is follows from the paths alone, as [`spec::covers`](crate::spec::covers)
-/// answers it, which is how the build reads the profile too.
+/// that is follows from the paths alone, as [`latest_cover`] answers it, which
+/// is how the build reads the profile too.
 #[derive(Debug, Clone)]
 pub(crate) struct MountOp {
     /// Mount-target directories to create first, outermost first. Existing
@@ -356,4 +357,46 @@ impl MountAction {
             | MountAction::Overlay { target, .. } => target,
         }
     }
+}
+
+/// An op whose mount covers a path: what [`latest_cover`] answers.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Cover<'o, 'p> {
+    /// The op's index among those walked.
+    pub(crate) at: usize,
+    /// The op.
+    pub(crate) op: &'o MountOp,
+    /// The target its mount comes to rest on.
+    pub(crate) over: &'o CStr,
+    /// What arrives there.
+    pub(crate) arrival: Arrival,
+    /// The part of the path beneath `over`, empty where the path is `over`
+    /// itself.
+    pub(crate) rest: &'p CStr,
+}
+
+/// The latest of `earlier` whose mount covers `path`, of those `admits` takes.
+///
+/// A lookup of `path` once every op of `earlier` has run crosses the mount of
+/// that op last, so it is the tree `path` is in, and `rest` is where in that
+/// tree. Each caller admits its own ops: those a launch brings to rest, those
+/// that show a tree other than the one they found, those whose mount the setup
+/// still holds. The launch asks it after the fork, which it allows: it walks a
+/// slice and slices the path, and neither allocates nor panics.
+pub(crate) fn latest_cover<'o, 'p>(
+    earlier: &'o [MountOp],
+    path: &'p CStr,
+    admits: impl Fn(&Cover<'o, 'p>) -> bool,
+) -> Option<Cover<'o, 'p>> {
+    earlier.iter().enumerate().rev().find_map(|(at, op)| {
+        let (over, arrival) = op.action.arrival()?;
+        let cover = Cover {
+            at,
+            op,
+            over,
+            arrival,
+            rest: beneath(over, path)?,
+        };
+        admits(&cover).then_some(cover)
+    })
 }

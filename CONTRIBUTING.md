@@ -716,7 +716,8 @@ report name a package and its version bare.
 | Mount an overlay of layers, each opened without following a link | `mechanism::overlay::mount_overlay`, which the launch and `mechanism::probe_overlay_mount` share |
 | What does a mount op bring to rest on its target, if anything? | `mechanism::MountAction::arrival`, or `Arrival::of_raw` for a raw mount's flags |
 | Read a raw mount's flags as `mount(2)` acts on them | `mechanism::raw_mount_flags` |
-| Is this path at or under a mount target the launch froze? | `spec::covers` |
+| Is this path at or under a mount target the launch froze, and where beneath it? | `spec::covers`, and `spec::beneath` for the part of the path beneath the target |
+| Which earlier mount op does a path lie in, as the launch resolves it? | `mechanism::latest_cover`, the latest op whose mount covers the path of those a caller admits, before the fork and after |
 | Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::sandbox_target`, and `spec::sandbox_path` back |
 | Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::claims_resolv_conf` and `spec::claims_target` |
 | Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |

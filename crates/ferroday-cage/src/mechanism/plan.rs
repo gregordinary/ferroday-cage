@@ -19,7 +19,8 @@ pub(crate) use hardening::{
     HardeningPlan, LandlockNetRule, LandlockRule, ReportedFilter, SeccompReports,
 };
 pub(crate) use mount::{
-    Arrival, FreshFs, FsParam, MS_REMOUNT, MountAction, MountDir, MountOp, raw_mount_flags,
+    Arrival, Cover, FreshFs, FsParam, MS_REMOUNT, MountAction, MountDir, MountOp, latest_cover,
+    raw_mount_flags,
 };
 
 use std::ffi::{CStr, CString, OsStr};

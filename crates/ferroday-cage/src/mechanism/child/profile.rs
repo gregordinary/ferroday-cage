@@ -19,7 +19,7 @@ use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags, StatxFlags};
 use rustix::io::Errno;
 use rustix::mount;
 
-use super::super::{MountAction, MountOp, resolve};
+use super::super::{MountAction, MountOp, latest_cover, resolve};
 use super::mount::{
     attach, bind, clone_tree, links_to, mount_fresh, mount_overlay_at, open_in_root,
     read_only_in_place,
@@ -129,11 +129,10 @@ impl Profile<'_> {
         admits: impl Fn(&CStr) -> bool,
     ) -> Option<Anchor> {
         let ops = self.ops.get(..before).unwrap_or(self.ops);
-        let op = ops.iter().enumerate().rev().find_map(|(at, op)| {
-            let (target, _) = op.action.arrival()?;
-            let anchors = covers(target, path) && admits(target);
-            (anchors && self.in_view(at, before) && self.holds(at)).then_some(at)
-        })?;
+        let op = latest_cover(ops, path, |cover| {
+            admits(cover.over) && self.in_view(cover.at, before) && self.holds(cover.at)
+        })?
+        .at;
         // Each cover is a later op, so the walk ends.
         let mut held = op;
         while let Some(over) = self.slots.get(held).and_then(|slot| slot.covered_by.get())
