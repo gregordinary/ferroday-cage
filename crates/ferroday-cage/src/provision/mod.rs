@@ -704,8 +704,9 @@ which arises for the same reason.
         /// Each refused change, with why.
         refusals: Vec<ApplyRefusal>,
     },
-    /// An [`Apply`] stopped while giving the entries it staged their names:
-    /// the target holds the changes in `applied` and none after them.
+    /// An [`Apply`] stopped while giving the entries it staged their names, or
+    /// could not give a directory its mode and attributes: the target holds the
+    /// changes in `applied` whole, and the one at `path` not at all or in part.
     #[non_exhaustive]
     ApplyIncomplete {
         /// The target, as the caller named it.

@@ -414,10 +414,16 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// target as it was. Then, deepest first, what the changes remove is removed;
 /// then, in path order, each directory is created and each staged entry is
 /// renamed to its name; then each directory's mode and attributes are set,
-/// deepest first. Each name is checked again just before it is given. A tree
-/// cannot be replaced atomically, so a failure in this second step stops it,
-/// removes the staging directory, and reports what was applied in
-/// [`ProvisionError::ApplyIncomplete`].
+/// deepest first. Each name is checked again just before it is given. A
+/// directory of the caller's that a change modifies, and whose mode denies its
+/// owner, is opened to its owner alone until it is given its own, so the changes
+/// in it are written whichever of the two modes allows it; one no chosen change
+/// modifies keeps its mode, and refuses what goes into it.
+///
+/// A tree cannot be replaced atomically, so a failure in this second step stops
+/// it. Each directory written by then is still given its mode and attributes,
+/// one not reached is given back the mode it had, the staging directory is
+/// removed, and [`ProvisionError::ApplyIncomplete`] reports what was applied.
 ///
 /// The upper is held to what [`ChangeSet::read`] found: an entry changed since,
 /// by a sandbox still running on it, is refused with
@@ -744,6 +750,19 @@ struct Staged {
     upper: OwnedFd,
 }
 
+/// The directories a commit gives their modes and attributes last, by their
+/// index among the chosen changes.
+#[derive(Default)]
+struct Directories {
+    /// Those opened to their owner, each with the mode it had.
+    opened: HashMap<usize, u32>,
+    /// Those created, or checked again and found as the lowers held them.
+    named: HashSet<usize>,
+}
+
+/// The permissions a directory's owner needs to act on what is in it.
+const OWNER: u32 = 0o700;
+
 /// One directory beneath one a change removes, as [`Plan::beneath`] walks it.
 struct Beneath {
     dir: OwnedFd,
@@ -1059,11 +1078,18 @@ impl Plan<'_> {
 
     /// Gives each staged entry its name, removes what the changes remove,
     /// creates each directory, and sets each directory's mode and attributes.
+    ///
+    /// The last of these whatever the others came to, so each directory the
+    /// report names holds its change whole, and none is left as this opened it.
     fn commit(&self, staged: Staged, upper: &Path) -> Result<ApplyReport, ProvisionError> {
         let mut report = ApplyReport::default();
-        let outcome = self.commit_entries(&staged, upper, &mut report);
+        let mut directories = Directories::default();
+        let named = self
+            .open_to_owner(&mut directories)
+            .and_then(|()| self.commit_entries(&staged, &mut directories, &mut report));
+        let settled = self.settle(&staged, upper, &directories, &mut report);
         let _ = delete_tree(self.target.as_fd(), &staged.name);
-        match outcome {
+        match named.and(settled) {
             Ok(()) => Ok(report),
             Err((path, source)) => Err(ProvisionError::ApplyIncomplete {
                 target: self.target_path.to_path_buf(),
@@ -1074,12 +1100,55 @@ impl Plan<'_> {
         }
     }
 
-    /// [`commit`](Self::commit)'s steps, stopping at the first failure with the
+    /// Opens to its owner, the caller, each directory a chosen change modifies
+    /// that denies its owner anything, recording the mode it had.
+    ///
+    /// What the changes put in such a directory, what they remove from it, and
+    /// the attributes they give it each take its owner's permissions, which the
+    /// mode it is given last may grant and the one it has may not. Only the
+    /// owner's bits are added, so no one else is let into it meanwhile. A
+    /// directory another user owns is left as it is: the caller reaches it by
+    /// the permissions it has as anyone does, and cannot give it a mode.
+    fn open_to_owner(&self, directories: &mut Directories) -> Result<(), (PathBuf, io::Error)> {
+        let caller = rustix::process::geteuid().as_raw();
+        for (index, change) in self.chosen.iter().enumerate() {
+            if change.kind() != ChangeKind::Modified || change.now() != Some(EntryKind::Directory) {
+                continue;
+            }
+            let failed = |err: io::Error| (change.path().to_path_buf(), err);
+            let (parent, leaf) = split(change.path()).map_err(|errno| failed(errno.into()))?;
+            let dir = self.opened(parent, change).map_err(failed)?;
+            self.recheck(dir.as_fd(), &leaf, change, false)
+                .map_err(failed)?;
+            let stat = fs::statat(&dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|errno| failed(errno.into()))?;
+            let mode = stat.st_mode & 0o7777;
+            if stat.st_uid != caller || mode & OWNER == OWNER {
+                continue;
+            }
+            let dir = self.directory(change).map_err(failed)?;
+            fs::fchmod(&dir, Mode::from_raw_mode(mode | OWNER))
+                .map_err(|errno| failed(errno.into()))?;
+            directories.opened.insert(index, mode);
+        }
+        Ok(())
+    }
+
+    /// The target's directory at `change`'s path, opened to act on it.
+    fn directory(&self, change: &Change) -> Result<OwnedFd, io::Error> {
+        let (parent, leaf) = split(change.path())?;
+        let dir = resolve(self.target.as_fd(), parent)?;
+        let dir = containment::open_child_dir(&dir, &leaf, OFlags::RDONLY)?;
+        self.on_target(dir, change)
+    }
+
+    /// Removes what the changes remove, and gives each staged entry its name
+    /// and each directory its place, stopping at the first failure with the
     /// path it failed at.
     fn commit_entries(
         &self,
         staged: &Staged,
-        upper: &Path,
+        directories: &mut Directories,
         report: &mut ApplyReport,
     ) -> Result<(), (PathBuf, io::Error)> {
         let failed = |change: &Change, err: io::Error| (change.path().to_path_buf(), err);
@@ -1110,7 +1179,6 @@ impl Plan<'_> {
         // it; each directory's own mode waits, since one denying its owner
         // write would refuse what goes into it.
         let mut first_of: HashMap<(u64, u64), &Change> = HashMap::new();
-        let mut directories: Vec<&Change> = Vec::new();
         for (index, change) in self.chosen.iter().enumerate() {
             let (Some(now), Some(entry)) = (change.now(), change.upper) else {
                 continue;
@@ -1148,7 +1216,7 @@ impl Plan<'_> {
                         fs::mkdirat(&dir, &leaf, Mode::from_raw_mode(0o700))
                             .map_err(|errno| failed(change, errno.into()))?;
                     }
-                    directories.push(change);
+                    directories.named.insert(index);
                 }
                 EntryKind::File
                     if entry.nlink > 1 && first_of.contains_key(&(entry.dev, entry.ino)) =>
@@ -1175,35 +1243,80 @@ impl Plan<'_> {
             report.applied.push(change.path().to_path_buf());
         }
 
-        // Each directory's mode and attributes, deepest first.
-        for change in directories.into_iter().rev() {
-            let entry = change.upper.expect("a directory the view holds was read");
-            let (parent, leaf) =
-                split(change.path()).map_err(|errno| failed(change, errno.into()))?;
-            let source_dir = resolve(staged.upper.as_fd(), parent)
-                .and_then(|dir| containment::open_child_dir(&dir, &leaf, OFlags::RDONLY))
-                .map_err(|errno| failed(change, errno.into()))?;
-            let source = fs::fstat(&source_dir).map_err(|errno| failed(change, errno.into()))?;
-            if !entry.holds(&source) {
-                return Err(failed(
-                    change,
-                    io::Error::other(format!(
-                        "the upper's {:?} changed since it was read",
-                        upper.join(change.path())
-                    )),
-                ));
-            }
-            let target_dir = resolve(self.target.as_fd(), parent)
-                .and_then(|dir| containment::open_child_dir(&dir, &leaf, OFlags::RDONLY))
-                .map_err(io::Error::from)
-                .and_then(|dir| self.on_target(dir, change))
-                .map_err(|err| failed(change, err))?;
-            align_attributes(source_dir.as_fd(), target_dir.as_fd())
-                .map_err(|errno| failed(change, errno.into()))?;
-            fs::fchmod(&target_dir, Mode::from_raw_mode(carried_mode(entry.mode)))
-                .map_err(|errno| failed(change, errno.into()))?;
-        }
         Ok(())
+    }
+
+    /// Gives each directory named its mode and attributes, deepest first, and
+    /// gives one opened to its owner and not named, where naming stopped before
+    /// it, the mode it had.
+    ///
+    /// One that cannot be given them is taken out of the report and is no more
+    /// open than it was; the first is the failure returned, and the rest are
+    /// still given theirs.
+    fn settle(
+        &self,
+        staged: &Staged,
+        upper: &Path,
+        directories: &Directories,
+        report: &mut ApplyReport,
+    ) -> Result<(), (PathBuf, io::Error)> {
+        let mut outcome = Ok(());
+        for (index, change) in self.chosen.iter().enumerate().rev() {
+            let had = directories.opened.get(&index).copied();
+            if directories.named.contains(&index) {
+                if let Err(err) = self.settle_directory(staged, upper, change, had) {
+                    report.applied.retain(|path| path != change.path());
+                    outcome = outcome.and(Err((change.path().to_path_buf(), err)));
+                }
+            } else if let Some(mode) = had
+                && let Ok(dir) = self.directory(change)
+            {
+                let _ = fs::fchmod(&dir, Mode::from_raw_mode(mode));
+            }
+        }
+        outcome
+    }
+
+    /// Gives the directory at `change`'s path its mode and attributes, or, where
+    /// that fails and the target already held it, the mode it had, which is
+    /// `had` where it was opened to its owner.
+    fn settle_directory(
+        &self,
+        staged: &Staged,
+        upper: &Path,
+        change: &Change,
+        had: Option<u32>,
+    ) -> Result<(), io::Error> {
+        let entry = change.upper.expect("a directory the view holds was read");
+        let dir = self.directory(change)?;
+        let had = match had {
+            Some(mode) => mode,
+            None => fs::fstat(&dir)?.st_mode & 0o7777,
+        };
+        let give = || -> Result<(), io::Error> {
+            let (parent, leaf) = split(change.path())?;
+            let source = resolve(staged.upper.as_fd(), parent)
+                .and_then(|dir| containment::open_child_dir(&dir, &leaf, OFlags::RDONLY))?;
+            if !entry.holds(&fs::fstat(&source)?) {
+                return Err(io::Error::other(format!(
+                    "the upper's {:?} changed since it was read",
+                    upper.join(change.path())
+                )));
+            }
+            // Cut to what both modes let others do before the lists change: a
+            // list taken off leaves its mask behind as the owning group's own
+            // permissions, whatever the list gave the group.
+            let mode = carried_mode(entry.mode);
+            fs::fchmod(&dir, Mode::from_raw_mode((had & mode) | OWNER))?;
+            align_attributes(source.as_fd(), dir.as_fd())?;
+            fs::fchmod(&dir, Mode::from_raw_mode(mode))?;
+            Ok(())
+        };
+        let given = give();
+        if given.is_err() && change.kind() == ChangeKind::Modified {
+            let _ = fs::fchmod(&dir, Mode::from_raw_mode(had));
+        }
+        given
     }
 
     /// Checks again, just before it is changed, that the target's entry
@@ -2504,6 +2617,250 @@ mod tests {
                 }
             },
         );
+    }
+
+    /// A directory that denies its owner write, and that the run opened or gave
+    /// attributes, takes the changes the run made beneath it and ends with the
+    /// mode the run left.
+    #[test]
+    fn a_directory_the_run_opened_takes_what_the_run_wrote_in_it() {
+        let (scratch, overlay, lower, upper) = layers("apply-widened");
+        let attributes = ferroday_cage_testkit::xattr::holds_user_attributes(&scratch);
+        let set_mode = |path: PathBuf, mode: u32| {
+            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        };
+        for path in [
+            "wide/old",
+            "wide/gone",
+            "wide/inner/old",
+            "kept/old",
+            "narrow/old",
+        ] {
+            write(lower.join(path), "lower\n");
+            write(upper.join(path), "run\n");
+        }
+        std::fs::remove_file(upper.join("wide/gone")).unwrap();
+        if !overlay::whiteout(&upper.join("wide/gone")) {
+            return;
+        }
+        write(upper.join("wide/inner/new"), "run\n");
+        for (path, before, now) in [
+            ("wide/inner", 0o511, 0o750),
+            ("wide", 0o555, 0o755),
+            ("kept", 0o555, 0o555),
+            ("narrow", 0o755, 0o500),
+        ] {
+            if attributes {
+                let upper = upper.join(path);
+                assert!(ferroday_cage_testkit::xattr::set(
+                    &upper,
+                    "user.note",
+                    b"run"
+                ));
+            }
+            set_mode(lower.join(path), before);
+            set_mode(upper.join(path), now);
+        }
+
+        let changes = ChangeSet::read(&overlay).unwrap();
+        // Without an attribute, `kept` is no change of its own, and refuses
+        // what the run wrote beneath it.
+        let applied = changes
+            .apply(&lower)
+            .since(later())
+            .filter(|change| attributes || !change.path().starts_with("kept"))
+            .run();
+        let modes: Vec<u32> = ["wide", "wide/inner", "kept", "narrow"]
+            .map(|path| mode(lower.join(path)))
+            .to_vec();
+        for path in ["wide", "wide/inner", "kept", "narrow"] {
+            set_mode(lower.join(path), 0o755);
+            set_mode(upper.join(path), 0o755);
+        }
+        applied.unwrap();
+        assert_eq!(modes, [0o755, 0o750, 0o555, 0o500]);
+        assert_eq!(names(&lower.join("wide")), ["inner", "old"]);
+        assert_eq!(names(&lower.join("wide/inner")), ["new", "old"]);
+        for path in ["wide/old", "wide/inner/old", "narrow/old"] {
+            assert_eq!(std::fs::read(lower.join(path)).unwrap(), b"run\n", "{path}");
+        }
+        if attributes {
+            assert_eq!(std::fs::read(lower.join("kept/old")).unwrap(), b"run\n");
+            for path in ["wide", "wide/inner", "kept", "narrow"] {
+                assert_eq!(
+                    ferroday_cage_testkit::xattr::get(&lower.join(path), "user.note").as_deref(),
+                    Some(&b"run"[..]),
+                    "{path}",
+                );
+            }
+        }
+    }
+
+    /// A failure part way leaves no directory open that was not: those written
+    /// by then have the mode the run left, those not reached the mode they had,
+    /// and the report names the first alone.
+    #[test]
+    fn a_failure_part_way_leaves_each_directory_its_mode() {
+        if rustix::process::geteuid().is_root() {
+            ferroday_cage_testkit::require::premise_unmet(
+                "root writes into a directory of mode 555",
+            );
+            return;
+        }
+        let (_scratch, overlay, lower, upper) = layers("apply-part-way");
+        let set_mode = |path: PathBuf, mode: u32| {
+            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        };
+        for dir in ["a-reached", "locked", "z-not-reached"] {
+            std::fs::create_dir(lower.join(dir)).unwrap();
+            write(upper.join(dir).join("new"), "run\n");
+            set_mode(upper.join(dir), 0o755);
+        }
+        std::fs::create_dir(upper.join("b-added")).unwrap();
+        set_mode(upper.join("b-added"), 0o750);
+        set_mode(lower.join("a-reached"), 0o555);
+        set_mode(lower.join("z-not-reached"), 0o511);
+        set_mode(lower.join("locked"), 0o755);
+        let changes = ChangeSet::read(&overlay).unwrap();
+        set_mode(lower.join("locked"), 0o555);
+
+        // Opened, each to its owner alone, and nothing else.
+        let apply = changes.apply(&lower).since(later());
+        let plan = apply.plan().unwrap();
+        let mut directories = Directories::default();
+        plan.open_to_owner(&mut directories).unwrap();
+        let modes = || ["a-reached", "locked", "z-not-reached"].map(|path| mode(lower.join(path)));
+        assert_eq!(modes(), [0o755, 0o555, 0o711]);
+        set_mode(lower.join("a-reached"), 0o555);
+        set_mode(lower.join("z-not-reached"), 0o511);
+
+        let outcome = changes.apply(&lower).since(later()).run();
+        let modes = modes();
+        assert_eq!(mode(lower.join("b-added")), 0o750);
+        for dir in ["a-reached", "locked", "z-not-reached"] {
+            set_mode(lower.join(dir), 0o755);
+        }
+        match outcome {
+            Err(ProvisionError::ApplyIncomplete { applied, path, .. }) => {
+                assert_eq!(
+                    applied,
+                    ["a-reached", "a-reached/new", "b-added"].map(Path::new)
+                );
+                assert_eq!(path, Path::new("locked/new"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(modes, [0o755, 0o555, 0o511]);
+        assert!(names(&lower.join("z-not-reached")).is_empty());
+    }
+
+    /// A directory that cannot be given its mode and attributes is not reported
+    /// applied, and has the mode it had.
+    #[test]
+    fn a_directory_that_cannot_be_settled_is_not_applied() {
+        let (_scratch, overlay, lower, upper) = layers("apply-unsettled");
+        let set_mode = |path: PathBuf, mode: u32| {
+            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        };
+        for (dir, before) in [("changed", 0o555), ("settled", 0o555)] {
+            std::fs::create_dir(lower.join(dir)).unwrap();
+            write(upper.join(dir).join("new"), "run\n");
+            set_mode(lower.join(dir), before);
+            set_mode(upper.join(dir), 0o755);
+        }
+        let changes = ChangeSet::read(&overlay).unwrap();
+        // The run goes on, and moves the directory's change time.
+        std::thread::sleep(CLOCK_MARGIN);
+        write(upper.join("changed/later"), "run\n");
+        let outcome = changes.apply(&lower).since(later()).run();
+        let modes = ["changed", "settled"].map(|dir| mode(lower.join(dir)));
+        set_mode(lower.join("changed"), 0o755);
+        match outcome {
+            Err(ProvisionError::ApplyIncomplete { applied, path, .. }) => {
+                assert_eq!(
+                    applied,
+                    ["changed/new", "settled", "settled/new"].map(Path::new)
+                );
+                assert_eq!(path, Path::new("changed"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(modes, [0o555, 0o755]);
+    }
+
+    /// No directory is open to others, at any moment, in a way neither its old
+    /// mode nor its new one is. Taking a list off leaves the mask behind as the
+    /// owning group's permissions; another thread reads each directory's group
+    /// bits while the apply takes a list off it.
+    #[test]
+    fn a_directory_losing_a_list_is_never_open_to_its_group() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use ferroday_cage_testkit::xattr::{ACCESS_ACL, NO_ID, acl};
+
+        const DIRECTORIES: usize = 200;
+
+        let (scratch, overlay, lower, upper) = layers("apply-group");
+        if !ferroday_cage_testkit::xattr::holds_acls(&scratch) {
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("the scratch directory's filesystem holds no access control lists");
+            return;
+        }
+        // The list gives its group nothing, and the mask a named user's all.
+        let listed = acl(&[
+            (0x01, 7, NO_ID),
+            (0x02, 7, 4242),
+            (0x04, 0, NO_ID),
+            (0x10, 7, NO_ID),
+            (0x20, 0, NO_ID),
+        ]);
+        let path = |layer: &Path, at: usize| layer.join(format!("{at:04}"));
+        for at in 0..DIRECTORIES {
+            for layer in [&lower, &upper] {
+                std::fs::create_dir(path(layer, at)).unwrap();
+            }
+            let held = path(&lower, at);
+            assert!(ferroday_cage_testkit::xattr::set(
+                &held, ACCESS_ACL, &listed
+            ));
+            std::fs::set_permissions(path(&upper, at), PermissionsExt::from_mode(0o710)).unwrap();
+        }
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let done = AtomicBool::new(false);
+        let opened: Vec<usize> = std::thread::scope(|scope| {
+            let watched = scope.spawn(|| {
+                // Deepest first, so the last is given its mode first.
+                let mut opened = Vec::new();
+                for at in (0..DIRECTORIES).rev() {
+                    loop {
+                        let last = done.load(Ordering::Acquire);
+                        let held = path(&lower, at);
+                        // A list goes once, so a mode read after it has gone is
+                        // the owning group's own.
+                        if ferroday_cage_testkit::xattr::get(&held, ACCESS_ACL).is_none() {
+                            match mode(held) & 0o070 {
+                                0o010 => break,
+                                0 => {}
+                                _ => {
+                                    opened.push(at);
+                                    break;
+                                }
+                            }
+                        }
+                        if last {
+                            break;
+                        }
+                    }
+                }
+                opened
+            });
+            let applied = changes.apply(&lower).since(later()).run();
+            done.store(true, Ordering::Release);
+            applied.unwrap();
+            watched.join().unwrap()
+        });
+        assert!(opened.is_empty(), "{opened:?}");
+        assert!((0..DIRECTORIES).all(|at| mode(path(&lower, at)) == 0o710));
     }
 
     #[test]

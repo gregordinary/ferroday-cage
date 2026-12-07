@@ -1126,6 +1126,13 @@ consumer upgrading can skip it.
   apply writes none of the three, and leaves what the target holds where a run
   put one: it removed the entry the run had replaced, and reported the path as
   skipped.
+- An apply writes the changes beneath a directory whose mode denies its owner
+  write, where the run gave the directory another mode or other attributes, such
+  as one of mode `555` widened to `755`. It stopped part way with `EACCES`. The
+  directory is open to its owner alone meanwhile, and a failure part way gives
+  back the mode of each not reached. `ProvisionError::ApplyIncomplete` lists a
+  directory as applied only where it has its mode and attributes, and a
+  directory the failure follows is given them rather than left owner-only.
 
 ### Internal
 

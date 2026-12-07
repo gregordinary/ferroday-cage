@@ -1073,7 +1073,10 @@ never sees the edit, and a plain copy would overwrite it.
 An apply stages every file and link in a directory at the target's top, then
 gives each its name. A failure while staging leaves the target as it was. A
 failure while naming stops there, and `ProvisionError::ApplyIncomplete` lists
-what was applied. Apply to a tree no sandbox has mounted as a lower.
+what was applied. A directory the changes modify can deny its owner, such as one
+of mode `555` the run widened to write in. The apply opens it to its owner alone
+until it gives the directory the mode the run left. Apply to a tree no sandbox
+has mounted as a lower.
 
 A file keeps its holes, and names that share an inode stay one file. The
 permission bits are carried without the set-id bits, and so are `user.`
