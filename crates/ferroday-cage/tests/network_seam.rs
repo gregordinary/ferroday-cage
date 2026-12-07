@@ -182,6 +182,76 @@ fn a_setup_step_that_fails_before_the_gate_fails_the_pending_launch() {
     }
 }
 
+#[test]
+fn a_step_that_fails_after_release_names_its_subject() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    // The exec runs once the command is released, so its failure is read at
+    // proceed, from the labels the plan was built with: the command it could
+    // not run, quoted.
+    for pid_namespace in [true, false] {
+        let pending = Cage::builder()
+            .rootfs(rootfs)
+            .pid_namespace(pid_namespace)
+            .command("/no/such/command")
+            .build()
+            .expect("a valid sandbox configuration")
+            .spawn_pending()
+            .expect("the command is held before its exec");
+        match pending.proceed() {
+            Err(Error::Setup {
+                step: SetupStep::Exec,
+                source,
+                detail,
+                ..
+            }) if source.kind() == std::io::ErrorKind::NotFound => assert_eq!(
+                detail.as_deref(),
+                Some("\"/no/such/command\""),
+                "pid_namespace = {pid_namespace}"
+            ),
+            Err(other) => panic!("pid_namespace = {pid_namespace}: {other:?}"),
+            Ok(_) => panic!("pid_namespace = {pid_namespace}: an absent command ran"),
+        }
+    }
+}
+
+#[test]
+#[cfg(feature = "hardening")]
+fn a_landlock_rule_that_fails_after_release_names_its_grant() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::landlock() {
+        return;
+    }
+    // The command stage adds the rules once it is released, so a grant on a
+    // path the sandbox lacks fails at proceed, named by its index into the
+    // labels the plan was built with.
+    let pending = Cage::builder()
+        .rootfs(rootfs)
+        .command("/bin/busybox")
+        .args(["true"])
+        .landlock_fs(
+            ferroday_cage::FsAccess::READ | ferroday_cage::FsAccess::EXECUTE,
+            "/bin",
+        )
+        .landlock_fs(ferroday_cage::FsAccess::READ, "/no/such/grant")
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn_pending()
+        .expect("the command is held before its rules");
+    match pending.proceed() {
+        Err(Error::Setup {
+            step: SetupStep::LandlockAddRule,
+            detail,
+            ..
+        }) => assert_eq!(detail.as_deref(), Some("r on /no/such/grant")),
+        Err(other) => panic!("expected a Landlock rule failure, got {other:?}"),
+        Ok(_) => panic!("a grant on a missing path ran"),
+    }
+}
+
 /// Accepts one connection on `listener`, or gives up at `within`: a command
 /// that never connects fails the test rather than hanging it.
 fn accept_within(listener: &TcpListener, within: Duration) -> Option<TcpStream> {
