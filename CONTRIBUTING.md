@@ -443,6 +443,11 @@ therefore replaces the crate page with that line's metadata.
   because Cargo would take `tests/common.rs` and `examples/common.rs` as a test
   and an example of their own. `mechanism`, `netstack`, `provision` and its
   three layers are still `mod.rs` files.
+- **Unit tests go at the end of the file they test**, in a `#[cfg(test)]`
+  module, usually `mod tests`. A test module of about a thousand lines or more
+  is a file of its own named for it, such as `foo/tests.rs`, declared where the
+  inline module would stand, so the file it tests reads as its code. The module
+  keeps its path, and its tests their names.
 - **Visibility is the narrowest that compiles.** An item a sibling module needs
   is `pub(super)` before it is `pub(crate)`, and `pub(crate)` before `pub`. A
   visibility states who may depend on an item, so one wider than its uses claims
