@@ -21,7 +21,7 @@ pub(in crate::provision::gentoo) struct Unsatisfied {
     ///
     /// Shared with every other refusal of a dependency the same package
     /// states, rather than copied into each.
-    pub wanted_by: Rc<str>,
+    pub required_by: Rc<str>,
     /// What the wall was, in the sentence "no build ...".
     pub reason: String,
 }
@@ -72,8 +72,8 @@ pub(in crate::provision::gentoo) struct Occupied {
     /// The atom that asked for the second, as it was written.
     pub atom: String,
     /// Who asked for it: the caller, or the package whose dependency it is,
-    /// shared as [`Unsatisfied::wanted_by`] is.
-    pub wanted_by: Rc<str>,
+    /// shared as [`Unsatisfied::required_by`] is.
+    pub required_by: Rc<str>,
 }
 
 /// Everything one resolution refused, in the order it met them, up to
@@ -153,7 +153,7 @@ impl Refusals {
 
     /// Records an atom nothing answers, where its text fits.
     pub(super) fn record_unsatisfied(&mut self, refusal: Unsatisfied) {
-        if self.fits(refusal.atom.len() + refusal.wanted_by.len() + refusal.reason.len()) {
+        if self.fits(refusal.atom.len() + refusal.required_by.len() + refusal.reason.len()) {
             self.unsatisfied.push(refusal);
         }
     }
@@ -180,7 +180,7 @@ impl Refusals {
         .iter()
         .map(|field| field.len())
         .sum::<usize>()
-            + refusal.wanted_by.len();
+            + refusal.required_by.len();
         if self.fits(text) {
             self.occupied.push(refusal);
         }
@@ -232,7 +232,7 @@ impl Refusals {
         for unmet in &self.unsatisfied {
             parts.push(format!(
                 "{} requires {}, and no build {}",
-                unmet.wanted_by, unmet.atom, unmet.reason,
+                unmet.required_by, unmet.atom, unmet.reason,
             ));
         }
         for conflict in &self.conflicts {
@@ -257,7 +257,7 @@ impl Refusals {
         for taken in &self.occupied {
             parts.push(format!(
                 "{} requires {}, and {} would occupy slot {:?} of {}, which {} already takes {}",
-                taken.wanted_by,
+                taken.required_by,
                 taken.atom,
                 taken.second,
                 taken.slot,

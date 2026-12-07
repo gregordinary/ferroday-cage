@@ -144,7 +144,7 @@ pub(in crate::provision::gentoo) fn admit(
                     // The atom a plan's entry amounts to: this package, at
                     // exactly this version.
                     atom: format!("={}", build.cpv()),
-                    wanted_by: Rc::clone(&plan),
+                    required_by: Rc::clone(&plan),
                 });
             }
             continue;
@@ -209,14 +209,14 @@ fn requirements(
                 .any(|(_, build)| compared.charge(atom.reads(build)) && atom.matches(build))
     };
     for build in &admitted.all {
-        let wanted_by: Rc<str> = Rc::from(build.cpv());
+        let required_by: Rc<str> = Rc::from(build.cpv());
         for dependency in &build.requires {
             let (met, atom) = match dependency {
                 // A blocker binds through `conflicts`, and answers nothing.
                 Dependency::One(atom) if atom.blocker().is_some() => continue,
                 Dependency::One(atom) => (answered(atom, compared), atom.to_string()),
                 Dependency::AnyOf(alternatives) => (
-                    group_matched(alternatives, &wanted_by, installed, admitted, compared)
+                    group_matched(alternatives, &required_by, installed, admitted, compared)
                         .unwrap_or(false),
                     written(alternatives),
                 ),
@@ -232,7 +232,7 @@ fn requirements(
             }
             refusals.record_unsatisfied(Unsatisfied {
                 atom,
-                wanted_by: Rc::clone(&wanted_by),
+                required_by: Rc::clone(&required_by),
                 reason: "in the root or in the plan answers it".to_string(),
             });
         }

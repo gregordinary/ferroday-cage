@@ -166,7 +166,7 @@ pub(super) struct Resolved {
 struct Pending {
     dependency: Dependency,
     /// Who asked for it, shared by every dependency one build states.
-    wanted_by: Rc<str>,
+    required_by: Rc<str>,
     /// The chosen build whose merge this dependency orders, where it orders
     /// one: a plain atom or an any-of group of that build's `RDEPEND`, which
     /// orders it after whatever answers the atom, or the group's alternative.
@@ -299,7 +299,7 @@ fn settle<'a>(
             .iter()
             .map(|atom| Pending {
                 dependency: Dependency::One(atom.clone()),
-                wanted_by: Rc::clone(&caller),
+                required_by: Rc::clone(&caller),
                 orders: None,
                 held_back: false,
             })
@@ -340,9 +340,9 @@ fn settle<'a>(
             continue;
         }
         match &pending.dependency {
-            Dependency::One(atom) => run.require(atom, &pending.wanted_by, pending.orders),
+            Dependency::One(atom) => run.require(atom, &pending.required_by, pending.orders),
             Dependency::AnyOf(alternatives) => {
-                run.any_of(alternatives, &pending.wanted_by, pending.orders);
+                run.any_of(alternatives, &pending.required_by, pending.orders);
             }
         }
     }
@@ -608,7 +608,7 @@ impl<'a> Resolution<'a> {
         }
     }
 
-    /// Settles one plain atom `wanted_by` asked for: records it as a blocker,
+    /// Settles one plain atom `required_by` asked for: records it as a blocker,
     /// or answers it, choosing a build where nothing chosen or installed
     /// already does.
     ///
@@ -618,9 +618,9 @@ impl<'a> Resolution<'a> {
     /// A collision with an occupied slot is reported rather than resolved
     /// around, which is the module's stance on a conflict generally: nothing
     /// here backtracks, and the caller's atoms are what would have to change.
-    fn require(&mut self, atom: &Atom, wanted_by: &Rc<str>, orders: Option<usize>) {
+    fn require(&mut self, atom: &Atom, required_by: &Rc<str>, orders: Option<usize>) {
         if atom.blocker().is_some() {
-            self.blockers.push((atom.clone(), Rc::clone(wanted_by)));
+            self.blockers.push((atom.clone(), Rc::clone(required_by)));
             return;
         }
         match self.answer(atom) {
@@ -630,14 +630,14 @@ impl<'a> Resolution<'a> {
                 self.order_after(orders, at);
             }
             Answer::Taken(record, held, installed) => {
-                self.refuse_occupied(record, held, installed, atom.to_string(), wanted_by);
+                self.refuse_occupied(record, held, installed, atom.to_string(), required_by);
             }
             Answer::Unmet => {
                 if self.refusals.has_room() {
                     let reason = self.wall(&[atom]);
                     self.refusals.record_unsatisfied(Unsatisfied {
                         atom: atom.to_string(),
-                        wanted_by: Rc::clone(wanted_by),
+                        required_by: Rc::clone(required_by),
                         reason,
                     });
                 }
@@ -646,7 +646,7 @@ impl<'a> Resolution<'a> {
         }
     }
 
-    /// Settles an any-of group `wanted_by` asked for.
+    /// Settles an any-of group `required_by` asked for.
     ///
     /// A group of one alternative asks for exactly that alternative's atoms,
     /// blockers included, which is the plain-atom case. In a group of several,
@@ -662,7 +662,7 @@ impl<'a> Resolution<'a> {
     /// backtracking. A group holding a blocker that is settled either way is
     /// kept, to be matched again once the resolution is finished.
     ///
-    /// `wanted_by` is the `CPV` of the build stating the group, since only a
+    /// `required_by` is the `CPV` of the build stating the group, since only a
     /// chosen build's dependencies are any-of groups, and a weak blocker does
     /// not count against it. `orders` is that build where the group is one of
     /// its runtime dependencies: it merges after the chosen builds that answer
@@ -670,13 +670,13 @@ impl<'a> Resolution<'a> {
     ///
     /// A group can be as long as a dependency class, so the resolution's
     /// bounds are consulted atom by atom rather than only between groups.
-    fn any_of(&mut self, alternatives: &[Vec<Atom>], wanted_by: &Rc<str>, orders: Option<usize>) {
+    fn any_of(&mut self, alternatives: &[Vec<Atom>], required_by: &Rc<str>, orders: Option<usize>) {
         if let [only] = alternatives {
             for atom in only {
                 if self.stopped() {
                     return;
                 }
-                self.require(atom, wanted_by, orders);
+                self.require(atom, required_by, orders);
             }
             return;
         }
@@ -684,7 +684,7 @@ impl<'a> Resolution<'a> {
         for together in alternatives {
             let matched = alternative_matched(
                 together,
-                wanted_by,
+                required_by,
                 self.installed,
                 &self.chosen,
                 &mut self.compared,
@@ -702,7 +702,7 @@ impl<'a> Resolution<'a> {
                         }
                         self.order_after(orders, answered.flatten());
                     }
-                    self.keep_guarded(alternatives, wanted_by);
+                    self.keep_guarded(alternatives, required_by);
                     return;
                 }
                 Some(false) => {}
@@ -719,7 +719,7 @@ impl<'a> Resolution<'a> {
                 if atom.blocker().is_some() {
                     let found = matching(
                         atom,
-                        wanted_by,
+                        required_by,
                         self.installed,
                         &self.chosen,
                         &mut self.compared,
@@ -749,9 +749,9 @@ impl<'a> Resolution<'a> {
             }
             if answerable {
                 for atom in together.iter().filter(installs) {
-                    self.require(atom, wanted_by, orders);
+                    self.require(atom, required_by, orders);
                 }
-                self.keep_guarded(alternatives, wanted_by);
+                self.keep_guarded(alternatives, required_by);
                 return;
             }
         }
@@ -762,7 +762,7 @@ impl<'a> Resolution<'a> {
         let written = written(alternatives);
         match taken {
             Some((record, held, installed)) => {
-                self.refuse_occupied(record, held, installed, written, wanted_by);
+                self.refuse_occupied(record, held, installed, written, required_by);
             }
             None => {
                 if self.refusals.has_room() {
@@ -772,7 +772,7 @@ impl<'a> Resolution<'a> {
                     };
                     self.refusals.record_unsatisfied(Unsatisfied {
                         atom: written,
-                        wanted_by: Rc::clone(wanted_by),
+                        required_by: Rc::clone(required_by),
                         reason,
                     });
                 }
@@ -782,10 +782,10 @@ impl<'a> Resolution<'a> {
 
     /// Keeps a settled any-of group to be matched again once the resolution is
     /// finished, where it holds a blocker installing more can unmatch.
-    fn keep_guarded(&mut self, alternatives: &[Vec<Atom>], wanted_by: &Rc<str>) {
+    fn keep_guarded(&mut self, alternatives: &[Vec<Atom>], required_by: &Rc<str>) {
         if guards(alternatives) {
             self.guarded
-                .push((alternatives.to_vec(), Rc::clone(wanted_by)));
+                .push((alternatives.to_vec(), Rc::clone(required_by)));
         }
     }
 
@@ -811,13 +811,13 @@ impl<'a> Resolution<'a> {
             self.refusals.exceeded = Some(Bound::Dependencies);
             return None;
         }
-        let wanted_by: Rc<str> = Rc::from(record.cpv());
+        let required_by: Rc<str> = Rc::from(record.cpv());
         let at = self.chosen.push(record.clone());
         self.needs.push(Vec::new());
         for dependency in runtime {
             self.queue.push(Pending {
                 dependency,
-                wanted_by: Rc::clone(&wanted_by),
+                required_by: Rc::clone(&required_by),
                 orders: Some(at),
                 held_back: false,
             });
@@ -825,7 +825,7 @@ impl<'a> Resolution<'a> {
         for dependency in post_merge {
             self.queue.push(Pending {
                 dependency,
-                wanted_by: Rc::clone(&wanted_by),
+                required_by: Rc::clone(&required_by),
                 orders: None,
                 held_back: false,
             });
@@ -887,7 +887,7 @@ impl<'a> Resolution<'a> {
         }
     }
 
-    /// Records that `record`, which `atom` asked for on behalf of `wanted_by`,
+    /// Records that `record`, which `atom` asked for on behalf of `required_by`,
     /// would take a slot `held` already holds.
     fn refuse_occupied(
         &mut self,
@@ -895,7 +895,7 @@ impl<'a> Resolution<'a> {
         held: String,
         installed: bool,
         atom: String,
-        wanted_by: &Rc<str>,
+        required_by: &Rc<str>,
     ) {
         if self.refusals.has_room() {
             self.refusals.record_occupied(Occupied {
@@ -905,7 +905,7 @@ impl<'a> Resolution<'a> {
                 installed,
                 second: record.describe(),
                 atom,
-                wanted_by: Rc::clone(wanted_by),
+                required_by: Rc::clone(required_by),
             });
         }
     }

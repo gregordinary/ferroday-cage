@@ -168,7 +168,7 @@ fn a_resolution_past_its_refusals_stops_where_it_stands() {
         let askers: Vec<&Rc<str>> = refusals
             .unsatisfied
             .iter()
-            .map(|unmet| &unmet.wanted_by)
+            .map(|unmet| &unmet.required_by)
             .chain(
                 refusals
                     .conflicts

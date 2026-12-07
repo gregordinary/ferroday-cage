@@ -115,7 +115,7 @@ fn a_replayed_plan_is_held_to_the_slots_and_blockers_of_the_root_it_lands_in() {
     assert!(zlib.installed);
     assert_eq!(zlib.second, "sys-libs/zlib-1.3.2 build 1");
     assert_eq!(zlib.atom, "=sys-libs/zlib-1.3.2");
-    assert_eq!(&*zlib.wanted_by, "the plan");
+    assert_eq!(&*zlib.required_by, "the plan");
     // An earlier entry of the plan holds a slot as the root does.
     let tool = &refusals.occupied[1];
     assert_eq!(tool.held, "app-misc/tool-1.0 build 2");
@@ -188,7 +188,7 @@ fn a_replayed_plan_is_held_to_what_its_builds_require_of_the_root() {
     assert_eq!(refusals.unsatisfied.len(), 1, "{}", refusals.describe());
     let missing = &refusals.unsatisfied[0];
     assert_eq!(missing.atom, "dev-libs/foo");
-    assert_eq!(&*missing.wanted_by, "app-misc/tool-1.0");
+    assert_eq!(&*missing.required_by, "app-misc/tool-1.0");
     assert!(
             refusals
                 .describe()

@@ -690,7 +690,7 @@ fn refused(refusals: &resolve::Refusals, observer: &mut dyn GentooObserver) -> G
     for unmet in &refusals.unsatisfied {
         observer.progress(GentooEvent::Unsatisfiable {
             atom: &unmet.atom,
-            wanted_by: &unmet.wanted_by,
+            wanted_by: &unmet.required_by,
             reason: &unmet.reason,
         });
     }
@@ -711,7 +711,7 @@ fn refused(refusals: &resolve::Refusals, observer: &mut dyn GentooObserver) -> G
             second: &taken.second,
             installed: taken.installed,
             atom: &taken.atom,
-            wanted_by: &taken.wanted_by,
+            wanted_by: &taken.required_by,
         });
     }
     GentooError::Resolve {
