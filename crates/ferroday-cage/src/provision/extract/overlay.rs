@@ -25,9 +25,8 @@ use super::super::xattr;
 use super::deferred::{DeferredDirs, DirMeta, apply_dir_meta};
 use super::lists::{Held, ListIds};
 use super::place::{
-    DirClash, bytes_to_path, classify_existing_dir, component_cstr, create_replacing, join,
-    make_replacement_dir, open_parent, open_root, own_path, prepare_dir,
-    refuse_superseding_a_base_directory, remove_at,
+    Placed, bytes_to_path, component_cstr, create_replacing, join, open_parent, open_root,
+    own_path, place_dir, prepare_dir, refuse_superseding_a_base_directory,
 };
 use super::{DATA_BUFFER, Tree};
 
@@ -247,35 +246,14 @@ fn overlay_mkdir(
     let leaf = component_cstr(components.last().expect("non-empty"), &path)?;
     prepare_dir(tree, components, &path, dir_meta)?;
 
-    // A newly created directory is given its mode in the pass after the walk,
-    // since mkdirat honors the umask and the mode may deny its owner the
-    // writes beneath it; an existing directory is merged into and keeps its
-    // own mode, since the overlay describes the files it carries, not the
-    // modes of directories a package already created. A merged-usr alias
-    // (`/lib -> usr/lib`) is treated as an existing directory too — merged
-    // through, never replaced — so an overlay directory cannot orphan the
-    // linker any more than a package entry can.
-    let created = match rustix::fs::mkdirat(&parent.dir, &leaf, Mode::from_raw_mode(0o700)) {
-        Ok(()) => true,
-        Err(Errno::EXIST) => {
-            match classify_existing_dir(tree.root, &parent.dir, &leaf, components, &path)? {
-                DirClash::Directory | DirClash::AliasedDirectory => false,
-                DirClash::Replace => {
-                    remove_at(&parent.dir, &leaf, &path)?;
-                    make_replacement_dir(tree, &parent.dir, &leaf, &path)?;
-                    true
-                }
-            }
-        }
-        Err(errno) => {
-            return Err(ProvisionError::io(
-                "creating",
-                bytes_to_path(&path),
-                errno.into(),
-            ));
-        }
-    };
-    if created {
+    // A directory made is given its mode in the pass after the walk; an
+    // existing directory is merged into and keeps its own mode, since the
+    // overlay describes the files it carries, not the modes of directories a
+    // package already created. A merged-usr alias (`/lib -> usr/lib`) is
+    // treated as an existing directory too — merged through, never replaced —
+    // so an overlay directory cannot orphan the linker any more than a package
+    // entry can.
+    if let Placed::Made = place_dir(tree, &parent.dir, &leaf, components, &path)? {
         let made = rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(ProvisionError::at("inspecting", bytes_to_path(&path)))?;
         let own = own_path(tree, components, &path)?;

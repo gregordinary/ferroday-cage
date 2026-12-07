@@ -8,7 +8,6 @@ use std::os::fd::AsFd;
 
 use ferrotape::{Entry, Sparse};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
-use rustix::io::Errno;
 
 use super::super::containment;
 use super::super::error::ProvisionError;
@@ -16,10 +15,9 @@ use super::super::tar::TarReader;
 use super::deferred::{DeferredDirs, DirMeta, timestamps};
 use super::lists::{ListRecords, apply_lists};
 use super::place::{
-    DirClash, bytes_to_path, classify_existing_dir, component_cstr, create_replacing,
-    creating_error, entry_refused, make_replacement_dir, open_dir_at, open_parent, own_path,
-    prepare_dir, refuse_superseding_a_base_directory, remove_at, resolve_error, validate_path,
-    walk_merged,
+    Placed, bytes_to_path, component_cstr, create_replacing, creating_error, entry_refused,
+    open_dir_at, open_parent, own_path, place_dir, prepare_dir,
+    refuse_superseding_a_base_directory, resolve_error, validate_path, walk_merged,
 };
 use super::{Cancelled, Tree, paced};
 
@@ -161,31 +159,13 @@ pub(super) fn extract_dir(
     let leaf = component_cstr(components.last().expect("non-empty"), entry.path())?;
     prepare_dir(tree, components, entry.path(), dir_meta)?;
 
-    match rustix::fs::mkdirat(&parent.dir, &leaf, Mode::from_raw_mode(0o700)) {
-        Ok(()) => {}
-        Err(Errno::EXIST) => {
-            // A directory already in place (created implied, or a duplicate
-            // entry) is kept; a merged-usr alias is left untouched, its
-            // directory already present through the symlink; anything else is
-            // replaced.
-            match classify_existing_dir(tree.root, &parent.dir, &leaf, components, entry.path())? {
-                DirClash::Directory => {}
-                // No metadata is recorded for an alias: the deferred pass opens
-                // no-follow and would drop it, and the target owns its own.
-                DirClash::AliasedDirectory => return Ok(()),
-                DirClash::Replace => {
-                    remove_at(&parent.dir, &leaf, entry.path())?;
-                    make_replacement_dir(tree, &parent.dir, &leaf, entry.path())?;
-                }
-            }
-        }
-        Err(errno) => {
-            return Err(ProvisionError::io(
-                "creating",
-                bytes_to_path(entry.path()),
-                errno.into(),
-            ));
-        }
+    // A directory already in place (created implied, or a duplicate entry) is
+    // kept, and takes the entry's metadata as one made does.
+    match place_dir(tree, &parent.dir, &leaf, components, entry.path())? {
+        Placed::Made | Placed::Existing => {}
+        // No metadata is recorded for an alias: the deferred pass opens
+        // no-follow and would drop it, and the target owns its own.
+        Placed::Alias => return Ok(()),
     }
 
     let made = rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(

@@ -232,7 +232,7 @@ pub(super) fn prepare_dir(
 /// something other than a directory in the merged view, so the directory
 /// starts empty there; without the marker the overlay would merge it with a
 /// directory of the base's that the removed entry had been hiding.
-pub(super) fn make_replacement_dir(
+fn make_replacement_dir(
     tree: Tree<'_>,
     parent: &OwnedFd,
     leaf: &CString,
@@ -293,52 +293,72 @@ pub(super) fn refuse_superseding_a_base_directory(
     }
 }
 
-/// What already occupies a name where a directory is about to be created.
-pub(super) enum DirClash {
-    /// A real directory: kept, and its metadata recorded or merged into.
-    Directory,
-    /// A symlink that resolves within the tree to a directory — a merged-usr
-    /// alias such as `/lib -> usr/lib`. Kept untouched: the directory is
-    /// present through the alias, and the entry's children resolve through it
-    /// exactly as a file entry's parent does. No metadata is applied, which
-    /// would otherwise fall on the symlink or its target.
-    AliasedDirectory,
-    /// A file, a symlink to a non-directory, or a dangling symlink: replaced,
-    /// per the tar convention that a later entry supersedes an earlier one.
-    Replace,
+/// What placing a directory found at its name, and so what is recorded for it.
+pub(super) enum Placed {
+    /// The directory was made: at a free name, or in place of a file, a
+    /// symlink to a non-directory, or a dangling symlink, which it replaces per
+    /// the tar convention that a later entry supersedes an earlier one.
+    Made,
+    /// A real directory was there, made for an entry beneath it or by an
+    /// earlier entry, and is kept.
+    Existing,
+    /// A symlink that resolves within the tree to a directory was there — a
+    /// merged-usr alias such as `/lib -> usr/lib`. Kept untouched: the
+    /// directory is present through the alias, and the entry's children resolve
+    /// through it exactly as a file entry's parent does. No metadata is applied,
+    /// which would otherwise fall on the symlink or its target.
+    Alias,
 }
 
-/// Classifies the existing `leaf` under `parent` when a directory entry lands
-/// on a name that is already taken (`mkdirat` returned `EEXIST`).
+/// Places the directory `leaf` under `parent`, which `components` name in the
+/// tree: makes it where the name is free, keeps a directory or an alias of one
+/// that holds the name, and replaces anything else that does.
 ///
-/// The merged-usr case is the reason this is not a plain is-a-directory test.
-/// A usrmerged rootfs ships `/lib`, `/bin`, `/sbin` (and their multilib
-/// siblings) as symlinks into `/usr`; the dynamic linker is reachable only
-/// through them. A package's own bare directory entry for such a path — a
-/// kernel image's `./lib/` for `/lib/modules`, say — must not replace the
-/// symlink with a real directory, or the linker at `/usr/lib/.../ld-linux-*`
+/// The merged-usr case is the reason a name already taken is not a plain
+/// is-a-directory test. A usrmerged rootfs ships `/lib`, `/bin`, `/sbin` (and
+/// their multilib siblings) as symlinks into `/usr`; the dynamic linker is
+/// reachable only through them. A package's own bare directory entry for such a
+/// path — a kernel image's `./lib/` for `/lib/modules`, say — must not replace
+/// the symlink with a real directory, or the linker at `/usr/lib/.../ld-linux-*`
 /// stops resolving as `/lib/ld-linux-*` and nothing dynamically linked can run.
 /// `dpkg` applies the same aliasing. The rule is general — a symlink resolving
 /// to a directory is satisfied — so it covers every aliased path without naming
-/// any. `root` anchors the contained follow that recognizes the alias, and an
-/// absolute alias (`bin -> /usr/bin`) is one as much as a relative one.
-pub(super) fn classify_existing_dir(
-    root: BorrowedFd<'_>,
+/// any. The tree's root anchors the contained follow that recognizes the alias,
+/// and an absolute alias (`bin -> /usr/bin`) is one as much as a relative one.
+///
+/// A directory made is owner-only until the pass after the walk gives it its
+/// mode, since `mkdirat` honors the umask and the mode may deny its owner the
+/// writes beneath it.
+pub(super) fn place_dir(
+    tree: Tree<'_>,
     parent: &OwnedFd,
     leaf: &CString,
     components: &[Vec<u8>],
     entry_path: &[u8],
-) -> Result<DirClash, ProvisionError> {
+) -> Result<Placed, ProvisionError> {
+    match rustix::fs::mkdirat(parent, leaf, Mode::from_raw_mode(0o700)) {
+        Ok(()) => return Ok(Placed::Made),
+        Err(Errno::EXIST) => {}
+        Err(errno) => {
+            return Err(ProvisionError::io(
+                "creating",
+                bytes_to_path(entry_path),
+                errno.into(),
+            ));
+        }
+    }
     let stat = rustix::fs::statat(parent, leaf, AtFlags::SYMLINK_NOFOLLOW)
         .map_err(ProvisionError::at("inspecting", bytes_to_path(entry_path)))?;
     let file_type = FileType::from_raw_mode(stat.st_mode);
     if file_type.is_dir() {
-        Ok(DirClash::Directory)
-    } else if file_type.is_symlink() && open_dir_at(root, components).is_ok() {
+        Ok(Placed::Existing)
+    } else if file_type.is_symlink() && open_dir_at(tree.root, components).is_ok() {
         // The symlink resolves, following in-tree, to a directory: an alias.
-        Ok(DirClash::AliasedDirectory)
+        Ok(Placed::Alias)
     } else {
-        Ok(DirClash::Replace)
+        remove_at(parent, leaf, entry_path)?;
+        make_replacement_dir(tree, parent, leaf, entry_path)?;
+        Ok(Placed::Made)
     }
 }
 
@@ -404,11 +424,7 @@ pub(super) fn creating_error(errno: Errno, entry_path: &[u8]) -> ProvisionError 
 
 /// [`containment::remove_at`], reported as this side's failure: naming the
 /// archive entry a caller can act on rather than the errno the kernel gave.
-pub(super) fn remove_at(
-    parent: &OwnedFd,
-    leaf: &CString,
-    entry_path: &[u8],
-) -> Result<(), ProvisionError> {
+fn remove_at(parent: &OwnedFd, leaf: &CString, entry_path: &[u8]) -> Result<(), ProvisionError> {
     containment::remove_at(parent, leaf)
         .map_err(ProvisionError::at("replacing", bytes_to_path(entry_path)))
 }
