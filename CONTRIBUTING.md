@@ -684,7 +684,7 @@ report name a package and its version bare.
 | Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::sandbox_target`, and `spec::sandbox_path` back |
 | Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::claims_resolv_conf` and `spec::claims_target` |
 | Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |
-| Make a file of the launch's own, empty or holding given bytes, to mount over a target | `mechanism::child::own_file`, which a hidden file and a placed one share |
+| Make a file of the launch's own, empty or holding given bytes, to mount over a target | `mechanism::child::targets::own_file`, which a hidden file and a placed one share |
 | Does the network stack carry the guest's traffic over this transport to this destination, and if not, why not? | `NetStack::forwards`, over `netstack::pump::host_target`, which settles the refusals no rule lifts, naming which as a `FlowRefusal`, and then asks `netstack::policy::Policy::decide` of the address and the names pinned at it, which names the rule that decided |
 | Do the destination rules admit a question the stack's nameserver would relay? | `netstack::policy::Policy::decide_question` |
 | Are a TCP flow's first bytes held to the destination rules, and do the rules admit the server they ask for? | `netstack::policy::Policy::hold`, `Policy::decide_servers` |
