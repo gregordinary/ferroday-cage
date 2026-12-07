@@ -1493,6 +1493,34 @@ mod tests {
         assert!(!overlaid.get_empty_rootfs());
     }
 
+    /// Every root setter forgets the root any other gave, the host's own among
+    /// them, so after any two calls the second is the only root.
+    #[test]
+    fn each_root_call_forgets_the_root_before_it() {
+        type Setter = fn(CageBuilder) -> CageBuilder;
+        let roots: [(&str, Setter); 4] = [
+            ("rootfs", |builder| builder.rootfs("/srv/rootfs")),
+            ("overlay", |builder| {
+                builder.overlay_rootfs("/srv/base", "/tmp/upper")
+            }),
+            ("empty_rootfs", CageBuilder::empty_rootfs),
+            ("host_rootfs", CageBuilder::host_rootfs),
+        ];
+        for (first, set_first) in roots {
+            for (last, set_last) in roots {
+                let builder = set_last(set_first(Cage::builder()));
+                for (root, held) in [
+                    ("rootfs", builder.get_rootfs().is_some()),
+                    ("overlay", builder.get_overlay().is_some()),
+                    ("empty_rootfs", builder.get_empty_rootfs()),
+                    ("host_rootfs", builder.get_host_rootfs()),
+                ] {
+                    assert_eq!(held, root == last, "{first} then {last}: {root}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_symlink_at_or_above_resolv_conf_claims_it() {
         let host = Cage::builder().rootfs("/tmp").network(Network::Host);
