@@ -16,23 +16,24 @@
 //! is a pure function over `smoltcp::wire`, with no state and no side effects;
 //! it reports what a frame is, and [`pump`](super::pump) decides.
 //!
-//! Only cleanly parsed, unfragmented frames classify. IP fragmentation is
-//! not compiled in, so the interface rejects every fragment before it
-//! reaches a socket; classifying one would create state for a frame that
-//! is about to be discarded, so an IPv4 fragment classifies as
-//! [`Sniff::Other`] here too. IPv6 extension headers are walked exactly as far
-//! as the interface walks them: one hop-by-hop options header directly after
-//! the fixed header, past which the interface processes the packet as it would
-//! without one. Any other extension header, the fragment header among them,
-//! ends the interface's processing with a parameter-problem reply, so nothing
-//! behind one reaches a socket or is answered, and such a packet classifies as
-//! [`Sniff::Other`]. So does a TCP segment of port 0 at either end, or a UDP
-//! datagram to port 0, which the interface discards without an answer, and an
-//! ICMP message in the other family's packet, ICMPv6 in IPv4 or ICMP in IPv6,
-//! which it answers with an error rather than as itself.
-//! Checksums are not verified here; the interface remains the arbiter of
-//! validity, and a listener created for a segment the interface then discards
-//! ends at the poll that discarded it.
+//! Only cleanly parsed, unfragmented frames classify. A packet whose version is
+//! not its ethertype's, which the interface discards on reading it, classifies
+//! as [`Sniff::Other`]. IP fragmentation is not compiled in, so the interface
+//! rejects every fragment before it reaches a socket; classifying one would
+//! create state for a frame that is about to be discarded, so an IPv4 fragment
+//! classifies as [`Sniff::Other`] here too. IPv6 extension headers are walked
+//! exactly as far as the interface walks them: one hop-by-hop options header
+//! directly after the fixed header, past which the interface processes the
+//! packet as it would without one. Any other extension header, the fragment
+//! header among them, ends the interface's processing with a parameter-problem
+//! reply, so nothing behind one reaches a socket or is answered, and such a
+//! packet classifies as [`Sniff::Other`]. So does a TCP segment of port 0 at
+//! either end, or a UDP datagram to port 0, which the interface discards
+//! without an answer, and an ICMP message in the other family's packet, ICMPv6
+//! in IPv4 or ICMP in IPv6, which it answers with an error rather than as
+//! itself. Checksums are not verified here; the interface remains the arbiter
+//! of validity, and a listener created for a segment the interface then
+//! discards ends at the poll that discarded it.
 
 use smoltcp::wire::{
     ArpOperation, ArpPacket, ArpRepr, EthernetFrame, EthernetProtocol, Icmpv4Message, Icmpv4Packet,
@@ -90,6 +91,12 @@ pub(super) fn classify(frame: &[u8]) -> Sniff {
             let Ok(packet) = Ipv4Packet::new_checked(ethernet.payload()) else {
                 return Sniff::Other;
             };
+            // `new_checked` holds the packet to its lengths alone; the
+            // interface reads the version too, and discards a packet whose
+            // version is not its ethertype's.
+            if packet.version() != 4 {
+                return Sniff::Other;
+            }
             // Reassembly is not compiled in, so the interface rejects every
             // fragment. A first fragment does carry a transport header and
             // would classify on it; a later one carries the middle of a
@@ -110,6 +117,9 @@ pub(super) fn classify(frame: &[u8]) -> Sniff {
             let Ok(packet) = Ipv6Packet::new_checked(ethernet.payload()) else {
                 return Sniff::Other;
             };
+            if packet.version() != 6 {
+                return Sniff::Other;
+            }
             let Some((protocol, payload)) = past_hop_by_hop(packet.next_header(), packet.payload())
             else {
                 return Sniff::Other;
@@ -275,6 +285,7 @@ pub(super) fn exercise(frame: &[u8]) {
     }
     let (src, dst, protocol, transport) = match ethertype {
         0x0800 => {
+            assert_eq!(packet[0] >> 4, 4, "{whole:?}");
             // Neither "more fragments" nor an offset: no fragment classifies.
             assert!(packet[6] & 0x3f == 0 && packet[7] == 0, "{whole:?}");
             let header = usize::from(packet[0] & 0x0f) * 4;
@@ -282,6 +293,7 @@ pub(super) fn exercise(frame: &[u8]) {
             (src, dst, packet[9], &packet[header..])
         }
         0x86dd => {
+            assert_eq!(packet[0] >> 4, 6, "{whole:?}");
             // Past one hop-by-hop options header, whose length counts eight
             // bytes beyond its first eight.
             let (protocol, header) = match packet[6] {
@@ -416,6 +428,24 @@ mod tests {
         let mut frame = tcp_frame(false, TcpControl::Syn, None);
         fragment(&mut frame, 0, false);
         assert!(matches!(classify(&frame), Sniff::TcpSyn { .. }));
+    }
+
+    #[test]
+    fn a_packet_whose_version_is_not_its_ethertypes_is_not_read() {
+        // The interface reads the version and discards a packet whose version
+        // is not its ethertype's, so a SYN in one opens nothing: acting on it
+        // would start a host connect for a segment no socket ever sees.
+        let mut v4 = tcp_frame(false, TcpControl::Syn, None);
+        v4[14] = 0x60 | (v4[14] & 0x0f);
+        let mut v6 = tcp_frame(true, TcpControl::Syn, None);
+        v6[14] = 0x40 | (v6[14] & 0x0f);
+        for (frame, what) in [
+            (v4, "an IPv4 frame stating version 6"),
+            (v6, "an IPv6 frame stating version 4"),
+        ] {
+            assert_eq!(classify(&frame), Sniff::Other, "{what}");
+            exercise(&frame);
+        }
     }
 
     #[test]

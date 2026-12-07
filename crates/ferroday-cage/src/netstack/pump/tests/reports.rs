@@ -227,6 +227,29 @@ fn a_packet_of_port_0_opens_no_flow_and_is_not_decided() {
 }
 
 #[test]
+fn a_packet_whose_version_is_not_its_ethertypes_opens_no_flow_and_is_not_decided() {
+    // The interface discards it on reading its version, so a SYN in it would
+    // start a host connect for a segment no socket ever sees.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, _guest) = tap_pair();
+    let (mut engine, reports) = reporting_engine(tap, mapping(port), Vec::new());
+    let mut frame = syn_from(GUEST_PORT, to(GATEWAY, port));
+    frame[14] = 0x60 | (frame[14] & 0x0f);
+    assert_eq!(classify(&frame), Sniff::Other);
+    guest_sends(&mut engine, &frame);
+    assert!(engine.flows.is_empty());
+    assert_eq!(reported(&reports), []);
+    listener
+        .set_nonblocking(true)
+        .expect("the listener accepts without waiting");
+    assert!(
+        listener.accept().is_err(),
+        "the host was connected to for a packet the interface discards"
+    );
+}
+
+#[test]
 fn a_connection_past_the_budget_is_reported_refused_for_it() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
     let port = listener.local_addr().expect("an address").port();

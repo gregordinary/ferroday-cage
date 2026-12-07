@@ -1134,6 +1134,12 @@ consumer upgrading can skip it.
   and withheld unless it named an address the stack holds. The interface now
   receives it and answers it with an error from the destination, as it answers
   any protocol it does not read.
+- The network stack reads a packet's IP version before it acts on the packet.
+  A frame whose version was not its ethertype's, which the interface discards,
+  was read as what the rest of its header said: a TCP connection attempt in one
+  opened a flow, connected to the host and was reported admitted. Only a frame
+  built by hand carries such a version, which a sandboxed command, holding no
+  capability over its network namespace, cannot send.
 - An `Export` refuses an entry whose POSIX access control list names a user or
   group the identity map does not hold, with `ProvisionError::EntryRefused`. The
   kernel reports such an entry with the id that stands for no one, not the
