@@ -708,7 +708,8 @@ impl DebianBuilder {
     ///
     /// A keyring alongside [`trust_unsigned`](Self::trust_unsigned) is refused
     /// at [`build`](Self::build) with [`DebianError::Config`]: one asks for the
-    /// release to be verified and the other for it not to be.
+    /// release to be verified and the other for it not to be. So is a file of
+    /// more than 16 MiB, far past any keyring.
     pub fn keyring(mut self, path: impl AsRef<Path>) -> Self {
         self.keyring_path = Some(path.as_ref().to_path_buf());
         self

@@ -123,9 +123,9 @@ why = "How a `Debug` rendering names a caller's delegate it cannot render: the l
 
 [[reach]]
 item = "provision::read_within"
-code = 1
+code = 2
 cost = "share"
-why = "A reader read to its end within a bound and refused past it, as `Rooted` and `compress` read: Debian's release-date record."
+why = "A reader read to its end within a bound and refused past it, as `Rooted` and `compress` read: Debian's release-date record and a named keyring."
 
 [[reach]]
 item = "provision::accounts::Failure::at"

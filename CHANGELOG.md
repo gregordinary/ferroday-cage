@@ -1030,6 +1030,10 @@ consumer upgrading can skip it.
   record and saying to remove it, as it refuses a record of another mirror. It
   read the first 4 KiB of a longer one, and refused one that was not UTF-8
   without saying what to do about it.
+- A keyring a Debian build names, through `DebianBuilder::keyring` or
+  `RepositoryBuilder::keyring`, is refused at `build` with
+  `DebianError::Config` where the file holds more than 16 MiB. It was read
+  whole, however long, before it was parsed.
 
 ### Fixed
 

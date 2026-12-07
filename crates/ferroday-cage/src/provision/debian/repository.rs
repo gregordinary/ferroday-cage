@@ -26,7 +26,7 @@ use super::error::DebianError;
 use super::keyring::EMBEDDED_KEYRING;
 use crate::provision::coordinate::Nesting;
 use crate::provision::openpgp::Keyring;
-use crate::provision::{compose_mirrors, coordinate};
+use crate::provision::{compose_mirrors, coordinate, read_within};
 
 /// A repository's trust anchor: the keyring its signature is verified against,
 /// or an explicit decision to trust it unsigned.
@@ -358,7 +358,8 @@ impl RepositoryBuilder {
     /// additional repository has no embedded default, since its signing key is
     /// its own. A keyring alongside
     /// [`trust_unsigned`](Self::trust_unsigned) is refused at
-    /// [`build`](Self::build).
+    /// [`build`](Self::build), as is a file of more than 16 MiB, far past any
+    /// keyring.
     pub fn keyring(mut self, path: impl AsRef<Path>) -> Self {
         self.keyring_path = Some(path.as_ref().to_path_buf());
         self
@@ -504,7 +505,14 @@ pub(crate) fn trust_anchor(
     }
 }
 
-/// Reads a keyring a caller named, refusing one that does not parse.
+/// The most of a keyring a caller names that is read, past which it is
+/// refused. An archive keyring is tens of kilobytes, and one of a few hundred
+/// keys with their signatures a few megabytes; a path naming something else,
+/// `/dev/zero` or a disk image, is refused rather than read into memory.
+const MAX_KEYRING_BYTES: u64 = 16 << 20;
+
+/// Reads a keyring a caller named, refusing one longer than
+/// [`MAX_KEYRING_BYTES`] and one that does not parse.
 ///
 /// The keyring is parsed again for every release it verifies, so parsing it here
 /// decides nothing on its own. What it buys is the moment of the refusal: a file
@@ -515,7 +523,17 @@ pub(crate) fn trust_anchor(
 ///
 /// `op` names the read in the error a failure to read the file reports.
 pub(crate) fn read_keyring(path: &Path, op: &'static str) -> Result<Vec<u8>, DebianError> {
-    let bytes = std::fs::read(path).map_err(DebianError::at(op, path))?;
+    let bytes = std::fs::File::open(path)
+        .and_then(|file| read_within(file, MAX_KEYRING_BYTES))
+        .map_err(DebianError::at(op, path))?
+        .ok_or_else(|| {
+            DebianError::config(format!(
+                "the keyring {} is not usable as a trust anchor: it holds more than {} MiB, \
+                 the most read of a keyring",
+                path.display(),
+                MAX_KEYRING_BYTES >> 20,
+            ))
+        })?;
     Keyring::parse(&bytes).map_err(|err| {
         DebianError::config(format!(
             "the keyring {} is not usable as a trust anchor: {err}",
@@ -727,6 +745,24 @@ mod tests {
             .unwrap_err();
         assert!(
             matches!(&err, DebianError::Config { reason } if reason.contains("not-a-keyring.gpg")),
+            "{err}",
+        );
+
+        // A file far past any keyring is refused without being read whole: a
+        // sparse file the size of a disk takes no space.
+        let huge = scratch.join("huge.gpg");
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(MAX_KEYRING_BYTES + 1)
+            .unwrap();
+        let err = Repository::builder("trixie")
+            .mirror("https://example.invalid/debian")
+            .keyring(&huge)
+            .build()
+            .unwrap_err();
+        assert!(
+            matches!(&err, DebianError::Config { reason }
+                if reason.contains("huge.gpg") && reason.contains("more than 16 MiB")),
             "{err}",
         );
 
