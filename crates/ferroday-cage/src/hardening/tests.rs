@@ -783,27 +783,6 @@ fn a_maximal_program_is_accepted() {
     );
 }
 
-#[test]
-fn capability_names_round_trip() {
-    for &cap in Capability::ALL {
-        // Display produces the canonical name, which parses back.
-        let name = cap.to_string();
-        assert_eq!(name.parse::<Capability>(), Ok(cap));
-        // The snake form, the cap- prefix, and upper case all parse too.
-        let snake = name.replace('-', "_");
-        assert_eq!(snake.parse::<Capability>(), Ok(cap));
-        assert_eq!(format!("CAP_{snake}").parse::<Capability>(), Ok(cap));
-        assert_eq!(name.to_uppercase().parse::<Capability>(), Ok(cap));
-    }
-}
-
-#[test]
-fn unknown_capability_name_is_rejected() {
-    let err = "not-a-cap".parse::<Capability>().unwrap_err();
-    assert_eq!(err.text(), "not-a-cap");
-    assert!(err.to_string().contains("not-a-cap"));
-}
-
 /// `SeccompPolicy` is `Clone`, and stays so.
 ///
 /// It was a hand-written impl and is now a derive, which the committed API
@@ -824,42 +803,6 @@ fn a_seccomp_policy_clones() {
         let copy = policy.clone();
         assert_eq!(format!("{policy:?}"), format!("{copy:?}"));
     }
-}
-
-#[test]
-fn capability_all_has_no_duplicates() {
-    let mut names: Vec<&str> = Capability::ALL.iter().map(|cap| cap.as_str()).collect();
-    names.sort_unstable();
-    let count = names.len();
-    names.dedup();
-    assert_eq!(names.len(), count, "capability names must be unique");
-}
-
-/// The roster names every capability bit the kernel defines.
-///
-/// `ALL` is derived from the declaration, so a variant cannot be missing
-/// from it; what this catches is the other direction, which nothing else
-/// can. A capability the kernel gained and this enum has not is one a
-/// keep-list cannot name, and it shows up here as a bit no variant claims.
-///
-/// Asked against the bits `rustix` gives a name, rather than against every
-/// bit of the word: the set is a bitflags type with a catch-all, so its
-/// `all()` holds the reserved high bits too, and `iter_names` is the set
-/// the kernel actually defines.
-#[test]
-fn every_capability_bit_has_a_variant() {
-    let claimed = Capability::ALL
-        .iter()
-        .fold(CapabilitySet::empty(), |set, cap| set | cap.to_set());
-    let unclaimed: Vec<&str> = CapabilitySet::all()
-        .iter_names()
-        .filter(|(_, bit)| !claimed.contains(*bit))
-        .map(|(name, _)| name)
-        .collect();
-    assert!(
-        unclaimed.is_empty(),
-        "capabilities the kernel defines and this enum does not name: {unclaimed:?}",
-    );
 }
 
 #[test]
