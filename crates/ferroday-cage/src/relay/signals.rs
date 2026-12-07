@@ -23,6 +23,7 @@ use rustix::io::Errno;
 use rustix::process::Signal;
 
 use super::RelayError;
+use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::sys::{self, How, SigSet};
 
 /// The signals a relay reads as data rather than letting the kernel act on.
@@ -266,11 +267,14 @@ impl Signals {
     /// the loop, so returning it for an unrecognized record would leave
     /// everything queued behind that record waiting for the next wake — which,
     /// with nothing else ready, is however long the deadline is. Unreachable
-    /// today, since only the blocked set can arrive and all of it is named.
+    /// today, since only the blocked set can arrive and all of it is named. A
+    /// read a signal interrupts is no drained descriptor either, and is made
+    /// again. Nor can one arrive today: the kernel interrupts a signal
+    /// descriptor's read only where it waits, and this one does not.
     pub(super) fn next(&self) -> Result<Option<Signal>, RelayError> {
         let mut record = [0u8; sys::SIGINFO_LEN];
         loop {
-            match rustix::io::read(&self.fd, &mut record) {
+            match retry_on_intr!(rustix::io::read(&self.fd, &mut record)) {
                 Ok(0) => return Ok(None),
                 Ok(_) => {
                     // `ssi_signo` is a `__u32` the kernel fills in the host's
@@ -284,7 +288,7 @@ impl Signals {
                         return Ok(Some(signal));
                     }
                 }
-                Err(Errno::AGAIN | Errno::INTR) => return Ok(None),
+                Err(Errno::AGAIN) => return Ok(None),
                 Err(errno) => {
                     return Err(RelayError::at("reading the signal descriptor")(errno));
                 }
@@ -667,6 +671,27 @@ mod tests {
             }
         }
         set_mask_here(How::Unblock, &mine);
+    }
+
+    #[test]
+    fn an_interrupted_read_is_not_taken_for_a_drained_descriptor() {
+        // A pipe stands in for the descriptor: its read waits, so a signal can
+        // interrupt it, as none interrupts a read that does not wait.
+        let (fd, kernel) =
+            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("the pipe is made");
+        let signals = Signals {
+            fd,
+            previous: mask_here(),
+        };
+        let mut record = [0u8; sys::SIGINFO_LEN];
+        record[..4].copy_from_slice(&Signal::WINCH.as_raw().to_ne_bytes());
+        let read = sys::interruption::interrupt(
+            || signals.next(),
+            || {
+                rustix::io::write(&kernel, &record).expect("the record is written");
+            },
+        );
+        assert_eq!(read.expect("the descriptor reads"), Some(Signal::WINCH));
     }
 
     #[test]
