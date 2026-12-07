@@ -706,6 +706,44 @@ mod tests {
     }
 
     #[test]
+    fn a_member_header_ends_in_both_bytes_of_its_terminator() {
+        // A member header ends in the two bytes "`\n", and one that ends in
+        // either alone is not a member header.
+        for terminator in [b"`X", b"X\n"] {
+            let mut archive = ferroday_cage_testkit::deb::ar(&[
+                ("debian-binary", b"2.0\n"),
+                ("control.tar", b""),
+            ]);
+            archive[AR_MAGIC.len() + 58..AR_MAGIC.len() + 60].copy_from_slice(terminator);
+            let reason = member_of(&archive, Member::Control).unwrap_err();
+            assert!(reason.contains("lacks its magic"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn what_follows_the_last_member_short_of_a_header_is_newlines_or_refused() {
+        // Fewer bytes than a header after the last member are padding where
+        // each is a newline, and a header cut short where any is not.
+        let members: [(&str, &[u8]); 2] = [("debian-binary", b"2.0\n"), ("control.tar", b"")];
+        let followed = |tail: &[u8]| {
+            let mut archive = ferroday_cage_testkit::deb::ar(&members);
+            archive.extend_from_slice(tail);
+            member_of(&archive, Member::Data).unwrap_err()
+        };
+        for tail in [&b"\n"[..], b"\n\n"] {
+            let reason = followed(tail);
+            assert!(reason.contains("no data.tar member"), "{tail:?}: {reason}");
+        }
+        for tail in [&b"\0"[..], b"\n\0", b"data.tar"] {
+            let reason = followed(tail);
+            assert!(
+                reason.contains("ends inside a member header"),
+                "{tail:?}: {reason}"
+            );
+        }
+    }
+
+    #[test]
     fn a_member_header_is_read_as_dpkg_reads_it() {
         // dpkg-deb 1.22.6 takes one slash off the end of a name, which is GNU
         // ar's terminator, and pads a name and a size with spaces alone. Each
@@ -841,6 +879,16 @@ mod tests {
         ]);
         assert!(
             reason.contains("first member is \"control.tar\""),
+            "{reason}"
+        );
+        // A name that only begins as debian-binary does.
+        let reason = refused(&[
+            ("debian-binary2", b"2.0\n"),
+            ("control.tar", &control),
+            ("data.tar", b"payload!"),
+        ]);
+        assert!(
+            reason.contains("first member is \"debian-binary2\""),
             "{reason}"
         );
         // A member between the two that is not reserved for passing over.
