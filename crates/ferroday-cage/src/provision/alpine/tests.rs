@@ -1308,6 +1308,52 @@ fn an_increment_the_base_already_satisfies_still_says_what_it_wants() {
 }
 
 #[test]
+fn an_increment_records_the_bases_world_and_repositories_with_its_own() {
+    // The upper's world and repositories shadow the base's through the
+    // overlay, so each is the merged root's: what the base records, with what
+    // the increment adds. The world is sorted as apk writes it; the
+    // repositories keep the base's order, since apk reads them top to bottom,
+    // and a line the base already records is not written again.
+    let scratch = Scratch::new("alpine-increment-state");
+    let mirror = published(
+        &scratch,
+        &[
+            ("musl-1.2.5-r23.apk", fixtures::MUSL),
+            ("alpine-keys-2.6-r0.apk", fixtures::ALPINE_KEYS),
+        ],
+    );
+    let base = provisioned_base(&mirror, &scratch.join("base"), &["musl"]);
+    let own = std::fs::read_to_string(base.join("etc/apk/repositories"))
+        .expect("the base records its repository");
+    let recorded = format!("https://repository.invalid/alpine/v3.23/community\n{own}");
+    std::fs::write(base.join("etc/apk/repositories"), &recorded)
+        .expect("the base's repositories are writable");
+    let upper = scratch.join("upper");
+
+    let _layer = Alpine::builder("v3.23")
+        .architecture("x86_64")
+        .mirror(&mirror)
+        .base_layer(&base)
+        .include(["alpine-keys"])
+        .extract_only(true)
+        .build()
+        .expect("the bootstrap configures")
+        .stage_layer(&upper)
+        .expect("the increment stages");
+    assert_eq!(
+        std::fs::read_to_string(upper.join("etc/apk/world")).expect("the world is written"),
+        "alpine-keys\nmusl\n",
+        "the base's request kept and the increment's sorted in among it",
+    );
+    assert_eq!(
+        std::fs::read_to_string(upper.join("etc/apk/repositories"))
+            .expect("the repositories are written"),
+        recorded,
+        "the base's repositories in their order, its mirror not written twice",
+    );
+}
+
+#[test]
 fn a_failed_staging_disposes_of_the_upper_it_created() {
     // The upper is created before the increment resolves, and a failure
     // hands the caller no handle to drop — so the failure path has to
@@ -1706,7 +1752,7 @@ fn a_plan_is_what_a_resolve_of_it_answers() {
         .expect("the plan is the increment");
     assert_eq!(answered, plan);
     let err = builder()
-        .plan(plan)
+        .plan(plan.clone())
         .base_layer(&carrying)
         .build()
         .expect("the increment configures")
@@ -1714,6 +1760,23 @@ fn a_plan_is_what_a_resolve_of_it_answers() {
         .expect_err("the base carries musl already");
     assert!(
         matches!(&err, AlpineError::Config { reason } if reason.contains("musl")),
+        "{err}",
+    );
+    // Staging holds the plan to the base the same way, before it fetches
+    // anything.
+    let Err(err) = builder()
+        .plan(plan)
+        .base_layer(&carrying)
+        .build()
+        .expect("the increment configures")
+        .stage_layer(scratch.join("upper"))
+    else {
+        panic!("the base carries musl already");
+    };
+    assert!(
+        ErrorChain::new(&err)
+            .to_string()
+            .contains("musl, which the base layer already carries"),
         "{err}",
     );
 }
