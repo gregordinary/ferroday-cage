@@ -44,14 +44,21 @@
 //! # Standard output and error
 //!
 //! An output stream that is a file gets a pipe and a thread of `fcage`'s. Two
-//! streams on one file share them, so `> log 2>&1` keeps the order the command
-//! wrote in. The test is the file's identity, its device and inode, rather than
-//! the open file description's: the kernel compares descriptions only through
-//! `kcmp`, which `fcage` cannot call without unsafe code. Writes through either
-//! description of one file reach the same bytes.
-//! Routing both streams through standard output's description changes where
-//! they land only for two separate truncating opens, as in `> log 2> log`,
-//! where without the relay each stream overwrites the other.
+//! streams on one open file description share them, so `> log 2>&1` keeps the
+//! order the command wrote in. The kernel compares descriptions only through
+//! `kcmp`, which `fcage` cannot call without unsafe code, so two streams are
+//! taken for one description where nothing the kernel does say of them tells
+//! them apart: they are of one file, its device and inode, with the same status
+//! flags, which hold the access mode and `O_APPEND`, and at the same offset.
+//! Two that differ in any of those are two descriptions, and each is written
+//! through its own, so it lands where the command's own writes would: in
+//! `1<> log 2>> log` standard error is appended and what the log held stands.
+//!
+//! Two separate opens that differ in nothing share a pipe as well. Where both
+//! append, as in `>> log 2>> log`, each write lands at the end whichever it goes
+//! through. Where neither does, as in `> log 2> log`, routing both streams
+//! through standard output's description keeps both, where without the relay
+//! each overwrites the other.
 //!
 //! # What the command sees
 //!
@@ -280,7 +287,11 @@ impl Judged {
         relay.stop = Some(stop_write.into());
 
         let shared = match (relayed(1), relayed(2)) {
-            (Some(out), Some(err)) => out.st_dev == err.st_dev && out.st_ino == err.st_ino,
+            (Some(out), Some(err)) => {
+                out.st_dev == err.st_dev
+                    && out.st_ino == err.st_ino
+                    && maybe_one_description(own[1], own[2])?
+            }
             _ => false,
         };
         if shared {
@@ -305,6 +316,28 @@ impl Judged {
             relay.replacements[0] = Some(reader);
         }
         Ok(relay)
+    }
+}
+
+/// Whether two descriptors of one file may be of one open file description; see
+/// the module documentation.
+fn maybe_one_description(one: BorrowedFd<'_>, other: BorrowedFd<'_>) -> io::Result<bool> {
+    let flags = rustix::fs::fcntl_getfl(one)?;
+    if flags != rustix::fs::fcntl_getfl(other)? {
+        return Ok(false);
+    }
+    // Where a write lands at the end, the offset says nothing.
+    if flags.contains(OFlags::APPEND) {
+        return Ok(true);
+    }
+    // Another process that shares the description, as one job of a parallel
+    // build shares its log with the others, moves the offset between two
+    // readings, so one of the second is taken between two of the first.
+    let offsets = [one, other, one].map(rustix::fs::tell);
+    match offsets {
+        [Ok(before), Ok(between), Ok(after)] => Ok((before..=after).contains(&between)),
+        // A file without an offset has nothing to tell the two apart by.
+        _ => Ok(true),
     }
 }
 
@@ -606,6 +639,43 @@ mod tests {
             Handling::Relay(_) => "relay",
             Handling::Refuse(_) => "refuse",
         }
+    }
+
+    #[test]
+    fn two_streams_are_taken_for_one_description_where_nothing_tells_them_apart() {
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-one-description");
+        let path = dir.join("log");
+        std::fs::write(&path, b"what the log held").expect("the log is writable");
+        let open = |append: bool, read: bool, write: bool| {
+            std::fs::OpenOptions::new()
+                .append(append)
+                .read(read)
+                .write(write)
+                .open(&path)
+                .expect("the log opens")
+        };
+        let one = |one: &File, other: &File| {
+            maybe_one_description(one.as_fd(), other.as_fd()).expect("the streams are examined")
+        };
+        let plain = open(false, false, true);
+        let appending = open(true, false, false);
+        // `> log 2>&1`, wherever the description stands.
+        assert!(one(&plain, &plain.try_clone().expect("it duplicates")));
+        (&plain).write_all(b"what").expect("the log is written");
+        assert!(one(&plain, &plain.try_clone().expect("it duplicates")));
+        // `>> log 2> log`, and the other way about.
+        assert!(!one(&appending, &plain));
+        assert!(!one(&plain, &appending));
+        // `1<> log 2> log`, and a standard output that cannot be written.
+        assert!(!one(&open(false, true, true), &plain));
+        assert!(!one(&open(false, true, false), &plain));
+        // Two opens at different offsets; and at the same one, which nothing
+        // tells from one.
+        assert!(!one(&plain, &open(false, false, true)));
+        assert!(one(&open(false, false, true), &open(false, false, true)));
+        // `>> log 2>> log`, where both land at the end, wherever each stands.
+        (&appending).write_all(b"more").expect("the log is written");
+        assert!(one(&appending, &open(true, false, false)));
     }
 
     #[test]

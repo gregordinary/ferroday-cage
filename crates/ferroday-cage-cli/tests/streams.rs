@@ -238,6 +238,49 @@ fn both_output_streams_on_one_file_keep_the_order_they_were_written_in() {
 }
 
 #[test]
+fn output_streams_opened_apart_on_one_file_each_land_where_their_own_writes_would() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let log = scratch_file("fcage-streams-apart", "log", "");
+    let open = |options: &mut std::fs::OpenOptions| options.open(&log).expect("the log opens");
+    let run = |stdout: File, stderr: File, script: &str| {
+        std::fs::write(&log, "what the log held\n").expect("the log is rewritten");
+        let mut command = cage_sh(rootfs, &[], script);
+        command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
+        let output = run_bounded(command);
+        assert!(output.status.success(), "{output:?}");
+        std::fs::read_to_string(&log).expect("the log reads")
+    };
+
+    // `1<> log 2>> log`: standard error is appended, and overwrites nothing.
+    let stdout = open(std::fs::OpenOptions::new().read(true).write(true));
+    let stderr = open(std::fs::OpenOptions::new().append(true));
+    assert_eq!(
+        run(stdout, stderr, "echo err >&2"),
+        "what the log held\nerr\n"
+    );
+
+    // `>> log 2<> log`: standard error is written where it stands, and standard
+    // output at the end.
+    let stdout = open(std::fs::OpenOptions::new().append(true));
+    let stderr = open(std::fs::OpenOptions::new().read(true).write(true));
+    assert_eq!(
+        run(stdout, stderr, "echo out; echo WHAT >&2"),
+        "WHAT\nthe log held\nout\n"
+    );
+
+    // `1< log 2>> log`: a standard output that cannot be written takes nothing
+    // from standard error, which can.
+    let stdout = open(std::fs::OpenOptions::new().read(true));
+    let stderr = open(std::fs::OpenOptions::new().append(true));
+    assert_eq!(
+        run(stdout, stderr, "echo err >&2"),
+        "what the log held\nerr\n"
+    );
+}
+
+#[test]
 fn input_a_command_did_not_read_is_left_for_the_next_reader() {
     let Some(rootfs) = common::fixture_rootfs() else {
         return;

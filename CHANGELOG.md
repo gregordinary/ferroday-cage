@@ -1260,6 +1260,12 @@ consumer upgrading can skip it.
 - `fcage --serve` with a profile that sets `pid-namespace = false` is a usage
   error, exit 2, before the socket is bound or anything is provisioned, as
   `--share-pid` is. It exited 125 once both were done.
+- Standard output and standard error that are one file opened apart are each
+  written through their own descriptor, unless nothing tells the two apart. In
+  `1<> log 2>> log`, standard error overwrote the head of the log rather than
+  being appended, and beside a standard output that cannot be written it was
+  lost. `> log 2>&1` and `>> log 2>> log` keep the order the command wrote in,
+  as before.
 
 ### Internal
 
