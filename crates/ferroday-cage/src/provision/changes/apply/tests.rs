@@ -1,0 +1,1213 @@
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::time::Duration;
+
+use ferroday_cage_testkit::overlay;
+
+use super::fixture::{after_a_tick, layers, write};
+use super::*;
+use crate::Overlay;
+use crate::scratch::Scratch;
+
+fn mode(path: PathBuf) -> u32 {
+    std::fs::symlink_metadata(path).unwrap().mode() & 0o7777
+}
+
+/// The names a directory holds, sorted.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Every kind of change written into the lower, and a change set read
+/// again afterwards shows nothing left.
+#[test]
+fn each_kind_of_change_is_written_into_the_target() {
+    let (_scratch, overlay, lower, upper) = layers("apply-each-kind");
+    for path in [
+        "modify",
+        "remove",
+        "replace",
+        "dir/remove",
+        "opaque/old",
+        "keep",
+    ] {
+        write(lower.join(path), "lower\n");
+    }
+    std::fs::create_dir(lower.join("removed-dir")).unwrap();
+    write(lower.join("removed-dir/deep/f"), "lower\n");
+    std::fs::set_permissions(lower.join("modify"), PermissionsExt::from_mode(0o644)).unwrap();
+    let since = after_a_tick();
+
+    write(upper.join("modify"), "upper\n");
+    std::fs::set_permissions(upper.join("modify"), PermissionsExt::from_mode(0o4750)).unwrap();
+    write(upper.join("added/new"), "upper\n");
+    std::os::unix::fs::symlink("modify", upper.join("link")).unwrap();
+    std::fs::create_dir(upper.join("replace")).unwrap();
+    write(upper.join("replace/inside"), "upper\n");
+    if !overlay::whiteout(&upper.join("remove")) {
+        return;
+    }
+    assert!(overlay::whiteout(&upper.join("removed-dir")));
+    std::fs::create_dir(upper.join("dir")).unwrap();
+    assert!(overlay::whiteout(&upper.join("dir/remove")));
+    write(upper.join("dir/added"), "upper\n");
+    std::fs::create_dir(upper.join("opaque")).unwrap();
+    assert!(ferroday_cage_testkit::xattr::set(
+        &upper.join("opaque"),
+        "user.overlay.opaque",
+        b"y"
+    ));
+    write(upper.join("opaque/new"), "upper\n");
+    std::fs::hard_link(upper.join("added/new"), upper.join("added/second")).unwrap();
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        upper.join("fifo"),
+        FileType::Fifo,
+        Mode::from_raw_mode(0o644),
+        0,
+    )
+    .unwrap();
+
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let report = changes.apply(&lower).since(since).run().unwrap();
+    assert_eq!(report.skipped(), [Path::new("fifo")]);
+    assert_eq!(
+        report.applied().first().map(PathBuf::as_path),
+        Some(Path::new("removed-dir")),
+        "removals first, deepest first: {:?}",
+        report.applied()
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(lower.join("modify")).unwrap(),
+        "upper\n"
+    );
+    assert_eq!(
+        mode(lower.join("modify")),
+        0o750,
+        "the set-id bits are dropped"
+    );
+    assert_eq!(
+        std::fs::read_link(lower.join("link")).unwrap(),
+        Path::new("modify")
+    );
+    assert_eq!(names(&lower.join("replace")), ["inside"]);
+    assert!(!lower.join("remove").exists() && !lower.join("removed-dir").exists());
+    assert_eq!(names(&lower.join("dir")), ["added"]);
+    assert_eq!(names(&lower.join("opaque")), ["new"]);
+    assert_eq!(
+        std::fs::metadata(lower.join("added/new")).unwrap().ino(),
+        std::fs::metadata(lower.join("added/second")).unwrap().ino(),
+        "two names of one file stay one file"
+    );
+    assert!(!lower.join("fifo").exists());
+    assert_eq!(
+        std::fs::read_to_string(lower.join("keep")).unwrap(),
+        "lower\n"
+    );
+    assert!(
+        names(&lower).iter().all(|name| !name.ends_with(".partial")),
+        "the staging directory goes: {:?}",
+        names(&lower)
+    );
+
+    let again = ChangeSet::read(&overlay).unwrap();
+    let left: Vec<(&Path, bool)> = again
+        .changes()
+        .iter()
+        .map(|change| (change.path(), change.content_differs()))
+        .collect();
+    assert_eq!(
+        left,
+        [(Path::new("fifo"), false), (Path::new("modify"), false)],
+        "what was applied now matches, but for the set-id bits it dropped"
+    );
+    assert!(again.changes()[1].mode_differs());
+}
+
+/// A path the target changed after the reference time is refused, and so
+/// is everything else with it: nothing is written.
+#[test]
+fn a_change_the_target_also_made_refuses_the_apply() {
+    let (_scratch, overlay, lower, upper) = layers("apply-conflict");
+    write(lower.join("edited"), "lower\n");
+    write(lower.join("removed-dir/f"), "lower\n");
+    write(lower.join("occupied-later"), "x\n");
+    std::fs::remove_file(lower.join("occupied-later")).unwrap();
+    let since = after_a_tick();
+    write(upper.join("edited"), "run\n");
+    write(upper.join("added"), "run\n");
+    write(upper.join("occupied-later"), "run\n");
+    if !overlay::whiteout(&upper.join("removed-dir")) {
+        return;
+    }
+    let changes = ChangeSet::read(&overlay).unwrap();
+    // The user, meanwhile.
+    write(lower.join("edited"), "user\n");
+    write(lower.join("removed-dir/user-file"), "user\n");
+    write(lower.join("occupied-later"), "user\n");
+
+    let refusals = changes.apply(&lower).since(since).check().unwrap();
+    let reasons: Vec<_> = refusals
+        .iter()
+        .map(|refusal| {
+            (
+                refusal.path().display().to_string(),
+                refusal.reason().clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            ("edited".to_string(), ApplyRefusalReason::Changed),
+            ("occupied-later".to_string(), ApplyRefusalReason::Occupied),
+            ("removed-dir".to_string(), ApplyRefusalReason::Changed),
+        ]
+    );
+    match changes.apply(&lower).since(since).run() {
+        Err(ProvisionError::ApplyRefused {
+            refusals: refused, ..
+        }) => {
+            assert_eq!(refused, refusals);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!lower.join("added").exists(), "nothing is written");
+
+    // Leaving the refused paths out applies the rest.
+    let refused: Vec<PathBuf> = refusals.iter().map(|r| r.path().to_path_buf()).collect();
+    changes
+        .apply(&lower)
+        .since(since)
+        .filter(move |change| !refused.iter().any(|path| path == change.path()))
+        .run()
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(lower.join("added")).unwrap(),
+        "run\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(lower.join("edited")).unwrap(),
+        "user\n"
+    );
+}
+
+/// The default protected paths refuse a change at, beneath or above them,
+/// a link standing in for a protected directory included, and an empty
+/// set protects nothing.
+#[test]
+fn a_protected_path_refuses_the_apply() {
+    let (_scratch, overlay, lower, upper) = layers("apply-protected");
+    std::fs::create_dir_all(lower.join(".git/hooks")).unwrap();
+    write(lower.join("sub/project/.git/config"), "lower\n");
+    let since = after_a_tick();
+    write(upper.join(".git/hooks/pre-commit"), "run\n");
+    write(upper.join("deep/.envrc"), "run\n");
+    write(upper.join("ci/workflows/x.yml"), "run\n");
+    std::os::unix::fs::symlink("ci", upper.join(".github")).unwrap();
+    if !overlay::whiteout(&upper.join("sub")) {
+        return;
+    }
+    write(upper.join("plain"), "run\n");
+
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let reasons: Vec<_> = changes
+        .apply(&lower)
+        .since(since)
+        .check()
+        .unwrap()
+        .into_iter()
+        .map(|refusal| {
+            (
+                refusal.path().display().to_string(),
+                refusal.reason().clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        [
+            (
+                ".git/hooks/pre-commit".to_string(),
+                ApplyRefusalReason::Protected(Protected::name(".git"))
+            ),
+            (
+                ".github".to_string(),
+                ApplyRefusalReason::Protected(Protected::path(".github/workflows"))
+            ),
+            (
+                "deep/.envrc".to_string(),
+                ApplyRefusalReason::Protected(Protected::name(".envrc"))
+            ),
+            (
+                "sub".to_string(),
+                ApplyRefusalReason::Protected(Protected::name(".git"))
+            ),
+        ]
+    );
+    assert!(
+        changes
+            .apply(&lower)
+            .since(since)
+            .protected([])
+            .check()
+            .unwrap()
+            .is_empty()
+    );
+    let refusals = changes
+        .apply(&lower)
+        .since(since)
+        .protected([])
+        .protect(Protected::path("plain"))
+        .check()
+        .unwrap();
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].path(), Path::new("plain"));
+}
+
+/// The hooks and configuration git's hook managers and mise act on are
+/// protected by default, and a protected name in another case is the
+/// protected name, as a case-insensitive directory looks it up.
+#[test]
+fn hook_managers_and_other_cases_of_a_protected_name_are_protected() {
+    let (_scratch, overlay, lower, upper) = layers("apply-protected-tools");
+    let since = after_a_tick();
+    for path in [
+        ".GIT/config",
+        "app/.husky/pre-commit",
+        "backend/mise.toml",
+        ".config/mise/config.toml",
+        ".config/lefthook-local.jsonc",
+        ".Lefthook.YML",
+        ".lefthook/pre-commit/lint",
+        "src/lib.rs",
+    ] {
+        write(upper.join(path), "run\n");
+    }
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let refused: Vec<_> = changes
+        .apply(&lower)
+        .since(since)
+        .check()
+        .unwrap()
+        .into_iter()
+        .map(|refusal| {
+            (
+                refusal.path().display().to_string(),
+                refusal.reason().clone(),
+            )
+        })
+        .collect();
+    let protected =
+        |path: &str, by: Protected| (path.to_string(), ApplyRefusalReason::Protected(by));
+    let mise = || Protected::path(".config/mise");
+    let lefthook = || Protected::path(".lefthook");
+    assert_eq!(
+        refused,
+        [
+            protected(".GIT", Protected::name(".git")),
+            protected(".GIT/config", Protected::name(".git")),
+            protected(".Lefthook.YML", Protected::path(".lefthook.yml")),
+            protected(
+                ".config/lefthook-local.jsonc",
+                Protected::path(".config/lefthook-local.jsonc"),
+            ),
+            protected(".config/mise", mise()),
+            protected(".config/mise/config.toml", mise()),
+            protected(".lefthook", lefthook()),
+            protected(".lefthook/pre-commit", lefthook()),
+            protected(".lefthook/pre-commit/lint", lefthook()),
+            protected("app/.husky", Protected::name(".husky")),
+            protected("app/.husky/pre-commit", Protected::name(".husky")),
+            protected("backend/mise.toml", Protected::name("mise.toml")),
+        ]
+    );
+}
+
+/// A link the run wrote is refused where it leads out of the target, and
+/// written as it is where the caller allows that.
+#[test]
+fn a_link_that_leads_out_of_the_target_is_refused_unless_allowed() {
+    let (_scratch, overlay, lower, upper) = layers("apply-links-out");
+    write(lower.join("a/b/f"), "lower\n");
+    std::fs::create_dir_all(upper.join("a/b")).unwrap();
+    let since = after_a_tick();
+    for (at, target) in [
+        ("bashrc", "/home/user/.bashrc"),
+        ("a/b/up", "../../../outside"),
+        ("a/b/top", "../../inside"),
+        ("a/b/after-name", "f/../../.."),
+        ("a/b/sibling", "f"),
+        ("a/b/dots", "./..//b/f"),
+    ] {
+        std::os::unix::fs::symlink(target, upper.join(at)).unwrap();
+    }
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let refused: Vec<_> = changes
+        .apply(&lower)
+        .since(since)
+        .check()
+        .unwrap()
+        .into_iter()
+        .map(|refusal| (refusal.path().to_path_buf(), refusal.reason().clone()))
+        .collect();
+    let out = |at: &str, target: &str| {
+        (
+            PathBuf::from(at),
+            ApplyRefusalReason::LinkLeadsOut(PathBuf::from(target)),
+        )
+    };
+    assert_eq!(
+        refused,
+        [
+            out("a/b/after-name", "f/../../.."),
+            out("a/b/up", "../../../outside"),
+            out("bashrc", "/home/user/.bashrc"),
+        ]
+    );
+
+    let report = changes
+        .apply(&lower)
+        .since(since)
+        .links_leading_out(true)
+        .run()
+        .unwrap();
+    assert_eq!(report.applied().len(), 6);
+    assert_eq!(
+        std::fs::read_link(lower.join("bashrc")).unwrap(),
+        Path::new("/home/user/.bashrc")
+    );
+    assert_eq!(
+        std::fs::read_link(lower.join("a/b/dots")).unwrap(),
+        Path::new("./..//b/f")
+    );
+}
+
+/// The target is resolved without following a link, and a change whose
+/// directory the target lacks is refused rather than given one.
+#[test]
+fn a_link_or_a_missing_directory_in_the_target_is_refused() {
+    let (scratch, overlay, lower, upper) = layers("apply-target-shape");
+    write(lower.join("via/f"), "lower\n");
+    write(lower.join("gone/f"), "lower\n");
+    let since = after_a_tick();
+    write(upper.join("via/f"), "run\n");
+    write(upper.join("gone/f"), "run\n");
+    let changes = ChangeSet::read(&overlay).unwrap();
+
+    // Another target, where `via` is a link and `gone` is missing.
+    let target = scratch.join("target");
+    std::fs::create_dir_all(scratch.join("elsewhere")).unwrap();
+    std::fs::create_dir(&target).unwrap();
+    std::os::unix::fs::symlink(scratch.join("elsewhere"), target.join("via")).unwrap();
+    let reasons: Vec<_> = changes
+        .apply(&target)
+        .since(since)
+        .check()
+        .unwrap()
+        .into_iter()
+        .map(|refusal| refusal.reason().clone())
+        .collect();
+    assert_eq!(
+        reasons,
+        [ApplyRefusalReason::ParentMissing, ApplyRefusalReason::Link]
+    );
+    assert!(names(&scratch.join("elsewhere")).is_empty());
+}
+
+/// A regular file where a change's path needs a directory is refused as a
+/// link is: the walk opens no component but a directory.
+#[test]
+fn a_file_where_a_change_needs_a_directory_is_refused_as_a_link() {
+    let (scratch, overlay, lower, upper) = layers("apply-file-mid-path");
+    write(lower.join("via/f"), "lower\n");
+    let since = after_a_tick();
+    write(upper.join("via/f"), "run\n");
+    let changes = ChangeSet::read(&overlay).unwrap();
+
+    // Another target, where `via` is a regular file.
+    let target = scratch.join("target");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(target.join("via"), "a file\n").unwrap();
+    let reasons: Vec<_> = changes
+        .apply(&target)
+        .since(since)
+        .check()
+        .unwrap()
+        .into_iter()
+        .map(|refusal| refusal.reason().clone())
+        .collect();
+    assert_eq!(reasons, [ApplyRefusalReason::Link]);
+}
+
+/// A change whose path is longer than `PATH_MAX` applies: the reader lists
+/// an upper however deeply it nests, and the apply opens a change's path a
+/// component at a time rather than as one path.
+#[test]
+fn a_change_deeper_than_path_max_applies() {
+    // `level/` 700 times is 4,200 bytes, past Linux's `PATH_MAX` of 4,096.
+    const DEPTH: usize = 700;
+    let file = |dir: &OwnedFd, content: &str| {
+        let file = fs::openat(
+            dir,
+            c"f",
+            OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o644),
+        )
+        .unwrap();
+        rustix::io::write(&file, content.as_bytes()).unwrap();
+    };
+    let (_scratch, overlay, lower, upper) = layers("apply-deep");
+    file(
+        &crate::provision::removal::fixture::deep_chain(&lower, DEPTH),
+        "lower\n",
+    );
+    let since = after_a_tick();
+    file(
+        &crate::provision::removal::fixture::deep_chain(&upper, DEPTH),
+        "run\n",
+    );
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let report = changes.apply(&lower).since(since).run().unwrap();
+    assert_eq!(report.applied().len(), 1, "{:?}", report.applied());
+    assert!(report.applied()[0].as_os_str().len() > 4096);
+
+    let mut dir = fs::open(
+        &lower,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .unwrap();
+    for _ in 0..DEPTH {
+        dir = containment::open_child_dir(&dir, OsStr::new("level"), OFlags::PATH).unwrap();
+    }
+    let read = fs::openat(&dir, c"f", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).unwrap();
+    let mut content = [0u8; 16];
+    let n = rustix::io::read(&read, &mut content).unwrap();
+    assert_eq!(&content[..n], b"run\n");
+}
+
+/// An upper changed since it was read is not written unread, and the
+/// target is left as it was.
+#[test]
+fn an_upper_changed_since_it_was_read_is_refused() {
+    let (_scratch, overlay, lower, upper) = layers("apply-upper-changed");
+    let since = after_a_tick();
+    write(upper.join("a"), "reviewed\n");
+    write(upper.join("b"), "reviewed\n");
+    let changes = ChangeSet::read(&overlay).unwrap();
+    std::thread::sleep(CLOCK_MARGIN);
+    write(upper.join("b"), "written after the review\n");
+    assert!(matches!(
+        changes.apply(&lower).since(since).run(),
+        Err(ProvisionError::SourceChanged { path, .. }) if path == upper.join("b")
+    ));
+    assert!(names(&lower).is_empty(), "{:?}", names(&lower));
+}
+
+/// What an apply writes carries the access control lists the run left it and
+/// no other: not those a default list at the target's top, where everything
+/// is staged, or on a directory it is written in would give a new entry.
+#[test]
+fn an_entry_carries_its_own_lists_and_none_of_the_target_s() {
+    use ferroday_cage_testkit::xattr::{ACCESS_ACL, DEFAULT_ACL, NO_ID, acl};
+
+    let (scratch, overlay, lower, upper) = layers("apply-lists");
+    if !ferroday_cage_testkit::xattr::holds_acls(&scratch) {
+        ferroday_cage_testkit::require::FILESYSTEM
+            .skip("the scratch directory's filesystem holds no access control lists");
+        return;
+    }
+    let shared = |user: u16| {
+        acl(&[
+            (0x01, 7, NO_ID),
+            (0x02, user, 4242),
+            (0x04, 5, NO_ID),
+            (0x10, 7, NO_ID),
+            (0x20, 5, NO_ID),
+        ])
+    };
+    let set = ferroday_cage_testkit::xattr::set;
+    let get = ferroday_cage_testkit::xattr::get;
+    assert!(set(&lower, DEFAULT_ACL, &shared(7)));
+    write(upper.join("plain"), "run\n");
+    write(upper.join("dir/plain"), "run\n");
+    write(upper.join("dir/listed"), "run\n");
+    std::fs::set_permissions(upper.join("plain"), PermissionsExt::from_mode(0o640)).unwrap();
+    assert!(set(&upper.join("dir/listed"), ACCESS_ACL, &shared(4)));
+    assert!(set(&upper.join("dir"), DEFAULT_ACL, &shared(1)));
+
+    let changes = ChangeSet::read(&overlay).unwrap();
+    changes.apply(&lower).since(later()).run().unwrap();
+    for path in ["plain", "dir", "dir/plain", "dir/listed"] {
+        for list in [ACCESS_ACL, DEFAULT_ACL] {
+            assert_eq!(
+                get(&lower.join(path), list),
+                get(&upper.join(path), list),
+                "{list} of {path:?}",
+            );
+        }
+        assert_eq!(mode(lower.join(path)), mode(upper.join(path)), "{path:?}");
+    }
+    assert_eq!(get(&lower, DEFAULT_ACL), Some(shared(7)));
+}
+
+/// A sparse file stays sparse.
+#[test]
+fn a_sparse_file_keeps_its_holes() {
+    let (_scratch, overlay, lower, upper) = layers("apply-sparse");
+    let since = after_a_tick();
+    let file = std::fs::File::create(upper.join("sparse")).unwrap();
+    file.set_len(1 << 30).unwrap();
+    rustix::io::pwrite(&file, b"data", 1 << 20).unwrap();
+    drop(file);
+    let changes = ChangeSet::read(&overlay).unwrap();
+    changes.apply(&lower).since(since).run().unwrap();
+    let applied = std::fs::metadata(lower.join("sparse")).unwrap();
+    assert_eq!(applied.len(), 1 << 30);
+    assert!(
+        applied.blocks() * 512 < 1 << 20,
+        "{} bytes allocated",
+        applied.blocks() * 512
+    );
+    let read = std::fs::read(lower.join("sparse")).unwrap();
+    assert_eq!(&read[1 << 20..(1 << 20) + 4], b"data");
+}
+
+/// A failure while giving names stops there and says what was applied;
+/// the staging directory goes either way.
+#[test]
+fn a_failure_while_naming_reports_what_was_applied() {
+    if rustix::process::geteuid().is_root() {
+        ferroday_cage_testkit::require::premise_unmet("root writes into a directory of mode 555");
+        return;
+    }
+    let (_scratch, overlay, lower, upper) = layers("apply-incomplete");
+    std::fs::create_dir(lower.join("locked")).unwrap();
+    let since = after_a_tick();
+    write(upper.join("a-first"), "run\n");
+    write(upper.join("locked/new"), "run\n");
+    let changes = ChangeSet::read(&overlay).unwrap();
+    std::fs::set_permissions(lower.join("locked"), PermissionsExt::from_mode(0o555)).unwrap();
+    let outcome = changes.apply(&lower).since(since).run();
+    std::fs::set_permissions(lower.join("locked"), PermissionsExt::from_mode(0o755)).unwrap();
+    match outcome {
+        Err(ProvisionError::ApplyIncomplete { applied, path, .. }) => {
+            assert_eq!(applied, [Path::new("a-first")]);
+            assert_eq!(path, Path::new("locked/new"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(names(&lower), ["a-first", "locked"]);
+}
+
+/// What a run replaced by an entry an apply does not write stays in the
+/// target, and the report lists it as skipped.
+#[test]
+fn what_is_replaced_by_an_entry_not_written_stays() {
+    let (_scratch, overlay, lower, upper) = layers("apply-replaced-by-special");
+    write(lower.join("file"), "lower\n");
+    write(lower.join("dir/f"), "lower\n");
+    let special = |path: PathBuf, kind: FileType| {
+        fs::mknodat(fs::CWD, path, kind, Mode::from_raw_mode(0o600), 0).unwrap();
+    };
+    special(lower.join("pipe"), FileType::Fifo);
+    special(upper.join("file"), FileType::Fifo);
+    special(upper.join("dir"), FileType::Socket);
+    special(upper.join("pipe"), FileType::Socket);
+
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let report = changes.apply(&lower).since(later()).run().unwrap();
+    assert_eq!(report.skipped(), ["dir", "file", "pipe"].map(Path::new));
+    assert!(report.applied().is_empty(), "{:?}", report.applied());
+    assert_eq!(
+        std::fs::read_to_string(lower.join("file")).unwrap(),
+        "lower\n"
+    );
+    assert_eq!(names(&lower.join("dir")), ["f"]);
+    let held = fs::lstat(lower.join("pipe")).unwrap();
+    assert_eq!(file_type(&held), FileType::Fifo);
+
+    // A target holding another special file there than the lowers did is
+    // not what the change replaces.
+    std::fs::remove_file(lower.join("pipe")).unwrap();
+    special(lower.join("pipe"), FileType::Socket);
+    let refusals = changes
+        .apply(&lower)
+        .since(later())
+        .filter(|change| change.path() == Path::new("pipe"))
+        .check()
+        .unwrap();
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].reason(), &ApplyRefusalReason::Missing);
+}
+
+/// A device of another number is another device: its content differs. The
+/// rerun binds two of the host's over files of the layers, since making one
+/// takes a privilege no namespace gives.
+#[test]
+fn a_device_of_another_number_is_a_change() {
+    with_mounts("a_device_of_another_number_is_a_change", |dir| {
+        let (overlay, lower, upper) = layers_in(dir);
+        for (name, theirs, ours) in [
+            ("same", "/dev/null", "/dev/null"),
+            ("other", "/dev/zero", "/dev/null"),
+        ] {
+            for (layer, device) in [(&lower, theirs), (&upper, ours)] {
+                write(layer.join(name), "");
+                rustix::mount::mount_bind(device, layer.join(name)).unwrap();
+            }
+        }
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let listed: Vec<_> = changes
+            .changes()
+            .iter()
+            .map(|change| {
+                (
+                    change.path(),
+                    change.kind(),
+                    change.content_differs(),
+                    change.mode_differs(),
+                    change.owner_differs(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [(Path::new("other"), ChangeKind::Modified, true, false, false)]
+        );
+    });
+}
+
+/// Set, in a rerun under a lowered descriptor limit, to the scratch
+/// directory whose trees the rerun applies.
+const WIDE: &str = "FERRODAY_CAGE_TEST_APPLY_WIDE";
+
+/// A removed directory wider than the caller's descriptor limit is checked
+/// and removed. The apply runs in a process of its own, so the limit it
+/// lowers is its own.
+#[test]
+fn a_removed_directory_wider_than_the_descriptor_limit_applies() {
+    if let Some(dir) = std::env::var_os(WIDE) {
+        let dir = Path::new(&dir);
+        let limit = rustix::process::Rlimit {
+            current: Some(32),
+            maximum: Some(32),
+        };
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, limit)
+            .expect("the descriptor limit lowers");
+        let (lower, upper) = (dir.join("lower"), dir.join("upper"));
+        let overlay = Overlay::new().lower(&lower).upper(&upper);
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let report = changes.apply(&lower).since(later()).run().unwrap();
+        assert_eq!(report.applied(), [Path::new("wide")]);
+        return;
+    }
+
+    let (scratch, _overlay, lower, upper) = layers("apply-wide");
+    for name in 0..64 {
+        write(lower.join(format!("wide/{name}/nested/f")), "lower\n");
+    }
+    if !overlay::whiteout(&upper.join("wide")) {
+        return;
+    }
+    let child = ferroday_cage_testkit::process::run_bounded(
+            ferroday_cage_testkit::process::rerun(
+                "provision::changes::apply::tests::a_removed_directory_wider_than_the_descriptor_limit_applies",
+            )
+            .env(WIDE, scratch.path()),
+            Duration::from_secs(60),
+        );
+    assert!(
+        child.status.success(),
+        "the apply failed in the child: {}\n{}{}",
+        child.status,
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr),
+    );
+    assert!(names(&lower).is_empty(), "{:?}", names(&lower));
+}
+
+/// Set, in a rerun under `unshare`, to the scratch directory the rerun
+/// lays its trees and its mounts out in.
+const MOUNTS: &str = "FERRODAY_CAGE_TEST_APPLY_MOUNTS";
+
+/// Runs `within` in a user and a mount namespace of its own, as the host's
+/// `unshare` makes them, in a rerun of the test `name`, so it can mount.
+fn with_mounts(name: &str, within: impl FnOnce(&Path)) {
+    use std::process::{Command, Stdio};
+
+    if let Some(dir) = std::env::var_os(MOUNTS) {
+        let dir = PathBuf::from(dir);
+        within(&dir);
+        std::fs::write(dir.join("done"), b"").expect("the marker is written");
+        return;
+    }
+    if !ferroday_cage_testkit::require::userns() {
+        return;
+    }
+    let scratch = Scratch::new("apply-mounts");
+    let mut command = Command::new("unshare");
+    command
+        .args(["--user", "--map-root-user", "--mount", "--"])
+        .arg(std::env::current_exe().expect("the test binary has a path"))
+        .args(ferroday_cage_testkit::process::rerun_args(&format!(
+            "provision::changes::apply::tests::{name}"
+        )))
+        .env(MOUNTS, scratch.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = ferroday_cage_testkit::process::run_bounded(&mut command, Duration::from_secs(60));
+    assert!(
+        output.status.success() && scratch.join("done").exists(),
+        "the rerun failed: {}\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// The overlay of a lower and an upper made in `dir`, and the two.
+fn layers_in(dir: &Path) -> (Overlay, PathBuf, PathBuf) {
+    let (lower, upper) = (dir.join("lower"), dir.join("upper"));
+    std::fs::create_dir(&lower).unwrap();
+    std::fs::create_dir(&upper).unwrap();
+    let overlay = Overlay::new().lower(&lower).upper(&upper);
+    (overlay, lower, upper)
+}
+
+/// A reference time every change time in the tree lies before.
+fn later() -> SystemTime {
+    SystemTime::now() + Duration::from_secs(3600)
+}
+
+/// What lies on another filesystem, or across a mount of the same one, is
+/// refused wherever a change would reach it: the entry itself, a directory
+/// or a file, what lies beneath it, and what lies beneath a directory the
+/// change removes.
+#[test]
+fn a_change_never_reaches_across_a_mount() {
+    with_mounts("a_change_never_reaches_across_a_mount", |dir| {
+        let (overlay, lower, upper) = layers_in(dir);
+        let outside = dir.join("outside");
+        // What each name of the lower is bound to: directories of the
+        // filesystem the lower is on itself, and a file of it.
+        for bound in ["removed", "deep/a/mnt", "modified", "within/sub"] {
+            std::fs::create_dir_all(lower.join(bound)).unwrap();
+            write(outside.join(bound).join("kept"), "outside\n");
+            rustix::mount::mount_bind(outside.join(bound), lower.join(bound)).unwrap();
+        }
+        for bound in ["file", "removed-file"] {
+            write(lower.join(bound), "lower\n");
+            write(outside.join(bound), "outside\n");
+            rustix::mount::mount_bind(outside.join(bound), lower.join(bound)).unwrap();
+        }
+        // Another filesystem, a tmpfs.
+        std::fs::create_dir(lower.join("tmpfs")).unwrap();
+        rustix::mount::mount(
+            "tmpfs",
+            lower.join("tmpfs"),
+            "tmpfs",
+            rustix::mount::MountFlags::empty(),
+            None,
+        )
+        .unwrap();
+        write(lower.join("tmpfs/kept"), "tmpfs\n");
+        write(lower.join("plain/removed"), "lower\n");
+
+        for gone in ["removed", "deep", "removed-file", "tmpfs"] {
+            assert!(overlay::whiteout(&upper.join(gone)));
+        }
+        std::fs::create_dir(upper.join("modified")).unwrap();
+        std::fs::set_permissions(upper.join("modified"), PermissionsExt::from_mode(0o700)).unwrap();
+        write(upper.join("file"), "run\n");
+        write(upper.join("within/sub/kept"), "run\n");
+        std::fs::create_dir(upper.join("plain")).unwrap();
+        assert!(overlay::whiteout(&upper.join("plain/removed")));
+
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let refused: Vec<_> = changes
+            .apply(&lower)
+            .since(later())
+            .check()
+            .unwrap()
+            .into_iter()
+            .map(|refusal| {
+                (
+                    refusal.path().display().to_string(),
+                    refusal.reason().clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                "deep",
+                "file",
+                "modified",
+                "removed",
+                "removed-file",
+                "tmpfs",
+                "within/sub/kept",
+            ]
+            .map(|path| (path.to_string(), ApplyRefusalReason::OtherFilesystem))
+        );
+        assert!(changes.apply(&lower).since(later()).run().is_err());
+        for kept in [
+            "removed/kept",
+            "deep/a/mnt/kept",
+            "modified/kept",
+            "file",
+            "removed-file",
+        ] {
+            assert!(outside.join(kept).exists(), "{kept} is kept");
+        }
+        assert!(lower.join("tmpfs/kept").exists());
+
+        // What stays on the target's own mount applies.
+        let report = changes
+            .apply(&lower)
+            .since(later())
+            .filter(|change| change.path().starts_with("plain"))
+            .run()
+            .unwrap();
+        assert_eq!(report.applied(), [Path::new("plain/removed")]);
+    });
+}
+
+/// A mount made after the changes were checked is refused where the change
+/// is made, before anything across it is touched.
+#[test]
+fn a_mount_made_while_an_apply_runs_is_not_reached_across() {
+    with_mounts(
+        "a_mount_made_while_an_apply_runs_is_not_reached_across",
+        |dir| {
+            let (overlay, lower, upper) = layers_in(dir);
+            let outside = dir.join("outside");
+            for bound in ["removed", "modified", "above"] {
+                std::fs::create_dir(lower.join(bound)).unwrap();
+                write(outside.join(bound).join("kept"), "outside\n");
+            }
+            for modified in [&lower, &outside] {
+                std::fs::set_permissions(
+                    modified.join("modified"),
+                    PermissionsExt::from_mode(0o755),
+                )
+                .unwrap();
+            }
+            assert!(overlay::whiteout(&upper.join("removed")));
+            std::fs::create_dir(upper.join("modified")).unwrap();
+            std::fs::set_permissions(upper.join("modified"), PermissionsExt::from_mode(0o700))
+                .unwrap();
+            write(upper.join("above/new"), "run\n");
+            let changes = ChangeSet::read(&overlay).unwrap();
+
+            for (bound, at) in [
+                ("removed", "removed"),
+                ("modified", "modified"),
+                ("above", "above/new"),
+            ] {
+                let apply = changes
+                    .apply(&lower)
+                    .since(later())
+                    .filter(move |change| change.path().starts_with(bound));
+                let plan = apply.plan().unwrap();
+                assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+                let staged = plan.stage(&upper).unwrap();
+                rustix::mount::mount_bind(outside.join(bound), lower.join(bound)).unwrap();
+                match plan.commit(staged, &upper) {
+                    Err(ProvisionError::ApplyIncomplete {
+                        applied,
+                        path,
+                        source,
+                        ..
+                    }) => {
+                        assert!(applied.is_empty(), "{applied:?}");
+                        assert_eq!(path, Path::new(at));
+                        let refusal = source
+                            .get_ref()
+                            .and_then(|err| err.downcast_ref::<ApplyRefusal>())
+                            .unwrap_or_else(|| panic!("{bound}: {source:?}"));
+                        assert_eq!(refusal.reason(), &ApplyRefusalReason::OtherFilesystem);
+                    }
+                    other => panic!("{bound}: {other:?}"),
+                }
+                assert_eq!(names(&outside.join(bound)), ["kept"]);
+                assert_eq!(mode(outside.join("modified")), 0o755);
+            }
+        },
+    );
+}
+
+/// A directory that denies its owner write, and that the run opened or gave
+/// attributes, takes the changes the run made beneath it and ends with the
+/// mode the run left.
+#[test]
+fn a_directory_the_run_opened_takes_what_the_run_wrote_in_it() {
+    let (scratch, overlay, lower, upper) = layers("apply-widened");
+    let attributes = ferroday_cage_testkit::xattr::holds_user_attributes(&scratch);
+    let set_mode = |path: PathBuf, mode: u32| {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    for path in [
+        "wide/old",
+        "wide/gone",
+        "wide/inner/old",
+        "kept/old",
+        "narrow/old",
+    ] {
+        write(lower.join(path), "lower\n");
+        write(upper.join(path), "run\n");
+    }
+    std::fs::remove_file(upper.join("wide/gone")).unwrap();
+    if !overlay::whiteout(&upper.join("wide/gone")) {
+        return;
+    }
+    write(upper.join("wide/inner/new"), "run\n");
+    for (path, before, now) in [
+        ("wide/inner", 0o511, 0o750),
+        ("wide", 0o555, 0o755),
+        ("kept", 0o555, 0o555),
+        ("narrow", 0o755, 0o500),
+    ] {
+        if attributes {
+            let upper = upper.join(path);
+            assert!(ferroday_cage_testkit::xattr::set(
+                &upper,
+                "user.note",
+                b"run"
+            ));
+        }
+        set_mode(lower.join(path), before);
+        set_mode(upper.join(path), now);
+    }
+
+    let changes = ChangeSet::read(&overlay).unwrap();
+    // Without an attribute, `kept` is no change of its own, and refuses
+    // what the run wrote beneath it.
+    let applied = changes
+        .apply(&lower)
+        .since(later())
+        .filter(|change| attributes || !change.path().starts_with("kept"))
+        .run();
+    let modes: Vec<u32> = ["wide", "wide/inner", "kept", "narrow"]
+        .map(|path| mode(lower.join(path)))
+        .to_vec();
+    for path in ["wide", "wide/inner", "kept", "narrow"] {
+        set_mode(lower.join(path), 0o755);
+        set_mode(upper.join(path), 0o755);
+    }
+    applied.unwrap();
+    assert_eq!(modes, [0o755, 0o750, 0o555, 0o500]);
+    assert_eq!(names(&lower.join("wide")), ["inner", "old"]);
+    assert_eq!(names(&lower.join("wide/inner")), ["new", "old"]);
+    for path in ["wide/old", "wide/inner/old", "narrow/old"] {
+        assert_eq!(std::fs::read(lower.join(path)).unwrap(), b"run\n", "{path}");
+    }
+    if attributes {
+        assert_eq!(std::fs::read(lower.join("kept/old")).unwrap(), b"run\n");
+        for path in ["wide", "wide/inner", "kept", "narrow"] {
+            assert_eq!(
+                ferroday_cage_testkit::xattr::get(&lower.join(path), "user.note").as_deref(),
+                Some(&b"run"[..]),
+                "{path}",
+            );
+        }
+    }
+}
+
+/// A failure part way leaves no directory open that was not: those written
+/// by then have the mode the run left, those not reached the mode they had,
+/// and the report names the first alone.
+#[test]
+fn a_failure_part_way_leaves_each_directory_its_mode() {
+    if rustix::process::geteuid().is_root() {
+        ferroday_cage_testkit::require::premise_unmet("root writes into a directory of mode 555");
+        return;
+    }
+    let (_scratch, overlay, lower, upper) = layers("apply-part-way");
+    let set_mode = |path: PathBuf, mode: u32| {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    for dir in ["a-reached", "locked", "z-not-reached"] {
+        std::fs::create_dir(lower.join(dir)).unwrap();
+        write(upper.join(dir).join("new"), "run\n");
+        set_mode(upper.join(dir), 0o755);
+    }
+    std::fs::create_dir(upper.join("b-added")).unwrap();
+    set_mode(upper.join("b-added"), 0o750);
+    set_mode(lower.join("a-reached"), 0o555);
+    set_mode(lower.join("z-not-reached"), 0o511);
+    set_mode(lower.join("locked"), 0o755);
+    let changes = ChangeSet::read(&overlay).unwrap();
+    set_mode(lower.join("locked"), 0o555);
+
+    // Opened, each to its owner alone, and nothing else.
+    let apply = changes.apply(&lower).since(later());
+    let plan = apply.plan().unwrap();
+    let mut directories = Directories::default();
+    plan.open_to_owner(&mut directories).unwrap();
+    let modes = || ["a-reached", "locked", "z-not-reached"].map(|path| mode(lower.join(path)));
+    assert_eq!(modes(), [0o755, 0o555, 0o711]);
+    set_mode(lower.join("a-reached"), 0o555);
+    set_mode(lower.join("z-not-reached"), 0o511);
+
+    let outcome = changes.apply(&lower).since(later()).run();
+    let modes = modes();
+    assert_eq!(mode(lower.join("b-added")), 0o750);
+    for dir in ["a-reached", "locked", "z-not-reached"] {
+        set_mode(lower.join(dir), 0o755);
+    }
+    match outcome {
+        Err(ProvisionError::ApplyIncomplete { applied, path, .. }) => {
+            assert_eq!(
+                applied,
+                ["a-reached", "a-reached/new", "b-added"].map(Path::new)
+            );
+            assert_eq!(path, Path::new("locked/new"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(modes, [0o755, 0o555, 0o511]);
+    assert!(names(&lower.join("z-not-reached")).is_empty());
+}
+
+/// A directory that cannot be given its mode and attributes is not reported
+/// applied, and has the mode it had.
+#[test]
+fn a_directory_that_cannot_be_settled_is_not_applied() {
+    let (_scratch, overlay, lower, upper) = layers("apply-unsettled");
+    let set_mode = |path: PathBuf, mode: u32| {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    for (dir, before) in [("changed", 0o555), ("settled", 0o555)] {
+        std::fs::create_dir(lower.join(dir)).unwrap();
+        write(upper.join(dir).join("new"), "run\n");
+        set_mode(lower.join(dir), before);
+        set_mode(upper.join(dir), 0o755);
+    }
+    let changes = ChangeSet::read(&overlay).unwrap();
+    // The run goes on, and moves the directory's change time.
+    std::thread::sleep(CLOCK_MARGIN);
+    write(upper.join("changed/later"), "run\n");
+    let outcome = changes.apply(&lower).since(later()).run();
+    let modes = ["changed", "settled"].map(|dir| mode(lower.join(dir)));
+    set_mode(lower.join("changed"), 0o755);
+    match outcome {
+        Err(ProvisionError::ApplyIncomplete { applied, path, .. }) => {
+            assert_eq!(
+                applied,
+                ["changed/new", "settled", "settled/new"].map(Path::new)
+            );
+            assert_eq!(path, Path::new("changed"));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(modes, [0o555, 0o755]);
+}
+
+/// No directory is open to others, at any moment, in a way neither its old
+/// mode nor its new one is. Taking a list off leaves the mask behind as the
+/// owning group's permissions; another thread reads each directory's group
+/// bits while the apply takes a list off it.
+#[test]
+fn a_directory_losing_a_list_is_never_open_to_its_group() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use ferroday_cage_testkit::xattr::{ACCESS_ACL, NO_ID, acl};
+
+    const DIRECTORIES: usize = 200;
+
+    let (scratch, overlay, lower, upper) = layers("apply-group");
+    if !ferroday_cage_testkit::xattr::holds_acls(&scratch) {
+        ferroday_cage_testkit::require::FILESYSTEM
+            .skip("the scratch directory's filesystem holds no access control lists");
+        return;
+    }
+    // The list gives its group nothing, and the mask a named user's all.
+    let listed = acl(&[
+        (0x01, 7, NO_ID),
+        (0x02, 7, 4242),
+        (0x04, 0, NO_ID),
+        (0x10, 7, NO_ID),
+        (0x20, 0, NO_ID),
+    ]);
+    let path = |layer: &Path, at: usize| layer.join(format!("{at:04}"));
+    for at in 0..DIRECTORIES {
+        for layer in [&lower, &upper] {
+            std::fs::create_dir(path(layer, at)).unwrap();
+        }
+        let held = path(&lower, at);
+        assert!(ferroday_cage_testkit::xattr::set(
+            &held, ACCESS_ACL, &listed
+        ));
+        std::fs::set_permissions(path(&upper, at), PermissionsExt::from_mode(0o710)).unwrap();
+    }
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let done = AtomicBool::new(false);
+    let opened: Vec<usize> = std::thread::scope(|scope| {
+        let watched = scope.spawn(|| {
+            // Deepest first, so the last is given its mode first.
+            let mut opened = Vec::new();
+            for at in (0..DIRECTORIES).rev() {
+                loop {
+                    let last = done.load(Ordering::Acquire);
+                    let held = path(&lower, at);
+                    // A list goes once, so a mode read after it has gone is
+                    // the owning group's own.
+                    if ferroday_cage_testkit::xattr::get(&held, ACCESS_ACL).is_none() {
+                        match mode(held) & 0o070 {
+                            0o010 => break,
+                            0 => {}
+                            _ => {
+                                opened.push(at);
+                                break;
+                            }
+                        }
+                    }
+                    if last {
+                        break;
+                    }
+                }
+            }
+            opened
+        });
+        let applied = changes.apply(&lower).since(later()).run();
+        done.store(true, Ordering::Release);
+        applied.unwrap();
+        watched.join().unwrap()
+    });
+    assert!(opened.is_empty(), "{opened:?}");
+    assert!((0..DIRECTORIES).all(|at| mode(path(&lower, at)) == 0o710));
+}
+
+#[test]
+fn no_reference_time_is_refused_where_the_upper_records_none() {
+    let (_scratch, overlay, lower, _upper) = layers("apply-no-reference");
+    let mut changes = ChangeSet::read(&overlay).unwrap();
+    changes.born = None;
+    assert!(matches!(
+        changes.apply(&lower).check(),
+        Err(ProvisionError::Io { .. })
+    ));
+    assert!(
+        changes
+            .apply(&lower)
+            .since(SystemTime::now())
+            .check()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn the_fence_is_the_reference_less_the_margin() {
+    let reference = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    assert_eq!(fence(reference), 100 * 1_000_000_000 - 10_000_000);
+}
