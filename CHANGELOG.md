@@ -1459,6 +1459,9 @@ consumer upgrading can skip it.
   first saying whether the handler is enabled.
 - The reader of an apk container's segments asks its source for nothing where
   the decoder consumed nothing, where it could read on past the segment.
+- `cache::acquire` reads a cached package in the directory its entry holds,
+  where it holds one, as the download that fills it is staged and published
+  there.
 
 ## [0.6.0] - 2026-11-13
 

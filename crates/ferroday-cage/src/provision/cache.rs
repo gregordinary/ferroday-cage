@@ -379,7 +379,6 @@ fn own_only(file: File, path: &Path) -> io::Result<File> {
 impl Entry<'_> {
     /// Opens the entry as [`open_own_entry`] does, in the directory it holds
     /// where it holds one.
-    #[cfg(feature = "gentoo")]
     pub(crate) fn open_own(&self) -> io::Result<File> {
         match self.dir {
             None => open_own_entry(self.path),
@@ -983,7 +982,9 @@ pub(crate) fn acquire<T, E, W: Watch + ?Sized>(
             return Err(Failure::Cancelled);
         }
         let path = package.entry.path;
-        let cached = open_own_entry(path)
+        let cached = package
+            .entry
+            .open_own()
             .ok()
             .and_then(|file| check(at, file, &path.display().to_string()).ok());
         if cached.is_none() {
@@ -1544,6 +1545,66 @@ mod tests {
         assert!(matches!(outcome, Err(Failure::Cancelled)));
         assert!(fetcher.asked().is_empty(), "nothing was fetched");
         assert!(ferroday_cage_testkit::scratch::entries(&dir).is_empty());
+    }
+
+    #[cfg(any(feature = "debian", feature = "alpine"))]
+    #[test]
+    fn a_package_is_acquired_in_the_directory_its_entry_holds() {
+        // An entry that holds its directory is staged, published and read
+        // there, the cache pass included: what its path leads to since is
+        // another directory's.
+        use std::os::fd::AsFd as _;
+
+        let dir = Scratch::new("cache-acquire-held");
+        let (named, moved) = (dir.join("named"), dir.join("moved"));
+        fs::create_dir(&named).unwrap();
+        seed(&named.join("cached"), b"a body");
+        let held = rustix::fs::open(
+            &named,
+            rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+        .unwrap();
+        fs::rename(&named, &moved).unwrap();
+        fs::create_dir(&named).unwrap();
+        seed(&named.join("cached"), b"planted");
+
+        let mirrors = serving_mirrors();
+        let paths = [named.join("cached"), named.join("absent")];
+        let packages = paths.each_ref().map(|path| Package {
+            name: "package",
+            entry: Entry {
+                path,
+                dir: Some(held.as_fd()),
+                size: None,
+            },
+            mirrors: &mirrors,
+        });
+        let mut fetcher = serving(b"a body");
+        let bodies = acquire(
+            &mut fetcher,
+            &packages,
+            &mut Watching::patient(),
+            |_, _, _, _| {},
+            |at, mirror| format!("{mirror}/{at}"),
+            |_, mut file, _| {
+                let mut body = String::new();
+                file.read_to_string(&mut body).unwrap();
+                match body.as_str() {
+                    "a body" => Ok(body),
+                    other => Err(other.to_string()),
+                }
+            },
+        )
+        .expect("both packages are acquired");
+        assert_eq!(bodies, ["a body", "a body"]);
+        assert_eq!(
+            fetcher.asked(),
+            ["http://first.example/1"],
+            "the entry the held directory has is the package, and is not fetched"
+        );
+        assert_eq!(fs::read(moved.join("absent")).unwrap(), b"a body");
+        assert!(!named.join("absent").exists(), "published by its path");
     }
 
     #[test]
