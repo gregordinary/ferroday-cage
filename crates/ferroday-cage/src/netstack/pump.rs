@@ -150,6 +150,13 @@ impl Stop {
         // which is the one way the write can fail.
         let _ = rustix::io::write(&self.0, &1u64.to_ne_bytes());
     }
+
+    /// A copy of the descriptor this writes to, such as a process forked
+    /// while it lives holds.
+    #[cfg(test)]
+    fn duplicate(&self) -> std::io::Result<OwnedFd> {
+        self.0.try_clone()
+    }
 }
 
 /// A published port as the pump serves it.

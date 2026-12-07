@@ -28,7 +28,7 @@ fn replying_peer(address: StdSocketAddr, replies: usize) -> (UdpSocket, u16) {
 #[test]
 fn a_stop_reaches_the_pump_while_a_copy_of_the_handles_end_lives() {
     let mut driven = Driven::start(NetStack::default().plan, Vec::new());
-    let copy = driven.stop.0.try_clone().expect("a duplicate");
+    let copy = driven.stop.duplicate().expect("a duplicate");
     driven.stop.send();
     let pump = driven.pump.take().expect("the pump runs");
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
