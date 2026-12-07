@@ -206,6 +206,12 @@ required-features = ["tarball"]
 name = "debian"
 required-features = ["debian"]
 
+# A bootstrap and layers over it, run against a hermetic archive whose dpkg is a
+# stand-in, as tests/fixtures/debian-runs records them.
+[[test]]
+name = "debian_runs"
+required-features = ["debian"]
+
 # The Alpine bootstrap tests reach a live mirror and run the closure's install
 # scripts in a cage, so every one of them is gated within the binary; the
 # hermetic tests sit beside the code, with the committed archive fixtures.

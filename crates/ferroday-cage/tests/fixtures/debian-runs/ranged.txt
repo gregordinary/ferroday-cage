@@ -1,0 +1,594 @@
+What a Debian bootstrap and a layer over it do, written by tests/debian_runs.rs.
+FERRODAY_CAGE_BLESS=1 rewrites it.
+
+The archive is hermetic and its dpkg a stand-in that records each wave. Each
+section is one call: what its observer was told, the stand-in's record of each
+wave (its arguments, the ids it ran as, what it found at each path a bootstrap
+prepares around its waves, and its environment), and the tree the call left.
+A package's file is named by the package rather than by its digest.
+
+== resolve
+-- told
+fetching https://archive.invalid/debian/dists/trixie/Release
+fetching https://archive.invalid/debian/dists/trixie/main/binary-amd64/Packages
+an index of 11 packages, 0 skipped
+resolving
+resolved trixie/amd64 from https://archive.invalid/debian: apt 1.0, base-files 1.0, base-passwd 1.0, busybox 1.0, coreutils 1.0, dpkg 1.0, libc6 1.0, mawk 1.0, perl-base 1.0
+
+== resolve, with the plan resolve answered
+-- told
+resolved trixie/amd64 from https://archive.invalid/debian: apt 1.0, base-files 1.0, base-passwd 1.0, busybox 1.0, coreutils 1.0, dpkg 1.0, libc6 1.0, mawk 1.0, perl-base 1.0
+
+== provision::ensure
+-- told
+fetching https://archive.invalid/debian/dists/trixie/Release
+fetching https://archive.invalid/debian/dists/trixie/main/binary-amd64/Packages
+an index of 11 packages, 0 skipped
+resolving
+resolved trixie/amd64 from https://archive.invalid/debian: apt 1.0, base-files 1.0, base-passwd 1.0, busybox 1.0, coreutils 1.0, dpkg 1.0, libc6 1.0, mawk 1.0, perl-base 1.0
+downloading 1 of 9: apt
+downloading 2 of 9: base-files
+downloading 3 of 9: base-passwd
+downloading 4 of 9: busybox
+downloading 5 of 9: coreutils
+downloading 6 of 9: dpkg
+downloading 7 of 9: libc6
+downloading 8 of 9: mawk
+downloading 9 of 9: perl-base
+fetching https://archive.invalid/debian/pool/apt_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/base-files_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/base-passwd_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/busybox_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/coreutils_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/dpkg_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/libc6_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/mawk_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/perl-base_1.0_amd64.deb
+extracting apt
+extracting base-files
+extracting base-passwd
+extracting busybox
+extracting coreutils
+extracting dpkg
+extracting libc6
+extracting mawk
+extracting perl-base
+Stdout: dpkg: --force-depends --install /fcage-debs/base-passwd.deb
+Stdout: dpkg: --force-depends --install /fcage-debs/base-files.deb
+Stdout: dpkg: --force-depends --install /fcage-debs/dpkg.deb
+Stdout: dpkg: --force-depends --install /fcage-debs/libc6.deb
+Stdout: dpkg: --force-depends --install /fcage-debs/perl-base.deb
+Stdout: dpkg: --force-depends --install /fcage-debs/mawk.deb
+Stdout: dpkg: --force-depends --unpack /fcage-debs/apt.deb /fcage-debs/base-files.deb /fcage-debs/base-passwd.deb /fcage-debs/busybox.deb /fcage-debs/coreutils.deb /fcage-debs/dpkg.deb /fcage-debs/libc6.deb /fcage-debs/mawk.deb /fcage-debs/perl-base.deb
+Stdout: dpkg: --configure --pending --force-configure-any --force-depends
+-- waves
+dpkg --force-depends --install /fcage-debs/base-passwd.deb
+  as 0:0
+  /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
+  /usr/bin/chown: #!/bin/sh|# the real chown|
+  /usr/bin/chown.fcage-real: absent
+  /usr/bin/chgrp: #!/bin/sh|# the real chgrp|
+  /usr/bin/chgrp.fcage-real: absent
+  /usr/sbin/start-stop-daemon: absent
+  /usr/sbin/start-stop-daemon.fcage-real: absent
+  /usr/bin/awk -> mawk
+  /var/lib/dpkg/statoverride: absent
+  /var/lib/dpkg/cmethopt: absent
+  /etc/shadow: absent
+  /etc/fake.conf: as shipped|
+  /etc/tool.conf: absent
+  env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
+dpkg --force-depends --install /fcage-debs/base-files.deb
+  as 0:0
+  /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
+  /usr/bin/chown: #!/bin/sh|# the real chown|
+  /usr/bin/chown.fcage-real: absent
+  /usr/bin/chgrp: #!/bin/sh|# the real chgrp|
+  /usr/bin/chgrp.fcage-real: absent
+  /usr/sbin/start-stop-daemon: absent
+  /usr/sbin/start-stop-daemon.fcage-real: absent
+  /usr/bin/awk -> mawk
+  /var/lib/dpkg/statoverride: absent
+  /var/lib/dpkg/cmethopt: absent
+  /etc/shadow: absent
+  /etc/fake.conf: as shipped|
+  /etc/tool.conf: absent
+  env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
+dpkg --force-depends --install /fcage-debs/dpkg.deb
+  as 0:0
+  /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
+  /usr/bin/chown: #!/bin/sh|# the real chown|
+  /usr/bin/chown.fcage-real: absent
+  /usr/bin/chgrp: #!/bin/sh|# the real chgrp|
+  /usr/bin/chgrp.fcage-real: absent
+  /usr/sbin/start-stop-daemon: absent
+  /usr/sbin/start-stop-daemon.fcage-real: absent
+  /usr/bin/awk -> mawk
+  /var/lib/dpkg/statoverride: absent
+  /var/lib/dpkg/cmethopt: absent
+  /etc/shadow: absent
+  /etc/fake.conf: as shipped|
+  /etc/tool.conf: absent
+  env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
+dpkg --force-depends --install /fcage-debs/libc6.deb
+  as 0:0
+  /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
+  /usr/bin/chown: #!/bin/sh|# the real chown|
+  /usr/bin/chown.fcage-real: absent
+  /usr/bin/chgrp: #!/bin/sh|# the real chgrp|
+  /usr/bin/chgrp.fcage-real: absent
+  /usr/sbin/start-stop-daemon: absent
+  /usr/sbin/start-stop-daemon.fcage-real: absent
+  /usr/bin/awk -> mawk
+  /var/lib/dpkg/statoverride: absent
+  /var/lib/dpkg/cmethopt: absent
+  /etc/shadow: absent
+  /etc/fake.conf: as shipped|
+  /etc/tool.conf: absent
+  env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
+dpkg --force-depends --install /fcage-debs/perl-base.deb
+  as 0:0
+  /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
+  /usr/bin/chown: #!/bin/sh|# the real chown|
+  /usr/bin/chown.fcage-real: absent
+  /usr/bin/chgrp: #!/bin/sh|# the real chgrp|
+  /usr/bin/chgrp.fcage-real: absent
+  /usr/sbin/start-stop-daemon: absent
+  /usr/sbin/start-stop-daemon.fcage-real: absent
+  /usr/bin/awk -> mawk
+  /var/lib/dpkg/statoverride: absent
+  /var/lib/dpkg/cmethopt: absent
+  /etc/shadow: absent
+  /etc/fake.conf: as shipped|
+  /etc/tool.conf: absent
+  env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
+dpkg --force-depends --install /fcage-debs/mawk.deb
+  as 0:0
+  /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
+  /usr/bin/chown: #!/bin/sh|# the real chown|
+  /usr/bin/chown.fcage-real: absent
+  /usr/bin/chgrp: #!/bin/sh|# the real chgrp|
+  /usr/bin/chgrp.fcage-real: absent
+  /usr/sbin/start-stop-daemon: absent
+  /usr/sbin/start-stop-daemon.fcage-real: absent
+  /usr/bin/awk: absent
+  /var/lib/dpkg/statoverride: absent
+  /var/lib/dpkg/cmethopt: absent
+  /etc/shadow: absent
+  /etc/fake.conf: as shipped|
+  /etc/tool.conf: absent
+  env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
+dpkg --force-depends --unpack /fcage-debs/apt.deb /fcage-debs/base-files.deb /fcage-debs/base-passwd.deb /fcage-debs/busybox.deb /fcage-debs/coreutils.deb /fcage-debs/dpkg.deb /fcage-debs/libc6.deb /fcage-debs/mawk.deb /fcage-debs/perl-base.deb
+  as 0:0
+  /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
+  /usr/bin/chown: #!/bin/sh|# the real chown|
+  /usr/bin/chown.fcage-real: absent
+  /usr/bin/chgrp: #!/bin/sh|# the real chgrp|
+  /usr/bin/chgrp.fcage-real: absent
+  /usr/sbin/start-stop-daemon: absent
+  /usr/sbin/start-stop-daemon.fcage-real: absent
+  /usr/bin/awk: absent
+  /var/lib/dpkg/statoverride: absent
+  /var/lib/dpkg/cmethopt: apt apt|
+  /etc/shadow: absent
+  /etc/fake.conf: as shipped|
+  /etc/tool.conf: absent
+  env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
+dpkg --configure --pending --force-configure-any --force-depends
+  as 0:0
+  /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
+  /usr/bin/chown: #!/bin/sh|# the real chown|
+  /usr/bin/chown.fcage-real: absent
+  /usr/bin/chgrp: #!/bin/sh|# the real chgrp|
+  /usr/bin/chgrp.fcage-real: absent
+  /usr/sbin/start-stop-daemon: #!/bin/sh|echo|echo "Warning: Fake start-stop-daemon called, doing nothing"|
+  /usr/sbin/start-stop-daemon.fcage-real: absent
+  /usr/bin/awk: absent
+  /var/lib/dpkg/statoverride: absent
+  /var/lib/dpkg/cmethopt: apt apt|
+  /etc/shadow: absent
+  /etc/fake.conf: from the overlay|
+  /etc/tool.conf: from the overlay|
+  env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
+-- tree
+/ directory 755
+/bin -> usr/bin
+/dev directory 755
+/etc directory 755
+/etc/apt directory 755
+/etc/apt/sources.list 644 "deb [trusted=yes] https://archive.invalid/debian trixie main\n"
+/etc/fake.conf 644 "from the overlay\n"
+/etc/machine-id 644 ""
+/etc/passwd 644 "root:x:0:0:root:/root:/bin/sh\n"
+/etc/shadow 644 "first:!::0:99999:7:::\n"
+/etc/tool.conf 644 "from the overlay\n"
+/lib -> usr/lib
+/lib32 -> usr/lib32
+/lib64 -> usr/lib64
+/libx32 -> usr/libx32
+/proc directory 755
+/sbin -> usr/sbin
+/tmp directory 1777
+/usr directory 755
+/usr/bin directory 755
+/usr/bin/busybox 755 binary
+/usr/bin/chgrp 755 text
+    | #!/bin/sh
+    | # the real chgrp
+/usr/bin/chown 755 text
+    | #!/bin/sh
+    | # the real chown
+/usr/bin/dpkg 755 the stand-in
+/usr/bin/helper 2755 "helper\n"
+/usr/bin/mawk 755 text
+    | #!/bin/sh
+    | # mawk
+/usr/bin/sh -> busybox
+/usr/lib directory 755
+/usr/lib/ld-musl-x86_64.so.1 755 binary
+/usr/lib/libc.musl-x86_64.so.1 -> ld-musl-x86_64.so.1
+/usr/lib32 directory 755
+/usr/lib64 directory 755
+/usr/libx32 directory 755
+/usr/sbin directory 755
+/usr/share directory 755
+/usr/share/fake-dpkg directory 755
+/usr/share/fake-dpkg/apt 644 ""
+/usr/share/fake-dpkg/base-files 644 ""
+/usr/share/fake-dpkg/base-passwd 644 ""
+/usr/share/fake-dpkg/busybox 644 ""
+/usr/share/fake-dpkg/coreutils 644 ""
+/usr/share/fake-dpkg/dpkg 644 ""
+/usr/share/fake-dpkg/libc6 644 ""
+/usr/share/fake-dpkg/mawk 644 ""
+/usr/share/fake-dpkg/perl-base 644 ""
+/var directory 755
+/var/cache directory 755
+/var/cache/ldconfig directory 755
+/var/lib directory 755
+/var/lib/dbus directory 755
+/var/lib/dpkg directory 755
+/var/lib/dpkg/available 644 ""
+/var/lib/dpkg/cmethopt 644 "apt apt\n"
+/var/lib/dpkg/info directory 755
+/var/lib/dpkg/status 644 text
+    | Package: apt
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: base-files
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: base-passwd
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: busybox
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: coreutils
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: dpkg
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: libc6
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: mawk
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: perl-base
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+/var/lib/dpkg/updates directory 755
+/var/log directory 755
+-- beside it
+["overlay", "repo", "rootfs", "rootfs.lock"]
+
+== provision::ensure, extract-only
+-- told
+fetching https://archive.invalid/debian/dists/trixie/Release
+fetching https://archive.invalid/debian/dists/trixie/main/binary-amd64/Packages
+an index of 11 packages, 0 skipped
+resolving
+resolved trixie/amd64 from https://archive.invalid/debian: apt 1.0, base-files 1.0, base-passwd 1.0, busybox 1.0, coreutils 1.0, dpkg 1.0, libc6 1.0, mawk 1.0, perl-base 1.0
+downloading 1 of 9: apt
+downloading 2 of 9: base-files
+downloading 3 of 9: base-passwd
+downloading 4 of 9: busybox
+downloading 5 of 9: coreutils
+downloading 6 of 9: dpkg
+downloading 7 of 9: libc6
+downloading 8 of 9: mawk
+downloading 9 of 9: perl-base
+fetching https://archive.invalid/debian/pool/apt_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/base-files_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/base-passwd_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/busybox_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/coreutils_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/dpkg_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/libc6_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/mawk_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/perl-base_1.0_amd64.deb
+extracting apt
+extracting base-files
+extracting base-passwd
+extracting busybox
+extracting coreutils
+extracting dpkg
+extracting libc6
+extracting mawk
+extracting perl-base
+-- waves: nothing
+-- tree
+/ directory 755
+/bin -> usr/bin
+/etc directory 755
+/etc/fake.conf 644 "as shipped\n"
+/etc/passwd 644 "root:x:0:0:root:/root:/bin/sh\n"
+/lib -> usr/lib
+/lib32 -> usr/lib32
+/lib64 -> usr/lib64
+/libx32 -> usr/libx32
+/sbin -> usr/sbin
+/usr directory 755
+/usr/bin directory 755
+/usr/bin/busybox 755 binary
+/usr/bin/chgrp 755 text
+    | #!/bin/sh
+    | # the real chgrp
+/usr/bin/chown 755 text
+    | #!/bin/sh
+    | # the real chown
+/usr/bin/dpkg 755 the stand-in
+/usr/bin/helper 2755 "helper\n"
+/usr/bin/mawk 755 text
+    | #!/bin/sh
+    | # mawk
+/usr/bin/sh -> busybox
+/usr/lib directory 755
+/usr/lib/ld-musl-x86_64.so.1 755 binary
+/usr/lib/libc.musl-x86_64.so.1 -> ld-musl-x86_64.so.1
+/usr/lib32 directory 755
+/usr/lib64 directory 755
+/usr/libx32 directory 755
+/usr/sbin directory 755
+/usr/share directory 755
+/usr/share/fake-dpkg directory 755
+/usr/share/fake-dpkg/apt 644 ""
+/usr/share/fake-dpkg/base-files 644 ""
+/usr/share/fake-dpkg/base-passwd 644 ""
+/usr/share/fake-dpkg/busybox 644 ""
+/usr/share/fake-dpkg/coreutils 644 ""
+/usr/share/fake-dpkg/dpkg 644 ""
+/usr/share/fake-dpkg/libc6 644 ""
+/usr/share/fake-dpkg/mawk 644 ""
+/usr/share/fake-dpkg/perl-base 644 ""
+/var directory 755
+/var/lib directory 755
+/var/lib/dpkg directory 755
+/var/lib/dpkg/available 644 ""
+/var/lib/dpkg/info directory 755
+/var/lib/dpkg/status 644 ""
+/var/lib/dpkg/updates directory 755
+
+== provision::ensure, with the plan resolve answered
+-- told
+resolved trixie/amd64 from https://archive.invalid/debian: apt 1.0, base-files 1.0, base-passwd 1.0, busybox 1.0, coreutils 1.0, dpkg 1.0, libc6 1.0, mawk 1.0, perl-base 1.0
+downloading 1 of 9: apt
+downloading 2 of 9: base-files
+downloading 3 of 9: base-passwd
+downloading 4 of 9: busybox
+downloading 5 of 9: coreutils
+downloading 6 of 9: dpkg
+downloading 7 of 9: libc6
+downloading 8 of 9: mawk
+downloading 9 of 9: perl-base
+fetching https://archive.invalid/debian/pool/apt_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/base-files_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/base-passwd_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/busybox_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/coreutils_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/dpkg_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/libc6_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/mawk_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/perl-base_1.0_amd64.deb
+extracting apt
+extracting base-files
+extracting base-passwd
+extracting busybox
+extracting coreutils
+extracting dpkg
+extracting libc6
+extracting mawk
+extracting perl-base
+Stdout: dpkg: --force-depends --install /fcage-debs/base-passwd.deb
+Stdout: dpkg: --force-depends --install /fcage-debs/base-files.deb
+Stdout: dpkg: --force-depends --install /fcage-debs/dpkg.deb
+Stdout: dpkg: --force-depends --install /fcage-debs/libc6.deb
+Stdout: dpkg: --force-depends --install /fcage-debs/perl-base.deb
+Stdout: dpkg: --force-depends --install /fcage-debs/mawk.deb
+Stdout: dpkg: --force-depends --unpack /fcage-debs/apt.deb /fcage-debs/base-files.deb /fcage-debs/base-passwd.deb /fcage-debs/busybox.deb /fcage-debs/coreutils.deb /fcage-debs/dpkg.deb /fcage-debs/libc6.deb /fcage-debs/mawk.deb /fcage-debs/perl-base.deb
+Stdout: dpkg: --configure --pending --force-configure-any --force-depends
+-- waves
+the same as provision::ensure's
+-- tree
+the same as provision::ensure's
+
+== resolve_layer
+-- told
+fetching https://archive.invalid/debian/dists/trixie/Release
+fetching https://archive.invalid/debian/dists/trixie/main/binary-amd64/Packages
+an index of 11 packages, 0 skipped
+resolving
+resolved trixie/amd64 from https://archive.invalid/debian: daemon 1.0, tool 1.0
+
+== resolve_layer, with the plan resolve_layer answered
+-- told
+resolved trixie/amd64 from https://archive.invalid/debian: daemon 1.0, tool 1.0
+
+== stage_layer
+-- told
+fetching https://archive.invalid/debian/dists/trixie/Release
+fetching https://archive.invalid/debian/dists/trixie/main/binary-amd64/Packages
+an index of 11 packages, 0 skipped
+resolving
+resolved trixie/amd64 from https://archive.invalid/debian: daemon 1.0, tool 1.0
+downloading 1 of 2: daemon
+downloading 2 of 2: tool
+fetching https://archive.invalid/debian/pool/daemon_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/tool_1.0_amd64.deb
+extracting daemon
+extracting tool
+Stdout: dpkg: --force-depends --unpack /fcage-debs/daemon.deb /fcage-debs/tool.deb
+Stdout: dpkg: --configure --pending --force-configure-any --force-depends
+-- waves
+dpkg --force-depends --unpack /fcage-debs/daemon.deb /fcage-debs/tool.deb
+  as 0:0
+  /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
+  /usr/bin/chown: #!/bin/sh|# the real chown|
+  /usr/bin/chown.fcage-real: absent
+  /usr/bin/chgrp: #!/bin/sh|# the real chgrp|
+  /usr/bin/chgrp.fcage-real: absent
+  /usr/sbin/start-stop-daemon: #!/bin/sh|# the real start-stop-daemon|
+  /usr/sbin/start-stop-daemon.fcage-real: absent
+  /usr/bin/awk: absent
+  /var/lib/dpkg/statoverride: absent
+  /var/lib/dpkg/cmethopt: apt apt|
+  /etc/shadow: first:!::0:99999:7:::|
+  /etc/fake.conf: from the overlay|
+  /etc/tool.conf: from the overlay|
+  env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
+dpkg --configure --pending --force-configure-any --force-depends
+  as 0:0
+  /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
+  /usr/bin/chown: #!/bin/sh|# the real chown|
+  /usr/bin/chown.fcage-real: absent
+  /usr/bin/chgrp: #!/bin/sh|# the real chgrp|
+  /usr/bin/chgrp.fcage-real: absent
+  /usr/sbin/start-stop-daemon: #!/bin/sh|echo|echo "Warning: Fake start-stop-daemon called, doing nothing"|
+  /usr/sbin/start-stop-daemon.fcage-real: #!/bin/sh|# the real start-stop-daemon|
+  /usr/bin/awk: absent
+  /var/lib/dpkg/statoverride: absent
+  /var/lib/dpkg/cmethopt: apt apt|
+  /etc/shadow: first:!::0:99999:7:::|
+  /etc/fake.conf: from the overlay|
+  /etc/tool.conf: from the overlay|
+  env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
+-- upper
+/ directory 755
+/etc directory 755
+/etc/fake.conf 644 "from the overlay\n"
+/etc/machine-id 644 ""
+/etc/shadow 644 text
+    | first:!::0:99999:7:::
+    | second:!::0:99999:7:::
+/etc/tool.conf 644 "from the overlay\n"
+/usr directory 755
+/usr/bin directory 755
+/usr/bin/tool 755 text
+    | #!/bin/sh
+    | # tool
+/usr/lib directory 755
+/usr/lib/tool directory 755
+/usr/lib/tool/state 640 "state\n"
+/usr/sbin directory 755
+/usr/sbin/start-stop-daemon 755 text
+    | #!/bin/sh
+    | # the real start-stop-daemon
+/usr/share directory 755
+/usr/share/fake-dpkg directory 755
+/usr/share/fake-dpkg/daemon 644 ""
+/usr/share/fake-dpkg/tool 644 ""
+/var directory 755
+/var/cache directory 755
+/var/cache/ldconfig directory 755
+/var/lib directory 755
+/var/lib/dbus directory 755
+/var/lib/dpkg directory 755
+/var/lib/dpkg/status 644 text
+    | Package: apt
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: base-files
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: base-passwd
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: busybox
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: coreutils
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: daemon
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: dpkg
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: libc6
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: mawk
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: perl-base
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+    | Package: tool
+    | Status: install ok installed
+    | Version: 1.0
+    | 
+/var/log directory 755
+-- beside it
+[".upper.work", "overlay", "repo", "rootfs", "rootfs.lock", "upper"]
+
+== stage_layer, with the plan resolve_layer answered
+-- told
+resolved trixie/amd64 from https://archive.invalid/debian: daemon 1.0, tool 1.0
+downloading 1 of 2: daemon
+downloading 2 of 2: tool
+fetching https://archive.invalid/debian/pool/daemon_1.0_amd64.deb
+fetching https://archive.invalid/debian/pool/tool_1.0_amd64.deb
+extracting daemon
+extracting tool
+Stdout: dpkg: --force-depends --unpack /fcage-debs/daemon.deb /fcage-debs/tool.deb
+Stdout: dpkg: --configure --pending --force-configure-any --force-depends
+-- waves
+the same as stage_layer's
+-- upper
+the same as stage_layer's
+
+== stage_layer, of a package the base already carries
+-- told
+fetching https://archive.invalid/debian/dists/trixie/Release
+fetching https://archive.invalid/debian/dists/trixie/main/binary-amd64/Packages
+an index of 11 packages, 0 skipped
+resolving
+resolved trixie/amd64 from https://archive.invalid/debian: 
+-- waves: nothing
+-- upper
+/ directory 755
+/etc directory 755
+/etc/fake.conf 644 "from the overlay\n"
+/etc/tool.conf 644 "from the overlay\n"

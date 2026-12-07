@@ -299,6 +299,15 @@ Two further gates matter when the public API moves:
   `FERRODAY_CAGE_BLESS=1 cargo test -p ferroday-cage-cli every_flag_is_answered`
   rewrites it; read the diff before committing it.
 
+- **What a Debian bootstrap does.** `crates/ferroday-cage/tests/fixtures/debian-runs/`
+  records a whole-root bootstrap and the layers staged over it, run against a
+  hermetic archive whose `dpkg` is a stand-in: what the observer is told, each
+  dpkg wave's arguments and what it finds set up around it, and the tree each
+  call leaves, under the single-identity map (`single.txt`) and a range map
+  (`ranged.txt`). A change to a step around the waves arrives as a diff of
+  them. `FERRODAY_CAGE_BLESS=1 cargo test -p ferroday-cage --all-features --test
+  debian_runs` rewrites them; read the diff before committing it.
+
 - **The provisioning seam.** The three layers and the archive machinery only
   they use are the userland side of `provision`. It could one day be a crate of
   its own, and `tools/check-seam.py` keeps that decision cheap. It records each
