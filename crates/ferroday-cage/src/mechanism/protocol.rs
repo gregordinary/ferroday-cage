@@ -16,14 +16,18 @@
 //! Every multi-byte field is little-endian, and every record is shorter than
 //! `PIPE_BUF`, so the one write that carries it is atomic.
 
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+mod child;
+
+pub(crate) use child::encode_status;
+pub(super) use child::{report, report_created, report_held};
+
+use std::os::fd::{AsFd, OwnedFd};
 use std::time::Duration;
 
-use rustix::fs;
 use rustix::io::Errno;
 
 use super::diagnose::wait_syscall_error;
-use super::{frame, sys};
+use super::frame;
 use crate::error::{Error, SetupStep};
 use crate::status::{ExitStatus, ResourceUsage};
 
@@ -50,28 +54,6 @@ pub(crate) const STATUS_DUMPED: u32 = 3;
 ///
 /// Short of `PIPE_BUF`, so the one write that carries it is atomic.
 pub(crate) const STATUS_RECORD_LEN: usize = 36;
-
-/// Encodes the status record [`STATUS_RECORD_LEN`] lays out.
-///
-/// Copies and integer arithmetic only, since the supervisor calls it after a
-/// fork.
-pub(crate) fn encode_status(
-    kind: u32,
-    value: i32,
-    usage: Option<&sys::Rusage>,
-) -> [u8; STATUS_RECORD_LEN] {
-    let mut record = [0u8; STATUS_RECORD_LEN];
-    record[0..4].copy_from_slice(&kind.to_le_bytes());
-    record[4..8].copy_from_slice(&value.to_le_bytes());
-    if let Some(usage) = usage {
-        let rss = u64::try_from(usage.maxrss).unwrap_or(0);
-        record[8..12].copy_from_slice(&1u32.to_le_bytes());
-        record[12..20].copy_from_slice(&usage.utime.micros().to_le_bytes());
-        record[20..28].copy_from_slice(&usage.stime.micros().to_le_bytes());
-        record[28..36].copy_from_slice(&rss.to_le_bytes());
-    }
-    record
-}
 
 /// Decodes the status record [`encode_status`] writes, into the command's exit
 /// status and, where the supervisor could read it, what the command used.
@@ -124,36 +106,6 @@ pub(super) const REPORT_CREATED_LEN: usize = 16;
 /// The length of a failure record: the step's wire value as the tag, the
 /// errno, and the detail index.
 pub(super) const REPORT_FAILURE_LEN: usize = 12;
-
-/// Writes the failure record: the step discriminant, the errno, and the detail
-/// index, all little-endian. Smaller than `PIPE_BUF`, the write is atomic. If it
-/// fails the caller is gone and there is no one to report to.
-pub(super) fn report(fd: BorrowedFd<'_>, step: SetupStep, errno: Errno, detail: u32) {
-    let mut record = [0u8; REPORT_FAILURE_LEN];
-    record[0..4].copy_from_slice(&(step as u32).to_le_bytes());
-    record[4..8].copy_from_slice(&errno.raw_os_error().to_le_bytes());
-    record[8..12].copy_from_slice(&detail.to_le_bytes());
-    let _ = rustix::io::write(fd, &record);
-}
-
-/// Writes the created-target record for the `op`th mount op's file: the tag,
-/// the op index, and the file's inode number, all little-endian. Smaller than
-/// `PIPE_BUF`, the write is atomic. If it fails the caller is gone, and the file
-/// stays in the root for want of anyone to remove it.
-pub(super) fn report_created(fd: BorrowedFd<'_>, op: usize, file: &fs::Stat) {
-    let mut record = [0u8; REPORT_CREATED_LEN];
-    record[0..4].copy_from_slice(&REPORT_CREATED.to_le_bytes());
-    record[4..8].copy_from_slice(&u32::try_from(op).unwrap_or(u32::MAX).to_le_bytes());
-    record[8..16].copy_from_slice(&file.st_ino.to_le_bytes());
-    let _ = rustix::io::write(fd, &record);
-}
-
-/// Writes the held record: the command is at its gate, with every setup step
-/// behind it. If the write fails the caller is gone, and the gate's read reports
-/// that next.
-pub(super) fn report_held(fd: BorrowedFd<'_>) {
-    let _ = rustix::io::write(fd, &REPORT_HELD.to_le_bytes());
-}
 
 /// A file-bind target the setup created in the root, as it reported it.
 ///
@@ -310,6 +262,7 @@ pub(super) const MAP_GO_BYTE: u8 = b'M';
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mechanism::sys;
 
     /// Builds a status record carrying no usage.
     fn record(kind: u32, value: i32) -> [u8; STATUS_RECORD_LEN] {
