@@ -4,7 +4,12 @@
 //! from inside it, so these tests need a host that can create unprivileged user
 //! namespaces; they skip explicitly where it cannot, as the sandbox tests do.
 //! The subordinate round-trip additionally needs a range-map delegate and skips
-//! without one.
+//! without one. The copy into a root under an identity map, export's reverse,
+//! is `copy_in`'s, and the helpers both use stay here.
+
+#[path = "../common/mod.rs"]
+mod common;
+mod copy_in;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -12,10 +17,6 @@ use std::path::Path;
 use common::xattr;
 use ferroday_cage::IdentityMap;
 use ferroday_cage::provision;
-mod copy_in;
-
-#[path = "../common/mod.rs"]
-mod common;
 
 /// A scratch tree for one test, removed through `provision::remove` when it
 /// drops: these trees hold subordinate-owned entries the calling user cannot
