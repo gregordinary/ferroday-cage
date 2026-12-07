@@ -1,3 +1,4 @@
+use super::refusal::Conflict;
 use super::*;
 use crate::provision::gentoo::plan::Plan;
 use crate::provision::gentoo::{atom, index};
