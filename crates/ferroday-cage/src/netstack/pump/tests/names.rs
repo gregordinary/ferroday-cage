@@ -276,6 +276,129 @@ fn a_guest_that_ends_its_connection_within_a_query_is_closed_at_once() {
     }
 }
 
+/// `query` as a connection carries it, behind the two bytes that state its
+/// length.
+fn framed(query: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(query.len()).expect("a query a prefix can state");
+    [&length.to_be_bytes()[..], query].concat()
+}
+
+/// A resolver that takes a connection and never answers on it, with its
+/// address: a query relayed to it stays in flight.
+fn silent_upstream() -> (TcpListener, StdSocketAddr) {
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let address = silent.local_addr().expect("an address");
+    (silent, address)
+}
+
+#[test]
+fn a_query_on_a_connection_is_taken_once_all_of_it_has_arrived() {
+    let query = dns::query(0x0808, "whole.example", 1);
+    let framed = framed(&query);
+    // Cut within the length, after it, and within the query.
+    for cut in [1, 2, 2 + query.len() / 2, framed.len() - 1] {
+        let (_silent, upstream) = silent_upstream();
+        let (tap, guest) = tap_pair();
+        let (mut engine, reports) = naming_engine(tap, NetStack::default().plan, upstream);
+        let next = guest_connects_to_the_nameserver(&mut engine, &guest);
+        let (first, rest) = framed.split_at(cut);
+        guest_tells_the_nameserver(&mut engine, TcpControl::Psh, GUEST_ISN + 1, next, first);
+        engine.service();
+        engine.poll_interface();
+        assert_eq!(reported(&reports), [], "taken {cut} bytes in");
+        assert!(
+            !sent_to_guest(&guest).iter().any(|segment| segment.rst),
+            "reset {cut} bytes in"
+        );
+
+        let seq = GUEST_ISN + 1 + u32::try_from(cut).unwrap();
+        guest_tells_the_nameserver(&mut engine, TcpControl::Psh, seq, next, rest);
+        engine.service();
+        assert_eq!(
+            reported(&reports),
+            [NetStackReport::relayed(
+                from_guest(30_000),
+                "whole.example",
+                1,
+                FlowAdmission::Default
+            )],
+            "cut at {cut}"
+        );
+    }
+}
+
+#[test]
+fn queries_that_arrive_together_are_each_taken_and_what_follows_them_waits() {
+    let (_silent, upstream) = silent_upstream();
+    let (tap, guest) = tap_pair();
+    let (mut engine, reports) = naming_engine(tap, NetStack::default().plan, upstream);
+    let next = guest_connects_to_the_nameserver(&mut engine, &guest);
+    let third = framed(&dns::query(3, "third.example", 1));
+    let sent = [
+        framed(&dns::query(1, "first.example", 1)),
+        framed(&dns::query(2, "second.example", 28)),
+        third[..third.len() - 1].to_vec(),
+    ]
+    .concat();
+    guest_tells_the_nameserver(&mut engine, TcpControl::Psh, GUEST_ISN + 1, next, &sent);
+    engine.service();
+    let relayed = |name, record_type| {
+        NetStackReport::relayed(
+            from_guest(30_000),
+            name,
+            record_type,
+            FlowAdmission::Default,
+        )
+    };
+    assert_eq!(
+        reported(&reports),
+        [relayed("first.example", 1), relayed("second.example", 28)]
+    );
+
+    // The third's last byte, and it is taken as the two before it were.
+    let seq = GUEST_ISN + 1 + u32::try_from(sent.len()).unwrap();
+    let last = &third[third.len() - 1..];
+    guest_tells_the_nameserver(&mut engine, TcpControl::Psh, seq, next, last);
+    engine.service();
+    assert_eq!(reported(&reports), [relayed("third.example", 1)]);
+}
+
+#[test]
+fn a_length_no_query_has_resets_the_connection() {
+    let longest = u16::try_from(crate::netstack::dns::MAX_QUERY).expect("a length a prefix states");
+    // (the length a connection opens with, whether the nameserver resets it)
+    for (length, refused) in [
+        (0, true),
+        (1, false),
+        (longest, false),
+        (longest + 1, true),
+        (u16::MAX, true),
+    ] {
+        let (_silent, upstream) = silent_upstream();
+        let (tap, guest) = tap_pair();
+        let (mut engine, reports) = naming_engine(tap, NetStack::default().plan, upstream);
+        let next = guest_connects_to_the_nameserver(&mut engine, &guest);
+        let prefix = length.to_be_bytes();
+        guest_tells_the_nameserver(&mut engine, TcpControl::Psh, GUEST_ISN + 1, next, &prefix);
+        engine.service();
+        engine.poll_interface();
+        let sent = sent_to_guest(&guest);
+        assert_eq!(
+            sent.iter().any(|segment| segment.rst),
+            refused,
+            "a length of {length}: {sent:?}"
+        );
+        engine.reap(std::time::Instant::now());
+        let open = if refused {
+            vec![]
+        } else {
+            vec![from_guest(30_000)]
+        };
+        assert_eq!(sessions(&engine), open, "a length of {length}");
+        assert_eq!(reported(&reports), [], "a length of {length}");
+    }
+}
+
 /// An upstream for the nameserver that takes datagrams and connections on one
 /// address, with the address.
 fn upstream_both() -> (UdpSocket, TcpListener, StdSocketAddr) {
@@ -328,10 +451,6 @@ fn an_exchange_is_served_where_the_poll_reported_it() {
             .1
     };
     let first = ask(&mut engine, &queries[0]);
-    let framed = |message: &[u8]| {
-        let length = u8::try_from(message.len()).expect("a short message");
-        [&[0, length][..], message].concat()
-    };
     let query = framed(&queries[1]);
     guest_tells_the_nameserver(&mut engine, TcpControl::Psh, GUEST_ISN + 1, next, &query);
     assert_arrived(&streams);
@@ -415,8 +534,7 @@ fn a_query_given_up_is_answered_on_the_pass_that_gives_it_up() {
     let (mut engine, reports) = naming_engine(tap, NetStack::default().plan, upstream);
     let next = guest_connects_to_the_nameserver(&mut engine, &guest);
     let query = dns::query(0x0707, "slow.example", 1);
-    let length = u8::try_from(query.len()).expect("a short query");
-    let framed = [&[0, length][..], &query].concat();
+    let framed = framed(&query);
     guest_tells_the_nameserver(&mut engine, TcpControl::Psh, GUEST_ISN + 1, next, &framed);
     engine.service();
     engine.poll_interface();
