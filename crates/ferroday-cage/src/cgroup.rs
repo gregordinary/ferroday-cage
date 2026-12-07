@@ -135,9 +135,7 @@ impl std::str::FromStr for CgroupLimit {
             .ok_or_else(|| error(CgroupLimitParse::Shape))?;
         let value = value.trim();
         let number = |text: &str| {
-            text.trim()
-                .parse::<u64>()
-                .map_err(|_| error(CgroupLimitParse::Value))
+            crate::number::digits::<u64>(text.trim()).ok_or_else(|| error(CgroupLimitParse::Value))
         };
         Ok(match name.trim() {
             "memory-max" => CgroupLimit::MemoryMax(number(value)?),
@@ -147,9 +145,9 @@ impl std::str::FromStr for CgroupLimit {
                 let (quota, period) = value.split_once(':').unwrap_or((value, DEFAULT_PERIOD));
                 CgroupLimit::cpu_max(number(quota)?, number(period)?)
             }
-            "cpu-weight" => {
-                CgroupLimit::CpuWeight(value.parse().map_err(|_| error(CgroupLimitParse::Value))?)
-            }
+            "cpu-weight" => CgroupLimit::CpuWeight(
+                crate::number::digits(value).ok_or_else(|| error(CgroupLimitParse::Value))?,
+            ),
             _ => return Err(error(CgroupLimitParse::Name)),
         })
     }
@@ -1482,6 +1480,10 @@ mod tests {
             ("pids-max=many", "not a value"),
             ("cpu-max=1:", "not a value"),
             ("cpu-weight=70000", "not a value"),
+            ("pids-max=+64", "not a value"),
+            ("cpu-max=+50000", "not a value"),
+            ("cpu-max=50000:+100000", "not a value"),
+            ("cpu-weight=+200", "not a value"),
         ] {
             let error = parsed(text).expect_err(text);
             assert_eq!(error.text(), text);

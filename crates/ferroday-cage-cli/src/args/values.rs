@@ -807,13 +807,17 @@ mod tests {
 
     #[test]
     fn rlimit_reads_a_name_trimmed_and_a_value_as_an_integer() {
-        let (resource, soft, hard) = parse_rlimit(" processes =+5").unwrap();
+        let (resource, soft, hard) = parse_rlimit(" processes =5").unwrap();
         assert_eq!(resource, Resource::Processes);
         assert_eq!((soft, hard), (Limit::of(5), Limit::of(5)));
         let refused = |spec: &str| parse_rlimit(spec).unwrap_err();
         assert_eq!(
             refused("processes"),
             "--rlimit expects RESOURCE=SOFT[:HARD], not \"processes\""
+        );
+        assert_eq!(
+            refused("processes=+5"),
+            "--rlimit: \"+5\" is not a limit value or 'unlimited'"
         );
         assert_eq!(
             refused("processes= 64"),

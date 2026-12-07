@@ -1040,6 +1040,11 @@ consumer upgrading can skip it.
   cannot listen on, where only the text carried it. `--serve` names what it
   was doing when reading the status of the socket's directory or of the socket,
   or creating the socket, fails (`ferroday-cage-cli`).
+- **Breaking.** A leading `+` is refused in a number the library's grammars
+  define: a `DestinationRule`'s ports and prefix length, a `CgroupLimit`'s
+  value, a seccomp errno given as a number (`SeccompRules::errno`, and a
+  profile's `errno` entries), a `PresentedIdentity`'s `UID:GID`, and a
+  `Limit`'s amount. Each read `+443` as `443`. A `-` is refused as before.
 
 ### Fixed
 

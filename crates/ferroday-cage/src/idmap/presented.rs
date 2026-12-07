@@ -114,8 +114,8 @@ impl std::str::FromStr for PresentedIdentity {
         };
         let (uid, gid) = s.split_once(':').ok_or_else(error)?;
         Ok(PresentedIdentity::Ids {
-            uid: uid.parse().map_err(|_| error())?,
-            gid: gid.parse().map_err(|_| error())?,
+            uid: crate::number::digits(uid).ok_or_else(error)?,
+            gid: crate::number::digits(gid).ok_or_else(error)?,
         })
     }
 }
@@ -182,6 +182,8 @@ mod tests {
             ":1000",
             "1000:100:10",
             "-1:0",
+            "+1000:100",
+            "1000:+100",
             "a:b",
         ] {
             let err = text.parse::<PresentedIdentity>().unwrap_err();

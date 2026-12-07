@@ -131,8 +131,8 @@ impl fmt::Display for Limit {
 impl FromStr for Limit {
     type Err = ParseLimitError;
 
-    /// Reads a limit as a command line gives one: an amount, as `u64`'s own
-    /// [`FromStr`] reads it, or the word `unlimited`.
+    /// Reads a limit as a command line gives one: an amount in ASCII digits,
+    /// or the word `unlimited`.
     ///
     /// A profile reads only the word from a string, since it gives an amount
     /// as an integer. An amount of `u64::MAX` is the kernel's infinity, and
@@ -141,9 +141,9 @@ impl FromStr for Limit {
         if text == UNLIMITED_NAME {
             return Ok(Limit::UNLIMITED);
         }
-        text.parse::<u64>()
+        crate::number::digits::<u64>(text)
             .map(Limit::of)
-            .map_err(|_| ParseLimitError {
+            .ok_or_else(|| ParseLimitError {
                 text: text.to_string(),
             })
     }
@@ -551,10 +551,9 @@ mod tests {
     #[test]
     fn a_limit_reads_an_amount_or_the_word() {
         assert_eq!("64".parse(), Ok(Limit::of(64)));
-        assert_eq!("+5".parse(), Ok(Limit::of(5)));
         assert_eq!("unlimited".parse(), Ok(Limit::UNLIMITED));
         assert_eq!(u64::MAX.to_string().parse(), Ok(Limit::UNLIMITED));
-        for text in ["UNLIMITED", " 64", "-1", "", "18446744073709551616"] {
+        for text in ["UNLIMITED", " 64", "-1", "+5", "", "18446744073709551616"] {
             let refused = text.parse::<Limit>().unwrap_err();
             assert_eq!(refused.text(), text);
         }

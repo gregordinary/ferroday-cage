@@ -714,13 +714,14 @@ impl SeccompRules {
     /// assert_eq!(SeccompRules::errno("ENOSYS"), Some(libc::ENOSYS as u16));
     /// assert_eq!(SeccompRules::errno("enosys"), Some(libc::ENOSYS as u16));
     /// assert_eq!(SeccompRules::errno("38"), Some(38));
+    /// assert_eq!(SeccompRules::errno("+38"), None);
     /// assert_eq!(SeccompRules::errno("0"), None);
     /// assert_eq!(SeccompRules::errno("4096"), None);
     /// ```
     pub fn errno(spelling: &str) -> Option<u16> {
-        match spelling.parse::<u16>() {
-            Ok(number) => is_failure_errno(number).then_some(number),
-            Err(_) => errno_named(spelling),
+        match crate::number::digits::<u16>(spelling) {
+            Some(number) => is_failure_errno(number).then_some(number),
+            None => errno_named(spelling),
         }
     }
 
@@ -904,6 +905,15 @@ mod tests {
     #[test]
     fn eperm_is_the_kernels() {
         assert_eq!(i32::from(EPERM), libc::EPERM);
+    }
+
+    #[test]
+    fn an_errno_is_spelled_by_its_name_or_in_digits() {
+        assert_eq!(SeccompRules::errno("38"), Some(38));
+        assert_eq!(SeccompRules::errno("ENOSYS"), errno_named("ENOSYS"));
+        for refused in ["+38", " 38", "38 ", "0", "4096", "-1", ""] {
+            assert_eq!(SeccompRules::errno(refused), None, "{refused:?}");
+        }
     }
 
     #[test]

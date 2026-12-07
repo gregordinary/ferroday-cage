@@ -8,6 +8,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use super::super::{dns, prefix};
+use crate::number;
 use crate::serde_text::serde_text;
 
 /// A transport the stack carries the guest's traffic over.
@@ -304,10 +305,10 @@ fn parse_network(text: &str) -> Option<Result<Target, &'static str>> {
     let width = prefix::width(network);
     let prefix_len = match prefix_len {
         None => width,
-        Some(text) => match text.parse::<u8>() {
-            Ok(prefix_len) if prefix_len <= width => prefix_len,
-            Ok(_) => return Some(Err("the prefix is longer than the address family's width")),
-            Err(_) => return Some(Err("the text after `/` is not a prefix length")),
+        Some(text) => match number::digits::<u8>(text) {
+            Some(prefix_len) if prefix_len <= width => prefix_len,
+            Some(_) => return Some(Err("the prefix is longer than the address family's width")),
+            None => return Some(Err("the text after `/` is not a prefix length")),
         },
     };
     if !prefix::is_network(network, prefix_len) {
@@ -378,10 +379,10 @@ fn is_number(label: &str) -> bool {
 
 /// Parses a comma-separated list of ports and inclusive ranges.
 fn parse_ports(text: &str) -> Result<Vec<Ports>, &'static str> {
-    let port = |text: &str| match text.parse::<u16>() {
-        Ok(0) => Err("port 0 names no port"),
-        Ok(port) => Ok(port),
-        Err(_) => Err("a port is a number from 1 to 65535"),
+    let port = |text: &str| match number::digits::<u16>(text) {
+        Some(0) => Err("port 0 names no port"),
+        Some(port) => Ok(port),
+        None => Err("a port is a number from 1 to 65535"),
     };
     text.split(',')
         .map(|entry| {
@@ -586,6 +587,8 @@ mod tests {
             ("example.com:80,", "a port is a number from 1 to 65535"),
             ("example.com:65536", "a port is a number from 1 to 65535"),
             ("example.com:http", "a port is a number from 1 to 65535"),
+            ("example.com:+443", "a port is a number from 1 to 65535"),
+            ("example.com:80-+90", "a port is a number from 1 to 65535"),
             ("example.com:9000-8000", "a range of ports runs backwards"),
             ("example.com:0-80", "port 0 names no port"),
             (
@@ -597,6 +600,7 @@ mod tests {
                 "the prefix is longer than the address family's width",
             ),
             ("192.0.2.0/x", "the text after `/` is not a prefix length"),
+            ("192.0.2.0/+24", "the text after `/` is not a prefix length"),
             (
                 "192.0.2.7/24",
                 "the address has bits set past its prefix, so it names no network",
