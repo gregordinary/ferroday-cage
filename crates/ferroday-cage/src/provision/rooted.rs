@@ -555,12 +555,9 @@ impl Rooted {
             Err(errno) => return Err(errno.into()),
         };
         let mut names = Vec::new();
-        for entry in rustix::fs::Dir::read_from(&dir)? {
+        for entry in containment::dir_entries(dir.as_fd())? {
             let entry = entry?;
             let name = entry.file_name().to_bytes();
-            if name == b"." || name == b".." {
-                continue;
-            }
             // `DT_UNKNOWN` is what a filesystem answers when it does not carry
             // the type in the directory entry, so the kind is confirmed with a
             // `stat` against the same descriptor rather than assumed either way.

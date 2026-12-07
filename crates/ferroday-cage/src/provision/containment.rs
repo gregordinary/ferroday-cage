@@ -380,6 +380,30 @@ pub(crate) fn open_child_dir(
     )
 }
 
+/// The entries of the directory `dir` holds, `.` and `..` left out, each as its
+/// directory entry records it: the name, and the type, which is
+/// [`FileType::Unknown`](rustix::fs::FileType::Unknown) where the filesystem
+/// keeps none there.
+///
+/// Read through a descriptor of the listing's own, `.` opened beneath `dir`:
+/// reading a directory moves its descriptor's offset, and the caller goes on
+/// resolving entries against the descriptor it holds. So `dir` may be an
+/// `O_PATH` descriptor, which cannot be read itself. A failure to read an
+/// entry is an item of the listing, for the caller to stop at or pass over.
+///
+/// It allocates, so a post-fork child reads a directory through
+/// `rustix::fs::RawDir` and a buffer of its own instead.
+pub(super) fn dir_entries(
+    dir: BorrowedFd<'_>,
+) -> Result<impl Iterator<Item = Result<rustix::fs::DirEntry, Errno>>, Errno> {
+    let listing = rustix::fs::Dir::new(open_child_dir(dir, c".", OFlags::RDONLY)?)?;
+    Ok(listing.filter(|entry| {
+        !entry
+            .as_ref()
+            .is_ok_and(|entry| matches!(entry.file_name().to_bytes(), b"." | b".."))
+    }))
+}
+
 /// [`open_child_dir`], for reading, where `leaf` is a directory of `parent`'s
 /// own mount: `EBUSY`, as `rmdir` answers for a mount point, where a mount
 /// stands over it.

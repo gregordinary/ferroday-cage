@@ -353,7 +353,7 @@ impl Staged {
 
         use rustix::fs::{AtFlags, FileType};
 
-        let Ok(entries) = rustix::fs::Dir::read_from(handle) else {
+        let Ok(entries) = crate::provision::containment::dir_entries(handle.as_fd()) else {
             return;
         };
         let names: Vec<std::ffi::CString> = entries

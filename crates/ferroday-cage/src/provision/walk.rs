@@ -10,7 +10,7 @@ use std::ffi::{CStr, CString};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{self, OFlags};
+use rustix::fs::OFlags;
 
 use super::containment;
 use super::error::ProvisionError;
@@ -91,18 +91,11 @@ pub(super) fn read_names(
     dir: BorrowedFd<'_>,
     subject: &Path,
 ) -> Result<Vec<Vec<u8>>, ProvisionError> {
-    // A `Dir` consumes its descriptor's offset, so it is handed one of its own,
-    // `.` opened relative to the walk's: the caller goes on resolving every
-    // entry against the descriptor it already holds.
-    let handle = open_dir_below(dir, c".", subject)?;
-    let mut names = Vec::new();
-    for entry in fs::Dir::new(handle).map_err(ProvisionError::at("reading", subject))? {
-        let entry = entry.map_err(ProvisionError::at("reading", subject))?;
-        let name = entry.file_name().to_bytes();
-        if name == b"." || name == b".." {
-            continue;
-        }
-        names.push(name.to_vec());
-    }
-    Ok(names)
+    containment::dir_entries(dir)
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.file_name().to_bytes().to_vec()))
+                .collect()
+        })
+        .map_err(ProvisionError::at("reading", subject))
 }

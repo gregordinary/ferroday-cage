@@ -733,3 +733,28 @@ subject now, and takes the cause when it arrives, as anything that converts \
 into an `io::Error`, a rustix `Errno` among them. A closure written out \
 converts the cause itself, and a second spelling of the operation's message \
 is one that drifts."""
+
+[[idiom]]
+name = "a directory's entries read with the dots left out by hand"
+pattern = '==\s*[bc]"\.\."'
+answer = """\
+`provision::containment::dir_entries`, which reads a held directory through a \
+descriptor of its own, `.` opened beneath it, and leaves `.` and `..` out. A \
+loop that reads a directory itself either moves the offset of a descriptor its \
+caller resolves entries against, or opens `.` again for its own, and leaves \
+the two names out again."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/mechanism/export.rs"
+count = 1
+why = """\
+The export child's walk, after the fork: it reads each directory with \
+`RawDir` into a buffer on its stack and allocates nothing, where the answer's \
+`Dir` allocates its buffer."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/mechanism/remove.rs"
+count = 2
+why = """\
+The removal child's two passes over a directory, after the fork: each \
+reads with `RawDir` into a buffer on its stack, as the export's walk does."""
