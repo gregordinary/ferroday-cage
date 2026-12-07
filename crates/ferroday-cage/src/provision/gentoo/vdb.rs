@@ -82,7 +82,8 @@ use crate::path;
 use crate::provision::ProvisionError;
 use crate::provision::digest;
 use crate::provision::extract::{Cancelled, Extraction, Placement};
-use crate::provision::rooted::{AncestorLink, Merged, Rooted, merged_lookup};
+use crate::provision::overlay::{AncestorLink, Merged, merged_lookup};
+use crate::provision::rooted::Rooted;
 use ferrotape::EntryKind;
 
 /// Where portage keeps the ordinal it stamped the last merge into a root with:

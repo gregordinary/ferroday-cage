@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::rooted::{AncestorLink, Merged, Rooted, merged_lookup};
+use super::overlay::{AncestorLink, Merged, merged_lookup};
+use super::rooted::Rooted;
 
 /// The file a root names its users in, and the one it names its groups in.
 pub(super) const ACCOUNTS: [&str; 2] = ["etc/passwd", "etc/group"];

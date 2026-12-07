@@ -700,7 +700,7 @@ fn lower_names(
 /// first lower holding an entry there decides, a whiteout hiding it, or `None`
 /// where none holds one.
 ///
-/// The question [`merged_lookup`](super::rooted::merged_lookup) answers for a
+/// The question [`merged_lookup`](super::overlay::merged_lookup) answers for a
 /// path, answered here for one name in directories the walk holds open. That
 /// lookup resolves the path's directories through `Rooted`, which follows a
 /// symbolic link inside a layer; the merged view resolves a name, and the

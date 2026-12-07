@@ -79,7 +79,8 @@ use super::error::ProvisionError;
 use super::layer::{Rooting, Staging};
 use super::layer_error::layer_error;
 use super::observe::layer_observer;
-use super::rooted::{AncestorLink, Merged, Rooted, merged_lookup};
+use super::overlay::{AncestorLink, Merged, merged_lookup};
+use super::rooted::Rooted;
 use super::tar::TarReader;
 use super::{
     Available, BuildLayer, Delegate, Fetch, FetchError, Fetched, HttpFetch, PackageCache,

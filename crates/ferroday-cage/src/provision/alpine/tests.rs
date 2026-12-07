@@ -2996,7 +2996,7 @@ impl Two {
             &[&merged[0], &merged[1]],
             path,
             1024,
-            crate::provision::rooted::AncestorLink::PassesDown,
+            crate::provision::overlay::AncestorLink::PassesDown,
         )
         .expect("the merged view reads")
         .expect("the merged view holds it");

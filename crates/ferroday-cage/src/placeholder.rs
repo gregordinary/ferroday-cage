@@ -24,7 +24,8 @@ use rustix::fs::{FlockOperation, Stat};
 use crate::mechanism::{
     self, CreatedTarget, LaunchPlan, ManagedPlaceholders, ManagedTarget, MountAction, MountOp,
 };
-use crate::provision::rooted::{AncestorLink, Merged, Rooted, merged_lookup};
+use crate::provision::overlay::{AncestorLink, Merged, merged_lookup};
+use crate::provision::rooted::Rooted;
 use crate::spec::covers;
 
 /// The host directories a sandbox's root is made of, as far as the mount
