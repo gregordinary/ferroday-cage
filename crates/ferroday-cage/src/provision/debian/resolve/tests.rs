@@ -1,5 +1,6 @@
 use super::super::index::{Priority, fixture};
 use super::super::pin::Pins;
+use super::refusal::Conflict;
 use super::*;
 use crate::provision::debian::pin::UnheldReason;
 
