@@ -2409,4 +2409,7 @@ pub(super) fn exercise_dependencies(text: &[u8]) {
 }
 
 #[cfg(test)]
+mod fixture;
+
+#[cfg(test)]
 mod tests;

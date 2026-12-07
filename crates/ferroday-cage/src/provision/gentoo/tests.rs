@@ -1,8 +1,12 @@
 use std::collections::HashMap;
 
-use pgp::composed::SignedSecretKey;
 use pgp::types::KeyDetails as _;
 
+use super::fixture::{
+    ARCH, BINHOST, BUILD, archive, binhost_url, container, current, gzipped, index_body,
+    installing, plan_from, pointer_body, provisioner, registered, supplied_root, supply,
+    tarball_bytes, tarball_marking, tarball_sha512,
+};
 use super::*;
 use crate::ErrorChain;
 use crate::provision::digest::Algorithm;
@@ -35,109 +39,6 @@ fn a_planned_total_saturates_rather_than_overflowing() {
         u64::MAX,
     );
     assert_eq!(planned_bytes(&[]), 0);
-}
-
-/// The architecture every test below reads.
-const ARCH: &str = "amd64";
-
-/// The build the fixture pointer names.
-const BUILD: &str = "20260810T204554Z";
-
-/// A one-file tar archive, as the layer will extract it.
-fn tarball_bytes() -> Vec<u8> {
-    tarball_marking(b"a provisioned root\n")
-}
-
-/// A one-file tar archive whose `etc/marker` holds `body`.
-fn tarball_marking(body: &[u8]) -> Vec<u8> {
-    ferroday_cage_testkit::tar::Tar::new()
-        .dir("etc/", 0o755)
-        .file("etc/marker", 0o644, body)
-        .finish()
-}
-
-/// The digest the fixture digest document records for the tarball.
-fn tarball_sha512() -> String {
-    Algorithm::Sha512.hex_of(&tarball_bytes())
-}
-
-/// A pointer body naming two variants of one build, stamped `published`.
-fn pointer_body(published: Option<i64>) -> String {
-    let stamp = match published {
-        Some(epoch) => format!("# ts={epoch}\n"),
-        None => String::new(),
-    };
-    format!(
-        "# Latest as of some time\n{stamp}\
-             {BUILD}/stage3-amd64-openrc-{BUILD}.tar.xz 495865168\n\
-             {BUILD}/stage3-amd64-openrc-splitusr-{BUILD}.tar.xz 494479304\n",
-    )
-}
-
-/// A digest document for a variant's tarball, recording the sidecar's
-/// SHA-512 first so a reader keying on the algorithm alone takes the wrong
-/// one.
-fn digests_body(variant: &str) -> String {
-    format!(
-        "# SHA512 HASH\n{sidecar}  stage3-{variant}-{BUILD}.tar.xz.CONTENTS.gz\n\
-             # SHA512 HASH\n{tarball}  stage3-{variant}-{BUILD}.tar.xz\n\
-             # BLAKE2B HASH\n{blake}  stage3-{variant}-{BUILD}.tar.xz\n",
-        sidecar = "b".repeat(128),
-        tarball = tarball_sha512(),
-        blake = "c".repeat(128),
-    )
-}
-
-/// The archive as the fixtures publish it, signed by `key`.
-fn archive(key: &SignedSecretKey, published: Option<i64>) -> Canned {
-    let at = |suffix: &str| format!("{DEFAULT_MIRROR}/releases/{ARCH}/autobuilds/{suffix}");
-    let mut served = HashMap::from([(
-        at("latest-stage3.txt"),
-        fixture::clearsign(key, &pointer_body(published)).into_bytes(),
-    )]);
-    for variant in ["amd64-openrc", "amd64-openrc-splitusr"] {
-        served.insert(
-            at(&format!("{BUILD}/stage3-{variant}-{BUILD}.tar.xz.DIGESTS")),
-            fixture::clearsign(key, &digests_body(variant)).into_bytes(),
-        );
-        served.insert(
-            at(&format!("{BUILD}/stage3-{variant}-{BUILD}.tar.xz")),
-            tarball_bytes(),
-        );
-    }
-    Canned::new(served)
-}
-
-/// A provisioner trusting `key` alone and reading `fetcher`.
-///
-/// Built as the value rather than through the builder, because what the
-/// tests need is a keyring holding a key generated in the test, and the
-/// public surface deliberately offers no way to replace the vendored one.
-fn provisioner(key: &SignedSecretKey, fetcher: Box<dyn Fetch>) -> Gentoo {
-    Gentoo {
-        architecture: ARCH.to_string(),
-        variant: Some("amd64-openrc".to_string()),
-        binhost: None,
-        install: Vec::new(),
-        prefer_use: Vec::new(),
-        plan: None,
-        base_layer: None,
-        build_id: None,
-        stage3: None,
-        max_pointer_age: Some(DEFAULT_MAX_POINTER_AGE),
-        mirrors: vec![DEFAULT_MIRROR.to_string()],
-        cache_dir: None,
-        keyring: fixture::keyring(key),
-        fetcher,
-    }
-}
-
-/// A provisioner over a freshly stamped archive signed by a fresh key.
-fn current() -> (SignedSecretKey, Gentoo) {
-    let key = fixture::signing_key("releng <releng@test.invalid>");
-    let now = crate::provision::now_epoch().expect("the clock is after the epoch");
-    let gentoo = provisioner(&key, Box::new(archive(&key, Some(now))));
-    (key, gentoo)
 }
 
 /// The provisioner every test below reads the keyring through.
@@ -759,38 +660,6 @@ fn a_resolution_without_a_variant_says_what_to_name() {
     assert!(err.to_string().contains("Gentoo::variants"), "{err}");
 }
 
-/// The binhost sub-architecture every index test below reads.
-const BINHOST: &str = "x86-64";
-
-/// A two-record index document, enough to be a package set.
-fn index_body() -> String {
-    format!(
-        "TIMESTAMP: 1787145736\nCHOST: x86_64-pc-linux-gnu\nPACKAGES: 1\n\n\
-             BUILD_ID: 1\nCPV: sys-libs/zlib-1.3.1-r1\n\
-             MD5: 3a61f698748c7323c87081584f383b3c\n\
-             PATH: sys-libs/zlib/zlib-1.3.1-r1-1.gpkg.tar\nSIZE: 204800\n\
-             SLOT: 0/1\nUSE: amd64 minizip\nREPO: gentoo\n\n\
-             BUILD_ID: 1\nCPV: dev-vcs/git-2.54.0\n\
-             MD5: 6a539af72c5577fdce267834d3dfd2f1\n\
-             PATH: dev-vcs/git/git-2.54.0-1.gpkg.tar\nSIZE: 8192000\n\
-             RDEPEND: >={arch}/zlib-1.3\nUSE: amd64 curl\nREPO: gentoo\n",
-        arch = "sys-libs",
-    )
-}
-
-/// `body` as a gzip member, which is how the archive publishes the index.
-fn gzipped(body: &str) -> Vec<u8> {
-    ferroday_cage_testkit::compress::gzip(body.as_bytes())
-}
-
-/// The mirror-relative URL of `name` in the binhost this test reads.
-fn binhost_url(name: &str) -> String {
-    format!(
-        "{DEFAULT_MIRROR}/{}/{name}",
-        index::directory(ARCH, BINHOST),
-    )
-}
-
 /// A provisioner reading a binhost served by `fetcher`.
 fn binhost_provisioner(fetcher: Box<dyn Fetch>) -> Gentoo {
     let key = fixture::signing_key("releng <releng@test.invalid>");
@@ -1343,64 +1212,6 @@ fn the_tarball_extracted_is_the_one_whose_digest_was_taken() {
     );
 }
 
-/// The architecture's binhost directory a fixture plan for `binhost` reads.
-fn package_url(binhost: &str) -> String {
-    format!(
-        "{DEFAULT_MIRROR}/{}/sys-libs/zlib/zlib-1.3.2-1.gpkg.tar",
-        index::directory(ARCH, binhost),
-    )
-}
-
-/// A plan installing the fixture container `container` from `binhost`.
-fn plan_from(binhost: &str, container: &[u8]) -> Plan {
-    let mut plan = Plan::parse_document(&format!(
-        "Format: ferroday-cage-gentoo-plan 2\nArchitecture: {ARCH}\nBinhost: {binhost}\n",
-    ))
-    .expect("a fixture plan");
-    let mut package = gpkg::fixture::planned(gpkg::fixture::CPV, 1);
-    package.path = "sys-libs/zlib/zlib-1.3.2-1.gpkg.tar".to_string();
-    package.size = 1_048_576;
-    package.md5 = digest::md5::hex_of(container);
-    plan.packages.push(package);
-    plan
-}
-
-/// The bytes of the fixture container `built`, signed by `key`.
-fn container(key: &SignedSecretKey, built: gpkg::fixture::Built) -> Vec<u8> {
-    let scratch = Scratch::for_test("gentoo", "container");
-    let path = scratch.join("package.gpkg.tar");
-    built.write(&path, key);
-    std::fs::read(&path).expect("the container is written")
-}
-
-/// A provisioner trusting `key` that installs the fixture plan for
-/// `binhost` into a root, from an archive serving `served` there.
-fn installing(key: &SignedSecretKey, binhost: &str, served: Vec<u8>, cache: &Path) -> Gentoo {
-    let plan = plan_from(binhost, &served);
-    let archive = Canned::new(HashMap::from([(package_url(binhost), served)]));
-    let mut gentoo = provisioner(key, Box::new(archive));
-    gentoo.plan = Some(plan);
-    gentoo.cache_dir = Some(cache.to_path_buf());
-    gentoo
-}
-
-/// A root holding what the fixture package requires of one, as a stage3
-/// holds it, and nothing else.
-fn supplied_root(scratch: &Scratch, name: &str) -> PathBuf {
-    let root = scratch.join(name);
-    std::fs::create_dir_all(&root).expect("the root is created");
-    supply(&root);
-    root
-}
-
-/// Registers in `root` what the fixture package's `RDEPEND` asks for:
-/// glibc, and xz-utils for its any-of group. Neither states a target, so
-/// a root holding only these states none.
-fn supply(root: &Path) {
-    registered(root, "sys-libs", "glibc-2.43", "2.2", &[]);
-    registered(root, "app-arch", "xz-utils-5.8.1", "0", &[]);
-}
-
 /// Names the role this test binary plays when it runs itself as the child
 /// process of [`a_wave_larger_than_the_open_file_limit_installs`], and the
 /// directory the child works in.
@@ -1751,17 +1562,6 @@ fn a_merge_counter_with_no_ordinals_left_is_refused_before_anything_merges() {
         std::fs::read_to_string(last.join("var/db/pkg/sys-libs/zlib-1.3.2/COUNTER")).unwrap(),
         u64::MAX.to_string(),
     );
-}
-
-/// Registers `pf` under `category` in `root`'s database, as a stage3
-/// would, with `files` inside the entry beside its `SLOT`.
-fn registered(root: &Path, category: &str, pf: &str, slot: &str, files: &[(&str, &str)]) {
-    let entry = root.join(DB_DIR).join(category).join(pf);
-    std::fs::create_dir_all(&entry).expect("the entry is created");
-    std::fs::write(entry.join("SLOT"), format!("{slot}\n")).expect("SLOT is written");
-    for (name, text) in files {
-        std::fs::write(entry.join(name), text).expect("an entry file is written");
-    }
 }
 
 #[test]
