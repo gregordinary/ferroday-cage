@@ -115,6 +115,8 @@ pub(in crate::mechanism) const NAMES_ARENA: usize = 16 << 20;
 pub(in crate::mechanism) const ORDER_ARENA: usize = 1 << 20;
 
 // A stored name's length is one byte.
+// The compiler evaluates the check, so it cannot panic after a fork.
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(NAME_MAX <= u8::MAX as usize);
 
 /// Where the walk keeps the names of the directories it is inside, for sorting.

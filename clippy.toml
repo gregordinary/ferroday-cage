@@ -24,3 +24,51 @@ disallowed-methods = [
   { path = "rustix::fs::renameat_with", reason = "rename where nothing holds the new name through provision::containment::rename_noreplace: a filesystem such as NFS refuses RENAME_NOREPLACE with EINVAL, and rename_noreplace looks the name up there before a plain rename rather than replace what holds it" },
   { path = "rustix::rand::getrandom", reason = "fill a buffer through host::fill_random, which resumes a short read and cannot spin on an empty one; the caller keeps its own policy for a failure" },
 ]
+
+# What code that runs after a fork may not name: a forked child of a
+# multithreaded process may not allocate, take a lock or unwind, since another
+# thread may have held the allocator's lock, or any other, at the fork. The
+# workspace allows both lints; the post-fork roots deny them, and each entry's
+# reason says what the item does that a child may not.
+disallowed-types = [
+  { path = "std::boxed::Box", reason = "allocates (code after a fork may not)" },
+  { path = "std::cell::RefCell", reason = "panics on a borrow it refuses (code after a fork may not)" },
+  { path = "std::collections::BTreeMap", reason = "allocates (code after a fork may not)" },
+  { path = "std::collections::BTreeSet", reason = "allocates (code after a fork may not)" },
+  { path = "std::collections::BinaryHeap", reason = "allocates (code after a fork may not)" },
+  { path = "std::collections::HashMap", reason = "allocates (code after a fork may not)" },
+  { path = "std::collections::HashSet", reason = "allocates (code after a fork may not)" },
+  { path = "std::collections::LinkedList", reason = "allocates (code after a fork may not)" },
+  { path = "std::collections::VecDeque", reason = "allocates (code after a fork may not)" },
+  { path = "std::ffi::CString", reason = "allocates (code after a fork may not)" },
+  { path = "std::ffi::OsString", reason = "allocates (code after a fork may not)" },
+  { path = "std::path::PathBuf", reason = "allocates (code after a fork may not)" },
+  { path = "std::rc::Rc", reason = "allocates (code after a fork may not)" },
+  { path = "std::string::String", reason = "allocates (code after a fork may not)" },
+  { path = "std::sync::Arc", reason = "allocates (code after a fork may not)" },
+  { path = "std::sync::Condvar", reason = "locks (code after a fork may not)" },
+  { path = "std::sync::LazyLock", reason = "locks (code after a fork may not)" },
+  { path = "std::sync::Mutex", reason = "locks (code after a fork may not)" },
+  { path = "std::sync::OnceLock", reason = "locks (code after a fork may not)" },
+  { path = "std::sync::RwLock", reason = "locks (code after a fork may not)" },
+  { path = "std::vec::Vec", reason = "allocates (code after a fork may not)" },
+]
+disallowed-macros = [
+  { path = "std::assert", reason = "panics (code after a fork may not)" },
+  { path = "std::assert_eq", reason = "panics (code after a fork may not)" },
+  { path = "std::assert_ne", reason = "panics (code after a fork may not)" },
+  { path = "std::dbg", reason = "locks and allocates (code after a fork may not)" },
+  { path = "std::debug_assert", reason = "panics (code after a fork may not)" },
+  { path = "std::debug_assert_eq", reason = "panics (code after a fork may not)" },
+  { path = "std::debug_assert_ne", reason = "panics (code after a fork may not)" },
+  { path = "std::eprint", reason = "locks and allocates (code after a fork may not)" },
+  { path = "std::eprintln", reason = "locks and allocates (code after a fork may not)" },
+  { path = "std::format", reason = "allocates (code after a fork may not)" },
+  { path = "std::panic", reason = "panics (code after a fork may not)" },
+  { path = "std::print", reason = "locks and allocates (code after a fork may not)" },
+  { path = "std::println", reason = "locks and allocates (code after a fork may not)" },
+  { path = "std::todo", reason = "panics (code after a fork may not)" },
+  { path = "std::unimplemented", reason = "panics (code after a fork may not)" },
+  { path = "std::unreachable", reason = "panics (code after a fork may not)" },
+  { path = "std::vec", reason = "allocates (code after a fork may not)" },
+]

@@ -798,3 +798,30 @@ count = 2
 why = """\
 The removal child's two passes over a directory, after the fork: each \
 reads with `RawDir` into a buffer on its stack, as the export's walk does."""
+
+[[idiom]]
+name = "the post-fork lints"
+# The whole block, so a root whose list differs from the other's no longer
+# matches, and the census fails on it.
+pattern = '''\#!\[cfg_attr\(\n    not\(test\),\n    deny\(\n        clippy::arithmetic_side_effects,\n        clippy::disallowed_macros,\n        clippy::disallowed_types,\n        clippy::expect_used,\n        clippy::indexing_slicing,\n        clippy::panic,\n        clippy::todo,\n        clippy::unimplemented,\n        clippy::unreachable,\n        clippy::unwrap_used,\n    \)\n\)\]'''
+answer = """\
+The lint block `mechanism::postfork` opens with, which denies in its subtree \
+what code after a fork may not do: allocate, lock, panic, and the indexing, \
+unwrapping and overflowing arithmetic that panic. Code that runs after a fork \
+goes under it."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/mechanism/postfork.rs"
+count = 1
+why = """\
+The answer: the subtree's root, over the launch's stages, the post-fork halves \
+of the library's other forked work, and what they share."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/netstack/tap/helper.rs"
+count = 1
+why = """\
+The network namespace helper's configuration, which runs after the helper's \
+fork but belongs to the tap it configures, beside the request views it fills \
+in. It denies the same lints, and the shared pattern keeps the two lists \
+equal."""

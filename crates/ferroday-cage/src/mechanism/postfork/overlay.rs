@@ -74,6 +74,9 @@ pub(crate) struct OverlayLayers<'a> {
     pub(crate) base: BorrowedFd<'a>,
     /// The lowers stacked over the base, lowest first: the order
     /// [`Overlay`](crate::Overlay) keeps.
+    // Borrowed: the caller builds the strings before the fork, and the child
+    // only reads them.
+    #[expect(clippy::disallowed_types)]
     pub(crate) stacked: &'a [std::ffi::CString],
     /// The upper, where the overlay's writes land.
     pub(crate) upper: &'a CStr,
@@ -94,6 +97,8 @@ pub(crate) const MAX_LOWERS: usize =
 // The longest string the fallback can compose fits, and one more lower would
 // not: every lower, the upper and the work directory named by the longest
 // descriptor path, with a `:` between each lower.
+// The compiler evaluates the check, so it cannot panic after a fork.
+#[expect(clippy::disallowed_macros)]
 const _: () = {
     let longest = OPTIONS_FIXED + (MAX_LOWERS + 2) * FD_PATH_MAX + (MAX_LOWERS - 1);
     assert!(longest <= MOUNT_DATA_MAX);

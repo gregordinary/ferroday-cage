@@ -47,3 +47,7 @@ undocumented_unsafe_blocks = "deny"
 # than left at its default warning, so reaching past one of those answers fails
 # a plain `cargo clippy` and not only CI's `-D warnings`.
 disallowed_methods = "deny"
+# The allocating, locking and panicking types and macros `clippy.toml` lists
+# are fine everywhere but after a fork: the post-fork roots deny them.
+disallowed_types = "allow"
+disallowed_macros = "allow"

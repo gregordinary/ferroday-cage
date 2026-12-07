@@ -35,6 +35,8 @@ struct SockFprog {
 // pointer's alignment: sixteen bytes on a 64-bit target, eight on a 32-bit
 // one. The offsets pin the fields inside it, so a field added or widened
 // fails the build even where the total happens to come out the same.
+// The compiler evaluates the check, so it cannot panic after a fork.
+#[expect(clippy::disallowed_macros)]
 const _: () = {
     let pointer = size_of::<*const SockFilter>();
     assert!(size_of::<SockFprog>() == 2 * pointer);

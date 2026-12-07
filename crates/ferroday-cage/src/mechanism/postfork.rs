@@ -42,7 +42,41 @@
 //! async-signal-safe wrapper of the one syscall; the [`mechanism`](super)
 //! documentation states why that is safe here.
 //!
+//! # The lints
+//!
+//! Outside its tests the subtree denies the lints that catch the rule's common
+//! breaches: the allocating, locking and panicking types and macros
+//! `clippy.toml` lists, `expect` and `unwrap`, indexing and slicing, and
+//! arithmetic that can overflow. Where the code would index, it asks with
+//! `get`; a count the code bounds itself saturates, and a length a peer
+//! states is checked. A compile-time layout check is an `assert!` the compiler
+//! evaluates, so each carries an `expect` that says so.
+//!
+//! The lints see the code here, not what it calls: the standard library,
+//! rustix and the kernel are not linted, and a method the lints do not name
+//! passes them, such as `to_vec`, which allocates, or `copy_from_slice`, which
+//! panics on a length it does not expect. They narrow what review has to
+//! find; they do not replace it. The network namespace helper's configuration
+//! (`netstack::tap::helper`) runs after a fork outside the subtree, and denies
+//! the same lints.
+//!
 //! [`OwnedFd`]: std::os::fd::OwnedFd
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::disallowed_macros,
+        clippy::disallowed_types,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used,
+    )
+)]
 
 pub(super) mod cgroup;
 pub(super) mod child;

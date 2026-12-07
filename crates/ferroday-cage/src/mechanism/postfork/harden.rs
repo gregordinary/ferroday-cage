@@ -305,8 +305,12 @@ struct LandlockNetPortAttr {
 }
 
 // The layouts must match the kernel's, or a rule would be misissued.
+// The compiler evaluates the checks, so none can panic after a fork.
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<LandlockRulesetAttr>() == 24);
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<LandlockPathBeneathAttr>() >= 12);
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<LandlockNetPortAttr>() == 16);
 
 /// Builds and enforces the Landlock ruleset over the frozen grants, filesystem

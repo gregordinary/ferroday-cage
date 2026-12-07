@@ -1,6 +1,26 @@
 //! The helper's configuration: what the forked helper runs in the sandbox's
 //! network namespace to create the tap and configure it, over the kernel's
 //! request views and the context marshaled before the fork.
+//!
+//! It runs under the post-fork rule
+//! [`mechanism::postfork`](crate::mechanism::postfork) states, and denies the
+//! lints that subtree denies.
+
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::arithmetic_side_effects,
+        clippy::disallowed_macros,
+        clippy::disallowed_types,
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::todo,
+        clippy::unimplemented,
+        clippy::unreachable,
+        clippy::unwrap_used,
+    )
+)]
 
 use std::ffi::{CStr, c_int};
 use std::net::Ipv4Addr;
@@ -98,9 +118,14 @@ struct IfreqAddrV4 {
     _pad: [u8; 8],
 }
 
+// The compiler evaluates the checks, so none can panic after a fork.
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<IfreqMtu>() == 40);
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<IfreqIndex>() == 40);
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<IfreqHwaddr>() == 40);
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<IfreqAddrV4>() == 40);
 
 /// `struct sockaddr_in`: the IPv4 socket address the address ioctls and the
@@ -114,6 +139,8 @@ struct SockaddrIn {
     zero: [u8; 8],
 }
 
+// The compiler evaluates the check, so it cannot panic after a fork.
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<SockaddrIn>() == 16);
 
 impl SockaddrIn {
@@ -148,9 +175,12 @@ struct Rtentry {
     irtt: u16,
 }
 
+// The compiler evaluates the check, so it cannot panic after a fork.
 #[cfg(target_pointer_width = "64")]
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<Rtentry>() == 120);
 #[cfg(target_pointer_width = "32")]
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<Rtentry>() == 84);
 
 /// `struct in6_ifreq` for `SIOCSIFADDR` on an `AF_INET6` socket: the
@@ -162,6 +192,8 @@ struct In6Ifreq {
     ifindex: i32,
 }
 
+// The compiler evaluates the check, so it cannot panic after a fork.
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<In6Ifreq>() == 24);
 
 /// `struct in6_rtmsg` for `SIOCADDRT` on an `AF_INET6` socket. A zero
@@ -181,9 +213,12 @@ struct In6Rtmsg {
     ifindex: i32,
 }
 
+// The compiler evaluates the check, so it cannot panic after a fork.
 #[cfg(target_pointer_width = "64")]
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<In6Rtmsg>() == 80);
 #[cfg(target_pointer_width = "32")]
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<In6Rtmsg>() == 72);
 
 /// Everything the helper's configuration needs, marshaled before the fork so

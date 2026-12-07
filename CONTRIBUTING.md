@@ -433,7 +433,9 @@ therefore replaces the crate page with that line's metadata.
   libc.** It runs in a process copied from a possibly multithreaded caller,
   between the fork and the `execve` or exit that ends it. Everything it needs
   is marshaled by the caller beforehand. The `mechanism::postfork`
-  documentation states the full rule.
+  documentation states the full rule. That subtree, and the network namespace
+  helper's configuration beside it, deny the lints that catch its common
+  breaches, so code that runs after a fork goes under one of the two.
 - **Errors are typed and name their subject.** A failure reports what failed and
   what it was operating on, rather than an opaque errno: the mount, the resource
   limit, the command path. An OS failure is carried as an `io::Error` and

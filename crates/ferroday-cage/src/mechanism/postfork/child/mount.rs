@@ -350,6 +350,8 @@ struct MountAttr {
 }
 
 // The layout must match the kernel's, or the attribute would be misread.
+// The compiler evaluates the check, so it cannot panic after a fork.
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<MountAttr>() == 32);
 
 /// Sets `attr_set` on the mount `target` names, and with `recursive` on every

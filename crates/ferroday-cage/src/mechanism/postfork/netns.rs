@@ -131,6 +131,8 @@ pub(crate) struct IfreqFlags {
 
 /// A layout that drifts from the kernel's must fail the build, not misissue
 /// the ioctl.
+// The compiler evaluates the check, so it cannot panic after a fork.
+#[expect(clippy::disallowed_macros)]
 const _: () = assert!(size_of::<IfreqFlags>() == 40);
 
 /// `IFF_UP` from the kernel's interface flags.
