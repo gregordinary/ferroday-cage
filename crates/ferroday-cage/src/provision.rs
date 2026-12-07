@@ -33,7 +33,6 @@ the destination.
 //! # fn main() {}
 //! ```
 
-use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -102,6 +101,7 @@ mod layer;
 // of this, so the gate names the two layers whose trust chains are OpenPGP.
 #[cfg(any(feature = "debian", feature = "gentoo"))]
 mod openpgp;
+mod publish;
 pub(crate) mod rooted;
 mod staging;
 #[cfg(feature = "tarball")]
@@ -136,12 +136,15 @@ pub use fetch::{Fetch, FetchError, FetchJob, FetchRequest};
 pub use http::{HttpFetch, file_url};
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 pub use layer::BuildLayer;
+pub use publish::{Provision, ensure};
 #[cfg(feature = "tarball")]
 pub(crate) use staging::Staged;
+#[cfg(any(test, feature = "debian", feature = "alpine", feature = "gentoo"))]
+pub(crate) use staging::create_private_dirs;
 use staging::lock_path;
 #[cfg(any(feature = "debian", feature = "gentoo"))]
 pub(crate) use staging::write_atomically;
-pub(crate) use staging::{PRIVATE_DIR_MODE, create_private_dirs, lock_exclusive};
+pub(crate) use staging::{PRIVATE_DIR_MODE, lock_exclusive};
 #[cfg(feature = "tarball")]
 pub use tarball::Tarball;
 
@@ -418,32 +421,6 @@ pub enum Provisioned {
     Existing,
 }
 
-/// A rootfs publication, configured then run.
-///
-/// The extensible form of [`ensure`]: it takes the destination, a progress and
-/// cancellation observer, and future options — a lock-free mode, a staleness
-/// predicate — as methods here rather than as parameters of a free function.
-///
-/// # Example
-///
-/// ```no_run
-/// # #[cfg(feature = "tarball")]
-/// # fn main() -> Result<(), ferroday_cage::provision::ProvisionError> {
-/// use ferroday_cage::provision::{Provision, ProvisionEvent, Tarball};
-///
-/// Provision::new("/var/cache/myapp/alpine-rootfs")
-///     .observe(&mut |event: ProvisionEvent<'_>| eprintln!("{event:?}"))
-///     .run(&mut Tarball::new("alpine-minirootfs.tar.gz"))?;
-/// # Ok(())
-/// # }
-/// # #[cfg(not(feature = "tarball"))]
-/// # fn main() {}
-/// ```
-pub struct Provision<'obs> {
-    dest: PathBuf,
-    observer: Option<&'obs mut dyn ProvisionObserver>,
-}
-
 /// A delegate rendered by what it stands for, for the `Debug` impls of the
 /// builders that hold one.
 ///
@@ -464,65 +441,6 @@ pub(crate) struct Delegate(pub(crate) &'static str);
 impl fmt::Debug for Delegate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "<{}>", self.0)
-    }
-}
-
-impl fmt::Debug for Provision<'_> {
-    /// Renders the destination and whether an observer is attached. The
-    /// observer itself is a caller's trait object, with nothing useful to show.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Provision")
-            .field("dest", &self.dest)
-            .field(
-                "observer",
-                &self
-                    .observer
-                    .as_ref()
-                    .map(|_| Delegate("dyn ProvisionObserver")),
-            )
-            .finish()
-    }
-}
-
-impl<'obs> Provision<'obs> {
-    /// Returns a publication targeting `dest`.
-    pub fn new(dest: impl AsRef<Path>) -> Provision<'obs> {
-        Provision {
-            dest: dest.as_ref().to_path_buf(),
-            observer: None,
-        }
-    }
-
-    /// Attaches a progress and cancellation observer to the run.
-    ///
-    /// The observer reaches the provisioner as
-    /// [`ProvisionRequest::report`] and [`ProvisionRequest::cancelled`], so
-    /// every provisioner speaks to it the same way. It hears the shared
-    /// vocabulary, [`ProvisionEvent`], and stops any provisioner; a
-    /// provisioner's own events reach only an observer bound to it, as an
-    /// archive layer's `observe` binds one. A closure taking a
-    /// [`ProvisionEvent`] is an observer that reports and never cancels.
-    pub fn observe(mut self, observer: &'obs mut dyn ProvisionObserver) -> Provision<'obs> {
-        self.observer = Some(observer);
-        self
-    }
-
-    /// Publishes the rootfs, running `provisioner` if it is absent.
-    ///
-    /// # Errors
-    ///
-    /// As [`ensure`], plus [`ProvisionError::Cancelled`] when the observer
-    /// stops the run.
-    pub fn run(self, provisioner: &mut dyn Provisioner) -> Result<Provisioned, ProvisionError> {
-        let Provision { dest, observer } = self;
-        // Reborrowed explicitly, so the trait object's lifetime shortens to
-        // this frame rather than staying pinned to the builder's.
-        let mut observer = observer;
-        let reborrowed: Option<&mut (dyn ProvisionObserver + '_)> = match &mut observer {
-            Some(observer) => Some(&mut **observer),
-            None => None,
-        };
-        ensure_inner(&dest, provisioner, reborrowed)
     }
 }
 
@@ -717,193 +635,6 @@ impl Remove {
             None => Ok(()),
         }
     }
-}
-
-/// Publishes a rootfs at `dest` atomically, provisioning it if absent.
-///
-/// The shorthand for [`Provision`], carrying only the inputs every publication
-/// needs.
-///
-/// If `dest` already exists as a directory, it is taken as the previously
-/// published rootfs and returned as [`Provisioned::Existing`] without
-/// running the provisioner. Otherwise the provisioner fills a staging
-/// directory beside `dest`, which is then renamed into place: `dest` only
-/// ever appears complete, and an interrupted run cannot leave a
-/// half-populated tree that a later caller would trust.
-///
-/// Concurrent calls — including from other processes — serialize on a
-/// `<name>.lock` file beside `dest`; exactly one provisions and the rest
-/// observe the published result. The lock file persists after the call, so a
-/// later publication of the same destination serializes on the same inode;
-/// [`remove`] deletes it along with the rootfs, and so also clears the one a
-/// failed provision leaves beside no rootfs at all. Locking uses `flock`, so
-/// `dest` should live on a local filesystem.
-///
-/// The lock, staging directory, and rename all operate on paths beside
-/// `dest`, so `dest` must live under a directory the caller controls — not a
-/// world-writable one such as a shared `/tmp`, where another user could
-/// pre-plant those paths. The lock open refuses to follow a planted symlink,
-/// and the staging cleanup removes a planted symlink rather than following it
-/// into a removal of its target, but the parent's own path components are
-/// trusted to be the caller's.
-///
-/// What a sandbox writes into the rootfs is live on the host: a file it makes
-/// setuid is setuid to the calling user there, for any user who can reach it.
-/// So the missing directories above `dest` are created owner-only, at mode
-/// `0700`, and a parent that already exists, which keeps its mode, belongs
-/// where no other user can reach the rootfs through it.
-///
-/// Before the rename, the staging tree's filesystem is synced, so a crash
-/// after publication cannot leave truncated files behind the completed
-/// rename.
-///
-/// The rename replaces nothing. A process that does not take the lock may
-/// create `dest` after the check, and the publication then fails and leaves
-/// what it made in place. A filesystem that does not support
-/// `RENAME_NOREPLACE`, such as NFS, takes a plain rename instead, which
-/// replaces such a directory if it is empty.
-///
-/// # Errors
-///
-/// Returns [`ProvisionError::DestUnusable`] when `dest` cannot host a
-/// rootfs directory, any error of the provisioner itself, and
-/// [`ProvisionError::Io`] for failures of the publication machinery. When
-/// the provisioner fails, or the tree it built cannot be synced or published,
-/// the staging directory is removed and `dest` is left as it was.
-///
-/// The two cleanups — the failed run's staging tree, and a previous run's stale
-/// one — escalate with [`IdentityMap::Subordinate`](crate::IdentityMap::Subordinate)
-/// and the bundled delegate chain, since nothing here names a map. A tree
-/// provisioned under a caller-supplied mapper, or under an explicit
-/// [`IdentityMap::Ranges`](crate::IdentityMap::Ranges) the bundled chain cannot
-/// reproduce, therefore surfaces as
-/// [`ProvisionError::RemoveUnprivileged`] rather than being cleaned; remove it
-/// with [`Remove`] and the same map and delegate that wrote it.
-pub fn ensure(
-    dest: impl AsRef<Path>,
-    provisioner: &mut dyn Provisioner,
-) -> Result<Provisioned, ProvisionError> {
-    ensure_inner(dest.as_ref(), provisioner, None)
-}
-
-/// The body of [`ensure`] and [`Provision::run`].
-fn ensure_inner(
-    dest: &Path,
-    provisioner: &mut dyn Provisioner,
-    observer: Option<&mut dyn ProvisionObserver>,
-) -> Result<Provisioned, ProvisionError> {
-    // Fast path: a published rootfs needs no lock.
-    match fs::symlink_metadata(dest) {
-        Ok(meta) if meta.is_dir() => return Ok(Provisioned::Existing),
-        Ok(_) => {
-            return Err(ProvisionError::DestUnusable {
-                path: dest.to_path_buf(),
-            });
-        }
-        Err(_) => {}
-    }
-
-    // A path with no final component names no directory to publish, and has
-    // no lock beside it.
-    let (Some(name), Some(lock_path)) = (dest.file_name(), lock_path(dest)) else {
-        return Err(ProvisionError::DestUnusable {
-            path: dest.to_path_buf(),
-        });
-    };
-    let parent = crate::path::parent_of(dest);
-    create_private_dirs(parent).map_err(|err| ProvisionError::io("creating", parent, err))?;
-
-    // Held until this function returns, on the failure paths as on success.
-    let _lock =
-        lock_exclusive(&lock_path).map_err(|err| ProvisionError::io("locking", &lock_path, err))?;
-
-    // Re-check under the lock: another caller may have finished the work
-    // while this one waited.
-    match fs::symlink_metadata(dest) {
-        Ok(meta) if meta.is_dir() => return Ok(Provisioned::Existing),
-        Ok(_) => {
-            return Err(ProvisionError::DestUnusable {
-                path: dest.to_path_buf(),
-            });
-        }
-        Err(_) => {}
-    }
-
-    let mut staging_name = OsString::from(".");
-    staging_name.push(name);
-    staging_name.push(".staging");
-    let staging = parent.join(staging_name);
-
-    // A leftover staging tree is a crashed prior run; the lock guarantees
-    // no live owner. The removal escalates through the identity map, since
-    // the crashed run may have been range-mapped and left subordinate-owned
-    // files. The removal never follows a symlink at the staging path: one
-    // pre-planted there (in a world-writable parent) is removed as a link,
-    // never followed into a removal of whatever it points at.
-    match fs::symlink_metadata(&staging) {
-        Ok(_) => remove_tree(&staging, &crate::IdentityMap::Subordinate, None)?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(ProvisionError::io("inspecting", &staging, err)),
-    }
-    fs::create_dir(&staging).map_err(|err| ProvisionError::io("creating", &staging, err))?;
-
-    // The observer is wrapped in a cell local to this frame, so its lifetime
-    // and the staging path's unify — which `RefCell`'s invariance needs.
-    let outcome = match observer {
-        Some(observer) => {
-            let cell = ObserverCell::new(observer);
-            provisioner.provision(&ProvisionRequest::new(&staging).observed(&cell))
-        }
-        None => provisioner.provision(&ProvisionRequest::new(&staging)),
-    };
-    // A tree that failed to provision, or that could not be published, is
-    // removed rather than left beside the destination. It may be a whole root
-    // owned by subordinate ids, which the caller could not remove by hand.
-    if let Err(err) = outcome.and_then(|()| publish(&staging, dest)) {
-        let _ = remove_tree(&staging, &crate::IdentityMap::Subordinate, None);
-        return Err(err);
-    }
-
-    let parent_dir =
-        fs::File::open(parent).map_err(|err| ProvisionError::io("opening", parent, err))?;
-    parent_dir
-        .sync_all()
-        .map_err(|err| ProvisionError::io("syncing", parent, err))?;
-
-    Ok(Provisioned::Created)
-}
-
-/// Publishes the complete tree at `staging` as `dest`, by a rename that
-/// replaces nothing.
-///
-/// The staging tree's filesystem is synced first, so the rename cannot become
-/// durable ahead of the data it publishes.
-///
-/// [`ensure`] found nothing at `dest` under the lock, but the lock binds only
-/// callers that take it. A plain `rename(2)` would replace an empty directory
-/// another process made there since, so the rename is `RENAME_NOREPLACE`, and
-/// whatever is at `dest` by then is left as it is. A filesystem that cannot
-/// promise that, such as NFS, refuses the flag with `EINVAL`. There the
-/// rename is a plain one, which still refuses a non-empty directory.
-fn publish(staging: &Path, dest: &Path) -> Result<(), ProvisionError> {
-    let staging_dir =
-        fs::File::open(staging).map_err(|err| ProvisionError::io("opening", staging, err))?;
-    rustix::fs::syncfs(&staging_dir)
-        .map_err(|errno| ProvisionError::io("syncing", staging, errno.into()))?;
-    drop(staging_dir);
-
-    let cwd = rustix::fs::CWD;
-    let renamed = match rustix::fs::renameat_with(
-        cwd,
-        staging,
-        cwd,
-        dest,
-        rustix::fs::RenameFlags::NOREPLACE,
-    ) {
-        Err(Errno::INVAL) => fs::rename(staging, dest),
-        renamed => renamed.map_err(io::Error::from),
-    };
-    renamed.map_err(|err| ProvisionError::io("publishing", dest, err))
 }
 
 /// Removes a rootfs directory, including one a range-mapped sandbox has
@@ -1213,26 +944,10 @@ pub(crate) fn now_epoch() -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use super::publish::fixture::Fail;
+    use super::publish::fixture::Touch;
     use super::*;
     use crate::scratch::Scratch;
-
-    struct Touch;
-
-    impl Provisioner for Touch {
-        fn provision(&mut self, request: &ProvisionRequest<'_>) -> Result<(), ProvisionError> {
-            let staging = request.staging();
-            fs::write(staging.join("marker"), b"provisioned")
-                .map_err(|err| ProvisionError::io("writing", staging, err))
-        }
-    }
-
-    struct Fail;
-
-    impl Provisioner for Fail {
-        fn provision(&mut self, _request: &ProvisionRequest<'_>) -> Result<(), ProvisionError> {
-            Err(ProvisionError::other("deliberate failure"))
-        }
-    }
     #[test]
     fn remove_is_idempotent_on_a_missing_path() {
         let dir = Scratch::for_test("provision", "remove-missing");
@@ -1338,42 +1053,6 @@ mod tests {
         fs::write(&file, b"x").unwrap();
         remove(&file).expect("a plain file is removed as itself");
         assert!(!file.exists());
-    }
-
-    #[test]
-    fn ensure_creates_then_reuses() {
-        let dir = Scratch::for_test("provision", "create");
-        let dest = dir.join("rootfs");
-        assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
-        assert!(dest.join("marker").is_file());
-        assert_eq!(ensure(&dest, &mut Fail).unwrap(), Provisioned::Existing);
-    }
-
-    #[test]
-    fn ensure_creates_the_missing_directories_above_the_rootfs_owner_only() {
-        // What a sandbox writes into the root is live on the host, so the
-        // directories the library makes above it close it to other users. One
-        // that was already there keeps its own mode.
-        use std::os::unix::fs::PermissionsExt as _;
-
-        let dir = Scratch::for_test("provision", "private-parents");
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        let dest = dir.join("roots/alpine/rootfs");
-        assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
-        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode(&dir.join("roots")), PRIVATE_DIR_MODE);
-        assert_eq!(mode(&dir.join("roots/alpine")), PRIVATE_DIR_MODE);
-        assert_eq!(mode(&dir), 0o755);
-    }
-
-    #[test]
-    fn ensure_failure_leaves_no_dest_and_no_staging() {
-        let dir = Scratch::for_test("provision", "fail");
-        let dest = dir.join("rootfs");
-        let err = ensure(&dest, &mut Fail).unwrap_err();
-        assert!(matches!(err, ProvisionError::Other { .. }), "{err}");
-        assert!(!dest.exists());
-        assert!(!dir.join(".rootfs.staging").exists());
     }
 
     #[test]
@@ -1596,114 +1275,5 @@ mod tests {
         assert!(!upper.exists(), "the upper survived");
         assert!(!work.exists(), "the work directory survived");
         assert_eq!(fs::read(&lock).unwrap(), b"someone else's");
-    }
-
-    #[test]
-    fn ensure_rejects_a_non_directory_dest() {
-        let dir = Scratch::for_test("provision", "nondir");
-        let dest = dir.join("rootfs");
-        fs::write(&dest, b"file in the way").unwrap();
-        let err = ensure(&dest, &mut Touch).unwrap_err();
-        assert!(matches!(err, ProvisionError::DestUnusable { .. }), "{err}");
-    }
-
-    /// A provisioner that succeeds having made `dest` itself, as a process that
-    /// takes no lock could while the tree is built, with `occupant` in it where
-    /// one is named.
-    struct Preempted {
-        dest: PathBuf,
-        occupant: Option<&'static str>,
-    }
-
-    impl Provisioner for Preempted {
-        fn provision(&mut self, request: &ProvisionRequest<'_>) -> Result<(), ProvisionError> {
-            fs::write(request.staging().join("marker"), b"provisioned").unwrap();
-            fs::create_dir(&self.dest).unwrap();
-            if let Some(occupant) = self.occupant {
-                fs::write(self.dest.join(occupant), b"theirs").unwrap();
-            }
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn a_publication_replaces_nothing_and_leaves_no_staging_behind() {
-        // The lock binds only the callers that take it. A directory another
-        // process made at the destination after the check stays as it is,
-        // empty or not, and the tree that could not be published goes rather
-        // than staying beside it.
-        for occupant in [None, Some("theirs")] {
-            let dir = Scratch::for_test("provision", "preempted");
-            let dest = dir.join("rootfs");
-            let mut provisioner = Preempted {
-                dest: dest.clone(),
-                occupant,
-            };
-            let err = ensure(&dest, &mut provisioner).expect_err("the destination was taken");
-            assert!(matches!(err, ProvisionError::Io { .. }), "{err}");
-            let held: Vec<_> = fs::read_dir(&dest)
-                .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
-            assert_eq!(
-                held,
-                occupant.into_iter().map(OsString::from).collect::<Vec<_>>(),
-                "what was made at the destination is left as it was",
-            );
-            assert!(
-                !dir.join(".rootfs.staging").exists(),
-                "the staging tree is removed",
-            );
-        }
-    }
-
-    #[test]
-    fn ensure_clears_stale_staging() {
-        let dir = Scratch::for_test("provision", "stale");
-        let dest = dir.join("rootfs");
-        let staging = dir.join(".rootfs.staging");
-        fs::create_dir_all(staging.join("leftover")).unwrap();
-        assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
-        assert!(dest.join("marker").is_file());
-        assert!(!dest.join("leftover").exists());
-        assert!(!staging.exists());
-    }
-
-    #[test]
-    fn ensure_serializes_concurrent_callers() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        static RUNS: AtomicUsize = AtomicUsize::new(0);
-
-        struct Counting;
-
-        impl Provisioner for Counting {
-            fn provision(&mut self, request: &ProvisionRequest<'_>) -> Result<(), ProvisionError> {
-                let staging = request.staging();
-                RUNS.fetch_add(1, Ordering::SeqCst);
-                // Stay in the provisioner long enough that the other
-                // threads pile up on the lock.
-                std::thread::sleep(std::time::Duration::from_millis(50));
-                fs::write(staging.join("marker"), b"x")
-                    .map_err(|err| ProvisionError::io("writing", staging, err))
-            }
-        }
-
-        let dir = Scratch::for_test("provision", "concurrent");
-        let dest = dir.join("rootfs");
-        let outcomes: Vec<Provisioned> = std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..4)
-                .map(|_| scope.spawn(|| ensure(&dest, &mut Counting).unwrap()))
-                .collect();
-            handles.into_iter().map(|h| h.join().unwrap()).collect()
-        });
-        assert_eq!(RUNS.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            outcomes
-                .iter()
-                .filter(|o| **o == Provisioned::Created)
-                .count(),
-            1
-        );
     }
 }
