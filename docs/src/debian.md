@@ -166,6 +166,13 @@ Without a cache directory the record goes with the run's own cache. Each record
 is a hidden file beside the packages, `.fcage-release.` and a digest of the
 mirror and the suite, and removing it forgets that mirror's date.
 
+A record another user could write, or one this user cannot read, fails the run
+with `DebianError::Io` naming it. A run never leaves one, so the date in it is
+not one to trust, and reading it as no record would let a superseded release
+through. The record is as good as the directory that holds it. Keep the cache
+where no other user can write: one who can remove a file there can make the next
+run forget the date.
+
 ## Selecting packages
 
 The install set is the base system, plus the packages `include` names, closed

@@ -379,6 +379,12 @@ consumer upgrading can skip it.
   index is asked for. The length it states bounds an index read into memory, and
   was honoured whatever it was, so a repository trusted unsigned, or a signer's
   mistake, could exhaust the host's.
+- **Breaking.** A Debian run whose package cache holds a record of the newest
+  release that another user could write, or that this one cannot read, fails
+  with `DebianError::Io` naming the record. It was read as no record, so a file
+  planted at the name in a shared cache let a superseded release through for a
+  suite that states no `Valid-Until`. A run writes its own records at a mode no
+  other user can write, so a record it left is never refused.
 
 ### Added
 

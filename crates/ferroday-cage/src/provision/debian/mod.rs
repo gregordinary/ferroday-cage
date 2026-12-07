@@ -1303,7 +1303,9 @@ impl DebianBuilder {
     /// every release freshness applies to: a signed repository's, from a mirror
     /// that is not a snapshot, unless [`allow_stale_release`] is set. Without a
     /// cache directory nothing is recorded, and a mirror can serve any release
-    /// the key signed that has not passed its `Valid-Until`.
+    /// the key signed that has not passed its `Valid-Until`. A record that
+    /// another user could write, or that this one cannot read, fails the run
+    /// with [`DebianError::Io`] rather than being read as none.
     ///
     /// [`allow_stale_release`]: Self::allow_stale_release
     pub fn cache_dir(mut self, dir: impl AsRef<Path>) -> Self {

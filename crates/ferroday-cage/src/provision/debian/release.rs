@@ -444,10 +444,18 @@ const MAX_FUTURE_SECONDS: i64 = 10;
 /// The record is a hidden file in the cache directory, [`NEWEST_PREFIX`] and
 /// the SHA-256 of the mirror and the suite, holding both and the date, as
 /// [`format_rfc5322`] writes it, in the field-and-stanza form. It is read as a
-/// cache entry is, only where no other user could write it. One another user
-/// could write is not read, and the run's own replaces it. One lock in the
-/// cache, [`NEWEST_LOCK`], serializes every record's read and replacement, so
-/// two runs never record an older date over a newer one.
+/// cache entry is, only where no other user could write it. Where one could,
+/// and where the calling user cannot read it, the release is refused rather
+/// than held to nothing: a package another user could write is downloaded
+/// again, and nothing can fetch the date a record held again, so a file planted
+/// at the name would otherwise let a superseded release through. A run writes
+/// its record at a mode no other user can write, so such a file is not one it
+/// left. One lock in the cache, [`NEWEST_LOCK`], serializes every record's read
+/// and replacement, so two runs never record an older date over a newer one.
+///
+/// The record is as good as the directory it is in: a user who can remove a
+/// file from the cache can make a run forget a date, and no check of the record
+/// can tell that from a cache that never held one.
 pub(crate) struct Newest {
     /// The cache directory.
     cache: PathBuf,
@@ -494,7 +502,8 @@ impl Newest {
     ///
     /// [`DebianError::Release`] naming `subject` for a release the record
     /// refuses, and [`DebianError::Io`] for a record that cannot be read or
-    /// written, or one that does not read as a record of this mirror and suite.
+    /// written, one another user could write, or one that does not read as a
+    /// record of this mirror and suite.
     pub(crate) fn hold(&self, release: &Release, subject: &str) -> Result<(), DebianError> {
         let dated = release.date().and_then(parse_rfc5322);
         let refuse = |reason: String| DebianError::Release {
@@ -538,21 +547,22 @@ impl Newest {
         }
     }
 
-    /// The date the record holds, or `None` where there is none, or where
-    /// another user could write the one there.
+    /// The date the record holds, or `None` where there is none.
     fn read(&self) -> Result<Option<i64>, DebianError> {
         let unreadable = |err: io::Error| {
             DebianError::at("reading the release date recorded in", &self.path)(err)
         };
         let file = match cache::open_own_entry(&self.path) {
             Ok(file) => file,
-            Err(err)
-                if matches!(
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
+                return Err(unreadable(io::Error::new(
                     err.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                return Ok(None);
+                    format!(
+                        "{err}; remove it to record the next release afresh, and keep the cache \
+                         where no other user can write"
+                    ),
+                )));
             }
             Err(err) => return Err(unreadable(err)),
         };
@@ -875,32 +885,80 @@ mod tests {
     }
 
     #[test]
-    fn a_record_another_user_could_write_is_not_read() {
+    fn a_record_that_cannot_be_trusted_is_not_read_as_none() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let scratch = crate::scratch::Scratch::new("debian-newest-shared");
         let newest = Newest::of(&scratch, "http://deb.example/debian", "trixie");
+        let date = |date| dated(Some(date));
         newest
-            .hold(&dated(Some("Sat, 24 May 2025 10:00:00 UTC")), "newer")
+            .hold(&date("Sat, 24 May 2025 10:00:00 UTC"), "newer")
             .unwrap();
-        std::fs::set_permissions(&newest.path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let mode = |mode| {
+            std::fs::set_permissions(&newest.path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        // Refused with the record named, for a release older than what the
+        // record held and for a newer one alike, and the file is left as it is.
+        let refused = |released| match newest.hold(&date(released), "replayed") {
+            Err(DebianError::Io { path, source, .. }) => {
+                assert_eq!(path, newest.path);
+                source
+            }
+            other => panic!("{released}: {other:?}"),
+        };
+        let held = std::fs::read(&newest.path).unwrap();
+        for writable in [0o666, 0o664] {
+            mode(writable);
+            for released in [
+                "Sat, 10 May 2025 10:00:00 UTC",
+                "Sat, 31 May 2025 10:00:00 UTC",
+            ] {
+                let err = refused(released);
+                assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
+                assert!(err.to_string().contains("remove it"), "{err}");
+            }
+            assert_eq!(std::fs::read(&newest.path).unwrap(), held);
+        }
+
+        // A record of the run's own that does not read as one is refused
+        // rather than read as no record.
+        mode(0o644);
+        std::fs::write(&newest.path, b"Mirror: elsewhere\n").unwrap();
+        refused("Sat, 31 May 2025 10:00:00 UTC");
+
+        // Removed, as the refusals say, the next release is recorded, at a mode
+        // no other user can write.
+        std::fs::remove_file(&newest.path).unwrap();
         newest
-            .hold(&dated(Some("Sat, 10 May 2025 10:00:00 UTC")), "older")
-            .expect("a record another user could write records nothing");
+            .hold(&date("Sat, 31 May 2025 10:00:00 UTC"), "afresh")
+            .unwrap();
         let mode = std::fs::metadata(&newest.path)
             .unwrap()
             .permissions()
             .mode();
-        assert_eq!(mode & 0o022, 0, "the run's own record replaced it");
+        assert_eq!(mode & 0o022, 0);
+    }
 
-        // A record of the run's own that does not read as one is refused
-        // rather than read as no record.
-        std::fs::write(&newest.path, b"Mirror: elsewhere\n").unwrap();
-        std::fs::set_permissions(&newest.path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(matches!(
-            newest.hold(&dated(Some("Sat, 31 May 2025 10:00:00 UTC")), "newest"),
-            Err(DebianError::Io { .. })
-        ));
+    #[test]
+    fn a_record_this_user_cannot_read_is_not_read_as_none() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        if !ferroday_cage_testkit::require::not_root("root reads a file of any mode") {
+            return;
+        }
+        let scratch = crate::scratch::Scratch::new("debian-newest-unreadable");
+        let newest = Newest::of(&scratch, "http://deb.example/debian", "trixie");
+        std::fs::write(&newest.path, b"").unwrap();
+        std::fs::set_permissions(&newest.path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let held = newest.hold(&dated(Some("Sat, 24 May 2025 10:00:00 UTC")), "released");
+        assert!(
+            matches!(
+                &held,
+                Err(DebianError::Io { path, source, .. })
+                    if *path == newest.path && source.kind() == io::ErrorKind::PermissionDenied
+            ),
+            "{held:?}",
+        );
     }
 
     #[test]
