@@ -7,10 +7,10 @@
 //! parse's one error, so one refusal under each mode stands for the rest of
 //! that mode's.
 
-mod common;
-
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");

@@ -6,11 +6,11 @@
 //! run re-enters it under the single identity map, which needs an unprivileged
 //! user namespace; a test skips where the host has none.
 
-mod common;
-
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");

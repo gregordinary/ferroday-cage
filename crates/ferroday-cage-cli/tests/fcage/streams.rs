@@ -13,12 +13,12 @@
 //! offers no seccomp. Every run is bounded, so a relay that never finishes
 //! fails its test rather than hanging the suite.
 
-mod common;
-
 use std::fs::{File, OpenOptions};
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");

@@ -15,10 +15,10 @@
 //! run is bounded, so a launch that never finishes fails its test rather than
 //! hanging the suite.
 
-mod common;
-
 use std::process::{Command, Stdio};
 use std::time::Duration;
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");

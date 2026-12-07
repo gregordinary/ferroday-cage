@@ -8,13 +8,13 @@
 //! facility the report needs. Every run is bounded, so a launch that never
 //! finishes fails its test rather than hanging the suite.
 
-mod common;
-
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use serde_json::Value;
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");

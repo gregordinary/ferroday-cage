@@ -18,8 +18,6 @@
 //! unprivileged user namespaces; `FERRODAY_CAGE_REQUIRE_USERNS` turns each skip
 //! into a failure so a runner can assert they really ran.
 
-mod common;
-
 use std::io::Write as _;
 use std::os::fd::OwnedFd;
 use std::path::Path;
@@ -28,6 +26,8 @@ use std::time::{Duration, Instant};
 
 use common::pty;
 use rustix::termios::{self, Winsize};
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");

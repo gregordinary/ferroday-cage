@@ -9,8 +9,6 @@
 //! unprivileged user namespaces. Every wait is bounded, so a server that never
 //! answers fails its test rather than hanging the suite.
 
-mod common;
-
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, IoSlice, Read as _, Write as _};
 use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
@@ -24,6 +22,8 @@ use std::time::{Duration, Instant};
 
 use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
 use serde_json::{Value, json};
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");

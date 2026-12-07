@@ -7,10 +7,10 @@
 //! What a certificate reports depends on the clock, so the lines are held to
 //! their shape rather than to their dates.
 
-mod common;
-
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");

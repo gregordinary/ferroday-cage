@@ -9,8 +9,6 @@
 //! Nothing here builds a sandbox, so nothing skips. Every run is bounded, so a
 //! run that never finishes fails its test rather than hanging the suite.
 
-mod common;
-
 use std::fs::File;
 use std::io::Write as _;
 use std::os::unix::fs::OpenOptionsExt as _;
@@ -20,6 +18,8 @@ use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal};
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");

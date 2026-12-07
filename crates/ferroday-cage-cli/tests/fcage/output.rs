@@ -7,13 +7,13 @@
 //! for or work remained, and the outcome's own code where the line only
 //! reported it. Never 101, the code of a panic.
 
-mod common;
-
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use ferroday_cage_testkit::fd::readerless_by;
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");

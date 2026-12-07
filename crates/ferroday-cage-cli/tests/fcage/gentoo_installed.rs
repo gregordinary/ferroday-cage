@@ -4,11 +4,11 @@
 //! Each root is a package database the test writes, so nothing here reaches
 //! the network or builds a sandbox, and nothing skips.
 
-mod common;
-
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
+
+use crate::common;
 
 /// The built binary under test.
 const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
