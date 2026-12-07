@@ -718,7 +718,7 @@ impl Debian {
             .wanted();
         // An empty increment — every requested package already in the base, or a
         // plan that names none — takes every step below over no package, and
-        // launches no dpkg wave (`configure_delta`). The pre-configure overlay
+        // launches no dpkg wave (`bootstrap::configure`). The pre-configure overlay
         // is still the caller's configuration of the build root, the root keeps
         // the mode a rootfs root has, and what a run does not keep is cleared:
         // whether the packages asked for were already in the base is no reason
@@ -751,8 +751,15 @@ impl Debian {
             env: &env,
             source_date_epoch: config.source_date_epoch,
         };
-        bootstrap::configure_delta(&base, upper, &wave, config.overlay, observer)
-            .map_err(ProvisionError::from)?;
+        bootstrap::configure(
+            upper,
+            Some(&base),
+            &wave,
+            config.repositories,
+            config.overlay,
+            observer,
+        )
+        .map_err(ProvisionError::from)?;
 
         // The read-only archives bind left an empty mount point in the upper.
         // Removed as the empty directory it is: anything else at the name is
@@ -1753,7 +1760,7 @@ fn bootstrap_suite(
             env: &env,
             source_date_epoch,
         };
-        bootstrap::configure(staging, &wave, repositories, overlay, observer)
+        bootstrap::configure(staging, None, &wave, repositories, overlay, observer)
             .map_err(ProvisionError::from)?;
         // The read-only bind mount left an empty mount point in the rootfs.
         // Removed as the empty directory it is: anything else at the name is

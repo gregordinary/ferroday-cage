@@ -313,179 +313,56 @@ pub(crate) struct Configure<'a> {
     pub(crate) source_date_epoch: Option<i64>,
 }
 
-/// Configures every unpacked package, leaving a consistent dpkg database.
+/// Configures every unpacked package, leaving a consistent dpkg database: a
+/// whole root's in `into`, or, where `base` is a layered build's base, the
+/// increment's in the overlay upper `into`, its files already extracted there.
 ///
 /// `wave` carries the packages, the maintainer-script environment, and the
 /// identity map the cages run under, which decides whether the single-identity
-/// ownership reconciliation happens at all. `repositories` compose the
-/// `sources.list` and `sources.list.d` entries written into the finished
-/// rootfs, each signed repository's keyring written there as its `signed-by`
-/// trust anchor so the sources verify. `observer` receives dpkg's output.
+/// ownership reconciliation happens at all. `overlay` is the caller's
+/// pre-configure overlay, laid between the unpack and configure waves.
+/// `observer` receives dpkg's output.
 ///
-/// Once the last wave has run, what it recorded of its own run is
-/// [cleared](clear_run_state), so the finished rootfs carries no log of the
-/// bootstrap and no machine identity it generated. With an epoch, the accounts
-/// the scripts created are [dated](date_accounts) by it.
+/// A whole root [primes its base system](prime_base_system) before its unpack
+/// wave, and its `repositories` compose the `sources.list` and
+/// `sources.list.d` entries written into the finished rootfs, each signed
+/// repository's keyring written there as its `signed-by` trust anchor so the
+/// sources verify. An increment's base supplies all of that: its waves run in
+/// a cage rooted on an overlay of the pristine base and the upper, so dpkg
+/// reads the base's configured database — its installed set, its
+/// `base-passwd` accounts — and lands the increment's state in the disposable
+/// upper, the base untouched. Under the single-identity map its statoverride
+/// carries the base's records as well as the increment's.
+///
+/// The [stand-ins](StandIns) are the same for both, over the upper for an
+/// increment: one the increment ships is set aside and put back, and one only
+/// the base holds is shadowed and revealed again. Once the last wave has run,
+/// what the waves recorded of their own run is [cleared](clear_run_state), so
+/// the finished tree carries no log of the run and no machine identity it
+/// generated. With an epoch, the accounts the scripts created are
+/// [dated](date_accounts).
 ///
 /// Under the single-identity map the reconciliation neutralizes the
 /// [`chown`/`chgrp` commands](OWNERSHIP_TOOLS), so a maintainer script that
 /// shells out to one to assign an id the map cannot represent succeeds. That is
 /// the whole of the coverage: a script reaching `fchownat()` through a compiled
 /// helper, or setting a POSIX ACL, fails with `EINVAL`, and a package that does
-/// so cannot be configured under this map at all.
-pub(crate) fn configure(
-    staging: &Path,
-    wave: &Configure<'_>,
-    repositories: &[Repository],
-    overlay: Option<&Path>,
-    observer: &mut dyn DebianObserver,
-) -> Result<(), DebianError> {
-    let &Configure {
-        installables,
-        statoverride,
-        identity_map,
-        source_date_epoch,
-        // Read by the dpkg waves this hands the gathered value down to.
-        archives_host: _,
-        id_mapper: _,
-        env: _,
-    } = wave;
-    // Under a range map every id Debian assigns is real and every chown
-    // works; the reconciliation below exists solely for the single-identity
-    // map, where no id but root can be represented.
-    let single = matches!(identity_map, IdentityMap::Single);
-
-    // Every host-side step below is anchored to this descriptor, so a symbolic
-    // link a maintainer script leaves behind cannot redirect one out of the
-    // tree. The cages are rooted by path, which the kernel resolves once, at
-    // the pivot.
-    let tree = open_tree(staging)?;
-    // What the accounts' dates were before any script ran, so that afterwards
-    // the ones the run wrote can be told from the ones it found.
-    let found = found_dates(source_date_epoch, &tree, None)?;
-
-    // Suppress daemon startup and, under the single-identity map, neutralize
-    // direct chown/chgrp for the whole configuration, before any maintainer
-    // script runs.
-    let stand_ins = StandIns { single };
-    write_policy_rc_d(&tree)?;
-    stand_ins.before_unpack(&tree)?;
-    symlink_awk(&tree)?;
-
-    // base-passwd is configured first: it creates /etc/passwd, so the
-    // statoverride can name `root` when it is written, which dpkg reads on
-    // every subsequent invocation. A range map wants the packages' own
-    // ownership and modes, so no override is seeded and the shadow files are
-    // left for pwconv to create with their real root:shadow ownership.
-    core_install("base-passwd", staging, wave, observer)?;
-    if single {
-        write_statoverride(&tree, statoverride)?;
-        precreate_shadow(&tree)?;
-    }
-
-    // The rest of the base system.
-    for name in &CORE_ORDER[1..] {
-        core_install(name, staging, wave, observer)?;
-    }
-    // The real mawk replaces the temporary awk symlink.
-    remove_awk_symlink(&tree)?;
-    core_install("mawk", staging, wave, observer)?;
-
-    // Unpack registers every package in the database and lays its files;
-    // this re-lays coreutils, so the ownership stubs are reinstalled before
-    // configuration runs the maintainer scripts.
-    write_dselect_method(&tree)?;
-    let mut unpack: Vec<&str> = vec!["--force-depends", "--unpack"];
-    unpack.extend(installables.iter().map(|p| p.deb_path.as_str()));
-    run_dpkg("unpack", staging, Rooting::Whole, &unpack, wave, observer)?;
-    stand_ins.before_configure(&tree)?;
-
-    // Every package is now unpacked, so every preinst has run, and the core
-    // packages above are configured; no other package's postinst has run. Lay
-    // the caller's pre-configure overlay here, so it overwrites the packages'
-    // just-unpacked files — a shipped conffile among them — and the configure
-    // wave's postinst scripts read the injected values. Placing it before the
-    // unpack wave instead would leave the files for dpkg to treat as conffile
-    // conflicts; placing it after configuration would be too late to steer it.
-    if let Some(overlay) = overlay {
-        super::super::extract::overlay_tree(staging, overlay, None)
-            .map_err(DebianError::Overlay)?;
-    }
-
-    run_dpkg(
-        "configure",
-        staging,
-        Rooting::Whole,
-        &[
-            "--configure",
-            "--pending",
-            "--force-configure-any",
-            "--force-depends",
-        ],
-        wave,
-        observer,
-    )?;
-
-    // Restore the real tools, remove the bootstrap-only files and what the
-    // waves recorded of the run, then write the finished rootfs's apt sources.
-    stand_ins.restore(&tree)?;
-    remove_policy_rc_d(&tree)?;
-    clear_run_state(&tree)?;
-    if let (Some(epoch), Some(found)) = (source_date_epoch, &found) {
-        date_accounts(&tree, found, epoch)?;
-    }
-    write_repository_sources(&tree, repositories)?;
-    if single {
-        write_apt_sandbox_user(&tree)?;
-    }
-
-    verify_installed(
-        &tree,
-        &installables
-            .iter()
-            .map(|p| p.name.clone())
-            .collect::<Vec<_>>(),
-    )
-}
-
-/// Configures the increment of a layered build over its base, leaving a
-/// consistent merged dpkg database.
-///
-/// The increment's files are already extracted into `upper`; this registers and
-/// configures its packages by running dpkg in a cage rooted on an overlay of the
-/// pristine base (`lower`) and the increment (`upper`), so dpkg reads the base's
-/// configured database — its installed set, its `base-passwd` accounts — and
-/// lands the increment's state in the disposable upper, the base untouched.
-///
-/// It is the full bootstrap's [`configure`] restricted to the increment: no
-/// base-system priming (base-passwd first, the awk shim, shadow pre-creation),
-/// since the base already supplies all of it. Under the single-identity map it
-/// still neutralizes `chown`/`chgrp` and seeds a merged statoverride, so a
-/// maintainer script that shells out to one of those commands to assign an id
-/// the map cannot represent succeeds. The [stand-ins](StandIns) are the full
-/// bootstrap's, over the upper: one the increment ships is set aside and put
-/// back, and one only the base holds is shadowed and revealed again. The
-/// coverage stops exactly
-/// where [`configure`]'s does — a compiled helper or a POSIX ACL still fails —
-/// and the overlay is not the variable: an increment runs under the map of the
-/// base it increments, so a package needing real ids fails here for the same
-/// reason it fails in a full bootstrap. What the increment's waves record of
-/// their run is [cleared](clear_run_state) from the upper as a full bootstrap
-/// clears it from the rootfs, and with an epoch the accounts they created are
-/// [dated](date_accounts) there.
-///
-/// `overlay_source` is the caller's pre-configure overlay, laid over the upper
-/// between the unpack and configure waves exactly as for a full bootstrap.
+/// so cannot be configured under this map at all. The overlay is not the
+/// variable: an increment runs under the map of the base it increments, so a
+/// package needing real ids fails there for the same reason it fails in a whole
+/// root.
 ///
 /// An increment with nothing in it runs no wave: there is nothing to register or
 /// configure, dpkg refuses an unpack of nothing, and no maintainer script runs
 /// for a stand-in to serve. It is everything else an increment is, the overlay
-/// and what is cleared and dated after it included.
-pub(crate) fn configure_delta(
-    lower: &Path,
-    upper: &Path,
+/// and what is cleared and dated after it included. A whole root always has
+/// its base system to configure.
+pub(crate) fn configure(
+    into: &Path,
+    base: Option<&Path>,
     wave: &Configure<'_>,
-    overlay_source: Option<&Path>,
+    repositories: &[Repository],
+    overlay: Option<&Path>,
     observer: &mut dyn DebianObserver,
 ) -> Result<(), DebianError> {
     let &Configure {
@@ -498,67 +375,80 @@ pub(crate) fn configure_delta(
         archives_host: _,
         env: _,
     } = wave;
+    // Under a range map every id Debian assigns is real and every chown
+    // works; the reconciliation below exists solely for the single-identity
+    // map, where no id but root can be represented.
     let single = matches!(identity_map, IdentityMap::Single);
     // What a directory the host side carries up from the base is re-owned
     // through: the map the waves run under.
     let ownership = Ownership::new(identity_map, id_mapper);
+    let rooting = Rooting::over(base);
 
-    // The increment's own tree, which every host-side step below is anchored
-    // to, over the base so a directory a step creates never hides a link the
-    // base holds; the base is otherwise opened where it is read.
-    let base = open_tree(lower)?;
-    let tree = open_tree(upper)?
-        .over(Some(&base))
-        .map_err(DebianError::at("opening the tree", upper))?
+    // Every host-side step below is anchored to this descriptor, so a symbolic
+    // link a maintainer script leaves behind cannot redirect one out of the
+    // tree. The cages are rooted by path, which the kernel resolves once, at
+    // the pivot. An increment's upper is opened over the base so a directory a
+    // step creates never hides a link the base holds; the base is otherwise
+    // opened where it is read.
+    let beneath = base.map(open_tree).transpose()?;
+    let tree = open_tree(into)?
+        .over(beneath.as_ref())
+        .map_err(DebianError::at("opening the tree", into))?
         .owned_through(ownership.clone());
-    // The accounts' dates before any script runs, the base's where the upper
-    // holds no file of its own yet.
-    let found = found_dates(source_date_epoch, &tree, Some(&base))?;
+    // What the accounts' dates were before any script ran, so that afterwards
+    // the ones the run wrote can be told from the ones it found: the base's
+    // where the upper holds no file of its own yet.
+    let found = found_dates(source_date_epoch, &tree, beneath.as_ref())?;
 
-    let waves = !installables.is_empty();
+    let waves = base.is_none() || !installables.is_empty();
     let stand_ins = StandIns { single };
     if waves {
         // Suppress daemon startup and, under the single-identity map,
-        // neutralize direct chown/chgrp and seed the merged statoverride,
-        // before any maintainer script runs. The base's own base-passwd is
-        // already configured, so `root` resolves from the start; no shadow
-        // pre-creation or awk shim is needed.
+        // neutralize direct chown/chgrp for the whole configuration, before
+        // any maintainer script runs.
         write_policy_rc_d(&tree)?;
         stand_ins.before_unpack(&tree)?;
-        if single {
-            write_delta_statoverride(lower, &tree, statoverride)?;
+        match base {
+            None => prime_base_system(into, &tree, wave, observer)?,
+            // The base's own base-passwd is already configured, so `root`
+            // resolves from the start and the merged statoverride is seeded
+            // now; no shadow pre-creation or awk shim is needed.
+            Some(lower) => {
+                if single {
+                    write_delta_statoverride(lower, &tree, statoverride)?;
+                }
+            }
         }
 
-        // Register the increment against the base's database, seen through the
-        // overlay. The files are already laid in the upper; the unpack wave
-        // records the packages in the database and, honoring the statoverride,
-        // keeps their ownership representable.
+        // Unpack registers every package in the database and lays its files,
+        // which for an increment are already laid in the upper; honoring the
+        // statoverride keeps their ownership representable. It re-lays
+        // coreutils, so the ownership stubs are reinstalled before
+        // configuration runs the maintainer scripts.
         let mut unpack: Vec<&str> = vec!["--force-depends", "--unpack"];
         unpack.extend(installables.iter().map(|p| p.deb_path.as_str()));
-        run_dpkg(
-            "unpack",
-            upper,
-            Rooting::Over(lower),
-            &unpack,
-            wave,
-            observer,
-        )?;
+        run_dpkg("unpack", into, rooting, &unpack, wave, observer)?;
         stand_ins.before_configure(&tree)?;
     }
 
-    // The caller's pre-configure overlay, after unpack so it overwrites the
-    // just-unpacked files — a shipped conffile among them — and before configure
-    // so the maintainer scripts read the injected values.
-    if let Some(source) = overlay_source {
-        super::super::extract::overlay_tree(upper, source, Some((lower, &ownership)))
+    // Every package is now unpacked, so every preinst has run, and a whole
+    // root's core packages are configured; no other package's postinst has
+    // run. Lay the caller's pre-configure overlay here, so it overwrites the
+    // packages' just-unpacked files — a shipped conffile among them — and the
+    // configure wave's postinst scripts read the injected values. Placing it
+    // before the unpack wave instead would leave the files for dpkg to treat
+    // as conffile conflicts; placing it after configuration would be too late
+    // to steer it.
+    if let Some(overlay) = overlay {
+        super::super::extract::overlay_tree(into, overlay, base.map(|lower| (lower, &ownership)))
             .map_err(DebianError::Overlay)?;
     }
 
     if waves {
         run_dpkg(
             "configure",
-            upper,
-            Rooting::Over(lower),
+            into,
+            rooting,
             &[
                 "--configure",
                 "--pending",
@@ -569,26 +459,34 @@ pub(crate) fn configure_delta(
             observer,
         )?;
 
-        // Put back the increment's own programs and reveal the base's, and drop
-        // the daemon-startup policy.
+        // Restore the real tools, revealing a base's again, and drop the
+        // daemon-startup policy.
         stand_ins.restore(&tree)?;
         remove_policy_rc_d(&tree)?;
     }
 
-    // What the increment's waves recorded of their run. Removing a record from
-    // the upper reveals whatever copy the base holds at that path, which is the
-    // base's own; a base this library bootstrapped holds none.
+    // What the waves recorded of their run. Removing a record from an upper
+    // reveals whatever copy the base holds at that path, which is the base's
+    // own; a base this library bootstrapped holds none.
     clear_run_state(&tree)?;
     if let (Some(epoch), Some(found)) = (source_date_epoch, &found) {
         date_accounts(&tree, found, epoch)?;
+    }
+    // The finished root's apt sources. An increment's are its base's.
+    if base.is_none() {
+        write_repository_sources(&tree, repositories)?;
+        if single {
+            write_apt_sandbox_user(&tree)?;
+        }
     }
 
     if !waves {
         return Ok(());
     }
-    // dpkg copied the base's status database up into the upper on its first
-    // write, so the merged database — base plus increment — is read from the
-    // upper. Verify the increment's own packages reached the installed state.
+    // An increment's dpkg copied the base's status database up into the upper
+    // on its first write, so the merged database — base plus increment — is
+    // read from the upper. Verify the call's own packages reached the
+    // installed state.
     verify_installed(
         &tree,
         &installables
@@ -596,6 +494,39 @@ pub(crate) fn configure_delta(
             .map(|p| p.name.clone())
             .collect::<Vec<_>>(),
     )
+}
+
+/// Primes a whole root's base system before its unpack wave: the core packages
+/// installed one at a time, in the order the rest of the root needs them.
+///
+/// base-passwd is configured first: it creates /etc/passwd, so the
+/// statoverride can name `root` when it is written, which dpkg reads on every
+/// subsequent invocation. A range map wants the packages' own ownership and
+/// modes, so no override is seeded and the shadow files are left for pwconv to
+/// create with their real root:shadow ownership. `/usr/bin/awk` is a link to
+/// mawk until the real mawk is installed, and apt is dpkg's access method.
+fn prime_base_system(
+    staging: &Path,
+    tree: &Rooted,
+    wave: &Configure<'_>,
+    observer: &mut dyn DebianObserver,
+) -> Result<(), DebianError> {
+    let single = matches!(wave.identity_map, IdentityMap::Single);
+    symlink_awk(tree)?;
+    core_install("base-passwd", staging, wave, observer)?;
+    if single {
+        write_statoverride(tree, wave.statoverride)?;
+        precreate_shadow(tree)?;
+    }
+
+    // The rest of the base system.
+    for name in &CORE_ORDER[1..] {
+        core_install(name, staging, wave, observer)?;
+    }
+    // The real mawk replaces the temporary awk symlink.
+    remove_awk_symlink(tree)?;
+    core_install("mawk", staging, wave, observer)?;
+    write_dselect_method(tree)
 }
 
 /// Writes the increment's statoverride into the upper, carrying the base's
