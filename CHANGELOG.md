@@ -1105,6 +1105,8 @@ consumer upgrading can skip it.
   bootstrapped and resolved a whole root that ignored the base. A Gentoo
   bootstrap laid a stage3 down and ignored the base, and `resolve` named a
   stage3 a layered build never downloads.
+- Applying the removal of a directory with more subdirectories than the caller's
+  descriptor limit failed with `EMFILE`.
 
 ### Internal
 

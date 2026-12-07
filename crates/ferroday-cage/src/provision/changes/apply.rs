@@ -659,6 +659,15 @@ struct Staged {
     upper: OwnedFd,
 }
 
+/// One directory beneath one a change removes, as [`Plan::beneath`] walks it.
+struct Beneath {
+    dir: OwnedFd,
+    /// Its path from the target's top.
+    path: PathBuf,
+    /// The names still to visit.
+    names: std::vec::IntoIter<Vec<u8>>,
+}
+
 impl Plan<'_> {
     /// Checks every chosen change against the target, recording each refusal.
     fn check(&mut self) -> Result<(), ProvisionError> {
@@ -809,6 +818,9 @@ impl Plan<'_> {
     /// what the target holds beneath it, or `None`: an entry changed after the
     /// run began, one a protected path covers, or one on another filesystem or
     /// across a mount.
+    ///
+    /// The walk holds open only the directories from the top to where it is, as
+    /// the reader's does, so a directory's width costs no descriptors.
     fn beneath(
         &self,
         dir: BorrowedFd<'_>,
@@ -817,29 +829,37 @@ impl Plan<'_> {
         named: &Path,
     ) -> Result<Option<ApplyRefusalReason>, ProvisionError> {
         let io = |errno: Errno| ProvisionError::io("reading", named, errno.into());
-        let mut stack = vec![(
-            containment::open_child_dir(dir, leaf, OFlags::RDONLY).map_err(io)?,
-            path.to_path_buf(),
-        )];
-        while let Some((dir, at)) = stack.pop() {
-            for name in read_names(dir.as_fd(), named)? {
-                let entry = at.join(OsStr::from_bytes(&name));
-                if let Some(protected) = self.protected.iter().find(|p| p.holds(&entry)) {
-                    return Ok(Some(ApplyRefusalReason::Protected(protected.clone())));
-                }
-                let name = cstring(&name, &entry)?;
-                let stat = fs::statat(&dir, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
-                if self.is_elsewhere(dir.as_fd(), &name, &stat).map_err(io)? {
-                    return Ok(Some(ApplyRefusalReason::OtherFilesystem));
-                }
-                if changed_at(&stat) >= self.fence {
-                    return Ok(Some(ApplyRefusalReason::Changed));
-                }
-                if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-                    let child =
-                        containment::open_child_dir(&dir, &name, OFlags::RDONLY).map_err(io)?;
-                    stack.push((child, entry));
-                }
+        let level = |dir: OwnedFd, path: PathBuf| -> Result<Beneath, ProvisionError> {
+            let names = read_names(dir.as_fd(), named)?.into_iter();
+            Ok(Beneath { dir, path, names })
+        };
+        let top = containment::open_child_dir(dir, leaf, OFlags::RDONLY).map_err(io)?;
+        let mut stack = vec![level(top, path.to_path_buf())?];
+        while let Some(at) = stack.last_mut() {
+            let Some(name) = at.names.next() else {
+                stack.pop();
+                continue;
+            };
+            let entry = at.path.join(OsStr::from_bytes(&name));
+            if let Some(protected) = self.protected.iter().find(|p| p.holds(&entry)) {
+                return Ok(Some(ApplyRefusalReason::Protected(protected.clone())));
+            }
+            let name = cstring(&name, &entry)?;
+            let stat = fs::statat(&at.dir, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+            if self
+                .is_elsewhere(at.dir.as_fd(), &name, &stat)
+                .map_err(io)?
+            {
+                return Ok(Some(ApplyRefusalReason::OtherFilesystem));
+            }
+            if changed_at(&stat) >= self.fence {
+                return Ok(Some(ApplyRefusalReason::Changed));
+            }
+            if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+                let child =
+                    containment::open_child_dir(&at.dir, &name, OFlags::RDONLY).map_err(io)?;
+                let next = level(child, entry)?;
+                stack.push(next);
             }
         }
         Ok(None)
@@ -1929,6 +1949,55 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(names(&lower), ["a-first", "locked"]);
+    }
+
+    /// Set, in a rerun under a lowered descriptor limit, to the scratch
+    /// directory whose trees the rerun applies.
+    const WIDE: &str = "FERRODAY_CAGE_TEST_APPLY_WIDE";
+
+    /// A removed directory wider than the caller's descriptor limit is checked
+    /// and removed. The apply runs in a process of its own, so the limit it
+    /// lowers is its own.
+    #[test]
+    fn a_removed_directory_wider_than_the_descriptor_limit_applies() {
+        if let Some(dir) = std::env::var_os(WIDE) {
+            let dir = Path::new(&dir);
+            let limit = rustix::process::Rlimit {
+                current: Some(32),
+                maximum: Some(32),
+            };
+            rustix::process::setrlimit(rustix::process::Resource::Nofile, limit)
+                .expect("the descriptor limit lowers");
+            let (lower, upper) = (dir.join("lower"), dir.join("upper"));
+            let overlay = Overlay::new().lower(&lower).upper(&upper);
+            let changes = ChangeSet::read(&overlay).unwrap();
+            let report = changes.apply(&lower).since(later()).run().unwrap();
+            assert_eq!(report.applied(), [Path::new("wide")]);
+            return;
+        }
+
+        let (scratch, _overlay, lower, upper) = layers("apply-wide");
+        for name in 0..64 {
+            write(lower.join(format!("wide/{name}/nested/f")), "lower\n");
+        }
+        if !overlay::whiteout(&upper.join("wide")) {
+            return;
+        }
+        let child = ferroday_cage_testkit::process::run_bounded(
+            ferroday_cage_testkit::process::rerun(
+                "provision::changes::apply::tests::a_removed_directory_wider_than_the_descriptor_limit_applies",
+            )
+            .env(WIDE, scratch.path()),
+            Duration::from_secs(60),
+        );
+        assert!(
+            child.status.success(),
+            "the apply failed in the child: {}\n{}{}",
+            child.status,
+            String::from_utf8_lossy(&child.stdout),
+            String::from_utf8_lossy(&child.stderr),
+        );
+        assert!(names(&lower).is_empty(), "{:?}", names(&lower));
     }
 
     /// Set, in a rerun under `unshare`, to the scratch directory the rerun
