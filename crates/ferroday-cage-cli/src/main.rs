@@ -60,8 +60,6 @@ mod session;
 mod streams;
 mod terminal;
 
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 
 use crate::args::{Invocation, parse, usage};
@@ -140,22 +138,6 @@ fn main() -> ExitCode {
         ),
         Err(message) => usage_error(format_args!("{message}")),
     }
-}
-
-/// Refuses an environment variable name `flag` gives that the library would
-/// refuse: an empty one, or one holding `=`.
-///
-/// Checked as the command line is read, so a bad name is the usage error it is
-/// (exit 2), rather than the library's refusal when the command is built (exit
-/// 125). The rule is the library's.
-fn check_env_name(flag: &str, name: &OsStr) -> Result<(), String> {
-    if name.is_empty() || name.as_bytes().contains(&b'=') {
-        return Err(format!(
-            "{flag}: {name:?} is not a valid environment variable name (it is empty or contains \
-             '=')"
-        ));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

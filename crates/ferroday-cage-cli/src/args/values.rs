@@ -1,10 +1,11 @@
 //! The values the flags take, each read from its spelling on the command
 //! line: paths, epochs, addresses and networks, identity maps and ranges,
 //! resource limits, mirrors and repositories, key sets, a standard input's
-//! source, ports, capabilities, and durations.
+//! source, ports, capabilities, durations, and environment variable names.
 
 use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -693,6 +694,22 @@ pub(crate) fn duration_of_seconds(name: &str, seconds: f64) -> Result<Duration, 
         return Err(format!("{name} requires at least a nanosecond"));
     }
     Ok(duration)
+}
+
+/// Refuses an environment variable name `flag` gives that the library would
+/// refuse: an empty one, or one holding `=`.
+///
+/// Checked as the command line is read, so a bad name is the usage error it is
+/// (exit 2), rather than the library's refusal when the command is built (exit
+/// 125). The rule is the library's.
+pub(crate) fn check_env_name(flag: &str, name: &OsStr) -> Result<(), String> {
+    if name.is_empty() || name.as_bytes().contains(&b'=') {
+        return Err(format!(
+            "{flag}: {name:?} is not a valid environment variable name (it is empty or contains \
+             '=')"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

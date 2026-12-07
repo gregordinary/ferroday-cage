@@ -12,6 +12,7 @@ use ferroday_cage::{
 };
 
 use super::seccomp::{parse_seccomp, parse_seccomp_errno, parse_seccomp_names, parse_seccomp_rule};
+use super::values::check_env_name;
 use super::values::{
     fetchable_mirror, parse_alpine_keys, parse_alpine_repository, parse_caps, parse_cgroup_limit,
     parse_cidr, parse_cidr6, parse_destination_rule, parse_host_address, parse_identity_map,
@@ -20,7 +21,7 @@ use super::values::{
     parse_upstream,
 };
 use super::{CapsChoice, Options, extend_comma, into_string, set_profile};
-use crate::{check_env_name, forward};
+use crate::forward;
 
 /// What follows a flag's name on the command line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

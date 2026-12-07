@@ -9,9 +9,10 @@ use std::path::PathBuf;
 use ferroday_cage::Stdio;
 
 use crate::args::{
-    Arity, Invocation, mode_conflict, mode_value, parse_seconds, parse_stdin, value_for,
+    Arity, Invocation, check_env_name, mode_conflict, mode_value, parse_seconds, parse_stdin,
+    value_for,
 };
-use crate::{check_env_name, client, events, session};
+use crate::{client, events, session};
 
 /// The flags `fcage --exec` takes: the settings of a further command, each
 /// spelled as a launch spells the setting it shares, and the stream it says

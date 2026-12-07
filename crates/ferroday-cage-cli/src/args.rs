@@ -15,8 +15,8 @@ pub(crate) use flags::Arity;
 pub(crate) use help::{mode_conflict, usage};
 pub(crate) use seccomp::{Joining, compose_seccomp};
 pub(crate) use values::{
-    AlpineKeys, AlpineRepositorySpec, duration_of_seconds, fetchable_mirror, parse_epoch,
-    parse_identity_map, parse_pointer_age, parse_seconds, parse_stdin, relative_value,
+    AlpineKeys, AlpineRepositorySpec, check_env_name, duration_of_seconds, fetchable_mirror,
+    parse_epoch, parse_identity_map, parse_pointer_age, parse_seconds, parse_stdin, relative_value,
 };
 
 use std::ffi::{OsStr, OsString};
