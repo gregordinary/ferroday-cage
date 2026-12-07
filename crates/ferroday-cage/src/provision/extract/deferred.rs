@@ -12,8 +12,9 @@ use rustix::io::Errno;
 
 use super::super::containment;
 use super::super::error::ProvisionError;
+use super::CONTAINMENT;
 use super::lists::{ListIds, ListRecords, apply_lists};
-use super::{CONTAINMENT, bytes_to_path};
+use super::place::bytes_to_path;
 
 /// The metadata the deferred pass gives directories, keyed by what each
 /// directory is rather than by how a path spelled it.
