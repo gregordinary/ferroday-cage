@@ -22,7 +22,8 @@ use std::time::Duration;
 use rustix::fs;
 use rustix::io::Errno;
 
-use super::{frame, sys, wait_syscall_error};
+use super::diagnose::wait_syscall_error;
+use super::{frame, sys};
 use crate::error::{Error, SetupStep};
 use crate::status::{ExitStatus, ResourceUsage};
 
@@ -186,7 +187,7 @@ pub(super) enum Report {
     /// 1-based index of the step's subject within its own list, or zero; see
     /// [`Labels`].
     ///
-    /// [`Labels`]: crate::mechanism::Labels
+    /// [`Labels`]: crate::mechanism::diagnose::Labels
     SetupFailed {
         step: SetupStep,
         errno: i32,

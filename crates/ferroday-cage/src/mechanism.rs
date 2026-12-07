@@ -111,6 +111,7 @@ pub(crate) mod bounds;
 mod cgroup;
 mod child;
 mod copyin;
+mod diagnose;
 #[cfg(feature = "tarball")]
 mod export;
 mod foreground;
@@ -136,6 +137,7 @@ pub(crate) use copyin::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_OWN, COPY_SYMLINK,
     CopyFailure, start_copy_in,
 };
+pub(crate) use diagnose::wait_syscall_error;
 #[cfg(feature = "tarball")]
 pub(crate) use export::{
     ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE, FRAME_SYMLINK,
@@ -179,10 +181,10 @@ use rustix::process::Signal;
 use rustix::process::{self, Pid, WaitId, WaitIdOptions};
 
 use crate::Network;
-use crate::error::{Error, SetupStep};
-use crate::host;
+use crate::error::Error;
 use crate::observer::Progress;
 use crate::terminal::Terminal;
+use diagnose::{Labels, setup_error, spawn_error};
 use gate::{GateFailure, Gated, abandon_gated_child, drive_map_gate};
 use protocol::{CONTROL_END, PROCEED_BYTE, Report, TERMINAL_BYTE, read_report};
 use sys::PidfdFork;
@@ -1370,187 +1372,6 @@ impl PendingLaunch {
     }
 }
 
-/// The caller-side labels that name a failed setup step's subject.
-///
-/// The report record's detail index selects within whichever list the failed
-/// step belongs to — the mount ops for a mount step, the resource limits for
-/// the rlimit step, the Landlock rules for adding one — and the exec step has a
-/// single subject rather than a list. The sandbox stages never see any of this;
-/// it exists so a reported step carries the thing it was operating on.
-#[derive(Clone, Copy)]
-struct Labels<'a> {
-    ops: &'a [String],
-    exec: &'a str,
-    rlimits: &'a [String],
-    /// The parent the sandbox's cgroup is created beneath, where it has one.
-    cgroup_parent: Option<&'a std::path::Path>,
-    #[cfg(feature = "hardening")]
-    landlock: &'a [String],
-}
-
-impl<'a> Labels<'a> {
-    /// The labels a plan carries.
-    fn of(plan: &'a LaunchPlan) -> Labels<'a> {
-        Labels {
-            ops: &plan.op_labels,
-            exec: &plan.exec_label,
-            rlimits: &plan.rlimit_labels,
-            cgroup_parent: plan.cgroup.as_ref().map(|cgroup| cgroup.parent.as_path()),
-            #[cfg(feature = "hardening")]
-            landlock: &plan.hardening.landlock_labels,
-        }
-    }
-}
-
-/// Resolves a report record's 1-based detail index against a label list; a
-/// zero index means the step named no subject.
-fn index_label(detail: u32, labels: &[String]) -> Option<String> {
-    detail
-        .checked_sub(1)
-        .and_then(|index| labels.get(index as usize))
-        .cloned()
-}
-
-/// Maps a reported setup failure onto the public error, attaching the label
-/// naming what the step was operating on and identifying the host
-/// configuration responsible when namespace creation itself was denied.
-fn setup_error(step: SetupStep, errno: i32, detail: u32, labels: Labels<'_>) -> Error {
-    // A denied unshare is almost always a host that disables unprivileged
-    // user namespaces; report it as such, with the blocking configuration
-    // when the probe can identify it.
-    if step == SetupStep::Unshare
-        && (errno == Errno::PERM.raw_os_error() || errno == Errno::ACCESS.raw_os_error())
-    {
-        return Error::UsernsUnavailable {
-            blocker: host::userns_blocker(),
-            source: std::io::Error::from_raw_os_error(errno),
-        };
-    }
-    // Creating a namespace answers `ENOSPC` for a namespace limit and nothing
-    // else: one of the per-user counts under `/proc/sys/user`, each charged at
-    // every level of user namespace up to the initial one, or the nesting depth
-    // of user or PID namespaces. The error names that family rather than
-    // leaving a reader with "No space left on device" against a step that
-    // touched no filesystem. Only these two steps create namespaces; `ENOSPC`
-    // from allocating a terminal means something else, below.
-    if matches!(step, SetupStep::Unshare | SetupStep::NestedUnshare)
-        && errno == Errno::NOSPC.raw_os_error()
-    {
-        return Error::NamespaceLimitReached {
-            step,
-            source: std::io::Error::from_raw_os_error(errno),
-        };
-    }
-    // The fresh session keyring is charged against the calling user's key
-    // quota, and `EDQUOT` from creating it is that quota and nothing else, so
-    // the error names the sysctls rather than a disk quota the step never
-    // touched.
-    if step == SetupStep::ReplaceSessionKeyring && errno == Errno::DQUOT.raw_os_error() {
-        return Error::KeyQuotaExhausted {
-            source: std::io::Error::from_raw_os_error(errno),
-        };
-    }
-    // A procfs for the sandbox's PID namespace is refused `EPERM` where no
-    // procfs already mounted is fully visible, as inside a container whose
-    // runtime masks its entries. The mount table says which mounts are in the
-    // way, and the error names the remedies.
-    if step == SetupStep::MountProc && errno == Errno::PERM.raw_os_error() {
-        return Error::ProcfsRefused {
-            blocker: host::procfs_refusal(),
-            source: std::io::Error::from_raw_os_error(errno),
-        };
-    }
-    // The launch stage's move into the sandbox's cgroup is refused for the
-    // reasons the cgroup's own preparation is, and is reported as one of them.
-    if step == SetupStep::JoinCgroup
-        && let Some(parent) = labels.cgroup_parent
-        && let Some(reason) = crate::cgroup::join_refusal(Errno::from_raw_os_error(errno))
-    {
-        return Error::CgroupRefused {
-            parent: parent.to_path_buf(),
-            reason,
-        };
-    }
-    // A task may be under one filter with a listener, and the install answers
-    // `EBUSY` for that and nothing else: a filter this process runs under
-    // already holds one.
-    if step == SetupStep::InstallSeccompListener && errno == Errno::BUSY.raw_os_error() {
-        return Error::SeccompListenerHeld {
-            source: std::io::Error::from_raw_os_error(errno),
-        };
-    }
-    // A `devpts` instance answers an open of its multiplexer with `ENOSPC` when
-    // the host's pseudoterminals are spent, and has no other meaning for it.
-    if step == SetupStep::AllocateTerminal && errno == Errno::NOSPC.raw_os_error() {
-        return Error::TerminalsExhausted {
-            source: std::io::Error::from_raw_os_error(errno),
-        };
-    }
-    // The exec step carries no detail index — there is one command, not a list
-    // — so its subject comes from the plan's own label. Every other step with a
-    // subject indexes the list it belongs to.
-    let detail = match step {
-        SetupStep::Exec => Some(labels.exec.to_string()),
-        SetupStep::SetRlimit => index_label(detail, labels.rlimits),
-        #[cfg(feature = "hardening")]
-        SetupStep::LandlockAddRule => index_label(detail, labels.landlock),
-        _ => index_label(detail, labels.ops),
-    };
-    let source = std::io::Error::from_raw_os_error(errno);
-    // A security module refuses a mount it mediates with `EACCES`, which a
-    // step that weighs no file's permissions has no other source for, so the
-    // error names the policy confining this process where one refuses.
-    if errno == Errno::ACCESS.raw_os_error()
-        && refused_only_by_a_security_module(step)
-        && let Some(confinement) = host::confinement()
-    {
-        return Error::MountRefused {
-            step,
-            confinement,
-            detail,
-            source,
-        };
-    }
-    Error::Setup {
-        step,
-        source,
-        detail,
-    }
-}
-
-/// Whether `EACCES` from `step` can only be a security module's answer.
-///
-/// These steps mount, remount, unmount or pivot through descriptors the launch
-/// opened and through paths it chose itself, `/` and the root it pivots into,
-/// so no file's permissions are weighed. AppArmor refuses each of them with
-/// `EACCES` where a profile does not allow it.
-///
-/// The steps that also open a path the caller named are not among them, since
-/// a directory the caller cannot search answers `EACCES` there as well:
-/// binding the rootfs or a host path, which opens the source; the overlay root,
-/// which opens its layers; and a raw mount, whose source the kernel resolves.
-/// Opening a mount target is a step of its own.
-fn refused_only_by_a_security_module(step: SetupStep) -> bool {
-    matches!(
-        step,
-        SetupStep::PrivatizeMounts
-            | SetupStep::NosuidRootfs
-            | SetupStep::MountEmptyRoot
-            | SetupStep::MountHostRoot
-            | SetupStep::MountTmpfs
-            | SetupStep::MountProc
-            | SetupStep::MountDevpts
-            | SetupStep::RemountReadOnly
-            | SetupStep::HidePath
-            | SetupStep::PlaceFile
-            | SetupStep::ReadOnlyPath
-            | SetupStep::ReadOnlyEmptyRoot
-            | SetupStep::HoldReadOnlyName
-            | SetupStep::PivotRoot
-            | SetupStep::DetachOldRoot
-    )
-}
-
 /// What the launch stage's publication of the supervisor delivered to this
 /// process.
 enum Publication {
@@ -1605,184 +1426,11 @@ fn receive_supervisor(sock: &OwnedFd) -> Result<Publication, Error> {
     })
 }
 
-fn spawn_error(errno: Errno) -> Error {
-    Error::Spawn {
-        source: errno.into(),
-    }
-}
-
-pub(crate) fn wait_syscall_error(errno: Errno) -> Error {
-    Error::Wait {
-        source: errno.into(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use super::*;
-
-    /// Labels with nothing in them but the Landlock rules given.
-    fn labels_with_rules(rules: &[String]) -> Labels<'_> {
-        #[cfg(not(feature = "hardening"))]
-        let _ = rules;
-        Labels {
-            ops: &[],
-            exec: "",
-            rlimits: &[],
-            cgroup_parent: None,
-            #[cfg(feature = "hardening")]
-            landlock: rules,
-        }
-    }
-
-    /// `EACCES` from a mount step that weighs no file's permissions names the
-    /// profile confining this process where one refuses, and from a step that
-    /// opens a path the caller named stays the step's failure either way.
-    ///
-    /// Which of the first two outcomes a run sees is this process's
-    /// confinement; `tests/apparmor.rs` runs a launch under a profile.
-    #[test]
-    fn eacces_names_the_confining_profile_only_where_nothing_else_answers_it() {
-        let confinement = host::confinement();
-        for step in [
-            SetupStep::PrivatizeMounts,
-            SetupStep::MountTmpfs,
-            SetupStep::HidePath,
-            SetupStep::PlaceFile,
-            SetupStep::PivotRoot,
-            SetupStep::DetachOldRoot,
-        ] {
-            match (
-                setup_error(
-                    step,
-                    Errno::ACCESS.raw_os_error(),
-                    0,
-                    labels_with_rules(&[]),
-                ),
-                &confinement,
-            ) {
-                (
-                    Error::MountRefused {
-                        step: named,
-                        confinement: reported,
-                        ..
-                    },
-                    Some(confining),
-                ) => {
-                    assert_eq!(named, step);
-                    assert_eq!(&reported, confining);
-                }
-                (Error::Setup { step: named, .. }, None) => assert_eq!(named, step),
-                (other, _) => panic!("{step:?} under {confinement:?}: {other:?}"),
-            }
-        }
-        for step in [
-            SetupStep::BindRootfs,
-            SetupStep::MountOverlayRoot,
-            SetupStep::BindMount,
-            SetupStep::MountRaw,
-            SetupStep::OpenMountTarget,
-            SetupStep::Exec,
-        ] {
-            assert!(
-                matches!(
-                    setup_error(step, Errno::ACCESS.raw_os_error(), 0, labels_with_rules(&[])),
-                    Error::Setup { step: named, .. } if named == step
-                ),
-                "{step:?}"
-            );
-        }
-        // An errno a security module does not answer a mount with stays the
-        // step's failure.
-        assert!(matches!(
-            setup_error(
-                SetupStep::PivotRoot,
-                Errno::INVAL.raw_os_error(),
-                0,
-                labels_with_rules(&[])
-            ),
-            Error::Setup {
-                step: SetupStep::PivotRoot,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn a_refused_cgroup_join_is_reported_as_the_refusal_it_stands_for() {
-        let parent = std::path::Path::new("/sys/fs/cgroup/delegated");
-        let labels = || Labels {
-            cgroup_parent: Some(parent),
-            ..labels_with_rules(&[])
-        };
-        match setup_error(
-            SetupStep::JoinCgroup,
-            Errno::ACCESS.raw_os_error(),
-            0,
-            labels(),
-        ) {
-            Error::CgroupRefused {
-                parent: reported,
-                reason: crate::CgroupRefusal::CallerOutside,
-            } => assert_eq!(reported, parent),
-            other => panic!("{other:?}"),
-        }
-        // An errno no refusal names stays the setup step's failure.
-        assert!(matches!(
-            setup_error(
-                SetupStep::JoinCgroup,
-                Errno::NOMEM.raw_os_error(),
-                0,
-                labels()
-            ),
-            Error::Setup {
-                step: SetupStep::JoinCgroup,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn a_recognized_exhaustion_keeps_the_errno_it_came_from() {
-        use std::error::Error as _;
-
-        for (step, errno) in [
-            (SetupStep::Unshare, Errno::NOSPC),
-            (SetupStep::NestedUnshare, Errno::NOSPC),
-            (SetupStep::ReplaceSessionKeyring, Errno::DQUOT),
-            (SetupStep::AllocateTerminal, Errno::NOSPC),
-        ] {
-            let error = setup_error(step, errno.raw_os_error(), 0, labels_with_rules(&[]));
-            match &error {
-                Error::NamespaceLimitReached { step: named, .. } => assert_eq!(*named, step),
-                Error::KeyQuotaExhausted { .. } | Error::TerminalsExhausted { .. } => {}
-                other => panic!("{step:?} is not recognized: {other:?}"),
-            }
-            let source = error
-                .source()
-                .and_then(|source| source.downcast_ref::<std::io::Error>())
-                .expect("the syscall's error is the source");
-            assert_eq!(source.raw_os_error(), Some(errno.raw_os_error()));
-        }
-    }
-
-    #[cfg(feature = "hardening")]
-    #[test]
-    fn a_failed_landlock_rule_is_named_by_its_position() {
-        let rules = ["rx on /usr".to_string(), "r on /etc/hostname".to_string()];
-        let error = setup_error(
-            SetupStep::LandlockAddRule,
-            Errno::INVAL.raw_os_error(),
-            2,
-            labels_with_rules(&rules),
-        );
-        assert!(
-            matches!(&error, Error::Setup { detail: Some(detail), .. } if detail == "r on /etc/hostname"),
-            "{error:?}",
-        );
-    }
 
     #[test]
     fn a_directory_is_refused_on_every_stream_that_hands_one_over() {
