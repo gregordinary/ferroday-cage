@@ -2270,6 +2270,10 @@ fn append_component(merged: &mut String, text: &str) {
 /// The walk starts at the mirror that served the release and goes on through
 /// the rest in the order they are configured; see [`served_first`] for why.
 ///
+/// Every length the release states for the component is held to
+/// [`MAX_INDEX_BYTES`], and a release stating more is refused before anything
+/// is asked for.
+///
 /// Where the release declares `Acquire-By-Hash`, each compression is asked for
 /// by its digest first and by its name second, the order apt queues the two
 /// in. A partial mirror or a caching proxy may carry the named index and not
@@ -2291,8 +2295,8 @@ fn fetch_component_index(
     // the release digest, so the choice is trust-neutral. Which compressions
     // exist is a property of the release, the same across every mirror. The
     // release states each index's length beside its digest, and that length
-    // travels with the fetch as its ceiling: it is signed, it is free, and it
-    // bounds what a mirror can spend before the digest check runs.
+    // travels with the fetch as its ceiling: it is free, and it bounds what a
+    // mirror can spend before the digest check runs.
     let candidates: Vec<(String, u64, &Digests)> = ["Packages.xz", "Packages.gz", "Packages"]
         .iter()
         .filter_map(|suffix| {
@@ -2308,13 +2312,28 @@ fn fetch_component_index(
             reason: format!("it lists no index for component {component} on {architecture}"),
         });
     }
+    // Each length is the release's own statement, and an index is held in
+    // memory, so every one the release makes is held to the layer's ceiling
+    // before it bounds anything.
+    if let Some((rel, size, _)) = candidates
+        .iter()
+        .find(|(_, size, _)| *size > MAX_INDEX_BYTES)
+    {
+        return Err(DebianError::Release {
+            subject: served.url.clone(),
+            reason: format!(
+                "it states {size} bytes for {rel}, more than the {MAX_INDEX_BYTES} this layer \
+                 reads of an index"
+            ),
+        });
+    }
     // The release states the uncompressed index's length too, whether or not a
     // mirror serves that file, and it bounds the decompression the way the
     // compressed length bounds the fetch: a few megabytes of xz may expand into
     // gigabytes, and the digest says nothing about what they expand into.
     let expanded = release
         .digest(&format!("{component}/binary-{architecture}/Packages"))
-        .map_or(MAX_UNSIZED_INDEX, |(size, _)| size);
+        .map_or(MAX_INDEX_BYTES, |(size, _)| size);
 
     let suite = &repository.suite;
     // What an exhausted walk reports, as `fetch_first` reports one: the
@@ -2821,23 +2840,30 @@ fn verify_digest(url: &str, bytes: &[u8], digests: &Digests) -> Result<(), Debia
         })
 }
 
-/// The most an index may expand to when its release states no uncompressed
-/// length for it.
+/// The most of one index this layer reads, compressed or expanded: the bound on
+/// an index whose release states no uncompressed length for it, and the most a
+/// release may state.
 ///
-/// The Debian archive states one for every index, and so does [`Pool`]; a
-/// third-party archive need not. A merged unstable index is under a hundred
-/// megabytes of text, so this leaves room for any real archive while keeping
-/// a few megabytes of compressed input from expanding without bound.
+/// The Debian archive states a length for every index, and so does [`Pool`]; a
+/// third-party archive need not. A length is signed where the release is, and
+/// is whatever the repository wrote where the repository is trusted unsigned,
+/// and a signer's mistake is as large as anyone else's. So a stated length
+/// bounds an index within this ceiling rather than in place of it, and a
+/// release stating more is refused ([`DebianError::Release`]) rather than its
+/// index read as far as the ceiling, which would parse as a smaller archive. A
+/// merged unstable index is under a hundred megabytes of text, so this leaves
+/// room for any real archive while keeping a few megabytes of compressed input
+/// from expanding without bound.
 ///
 /// A [`Pool`] publish holds the index it merges into to the same bound, since
 /// that index is read before any release has recorded a length for it.
-const MAX_UNSIZED_INDEX: u64 = 256 * 1024 * 1024;
+const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Decompresses a fetched index into text, refusing one that expands past
 /// `limit` bytes rather than reading a truncated prefix of it.
 ///
 /// `limit` is the uncompressed length the release states, or
-/// [`MAX_UNSIZED_INDEX`] where it states none. Every failure is the index's,
+/// [`MAX_INDEX_BYTES`] where it states none. Every failure is the index's,
 /// named by the URL it was fetched from: the bytes are already in memory and
 /// verified, so nothing here is a host I/O operation. A stream the decoder
 /// refuses carries the decoder's own failure as the error's source; one that

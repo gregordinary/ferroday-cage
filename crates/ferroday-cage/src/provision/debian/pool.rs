@@ -76,7 +76,7 @@ use rustix::fs::FileType;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
-use super::{DebianError, MAX_UNSIZED_INDEX, arch, deb, release, version};
+use super::{DebianError, MAX_INDEX_BYTES, arch, deb, release, version};
 use crate::ErrorChain;
 use crate::provision::ProvisionError;
 use crate::provision::cache;
@@ -1266,7 +1266,7 @@ impl OtherIndexes<'_> {
                 if !held.is_some_and(|stat| is_regular(&stat)) {
                     continue;
                 }
-                let text = tree.read_text(&rel, MAX_UNSIZED_INDEX).map_err(reading())?;
+                let text = tree.read_text(&rel, MAX_INDEX_BYTES).map_err(reading())?;
                 for stanza in document::parse(&text) {
                     if let (Some(filename), Some(digest)) =
                         (stanza.get("Filename"), stanza.get("SHA256"))
@@ -1645,11 +1645,10 @@ fn gzip(bytes: &[u8]) -> Result<Vec<u8>, DebianError> {
 /// Read through the pool's [`Rooted`], so anything at the name that is not a
 /// regular file fails the publish rather than being followed or waited on: the
 /// index is what the publish merges into, and one it cannot read would drop
-/// every package published before. It is held to [`MAX_UNSIZED_INDEX`], the
-/// most the provisioner reads of an index whose size nothing has vouched for,
-/// which a prior index is until this publish's own release records it.
+/// every package published before. It is held to [`MAX_INDEX_BYTES`], the most
+/// the provisioner reads of an index.
 fn read_if_present(tree: &Rooted, rel: &Path, path: &Path) -> Result<Option<String>, DebianError> {
-    tree.read_text_if_present(rel, MAX_UNSIZED_INDEX)
+    tree.read_text_if_present(rel, MAX_INDEX_BYTES)
         .map_err(DebianError::at("reading the existing index", path))
 }
 

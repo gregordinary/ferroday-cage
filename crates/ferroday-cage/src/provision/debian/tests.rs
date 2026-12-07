@@ -917,8 +917,8 @@ fn a_stream_the_decoder_refuses_is_not_reported_as_too_long() {
     }
     let url = "https://mirror.example/debian/dists/trixie/main/binary-amd64/Packages.gz";
 
-    let err = decompress_index(url, &corrupt, MAX_UNSIZED_INDEX)
-        .expect_err("a corrupt stream is refused");
+    let err =
+        decompress_index(url, &corrupt, MAX_INDEX_BYTES).expect_err("a corrupt stream is refused");
     match &err {
         DebianError::Index {
             reason,
@@ -928,6 +928,45 @@ fn a_stream_the_decoder_refuses_is_not_reported_as_too_long() {
         other => panic!("expected the decoder's refusal as the cause, got {other:?}"),
     }
     assert!(std::error::Error::source(&err).is_some());
+}
+
+#[test]
+fn a_release_stating_more_than_the_index_ceiling_is_refused_before_a_fetch() {
+    // Whatever a release states bounds an index read into memory, so a length
+    // past the ceiling is refused rather than honoured, whichever of the
+    // component's files it is stated for. The mirror serves no index at all:
+    // asking it for one would be a fetch failure.
+    let small = "1234";
+    let over = (MAX_INDEX_BYTES + 1).to_string();
+    for (packages, compressed) in [(over.as_str(), small), (small, over.as_str())] {
+        let digest = Algorithm::Sha256.hex_of(b"");
+        let release = format!(
+            "Suite: trixie\nArchitectures: amd64\nComponents: main\nSHA256:\n \
+             {digest} {compressed} main/binary-amd64/Packages.xz\n \
+             {digest} {packages} main/binary-amd64/Packages\n",
+        );
+        let fetcher = Canned::new(
+            [(
+                "https://mirror.example/debian/dists/trixie/Release".to_string(),
+                release.into_bytes(),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        let err = Debian::builder("trixie")
+            .architecture("amd64")
+            .mirror("https://mirror.example/debian")
+            .trust_unsigned(true)
+            .fetcher(fetcher)
+            .build()
+            .expect("the builder validates")
+            .available()
+            .expect_err("a release stating an index past the ceiling is refused");
+        assert!(
+            matches!(&err, DebianError::Release { reason, .. } if reason.contains(&over)),
+            "{err:?}",
+        );
+    }
 }
 
 #[test]

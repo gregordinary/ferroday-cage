@@ -374,6 +374,11 @@ consumer upgrading can skip it.
   one package and installed as another. A control archive cut by the ceiling on
   its decompressed length between two entries is refused too, where it read as
   ending there.
+- A Debian release stating more than 256 MiB for a component's index,
+  compressed or expanded, is refused with `DebianError::Release` before the
+  index is asked for. The length it states bounds an index read into memory, and
+  was honoured whatever it was, so a repository trusted unsigned, or a signer's
+  mistake, could exhaust the host's.
 
 ### Added
 
