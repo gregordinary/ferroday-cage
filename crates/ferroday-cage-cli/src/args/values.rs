@@ -65,15 +65,32 @@ pub(super) fn protected_name(flag: &str, value: OsString) -> Result<Protected, S
     Ok(Protected::name(value))
 }
 
+/// `text` as a number of type `T`, where it is spelled as a flag spells one:
+/// ASCII digits, after a `-` for a type with negative values, and nothing
+/// else.
+///
+/// Rust's integer parsers also take a leading `+`, which no flag spells a
+/// number with, and a value read past one is a second spelling of a number
+/// the library's own grammars refuse. The library reads its numbers by the
+/// same rule through a module that is not part of its interface, so `fcage`
+/// answers the question again here, for its command line; the vocabulary
+/// table names the two.
+pub(super) fn number<T: std::str::FromStr>(text: &str) -> Option<T> {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
 /// Parses the Unix timestamp in seconds that `flag` takes: `--clamp-mtime`'s
 /// ceiling, or the date a bootstrap's `--*-source-date-epoch` gives it.
 ///
 /// Signed, because the ceiling is a plain timestamp rather than a duration and
 /// a tree may legitimately be pinned to an instant before the epoch.
 pub(super) fn parse_epoch(flag: &str, value: &str) -> Result<i64, String> {
-    value
-        .parse::<i64>()
-        .map_err(|_| format!("{flag}: {value:?} is not a Unix timestamp in whole seconds"))
+    number::<i64>(value)
+        .ok_or_else(|| format!("{flag}: {value:?} is not a Unix timestamp in whole seconds"))
 }
 
 /// Parses the time `--since` names, a timestamp as [`parse_epoch`] reads one,
@@ -119,7 +136,7 @@ pub(super) fn parse_pointer_age(value: &str) -> Result<Option<u64>, String> {
     if value == "none" {
         return Ok(None);
     }
-    let days: u64 = value.parse().map_err(|_| {
+    let days: u64 = number(value).ok_or_else(|| {
         format!("--gentoo-max-pointer-age expects a number of days or 'none', not {value:?}")
     })?;
     Ok(Some(days))
@@ -134,7 +151,7 @@ pub(super) fn parse_pointer_age(value: &str) -> Result<Option<u64>, String> {
 /// reaches its address, and the address that reaches least is the one to fall
 /// back on. Anything wider is spelled out.
 pub(super) fn parse_host_address(flag: &str, value: &str) -> Result<SocketAddr, String> {
-    if let Ok(port) = value.parse::<u16>() {
+    if let Some(port) = number::<u16>(value) {
         return Ok(SocketAddr::from((Ipv4Addr::LOCALHOST, port)));
     }
     value
@@ -211,9 +228,7 @@ pub(super) fn parse_cidr6(value: &str) -> Result<(Ipv6Addr, u8), String> {
 
 /// Parses an interface MTU for `--netstack-mtu`.
 pub(super) fn parse_mtu(value: &str) -> Result<u16, String> {
-    value
-        .parse::<u16>()
-        .map_err(|_| format!("--netstack-mtu: {value:?} is not a valid MTU"))
+    number::<u16>(value).ok_or_else(|| format!("--netstack-mtu: {value:?} is not a valid MTU"))
 }
 
 /// Splits a space-separated `key=value` specification into its pairs.
@@ -333,8 +348,7 @@ fn parse_id_range(flag: &str, extent: &str) -> Result<IdRange, String> {
         ));
     };
     let field = |name: &str, text: &str| {
-        text.parse::<u32>()
-            .map_err(|_| format!("{flag}: {text:?} is not a valid {name}"))
+        number::<u32>(text).ok_or_else(|| format!("{flag}: {text:?} is not a valid {name}"))
     };
     Ok(IdRange {
         inside: field("inside id", inside)?,
@@ -347,9 +361,9 @@ fn parse_id_range(flag: &str, extent: &str) -> Result<IdRange, String> {
 pub(super) fn parse_run_as(spec: &str) -> Result<Identity, String> {
     let mut fields = spec.splitn(3, ':');
     let id = |name: &str, text: Option<&str>| match text {
-        Some(text) => text
-            .parse::<u32>()
-            .map_err(|_| format!("--run-as: {text:?} is not a valid {name}")),
+        Some(text) => {
+            number::<u32>(text).ok_or_else(|| format!("--run-as: {text:?} is not a valid {name}"))
+        }
         None => Err(format!("--run-as requires UID:GID, not {spec:?}")),
     };
     let uid = id("uid", fields.next().filter(|field| !field.is_empty()))?;
@@ -362,9 +376,8 @@ pub(super) fn parse_run_as(spec: &str) -> Result<Identity, String> {
                 .split(',')
                 .filter(|group| !group.is_empty())
                 .map(|group| {
-                    group
-                        .parse::<u32>()
-                        .map_err(|_| format!("--run-as: {group:?} is not a valid group id"))
+                    number::<u32>(group)
+                        .ok_or_else(|| format!("--run-as: {group:?} is not a valid group id"))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(identity.groups(groups))
@@ -690,9 +703,8 @@ pub(super) fn parse_scopes(value: &str) -> Result<Vec<LandlockScope>, String> {
 /// own: with `--landlock-bind` it permits binding to a kernel-assigned
 /// ephemeral port.
 pub(super) fn parse_port(flag: &str, value: &str) -> Result<u16, String> {
-    value
-        .parse::<u16>()
-        .map_err(|_| format!("{flag} requires a port in 0..=65535, not {value:?}"))
+    number::<u16>(value)
+        .ok_or_else(|| format!("{flag} requires a port in 0..=65535, not {value:?}"))
 }
 
 /// Parses a comma-separated `--keep-caps` list into capabilities.
@@ -710,9 +722,13 @@ pub(super) fn parse_caps(value: &str) -> Result<Vec<Capability>, String> {
 }
 
 /// Parses a positive decimal duration in seconds.
+///
+/// Read as a floating-point number, so a fraction and an exponent are taken,
+/// and a leading `+` is not, as [`number`] takes none.
 pub(super) fn parse_seconds(name: &str, value: &OsStr) -> Result<Duration, String> {
     let seconds: f64 = value
         .to_str()
+        .filter(|value| !value.starts_with('+'))
         .and_then(|value| value.parse().ok())
         .ok_or(format!("{name} requires a number of seconds"))?;
     duration_of_seconds(name, seconds)

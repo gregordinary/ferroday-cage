@@ -1045,6 +1045,11 @@ consumer upgrading can skip it.
   value, a seccomp errno given as a number (`SeccompRules::errno`, and a
   profile's `errno` entries), a `PresentedIdentity`'s `UID:GID`, and a
   `Limit`'s amount. Each read `+443` as `443`. A `-` is refused as before.
+- **Breaking.** A flag that takes a number refuses a leading `+`, which it
+  read as though the sign were not there: `--timeout`, `--kill-after`, the
+  ports, `--netstack-mtu`, `--run-as`, `--identity-map`'s extents, a seccomp
+  condition's `arg=`, `value=` and `mask=`, the timestamps, and
+  `--gentoo-max-pointer-age` (`ferroday-cage-cli`).
 
 ### Fixed
 

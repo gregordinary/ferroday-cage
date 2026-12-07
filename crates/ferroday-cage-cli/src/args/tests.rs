@@ -2700,6 +2700,139 @@ fn a_removal_names_a_tree_of_its_own() {
     assert!(error.contains("empty value"), "{error}");
 }
 
+/// A number on the command line is spelled in digits, as the library's
+/// grammars spell one: a leading `+`, which Rust's parsers take, is refused
+/// by every flag that reads a number, as the same value without it is taken.
+#[test]
+fn a_number_on_the_command_line_takes_no_leading_plus() {
+    let launch = |flags: &[&str]| {
+        let mut args = vec!["--rootfs", "/r"];
+        args.extend_from_slice(flags);
+        args.extend(["--", "/bin/true"]);
+        args.iter()
+            .map(|arg| (*arg).to_string())
+            .collect::<Vec<_>>()
+    };
+    let bootstrap = |flags: &[&str]| {
+        let mut args = vec!["--rootfs", "/roots/r"];
+        args.extend_from_slice(flags);
+        args.iter()
+            .map(|arg| (*arg).to_string())
+            .collect::<Vec<_>>()
+    };
+    for (taken, refused) in [
+        (launch(&["--timeout", "5"]), launch(&["--timeout", "+5"])),
+        (
+            launch(&["--netstack", "--netstack-mtu", "1500"]),
+            launch(&["--netstack", "--netstack-mtu", "+1500"]),
+        ),
+        (
+            launch(&["--netstack", "--netstack-host-port", "5432"]),
+            launch(&["--netstack", "--netstack-host-port", "+5432"]),
+        ),
+        (
+            launch(&["--netstack", "--netstack-publish", "8080", "80"]),
+            launch(&["--netstack", "--netstack-publish", "+8080", "80"]),
+        ),
+        (
+            launch(&["--landlock-connect", "443"]),
+            launch(&["--landlock-connect", "+443"]),
+        ),
+        (
+            launch(&["--run-as", "1000:1000:5"]),
+            launch(&["--run-as", "+1000:1000:5"]),
+        ),
+        (
+            launch(&["--run-as", "1000:1000:5"]),
+            launch(&["--run-as", "1000:1000:+5"]),
+        ),
+        (
+            launch(&["--identity-map", "uid=0:1000:1 gid=0:1000:1"]),
+            launch(&["--identity-map", "uid=0:+1000:1 gid=0:1000:1"]),
+        ),
+        (
+            launch(&[
+                "--seccomp-allow-rule",
+                "ioctl arg=1 len=dword op=eq value=21523",
+            ]),
+            launch(&[
+                "--seccomp-allow-rule",
+                "ioctl arg=+1 len=dword op=eq value=21523",
+            ]),
+        ),
+        (
+            launch(&[
+                "--seccomp-allow-rule",
+                "ioctl arg=1 len=dword op=eq value=21523",
+            ]),
+            launch(&[
+                "--seccomp-allow-rule",
+                "ioctl arg=1 len=dword op=eq value=+21523",
+            ]),
+        ),
+        (
+            launch(&[
+                "--seccomp-allow-rule",
+                "ioctl arg=1 len=dword op=eq value=0x5413",
+            ]),
+            launch(&[
+                "--seccomp-allow-rule",
+                "ioctl arg=1 len=dword op=eq value=0x+5413",
+            ]),
+        ),
+        (
+            launch(&["--rlimit", "open-files=64"]),
+            launch(&["--rlimit", "open-files=+64"]),
+        ),
+        (
+            launch(&["--cgroup", "pids-max=64"]),
+            launch(&["--cgroup", "pids-max=+64"]),
+        ),
+        (
+            bootstrap(&["--provision-debian", "x", "--debian-source-date-epoch", "5"]),
+            bootstrap(&[
+                "--provision-debian",
+                "x",
+                "--debian-source-date-epoch",
+                "+5",
+            ]),
+        ),
+        (
+            bootstrap(&[
+                "--provision-gentoo",
+                "amd64",
+                "--gentoo-variant",
+                "openrc",
+                "--gentoo-max-pointer-age",
+                "7",
+            ]),
+            bootstrap(&[
+                "--provision-gentoo",
+                "amd64",
+                "--gentoo-variant",
+                "openrc",
+                "--gentoo-max-pointer-age",
+                "+7",
+            ]),
+        ),
+    ] {
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+        let refused: Vec<&str> = refused.iter().map(String::as_str).collect();
+        assert!(
+            parse_args(&taken).is_ok(),
+            "{taken:?}: {:?}",
+            parse_args(&taken).err()
+        );
+        // The flag whose value carries the sign is the one the refusal names.
+        let signed = refused
+            .iter()
+            .position(|arg| arg.contains('+'))
+            .expect("a value with a sign");
+        let error = parse_error(&refused);
+        assert!(error.contains(refused[signed - 1]), "{refused:?}: {error}");
+    }
+}
+
 #[test]
 fn a_source_date_epoch_before_1970_is_a_usage_error() {
     // The bootstraps refuse a negative date when they are built, which made

@@ -7,6 +7,8 @@ use ferroday_cage::{
     SeccompArg, SeccompArgLen, SeccompCompare, SeccompCompareError, SeccompPolicy, SeccompRules,
 };
 
+use super::values::number;
+
 /// Parses a `--seccomp` value, which selects the curated posture.
 pub(super) fn parse_seccomp(value: &str, curated: &mut bool) -> Result<(), String> {
     match value {
@@ -99,9 +101,7 @@ fn parse_seccomp_condition(flag: &str, clause: &str) -> Result<SeccompArg, Strin
                 // A syscall has six argument registers; the library rejects a
                 // larger index at build, but a parse-time check reports it
                 // where the other usage errors are reported.
-                let parsed = raw
-                    .parse::<u8>()
-                    .ok()
+                let parsed = number::<u8>(raw)
                     .filter(|index| *index <= 5)
                     .ok_or_else(|| format!("{flag}: arg must be 0 through 5, not {raw:?}"))?;
                 index = Some(parsed);
@@ -138,10 +138,14 @@ fn parse_seccomp_condition(flag: &str, clause: &str) -> Result<SeccompArg, Strin
 /// Parses a decimal or `0x`-prefixed hexadecimal `u64` for a condition field.
 pub(super) fn parse_u64_literal(flag: &str, field: &str, raw: &str) -> Result<u64, String> {
     let parsed = match raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
-        Some(hex) => u64::from_str_radix(hex, 16),
-        None => raw.parse::<u64>(),
+        Some(hex) if !hex.is_empty() && hex.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+            u64::from_str_radix(hex, 16).ok()
+        }
+        Some(_) => None,
+        None => number::<u64>(raw),
     };
-    parsed.map_err(|_| format!("{flag}: {field} must be a number (decimal or 0x hex), not {raw:?}"))
+    parsed
+        .ok_or_else(|| format!("{flag}: {field} must be a number (decimal or 0x hex), not {raw:?}"))
 }
 
 /// Resolves a syscall name to its number for the host architecture, through
