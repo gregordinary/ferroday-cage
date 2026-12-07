@@ -311,3 +311,57 @@ fn a_launch_composes_its_term_by_one_rule_on_either_path() {
         }
     }
 }
+
+#[test]
+fn a_document_without_end_is_refused_by_its_path_and_the_bound() {
+    // What a document is read for is said with it: the profile, the plan a
+    // bootstrap installs, the pin it holds versions to.
+    let root = common::scratch_dir("fcage-launch-endless").join("root");
+    let root = root.to_str().expect("a UTF-8 scratch path");
+    let cases: [&[&str]; 4] = [
+        &["--profile", "/dev/zero"],
+        &[
+            "--provision-debian",
+            "trixie",
+            "--rootfs",
+            root,
+            "--debian-plan",
+            "/dev/zero",
+        ],
+        &[
+            "--provision-alpine",
+            "v3.24",
+            "--rootfs",
+            root,
+            "--alpine-pin",
+            "/dev/zero",
+        ],
+        &[
+            "--provision-gentoo",
+            "amd64",
+            "--gentoo-variant",
+            "openrc",
+            "--rootfs",
+            root,
+            "--gentoo-plan",
+            "/dev/zero",
+        ],
+    ];
+    for args in cases {
+        let output = common::run_bounded(
+            Command::new(FCAGE)
+                .args(args)
+                .args(["--", "/bin/true"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            PATIENCE,
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(125), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("/dev/zero: it holds more than 16 MiB"),
+            "{args:?}: {stderr}"
+        );
+    }
+}

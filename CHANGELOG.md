@@ -1266,6 +1266,10 @@ consumer upgrading can skip it.
   being appended, and beside a standard output that cannot be written it was
   lost. `> log 2>&1` and `>> log 2>> log` keep the order the command wrote in,
   as before.
+- A profile, a plan, a pin and a trusted key past 16 MiB are refused, naming the
+  file and the bound, rather than read whole into memory: a path such as
+  `/dev/zero` had no bound. A pipe, `/dev/stdin` among them, is read to its end
+  as before.
 
 ### Internal
 

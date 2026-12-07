@@ -571,9 +571,9 @@ fcage --profile build.toml --isolate-net
 
 A profile whose first character past whitespace is `{` is JSON, in the same
 schema, and any other is TOML. A program can pass one through a descriptor, as
-`--profile /dev/fd/3`. A JSON profile holds only what a TOML one can: a key
-stated twice, a `null`, and an integer past TOML's range are refused. Its
-`[netstack]` table is a `netstack` member.
+`--profile /dev/fd/3`. A profile longer than 16 MiB is refused. A JSON profile
+holds only what a TOML one can: a key stated twice, a `null`, and an integer
+past TOML's range are refused. Its `[netstack]` table is a `netstack` member.
 
 `--profile` trusts the file like a script: it can bind any host path, issue
 raw mounts, share the host network, and share the host PID namespace. Load only

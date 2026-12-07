@@ -105,7 +105,7 @@ impl ProfileFormat {
 /// table is refused, since a stack's settings reach the host's loopback and
 /// its listeners; otherwise it is trusted as code-equivalent configuration.
 pub(crate) fn load_profile(path: &Path, restricted: bool) -> Result<Profile, String> {
-    let text = std::fs::read_to_string(path).map_err(|err| {
+    let text = crate::input::read_document(path).map_err(|err| {
         format!(
             "cannot read profile {}: {}",
             path.display(),
@@ -276,6 +276,17 @@ mod tests {
                 assert!(!error.contains(['\u{1b}', '\u{7}']), "{error:?}");
                 assert!(error.contains("\\u{1b}]52"), "{error:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_profile_without_end_is_refused_at_the_bound_by_its_path() {
+        for restricted in [true, false] {
+            let Err(error) = load_profile(Path::new("/dev/zero"), restricted) else {
+                panic!("/dev/zero loaded");
+            };
+            assert!(error.contains("/dev/zero"), "{error}");
+            assert!(error.contains("16 MiB"), "{error}");
         }
     }
 

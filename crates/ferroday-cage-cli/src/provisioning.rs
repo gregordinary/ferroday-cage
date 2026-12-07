@@ -35,7 +35,7 @@ fn plan_from<P, E: std::error::Error + 'static>(
     path: &Path,
     parse: impl FnOnce(&str) -> Result<P, E>,
 ) -> Result<P, ExitCode> {
-    let document = std::fs::read_to_string(path).map_err(|error| {
+    let document = crate::input::read_document(path).map_err(|error| {
         fail(format_args!(
             "reading {}: {}",
             path.display(),

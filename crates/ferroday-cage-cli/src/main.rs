@@ -48,6 +48,7 @@ mod client;
 mod events;
 mod exit;
 mod forward;
+mod input;
 mod launch;
 mod listing;
 mod modes;

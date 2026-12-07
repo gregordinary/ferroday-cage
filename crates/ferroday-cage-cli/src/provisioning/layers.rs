@@ -64,7 +64,7 @@ fn alpine_key_set(
                 path.display(),
             ));
         };
-        let pem = std::fs::read_to_string(&path).map_err(|err| {
+        let pem = crate::input::read_document(&path).map_err(|err| {
             format!(
                 "{flag}: reading {}: {}",
                 path.display(),
