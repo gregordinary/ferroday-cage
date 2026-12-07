@@ -212,44 +212,10 @@ impl Fork<'_> {
         let mode = Mode::from_raw_mode(stat.st_mode & 0o7777);
         match FileType::from_raw_mode(stat.st_mode) {
             FileType::Directory => {
-                let from = containment::open_child_dir(source, name, OFlags::RDONLY).map_err(io)?;
-                fs::mkdirat(dest, name, Mode::from_raw_mode(0o700)).map_err(io)?;
-                let to = containment::open_child_dir(dest, name, OFlags::RDONLY).map_err(io)?;
-                let lists = self.directory_attributes(from.as_fd(), to.as_fd(), path)?;
-                self.directories.push(Copied {
-                    path: path.to_path_buf(),
-                    stat,
-                    lists,
-                });
-                return Ok(Some((from, to)));
+                return self.directory(source, dest, name, path, stat).map(Some);
             }
             FileType::RegularFile => {
-                let key = (stat.st_dev, stat.st_ino);
-                if stat.st_nlink > 1
-                    && let Some(first) = self.links.get(&key)
-                {
-                    let (parent, leaf) = split(first).map_err(io)?;
-                    let parent = resolve(self.dest.as_fd(), parent).map_err(io)?;
-                    fs::linkat(&parent, &leaf, dest, name, AtFlags::empty()).map_err(io)?;
-                    return Ok(None);
-                }
-                let from = containment::open_typed_file(source, name, &stat, OFlags::RDONLY)
-                    .map_err(|errno| self.copying(path, &stat, errno))?;
-                let to = fs::openat(
-                    dest,
-                    name,
-                    OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
-                    Mode::from_raw_mode(0o600),
-                )
-                .map_err(io)?;
-                self.content(from.as_fd(), to.as_fd(), &stat, path)?;
-                let named = self.attributes(Holder::Fd(from.as_fd()), path)?;
-                self.set_attributes(Holder::Fd(to.as_fd()), named, path)?;
-                fs::fchmod(&to, mode).map_err(io)?;
-                fs::futimens(&to, &times(&stat)).map_err(io)?;
-                if stat.st_nlink > 1 {
-                    self.links.insert(key, path.to_path_buf());
-                }
+                self.file(source, dest, name, path, &stat, mode)?;
                 return Ok(None);
             }
             FileType::Symlink => {
@@ -267,21 +233,8 @@ impl Fork<'_> {
             FileType::CharacterDevice if overlay::is_whiteout(&stat) => {
                 fs::mknodat(dest, name, FileType::CharacterDevice, mode, 0).map_err(io)?;
             }
-            // Made owner-only, as a file is, and given its mode after its
-            // attributes, which the umask would narrow in its making.
             kind @ (FileType::Fifo | FileType::Socket) => {
-                fs::mknodat(dest, name, kind, Mode::from_raw_mode(0o600), 0).map_err(io)?;
-                let from = by_path(source, name);
-                let named = self.attributes(Holder::Path(&from), path)?;
-                if kind == FileType::Fifo {
-                    let to = containment::open_created_fifo(dest, name).map_err(io)?;
-                    self.set_attributes(Holder::Fd(to.as_fd()), named, path)?;
-                    fs::fchmod(&to, mode).map_err(io)?;
-                } else {
-                    let to = by_path(dest, name);
-                    self.set_attributes(Holder::Path(&to), named, path)?;
-                    containment::chmod_created_socket(dest, name, mode).map_err(io)?;
-                }
+                self.special(source, dest, name, path, kind, mode)?;
             }
             _ => {
                 return Err(ProvisionError::EntryRefused {
@@ -296,6 +249,104 @@ impl Fork<'_> {
         // pipe's and a socket's are set by name, not following a link.
         fs::utimensat(dest, name, &times(&stat), AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
         Ok(None)
+    }
+
+    /// Makes the copy of the directory `name` of `source` in `dest`, at
+    /// `path`, gives it the attributes a fork keeps but its access control
+    /// lists, and returns the directory and its copy. The copy is given its
+    /// lists, its mode and its times once nothing more is made in it.
+    fn directory(
+        &mut self,
+        source: BorrowedFd<'_>,
+        dest: BorrowedFd<'_>,
+        name: &CStr,
+        path: &Path,
+        stat: Stat,
+    ) -> Result<(OwnedFd, OwnedFd), ProvisionError> {
+        let io = |errno: Errno| self.io(path, errno);
+        let from = containment::open_child_dir(source, name, OFlags::RDONLY).map_err(io)?;
+        fs::mkdirat(dest, name, Mode::from_raw_mode(0o700)).map_err(io)?;
+        let to = containment::open_child_dir(dest, name, OFlags::RDONLY).map_err(io)?;
+        let lists = self.directory_attributes(from.as_fd(), to.as_fd(), path)?;
+        self.directories.push(Copied {
+            path: path.to_path_buf(),
+            stat,
+            lists,
+        });
+        Ok((from, to))
+    }
+
+    /// Copies the regular file `name` of `source`, which `stat` described,
+    /// into `dest`, at `path`, with the attributes a fork keeps, then the mode
+    /// `mode` and its times. A file with several names, one of which is
+    /// already copied, is linked to that copy instead.
+    fn file(
+        &mut self,
+        source: BorrowedFd<'_>,
+        dest: BorrowedFd<'_>,
+        name: &CStr,
+        path: &Path,
+        stat: &Stat,
+        mode: Mode,
+    ) -> Result<(), ProvisionError> {
+        let io = |errno: Errno| self.io(path, errno);
+        let key = (stat.st_dev, stat.st_ino);
+        if stat.st_nlink > 1
+            && let Some(first) = self.links.get(&key)
+        {
+            let (parent, leaf) = split(first).map_err(io)?;
+            let parent = resolve(self.dest.as_fd(), parent).map_err(io)?;
+            fs::linkat(&parent, &leaf, dest, name, AtFlags::empty()).map_err(io)?;
+            return Ok(());
+        }
+        let from = containment::open_typed_file(source, name, stat, OFlags::RDONLY)
+            .map_err(|errno| self.copying(path, stat, errno))?;
+        let to = fs::openat(
+            dest,
+            name,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o600),
+        )
+        .map_err(io)?;
+        self.content(from.as_fd(), to.as_fd(), stat, path)?;
+        let named = self.attributes(Holder::Fd(from.as_fd()), path)?;
+        self.set_attributes(Holder::Fd(to.as_fd()), named, path)?;
+        fs::fchmod(&to, mode).map_err(io)?;
+        fs::futimens(&to, &times(stat)).map_err(io)?;
+        if stat.st_nlink > 1 {
+            self.links.insert(key, path.to_path_buf());
+        }
+        Ok(())
+    }
+
+    /// Makes the named pipe or socket `name` of `source` again in `dest`, at
+    /// `path`, as `kind`, and gives it the attributes a fork keeps, then the
+    /// mode `mode`.
+    fn special(
+        &self,
+        source: BorrowedFd<'_>,
+        dest: BorrowedFd<'_>,
+        name: &CStr,
+        path: &Path,
+        kind: FileType,
+        mode: Mode,
+    ) -> Result<(), ProvisionError> {
+        let io = |errno: Errno| self.io(path, errno);
+        // Made owner-only, as a file is, and given its mode after its
+        // attributes, which the umask would narrow in its making.
+        fs::mknodat(dest, name, kind, Mode::from_raw_mode(0o600), 0).map_err(io)?;
+        let from = by_path(source, name);
+        let named = self.attributes(Holder::Path(&from), path)?;
+        if kind == FileType::Fifo {
+            let to = containment::open_created_fifo(dest, name).map_err(io)?;
+            self.set_attributes(Holder::Fd(to.as_fd()), named, path)?;
+            fs::fchmod(&to, mode).map_err(io)?;
+        } else {
+            let to = by_path(dest, name);
+            self.set_attributes(Holder::Path(&to), named, path)?;
+            containment::chmod_created_socket(dest, name, mode).map_err(io)?;
+        }
+        Ok(())
     }
 
     /// Copies the bytes of the file `from`, which `stat` described, into `to`,
