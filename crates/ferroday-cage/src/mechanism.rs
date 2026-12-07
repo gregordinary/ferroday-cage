@@ -1729,7 +1729,7 @@ pub(super) enum GateFailure {
 ///
 /// Every child that takes a delegated map is driven through this: the launch
 /// stage, and the export, the copy-in, and the removal. The child's side of the
-/// same handshake is [`child::establish_map`], which is why the two byte
+/// same handshake is `child::userns::establish_map`, which is why the two byte
 /// constants above are shared rather than restated.
 ///
 /// The gate is a seqpacket socket, so one read receives one whole message and
