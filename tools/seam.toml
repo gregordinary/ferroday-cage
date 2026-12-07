@@ -313,7 +313,7 @@ why = "A configure wave's tree laid over a root, by the same rules as an extract
 
 [[reach]]
 item = "provision::identity::Ownership"
-code = 4
+code = 5
 cost = "reroute"
 why = "The identity map and its delegate as one value, which the public `IdentityMap` and `IdMapper` express."
 
@@ -381,7 +381,7 @@ why = "As above: what the merged view shows."
 
 [[reach]]
 item = "provision::rooted::Rooted"
-code = 11
+code = 12
 cost = "share"
 why = "Confined reads and writes inside a root, which the launch checks use too. Its methods are called on values, so they are this entry."
 
@@ -483,7 +483,7 @@ why = "Declares an enum with its roster: Debian's `Priority` and Alpine's `Scrip
 
 [[reach]]
 item = "scratch::Scratch"
-tests = 19
+tests = 20
 cost = "test"
 why = "A scratch directory that removes itself."
 

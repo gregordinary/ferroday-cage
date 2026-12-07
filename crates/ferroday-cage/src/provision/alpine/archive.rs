@@ -211,7 +211,7 @@ fn description_of(member: &[u8]) -> Option<String> {
 /// which a postmarketOS image reaches, is past the soft limit of 1024 open files
 /// a process commonly starts with.
 ///
-/// [`lay_down`]: crate::provision::alpine::lay_down
+/// [`lay_down`]: crate::provision::alpine::unpack::lay_down
 #[derive(Debug)]
 pub(super) struct Acquired {
     /// The plan entry it answers, which is where its name, version and
@@ -363,7 +363,7 @@ pub(super) fn acquire(
 /// already fixed, and [`apk::Anchor`] records why it is read rather than
 /// verified.
 ///
-/// [`lay_down`]: crate::provision::alpine::lay_down
+/// [`lay_down`]: crate::provision::alpine::unpack::lay_down
 pub(super) fn read_acquired(
     mut file: File,
     path: &Path,
