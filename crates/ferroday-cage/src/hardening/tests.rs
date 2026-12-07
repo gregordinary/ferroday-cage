@@ -509,6 +509,7 @@ fn eperm_is_the_kernels() {
 #[cfg(target_pointer_width = "64")]
 fn the_curated_roster_extended_refuses_its_own_entries_and_the_added_ones() {
     const AF_INET: u64 = libc::AF_INET as u64;
+    let tiocsti = 0x5412;
     let rules = SeccompRules::curated()
         .rule(libc::SYS_socket, [SeccompArg::eq_dword(0, AF_INET)])
         .rule(libc::SYS_sethostname, [])
@@ -521,7 +522,7 @@ fn the_curated_roster_extended_refuses_its_own_entries_and_the_added_ones() {
 
     // The roster's own entries, plain, by argument, and its errno.
     assert_eq!(answer(libc::SYS_mount, &[]), eperm);
-    assert_eq!(answer(libc::SYS_ioctl, &[0, TIOCSTI]), eperm);
+    assert_eq!(answer(libc::SYS_ioctl, &[0, tiocsti]), eperm);
     assert_eq!(answer(libc::SYS_clone3, &[0, 88]), enosys);
     // The caller's additions.
     assert_eq!(answer(libc::SYS_socket, &[AF_INET]), eperm);
