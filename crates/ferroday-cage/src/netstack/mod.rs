@@ -51,8 +51,9 @@
 //! back, over host sockets as everything else the stack carries. The host's
 //! resolver is commonly on its loopback, which the guest itself cannot reach;
 //! see [`NetStackBuilder::nameserver`]. The destination rules decide each
-//! question before it is relayed, and the addresses each answer gives are what
-//! a name rule admits a flow by. Under name rules the stack also reads the
+//! question before it is relayed, the deny rules decide its answer by the
+//! aliases the answer passes through, and the addresses each answer gives are
+//! what a name rule admits a flow by. Under name rules the stack also reads the
 //! server a TCP flow asks for, a TLS server name or the host of each HTTP
 //! request on it, and holds it to the rules before it forwards the ClientHello
 //! or the request.
@@ -981,7 +982,9 @@ impl NetStackBuilder {
     /// NXDOMAIN, and relays nothing; an address rule admits no name. Each
     /// address the upstream's answers give an admitted name is pinned to that
     /// name for the attachment's life, past the record's own, and the rule
-    /// admits a TCP flow to it. A name rule admits no UDP flow, no address in a
+    /// admits a TCP flow to it. The aliases an answer passes through on the way
+    /// to an address are held to the [`deny`](Self::deny) rules, and no allow
+    /// rule is asked of one. A name rule admits no UDP flow, no address in a
     /// private range, and no address the guest learned other than through the
     /// nameserver: an address rule admits those. Under any name rule the
     /// nameserver answers a question for a name's HTTPS or SVCB records with
@@ -1065,6 +1068,14 @@ impl NetStackBuilder {
     /// nameserver is carried, so a name deny holds only where the guest resolves
     /// through the stack or names the server on the flow. It holds there with
     /// the nameserver turned off too.
+    ///
+    /// A deny name rule matches the aliases an answer passes through as it does
+    /// the name the guest asked for: the names its CNAME records lead to from
+    /// that one. Without ports, the rule has the nameserver answer NXDOMAIN in
+    /// place of an answer, of any type, that passes through an alias it matches.
+    /// With ports, it refuses the flows on them to the answer's addresses. An
+    /// alias the upstream's answer does not write is not seen, as where a zone
+    /// gives another name's addresses as its own.
     ///
     /// What the rules decide, and what they leave to grants of their own, is
     /// as [`allow`](Self::allow) describes.

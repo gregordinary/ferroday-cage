@@ -5,7 +5,8 @@
 //! format and `fcage` share. [`Policy`] holds a configuration's allow and deny
 //! rules and decides by them: a flow, after the refusals no rule overrides
 //! ([`host_target`](super::pump::host_target)), a question the stack's
-//! nameserver would relay, and each server a TCP flow asks for
+//! nameserver would relay, the answer it would give one, by the aliases the
+//! answer passes through, and each server a TCP flow asks for
 //! ([`server_name`](super::server_name)).
 
 use std::fmt;
@@ -603,14 +604,42 @@ impl Policy {
         }
     }
 
+    /// What the deny rules decide of an answer that passes through `aliases`,
+    /// which the stack's nameserver would give the guest. The first rule
+    /// without ports, in the order given, that matches one of them refuses the
+    /// answer, and the alias comes back beside the refusal. Otherwise the
+    /// aliases a rule with ports matches come back, for the flows to the
+    /// answer's addresses to be held to ([`decide`](Self::decide)).
+    ///
+    /// A deny name rule then holds a name however the guest reaches it. No
+    /// allow rule is asked: one admits the names the guest asks for, and the
+    /// aliases of a name are its zone's to choose, so a zone would otherwise
+    /// widen its own grant by an alias into another.
+    pub(super) fn decide_aliases<'a>(
+        &self,
+        aliases: &'a [Arc<str>],
+    ) -> Result<Vec<Arc<str>>, (FlowRefusal, &'a Arc<str>)> {
+        for rule in self.deny.iter().filter(|rule| rule.ports.is_empty()) {
+            if let Some(alias) = aliases.iter().find(|alias| rule.matches_name(alias)) {
+                return Err((FlowRefusal::Denied { rule: rule.clone() }, alias));
+            }
+        }
+        Ok(aliases
+            .iter()
+            .filter(|alias| self.deny.iter().any(|rule| rule.matches_name(alias)))
+            .cloned()
+            .collect())
+    }
+
     /// What the rules decide of a flow over `transport` to `address` on `port`,
     /// which the stack's nameserver resolved `names` to, the most recently
-    /// resolved first, and which rule decided it. Where a name rule decided, the
-    /// name it matched comes back beside the decision.
+    /// resolved first, by way of `aliases`, and which rule decided it. Where a
+    /// name rule decided, the name it matched comes back beside the decision.
     ///
     /// A deny rule that matches refuses, whatever else matches, and the first
     /// that matches is the one named. A deny name rule matches a flow to any of
-    /// `names` over either transport, unless `tcp:` qualifies it. Otherwise a
+    /// `names`, or by way of any of `aliases`, over either transport, unless
+    /// `tcp:` qualifies it. No other rule is asked of the aliases. Otherwise a
     /// policy with any allow rule admits what an allow rule matches and refuses
     /// the rest, and one without admits everything by default. The allow rule
     /// named is the first address rule that matches, and only where none does,
@@ -640,6 +669,7 @@ impl Policy {
         address: IpAddr,
         port: u16,
         names: impl Iterator<Item = &'a Arc<str>> + Clone,
+        aliases: impl Iterator<Item = &'a Arc<str>> + Clone,
     ) -> (Result<FlowAdmission, FlowRefusal>, Option<&'a Arc<str>>) {
         let embedded = translated(address);
         let by_address = |rule: &DestinationRule| {
@@ -652,7 +682,8 @@ impl Policy {
                 return (Err(FlowRefusal::Denied { rule: rule.clone() }), None);
             }
             if rule.covers(transport, port)
-                && let Some(name) = by_name(rule)
+                && let Some(name) =
+                    by_name(rule).or_else(|| aliases.clone().find(|alias| rule.matches_name(alias)))
             {
                 return (Err(FlowRefusal::Denied { rule: rule.clone() }), Some(name));
             }
@@ -1018,7 +1049,8 @@ mod tests {
             address: IpAddr,
             port: u16,
         ) -> Result<FlowAdmission, FlowRefusal> {
-            self.decide(transport, address, port, std::iter::empty()).0
+            let none = std::iter::empty();
+            self.decide(transport, address, port, none.clone(), none).0
         }
 
         /// The decision of a flow to an address the nameserver resolved
@@ -1030,10 +1062,28 @@ mod tests {
             port: u16,
             names: &[&str],
         ) -> (Result<FlowAdmission, FlowRefusal>, Option<String>) {
-            let names: Vec<Arc<str>> = names.iter().map(|&name| Arc::from(name)).collect();
-            let (decision, name) = self.decide(transport, ip(address), port, names.iter());
+            self.decide_aliased(transport, address, port, names, &[])
+        }
+
+        /// The decision of a flow to an address the nameserver resolved
+        /// `names` to by way of `aliases`, and the name it was taken for.
+        fn decide_aliased(
+            &self,
+            transport: Transport,
+            address: &str,
+            port: u16,
+            names: &[&str],
+            aliases: &[&str],
+        ) -> (Result<FlowAdmission, FlowRefusal>, Option<String>) {
+            let (names, aliases) = (texts(names), texts(aliases));
+            let (decision, name) =
+                self.decide(transport, ip(address), port, names.iter(), aliases.iter());
             (decision, name.map(ToString::to_string))
         }
+    }
+
+    fn texts(names: &[&str]) -> Vec<Arc<str>> {
+        names.iter().map(|&name| Arc::from(name)).collect()
     }
 
     #[test]
@@ -1109,6 +1159,120 @@ mod tests {
         );
         assert!(deny_alone.has_names() && allowing.has_names());
         assert!(!by_address.has_names() && !open.has_names());
+    }
+
+    #[test]
+    fn an_answer_s_aliases_are_held_to_the_deny_rules_alone() {
+        let policy = rules(
+            &["*.shop.example", "edge.shop.example"],
+            &[
+                "mail.example:25",
+                "tcp:*.tracker.example",
+                "x.tracker.example",
+            ],
+        );
+        // The first rule without ports that matches an alias refuses the
+        // answer, and the alias it matched is named.
+        let aliases = texts(&["cdn.example", "x.tracker.example", "y.tracker.example"]);
+        assert_eq!(
+            policy.decide_aliases(&aliases),
+            Err((
+                FlowRefusal::Denied {
+                    rule: rule("tcp:*.tracker.example")
+                },
+                &aliases[1]
+            ))
+        );
+        // A rule with ports leaves the answer, and its alias goes to the
+        // flows. No allow rule is asked of one, and none refuses it.
+        assert_eq!(
+            policy.decide_aliases(&texts(&[
+                "cdn.example",
+                "mail.example",
+                "edge.shop.example"
+            ])),
+            Ok(texts(&["mail.example"]))
+        );
+        assert_eq!(policy.decide_aliases(&[]), Ok(Vec::new()));
+        // A wildcard matches the names below its own, and not its own.
+        assert_eq!(
+            policy.decide_aliases(&texts(&["tracker.example"])),
+            Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn a_flow_s_aliases_are_held_to_the_deny_rules_alone() {
+        let policy = rules(
+            &["*.shop.example:80,443", "edge.example:22"],
+            &["edge.example:443", "tcp:far.example:8443"],
+        );
+        let decide = |transport, port| {
+            policy.decide_aliased(
+                transport,
+                "198.51.100.7",
+                port,
+                &["www.shop.example"],
+                &["edge.example", "far.example"],
+            )
+        };
+        // Refused over either transport on the rule's port, and named by the
+        // alias the rule matched.
+        for transport in [Transport::Tcp, Transport::Udp] {
+            assert_eq!(
+                decide(transport, 443),
+                (
+                    Err(FlowRefusal::Denied {
+                        rule: rule("edge.example:443")
+                    }),
+                    Some("edge.example".to_string())
+                ),
+                "{transport}"
+            );
+        }
+        assert_eq!(
+            decide(Transport::Tcp, 8443),
+            (
+                Err(FlowRefusal::Denied {
+                    rule: rule("tcp:far.example:8443")
+                }),
+                Some("far.example".to_string())
+            )
+        );
+        // Another port is the asked name's to admit.
+        assert_eq!(
+            decide(Transport::Tcp, 80),
+            (
+                Ok(FlowAdmission::Allowed {
+                    rule: rule("*.shop.example:80,443")
+                }),
+                Some("www.shop.example".to_string())
+            )
+        );
+        // An alias an allow rule matches admits nothing, nor does one make an
+        // address resolved.
+        assert_eq!(
+            decide(Transport::Tcp, 22),
+            (Err(FlowRefusal::NotAllowed), None)
+        );
+        assert_eq!(
+            policy.decide_aliased(Transport::Tcp, "198.51.100.7", 22, &[], &["edge.example"]),
+            (Err(FlowRefusal::NotResolved), None)
+        );
+        // Under one deny rule, the asked name is named before an alias is.
+        let both = rules(&[], &["*.example:443"]);
+        assert_eq!(
+            both.decide_aliased(
+                Transport::Tcp,
+                "198.51.100.7",
+                443,
+                &["asked.example"],
+                &["alias.example"]
+            )
+            .1
+            .as_deref(),
+            Some("asked.example")
+        );
     }
 
     #[test]

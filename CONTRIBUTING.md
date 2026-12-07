@@ -690,18 +690,19 @@ report name a package and its version bare.
 | Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::claims_resolv_conf` and `spec::claims_target` |
 | Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |
 | Make a file of the launch's own, empty or holding given bytes, to mount over a target | `mechanism::child::targets::own_file`, which a hidden file and a placed one share |
-| Does the network stack carry the guest's traffic over this transport to this destination, and if not, why not? | `NetStack::forwards`, over `netstack::pump::host_target`, which settles the refusals no rule lifts, naming which as a `FlowRefusal`, and then asks `netstack::policy::Policy::decide` of the address and the names pinned at it, which names the rule that decided |
+| Does the network stack carry the guest's traffic over this transport to this destination, and if not, why not? | `NetStack::forwards`, over `netstack::pump::host_target`, which settles the refusals no rule lifts, naming which as a `FlowRefusal`, and then asks `netstack::policy::Policy::decide` of the address, the names pinned at it and the aliases they were reached through, which names the rule that decided |
 | Do the destination rules admit a question the stack's nameserver would relay? | `netstack::policy::Policy::decide_question` |
 | Is what the guest sends on a TCP flow held to the destination rules, and do the rules admit a server it asks for? | `netstack::policy::Policy::hold`, `Policy::decide_servers` |
 | Which server do a TCP flow's first bytes ask for, or a later request's head on it, and what does the stack answer first bytes it refuses with? | `netstack::server_name::read`, `server_name::read_request`, `server_name::answer` |
 | Which of a held TCP flow's bytes may be forwarded, where does each HTTP request on it end, and has the host granted one that asks to leave HTTP? | `netstack::held_stream::HeldStream` |
-| Which names did the stack's nameserver resolve to an address? | `netstack::pins::Pins`, which the nameserver fills from `netstack::dns::answer_addresses` |
+| Do the deny rules refuse an answer for the aliases it passes through, and which of them are its addresses' flows held to? | `netstack::policy::Policy::decide_aliases` |
+| Which names did the stack's nameserver resolve to an address, and through which aliases a deny rule matches? | `netstack::pins::Pins`, which the nameserver fills from `netstack::dns::read_answer` |
 | Read a destination rule, or write one back | `DestinationRule`'s `FromStr` and `Display`, which the builder, the stack's profile format and `fcage` share |
 | Hand the caller a report, without its source waiting on a reader | `reports::Reporter`, whose `offer` never waits, and which the caller reads as `Reports`. The network stack's is `netstack::report::Reporter`, and a refused UDP flow is reported once through `netstack::udp::UdpTables::refuse`. `fcage`'s own lines have the CLI's `Reports`, a crate apart, and a session's connection the CLI's `session::Outbox`, which also carries the responses it must not drop |
 | A prefix length's mask, whether a network holds an address, and the IPv4 address NAT64's well-known prefix embeds | `netstack::prefix` |
 | Which IPv4 address of the host's own does a test reach a server on through the network stack? | the testkit's `require::routable_v4` |
 | Read a DNS message a guest sent, or write the reply the stack's nameserver gives in place of an answer | `netstack::dns`: `read_query`, `refusal`, `failure`, `blocked`, `no_records`, `truncated` |
-| Which addresses does an answer give the name its question asked about, through its aliases? | `netstack::dns::answer_addresses` |
+| Which addresses does an answer give the name its question asked about, and which aliases does it pass through? | `netstack::dns::read_answer` |
 | What spelling is a DNS name compared and reported in? | `netstack::dns::Query::name`, over the module's one name walk, and `dns::host_name_text` for a name a TLS server name or an HTTP host writes |
 | What can a host name contain, as a destination rule, a TLS server name or an HTTP host writes one? | `netstack::dns::host_name_flaw` |
 | Which resolver does the host ask, as its `resolv.conf` names it? | `netstack::nameserver::host_upstream`, over `nameserver::first_nameserver` |

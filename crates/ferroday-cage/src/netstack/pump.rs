@@ -971,7 +971,8 @@ fn report_refusal(reports: &mut Reporter, flow: &mut TcpFlow) {
 /// ([`Policy::decide`](super::policy::Policy::decide)), which refuse what a
 /// deny rule matches, and what no allow rule admits where there are allow
 /// rules. A name rule matches the names `pins` holds at the destination's
-/// address, the ones the stack's nameserver resolved to it; `None` holds none.
+/// address, the ones the stack's nameserver resolved to it, and a deny name
+/// rule the aliases it resolved them through as well; `None` holds neither.
 /// Without rules the refusals above are the whole policy.
 ///
 /// The answer names the destination by the name a name rule matched where one
@@ -1011,6 +1012,7 @@ pub(super) fn host_target(
 ) -> Result<Carried, Refused> {
     let address = IpAddr::from(dst.addr);
     let names = pins.into_iter().flat_map(move |pins| pins.names(address));
+    let aliases = pins.into_iter().flat_map(move |pins| pins.aliases(address));
     let latest = names.clone().next();
     let refused = |refusal| Refused {
         refusal,
@@ -1066,9 +1068,9 @@ pub(super) fn host_target(
     if let Some(refusal) = fixed {
         return Err(refused(refusal));
     }
-    let (decision, matched) = plan
-        .policy
-        .decide(transport, address, dst.port, names.clone());
+    let (decision, matched) =
+        plan.policy
+            .decide(transport, address, dst.port, names.clone(), aliases);
     let name = matched.or(latest).cloned();
     match decision {
         Ok(admission) => Ok(Carried {

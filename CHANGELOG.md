@@ -299,6 +299,15 @@ consumer upgrading can skip it.
   thread that carries the sandbox's traffic time that grew with the square of
   the message's length: up to 0.3 ms for a 4 KiB query, and 160 ms for a 64 KiB
   answer.
+- **Breaking.** A network stack's deny name rule holds the aliases an answer
+  passes through, the names its CNAME records lead to, as it holds the name the
+  guest asks for. A rule without ports answers NXDOMAIN in place of an answer of
+  any type that passes through an alias it matches, and one with ports refuses
+  the flows on them to the answer's addresses. A name aliased to a denied one
+  resolved to its addresses, and the flows to them were carried. A question
+  refused for an alias was relayed first, so it is reported twice:
+  `QuestionRelayed`, then `QuestionRefused`. A flow refused for one names the
+  alias. No allow rule is asked of an alias, so what one admits is unchanged.
 
 ### Added
 

@@ -2291,6 +2291,18 @@ fn datagrams_to_guest(guest: &OwnedFd) -> Vec<Vec<u8>> {
 /// answer it with `address`, then serves the engine until the answer is
 /// pinned.
 fn resolve(engine: &mut Engine, upstream: &UdpSocket, name: &str, address: Ipv4Addr) {
+    resolve_by(engine, upstream, name, None, address);
+}
+
+/// As [`resolve`], the answer giving `name` as an alias of `alias`, where that
+/// is given, and `address` as that name's.
+fn resolve_by(
+    engine: &mut Engine,
+    upstream: &UdpSocket,
+    name: &str,
+    alias: Option<&str>,
+    address: Ipv4Addr,
+) {
     let query = dns_query(0x4242, name, 1);
     let frame = query_frame(5353, &query);
     assert!(engine.consider(classify(&frame)));
@@ -2307,7 +2319,19 @@ fn resolve(engine: &mut Engine, upstream: &UdpSocket, name: &str, address: Ipv4A
     answer[2] |= 0x80;
     answer[3] = 0x80;
     answer[7] = 1;
-    answer.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4]);
+    // The name the address is given for: the question's, or the target of the
+    // alias record, whose data is the name a query for it asks about.
+    let mut owner = 12;
+    if let Some(alias) = alias {
+        let asked = dns_query(0, alias, 5);
+        let target = &asked[12..asked.len() - 4];
+        answer[7] = 2;
+        answer.extend_from_slice(&[0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 1, 0]);
+        answer.push(u8::try_from(target.len()).expect("a name's length"));
+        owner = u8::try_from(answer.len()).expect("a short answer");
+        answer.extend_from_slice(target);
+    }
+    answer.extend_from_slice(&[0xc0, owner, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4]);
     answer.extend_from_slice(&address.octets());
     upstream
         .send_to(&answer, from)
@@ -2524,6 +2548,80 @@ fn a_name_rule_admits_what_its_name_resolved_to_and_answers_the_rest() {
                 to(pinned, 443),
                 Some("named.example"),
                 FlowRefusal::NameOverUdp { rule },
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_flow_is_held_to_the_aliases_its_name_resolved_through() {
+    let upstream = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a host socket binds");
+    let address = upstream.local_addr().expect("an address");
+    let (tap, _guest) = tap_pair();
+    // The alias is admitted on a port of its own, and denied on another.
+    let allow = ["www.shop.example:80,443", "edge.example:22"];
+    let plan = ruled(&allow, &["edge.example:443"], None);
+    let (mut engine, reports) = naming_engine(tap, plan, address);
+
+    let pinned = Ipv4Addr::new(198, 51, 100, 7);
+    resolve_by(
+        &mut engine,
+        &upstream,
+        "www.shop.example",
+        Some("edge.example"),
+        pinned,
+    );
+    for port in [443, 80, 22] {
+        engine.consider(classify(&syn_from(GUEST_PORT, to(pinned, port))));
+    }
+    engine.consider(classify(&datagram_from(40_000, to(pinned, 443))));
+    let allowed: super::super::DestinationRule = allow[0].parse().unwrap();
+    let denied = || FlowRefusal::Denied {
+        rule: "edge.example:443".parse().unwrap(),
+    };
+    let from = from_guest(GUEST_PORT);
+    assert_eq!(
+        reported(&reports),
+        [
+            NetStackReport::relayed(
+                from_guest(5353),
+                "www.shop.example",
+                1,
+                FlowAdmission::Allowed {
+                    rule: allowed.clone()
+                }
+            ),
+            // The deny rule refuses the alias's port over either transport,
+            // and the report names the alias.
+            NetStackReport::refused(
+                Transport::Tcp,
+                from,
+                to(pinned, 443),
+                Some("edge.example"),
+                denied(),
+            ),
+            // The asked name admits its other port, and the alias's own rule
+            // admits nothing.
+            NetStackReport::admitted(
+                Transport::Tcp,
+                from,
+                to(pinned, 80),
+                Some("www.shop.example"),
+                FlowAdmission::Allowed { rule: allowed },
+            ),
+            NetStackReport::refused(
+                Transport::Tcp,
+                from,
+                to(pinned, 22),
+                Some("www.shop.example"),
+                FlowRefusal::NotAllowed,
+            ),
+            NetStackReport::refused(
+                Transport::Udp,
+                from_guest(40_000),
+                to(pinned, 443),
+                Some("edge.example"),
+                denied(),
             ),
         ]
     );

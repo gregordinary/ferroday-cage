@@ -6,7 +6,8 @@
 //! a query from anything else, to hold its name to the destination rules, and
 //! to answer one it does not relay. Of an answer it reads the address records
 //! that answer the question, following its aliases, which is what ties an
-//! address to the name the guest asked for. It writes the answers it gives
+//! address to the name the guest asked for, and the aliases themselves, which
+//! the deny rules hold an answer to. It writes the answers it gives
 //! itself: a refusal, a failure, a name refused under the rules, a question
 //! answered with no records, and the truncated answer that stands in for one
 //! too long for a datagram and sends the guest's resolver to TCP.
@@ -30,6 +31,7 @@
 //! root is `.`.
 
 use std::net::IpAddr;
+use std::sync::Arc;
 
 /// The length of a message's header.
 pub(super) const HEADER: usize = 12;
@@ -440,35 +442,51 @@ fn read_record(message: &[u8], at: usize) -> Option<Record> {
 /// The most aliases an answer's chain is followed through. Resolvers stop
 /// following a chain at about this length, and a longer one in an answer is
 /// either a loop or written to cost its reader.
-const MAX_ALIASES: usize = 16;
+pub(super) const MAX_ALIASES: usize = 16;
 
-/// The addresses `answer` gives for the name `query` asks about: each address
-/// record of its answer section on the question's alias chain.
+/// What an answer gives for the name its question asks about, as
+/// [`read_answer`] reads it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Answer {
+    /// The aliases the answer passes through, each in the spelling the
+    /// [module](self) describes, in the order it passes through them: at most
+    /// [`MAX_ALIASES`], each once, and the name asked about not among them.
+    pub(super) aliases: Vec<Arc<str>>,
+    /// The addresses it gives the name asked about, through its aliases or
+    /// without one.
+    pub(super) addresses: Vec<IpAddr>,
+}
+
+/// What `answer` gives for the name `query` asks about: the aliases its answer
+/// section passes through, and each address record there on the chain they
+/// make.
 ///
 /// The chain starts at the name the guest asked about, and each CNAME record
 /// whose owner is on it adds its target, so an answer that reaches its addresses
 /// through a content network's aliases gives them for the asked name. A record
 /// whose owner is not on the chain gives nothing: an answer record for another
 /// name, and every record of the authority and additional sections, which are
-/// not read. The answer must state no error and repeat the query's question,
-/// its name in any case; anything else gives nothing. A record that does not
-/// read ends the answer section, and the records before it stand, since they
-/// reach the guest as they are.
+/// not read. A DNAME record gives nothing itself, since the answer it is part of
+/// holds the CNAME record it stands for (RFC 6672, section 3.1). The answer must
+/// state no error and repeat the query's question, its name in any case;
+/// anything else gives nothing. A record that does not read ends the answer
+/// section, and the records before it stand, since they reach the guest as they
+/// are.
 ///
 /// That `answer` is a response, and to this query, is [`answers`]'s to settle.
-pub(super) fn answer_addresses(query: &Query<'_>, answer: &[u8]) -> Vec<IpAddr> {
+pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
     let Some(header) = answer.get(..HEADER) else {
-        return Vec::new();
+        return Answer::default();
     };
     if header[3] & 0x0f != Rcode::NoError as u8 || u16::from_be_bytes([header[4], header[5]]) != 1 {
-        return Vec::new();
+        return Answer::default();
     }
     let asked = query.name();
     let Some((name, question)) = name_text(answer, HEADER) else {
-        return Vec::new();
+        return Answer::default();
     };
     if name != asked || answer.get(question..question + 4) != Some(query.type_and_class()) {
-        return Vec::new();
+        return Answer::default();
     }
     let mut aliases = Vec::new();
     let mut addresses = Vec::new();
@@ -515,11 +533,15 @@ pub(super) fn answer_addresses(query: &Query<'_>, answer: &[u8]) -> Vec<IpAddr> 
             _ => break,
         }
     }
-    addresses
-        .into_iter()
-        .filter(|(owner, _)| chain.contains(owner))
-        .map(|(_, address)| address)
-        .collect()
+    Answer {
+        addresses: addresses
+            .into_iter()
+            .filter(|(owner, _)| chain.contains(owner))
+            .map(|(_, address)| address)
+            .collect(),
+        // The chain starts at the name asked about, which is no alias.
+        aliases: chain.into_iter().skip(1).map(Arc::from).collect(),
+    }
 }
 
 /// A reply the nameserver writes itself to a message `read_query` refused with
@@ -684,7 +706,7 @@ pub(super) fn exercise(message: &[u8]) {
             assert_eq!(reply.len(), query.question_end);
             assert!(answers(&reply, query.id()));
             assert_eq!(reply[2] & TC, TC);
-            let _ = answer_addresses(&query, message);
+            exercise_answer(&query, message);
         }
         Err(Refusal::Unanswerable) => {
             assert!(message.len() < HEADER || message[2] & QR != 0);
@@ -692,7 +714,7 @@ pub(super) fn exercise(message: &[u8]) {
                 let mut asked = message[..message.len().min(MAX_QUERY)].to_vec();
                 asked[2] &= !QR;
                 if let Ok(query) = read_query(&asked) {
-                    let _ = answer_addresses(&query, message);
+                    exercise_answer(&query, message);
                 }
             }
         }
@@ -703,6 +725,19 @@ pub(super) fn exercise(message: &[u8]) {
         }
     }
     let _ = answers(message, 0);
+}
+
+/// Reads `message` as the answer to `query`, for [`exercise`], and holds what it
+/// gives to the bounds [`Answer`] states.
+#[cfg(any(test, fuzzing))]
+fn exercise_answer(query: &Query<'_>, message: &[u8]) {
+    let answer = read_answer(query, message);
+    assert!(answer.aliases.len() <= MAX_ALIASES);
+    for (index, alias) in answer.aliases.iter().enumerate() {
+        assert!(!alias.is_empty() && alias.is_ascii() && !alias.contains(char::is_control));
+        assert_ne!(**alias, *query.name());
+        assert!(!answer.aliases[..index].contains(alias));
+    }
 }
 
 #[cfg(test)]
@@ -1218,7 +1253,16 @@ mod tests {
     }
 
     fn addresses(query: &[u8], answer: &[u8]) -> Vec<String> {
-        answer_addresses(&read_query(query).unwrap(), answer)
+        read_answer(&read_query(query).unwrap(), answer)
+            .addresses
+            .iter()
+            .map(ToString::to_string)
+            .collect()
+    }
+
+    fn aliases(query: &[u8], answer: &[u8]) -> Vec<String> {
+        read_answer(&read_query(query).unwrap(), answer)
+            .aliases
             .iter()
             .map(ToString::to_string)
             .collect()
@@ -1267,6 +1311,56 @@ mod tests {
             ],
         );
         assert_eq!(addresses(&asked, &answer), ["198.51.100.7"]);
+        assert_eq!(
+            aliases(&asked, &answer),
+            ["example.cdn.example", "edge.cdn.example"]
+        );
+    }
+
+    #[test]
+    fn an_answer_gives_its_aliases_with_addresses_or_without() {
+        let asked = query("www.example.com");
+        // No address: a chain the answer does not finish, its names in any
+        // case.
+        let answer = answer_with(
+            &asked,
+            0,
+            &[
+                cname("WWW.example.com", "Edge.CDN.example"),
+                cname("edge.cdn.EXAMPLE", "far.example"),
+            ],
+        );
+        assert!(addresses(&asked, &answer).is_empty());
+        assert_eq!(
+            aliases(&asked, &answer),
+            ["edge.cdn.example", "far.example"]
+        );
+        // An answer to a question of another type, here MX's.
+        let mut mail = query("www.example.com");
+        let low = mail.len() - 3;
+        mail[low] = 15;
+        let answer = answer_with(&mail, 0, &[cname("www.example.com", "edge.example")]);
+        assert_eq!(aliases(&mail, &answer), ["edge.example"]);
+        // A DNAME record and the CNAME record it stands for.
+        let answer = answer_with(
+            &asked,
+            0,
+            &[
+                (wire("example.com"), 39, CLASS_IN, wire("example.net")),
+                cname("www.example.com", "www.example.net"),
+                a("www.example.net", [192, 0, 2, 1]),
+            ],
+        );
+        assert_eq!(aliases(&asked, &answer), ["www.example.net"]);
+        assert_eq!(addresses(&asked, &answer), ["192.0.2.1"]);
+        // No alias, an alias of another name alone, and an answer that states
+        // an error.
+        let direct = [a("www.example.com", [192, 0, 2, 1])];
+        assert!(aliases(&asked, &answer_with(&asked, 0, &direct)).is_empty());
+        let other = [cname("example.com", "edge.example")];
+        assert!(aliases(&asked, &answer_with(&asked, 0, &other)).is_empty());
+        let missing = [cname("www.example.com", "edge.example")];
+        assert!(aliases(&asked, &answer_with(&asked, 3, &missing)).is_empty());
     }
 
     #[test]
@@ -1318,6 +1412,7 @@ mod tests {
             ],
         );
         assert_eq!(addresses(&asked, &answer), ["192.0.2.1"]);
+        assert_eq!(aliases(&asked, &answer), ["b.example"]);
         // A chain past the aliases a resolver follows reaches no further.
         let mut records: Vec<_> = (0..=MAX_ALIASES)
             .map(|step| {
@@ -1333,6 +1428,12 @@ mod tests {
         assert_eq!(
             addresses(&asked, &answer_with(&asked, 0, &records)),
             ["192.0.2.1"]
+        );
+        assert_eq!(
+            aliases(&asked, &answer_with(&asked, 0, &records)),
+            (1..=MAX_ALIASES)
+                .map(|step| format!("n{step}.example"))
+                .collect::<Vec<_>>()
         );
     }
 

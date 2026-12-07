@@ -41,8 +41,16 @@
 //! client would encrypt its server name with. Each question is reported, as it
 //! is relayed, refused or answered with no records.
 //!
-//! Each answer the upstream gives, under any rules or none, is read for the
-//! addresses it gives the asked name, and each is pinned to that name
+//! The deny rules decide an answer too, by the aliases it passes through
+//! ([`Policy::decide_aliases`]). One that passes through a name whose own
+//! question a deny rule refuses is answered as that question is, whatever the
+//! type asked for and whether or not the answer gives an address. It is
+//! reported refused, after the report that relayed its question. A name's
+//! records are then refused under every name that leads to them, and the
+//! questions for a name's IPv4 and IPv6 addresses are answered alike.
+//!
+//! Each other answer the upstream gives, under any rules or none, is read for
+//! the addresses it gives the asked name, and each is pinned to that name
 //! ([`Pins`]) before the answer goes back, so the guest's first connection to
 //! an address finds its name there. A pin names a flow's destination in its
 //! report, and is what a name rule admits a flow by.
@@ -175,6 +183,8 @@ enum Origin {
 /// One query relayed to the upstream, and its socket there.
 struct Exchange {
     origin: Origin,
+    /// The guest's end of the query, which a report names.
+    guest: IpEndpoint,
     /// The query as the guest sent it, which goes upstream as it stands and
     /// which a reply the nameserver writes itself repeats the question of.
     query: Vec<u8>,
@@ -322,7 +332,7 @@ impl Nameserver {
                 reports.offer(|| NetStackReport::withheld(guest, &name, record_type));
             }
             Ok(admission) => {
-                if self.relay(origin, query, Arc::clone(&name), now) {
+                if self.relay(origin, guest, query, Arc::clone(&name), now) {
                     reports.offer(|| NetStackReport::relayed(guest, &name, record_type, admission));
                 }
             }
@@ -414,16 +424,24 @@ impl Nameserver {
             .collect()
     }
 
-    /// Relays `query`, already read as one and asking about `name`, from
-    /// `origin`: a socket of its own toward the upstream, over the transport
-    /// `origin` asked on. Answers whether it went upstream.
+    /// Relays `query`, already read as one and asking about `name`, from the
+    /// guest at `guest` by way of `origin`: a socket of its own toward the
+    /// upstream, over the transport `origin` asked on. Answers whether it went
+    /// upstream.
     ///
     /// A datagram past [`MAX_EXCHANGES`] is dropped, as a lossy network drops
     /// one, and the guest's resolver asks again. A query on a TCP connection
     /// past it is answered with SERVFAIL instead: its resolver waits on the
     /// connection rather than retrying a lost datagram. So is a query whose
     /// socket cannot be made.
-    fn relay(&mut self, origin: Origin, query: Query<'_>, name: Arc<str>, now: Instant) -> bool {
+    fn relay(
+        &mut self,
+        origin: Origin,
+        guest: IpEndpoint,
+        query: Query<'_>,
+        name: Arc<str>,
+        now: Instant,
+    ) -> bool {
         let stream = matches!(origin, Origin::Session(_));
         let full = self
             .exchanges
@@ -466,6 +484,7 @@ impl Nameserver {
         });
         self.exchanges.push(Exchange {
             origin,
+            guest,
             query: message.to_vec(),
             name,
             id: query.id(),
@@ -546,7 +565,8 @@ impl Nameserver {
 
     /// Moves everything: the guest TCP connections' queries in, decided by
     /// `policy` and reported to `reports`, and their answers out, and every
-    /// exchange's query up and answer back. Returns whether anything moved.
+    /// exchange's query up and answer back, the answer decided and reported the
+    /// same way. Returns whether anything moved.
     pub(super) fn service(
         &mut self,
         sockets: &mut SocketSet<'static>,
@@ -555,7 +575,7 @@ impl Nameserver {
         now: Instant,
     ) -> bool {
         let mut progress = self.serve_sessions(sockets, policy, reports, now);
-        progress |= self.serve_exchanges();
+        progress |= self.serve_exchanges(policy, reports);
         // The answers just delivered to sessions go out on this pass rather
         // than waiting on the next.
         progress |= self.flush_sessions(sockets, now);
@@ -667,8 +687,10 @@ impl Nameserver {
         progress
     }
 
-    /// Moves every exchange: a stream's query up, and any answer back.
-    fn serve_exchanges(&mut self) -> bool {
+    /// Moves every exchange: a stream's query up, and any answer back. An
+    /// answer `policy` refuses is reported to `reports`, and its refusal goes
+    /// back in its place.
+    fn serve_exchanges(&mut self, policy: &Policy, reports: &mut Reporter) -> bool {
         let mut progress = false;
         let mut finished = Vec::new();
         for (index, exchange) in self.exchanges.iter_mut().enumerate() {
@@ -701,21 +723,36 @@ impl Nameserver {
             let Ok(query) = dns::read_query(&exchange.query) else {
                 continue;
             };
-            // Pinned before the answer goes, so the guest's first connection
-            // to an address it gives finds the name there.
-            if let Some(answer) = &answer {
-                for address in dns::answer_addresses(&query, answer) {
-                    self.pins.pin(address, &exchange.name);
+            let Some(answer) = answer else {
+                let failure = dns::failure(&query, Rcode::ServerFailure);
+                self.deliver(origin, failure);
+                continue;
+            };
+            let read = dns::read_answer(&query, &answer);
+            let message = match policy.decide_aliases(&read.aliases) {
+                Err((refusal, alias)) => {
+                    let reason = format!("{refusal}, by way of its alias {alias}");
+                    let (guest, name) = (exchange.guest, &exchange.name);
+                    reports.offer(|| {
+                        NetStackReport::question_refused(guest, name, query.record_type(), refusal)
+                    });
+                    dns::blocked(&query, &reason)
                 }
-            }
-            let message = match (answer, origin) {
-                (Some(answer), Origin::Datagram { server, .. })
-                    if answer.len() > deliverable(self.mtu, &server) =>
-                {
-                    dns::truncated(&query, &answer)
+                Ok(denied) => {
+                    // Pinned before the answer goes, so the guest's first
+                    // connection to an address it gives finds the name there.
+                    for address in read.addresses {
+                        self.pins.pin(address, &exchange.name, &denied);
+                    }
+                    match origin {
+                        Origin::Datagram { server, .. }
+                            if answer.len() > deliverable(self.mtu, &server) =>
+                        {
+                            dns::truncated(&query, &answer)
+                        }
+                        _ => answer,
+                    }
                 }
-                (Some(answer), _) => answer,
-                (None, _) => dns::failure(&query, Rcode::ServerFailure),
             };
             self.deliver(origin, message);
         }
@@ -957,6 +994,7 @@ fn advance_stream(host: &OwnedFd, stream: &mut Stream, id: u16, scratch: &mut [u
 
 #[cfg(test)]
 mod tests {
+    use super::super::report::FlowRefusal;
     use super::*;
 
     #[test]
@@ -1068,6 +1106,16 @@ mod tests {
             None,
         )
         .expect("a socket pair stands in for the upstream")
+    }
+
+    /// The guest's end of a query from its `port`.
+    fn guest(port: u16) -> IpEndpoint {
+        IpEndpoint::new(smoltcp::wire::IpAddress::v4(10, 0, 2, 15), port)
+    }
+
+    /// The nameserver's end of a query.
+    fn server() -> IpEndpoint {
+        IpEndpoint::new(smoltcp::wire::IpAddress::v4(10, 0, 2, 3), PORT)
     }
 
     /// A query for `example.com`, type A, under `id`.
@@ -1202,8 +1250,8 @@ mod tests {
         nameserver.sessions.push(Session {
             id: 0,
             handle,
-            guest: IpEndpoint::new(smoltcp::wire::IpAddress::v4(10, 0, 2, 15), 40000),
-            server: IpEndpoint::new(smoltcp::wire::IpAddress::v4(10, 0, 2, 3), PORT),
+            guest: guest(40000),
+            server: server(),
             backlog: Vec::new(),
             last_active: Instant::now(),
             closing: false,
@@ -1214,6 +1262,7 @@ mod tests {
         let now = Instant::now();
         nameserver.exchanges.push(Exchange {
             origin: Origin::Session(0),
+            guest: guest(40000),
             query: query.clone(),
             name: Arc::from("example.com"),
             id: 11,
@@ -1246,14 +1295,13 @@ mod tests {
         // answers, of the one reaped before it.
         let mut sockets = SocketSet::new(Vec::new());
         let mut nameserver = Nameserver::new("127.0.0.1:53".parse().unwrap(), 1500);
-        let guest = |port| IpEndpoint::new(smoltcp::wire::IpAddress::v4(10, 0, 2, 15), port);
-        let server = IpEndpoint::new(smoltcp::wire::IpAddress::v4(10, 0, 2, 3), PORT);
         let now = Instant::now();
-        assert!(nameserver.open_session(&mut sockets, guest(40000), server, now));
+        assert!(nameserver.open_session(&mut sockets, guest(40000), server(), now));
         let (first, first_handle) = (nameserver.sessions[0].id, nameserver.sessions[0].handle);
         let (host, _upstream) = upstream_pair(SocketType::STREAM);
         nameserver.exchanges.push(Exchange {
             origin: Origin::Session(first),
+            guest: guest(40000),
             query: query_under(5),
             name: Arc::from("example.com"),
             id: 5,
@@ -1273,7 +1321,7 @@ mod tests {
             "its queries went with it, having nowhere to answer"
         );
 
-        assert!(nameserver.open_session(&mut sockets, guest(40001), server, now));
+        assert!(nameserver.open_session(&mut sockets, guest(40001), server(), now));
         let second = nameserver.sessions[0].id;
         assert_eq!(
             nameserver.sessions[0].handle, first_handle,
@@ -1288,15 +1336,146 @@ mod tests {
         );
     }
 
+    /// The answer to `query_under(id)` that aliases `example.com` to
+    /// `edge.tracker.example`, with that name's address 198.51.100.7 where
+    /// `addressed`.
+    fn aliased_answer(id: u16, addressed: bool) -> Vec<u8> {
+        let mut answer = answer_to(&query_under(id), 0);
+        answer[7] = 1 + u8::from(addressed);
+        // The alias's record, its owner the question's name.
+        answer.extend_from_slice(&[0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 22]);
+        let alias = u8::try_from(answer.len()).unwrap();
+        answer.extend_from_slice(b"\x04edge\x07tracker\x07example\x00");
+        if addressed {
+            answer.extend_from_slice(&[0xc0, alias, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+            answer.extend_from_slice(&[198, 51, 100, 7]);
+        }
+        answer
+    }
+
+    /// What became of the answer `aliased_answer(id, addressed)` to a query
+    /// asked on `stream` or not, under deny rules of `deny`: the message the
+    /// guest gets, the reports, and the names and the aliases pinned at the
+    /// answer's address.
+    fn answered_through_an_alias(
+        deny: &str,
+        stream: bool,
+        addressed: bool,
+    ) -> (Vec<u8>, Vec<NetStackReport>, Vec<String>, Vec<String>) {
+        let policy = Policy {
+            deny: vec![deny.parse().unwrap()],
+            ..Policy::default()
+        };
+        let mut sockets = SocketSet::new(Vec::new());
+        let mut nameserver = Nameserver::new("127.0.0.1:53".parse().unwrap(), 1500);
+        let now = Instant::now();
+        assert!(nameserver.open_session(&mut sockets, guest(40000), server(), now));
+        let kind = match stream {
+            true => SocketType::STREAM,
+            false => SocketType::DGRAM,
+        };
+        let (host, upstream) = upstream_pair(kind);
+        let origin = match stream {
+            true => Origin::Session(nameserver.sessions[0].id),
+            false => Origin::Datagram {
+                guest: guest(40000),
+                server: server(),
+            },
+        };
+        // The query carries an OPT record, so its resolver reads EDNS.
+        let mut query = query_under(9);
+        query[11] = 1;
+        query.extend_from_slice(&[0, 0, 41, 4, 0xd0, 0, 0, 0, 0, 0, 0]);
+        nameserver.exchanges.push(Exchange {
+            origin,
+            guest: guest(40000),
+            query,
+            name: Arc::from("example.com"),
+            id: 9,
+            host,
+            stream: stream.then(|| Stream {
+                out: Vec::new(),
+                written: 0,
+                inbound: Vec::new(),
+            }),
+            deadline: now + EXCHANGE_DEADLINE,
+            done: false,
+        });
+        let answer = aliased_answer(9, addressed);
+        let framed = match stream {
+            true => [&(answer.len() as u16).to_be_bytes()[..], &answer].concat(),
+            false => answer,
+        };
+        rustix::net::send(&upstream, &framed, SendFlags::empty()).unwrap();
+        let (mut reporter, reports) = Reporter::new();
+        assert!(nameserver.serve_exchanges(&policy, &mut reporter));
+        let message = match stream {
+            true => nameserver.sessions[0].backlog.split_off(2),
+            false => nameserver.outbox.pop_front().expect("an answer").message,
+        };
+        let address: IpAddr = "198.51.100.7".parse().unwrap();
+        let text = |names: Vec<&Arc<str>>| names.iter().map(ToString::to_string).collect();
+        (
+            message,
+            std::iter::from_fn(|| reports.try_recv().ok()).collect(),
+            text(nameserver.pins().names(address).collect()),
+            text(nameserver.pins().aliases(address).collect()),
+        )
+    }
+
+    #[test]
+    fn an_answer_through_an_alias_a_deny_rule_matches_is_refused() {
+        for stream in [false, true] {
+            for addressed in [true, false] {
+                let (message, reports, names, aliases) =
+                    answered_through_an_alias("*.tracker.example", stream, addressed);
+                assert_eq!(message[..2], [0, 9], "under the query's id");
+                assert_eq!(message[3] & 0x0f, Rcode::NameError as u8);
+                assert_eq!(message[6..8], [0, 0], "no records");
+                let reason = b"the deny rule *.tracker.example refuses it, by way of its \
+                               alias edge.tracker.example";
+                assert!(message.ends_with(reason), "{}", message.escape_ascii());
+                assert_eq!(
+                    reports,
+                    [NetStackReport::question_refused(
+                        guest(40000),
+                        "example.com",
+                        1,
+                        FlowRefusal::Denied {
+                            rule: "*.tracker.example".parse().unwrap()
+                        }
+                    )]
+                );
+                assert!(names.is_empty() && aliases.is_empty(), "nothing is pinned");
+            }
+        }
+    }
+
+    #[test]
+    fn an_answer_through_an_alias_denied_on_some_ports_keeps_the_alias_with_its_pin() {
+        for stream in [false, true] {
+            let (message, reports, names, aliases) =
+                answered_through_an_alias("edge.tracker.example:443", stream, true);
+            assert_eq!(message, aliased_answer(9, true), "the answer as it stands");
+            assert_eq!(reports, []);
+            assert_eq!(names, ["example.com"]);
+            assert_eq!(aliases, ["edge.tracker.example"]);
+        }
+        // An alias no deny rule matches is not kept.
+        let (_, _, names, aliases) = answered_through_an_alias("other.example", false, true);
+        assert_eq!(names, ["example.com"]);
+        assert!(aliases.is_empty());
+    }
+
     #[test]
     fn a_datagram_answer_too_long_for_one_packet_is_truncated() {
         let (host, upstream) = upstream_pair(SocketType::DGRAM);
         let mut nameserver = Nameserver::new("127.0.0.1:53".parse().unwrap(), 1500);
         let query = query_under(9);
-        let guest = IpEndpoint::new(smoltcp::wire::IpAddress::v4(10, 0, 2, 15), 40000);
-        let server = IpEndpoint::new(smoltcp::wire::IpAddress::v4(10, 0, 2, 3), PORT);
+        let (guest, server) = (guest(40000), server());
         nameserver.exchanges.push(Exchange {
             origin: Origin::Datagram { guest, server },
+            guest,
             query: query.clone(),
             name: Arc::from("example.com"),
             id: 9,
@@ -1308,7 +1487,8 @@ mod tests {
         // One byte past what an IPv4 packet of 1500 carries as a UDP payload.
         let long = answer_to(&query, 1473 - query.len());
         rustix::net::send(&upstream, &long, SendFlags::empty()).unwrap();
-        assert!(nameserver.serve_exchanges());
+        let (mut reports, _reports) = Reporter::new();
+        assert!(nameserver.serve_exchanges(&Policy::default(), &mut reports));
         let sent = nameserver.outbox.pop_front().expect("an answer goes back");
         assert_eq!(sent.message.len(), query.len(), "header and question only");
         assert_eq!(sent.message[2] & 0x02, 0x02, "TC is set");

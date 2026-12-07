@@ -399,6 +399,20 @@ sandbox's life. A record's time to live does not end a pin. Programs hold an
 address past it, and a content network's records often live under a minute.
 A record in the answer for some other name pins nothing.
 
+The aliases themselves, the names an answer's CNAME records lead to, are held to
+the deny name rules. A deny rule therefore holds a name under whatever other name
+the guest asks for:
+
+- A deny name rule without ports refuses an answer that passes through an alias
+  it matches. The question is answered NXDOMAIN, as one for the alias itself is,
+  with the alias in the reason. That holds for an answer of any type, with
+  addresses or without, so a name's IPv4 and IPv6 lookups are refused alike.
+- A deny name rule with ports leaves the answer, and refuses the flows on those
+  ports to its addresses.
+
+No allow rule is asked of an alias. A name's aliases are its zone's to choose,
+and an allow rule's grant is of the names the guest asks for.
+
 A flow is then held to the names pinned at its address:
 
 - An allow name rule admits a TCP flow to an address pinned to a name it
@@ -416,7 +430,8 @@ A flow is then held to the names pinned at its address:
   address answers, whatever routes it has. A network only a routing table
   other than main reaches, and one the host joins later, are not among them.
 - A deny name rule refuses a flow on its ports to an address pinned to a name it
-  matches. It refuses both transports, unless `tcp:` qualifies it.
+  matches, or reached through an alias it matches. It refuses both transports,
+  unless `tcp:` qualifies it.
 
 A flow is held to the names pinned as it opens: a TCP flow at its connection
 attempt, and a UDP flow at its first datagram. It keeps that decision while it
@@ -537,8 +552,9 @@ reaches:
   it with a HelloRetryRequest receives a second, which is carried unread. TLS
   1.3 has the client repeat its server name there, and a hostile client need
   not.
-- The name a flow is held to is the one the guest asked for. The aliases its
-  answer passes through are not held to the rules.
+- An alias is held to the deny rules where the upstream's answer writes it. A
+  zone that gives another name's addresses as its own, as some DNS services
+  flatten an alias, names no alias for a rule to match.
 - A guest can spell data into names below an admitted wildcard, and those
   questions reach that zone's own servers. Questions for every name the rules
   refuse stay in the stack.
@@ -632,7 +648,9 @@ stack refused it:
 
 The nameserver's questions are reported too, each once: relayed to the host's
 resolver, refused, or answered with no HTTPS or SVCB records. A question's
-report names the guest's end, the name, the record type, and the decision.
+report names the guest's end, the name, the record type, and the decision. A
+question whose answer passes through an alias a deny rule refuses is reported a
+second time, refused.
 
 A report writes as one line:
 

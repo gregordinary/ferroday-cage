@@ -32,12 +32,15 @@ use super::policy::{DestinationRule, Transport};
 ///
 /// A flow's report names its destination's name where the stack's nameserver
 /// resolved one to the destination's address: the name a name rule matched,
-/// where one decided, and otherwise the name most recently resolved to it.
+/// where one decided, which for a deny rule can be an alias the answer passed
+/// through, and otherwise the name most recently resolved to it.
 ///
 /// The stack's nameserver decides each question the guest asks it, and each
 /// is reported once, as it is relayed to the host's resolver, refused, or
 /// answered with no records. The guest's resolver asks again where an answer
-/// is slow to come, and each time is a question of its own.
+/// is slow to come, and each time is a question of its own. A question whose
+/// answer passes through an alias a deny rule refuses is reported a second
+/// time, refused, after the report that relayed it.
 ///
 /// The stack's own grants are not reported: the connections a published port
 /// accepts, and a connection or datagram to the nameserver, whose questions are
@@ -109,6 +112,10 @@ pub enum NetStackReport {
     },
     /// The stack's nameserver refuses a question of the guest's: it answers
     /// that the name does not exist, and relays nothing.
+    ///
+    /// A question it relayed is refused this way too where the answer passes
+    /// through an alias a deny rule without ports refuses. The answer is not
+    /// handed to the guest, and its addresses are not resolved to the name.
     #[non_exhaustive]
     QuestionRefused {
         /// The guest's end of the query.
@@ -119,7 +126,7 @@ pub enum NetStackReport {
         /// The record type the question asks for, by its number.
         record_type: u16,
         /// Why the question is refused: no allow name rule admits its name, or
-        /// a deny name rule refuses it.
+        /// a deny name rule refuses it or an alias its answer passes through.
         refusal: FlowRefusal,
     },
     /// The stack's nameserver answers a question of the guest's for a name's
@@ -392,7 +399,8 @@ pub enum FlowRefusal {
     /// The stack has allow rules, and none of them matches the destination.
     NotAllowed,
     /// A deny rule matches the destination: an address rule its address, or a
-    /// name rule its name or a name the stack's nameserver resolved to it.
+    /// name rule its name, a name the stack's nameserver resolved to it, or an
+    /// alias the answer that resolved one passed through.
     #[non_exhaustive]
     Denied {
         /// The first deny rule, in the order given, that matches.
