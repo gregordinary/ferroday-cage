@@ -97,7 +97,7 @@ fn helper_shell() {
         return;
     };
     let pipeline = scenario == "pipeline";
-    let mut caller = rerun("helper_caller", "caller", &scenario);
+    let mut caller = rerun(&common::test_name!(helper_caller), "caller", &scenario);
     // The caller stands at the shell's terminal, as a job a shell starts does.
     caller
         .process_group(0)
@@ -275,8 +275,10 @@ enum Step<'a> {
 /// process in it has ended.
 fn session(scenario: &str, steps: &[Step<'_>]) -> String {
     let (primary, replica) = common::pty::pair(24, 80);
-    let shell =
-        common::pty::spawn_controlled(&mut rerun("helper_shell", "shell", scenario), &replica);
+    let shell = common::pty::spawn_controlled(
+        &mut rerun(&common::test_name!(helper_shell), "shell", scenario),
+        &replica,
+    );
     drop(replica);
     let deadline = Instant::now() + Duration::from_secs(60);
     let mut seen = String::new();
@@ -490,7 +492,7 @@ fn a_command_whose_input_is_a_pipe_signals_only_its_own_group() {
     // keeps the caller's out of reach either way.
     let output = common::finish_bounded(
         common::spawn_grouped(
-            rerun("helper_caller", "caller", "pipe")
+            rerun(&common::test_name!(helper_caller), "caller", "pipe")
                 .stdin(HostStdio::piped())
                 .stdout(HostStdio::piped())
                 .stderr(HostStdio::piped()),

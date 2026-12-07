@@ -773,9 +773,9 @@ mod tests {
             return;
         }
         let child = ferroday_cage_testkit::process::run_bounded(
-            ferroday_cage_testkit::process::rerun(
-                "relay::signals::tests::a_hold_ends_while_a_copy_of_its_stop_is_open",
-            )
+            ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                a_hold_ends_while_a_copy_of_its_stop_is_open
+            ))
             .env(COPIED_STOP, "1"),
             Duration::from_secs(30),
         );

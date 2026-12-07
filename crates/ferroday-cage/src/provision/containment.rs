@@ -487,8 +487,9 @@ pub(crate) mod without_noreplace {
     /// here.
     ///
     /// Where it does not, the test `test` names, by its path as the harness
-    /// lists it, runs again under the stand-in, and fails here where it fails
-    /// there. A kernel without seccomp skips it.
+    /// lists it ([`test_name!`](ferroday_cage_testkit::test_name)), runs again
+    /// under the stand-in, and fails here where it fails there. A kernel
+    /// without seccomp skips it.
     pub(crate) fn stood_in(test: &str) -> bool {
         if std::env::var_os(UNDER).is_some() {
             // The kernel answers a rename of nothing with `ENOENT`; only the

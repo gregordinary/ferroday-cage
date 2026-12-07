@@ -1246,7 +1246,9 @@ fn a_nested_cage_writes_its_own_range_map() {
             "--",
         ])
         .arg(&exe)
-        .args(common::rerun_args("a_nested_cage_writes_its_own_range_map"))
+        .args(common::rerun_args(&common::test_name!(
+            a_nested_cage_writes_its_own_range_map
+        )))
         .env("FERRODAY_CAGE_NESTED_INNER", "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

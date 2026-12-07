@@ -31,6 +31,7 @@ pub use ferroday_cage_testkit::scratch::{
     RangedScratch, download_cache, entries, force_remove_dir_all, ranged_scratch, scratch_dir,
 };
 pub use ferroday_cage_testkit::tar::Tar;
+pub use ferroday_cage_testkit::test_name;
 pub use ferroday_cage_testkit::wait;
 pub use ferroday_cage_testkit::xattr;
 

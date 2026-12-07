@@ -121,7 +121,9 @@ fn attach_refuses_a_network_grant_the_kernel_cannot_enforce() {
     let exe = std::env::current_exe().expect("the test binary has a path");
     let output = Restriction::builder()
         .command(&exe)
-        .args(common::rerun_args("probe_attach_where_landlock_is_absent"))
+        .args(common::rerun_args(&common::test_name!(
+            probe_attach_where_landlock_is_absent
+        )))
         .env(NO_LANDLOCK_PROBE, "1")
         .landlock_resolve_unix(false)
         .seccomp(SeccompPolicy::Rules(

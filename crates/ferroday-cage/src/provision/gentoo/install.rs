@@ -839,9 +839,9 @@ mod tests {
 
         let dir = Scratch::for_test("gentoo", "nofile");
         let child = ferroday_cage_testkit::process::run_bounded(
-            ferroday_cage_testkit::process::rerun(
-                "provision::gentoo::install::tests::a_wave_larger_than_the_open_file_limit_installs",
-            )
+            ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                a_wave_larger_than_the_open_file_limit_installs
+            ))
             .env(NOFILE_LIMITED, dir.path()),
             std::time::Duration::from_secs(120),
         );

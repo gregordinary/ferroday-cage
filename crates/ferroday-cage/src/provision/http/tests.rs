@@ -855,9 +855,9 @@ fn a_batch_the_host_starts_no_thread_for_still_fetches_every_job() {
         std::fs::write(dir.join(format!("body-{at}")), format!("body {at}")).unwrap();
     }
     let child = ferroday_cage_testkit::process::run_bounded(
-        ferroday_cage_testkit::process::rerun(
-            "provision::http::tests::a_batch_the_host_starts_no_thread_for_still_fetches_every_job",
-        )
+        ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+            a_batch_the_host_starts_no_thread_for_still_fetches_every_job
+        ))
         .env(TASK_LIMITED, dir.path()),
         std::time::Duration::from_secs(60),
     );

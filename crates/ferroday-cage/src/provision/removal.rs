@@ -713,9 +713,9 @@ mod tests {
         drop(deepest);
 
         let child = ferroday_cage_testkit::process::run_bounded(
-            ferroday_cage_testkit::process::rerun(
-                "provision::removal::tests::a_tree_deeper_than_the_descriptor_limit_is_removed",
-            )
+            ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                a_tree_deeper_than_the_descriptor_limit_is_removed
+            ))
             .env(DEEP_TREE, &tree),
             std::time::Duration::from_secs(120),
         );

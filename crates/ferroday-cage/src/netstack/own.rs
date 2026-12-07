@@ -586,7 +586,9 @@ fe800000000000000000000000000005 02 40 20 80     eth0
             .args([script, "sh"])
             .arg(std::env::current_exe().expect("the test binary has a path"))
             .args(ferroday_cage_testkit::process::rerun_args(
-                "netstack::own::tests::the_kernel_lists_the_ipv6_networks_the_host_reaches_directly",
+                &ferroday_cage_testkit::test_name!(
+                    the_kernel_lists_the_ipv6_networks_the_host_reaches_directly
+                ),
             ))
             .env(IPV6_ROUTES, "1")
             .stdin(Stdio::null())

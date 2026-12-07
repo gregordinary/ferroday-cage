@@ -950,9 +950,9 @@ mod tests {
             "export -p > \"$0.env\"\necho \"0: $1 100000 65536\"\n",
         );
         let output = ferroday_cage_testkit::process::run_bounded(
-            ferroday_cage_testkit::process::rerun(
-                "idmap::subid::tests::the_allocation_s_tools_see_nothing_of_the_caller_s_environment",
-            )
+            ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                the_allocation_s_tools_see_nothing_of_the_caller_s_environment
+            ))
             .env("PATH", dir.path())
             .env("LANG", "C")
             .env("LD_LIBRARY_PATH", dir.path())
@@ -1030,9 +1030,9 @@ mod tests {
         }
         let run = |path: &std::path::Path, expected: &str| {
             let output = ferroday_cage_testkit::process::run_bounded(
-                ferroday_cage_testkit::process::rerun(
-                    "idmap::subid::tests::helpers_that_cannot_work_refuse_the_build_and_the_preflight",
-                )
+                ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                    helpers_that_cannot_work_refuse_the_build_and_the_preflight
+                ))
                 .env("PATH", path)
                 .env(HELPER_REFUSAL, expected),
                 std::time::Duration::from_secs(60),

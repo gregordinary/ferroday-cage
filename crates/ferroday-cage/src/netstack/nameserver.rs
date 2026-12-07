@@ -1249,7 +1249,9 @@ mod tests {
             .args(["--user", "--map-root-user", "--mount", "--"])
             .arg(std::env::current_exe().expect("the test binary has a path"))
             .args(ferroday_cage_testkit::process::rerun_args(
-                "netstack::nameserver::tests::the_host_s_resolver_is_read_from_a_file_that_is_not_utf8",
+                &ferroday_cage_testkit::test_name!(
+                    the_host_s_resolver_is_read_from_a_file_that_is_not_utf8
+                ),
             ))
             .env(RESOLV_CONF, &file)
             .stdin(Stdio::null())

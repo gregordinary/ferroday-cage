@@ -442,7 +442,7 @@ fn probe_traced_command() {
     }
     let me = std::process::id();
     let mut tracer = std::process::Command::new(PROBE_PATH)
-        .args(common::rerun_args("probe_tracer"))
+        .args(common::rerun_args(&common::test_name!(probe_tracer)))
         .env(PROBE, "tracer")
         .env(TRACEE, me.to_string())
         .stdin(HostStdio::piped())
@@ -511,7 +511,9 @@ fn traced_exit(pid_namespace: bool, hold: Duration) -> Cage {
     common::host_userland()
         .pid_namespace(pid_namespace)
         .command(PROBE_PATH)
-        .args(common::rerun_args("probe_traced_command"))
+        .args(common::rerun_args(&common::test_name!(
+            probe_traced_command
+        )))
         .env(PROBE, "command")
         .env(HOLD, hold.as_millis().to_string())
         .bind_ro(&exe, PROBE_PATH)
@@ -636,7 +638,8 @@ fn a_restriction_launch_leaves_the_callers_closed_streams_closed() {
 fn run_closed_stream_probes(confinement: &str) {
     for closed in CLOSED_SETS {
         let output = common::run_bounded(
-            common::rerun("probe_closed_streams").env(CLOSED, format!("{confinement} {closed}")),
+            common::rerun(&common::test_name!(probe_closed_streams))
+                .env(CLOSED, format!("{confinement} {closed}")),
             Duration::from_secs(300),
         );
         let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1036,7 +1039,7 @@ fn a_supervisor_whose_pidfd_cannot_be_received_ends_the_launch() {
     }
     for (entry, pid_namespace) in cases {
         let output = common::run_bounded(
-            common::rerun("probe_unreceived_supervisor")
+            common::rerun(&common::test_name!(probe_unreceived_supervisor))
                 .env(UNRECEIVED, format!("{entry} {pid_namespace}")),
             Duration::from_secs(120),
         );
@@ -1068,7 +1071,7 @@ fn a_subreaper_caller_is_left_no_zombie_init() {
         return;
     }
     let output = common::run_bounded(
-        common::rerun("probe_subreaper_caller").env(SUBREAPER, "1"),
+        common::rerun(&common::test_name!(probe_subreaper_caller)).env(SUBREAPER, "1"),
         Duration::from_secs(120),
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1095,7 +1098,7 @@ fn an_undumpable_caller_is_refused_what_would_write_a_map() {
         return;
     }
     let output = common::run_bounded(
-        common::rerun("probe_undumpable_caller").env(UNDUMPABLE, "1"),
+        common::rerun(&common::test_name!(probe_undumpable_caller)).env(UNDUMPABLE, "1"),
         Duration::from_secs(120),
     );
     let stdout = String::from_utf8_lossy(&output.stdout);

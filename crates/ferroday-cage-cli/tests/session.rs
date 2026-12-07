@@ -1216,7 +1216,7 @@ fn a_peer_inside_a_sandbox_is_refused() {
             .arg(&exe)
             .arg("/tmp/probe")
             .args(["--setenv", PROBE, "/tmp/s/s.sock", "--", "/tmp/probe"])
-            .args(common::rerun_args("probe_session_peer"))
+            .args(common::rerun_args(&common::test_name!(probe_session_peer)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),
@@ -1637,7 +1637,9 @@ fn exec_at_an_impostor(directory: &Path, args: &[&str]) -> (Option<i32>, String)
             .arg(&exe)
             .arg("/tmp/probe")
             .args(["--setenv", IMPOSTOR, "/tmp/s/s.sock", "--", "/tmp/probe"])
-            .args(common::rerun_args("probe_session_impostor"))
+            .args(common::rerun_args(&common::test_name!(
+                probe_session_impostor
+            )))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),

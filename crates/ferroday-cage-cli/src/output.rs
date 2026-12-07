@@ -556,9 +556,9 @@ pub(crate) mod tests {
             return;
         }
         let child = ferroday_cage_testkit::process::run_bounded(
-            ferroday_cage_testkit::process::rerun(
-                "output::tests::a_line_ends_for_a_terminal_in_raw_mode",
-            )
+            ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                a_line_ends_for_a_terminal_in_raw_mode
+            ))
             .env(RAW_CHILD, "1"),
             std::time::Duration::from_secs(60),
         );

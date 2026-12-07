@@ -117,9 +117,37 @@ impl Stat {
     }
 }
 
+/// The name the test harness lists a test by: `test_name!(probe_reach)` is
+/// the function `probe_reach` of the module it is written in, as [`rerun`],
+/// [`rerun_args`] and a helper that runs a test again take it.
+///
+/// The name is the module's path below its crate, then the test's own, so it
+/// follows the test through a move between modules or into another test
+/// binary, where a path written out by hand goes stale. The function must be
+/// in scope where the macro is written, so a test renamed without its caller
+/// fails to build: the harness runs no test for a name it does not list, and
+/// a run of nothing passes.
+#[macro_export]
+macro_rules! test_name {
+    ($test:ident) => {{
+        let _ = $test;
+        $crate::process::listed_name(module_path!(), stringify!($test))
+    }};
+}
+
+/// The name the test harness lists test `test` of the module at `module_path`
+/// by: the path without its first segment, the crate's own name, which the
+/// harness leaves out, then `test`. What [`test_name!`] expands to.
+pub fn listed_name(module_path: &str, test: &str) -> String {
+    match module_path.split_once("::") {
+        Some((_, below)) => format!("{below}::{test}"),
+        None => test.to_string(),
+    }
+}
+
 /// The arguments that run one test of a test binary alone: `test` by its exact
-/// name, as the harness lists it, on one thread, with what it prints left
-/// uncaptured for the process that started it to read.
+/// name, as the harness lists it ([`test_name!`]), on one thread, with what it
+/// prints left uncaptured for the process that started it to read.
 ///
 /// For a test binary started where [`rerun`] cannot start it, such as inside a
 /// sandbox, as the command a launch executes.
@@ -129,7 +157,8 @@ pub fn rerun_args(test: &str) -> [&str; 4] {
 
 /// A command that runs this test binary again, for `test` alone, with
 /// [`rerun_args`]: a test that changes what is process-wide, or that must stand
-/// where a test process cannot, runs its part as a process of its own.
+/// where a test process cannot, runs its part as a process of its own. `test`
+/// is the name [`test_name!`] gives.
 ///
 /// Its standard input is null and its output is piped, for [`run_bounded`], or
 /// [`spawn_grouped`] then [`finish_bounded`], to collect. A test that wants
@@ -412,5 +441,33 @@ mod tests {
             .downcast::<String>()
             .expect("a formatted message");
         assert!(message.contains("spawn_grouped"), "{message}");
+    }
+
+    #[test]
+    fn a_test_is_named_as_the_harness_lists_it() {
+        let name = crate::test_name!(a_test_is_named_as_the_harness_lists_it);
+        assert_eq!(
+            name,
+            "process::tests::a_test_is_named_as_the_harness_lists_it"
+        );
+        let mut listing =
+            Command::new(std::env::current_exe().expect("the test binary has a path"));
+        listing
+            .args(["--list", "--exact", &name])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let output = run_bounded(&mut listing, Duration::from_secs(30));
+        let listed = String::from_utf8_lossy(&output.stdout);
+        assert!(listed.contains(&format!("{name}: test")), "{listed}");
+    }
+
+    #[test]
+    fn a_test_at_a_crate_root_is_named_by_itself() {
+        assert_eq!(listed_name("cgroup", "probe_reach"), "probe_reach");
+        assert_eq!(
+            listed_name("fcage::session", "probe_session_peer"),
+            "session::probe_session_peer"
+        );
     }
 }

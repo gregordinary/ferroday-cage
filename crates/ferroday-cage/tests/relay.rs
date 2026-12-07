@@ -1141,7 +1141,7 @@ fn a_session_started_in_the_background_leaves_the_terminal_to_its_shell() {
         return;
     };
     let (primary, replica) = pty::pair(24, 80);
-    let mut command = common::rerun("helper_relay_started_in_the_background");
+    let mut command = common::rerun(&common::test_name!(helper_relay_started_in_the_background));
     command.env(BACKGROUND_HELPER, "1");
     let mut child = pty::spawn_controlled(&mut command, &replica);
     // The test's own copy goes, so the helper's exit hangs the primary up.

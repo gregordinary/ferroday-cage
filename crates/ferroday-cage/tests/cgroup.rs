@@ -976,7 +976,7 @@ fn a_restricted_command_can_neither_lift_its_limit_nor_leave_its_tree() {
     // socket a process outside it created in reach, which it has by default.
     let output = common::grant_system_trees(Restriction::builder())
         .command(&exe)
-        .args(common::rerun_args("probe_reach"))
+        .args(common::rerun_args(&common::test_name!(probe_reach)))
         .env(REACH_PROBE, "restriction")
         .env(REACH_OUTSIDE, &outside)
         .landlock_fs(
@@ -1084,7 +1084,7 @@ fn a_caged_command_mounting_its_cgroup_namespace_sees_no_limit_to_lift() {
     let exe = std::env::current_exe().expect("the test binary has a path");
     let output = common::host_userland()
         .command(REACH_PROBE_PATH)
-        .args(common::rerun_args("probe_reach"))
+        .args(common::rerun_args(&common::test_name!(probe_reach)))
         .env(REACH_PROBE, "cage")
         .resolv_conf(false)
         .bind_ro(&exe, REACH_PROBE_PATH)
@@ -1132,7 +1132,7 @@ fn a_caged_command_creates_a_bounded_tree_of_cgroups() {
     let exe = std::env::current_exe().expect("the test binary has a path");
     let output = common::host_userland()
         .command(REACH_PROBE_PATH)
-        .args(common::rerun_args("probe_reach"))
+        .args(common::rerun_args(&common::test_name!(probe_reach)))
         .env(REACH_PROBE, "nest")
         .resolv_conf(false)
         .bind_ro(&exe, REACH_PROBE_PATH)
@@ -1390,7 +1390,7 @@ fn a_launch_in_a_cgroup_leaves_the_callers_closed_streams_closed() {
     // descriptor is process-wide. It starts in this process's leaf, so its
     // sandboxes' cgroups are made beneath the parent as this process's are.
     let output = common::run_bounded(
-        common::rerun("probe_closed_streams").env(CLOSED_STREAMS_PROBE, parent),
+        common::rerun(&common::test_name!(probe_closed_streams)).env(CLOSED_STREAMS_PROBE, parent),
         Duration::from_secs(120),
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1500,7 +1500,7 @@ fn a_mount_at_a_path_that_is_not_utf8_changes_nothing_the_mount_table_answers() 
         command
             .args(["--user", "--map-root-user", "--mount", "--"])
             .arg(&exe)
-            .args(common::rerun_args("probe_mount_table"))
+            .args(common::rerun_args(&common::test_name!(probe_mount_table)))
             .env(MOUNT_TABLE_PROBE, mount_at)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -1597,7 +1597,7 @@ fn a_cgroup_whose_name_is_not_utf8_is_found() {
     let cgroup = parent.join(OsStr::from_bytes(b"fcage-test-not-utf8-\xff"));
     std::fs::create_dir(&cgroup).expect("the delegated cgroup takes a child");
     let output = common::run_bounded(
-        common::rerun("probe_own_cgroup").env(OWN_CGROUP_PROBE, &cgroup),
+        common::rerun(&common::test_name!(probe_own_cgroup)).env(OWN_CGROUP_PROBE, &cgroup),
         Duration::from_secs(30),
     );
     remove_once_empty(&cgroup, Duration::from_secs(10));
@@ -1643,7 +1643,7 @@ fn a_cgroup_step_that_fails_is_named_and_leaves_nothing_behind() {
     // The probe is a copy of this test binary, since a descriptor limit is
     // process-wide.
     let output = common::run_bounded(
-        common::rerun("probe_cgroup_steps").env(STEPS_PROBE, parent),
+        common::rerun(&common::test_name!(probe_cgroup_steps)).env(STEPS_PROBE, parent),
         Duration::from_secs(120),
     );
     let stdout = String::from_utf8_lossy(&output.stdout);

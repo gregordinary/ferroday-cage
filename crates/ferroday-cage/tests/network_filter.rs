@@ -447,12 +447,12 @@ fn an_isolated_network_refuses_vsock_and_io_uring() {
     if !host_runs_the_filter() {
         return;
     }
-    let (host, unfiltered) = probe(Network::Host, "probe_native");
+    let (host, unfiltered) = probe(Network::Host, &common::test_name!(probe_native));
     let host = host.expect("the host-network probe reports");
     assert_eq!(unfiltered, None, "the host network records no filter");
     let vsock = u32::try_from(libc::AF_VSOCK).expect("a family fits a u32");
     for network in [Network::Isolated, Network::None] {
-        let (filtered, recorded) = probe(network, "probe_native");
+        let (filtered, recorded) = probe(network, &common::test_name!(probe_native));
         let filtered = filtered.expect("the filtered probe reports");
         assert_eq!(
             outcome(&filtered, "vsock"),
@@ -517,10 +517,10 @@ fn the_kernel_refuses_bluetooth_and_nfc_in_a_network_namespace() {
     if !host_runs_the_filter() {
         return;
     }
-    let host = probe(Network::Host, "probe_undivided_families").0;
+    let host = probe(Network::Host, &common::test_name!(probe_undivided_families)).0;
     let host = host.expect("the host-network probe reports");
     for network in [Network::Isolated, Network::None] {
-        let filtered = probe(network, "probe_undivided_families").0;
+        let filtered = probe(network, &common::test_name!(probe_undivided_families)).0;
         let filtered = filtered.expect("the filtered probe reports");
         for route in ["bluetooth", "nfc"] {
             assert_eq!(
@@ -550,7 +550,7 @@ fn an_isolated_network_closes_the_32_bit_entry_points() {
     // Without the 32-bit entry point there is nothing to close: a kernel
     // built without IA32 emulation, or booted with it off, faults the probe or
     // refuses its calls.
-    let Some(host) = probe(Network::Host, "probe_compat").0 else {
+    let Some(host) = probe(Network::Host, &common::test_name!(probe_compat)).0 else {
         common::require::premise_unmet("this host offers no 32-bit x86 entry point");
         return;
     };
@@ -562,7 +562,7 @@ fn an_isolated_network_closes_the_32_bit_entry_points() {
         return;
     }
     for network in [Network::Isolated, Network::None] {
-        let (filtered, recorded) = probe(network, "probe_compat");
+        let (filtered, recorded) = probe(network, &common::test_name!(probe_compat));
         let filtered = filtered.expect("the filtered probe reports");
         assert_eq!(
             outcome(&filtered, "i386-socket-vsock"),
@@ -652,9 +652,13 @@ fn refusing_seccomp() -> Option<ferroday_cage::SeccompPolicy> {
 /// What the host probe answers inside a sandbox under `policy`.
 #[cfg(all(feature = "hardening", target_pointer_width = "64"))]
 fn seccomp_available_under(policy: Option<ferroday_cage::SeccompPolicy>) -> bool {
-    report_under("probe_seccomp_available", "seccomp-available", policy)
-        .parse()
-        .expect("the probe reports a boolean")
+    report_under(
+        &common::test_name!(probe_seccomp_available),
+        "seccomp-available",
+        policy,
+    )
+    .parse()
+    .expect("the probe reports a boolean")
 }
 
 /// The host probe answers what a launch would meet rather than what the kernel
@@ -693,15 +697,15 @@ fn a_bootstrap_refuses_a_host_without_seccomp_before_downloading() {
         return;
     }
     for (test, key) in [
-        ("probe_debian_preflight", "debian"),
-        ("probe_alpine_preflight", "alpine"),
+        (common::test_name!(probe_debian_preflight), "debian"),
+        (common::test_name!(probe_alpine_preflight), "alpine"),
     ] {
-        let refused = report_under(test, key, refusing_seccomp());
+        let refused = report_under(&test, key, refusing_seccomp());
         assert!(
             refused.contains("network filter") && !refused.contains("127.0.0.1"),
             "{key}: {refused}"
         );
-        let reached = report_under(test, key, None);
+        let reached = report_under(&test, key, None);
         assert!(
             !reached.contains("network filter") && reached.contains("127.0.0.1"),
             "{key}: {reached}"
@@ -791,13 +795,16 @@ fn a_network_grant_leaves_a_sandbox_no_socket_past_it() {
     }
     let (port, ungranted) = listening_port();
     let routes = |network: Network, grant: Option<u16>| {
-        let (report, recorded) = probe_with(network, "probe_tcp_routes", |builder| {
-            let builder = builder.env(PORT, port.to_string());
-            match grant {
-                Some(granted) => builder.landlock_net(ferroday_cage::NetAccess::CONNECT, granted),
-                None => builder,
-            }
-        });
+        let (report, recorded) =
+            probe_with(network, &common::test_name!(probe_tcp_routes), |builder| {
+                let builder = builder.env(PORT, port.to_string());
+                match grant {
+                    Some(granted) => {
+                        builder.landlock_net(ferroday_cage::NetAccess::CONNECT, granted)
+                    }
+                    None => builder,
+                }
+            });
         (report.expect("the probe reports"), recorded)
     };
     let (open, unfiltered) = routes(Network::Host, None);
@@ -824,7 +831,7 @@ fn a_network_grant_leaves_a_restriction_no_socket_past_it() {
     let routes = |grant: Option<u16>| {
         let builder = Restriction::builder()
             .command(&exe)
-            .args(common::rerun_args("probe_tcp_routes"))
+            .args(common::rerun_args(&common::test_name!(probe_tcp_routes)))
             .env(PROBE, "1")
             .env(PORT, port.to_string());
         // Without a grant, the curated policy is what the restriction

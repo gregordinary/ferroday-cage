@@ -1151,9 +1151,9 @@ mod tests {
         // runs allocates, and must find no lock that another thread of the
         // harness held at the fork.
         let output = ferroday_cage_testkit::process::run_bounded(
-            ferroday_cage_testkit::process::rerun(
-                "mechanism::postfork::sys::tests::probe_unwinding_child",
-            )
+            ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                probe_unwinding_child
+            ))
             .env(UNWIND, "1"),
             std::time::Duration::from_secs(60),
         );

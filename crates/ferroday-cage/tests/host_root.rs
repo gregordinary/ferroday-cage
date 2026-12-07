@@ -655,7 +655,7 @@ fn probe_connections(
         .bind(sockets, "/tmp/s")
         .bind_ro(&exe, PROBE_PATH)
         .command(PROBE_PATH)
-        .args(common::rerun_args("probe_unix_connect"))
+        .args(common::rerun_args(&common::test_name!(probe_unix_connect)))
         .env(PROBE, "/tmp/s/granted/sock:/tmp/s/other/sock")
         .build()
         .expect("a valid sandbox configuration")

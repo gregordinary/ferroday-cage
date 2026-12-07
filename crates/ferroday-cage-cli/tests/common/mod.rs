@@ -19,6 +19,7 @@ pub use ferroday_cage_testkit::pty;
 pub use ferroday_cage_testkit::require;
 pub use ferroday_cage_testkit::scratch::scratch_dir;
 pub use ferroday_cage_testkit::tar::Tar;
+pub use ferroday_cage_testkit::test_name;
 pub use ferroday_cage_testkit::wait;
 
 /// The pinned Alpine minirootfs, provisioned through the library's own tarball

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use ferroday_cage_testkit::overlay;
 use ferroday_cage_testkit::scratch::mode_of;
+use ferroday_cage_testkit::test_name;
 
 use super::fixture::{after_a_tick, layers, write};
 use super::*;
@@ -740,7 +741,7 @@ fn what_is_replaced_by_an_entry_not_written_stays() {
 /// takes a privilege no namespace gives.
 #[test]
 fn a_device_of_another_number_is_a_change() {
-    with_mounts("a_device_of_another_number_is_a_change", |dir| {
+    with_mounts(&test_name!(a_device_of_another_number_is_a_change), |dir| {
         let (overlay, lower, upper) = layers_in(dir);
         for (name, theirs, ours) in [
             ("same", "/dev/null", "/dev/null"),
@@ -805,12 +806,12 @@ fn a_removed_directory_wider_than_the_descriptor_limit_applies() {
         return;
     }
     let child = ferroday_cage_testkit::process::run_bounded(
-            ferroday_cage_testkit::process::rerun(
-                "provision::changes::apply::tests::a_removed_directory_wider_than_the_descriptor_limit_applies",
-            )
-            .env(WIDE, scratch.path()),
-            Duration::from_secs(60),
-        );
+        ferroday_cage_testkit::process::rerun(&test_name!(
+            a_removed_directory_wider_than_the_descriptor_limit_applies
+        ))
+        .env(WIDE, scratch.path()),
+        Duration::from_secs(60),
+    );
     assert!(
         child.status.success(),
         "the apply failed in the child: {}\n{}{}",
@@ -826,7 +827,8 @@ fn a_removed_directory_wider_than_the_descriptor_limit_applies() {
 const MOUNTS: &str = "FERRODAY_CAGE_TEST_APPLY_MOUNTS";
 
 /// Runs `within` in a user and a mount namespace of its own, as the host's
-/// `unshare` makes them, in a rerun of the test `name`, so it can mount.
+/// `unshare` makes them, in a rerun of the test `name` (as [`test_name!`]
+/// gives it), so it can mount.
 fn with_mounts(name: &str, within: impl FnOnce(&Path)) {
     use std::process::{Command, Stdio};
 
@@ -844,9 +846,7 @@ fn with_mounts(name: &str, within: impl FnOnce(&Path)) {
     command
         .args(["--user", "--map-root-user", "--mount", "--"])
         .arg(std::env::current_exe().expect("the test binary has a path"))
-        .args(ferroday_cage_testkit::process::rerun_args(&format!(
-            "provision::changes::apply::tests::{name}"
-        )))
+        .args(ferroday_cage_testkit::process::rerun_args(name))
         .env(MOUNTS, scratch.path())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -881,7 +881,7 @@ fn later() -> SystemTime {
 /// change removes.
 #[test]
 fn a_change_never_reaches_across_a_mount() {
-    with_mounts("a_change_never_reaches_across_a_mount", |dir| {
+    with_mounts(&test_name!(a_change_never_reaches_across_a_mount), |dir| {
         let (overlay, lower, upper) = layers_in(dir);
         let outside = dir.join("outside");
         // What each name of the lower is bound to: directories of the
@@ -974,7 +974,7 @@ fn a_change_never_reaches_across_a_mount() {
 #[test]
 fn a_mount_made_while_an_apply_runs_is_not_reached_across() {
     with_mounts(
-        "a_mount_made_while_an_apply_runs_is_not_reached_across",
+        &test_name!(a_mount_made_while_an_apply_runs_is_not_reached_across),
         |dir| {
             let (overlay, lower, upper) = layers_in(dir);
             let outside = dir.join("outside");

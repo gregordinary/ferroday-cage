@@ -595,7 +595,8 @@ fn the_peak_is_at_least_the_launching_process_resident_set() {
     // command ever does sets the figure, as `ResourceUsage::peak_rss_bytes`
     // states.
     let output = common::run_bounded(
-        common::rerun("helper_report_peak").env("FERRODAY_CAGE_TEST_PEAK_FLOOR", "1"),
+        common::rerun(&common::test_name!(helper_report_peak))
+            .env("FERRODAY_CAGE_TEST_PEAK_FLOOR", "1"),
         Duration::from_secs(60),
     );
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -653,7 +654,7 @@ fn helper_spawn_and_abandon() {
 fn spawn_abandoning_caller(mode: &str) -> u32 {
     let pidfile = common::scratch_dir(&format!("stop-with-caller-{mode}")).join("supervisor.pid");
     let helper = common::run_bounded(
-        common::rerun("helper_spawn_and_abandon")
+        common::rerun(&common::test_name!(helper_spawn_and_abandon))
             .env("FERRODAY_CAGE_TEST_HELPER", mode)
             .env("FERRODAY_CAGE_TEST_PIDFILE", &pidfile)
             .stdout(std::process::Stdio::null())

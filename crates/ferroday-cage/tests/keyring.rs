@@ -455,7 +455,7 @@ fn assert_keys_unreadable_under(
         let exe = std::env::current_exe().expect("the test binary has a path");
         let direct = common::run_bounded(
             std::process::Command::new(&exe)
-                .args(common::rerun_args("probe_keys"))
+                .args(common::rerun_args(&common::test_name!(probe_keys)))
                 .env(PROBE, &serial)
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped()),
@@ -502,7 +502,7 @@ fn a_sandbox_under_a_policy_refusing_the_join_cannot_read_the_callers_keys() {
             let exe = std::env::current_exe().expect("the test binary has a path");
             let output = common::host_userland()
                 .command(PROBE_PATH)
-                .args(common::rerun_args("probe_keys"))
+                .args(common::rerun_args(&common::test_name!(probe_keys)))
                 .env(PROBE, serial)
                 .resolv_conf(false)
                 .bind_ro(&exe, PROBE_PATH)
@@ -530,7 +530,7 @@ fn a_restriction_under_a_policy_refusing_the_join_cannot_read_the_callers_keys()
             let exe = std::env::current_exe().expect("the test binary has a path");
             let mut builder = Restriction::builder()
                 .command(&exe)
-                .args(common::rerun_args("probe_keys"))
+                .args(common::rerun_args(&common::test_name!(probe_keys)))
                 .env(PROBE, serial)
                 .landlock_fs(
                     FsAccess::READ | FsAccess::EXECUTE,

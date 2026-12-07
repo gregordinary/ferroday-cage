@@ -377,7 +377,7 @@ fn sandbox() -> CageBuilder {
 fn probing(builder: CageBuilder) -> CageBuilder {
     builder
         .command(PROBE_PATH)
-        .args(common::rerun_args("probe_the_routes"))
+        .args(common::rerun_args(&common::test_name!(probe_the_routes)))
         .env(PROBE, EVERY)
 }
 
@@ -532,7 +532,7 @@ fn a_further_command_is_kept_in_the_namespace_too() {
         .spawn()
         .expect("the sandbox launches");
     let exec = Exec::new(PROBE_PATH)
-        .args(common::rerun_args("probe_the_routes"))
+        .args(common::rerun_args(&common::test_name!(probe_the_routes)))
         .env(PROBE, EVERY);
     let mut collected = common::Collect::default();
     let status = {

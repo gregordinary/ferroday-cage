@@ -790,7 +790,7 @@ report name a package and its version bare.
 | Wait in a test until something another thread or process brings about holds: a thread ended, a process's state, a file there | `ferroday_cage_testkit::wait::until`, which fails the test past a patience, saying what went wrong; `wait::within`, which answers whether it held, for a caller with something to do before it fails |
 | Run a probe with its standard descriptors closed, and put them back | `ferroday_cage_testkit::fd::with_standard_streams_closed`, and `fd::is_open` to ask of one without opening another |
 | Run a host process in a test, failing the test past a deadline | `ferroday_cage_testkit::process::run_bounded`, or `spawn_grouped` then `finish_bounded` |
-| Run one test of the test binary again, as a process of its own | `ferroday_cage_testkit::process::rerun`, or `process::rerun_args` for one a sandbox starts |
+| Run one test of the test binary again, as a process of its own | `ferroday_cage_testkit::process::rerun`, or `process::rerun_args` for one a sandbox starts, each given the test's name by `test_name!` |
 | Interrupt a call a thread is blocked in, in a unit test | `mechanism::sys::interruption::interrupt` |
 | What does a process's `stat` record say of it in a test: its processor time, its state, its parent, its controlling terminal? | `ferroday_cage_testkit::process::cpu_ticks`, `thread_ticks`, `process_state`, `process_parent`, `controlling_terminal` |
 | Read a field of the `status` record a command in a sandbox printed | `ferroday_cage_testkit::process::status_field` |

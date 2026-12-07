@@ -283,7 +283,9 @@ mod tests {
         // A directory renamed up has its name looked up first, and the rename
         // made plainly.
         if !crate::provision::containment::without_noreplace::stood_in(
-            "mechanism::postfork::remove::tests::a_tree_nested_deep_and_wide_is_removed_without_rename_noreplace",
+            &ferroday_cage_testkit::test_name!(
+                a_tree_nested_deep_and_wide_is_removed_without_rename_noreplace
+            ),
         ) {
             return;
         }

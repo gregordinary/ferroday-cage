@@ -329,7 +329,7 @@ mod tests {
     fn ensure_creates_without_rename_noreplace() {
         // The tree is published by a rename that replaces nothing all the same.
         if !crate::provision::containment::without_noreplace::stood_in(
-            "provision::publish::tests::ensure_creates_without_rename_noreplace",
+            &ferroday_cage_testkit::test_name!(ensure_creates_without_rename_noreplace),
         ) {
             return;
         }
@@ -405,7 +405,9 @@ mod tests {
     fn a_publication_without_rename_noreplace_replaces_nothing() {
         // The destination is looked up first, and the rename made plainly.
         if !crate::provision::containment::without_noreplace::stood_in(
-            "provision::publish::tests::a_publication_without_rename_noreplace_replaces_nothing",
+            &ferroday_cage_testkit::test_name!(
+                a_publication_without_rename_noreplace_replaces_nothing
+            ),
         ) {
             return;
         }

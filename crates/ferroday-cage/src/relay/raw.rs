@@ -706,7 +706,7 @@ mod tests {
     fn the_panic_restore_leaves_a_terminal_its_session_lost_to_the_foreground() {
         let (primary, replica) = pair();
         let mut command = ferroday_cage_testkit::process::rerun(
-            "relay::raw::tests::helper_restore_in_the_background",
+            &ferroday_cage_testkit::test_name!(helper_restore_in_the_background),
         );
         command.env(BACKGROUND_HELPER, "1");
         let mut child = ferroday_cage_testkit::pty::spawn_controlled(&mut command, &replica);
@@ -832,9 +832,9 @@ mod tests {
     #[test]
     fn the_panic_hook_leaves_a_session_a_panic_elsewhere_does_not_end() {
         let output = ferroday_cage_testkit::process::run_bounded(
-            ferroday_cage_testkit::process::rerun(
-                "relay::raw::tests::helper_panics_beside_a_session",
-            )
+            ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                helper_panics_beside_a_session
+            ))
             .env(PANIC_HELPER, "1"),
             Duration::from_secs(60),
         );

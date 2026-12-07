@@ -76,7 +76,7 @@ fn a_mount_the_confining_profile_refuses_names_the_profile() {
     command
         .args(["-p", &profile, "--"])
         .arg(exe)
-        .args(common::rerun_args("probe_launch"))
+        .args(common::rerun_args(&common::test_name!(probe_launch)))
         .env(PROBE, "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

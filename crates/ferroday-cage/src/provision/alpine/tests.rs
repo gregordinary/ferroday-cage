@@ -740,9 +740,9 @@ fn a_closure_larger_than_the_open_file_limit_installs() {
 
     let dir = Scratch::new("alpine-nofile");
     let child = ferroday_cage_testkit::process::run_bounded(
-        ferroday_cage_testkit::process::rerun(
-            "provision::alpine::tests::a_closure_larger_than_the_open_file_limit_installs",
-        )
+        ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+            a_closure_larger_than_the_open_file_limit_installs
+        ))
         .env(NOFILE_LIMITED, dir.path()),
         std::time::Duration::from_secs(120),
     );
