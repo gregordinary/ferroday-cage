@@ -102,3 +102,38 @@ impl Stop {
         self.0.try_clone()
     }
 }
+
+/// A stop that drops sends, so an owner that is dropped early, on an error,
+/// still stops its thread, as the close of a pipe's write end would. An owner
+/// that joins the thread in a `Drop` of its own sends first all the same,
+/// since its fields drop only after that `Drop` returns.
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.send();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustix::event::{PollFd, PollFlags};
+
+    use super::*;
+
+    /// Whether `polled` is readable, without waiting for it.
+    fn woken(polled: &OwnedFd) -> bool {
+        let mut fds = [PollFd::new(polled, PollFlags::IN)];
+        rustix::event::poll(&mut fds, Some(&timeout(Duration::ZERO))).expect("poll") == 1
+    }
+
+    #[test]
+    fn a_stop_wakes_its_thread_when_sent_and_when_dropped() {
+        let (stop, polled) = Stop::new().expect("an eventfd");
+        assert!(!woken(&polled), "a new stop woke its thread");
+        stop.send();
+        assert!(woken(&polled), "a sent stop did not wake its thread");
+
+        let (stop, polled) = Stop::new().expect("an eventfd");
+        drop(stop);
+        assert!(woken(&polled), "a dropped stop did not wake its thread");
+    }
+}
