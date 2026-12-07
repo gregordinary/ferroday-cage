@@ -13,9 +13,10 @@ use rustix::io::Errno;
 use rustix::process::Uid;
 
 use super::{OPAQUE, is_opaque, is_whiteout};
+use crate::mechanism::bounds::LINK_BUF;
 use crate::provision::containment::{
     CREATION_MODE, MAX_FOLLOWS, Made, as_owner, held_path, host_assigned_xattr, make_dir,
-    open_child_dir, open_dir, splice,
+    open_child_dir, open_dir, read_link, splice,
 };
 use crate::provision::reown::{Owed, Owner};
 use crate::provision::xattr::{self, Holder};
@@ -171,8 +172,9 @@ struct Level {
 /// name on the chain, which no caller can create a directory beneath.
 /// `EACCES` where what the view holds beneath a directory of the upper cannot
 /// be told, since the caller can neither read its opaque marker nor come to
-/// ([`child_is_opaque`]). Any other failure is the errno of the call that
-/// made it.
+/// ([`child_is_opaque`]). `ENAMETOOLONG` where a link on the chain holds a
+/// target too long to read whole, as [`read_link`] reads one. Any other
+/// failure is the errno of the call that made it.
 pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
     upper: BorrowedFd<'_>,
     lower: BorrowedFd<'_>,
@@ -191,6 +193,7 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
         .map(|component| component.as_ref().to_vec())
         .collect();
     let mut follows = 0u32;
+    let mut buffer = [0u8; LINK_BUF];
 
     while let Some(name) = pending.pop_front() {
         match name.as_slice() {
@@ -216,7 +219,12 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
                     stack.push(level);
                     continue;
                 }
-                FileType::Symlink => rustix::fs::readlinkat(top.upper.as_fd(), &leaf, Vec::new())?,
+                FileType::Symlink => match read_link(top.upper.as_fd(), &leaf, &mut buffer)? {
+                    Some(target) => target,
+                    // A target too long to read whole is refused as a name
+                    // too long.
+                    None => return Err(Errno::NAMETOOLONG),
+                },
                 _ if is_whiteout(&stat) => {
                     let level = replace_whiteout(&stack, name, &leaf, made)?;
                     stack.push(level);
@@ -239,7 +247,9 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
                         stack.push(level);
                         continue;
                     }
-                    FileType::Symlink => carry_link(&stack, &name, &leaf, &stat, owed)?,
+                    FileType::Symlink => {
+                        carry_link(&stack, &name, &leaf, &stat, owed, &mut buffer)?
+                    }
                     _ if is_whiteout(&stat) => return Ok(Reached::Short),
                     _ => return Err(Errno::NOTDIR),
                 }
@@ -250,7 +260,6 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
         if follows > MAX_FOLLOWS {
             return Ok(Reached::Short);
         }
-        let target = target.as_bytes();
         if target.first() == Some(&b'/') {
             if containment.contains(ResolveFlags::BENEATH) {
                 return Ok(Reached::Short);
@@ -452,21 +461,27 @@ fn owes(path: &[u8], lower: &Stat, upper: &Stat) -> Option<Owed> {
 }
 
 /// Copies the lower's symbolic link at `leaf` into the upper, and returns its
-/// target.
-fn carry_link(
+/// target, read into `buffer`.
+///
+/// A target too long to read whole is refused as a name too long, as the
+/// upper's `symlinkat` refuses one.
+fn carry_link<'b>(
     stack: &[Level],
     name: &[u8],
     leaf: &CStr,
     stat: &Stat,
     owed: &mut Vec<Owed>,
-) -> Result<CString, Errno> {
+    buffer: &'b mut [u8; LINK_BUF],
+) -> Result<&'b [u8], Errno> {
     let top = stack.last().expect("the anchor's level is never popped");
     let below = top
         .lower
         .as_ref()
         .expect("a link is carried up only from a lower the overlay shows");
-    let target = rustix::fs::readlinkat(below.as_fd(), leaf, Vec::new())?;
-    rustix::fs::symlinkat(&target, top.upper.as_fd(), leaf)?;
+    let Some(target) = read_link(below.as_fd(), leaf, buffer)? else {
+        return Err(Errno::NAMETOOLONG);
+    };
+    rustix::fs::symlinkat(target, top.upper.as_fd(), leaf)?;
     let made = rustix::fs::statat(top.upper.as_fd(), leaf, AtFlags::SYMLINK_NOFOLLOW)?;
     owed.extend(owes(&level_path(stack, name), stat, &made));
     let modified = modified(stat);

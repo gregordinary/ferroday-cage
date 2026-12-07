@@ -163,7 +163,9 @@ pub(super) const MAX_FOLLOWS: u32 = 40;
 /// with one is walked here. Each step of that walk is resolved with no link
 /// followed, so what it reads is the tree's own whatever is renamed meanwhile.
 ///
-/// `ELOOP` is a path with more links than [`MAX_FOLLOWS`].
+/// `ELOOP` is a path with more links than [`MAX_FOLLOWS`], and
+/// `ENAMETOOLONG` a link on it whose target is too long to read whole, as
+/// [`read_link`] reads one.
 #[cfg(feature = "tarball")]
 pub(super) fn real_path<C: AsRef<[u8]>>(
     root: BorrowedFd<'_>,
@@ -186,6 +188,7 @@ pub(super) fn real_path<C: AsRef<[u8]>>(
     let mut real: Vec<Vec<u8>> = Vec::new();
     let mut pending = std::collections::VecDeque::from(given);
     let mut follows = 0u32;
+    let mut buffer = [0u8; LINK_BUF];
     while let Some(name) = pending.pop_front() {
         match name.as_slice() {
             b"" | b"." => continue,
@@ -197,8 +200,10 @@ pub(super) fn real_path<C: AsRef<[u8]>>(
         }
         let dir = unlinked(&real)?;
         let leaf = joined(std::slice::from_ref(&name))?;
-        let target = match rustix::fs::readlinkat(&dir, &leaf, Vec::new()) {
-            Ok(target) => target,
+        let target = match read_link(dir.as_fd(), &leaf, &mut buffer) {
+            Ok(Some(target)) => target,
+            // A target too long to read whole is refused as a name too long.
+            Ok(None) => return Err(Errno::NAMETOOLONG),
             // Not a link, so a directory, or the next step's failure.
             Err(Errno::INVAL) => {
                 real.push(name);
@@ -210,10 +215,10 @@ pub(super) fn real_path<C: AsRef<[u8]>>(
         if follows > MAX_FOLLOWS {
             return Err(Errno::LOOP);
         }
-        if target.as_bytes().first() == Some(&b'/') {
+        if target.first() == Some(&b'/') {
             real.clear();
         }
-        splice(target.as_bytes(), &mut pending);
+        splice(target, &mut pending);
     }
     Ok(real)
 }
@@ -500,14 +505,15 @@ pub(crate) fn open_typed_file(
 /// The target of the symbolic link `name` names in `dir`, read into `buffer`,
 /// or `None` where the target fills it.
 ///
-/// The one answer to reading a link's target into a buffer of a bound's size.
-/// `readlinkat` truncates a target too long for the buffer and reports the
-/// truncated length as a success, so a full buffer is the only signal there is,
-/// and a target that exactly fills one cannot be told from one that did not
-/// fit. Every caller refuses `None` rather than take what was read for the
-/// target, which would make a link that points somewhere else entirely. Linux
-/// stores a target of at most `PATH_MAX - 1` bytes, one short of the buffer,
-/// so `None` answers for a filesystem that holds a longer one.
+/// The one answer to reading a link's target, which every reader takes into a
+/// buffer of a bound's size. `readlinkat` truncates a target too long for the
+/// buffer and reports the truncated length as a success, so a full buffer is
+/// the only signal there is, and a target that exactly fills one cannot be
+/// told from one that did not fit. Every caller refuses `None` rather than
+/// take what was read for the target, which would make a link that points
+/// somewhere else entirely. Linux stores a target of at most `PATH_MAX - 1`
+/// bytes, one short of the buffer, so `None` answers for a filesystem that
+/// holds a longer one.
 ///
 /// The buffer is the caller's and the read allocates nothing, so the export's
 /// post-fork walk and the sandbox's symlink op call it as the host-side steps

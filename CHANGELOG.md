@@ -982,6 +982,13 @@ consumer upgrading can skip it.
   destination rule of the wrong type name their grammar. It said only that a
   string was expected. A byte string, in a format that has one, is no longer
   read as an access set's letters.
+- A provisioning run refuses a symbolic link whose target is 4,096 bytes or
+  more, longer than Linux's `symlink` stores, wherever it reads one, as a copy
+  into a root and a change set already did. A pre-configure overlay refuses
+  one in its host tree as `ProvisionError::EntryRefused`, and an extraction,
+  or a layer's write over its base, that resolves a path through one fails
+  with `ENAMETOOLONG`. Only a filesystem Linux did not write can hold such a
+  link, and these reads took its target whole.
 
 ### Fixed
 

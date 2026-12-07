@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 #[cfg(any(feature = "debian", feature = "alpine"))]
-use std::ffi::{CStr, OsStr};
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -29,6 +29,7 @@ use super::place::{
     own_path, place_dir, prepare_dir, refuse_superseding_a_base_directory,
 };
 use super::{DATA_BUFFER, Tree};
+use crate::mechanism::bounds::LINK_BUF;
 
 /// Copies the directory tree at `source` into the directory at `root`, with the
 /// same kernel-enforced containment as archive extraction.
@@ -159,6 +160,7 @@ fn overlay_dir(
     let mut components: Vec<Vec<u8>> = Vec::new();
     let mut stack = vec![SourceLevel::open(source, source_path.to_path_buf())?];
     let mut buffer = vec![0; DATA_BUFFER];
+    let mut link = [0u8; LINK_BUF];
 
     while let Some(level) = stack.last_mut() {
         let Some(leaf) = level.names.next() else {
@@ -185,9 +187,16 @@ fn overlay_dir(
         components.push(leaf.to_bytes().to_vec());
         match FileType::from_raw_mode(stat.st_mode) {
             FileType::Symlink => {
-                let target = rustix::fs::readlinkat(&level.dir, &leaf, Vec::new())
-                    .map_err(ProvisionError::at("reading the overlay symlink", &entry))?;
-                overlay_symlink(tree, &target, &components, dir_meta)?;
+                let Some(target) = containment::read_link(level.dir.as_fd(), &leaf, &mut link)
+                    .map_err(ProvisionError::at("reading the overlay symlink", &entry))?
+                else {
+                    return Err(ProvisionError::EntryRefused {
+                        path: entry,
+                        reason: "the symlink target is longer than a link in the root can hold"
+                            .to_string(),
+                    });
+                };
+                overlay_symlink(tree, target, &components, dir_meta)?;
             }
             FileType::Directory => {
                 let dir = crate::provision::containment::open_child_dir(
@@ -315,7 +324,7 @@ fn overlay_file(
 /// verbatim and never resolved, replacing whatever occupies the name.
 fn overlay_symlink(
     tree: Tree<'_>,
-    target: &CStr,
+    target: &[u8],
     components: &[Vec<u8>],
     dir_meta: &mut DeferredDirs,
 ) -> Result<(), ProvisionError> {
