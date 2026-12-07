@@ -741,4 +741,22 @@ mod tests {
             .build()
             .expect("empty settings beside a plan build");
     }
+
+    #[test]
+    fn a_plan_edited_into_one_its_reader_refuses_is_refused_before_anything_is_fetched() {
+        // A plan's fields are the caller's to change after it is read, so the
+        // build holds it to the reader's checks again. This binhost would put
+        // the archive's tree outside the architecture's directory.
+        let mut plan = Plan::parse_document(
+            "Format: ferroday-cage-gentoo-plan 2\nArchitecture: amd64\nBinhost: x86-64\n",
+        )
+        .expect("a fixture plan");
+        plan.binhost = "../x86-64".to_string();
+        let err = Gentoo::builder(ARCH)
+            .plan(plan)
+            .build()
+            .expect_err("an edited plan is refused");
+        assert!(matches!(err, GentooError::Config { .. }), "{err:?}");
+        assert!(err.to_string().contains("../x86-64"), "{err}");
+    }
 }
