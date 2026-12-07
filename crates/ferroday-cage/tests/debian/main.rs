@@ -1,5 +1,6 @@
 //! Integration tests for the Debian userland provisioner.
 
+#[path = "../common/mod.rs"]
 mod common;
 
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -3593,7 +3594,7 @@ fn the_debian_format_and_the_alpine_one_cannot_be_read_as_each_other() {
 /// after that fix.
 #[test]
 fn the_guides_sample_document_is_what_the_library_emits() {
-    const GUIDE: &str = include_str!("../../../docs/src/debian.md");
+    const GUIDE: &str = include_str!("../../../../docs/src/debian.md");
 
     let start = GUIDE
         .find("### Keeping a plan")
