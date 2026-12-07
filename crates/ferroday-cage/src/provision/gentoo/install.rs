@@ -17,7 +17,7 @@ use super::error::GentooError;
 use super::event::GentooEvent;
 use super::installed::{self, Installed, InstalledPackage};
 use super::plan::{Plan, PlannedPackage};
-use super::{Gentoo, Reporting, gpkg, index, resolve, stop_if_cancelled, vdb};
+use super::{Gentoo, GentooObserver, gpkg, index, resolve, stop_if_cancelled, vdb};
 
 /// The ceiling on a binary-package index, which declares no size of its own.
 ///
@@ -82,9 +82,9 @@ impl Gentoo {
     pub(super) fn resolve_install(
         &mut self,
         installed: &Installed,
-        to: Reporting<'_>,
+        observer: &mut dyn GentooObserver,
     ) -> Result<Plan, GentooError> {
-        to.progress(GentooEvent::Database {
+        observer.progress(GentooEvent::Database {
             packages: installed.len(),
             skipped: installed.skipped(),
         });
@@ -110,8 +110,8 @@ impl Gentoo {
                  \"dev-vcs/git\"",
             ));
         }
-        let index = self.read_index(to)?;
-        to.progress(GentooEvent::Index {
+        let index = self.read_index(observer)?;
+        observer.progress(GentooEvent::Index {
             builds: index.records().len(),
             skipped: index.skipped(),
             generated: index.preamble().generated,
@@ -119,10 +119,10 @@ impl Gentoo {
         let (resolved, refusals) =
             resolve::resolve(&index, installed, &self.install, &self.prefer_use);
         for cycle in &resolved.cycles {
-            to.progress(GentooEvent::DependencyCycle { packages: cycle });
+            observer.progress(GentooEvent::DependencyCycle { packages: cycle });
         }
         if !refusals.is_empty() {
-            return Err(refused(&refusals, to));
+            return Err(refused(&refusals, observer));
         }
         Ok(Plan::project(
             &self.architecture,
@@ -133,7 +133,10 @@ impl Gentoo {
     }
 
     /// Fetches and parses the binary-package index.
-    pub(super) fn read_index(&mut self, to: Reporting<'_>) -> Result<index::Index, GentooError> {
+    pub(super) fn read_index(
+        &mut self,
+        observer: &mut dyn GentooObserver,
+    ) -> Result<index::Index, GentooError> {
         let Some(binhost) = self.binhost.clone() else {
             return Err(GentooError::config(
                 "no binhost sub-architecture was named; call GentooBuilder::binhost with one of \
@@ -154,7 +157,7 @@ impl Gentoo {
                     &self.mirrors,
                     &format!("{directory}/{name}"),
                     MAX_INDEX_BYTES,
-                    to,
+                    observer,
                     || GentooError::Cancelled,
                 )?;
                 read_index_body(&url, body, MAX_INDEX_BYTES)
@@ -261,21 +264,21 @@ impl Gentoo {
         &mut self,
         root: &Path,
         over: Option<&Path>,
-        to: Reporting<'_>,
+        observer: &mut dyn GentooObserver,
     ) -> Result<(), ProvisionError> {
         let installed = match over {
             Some(base) => installed::merged(base, root)?,
             None => installed::installed(root)?,
         };
-        let plan = self.resolve_install(&installed, to)?;
-        to.progress(GentooEvent::Planned {
+        let plan = self.resolve_install(&installed, observer)?;
+        observer.progress(GentooEvent::Planned {
             packages: plan.packages.len(),
             bytes: planned_bytes(&plan.packages),
         });
         // The resolution is one document and the downloads are not, so a caller
         // who cancelled during it is not committed to them by having asked what
         // would be installed.
-        stop_if_cancelled(to)?;
+        stop_if_cancelled(observer)?;
         if plan.packages.is_empty() {
             return Ok(());
         }
@@ -379,7 +382,7 @@ impl Gentoo {
                         entry: package_entry(path, dir.as_fd(), planned),
                     })
                     .collect();
-                cache::prefetch(self.fetcher.as_mut(), &jobs, to, |job, file| {
+                cache::prefetch(self.fetcher.as_mut(), &jobs, observer, |job, file| {
                     let (planned, path) = batch[job];
                     gpkg::Package::read(file, path, planned, targets, keyring).map(drop)
                 })
@@ -398,10 +401,10 @@ impl Gentoo {
         if self.plan.is_some() {
             let mut arriving = Vec::with_capacity(plan.packages.len());
             for (planned, cached) in plan.packages.iter().zip(&cached) {
-                stop_if_cancelled(to)?;
+                stop_if_cancelled(observer)?;
                 let dir = entry_dir(&cache, cached)?;
                 let entry = package_entry(cached, dir.as_fd(), planned);
-                let package = self.package(&directory, planned, entry, &targets, to)?;
+                let package = self.package(&directory, planned, entry, &targets, observer)?;
                 if targets.is_empty() {
                     targets.insert(package.chost().to_string());
                 }
@@ -422,7 +425,7 @@ impl Gentoo {
             }
             let refusals = resolve::admit(&installed, arriving);
             if !refusals.is_empty() {
-                return Err(refused(&refusals, to).into());
+                return Err(refused(&refusals, observer).into());
             }
         }
 
@@ -430,11 +433,11 @@ impl Gentoo {
         // ordinal does not overflow either.
         let ordinals = counter + 1..=last;
         for ((planned, cached), ordinal) in plan.packages.iter().zip(&cached).zip(ordinals) {
-            stop_if_cancelled(to)?;
+            stop_if_cancelled(observer)?;
             let dir = entry_dir(&cache, cached)?;
             let entry = package_entry(cached, dir.as_fd(), planned);
-            let package = self.package(&directory, planned, entry, &targets, to)?;
-            to.progress(GentooEvent::Merging {
+            let package = self.package(&directory, planned, entry, &targets, observer)?;
+            observer.progress(GentooEvent::Merging {
                 package: &planned.name,
                 version: &planned.version,
             });
@@ -446,10 +449,10 @@ impl Gentoo {
                 &package,
                 planned,
                 ordinal,
-                &mut || to.cancelled(),
+                &mut || observer.cancelled(),
             )?;
             if !replaced.is_empty() {
-                to.progress(GentooEvent::Replaced {
+                observer.progress(GentooEvent::Replaced {
                     package: &planned.name,
                     version: &planned.version,
                     paths: &replaced,
@@ -461,7 +464,7 @@ impl Gentoo {
                 .map_or(&[][..], |(_, bytes)| bytes);
             let phases = merge_phases_defined(defined);
             if !phases.is_empty() {
-                to.progress(GentooEvent::PhasesNotRun {
+                observer.progress(GentooEvent::PhasesNotRun {
                     package: &planned.name,
                     version: &planned.version,
                     phases: &phases,
@@ -484,7 +487,7 @@ impl Gentoo {
         planned: &PlannedPackage,
         entry: cache::Entry<'_>,
         targets: &BTreeSet<String>,
-        to: Reporting<'_>,
+        observer: &mut dyn GentooObserver,
     ) -> Result<gpkg::Package, ProvisionError> {
         let keyring = &self.keyring;
         let cached = entry.path;
@@ -493,7 +496,7 @@ impl Gentoo {
             &self.mirrors,
             &format!("{directory}/{}", planned.path),
             entry,
-            to,
+            observer,
             |file, _| gpkg::Package::read(file, cached, planned, targets, keyring),
         )
     }
@@ -574,16 +577,16 @@ pub(super) fn cached_or_fetched<T>(
     mirrors: &[String],
     suffix: &str,
     entry: cache::Entry<'_>,
-    to: Reporting<'_>,
-    mut verify: impl FnMut(File, Reporting<'_>) -> Result<T, GentooError>,
+    observer: &mut dyn GentooObserver,
+    mut verify: impl FnMut(File, &mut dyn GentooObserver) -> Result<T, GentooError>,
 ) -> Result<T, ProvisionError> {
     // Anything at the name that is not a regular file, a link or a pipe, is not
     // the archive's file either, and the download publishes over it by renaming.
     if let Ok(file) = entry.open_own() {
         // Verifying is a long read of a complete file in a cache that outlives
         // the run, so stopping ahead of it costs nothing.
-        stop_if_cancelled(to)?;
-        if let Ok(verified) = verify(file, to) {
+        stop_if_cancelled(observer)?;
+        if let Ok(verified) = verify(file, observer) {
             return Ok(verified);
         }
     }
@@ -592,8 +595,8 @@ pub(super) fn cached_or_fetched<T>(
         mirrors,
         |mirror| mirror_url(mirror, suffix),
         entry,
-        to,
-        |file, _, to| verify(file, to),
+        observer,
+        |file, _, observer| verify(file, observer),
         || no_mirror(suffix),
     )
     .map_err(|failure| failure.into_provision(ProvisionError::from))
@@ -636,16 +639,16 @@ fn planned_bytes(packages: &[PlannedPackage]) -> u64 {
 ///
 /// Every one rather than the first, so a caller fixing an install list or a
 /// plan sees the whole of what stands in the way.
-fn refused(refusals: &resolve::Refusals, to: Reporting<'_>) -> GentooError {
+fn refused(refusals: &resolve::Refusals, observer: &mut dyn GentooObserver) -> GentooError {
     for unmet in &refusals.unsatisfied {
-        to.progress(GentooEvent::Unsatisfiable {
+        observer.progress(GentooEvent::Unsatisfiable {
             atom: &unmet.atom,
             wanted_by: &unmet.wanted_by,
             reason: &unmet.reason,
         });
     }
     for conflict in &refusals.conflicts {
-        to.progress(GentooEvent::Conflict {
+        observer.progress(GentooEvent::Conflict {
             atom: &conflict.atom,
             stated_by: &conflict.stated_by,
             stated_in_root: conflict.stated_in_root,
@@ -654,7 +657,7 @@ fn refused(refusals: &resolve::Refusals, to: Reporting<'_>) -> GentooError {
         });
     }
     for taken in &refusals.occupied {
-        to.progress(GentooEvent::Occupied {
+        observer.progress(GentooEvent::Occupied {
             package: &taken.name,
             slot: &taken.slot,
             held: &taken.held,

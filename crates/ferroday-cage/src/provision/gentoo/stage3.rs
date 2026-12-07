@@ -14,7 +14,7 @@ use super::super::rooted::Rooted;
 use super::super::{Failover, Fetched, fetch_first};
 use super::error::GentooError;
 use super::pointer::Pointer;
-use super::{Gentoo, Reporting, digests, pointer};
+use super::{Gentoo, GentooObserver, digests, pointer};
 
 /// The ceiling on a pointer document, which declares no size of its own.
 ///
@@ -225,7 +225,7 @@ impl Gentoo {
     /// path and cannot drift apart.
     pub(super) fn resolve_reporting(
         &mut self,
-        to: Reporting<'_>,
+        observer: &mut dyn GentooObserver,
     ) -> Result<Resolution, GentooError> {
         if let Some(stage3) = &self.stage3 {
             return Ok(Resolution {
@@ -253,7 +253,7 @@ impl Gentoo {
                 (build_id.clone(), path, MAX_STAGE3_BYTES)
             }
             None => {
-                let pointer = self.read_pointer(to)?;
+                let pointer = self.read_pointer(observer)?;
                 let Some(entry) = pointer.entry(&variant) else {
                     return Err(GentooError::config(format!(
                         "the architecture {} publishes no stage3 variant {variant:?}; it offers {}",
@@ -265,7 +265,7 @@ impl Gentoo {
             }
         };
 
-        let digested = self.read_digests(&path, to)?;
+        let digested = self.read_digests(&path, observer)?;
         Ok(Resolution {
             stage3: Stage3 {
                 architecture: self.architecture.clone(),
@@ -294,7 +294,11 @@ impl Gentoo {
     /// it. A copy that does not verify is passed over for the archive's own.
     /// Where no mirror serves one either, the copy's refusal is the one
     /// reported, since that is why the build no longer resolves.
-    fn read_digests(&mut self, path: &str, to: Reporting<'_>) -> Result<Digested, GentooError> {
+    fn read_digests(
+        &mut self,
+        path: &str,
+        observer: &mut dyn GentooObserver,
+    ) -> Result<Digested, GentooError> {
         let file = file_name_of(path);
         let mut passed_over = None;
         if let Some(dir) = self.cache_dir.as_deref() {
@@ -318,7 +322,7 @@ impl Gentoo {
             }
         }
         let suffix = self.url(&format!("{path}.DIGESTS"));
-        let served = match self.read_signed(&suffix, MAX_DIGESTS_BYTES, to) {
+        let served = match self.read_signed(&suffix, MAX_DIGESTS_BYTES, observer) {
             Ok(served) => served,
             Err(err) => {
                 return Err(match passed_over {
@@ -355,9 +359,12 @@ impl Gentoo {
     }
 
     /// Fetches the pointer document, verifies it, and holds it to the age bound.
-    pub(super) fn read_pointer(&mut self, to: Reporting<'_>) -> Result<Pointer, GentooError> {
+    pub(super) fn read_pointer(
+        &mut self,
+        observer: &mut dyn GentooObserver,
+    ) -> Result<Pointer, GentooError> {
         let suffix = self.url("latest-stage3.txt");
-        let served = self.read_signed(&suffix, MAX_POINTER_BYTES, to)?;
+        let served = self.read_signed(&suffix, MAX_POINTER_BYTES, observer)?;
         let pointer = Pointer::parse(&served.url, &served.body)?;
         self.check_fresh(&pointer, crate::provision::now_epoch())?;
         Ok(pointer)
@@ -409,12 +416,16 @@ impl Gentoo {
         &mut self,
         suffix: &str,
         limit: u64,
-        to: Reporting<'_>,
+        observer: &mut dyn GentooObserver,
     ) -> Result<Served, GentooError> {
-        let Fetched { url, body, .. } =
-            fetch_first(&mut self.fetcher, &self.mirrors, suffix, limit, to, || {
-                GentooError::Cancelled
-            })?;
+        let Fetched { url, body, .. } = fetch_first(
+            &mut self.fetcher,
+            &self.mirrors,
+            suffix,
+            limit,
+            observer,
+            || GentooError::Cancelled,
+        )?;
         let verified = self
             .keyring
             .verify(&body, true)

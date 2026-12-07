@@ -487,11 +487,11 @@ impl Gentoo {
         Observed { gentoo: self, sink }
     }
 
-    /// The body of [`Provisioner::provision`], reporting to `to`.
+    /// The body of [`Provisioner::provision`], reporting to `observer`.
     fn provision_reporting(
         &mut self,
         request: &ProvisionRequest<'_>,
-        to: Reporting<'_>,
+        observer: &mut dyn GentooObserver,
     ) -> Result<(), ProvisionError> {
         super::preflight::whole_root_preflight(
             self.base_layer.is_some(),
@@ -499,12 +499,12 @@ impl Gentoo {
             "Gentoo::stage_layer",
         )
         .map_err(|reason| ProvisionError::from(GentooError::config(reason)))?;
-        let Resolution { stage3, fetched } = self.resolve_reporting(to)?;
-        to.progress(GentooEvent::Resolved { stage3: &stage3 });
+        let Resolution { stage3, fetched } = self.resolve_reporting(observer)?;
+        observer.progress(GentooEvent::Resolved { stage3: &stage3 });
         // The resolution is two small documents and the download is not, so a
         // caller who cancelled during it should not be committed to the
         // download by having asked what would be downloaded.
-        stop_if_cancelled(to)?;
+        stop_if_cancelled(observer)?;
 
         // The cache is the caller's if they named one, and otherwise a sibling
         // of the tree being built that goes with this frame however it ends: a
@@ -537,16 +537,16 @@ impl Gentoo {
                 dir: None,
                 size: Some(stage3.size),
             },
-            to,
-            |file, to| {
-                to.progress(GentooEvent::Verifying {
+            observer,
+            |file, observer| {
+                observer.progress(GentooEvent::Verifying {
                     path: tarball.as_path(),
                 });
                 verify(file, &tarball, stage3.sha512())
             },
         )?;
 
-        to.progress(GentooEvent::Extracting {
+        observer.progress(GentooEvent::Extracting {
             path: tarball.as_path(),
         });
         // From the descriptor the digest pass read, rather than from the path
@@ -565,7 +565,7 @@ impl Gentoo {
         if self.install.is_empty() && self.plan.is_none() {
             return Ok(());
         }
-        self.install_wave(request.staging(), None, to)?;
+        self.install_wave(request.staging(), None, observer)?;
         Ok(())
     }
 
@@ -618,11 +618,11 @@ impl Gentoo {
         self.stage_layer_reporting(upper.as_ref(), &mut Silent)
     }
 
-    /// The body of [`stage_layer`](Self::stage_layer), reporting to `to`.
+    /// The body of [`stage_layer`](Self::stage_layer), reporting to `observer`.
     fn stage_layer_reporting(
         &mut self,
         upper: &Path,
-        to: Reporting<'_>,
+        observer: &mut dyn GentooObserver,
     ) -> Result<BuildLayer, ProvisionError> {
         let Some(base) = self.base_layer.clone() else {
             return Err(GentooError::config(
@@ -640,7 +640,7 @@ impl Gentoo {
         // Nothing here runs in a sandbox, so the increment was written by the
         // caller under no map but its own, and no delegate established one.
         let staging = Staging::begin(upper, IdentityMap::Single, None)?;
-        self.install_wave(upper, Some(&base), to)?;
+        self.install_wave(upper, Some(&base), observer)?;
         Ok(staging.finish())
     }
 }
@@ -712,21 +712,13 @@ impl Observed<'_> {
     }
 }
 
-/// Where a step reports to.
-///
-/// A step never asks whether anything is listening: [`Silent`] is what an
-/// unobserved call passes, [`Unbound`] is what a run through
-/// [`provision::ensure`](super::ensure) with no sink bound passes, and a
-/// caller's own sink is what [`Gentoo::observe`] passes.
-type Reporting<'a> = &'a mut dyn GentooObserver;
-
 /// Stops where the observer has cancelled the work.
 ///
 /// Consulted at the boundaries where stopping is clean: nothing has been
 /// published, and the staging tree [`provision::ensure`](super::ensure) removes
 /// on any failure is what a partial bootstrap amounts to.
-fn stop_if_cancelled(to: Reporting<'_>) -> Result<(), GentooError> {
-    if to.cancelled() {
+fn stop_if_cancelled(observer: &mut dyn GentooObserver) -> Result<(), GentooError> {
+    if observer.cancelled() {
         return Err(GentooError::Cancelled);
     }
     Ok(())
