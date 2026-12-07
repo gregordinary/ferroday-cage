@@ -1955,6 +1955,10 @@ impl Staged {
     /// its name once it is: a [`sweep`](Self::sweep) that found it in the
     /// moment before the lock may have taken it, and a name it removed is
     /// given up for a fresh one.
+    ///
+    /// A `dest` that names no file, such as `/` or a path ending in `..`, is
+    /// refused with [`io::ErrorKind::InvalidInput`]: a staging name is the
+    /// destination's own name with a suffix, and it has none.
     pub(crate) fn beside(dest: &Path) -> io::Result<(Staged, fs::File)> {
         let dir = rustix::fs::open(
             crate::path::parent_of(dest),
@@ -1974,7 +1978,12 @@ impl Staged {
     ) -> io::Result<(Staged, fs::File)> {
         use rustix::fs::AtFlags;
 
-        let name = dest.file_name().unwrap_or(dest.as_os_str());
+        let name = dest.file_name().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{} names no file to stage beside", dest.display()),
+            )
+        })?;
         for _ in 0..STAGE_ATTEMPTS {
             let mut staging = OsString::from(".");
             staging.push(name);
@@ -2905,6 +2914,36 @@ mod tests {
         drop(file);
         Staged::sweep(&dir);
         assert!(held.path().exists(), "the lock went with the caller's file");
+    }
+
+    /// A destination that names no file has no name to stage beside, and is
+    /// refused rather than staged under a name holding a slash.
+    #[cfg(feature = "tarball")]
+    #[test]
+    fn a_destination_that_names_no_file_is_not_staged() {
+        let dir = Scratch::new("staged-no-name");
+        for dest in [Path::new("/"), &dir.join("x/..")] {
+            let held = rustix::fs::open(
+                &*dir,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .expect("the scratch directory opens");
+            let Err(err) = Staged::beside_in(held, dest) else {
+                panic!("{} was staged", dest.display());
+            };
+            assert_eq!(
+                err.kind(),
+                io::ErrorKind::InvalidInput,
+                "{}: {err}",
+                dest.display()
+            );
+        }
+        assert_eq!(
+            fs::read_dir(&*dir).unwrap().count(),
+            0,
+            "a staging file was made"
+        );
     }
 
     #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]

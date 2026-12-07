@@ -1132,6 +1132,9 @@ consumer upgrading can skip it.
   a slice at a header field's offset, with ferrotape as the answer, so a tar
   header read or written by hand outside the test fixtures' writer fails
   `tools/check-idioms.py`.
+- `provision::Staged` refuses a destination that names no file, such as `/`,
+  with `InvalidInput`. It staged one under a name holding the whole path. No
+  caller passes such a destination.
 
 ## [0.6.0] - 2026-11-13
 
