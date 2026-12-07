@@ -4,6 +4,7 @@
 use std::io::{self, Read};
 
 use super::super::containment;
+use crate::mechanism::frame::{self, FileMeta};
 
 /// One entry's metadata, decoded from a frame.
 pub(super) struct Meta {
@@ -68,19 +69,20 @@ fn read_xattrs(reader: &mut impl Read) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
 /// Reads a directory or file metadata frame (the tag already consumed).
 pub(super) fn read_meta(reader: &mut impl Read, is_file: bool) -> io::Result<Meta> {
     let name = read_bytes_u16(reader)?;
-    let mode = u32::from_le_bytes(read_array(reader)?);
-    let uid = u32::from_le_bytes(read_array(reader)?);
-    let gid = u32::from_le_bytes(read_array(reader)?);
-    let mtime = i64::from_le_bytes(read_array(reader)?);
-    let (size, dev, ino, nlink) = if is_file {
-        (
-            u64::from_le_bytes(read_array(reader)?),
-            u64::from_le_bytes(read_array(reader)?),
-            u64::from_le_bytes(read_array(reader)?),
-            u64::from_le_bytes(read_array(reader)?),
-        )
-    } else {
-        (0, 0, 0, 0)
+    let frame::Meta {
+        mode,
+        uid,
+        gid,
+        mtime,
+    } = frame::Meta::decode(read_array(reader)?);
+    let FileMeta {
+        size,
+        dev,
+        ino,
+        nlink,
+    } = match is_file {
+        true => FileMeta::decode(read_array(reader)?),
+        false => FileMeta::default(),
     };
     let xattrs = read_xattrs(reader)?;
     Ok(Meta {
@@ -101,10 +103,12 @@ pub(super) fn read_meta(reader: &mut impl Read, is_file: bool) -> io::Result<Met
 /// Reads a symlink metadata frame (the tag already consumed).
 pub(super) fn read_symlink(reader: &mut impl Read) -> io::Result<Meta> {
     let name = read_bytes_u16(reader)?;
-    let mode = u32::from_le_bytes(read_array(reader)?);
-    let uid = u32::from_le_bytes(read_array(reader)?);
-    let gid = u32::from_le_bytes(read_array(reader)?);
-    let mtime = i64::from_le_bytes(read_array(reader)?);
+    let frame::Meta {
+        mode,
+        uid,
+        gid,
+        mtime,
+    } = frame::Meta::decode(read_array(reader)?);
     let link_target = read_bytes_u16(reader)?;
     Ok(Meta {
         name,

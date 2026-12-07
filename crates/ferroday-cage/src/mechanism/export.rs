@@ -75,7 +75,7 @@ use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
 use super::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_SIZE_MAX};
 use super::child::MapFailure;
-use super::frame::{self, Holes, StreamFailure};
+use super::frame::{self, FILE_META_LEN, FileMeta, Holes, META_LEN, Meta, StreamFailure};
 use super::gate::ChildMap;
 use super::process::Forked;
 use super::sys::{self, PidfdFork};
@@ -644,16 +644,8 @@ impl<'a> Walker<'a> {
         fd: Option<BorrowedFd<'_>>,
     ) -> Result<(), (ExportStep, Errno)> {
         let stream = self.stream;
-        put(stream, &[tag])?;
-        put_bytes_u16(stream, name.to_bytes())?;
-        put(stream, &stat.st_mode.to_le_bytes())?;
-        put(stream, &stat.st_uid.to_le_bytes())?;
-        put(stream, &stat.st_gid.to_le_bytes())?;
-        put(stream, &stat.st_mtime.to_le_bytes())?;
+        let meta = meta_of(stat).encode();
         if tag == FRAME_FILE {
-            put(stream, &(stat.st_size as u64).to_le_bytes())?;
-            put(stream, &stat.st_dev.to_le_bytes())?;
-            put(stream, &stat.st_ino.to_le_bytes())?;
             // `st_nlink` is u32 or u64 depending on the architecture's `stat`;
             // normalize to the 8-byte field the parent decodes.
             //
@@ -665,7 +657,16 @@ impl<'a> Walker<'a> {
             // clippy job there. `allow` is the attribute that holds either way.
             #[allow(clippy::useless_conversion)]
             let nlink = u64::from(stat.st_nlink);
-            put(stream, &nlink.to_le_bytes())?;
+            let file = FileMeta {
+                size: stat.st_size as u64,
+                dev: stat.st_dev,
+                ino: stat.st_ino,
+                nlink,
+            }
+            .encode();
+            put_header(stream, tag, name.to_bytes(), &[&meta, &file])?;
+        } else {
+            put_header(stream, tag, name.to_bytes(), &[&meta])?;
         }
         match fd {
             Some(fd) => self.emit_xattrs(fd),
@@ -745,12 +746,8 @@ impl<'a> Walker<'a> {
             .map_err(|e| (ExportStep::ReadLink, e))?
             .ok_or((ExportStep::ReadLink, Errno::NAMETOOLONG))?;
         let stream = self.stream;
-        put(stream, &[FRAME_SYMLINK])?;
-        put_bytes_u16(stream, name.to_bytes())?;
-        put(stream, &stat.st_mode.to_le_bytes())?;
-        put(stream, &stat.st_uid.to_le_bytes())?;
-        put(stream, &stat.st_gid.to_le_bytes())?;
-        put(stream, &stat.st_mtime.to_le_bytes())?;
+        let meta = meta_of(stat).encode();
+        put_header(stream, FRAME_SYMLINK, name.to_bytes(), &[&meta])?;
         put_bytes_u16(stream, target)
     }
 
@@ -823,6 +820,41 @@ fn put_bytes_u16(stream: BorrowedFd<'_>, data: &[u8]) -> Result<(), (ExportStep,
     frame::write_bytes_u16(stream, data).map_err(|e| (ExportStep::Stream, e))
 }
 
+/// Writes an entry's header in one write, through [`frame::write_header`]:
+/// `tag`, `name`, and `blocks`, a metadata block and, for a file, the file
+/// block after it.
+///
+/// Its buffer holds the longest of them, a file's under a name of
+/// [`NAME_MAX`], which the walk refuses anything longer than before it emits.
+/// It is a few hundred bytes, smaller than the directory-iteration buffer
+/// [`Walker::walk_dir`] holds, so the walk's bound on its frames holds with it
+/// inlined.
+fn put_header(
+    stream: BorrowedFd<'_>,
+    tag: u8,
+    name: &[u8],
+    blocks: &[&[u8]],
+) -> Result<(), (ExportStep, Errno)> {
+    let mut header = [0u8; frame::header_len(NAME_MAX, META_LEN + FILE_META_LEN)];
+    frame::write_header(stream, &mut header, tag, name, blocks).map_err(|e| (ExportStep::Stream, e))
+}
+
+/// The metadata block of the entry `stat` describes, as the walk emits it.
+///
+/// `st_mtime` is unsigned on some architectures' `stat` and signed on others,
+/// so the cast is a reinterpretation on one and the identity on the other: the
+/// same eight bytes either way. `allow` for the reason the link count's
+/// conversion carries in [`Walker::emit_meta`].
+#[allow(clippy::unnecessary_cast)]
+fn meta_of(stat: &fs::Stat) -> Meta {
+    Meta {
+        mode: stat.st_mode,
+        uid: stat.st_uid,
+        gid: stat.st_gid,
+        mtime: stat.st_mtime as i64,
+    }
+}
+
 /// Emits a lone tag byte (a directory-leave or the terminator), checked.
 fn emit_tag_checked(stream: BorrowedFd<'_>, tag: u8) -> Result<(), (ExportStep, Errno)> {
     put(stream, &[tag])
@@ -879,14 +911,13 @@ const ERROR_FRAME_MAX: usize = 1 + frame::RECORD_LEN + 2 + NAME_MAX;
 /// so the frame arrives whole or not at all.
 fn emit_error(stream: BorrowedFd<'_>, step: ExportStep, errno: Errno, name: &[u8]) {
     let name = &name[..name.len().min(NAME_MAX)];
+    let record = frame::encode_record(step.wire(), errno.raw_os_error());
+    let len = (name.len() as u16).to_le_bytes();
     let mut error = [0u8; ERROR_FRAME_MAX];
-    error[0] = FRAME_ERROR;
-    error[1..=frame::RECORD_LEN]
-        .copy_from_slice(&frame::encode_record(step.wire(), errno.raw_os_error()));
-    let at = 1 + frame::RECORD_LEN;
-    error[at..at + 2].copy_from_slice(&(name.len() as u16).to_le_bytes());
-    error[at + 2..at + 2 + name.len()].copy_from_slice(name);
-    let _ = frame::write_full(stream, &error[..at + 2 + name.len()]);
+    let parts = [&[FRAME_ERROR][..], &record, &len, name];
+    if let Ok(error) = frame::assemble(&mut error, parts) {
+        let _ = frame::write_full(stream, error);
+    }
 }
 
 /// Sends a signal to the export child, used to tear it down when the parent

@@ -688,14 +688,9 @@ fn consume(
                 let len = read_bytes_u16(stream, &mut raw[..LINK_BUF])?.len();
                 raw[len] = 0;
                 contained_path(&raw[..=len])?;
-                let mut fields = [0u8; 24];
-                read_full(stream, &mut fields)?;
-                let owner = OwnFrame {
-                    uid: u32::from_le_bytes(fields[0..4].try_into().expect("slice length is 4")),
-                    gid: u32::from_le_bytes(fields[4..8].try_into().expect("slice length is 4")),
-                    dev: u64::from_le_bytes(fields[8..16].try_into().expect("slice length is 8")),
-                    ino: u64::from_le_bytes(fields[16..24].try_into().expect("slice length is 8")),
-                };
+                let mut block = [0u8; frame::OWN_LEN];
+                read_full(stream, &mut block)?;
+                let owner = OwnFrame::decode(block);
                 at.set(&raw[..len]);
                 own_at(&anchor_root, &mut raw[..=len], &owner)?;
             }
@@ -1096,17 +1091,9 @@ fn read_bare_name(stream: BorrowedFd<'_>) -> Result<Name, (CopyStep, Errno)> {
 /// Reads a frame's name and metadata block.
 fn read_named(stream: BorrowedFd<'_>) -> Result<(Name, Meta), (CopyStep, Errno)> {
     let name = read_bare_name(stream)?;
-    let mut fields = [0u8; 20];
-    read_full(stream, &mut fields)?;
-    Ok((
-        name,
-        Meta {
-            mode: u32::from_le_bytes(fields[0..4].try_into().expect("slice length is 4")),
-            uid: u32::from_le_bytes(fields[4..8].try_into().expect("slice length is 4")),
-            gid: u32::from_le_bytes(fields[8..12].try_into().expect("slice length is 4")),
-            mtime: i64::from_le_bytes(fields[12..20].try_into().expect("slice length is 8")),
-        },
-    ))
+    let mut block = [0u8; frame::META_LEN];
+    read_full(stream, &mut block)?;
+    Ok((name, Meta::decode(block)))
 }
 
 /// Reads a `u16`-prefixed byte string into `buf`, refusing one that does not
@@ -1225,10 +1212,11 @@ fn cstr_in<'b>(buf: &'b mut [u8], bytes: &[u8]) -> Result<&'b CStr, (CopyStep, E
 /// where `entry` is empty, which is the message every gate reader reads.
 fn report(gate: BorrowedFd<'_>, wire: u32, errno: i32, entry: &[u8]) {
     let entry = &entry[..entry.len().min(LINK_BUF)];
+    let record = frame::encode_record(wire, errno);
     let mut message = [0u8; OUTCOME_MAX];
-    message[..frame::RECORD_LEN].copy_from_slice(&frame::encode_record(wire, errno));
-    message[frame::RECORD_LEN..frame::RECORD_LEN + entry.len()].copy_from_slice(entry);
-    let _ = rustix::io::write(gate, &message[..frame::RECORD_LEN + entry.len()]);
+    if let Ok(message) = frame::assemble(&mut message, [&record[..], entry]) {
+        let _ = rustix::io::write(gate, message);
+    }
 }
 
 /// The path, from the destination root, of the entry the frame being acted on

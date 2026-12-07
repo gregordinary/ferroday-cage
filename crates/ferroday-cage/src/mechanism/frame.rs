@@ -26,6 +26,16 @@
 //! how far the read got before it. The host side of the export reads through a
 //! `std::io::Read` rather than a descriptor and keeps its own readers, but uses
 //! these names for the shapes they share.
+//!
+//! # Headers
+//!
+//! A frame that names an entry begins with a header: its tag, the name behind
+//! its `u16` length, then blocks of fixed-width fields. [`Meta`] follows the
+//! name in every copy-in and export frame that states an entry's metadata,
+//! `FileMeta` follows that in an export's file frame, and [`OwnFrame`]
+//! follows the path in a copy-in's owner frame. Each block's layout is stated
+//! once, on its length, and both ends go through its encoder and decoder.
+//! [`write_header`] sends a header in one write.
 
 use std::mem::MaybeUninit;
 use std::os::fd::{BorrowedFd, OwnedFd};
@@ -395,6 +405,62 @@ pub(crate) fn write_bytes_u16(fd: BorrowedFd<'_>, data: &[u8]) -> Result<(), Err
     write_full(fd, data)
 }
 
+/// Lays `parts` end to end at the front of `buf` and returns what they fill,
+/// for a frame that goes out in one write.
+///
+/// Parts that do not fit are `EMSGSIZE`, and nothing is returned to send. Each
+/// caller sizes `buf` for the longest frame it writes and refuses anything
+/// longer before it gets here, so a frame is never sent short.
+pub(super) fn assemble<'b, 'p>(
+    buf: &'b mut [u8],
+    parts: impl IntoIterator<Item = &'p [u8]>,
+) -> Result<&'b [u8], Errno> {
+    let mut len = 0;
+    for part in parts {
+        let end = len + part.len();
+        buf.get_mut(len..end)
+            .ok_or(Errno::MSGSIZE)?
+            .copy_from_slice(part);
+        len = end;
+    }
+    Ok(&buf[..len])
+}
+
+/// The length of a header whose name is `name` bytes long and whose blocks
+/// take `blocks` bytes: the tag, the name behind its `u16` length, and the
+/// blocks.
+///
+/// A caller of [`write_header`] sizes its buffer by this, for the longest name
+/// its frames carry.
+pub(crate) const fn header_len(name: usize, blocks: usize) -> usize {
+    1 + 2 + name + blocks
+}
+
+/// Writes an entry's header in one write: `tag`, `name` behind its `u16`
+/// length, then each of `blocks` as it stands, assembled in `buf` first.
+///
+/// The buffer is the caller's, since the export's child writes headers after
+/// a fork, where nothing is allocated; one of [`header_len`] for the longest
+/// name a caller's frames carry holds any of its headers. A name longer than a `u16` counts is
+/// `ERANGE`, as [`write_bytes_u16`] refuses it, and a header longer than `buf`
+/// is `EMSGSIZE`, as [`assemble`] refuses it.
+pub(crate) fn write_header(
+    fd: BorrowedFd<'_>,
+    buf: &mut [u8],
+    tag: u8,
+    name: &[u8],
+    blocks: &[&[u8]],
+) -> Result<(), Errno> {
+    let tag = [tag];
+    let len = u16::try_from(name.len())
+        .map_err(|_| Errno::RANGE)?
+        .to_le_bytes();
+    let parts = [&tag[..], &len, name]
+        .into_iter()
+        .chain(blocks.iter().copied());
+    write_full(fd, assemble(buf, parts)?)
+}
+
 /// Reads a `u16`-length-prefixed byte string into `buf` and returns the part
 /// of it that was filled.
 ///
@@ -507,24 +573,138 @@ pub(crate) fn recv_with_fd(
     Ok((received.bytes, fd))
 }
 
+/// The length of the metadata block [`Meta`] is carried in, little-endian
+/// throughout:
+///
+/// | Bytes | Field |
+/// | --- | --- |
+/// | 0..4 | The mode |
+/// | 4..8 | The owner's id |
+/// | 8..12 | The group's id |
+/// | 12..20 | The modification time, in seconds since the epoch |
+pub(crate) const META_LEN: usize = 20;
+
 /// An entry's ownership, mode, and modification time, as a frame carries them.
 #[derive(Clone, Copy)]
-pub(super) struct Meta {
-    pub(super) mode: u32,
-    pub(super) uid: u32,
-    pub(super) gid: u32,
-    pub(super) mtime: i64,
+pub(crate) struct Meta {
+    pub(crate) mode: u32,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+    pub(crate) mtime: i64,
 }
+
+impl Meta {
+    /// Encodes the block [`META_LEN`] lays out.
+    pub(crate) fn encode(&self) -> [u8; META_LEN] {
+        let mut block = [0u8; META_LEN];
+        block[0..4].copy_from_slice(&self.mode.to_le_bytes());
+        block[4..8].copy_from_slice(&self.uid.to_le_bytes());
+        block[8..12].copy_from_slice(&self.gid.to_le_bytes());
+        block[12..20].copy_from_slice(&self.mtime.to_le_bytes());
+        block
+    }
+
+    /// Decodes the block [`encode`](Self::encode) writes.
+    pub(crate) fn decode(block: [u8; META_LEN]) -> Meta {
+        Meta {
+            mode: u32::from_le_bytes(block[0..4].try_into().expect("four bytes")),
+            uid: u32::from_le_bytes(block[4..8].try_into().expect("four bytes")),
+            gid: u32::from_le_bytes(block[8..12].try_into().expect("four bytes")),
+            mtime: i64::from_le_bytes(block[12..20].try_into().expect("eight bytes")),
+        }
+    }
+}
+
+/// The length of the block [`FileMeta`] is carried in, little-endian
+/// throughout:
+///
+/// | Bytes | Field |
+/// | --- | --- |
+/// | 0..8 | The size, in bytes |
+/// | 8..16 | The device the file is on |
+/// | 16..24 | Its inode number |
+/// | 24..32 | Its link count |
+#[cfg(feature = "tarball")]
+pub(super) const FILE_META_LEN: usize = 32;
+
+/// What an export's file frame states after the file's [`Meta`]: its size, and
+/// what tells its links apart from other files.
+///
+/// The default is the zeros that stand in for it in a frame that carries none.
+#[cfg(feature = "tarball")]
+#[derive(Default)]
+pub(crate) struct FileMeta {
+    pub(crate) size: u64,
+    pub(crate) dev: u64,
+    pub(crate) ino: u64,
+    pub(crate) nlink: u64,
+}
+
+#[cfg(feature = "tarball")]
+impl FileMeta {
+    /// Encodes the block [`FILE_META_LEN`] lays out.
+    pub(super) fn encode(&self) -> [u8; FILE_META_LEN] {
+        let mut block = [0u8; FILE_META_LEN];
+        block[0..8].copy_from_slice(&self.size.to_le_bytes());
+        block[8..16].copy_from_slice(&self.dev.to_le_bytes());
+        block[16..24].copy_from_slice(&self.ino.to_le_bytes());
+        block[24..32].copy_from_slice(&self.nlink.to_le_bytes());
+        block
+    }
+
+    /// Decodes the block [`encode`](Self::encode) writes.
+    pub(crate) fn decode(block: [u8; FILE_META_LEN]) -> FileMeta {
+        FileMeta {
+            size: u64::from_le_bytes(block[0..8].try_into().expect("eight bytes")),
+            dev: u64::from_le_bytes(block[8..16].try_into().expect("eight bytes")),
+            ino: u64::from_le_bytes(block[16..24].try_into().expect("eight bytes")),
+            nlink: u64::from_le_bytes(block[24..32].try_into().expect("eight bytes")),
+        }
+    }
+}
+
+/// The length of the block [`OwnFrame`] is carried in, little-endian
+/// throughout:
+///
+/// | Bytes | Field |
+/// | --- | --- |
+/// | 0..4 | The owner's id to give the entry |
+/// | 4..8 | The group's id to give it |
+/// | 8..16 | The device the entry was on |
+/// | 16..24 | Its inode number |
+pub(crate) const OWN_LEN: usize = 24;
 
 /// What a [`COPY_OWN`](crate::mechanism::COPY_OWN) frame states: the owner to
 /// give an entry, and the entry it must still be.
-pub(super) struct OwnFrame {
-    pub(super) uid: u32,
-    pub(super) gid: u32,
+pub(crate) struct OwnFrame {
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
     /// The device the entry was on when the parent recorded it.
-    pub(super) dev: u64,
+    pub(crate) dev: u64,
     /// Its inode number then.
-    pub(super) ino: u64,
+    pub(crate) ino: u64,
+}
+
+impl OwnFrame {
+    /// Encodes the block [`OWN_LEN`] lays out.
+    pub(crate) fn encode(&self) -> [u8; OWN_LEN] {
+        let mut block = [0u8; OWN_LEN];
+        block[0..4].copy_from_slice(&self.uid.to_le_bytes());
+        block[4..8].copy_from_slice(&self.gid.to_le_bytes());
+        block[8..16].copy_from_slice(&self.dev.to_le_bytes());
+        block[16..24].copy_from_slice(&self.ino.to_le_bytes());
+        block
+    }
+
+    /// Decodes the block [`encode`](Self::encode) writes.
+    pub(super) fn decode(block: [u8; OWN_LEN]) -> OwnFrame {
+        OwnFrame {
+            uid: u32::from_le_bytes(block[0..4].try_into().expect("four bytes")),
+            gid: u32::from_le_bytes(block[4..8].try_into().expect("four bytes")),
+            dev: u64::from_le_bytes(block[8..16].try_into().expect("eight bytes")),
+            ino: u64::from_le_bytes(block[16..24].try_into().expect("eight bytes")),
+        }
+    }
 }
 
 #[cfg(test)]

@@ -35,7 +35,7 @@ use super::{Delegate, containment};
 use crate::failure::ErrorChain;
 use crate::idmap::IdMapper;
 use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
-use crate::mechanism::frame::{self, Holes, StreamFailure};
+use crate::mechanism::frame::{self, Holes, META_LEN, Meta, StreamFailure};
 use crate::mechanism::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_SYMLINK, CopyFailure,
     start_copy_in,
@@ -607,7 +607,6 @@ impl Walk<'_> {
             let attributes = self.attributes(Holder::Fd(file.as_fd()), kind, &meta, &entry)?;
             let size = meta.st_size as u64;
             self.emit_named(stream, COPY_FILE, name, &meta, attributes.mode, &entry)?;
-            put(stream, &size.to_le_bytes(), &entry)?;
             stream_file(stream, file, &entry, size)?;
             put_attributes(stream, &attributes.carried, &entry)?;
         } else if kind == fs::FileType::Symlink {
@@ -715,8 +714,14 @@ impl Walk<'_> {
         Ok(attributes)
     }
 
-    /// Emits a frame's tag, name, and metadata block, with `mode` in place of
-    /// the entry's own where one is given.
+    /// Emits a frame's header, in one write: its tag, name, and metadata
+    /// block, with `mode` in place of the entry's own where one is given, and
+    /// for a [`COPY_FILE`] frame the size its data is announced at, which is
+    /// the size `meta` gives.
+    ///
+    /// The ids are restated for the map before anything of the frame is
+    /// written, so one the map has no inside id for is refused with the stream
+    /// still at a frame's boundary.
     ///
     /// A `stat`'s field widths are the architecture's own — `st_nlink` is 32
     /// bits on some and 64 on others, and the time fields likewise — so the
@@ -735,21 +740,20 @@ impl Walk<'_> {
         mode: Option<u32>,
         path: &Path,
     ) -> Result<(), ProvisionError> {
-        let mode = mode.unwrap_or(meta.st_mode as u32);
-        put(stream, &[tag], path)?;
-        put_bytes_u16(stream, name, path)?;
-        put(stream, &mode.to_le_bytes(), path)?;
-        put(
-            stream,
-            &self.ids.uid(meta.st_uid, path)?.to_le_bytes(),
-            path,
-        )?;
-        put(
-            stream,
-            &self.ids.gid(meta.st_gid, path)?.to_le_bytes(),
-            path,
-        )?;
-        put(stream, &(meta.st_mtime as i64).to_le_bytes(), path)
+        let block = Meta {
+            mode: mode.unwrap_or(meta.st_mode as u32),
+            uid: self.ids.uid(meta.st_uid, path)?,
+            gid: self.ids.gid(meta.st_gid, path)?,
+            mtime: meta.st_mtime as i64,
+        }
+        .encode();
+        let size = (meta.st_size as u64).to_le_bytes();
+        let size: &[u8] = match tag {
+            COPY_FILE => &size,
+            _ => &[],
+        };
+        let mut header = [0u8; frame::header_len(NAME_MAX, META_LEN + size_of::<u64>())];
+        put_header(stream, &mut header, tag, name, &[&block, size], path)
     }
 }
 
@@ -947,6 +951,22 @@ fn stream_file(
 /// reason.
 pub(super) fn put(stream: BorrowedFd<'_>, data: &[u8], path: &Path) -> Result<(), ProvisionError> {
     frame::write_full(stream, data).map_err(ProvisionError::at("copying", path))
+}
+
+/// Writes an entry's header to the child's stream in one write, through
+/// [`frame::write_header`], assembled in `buf`, blaming `path` for a failure.
+///
+/// `buf` is sized by the caller, for the longest name its frames carry: a
+/// single component for an entry, a path from the root for an owner frame.
+pub(super) fn put_header(
+    stream: BorrowedFd<'_>,
+    buf: &mut [u8],
+    tag: u8,
+    name: &[u8],
+    blocks: &[&[u8]],
+    path: &Path,
+) -> Result<(), ProvisionError> {
+    frame::write_header(stream, buf, tag, name, blocks).map_err(ProvisionError::at("copying", path))
 }
 
 /// Writes a `u16`-length-prefixed byte string to the child's stream, through

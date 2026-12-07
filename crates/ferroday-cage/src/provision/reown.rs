@@ -10,10 +10,11 @@ use std::ffi::{CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use super::copyin::{failure, put, put_bytes_u16};
+use super::copyin::{failure, put, put_header};
 use super::error::ProvisionError;
 use super::identity::{Ownership, Translation};
 use crate::mechanism::bounds::LINK_BUF;
+use crate::mechanism::frame::{self, OWN_LEN, OwnFrame};
 use crate::mechanism::{COPY_END, COPY_OWN, start_copy_in};
 
 /// An entry a tree already holds, and the owner it is owed: what [`reown`]
@@ -160,18 +161,18 @@ pub(crate) fn reown(
         .map_err(ProvisionError::at("re-owning in", root))?;
     let child = start_copy_in(&root_c, child_map).map_err(|err| failure(err, root))?;
     let stream = child.stream();
+    let mut header = [0u8; frame::header_len(LINK_BUF, OWN_LEN)];
     let sent = owing
         .iter()
         .try_for_each(|(record, uid, gid)| {
-            put(stream, &[COPY_OWN], root)?;
-            put_bytes_u16(stream, &record.path, root)?;
-            for field in [uid.to_le_bytes(), gid.to_le_bytes()] {
-                put(stream, &field, root)?;
+            let owner = OwnFrame {
+                uid: *uid,
+                gid: *gid,
+                dev: record.dev,
+                ino: record.ino,
             }
-            for field in [record.dev.to_le_bytes(), record.ino.to_le_bytes()] {
-                put(stream, &field, root)?;
-            }
-            Ok(())
+            .encode();
+            put_header(stream, &mut header, COPY_OWN, &record.path, &[&owner], root)
         })
         .and_then(|()| put(stream, &[COPY_END], root));
     if let Err(err) = sent {
