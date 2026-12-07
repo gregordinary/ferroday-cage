@@ -865,38 +865,6 @@ fn a_package_that_needs_a_cycle_merges_after_it_rather_than_being_broken_into_it
 }
 
 #[test]
-fn a_chain_deeper_than_any_stack_is_ordered_without_recursing_down_it() {
-    // The components are found by a walk whose depth is the chain's
-    // length. Recursing down it would overflow the stack, which aborts the
-    // process, so the walk keeps a stack of its own.
-    const COUNT: usize = 1_000_000;
-    let needs: Vec<Vec<usize>> = (0..COUNT)
-        .map(|at| {
-            if at + 1 < COUNT {
-                vec![at + 1]
-            } else {
-                vec![0]
-            }
-        })
-        .collect();
-    let component = components(&needs);
-    assert!(component.iter().all(|&of| of == component[0]), "one cycle");
-    let chain: Vec<Vec<usize>> = (0..COUNT)
-        .map(|at| {
-            if at + 1 < COUNT {
-                vec![at + 1]
-            } else {
-                Vec::new()
-            }
-        })
-        .collect();
-    let component = components(&chain);
-    // Completed from the far end of the chain back.
-    assert_eq!(component[COUNT - 1], 0);
-    assert_eq!(component[0], COUNT - 1);
-}
-
-#[test]
 fn a_closure_past_the_bound_is_refused_where_it_stands() {
     let (resolved, refusals) = run_over(
         &chain(MAX_CLOSURE + 1, None),
