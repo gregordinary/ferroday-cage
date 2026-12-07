@@ -5,7 +5,7 @@
 //! format and `fcage` share. [`Policy`] holds a configuration's allow and deny
 //! rules and decides by them: a flow, after the refusals no rule overrides
 //! ([`host_target`](super::pump::host_target)), a question the stack's
-//! nameserver would relay, and the server a TCP flow's first bytes ask for
+//! nameserver would relay, and each server a TCP flow asks for
 //! ([`server_name`](super::server_name)).
 
 use std::fmt;
@@ -512,9 +512,8 @@ impl fmt::Display for ParseDestinationRuleError {
 
 impl std::error::Error for ParseDestinationRuleError {}
 
-/// What the destination rules hold a TCP flow's first bytes to: the server a
-/// TLS ClientHello or an HTTP request asks for
-/// ([`server_name`](super::server_name)).
+/// What the destination rules hold a TCP flow to: the server a TLS ClientHello,
+/// or each HTTP request on it, asks for ([`server_name`](super::server_name)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hold {
     /// The flow was admitted by a name the stack resolved to its address, so
@@ -699,8 +698,8 @@ impl Policy {
         }
     }
 
-    /// What the rules hold the first bytes of a TCP flow to `port` to, which
-    /// `admission` admitted, or `None` where nothing those bytes could ask for
+    /// What the rules hold what the guest sends on a TCP flow to `port` to,
+    /// which `admission` admitted, or `None` where nothing it could ask for
     /// would refuse the flow.
     ///
     /// On an address many sites share, the name the client sends picks the
@@ -720,15 +719,16 @@ impl Policy {
         }
     }
 
-    /// What the rules decide of `hosts`, the servers the first bytes of a TCP
-    /// flow to `destination` on `port` ask for, which `hold` holds them to.
+    /// What the rules decide of `hosts`, the servers a ClientHello or a request
+    /// on a TCP flow to `destination` on `port` asks for, which `hold` holds
+    /// them to.
     ///
     /// A deny name rule covering the port that matches a name refuses the
     /// flow. Under [`Hold::AllowRules`] an allow name rule covering the port
     /// must also match each name. An address names no site but itself, so
     /// under [`Hold::AllowRules`] it is the flow's own destination or the flow
-    /// is refused, and under [`Hold::DenyRules`] it is passed over. First bytes
-    /// that ask for no server are decided at the flow's attempt alone.
+    /// is refused, and under [`Hold::DenyRules`] it is passed over. What asks for
+    /// no server is decided at the flow's attempt alone.
     pub(super) fn decide_servers(
         &self,
         hold: Hold,

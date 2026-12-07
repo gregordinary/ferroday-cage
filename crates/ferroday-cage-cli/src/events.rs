@@ -146,10 +146,10 @@ pub struct Network {
     /// The cloud whose instance services a refused address belongs to.
     #[serde(skip_serializing_if = "Option::is_none")]
     cloud: Option<&'static str>,
-    /// The server a flow's first bytes asked for.
+    /// The server a flow asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     server_name: Option<String>,
-    /// Why a flow's first bytes could not be read.
+    /// Why the server a flow asks for could not be read.
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
     /// The line standard error carries.

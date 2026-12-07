@@ -2863,6 +2863,524 @@ fn a_guest_that_ends_its_side_unheard_passes_the_end_on() {
     assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Finished));
 }
 
+// -- Later requests ----------------------------------------------------------
+
+/// Requests for a server the held flows below admit and for one they do not,
+/// and ones that ask to leave HTTP.
+const ADMITTED: &[u8] = b"GET /1 HTTP/1.1\r\nHost: example.com\r\n\r\n";
+const REFUSED: &[u8] = b"GET /2 HTTP/1.1\r\nHost: other.example\r\n\r\n";
+const TUNNEL: &[u8] = b"CONNECT example.com:443 HTTP/1.1\r\nHost: example.com\r\n\r\n";
+const WEBSOCKET: &[u8] = b"GET /ws HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\n\
+    Upgrade: websocket\r\n\r\n";
+
+/// A held flow, as [`HeldFlow::open`] opens it, whose rules admit
+/// `example.com`, with the engine it runs in.
+fn held_to_example() -> (Engine, Reports<NetStackReport>, OwnedFd, HeldFlow) {
+    let (tap, guest) = tap_pair();
+    let plan = ruled(&["named.example", "example.com"], &[], None);
+    let (mut engine, reports) = reporting_engine(tap, plan, Vec::new());
+    let held = HeldFlow::open(&mut engine, &guest, Hold::AllowRules);
+    (engine, reports, guest, held)
+}
+
+/// What `engine`'s one flow asks the poll for.
+fn interest(engine: &Engine) -> PollFlags {
+    let flow = &engine.flows[0];
+    flow.interest(engine.sockets.get(flow.handle))
+}
+
+/// How long `engine`'s one flow has until its next deadline.
+fn deadline(engine: &Engine, now: std::time::Instant) -> Option<Duration> {
+    let flow = &engine.flows[0];
+    flow.deadline_in(engine.sockets.get(flow.handle), now)
+}
+
+impl HeldFlow {
+    /// The host side's peer sends `bytes`, which reach the guest, and the
+    /// guest acknowledges them.
+    fn host_sends(&mut self, engine: &mut Engine, guest: &OwnedFd, bytes: &[u8]) {
+        use std::io::Write as _;
+
+        self.peer.write_all(bytes).expect("the host side sends");
+        let mut received = Vec::new();
+        let patience = std::time::Instant::now() + Duration::from_secs(5);
+        while received.len() < bytes.len() {
+            assert!(
+                std::time::Instant::now() < patience,
+                "the host's bytes never reached the guest"
+            );
+            engine.flows[0].events = PollFlags::IN;
+            engine.service();
+            received.extend(payload_of(&self.guest_receives(engine, guest)));
+        }
+        assert_eq!(received, bytes);
+        self.guest_sends(engine, TcpControl::None, &[]);
+    }
+
+    /// Asserts that the flow was refused for `refusal` behind a request the
+    /// host had: both sides are reset, and it is reported.
+    fn assert_reset(
+        &mut self,
+        engine: &mut Engine,
+        guest: &OwnedFd,
+        reports: &Reports<NetStackReport>,
+        refusal: FlowRefusal,
+    ) {
+        let sent = self.guest_receives(engine, guest);
+        assert!(sent.iter().any(|segment| segment.rst), "{sent:?}");
+        assert_eq!(payload_of(&sent), b"", "the stack answers nothing itself");
+        assert_eq!(self.host_receives(), (Vec::new(), PeerEnd::Reset));
+        engine.reap(std::time::Instant::now());
+        assert!(engine.flows.is_empty(), "the refusal ended the flow");
+        assert_eq!(
+            reported(reports),
+            [NetStackReport::refused(
+                Transport::Tcp,
+                from_guest(GUEST_PORT),
+                to(PINNED, 443),
+                Some("named.example"),
+                refusal,
+            )]
+        );
+    }
+}
+
+#[test]
+fn a_later_request_for_another_server_resets_a_held_flow() {
+    let refusal = FlowRefusal::ServerNameNotAllowed {
+        name: "other.example".to_string(),
+    };
+    // Behind a request the host has had, in a segment of its own.
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    held.guest_sends(&mut engine, TcpControl::Psh, ADMITTED);
+    assert_eq!(held.host_receives(), (ADMITTED.to_vec(), PeerEnd::Open));
+    held.guest_sends(&mut engine, TcpControl::Psh, REFUSED);
+    held.assert_reset(&mut engine, &guest, &reports, refusal.clone());
+
+    // Behind one in the same segment.
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    let pipelined = [ADMITTED, REFUSED].concat();
+    held.guest_sends(&mut engine, TcpControl::Psh, &pipelined);
+    held.assert_reset(&mut engine, &guest, &reports, refusal);
+
+    // Bytes that are no request are refused behind one too.
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    held.guest_sends(&mut engine, TcpControl::Psh, ADMITTED);
+    assert_eq!(held.host_receives(), (ADMITTED.to_vec(), PeerEnd::Open));
+    held.guest_sends(&mut engine, TcpControl::Psh, SHORT_HELLO);
+    held.assert_reset(
+        &mut engine,
+        &guest,
+        &reports,
+        FlowRefusal::ServerNameUnreadable {
+            reason: "bytes behind a request on its connection begin none",
+        },
+    );
+}
+
+#[test]
+fn a_held_flow_carries_each_request_the_rules_admit() {
+    let (mut engine, reports, _guest, mut held) = held_to_example();
+    held.guest_sends(&mut engine, TcpControl::Psh, ADMITTED);
+    assert_eq!(held.host_receives(), (ADMITTED.to_vec(), PeerEnd::Open));
+    assert!(engine.flows[0].is_held());
+    // Between two requests nothing is due.
+    assert_eq!(deadline(&engine, std::time::Instant::now()), None);
+
+    // The next head waits until it is whole, under its own deadline.
+    held.guest_sends(&mut engine, TcpControl::Psh, &ADMITTED[..20]);
+    assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Open));
+    assert!(!interest(&engine).contains(PollFlags::OUT));
+    assert!(
+        deadline(&engine, std::time::Instant::now())
+            .is_some_and(|left| left <= tcp::FIRST_BYTES_DEADLINE)
+    );
+    held.guest_sends(&mut engine, TcpControl::Psh, &ADMITTED[20..]);
+    assert_eq!(held.host_receives(), (ADMITTED.to_vec(), PeerEnd::Open));
+    assert_eq!(deadline(&engine, std::time::Instant::now()), None);
+
+    // Bodies are carried as they come, whatever they hold, and the request
+    // behind one is read.
+    let sized = [
+        format!(
+            "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: {}\r\n\r\n",
+            REFUSED.len()
+        )
+        .as_bytes(),
+        REFUSED,
+    ]
+    .concat();
+    let chunked = [
+        &b"PUT / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n"[..],
+        format!("{:x}\r\n", REFUSED.len()).as_bytes(),
+        REFUSED,
+        b"\r\n0\r\n\r\n",
+    ]
+    .concat();
+    for request in [&sized, &chunked] {
+        let (first, rest) = request.split_at(request.len() - 30);
+        held.guest_sends(&mut engine, TcpControl::Psh, first);
+        assert_eq!(held.host_receives(), (first.to_vec(), PeerEnd::Open));
+        assert_eq!(deadline(&engine, std::time::Instant::now()), None);
+        let rest = [rest, ADMITTED].concat();
+        held.guest_sends(&mut engine, TcpControl::Psh, &rest);
+        assert_eq!(held.host_receives(), (rest, PeerEnd::Open));
+    }
+    assert!(reported(&reports).is_empty());
+}
+
+#[test]
+fn a_run_of_pipelined_requests_is_carried_in_order() {
+    use std::io::Read as _;
+
+    let (mut engine, reports, _guest, mut held) = held_to_example();
+    // Far more than the receive buffer holds, in segments that split heads at
+    // every offset, so the run passes the ring's end several times.
+    let requests: Vec<u8> = (0..6_000)
+        .flat_map(|n| format!("GET /{n} HTTP/1.1\r\nHost: example.com\r\n\r\n").into_bytes())
+        .collect();
+    assert!(requests.len() > 3 * tcp::BUFFER_SIZE);
+    let mut received = Vec::new();
+    let mut buf = [0; 4096];
+    for segment in requests.chunks(1447) {
+        held.guest_sends(&mut engine, TcpControl::Psh, segment);
+        held.peer.set_nonblocking(true).expect("the peer is set");
+        while let Ok(read) = held.peer.read(&mut buf) {
+            received.extend_from_slice(&buf[..read]);
+        }
+    }
+    held.peer.set_nonblocking(false).expect("the peer is set");
+    received.extend(held.host_receives().0);
+    assert!(received == requests, "{} bytes arrived", received.len());
+    assert!(reported(&reports).is_empty());
+}
+
+#[test]
+fn a_later_head_is_read_across_the_receive_buffers_end() {
+    // A body that leaves a later head's bytes on both sides of the ring's end,
+    // at each of a few offsets, in one segment or in two that part at the end.
+    let refusal = FlowRefusal::ServerNameNotAllowed {
+        name: "other.example".to_string(),
+    };
+    for (before_the_end, parted) in [(1, false), (20, false), (20, true), (36, false)] {
+        for (head, admitted) in [(ADMITTED, true), (REFUSED, false)] {
+            let (mut engine, reports, guest, mut held) = held_to_example();
+            let body = tcp::BUFFER_SIZE - before_the_end;
+            let mut upload = format!(
+                "POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: {}\r\n\r\n",
+                body - 80
+            )
+            .into_bytes();
+            assert!(upload.len() <= 80, "the head is counted as 80 bytes");
+            upload.resize(body - 80 + upload.len(), b'x');
+            // Whatever is left of the 80 is empty lines, which are forwarded
+            // as they come.
+            upload.resize(body, b'\n');
+            for segment in upload.chunks(1024) {
+                held.guest_sends(&mut engine, TcpControl::Psh, segment);
+            }
+            assert_eq!(held.host_receives(), (upload, PeerEnd::Open));
+            match parted {
+                true => {
+                    held.guest_sends(&mut engine, TcpControl::Psh, &head[..before_the_end]);
+                    held.guest_sends(&mut engine, TcpControl::Psh, &head[before_the_end..]);
+                }
+                false => held.guest_sends(&mut engine, TcpControl::Psh, head),
+            }
+            match admitted {
+                true => {
+                    assert_eq!(held.host_receives(), (head.to_vec(), PeerEnd::Open));
+                    assert!(reported(&reports).is_empty());
+                }
+                false => held.assert_reset(&mut engine, &guest, &reports, refusal.clone()),
+            }
+        }
+    }
+}
+
+#[test]
+fn a_host_that_is_slow_to_take_a_request_holds_up_the_next_without_losing_it() {
+    use std::io::Read as _;
+
+    let (mut engine, reports, _guest, mut held) = held_to_example();
+    let length = 32 * 1024 * 1024;
+    let head = format!("POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: {length}\r\n\r\n");
+    held.guest_sends(&mut engine, TcpControl::Psh, head.as_bytes());
+    // The host takes none of the body, until some of it waits in the ring.
+    let mut sent = 0;
+    let queue = |engine: &Engine| {
+        let flow = &engine.flows[0];
+        engine
+            .sockets
+            .get::<tcp_socket::Socket>(flow.handle)
+            .recv_queue()
+    };
+    while queue(&engine) < tcp::BUFFER_SIZE - 2048 {
+        assert!(sent + 1024 <= length, "the host side never stopped taking");
+        held.guest_sends(&mut engine, TcpControl::Psh, &[b'x'; 1024]);
+        sent += 1024;
+    }
+    assert!(
+        interest(&engine).contains(PollFlags::OUT),
+        "the body waits on the host to take it"
+    );
+    // Then it reads it all, and the guest sends the rest, with a request
+    // behind it.
+    let mut expected = length + head.len() + ADMITTED.len();
+    let mut tail = Vec::new();
+    let mut buf = vec![0; 256 * 1024];
+    held.peer.set_nonblocking(true).expect("the peer is set");
+    let patience = std::time::Instant::now() + Duration::from_secs(60);
+    let mut asked = false;
+    while expected > 0 {
+        assert!(
+            std::time::Instant::now() < patience,
+            "{expected} bytes never arrived"
+        );
+        match held.peer.read(&mut buf) {
+            Ok(read) => {
+                expected -= read;
+                tail.extend_from_slice(&buf[..read]);
+                tail.drain(..tail.len().saturating_sub(ADMITTED.len()));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(err) => panic!("the host side's peer failed: {err}"),
+        }
+        while queue(&engine) < tcp::BUFFER_SIZE / 2 && sent < length {
+            let piece = (length - sent).min(1024);
+            held.guest_sends(&mut engine, TcpControl::Psh, &vec![b'x'; piece]);
+            sent += piece;
+        }
+        if sent == length && !asked && queue(&engine) < tcp::BUFFER_SIZE / 2 {
+            held.guest_sends(&mut engine, TcpControl::Psh, ADMITTED);
+            asked = true;
+        }
+        engine.service();
+    }
+    assert_eq!(tail, ADMITTED);
+    assert!(reported(&reports).is_empty());
+}
+
+#[test]
+fn a_guest_that_ends_its_side_behind_a_body_passes_the_end_on() {
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    let request = b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 4\r\n\r\nbody".to_vec();
+    held.guest_sends(&mut engine, TcpControl::Psh, &request[..request.len() - 2]);
+    held.guest_sends(&mut engine, TcpControl::Psh, &request[request.len() - 2..]);
+    held.guest_sends(&mut engine, TcpControl::Fin, &[]);
+    assert_eq!(held.host_receives(), (request, PeerEnd::Finished));
+    // The host answers behind it.
+    held.host_sends(&mut engine, &guest, b"HTTP/1.1 204 No Content\r\n\r\n");
+    assert!(reported(&reports).is_empty());
+
+    // One that ends it in a body passes on what there is of it, as it does of
+    // any stream.
+    let (mut engine, reports, _guest, mut held) = held_to_example();
+    let part = b"POST / HTTP/1.1\r\nHost: example.com\r\nContent-Length: 9\r\n\r\nbody";
+    held.guest_sends(&mut engine, TcpControl::Psh, part);
+    held.guest_sends(&mut engine, TcpControl::Fin, &[]);
+    assert_eq!(held.host_receives(), (part.to_vec(), PeerEnd::Finished));
+    assert!(reported(&reports).is_empty());
+}
+
+#[test]
+fn a_later_head_left_unfinished_is_reset() {
+    for ends in [true, false] {
+        let (mut engine, reports, guest, mut held) = held_to_example();
+        held.guest_sends(&mut engine, TcpControl::Psh, ADMITTED);
+        assert_eq!(held.host_receives(), (ADMITTED.to_vec(), PeerEnd::Open));
+        held.guest_sends(&mut engine, TcpControl::Psh, &REFUSED[..30]);
+        let began = std::time::Instant::now();
+        match ends {
+            true => held.guest_sends(&mut engine, TcpControl::Fin, &[]),
+            false => {
+                engine.reap(began + tcp::FIRST_BYTES_DEADLINE - Duration::from_secs(1));
+                assert_eq!(engine.flows.len(), 1, "the deadline has not fallen due");
+                engine.reap(began + tcp::FIRST_BYTES_DEADLINE);
+            }
+        }
+        held.assert_reset(
+            &mut engine,
+            &guest,
+            &reports,
+            FlowRefusal::ServerNameUnfinished,
+        );
+    }
+}
+
+#[test]
+fn a_connect_is_carried_as_it_stands_once_the_host_accepts_it() {
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    held.guest_sends(&mut engine, TcpControl::Psh, TUNNEL);
+    assert_eq!(held.host_receives(), (TUNNEL.to_vec(), PeerEnd::Open));
+    // What the guest sends behind it waits on the host, for as long as that
+    // takes, and wakes the pump for nothing.
+    held.guest_sends(&mut engine, TcpControl::Psh, SHORT_HELLO);
+    assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Open));
+    assert!(!interest(&engine).contains(PollFlags::OUT));
+    assert_eq!(deadline(&engine, std::time::Instant::now()), None);
+
+    // Nor does as much as the receive buffer holds, past its end.
+    let (mut full, _reports, _guest, mut held_full) = held_to_example();
+    held_full.guest_sends(&mut full, TcpControl::Psh, TUNNEL);
+    for _ in 0..tcp::BUFFER_SIZE / 1024 {
+        held_full.guest_sends(&mut full, TcpControl::Psh, &[b'x'; 1024]);
+    }
+    assert_eq!(held_full.host_receives(), (TUNNEL.to_vec(), PeerEnd::Open));
+    assert!(!interest(&full).contains(PollFlags::OUT));
+
+    // Its credentials are asked for, and it asks again.
+    let (mut again, reports_again, guest_again, mut held_again) = held_to_example();
+    held_again.guest_sends(&mut again, TcpControl::Psh, TUNNEL);
+    held_again.host_sends(
+        &mut again,
+        &guest_again,
+        b"HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 4\r\n\r\nno\r\n",
+    );
+    held_again.guest_sends(&mut again, TcpControl::Psh, TUNNEL);
+    held_again.guest_sends(&mut again, TcpControl::Psh, SHORT_HELLO);
+    assert_eq!(
+        held_again.host_receives(),
+        ([TUNNEL, TUNNEL].concat(), PeerEnd::Open)
+    );
+
+    for (engine, reports, guest, held) in [
+        (&mut engine, &reports, &guest, &mut held),
+        (&mut again, &reports_again, &guest_again, &mut held_again),
+    ] {
+        held.host_sends(
+            engine,
+            guest,
+            b"HTTP/1.1 200 Connection established\r\n\r\n",
+        );
+        assert_eq!(held.host_receives(), (SHORT_HELLO.to_vec(), PeerEnd::Open));
+        assert!(!engine.flows[0].is_held(), "the tunnel is carried");
+        held.guest_sends(engine, TcpControl::Psh, REFUSED);
+        assert_eq!(held.host_receives(), (REFUSED.to_vec(), PeerEnd::Open));
+        assert!(reported(reports).is_empty());
+    }
+}
+
+#[test]
+fn a_host_that_answers_a_connect_as_any_request_is_still_read() {
+    // A server with one answer for every method, which then reads the next
+    // request, as Go's does.
+    let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    held.guest_sends(&mut engine, TcpControl::Psh, TUNNEL);
+    held.host_sends(&mut engine, &guest, answer);
+    held.guest_sends(&mut engine, TcpControl::Psh, ADMITTED);
+    assert_eq!(
+        held.host_receives(),
+        ([TUNNEL, ADMITTED].concat(), PeerEnd::Open)
+    );
+    held.guest_sends(&mut engine, TcpControl::Psh, REFUSED);
+    held.assert_reset(
+        &mut engine,
+        &guest,
+        &reports,
+        FlowRefusal::ServerNameNotAllowed {
+            name: "other.example".to_string(),
+        },
+    );
+}
+
+#[test]
+fn bytes_behind_a_connect_the_host_never_answers_are_refused() {
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    held.guest_sends(&mut engine, TcpControl::Psh, TUNNEL);
+    assert_eq!(held.host_receives(), (TUNNEL.to_vec(), PeerEnd::Open));
+    held.guest_sends(&mut engine, TcpControl::Psh, SHORT_HELLO);
+    held.peer
+        .shutdown(std::net::Shutdown::Write)
+        .expect("the host side ends");
+    let patience = std::time::Instant::now() + Duration::from_secs(5);
+    while engine.flows[0].refusal.is_none() && !engine.flows[0].dead {
+        assert!(
+            std::time::Instant::now() < patience,
+            "the host's end never arrived"
+        );
+        engine.flows[0].events = PollFlags::IN | PollFlags::RDHUP;
+        engine.service();
+    }
+    held.assert_reset(
+        &mut engine,
+        &guest,
+        &reports,
+        FlowRefusal::ServerNameUnreadable {
+            reason: "the stack does not read the host's answer to the request ahead",
+        },
+    );
+}
+
+#[test]
+fn a_websocket_is_carried_as_it_stands_once_the_host_begins_it() {
+    let frame = b"\x81\x85\x01\x02\x03\x04hello";
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    held.guest_sends(&mut engine, TcpControl::Psh, WEBSOCKET);
+    held.host_sends(
+        &mut engine,
+        &guest,
+        b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n\x81\x02hi",
+    );
+    held.guest_sends(&mut engine, TcpControl::Psh, frame);
+    assert_eq!(
+        held.host_receives(),
+        ([WEBSOCKET, frame].concat(), PeerEnd::Open)
+    );
+    assert!(!engine.flows[0].is_held(), "the WebSocket is carried");
+    assert!(reported(&reports).is_empty());
+
+    // A host that answers it as any request reads the next one, and so does
+    // the stack.
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    held.guest_sends(&mut engine, TcpControl::Psh, WEBSOCKET);
+    held.host_sends(
+        &mut engine,
+        &guest,
+        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+    );
+    held.guest_sends(&mut engine, TcpControl::Psh, ADMITTED);
+    assert_eq!(
+        held.host_receives(),
+        ([WEBSOCKET, ADMITTED].concat(), PeerEnd::Open)
+    );
+    held.guest_sends(&mut engine, TcpControl::Psh, REFUSED);
+    held.assert_reset(
+        &mut engine,
+        &guest,
+        &reports,
+        FlowRefusal::ServerNameNotAllowed {
+            name: "other.example".to_string(),
+        },
+    );
+}
+
+#[test]
+fn a_request_to_upgrade_to_h2c_is_refused() {
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    held.guest_sends(
+        &mut engine,
+        TcpControl::Psh,
+        b"GET / HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade, HTTP2-Settings\r\n\
+          Upgrade: h2c\r\nHTTP2-Settings: AAMAAABkAAQAAP__\r\n\r\n",
+    );
+    let sent = payload_of(&held.guest_receives(&mut engine, &guest));
+    assert!(
+        sent.starts_with(b"HTTP/1.1 400 Bad Request\r\n"),
+        "{}",
+        sent.escape_ascii()
+    );
+    assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Reset));
+    assert!(matches!(
+        &reported(&reports)[..],
+        [NetStackReport::FlowRefused {
+            refusal: FlowRefusal::ServerNameUnreadable { reason },
+            ..
+        }] if reason.contains("h2c")
+    ),);
+}
+
 #[test]
 fn a_flow_admitted_by_a_name_is_held_and_one_by_an_address_is_not() {
     let upstream = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a host socket binds");

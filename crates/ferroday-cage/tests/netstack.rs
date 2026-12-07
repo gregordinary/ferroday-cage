@@ -2090,7 +2090,7 @@ fn a_server_name_the_rules_refuse_is_answered_in_its_protocol() {
     // A TLS alert, in the clear, and HTTP responses saying why. The admitted
     // request waits on a server that never answers.
     assert_eq!(lines[0], ALERT);
-    let not_allowed = "its first bytes ask for example.com, which no allow rule admits";
+    let not_allowed = "it asks for example.com, which no allow rule admits";
     assert_answered(lines[1], "403 Forbidden", not_allowed);
     assert_answered(lines[2], "403 Forbidden", not_allowed);
     assert_answered(
@@ -2179,7 +2179,7 @@ fn a_flow_an_address_rule_admits_is_held_to_the_deny_name_rules() {
     assert_answered(
         lines[1],
         "403 Forbidden",
-        "its first bytes ask for other.example, which the deny rule other.example refuses",
+        "it asks for other.example, which the deny rule other.example refuses",
     );
     // The ClientHello reaches the server whole, both its segments, and so
     // does the admitted request; the refused one's connection carries nothing.
@@ -2262,6 +2262,55 @@ fn a_deny_name_rule_holds_the_server_name_without_the_nameserver() {
             "nameserver {nameserver}"
         );
     }
+}
+
+#[test]
+fn each_request_of_a_connection_is_held_to_the_name_rules() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    let Some(address) = routable() else {
+        return;
+    };
+    let stack = ruled(NetStack::builder(), &[], &["other.example".to_string()]);
+    let (port, received) = recording_listener_on(address, 2);
+    let admitted = b"GET /1 HTTP/1.1\r\nHost: www.example.net\r\n\r\n";
+    let posted = b"POST /2 HTTP/1.1\r\nHost: www.example.net\r\nContent-Length: 39\r\n\r\n\
+                   GET / HTTP/1.1\r\nHost: other.example\r\n\r\n";
+    let denied = b"GET /3 HTTP/1.1\r\nHost: other.example\r\n\r\n";
+    // One connection carries two requests the rules admit, the second with a
+    // body that reads as one they refuse. The other's second request is
+    // refused, and the stack answers it with a reset and nothing of its own.
+    let carried = [&admitted[..], posted].concat();
+    let script = [
+        exchange(address, port, &carried),
+        exchange(address, port, &[&admitted[..], denied].concat()),
+    ]
+    .join("; ");
+    let (_, printed, reports) = run_reporting(rootfs, &stack, &script);
+    assert_eq!(printed.trim(), "", "nothing was answered");
+    let seen: Vec<Vec<u8>> = (0..2)
+        .map(|_| {
+            received
+                .recv_timeout(Duration::from_secs(5))
+                .expect("each connection reached the host")
+        })
+        .collect();
+    assert_eq!(seen, [carried, Vec::new()]);
+    assert_eq!(
+        reports,
+        [
+            tcp((address, port), "carried as Default"),
+            tcp((address, port), "carried as Default"),
+            tcp(
+                (address, port),
+                "server other.example denied by other.example"
+            ),
+        ]
+    );
 }
 
 #[test]

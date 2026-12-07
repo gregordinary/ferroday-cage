@@ -19,10 +19,10 @@
 //! where ingestion decides it, a refused UDP datagram there too, a carried UDP
 //! flow where a service pass opens it, and a question where the nameserver
 //! takes it. A flow is decided by its address and by the names the nameserver
-//! resolved to it ([`Pins`]). Under name rules a TCP flow's first bytes are
-//! decided too, by the server they ask for, where a service pass reads them
-//! ([`TcpFlow::read_first_bytes`]), and a refusal there is reported where the
-//! pass or a deadline takes it.
+//! resolved to it ([`Pins`]). Under name rules what the guest sends on a TCP
+//! flow is decided too, by each server it asks for, where a service pass reads
+//! it ([`TcpFlow::service`]), and a refusal there is reported where the pass or
+//! a deadline takes it.
 //!
 //! The interface owns the gateway addresses, answers ARP, neighbor
 //! discovery, and ICMP echo for them itself, and accepts any destination
@@ -854,8 +854,7 @@ impl Engine {
         let now = std::time::Instant::now();
         for flow in &mut self.flows {
             let socket = self.sockets.get_mut::<tcp_socket::Socket>(flow.handle);
-            progress |= flow.read_first_bytes(socket, &self.plan.policy, now);
-            progress |= flow.service(socket, now);
+            progress |= flow.service(socket, &self.plan.policy, now);
             report_refusal(&mut self.reports, flow);
         }
         progress |= self.udp.service(
@@ -921,7 +920,7 @@ impl Engine {
     }
 }
 
-/// Reports the refusal of `flow`'s first bytes that it holds, if it holds one.
+/// Reports the refusal of `flow`'s bytes that it holds, if it holds one.
 fn report_refusal(reports: &mut Reporter, flow: &mut TcpFlow) {
     if let Some(refused) = flow.refusal.take() {
         reports.offer(|| {

@@ -25,10 +25,10 @@ use super::policy::{DestinationRule, Transport};
 /// datagrams have stopped for as long as the stack keeps an idle flow, two
 /// minutes.
 ///
-/// Under name rules the stack also reads the server a carried TCP flow's first
-/// bytes ask for, a TLS server name or an HTTP host, and holds it to the rules.
-/// A flow refused there is reported a second time, refused, after the report
-/// that carried it.
+/// Under name rules the stack also reads each server a carried TCP flow asks
+/// for, a TLS server name or an HTTP host, and holds it to the rules. A flow
+/// refused there is reported a second time, refused, after the report that
+/// carried it.
 ///
 /// A flow's report names its destination's name where the stack's nameserver
 /// resolved one to the destination's address: the name a name rule matched,
@@ -368,19 +368,20 @@ impl fmt::Display for FlowAdmission {
 ///
 /// The caller's rules refuse with [`NotAllowed`](Self::NotAllowed),
 /// [`Denied`](Self::Denied), the three refusals of a flow its name rules leave
-/// out, and the four of a TCP flow's first bytes. Most of the rest are the
-/// destinations the stack refuses under any configuration, which no rule
+/// out, and the four of the server a TCP flow asks for. Most of the rest are
+/// the destinations the stack refuses under any configuration, which no rule
 /// admits, and an address under NAT64's well-known prefix, `64:ff9b::/96`, that
 /// the stack refuses for the IPv4 address it embeds is refused for that
 /// address's reason.
 ///
-/// A TCP flow's first bytes are read under name rules, for the server they ask
-/// for: the server name of a TLS ClientHello, or the host of an HTTP/1
-/// request, its `Host` header or an absolute target's. The stack forwards
-/// nothing the guest sends until it has read them, and answers a refusal there
-/// in the flow's own protocol before it closes the flow: a TLS alert,
-/// `unrecognized_name` or `decode_error`, or an HTTP `403 Forbidden` or
-/// `400 Bad Request` whose body says why.
+/// What the guest sends on a TCP flow is read under name rules, for the server
+/// it asks for: the server name of a TLS ClientHello, or the host of each HTTP/1
+/// request on the flow, its `Host` header or an absolute target's. The stack
+/// forwards none of a ClientHello or a request until it has read its server. A
+/// refusal of a flow's first bytes is answered in the flow's own protocol before
+/// the flow is closed: a TLS alert, `unrecognized_name` or `decode_error`, or an
+/// HTTP `403 Forbidden` or `400 Bad Request` whose body says why. A later
+/// request is refused by a reset of the flow.
 ///
 /// A question the stack's nameserver refuses is refused by the same rules,
 /// read for its name, and [`NetStackReport::QuestionRefused`] carries why:
@@ -464,11 +465,10 @@ pub enum FlowRefusal {
         /// name.
         rule: DestinationRule,
     },
-    /// The first bytes of a TCP flow an allow name rule admitted ask for a
-    /// server no allow name rule admits on the flow's port: another site at an
-    /// address it shares with the admitted one, say. An address the first
-    /// bytes ask for, other than the flow's own destination, is refused this
-    /// way too.
+    /// A TCP flow an allow name rule admitted asks for a server no allow name
+    /// rule admits on the flow's port: another site at an address it shares with
+    /// the admitted one, say. An address it asks for, other than the flow's own
+    /// destination, is refused this way too.
     #[non_exhaustive]
     ServerNameNotAllowed {
         /// The server, a name in the spelling the
@@ -476,7 +476,7 @@ pub enum FlowRefusal {
         /// address.
         name: String,
     },
-    /// A deny name rule matches the server a TCP flow's first bytes ask for.
+    /// A deny name rule matches the server a TCP flow asks for.
     #[non_exhaustive]
     ServerNameDenied {
         /// The server, in the spelling the
@@ -485,15 +485,19 @@ pub enum FlowRefusal {
         /// The first deny rule, in the order given, that matches it.
         rule: DestinationRule,
     },
-    /// A TCP flow's first bytes began a TLS ClientHello or an HTTP request and
-    /// did not finish it within ten seconds, or the guest ended its side of
-    /// the flow first. A guest that sends nothing is not held to the deadline.
+    /// The guest began a TLS ClientHello or an HTTP request on a TCP flow and
+    /// did not finish it within ten seconds, or ended its side of the flow
+    /// first. A guest that sends nothing is not held to the deadline, and
+    /// neither is the body of a request.
     ServerNameUnfinished,
-    /// A TCP flow's first bytes began a TLS ClientHello or an HTTP request the
-    /// stack does not read a server from: one that names several, one not
-    /// whole within the stream's first 16 KiB, or one a server could read
-    /// another server from than the stack would, a ClientHello carrying
-    /// Encrypted Client Hello among them.
+    /// The guest began a TLS ClientHello or an HTTP request on a TCP flow that
+    /// the stack does not read a server from: one that names several, one not
+    /// whole within 16 KiB, or one a server could read another server from than
+    /// the stack would, a ClientHello carrying Encrypted Client Hello among
+    /// them. An HTTP request is refused this way too where the stack cannot tell
+    /// what follows it: a body two servers could frame differently, bytes behind
+    /// it that begin no request, or a protocol other than WebSocket it asks to
+    /// upgrade to, HTTP/2 (`h2c`) among them.
     #[non_exhaustive]
     ServerNameUnreadable {
         /// What the stack does not read, as a clause.
@@ -543,23 +547,18 @@ impl fmt::Display for FlowRefusal {
                 write!(f, "the allow rule {rule} admits the name over TCP alone")
             }
             FlowRefusal::ServerNameNotAllowed { name } => {
-                write!(
-                    f,
-                    "its first bytes ask for {name}, which no allow rule admits"
-                )
+                write!(f, "it asks for {name}, which no allow rule admits")
             }
-            FlowRefusal::ServerNameDenied { name, rule } => write!(
-                f,
-                "its first bytes ask for {name}, which the deny rule {rule} refuses"
-            ),
+            FlowRefusal::ServerNameDenied { name, rule } => {
+                write!(f, "it asks for {name}, which the deny rule {rule} refuses")
+            }
             FlowRefusal::ServerNameUnfinished => f.write_str(
-                "its first bytes began a TLS handshake or an HTTP request and did not finish it \
-                 within 10 seconds",
+                "it began a TLS handshake or an HTTP request and did not finish it within 10 \
+                 seconds",
             ),
             FlowRefusal::ServerNameUnreadable { reason } => write!(
                 f,
-                "its first bytes began a TLS handshake or an HTTP request the stack does not \
-                 read: {reason}"
+                "it began a TLS handshake or an HTTP request the stack does not read: {reason}"
             ),
         }
     }

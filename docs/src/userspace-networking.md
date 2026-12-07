@@ -427,7 +427,7 @@ refuses a flow to an address it resolved no name to, unless an address rule
 admits it. Such an address is a literal, or one the guest learned from a
 resolver of its own. Under deny rules alone such a flow is carried. A deny name
 rule then holds only where the guest resolves through the stack, or names the
-server in its first bytes ([server names](#server-names)).
+server on the flow ([server names](#server-names)).
 
 Under any name rule, the nameserver answers a question for a name's HTTPS or
 SVCB records with none. Those records carry the keys a client encrypts its
@@ -438,7 +438,7 @@ under one label such as `*.com`, as an allow rule, since either admits nearly
 every name. It refuses an allow name rule where the nameserver is turned off,
 since nothing then resolves the names it admits by. Both refusals are
 [`NetStackError::RuleInvalid`]. A deny name rule builds without the nameserver,
-and refuses the servers flows name in their first bytes. Parsing refuses a name
+and refuses the servers flows ask for. Parsing refuses a name
 whose last label is a number, such as `2130706433` or `127.1`, since some
 resolvers read such a name as an address.
 
@@ -454,7 +454,7 @@ guest sent:
   server reads as TLS's, as Go's reads any below `0x1000`. Only the flow's
   first ClientHello is read.
 - **HTTP/1**: the `Host` header, and the host of an absolute or a `CONNECT`
-  target.
+  target, of [each request](#http-connections) on the connection.
 - **Anything else** is carried as it stands. Its address was admitted when the
   guest connected. SSH to a Git host is the common case, and Git's own protocol
   is another. Whether bytes that open with a method are an HTTP request is
@@ -476,10 +476,12 @@ The server is held to the rules on the flow's port:
 The stack holds the guest's bytes, not the connection. The host connect starts
 when the guest's does, and a server that speaks first is heard at once. A guest
 that has begun a ClientHello or a request must finish it within ten seconds, or
-the flow is reset. One that sends nothing is held to no deadline. First bytes
-not whole within the stream's first 16 KiB are refused.
+the flow is reset. One that sends nothing is held to no deadline. A ClientHello
+not whole within the stream's first 16 KiB, or a request head within 16 KiB, is
+refused.
 
-A refusal is answered in the flow's own protocol, and the flow is then closed:
+A refusal of the first bytes is answered in the flow's own protocol, and the
+flow is then closed:
 
 | | TLS | HTTP |
 |---|---|---|
@@ -495,8 +497,8 @@ their TLS library's words:
   recognized`.
 - Go: `tls: unrecognized name`.
 
-The stack refuses first bytes a server could read another server from than the
-stack would:
+The stack refuses a ClientHello or a request a server could read another server
+from than the stack would:
 
 - A ClientHello naming two servers, or one whose first record carries a
   version other than TLS's, which no client writes and Go's server still reads.
@@ -508,8 +510,12 @@ stack would:
 - A request line opened by whitespace, spaced by anything but spaces and tabs,
   or holding a control byte.
 - A header folded onto a further line, or a carriage return that ends no line.
+- A head with lines that end in a line feed alone, and others in a carriage
+  return and a line feed.
 - Two `Host` headers, or user information in a target.
 - HTTP/2 without TLS, whose host is in compressed headers.
+- A request two servers could find the end of in [different
+  places](#http-connections).
 
 A name rule is only as strong as the tie between a name and the site a flow
 reaches:
@@ -519,8 +525,12 @@ reaches:
   which is called domain fronting. It reaches that site wherever the content
   network still routes such a request. A name rule over a large content network
   or cloud host is weaker than it reads.
-- Only the first request of a plain HTTP connection is read. A later one on the
-  same connection can name another host.
+- A server that answers a request without reading the body it declares, and
+  keeps the connection, can take that body for the next request. The stack
+  carries the body unread.
+- A request is recognized by its method, a token as HTTP has it. A server that
+  takes any word as a method, as Python's `wsgiref` does, reads a request from
+  bytes the stack carries as another protocol's.
 - Only the first ClientHello of a TLS connection is read. A server that answers
   it with a HelloRetryRequest receives a second, which is carried unread. TLS
   1.3 has the client repeat its server name there, and a hostile client need
@@ -530,6 +540,50 @@ reaches:
 - A guest can spell data into names below an admitted wildcard, and those
   questions reach that zone's own servers. Questions for every name the rules
   refuse stay in the stack.
+
+#### HTTP connections
+
+An HTTP/1 connection asks for a server with each request it carries. The stack
+reads every one of them on a flow it holds. Each request's head waits until it
+is whole and decided, as the first does. The body after it is forwarded as it
+comes.
+
+A later request the rules refuse, or the stack does not read, resets the flow on
+both sides. The server can still be answering the requests before it, so the
+stack does not answer it.
+
+Where a request ends is decided strictly, since a server that finds the end
+elsewhere reads a request the stack did not. The stack refuses:
+
+- A body framed by two headers, by a `Content-Length` that is not a plain number,
+  or by a `Transfer-Encoding` other than `chunked` under HTTP/1.1. Either name
+  written with an underscore is refused too.
+- A body under any method but `POST`, `PUT`, `PATCH`, `QUERY`, and the WebDAV
+  methods that carry one. Servers commonly answer a `GET`, a `HEAD`, a `DELETE`
+  or an `OPTIONS` without reading one.
+- A head that declares a body and ends its lines in a line feed alone.
+- A chunk whose size is not a plain hexadecimal number below 2 GiB, a line of the
+  framing that does not end in a carriage return and a line feed, and a trailer
+  that names a host or frames a body.
+- Bytes after a request that begin none. A protocol that opens with an HTTP
+  request and goes on in one of its own is refused where it does.
+
+Two requests can take a connection out of HTTP. What the guest sends after either
+waits on the server's answer:
+
+- **`CONNECT`**, to an HTTP proxy. Its target's host is held to the rules. A `2xx`
+  answer opens the tunnel, which is carried as it stands, unless it opens with
+  an HTTP request. That is read, and those after it, since a server that is no
+  proxy can answer a `CONNECT` as it answers any request.
+- **`Upgrade: websocket`**, on a `GET`. A `101` answer begins the WebSocket, which
+  is carried as it stands.
+
+Any other answer leaves the connection HTTP, so a client can repeat a `CONNECT`
+with the credentials a proxy asks for. To find the answer, the stack accepts such
+a request only as a connection's first, or after others of its kind. A request to
+upgrade to any other protocol is refused. That includes `h2c`, HTTP/2 without
+TLS. A client that offers it by default, as Java's `HttpClient` does, needs to be
+set to HTTP/1.1.
 
 #### What the rules leave to the caller
 
@@ -546,8 +600,8 @@ other ways out, which the stack never sees:
   the gateway's loopback mapping, and a published port. Each is a grant of the
   caller's own.
 
-The stack decides by address, by name, and by the server a flow's first bytes
-ask for. It does not open TLS, so it holds no rule on a path, a method or a
+The stack decides by address, by name, and by each server a flow asks for. It
+does not open TLS, so it holds no rule on a path, a method or a
 header, and adds no credentials to a request. Those need the caller's keys and
 certificate trust. A caller that needs them runs a proxy of its own. It gives
 the sandbox that proxy through a listener on its loopback, or admits it with an
@@ -569,8 +623,8 @@ stack refused it:
 - A [`FlowRefusal`] says why the stack refused it: no allow rule admits it, or a
   named deny rule refuses it. A name rule's refusals say no name was resolved to
   the address. Otherwise they name the rule that leaves out a UDP flow or a
-  private address. A refusal at a flow's first bytes names the server they ask
-  for, or says why the stack does not read it.
+  private address. A refusal of what a flow asks for names the server, or says
+  why the stack does not read it.
   Otherwise it names the kind of destination the stack always refuses, or says
   the stack already carries all the flows it holds.
 
@@ -617,8 +671,8 @@ reader.join().expect("the reader finishes");
 A flow is reported once. A refused TCP attempt is answered with a reset, so the
 guest does not repeat it. A refused UDP flow is reported at its first datagram.
 It is reported again only after the guest has sent it nothing for two minutes,
-as an idle flow expires. A TCP flow refused at its first bytes was carried when
-the guest connected, and is reported a second time, refused.
+as an idle flow expires. A TCP flow refused for what it asks for was carried
+when the guest connected, and is reported a second time, refused.
 
 The pump never waits on the reader. Its queue holds 1024 reports, and a report
 it has no room for is dropped and counted, which

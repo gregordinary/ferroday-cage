@@ -295,7 +295,7 @@ mod netstack;
 #[doc(hidden)]
 pub mod fuzzing {
     #[cfg(feature = "netstack")]
-    pub use crate::netstack::fuzzing::{client_hello, dns_query, http_head};
+    pub use crate::netstack::fuzzing::{client_hello, dns_query, held_stream, http_head};
     #[cfg(feature = "tarball")]
     pub use crate::provision::fuzzing::decompress;
     #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
@@ -323,6 +323,8 @@ pub mod fuzzing {
             ("client_hello", super::client_hello),
             #[cfg(feature = "netstack")]
             ("http_head", super::http_head),
+            #[cfg(feature = "netstack")]
+            ("held_stream", super::held_stream),
             #[cfg(feature = "tarball")]
             ("decompress", super::decompress),
             #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]

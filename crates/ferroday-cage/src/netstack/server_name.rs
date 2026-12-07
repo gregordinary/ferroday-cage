@@ -1,11 +1,11 @@
-//! The server a TCP flow's first bytes ask for: the server name a TLS
-//! ClientHello carries, or the host an HTTP/1 request names.
+//! The server a TCP flow asks for: the server name a TLS ClientHello carries,
+//! or the host an HTTP/1 request names.
 //!
-//! Under name rules the stack holds the guest's first bytes on a flow until it
-//! has read them ([`Hold`]). On an address that many sites share, the name the
-//! client sends is what picks the site, so that name is held to the rules as
-//! the name the guest resolved is. [`read`] reads the bytes the guest has sent
-//! so far, the stream from its start, as one of three things:
+//! Under name rules the stack holds what the guest sends on a flow until it has
+//! read the server it asks for ([`Hold`]). On an address that many sites share,
+//! the name the client sends is what picks the site, so that name is held to
+//! the rules as the name the guest resolved is. [`read`] reads the bytes the
+//! guest has sent so far, the stream from its start, as one of three things:
 //!
 //! - **TLS**: a handshake record, `0x16` and then a major version below
 //!   `0x10`, as a lenient server reads one. Handshake records of major version
@@ -21,20 +21,27 @@
 //!   those some server reads as one are never carried unread.
 //! - **Anything else**, which the stack carries as it stands.
 //!
+//! A connection carries one HTTP/1 request after another, each of which may
+//! name a host of its own. [`read_request`] reads each later one's head, and a
+//! head read says what follows it ([`Follows`]): where the next one begins is
+//! the [`held_stream`](super::held_stream) module's to find.
+//!
 //! The bytes come from the guest and are read in the caller's process, within
-//! the stream's first [`MAX_HEAD`] bytes. Where a lenient reader could take a
-//! different server from the bytes than the server does, this one refuses them
-//! instead: a ClientHello naming more than one server or carrying Encrypted
-//! Client Hello, a record of another kind inside one or of a version no client
-//! writes, a request line opened by whitespace, spaced by anything but spaces
-//! and tabs, or holding a control byte, a carriage return that ends no line, a
-//! header folded onto a further line, two `Host` headers, a target with
-//! user information in it, and a host written as anything but a host name or
-//! an address. The stack answers those as it answers a server the rules
+//! [`MAX_HEAD`] bytes of the stream or of a later head. Where a lenient reader
+//! could take a different server from the bytes than the server does, this one
+//! refuses them instead: a ClientHello naming more than one server or carrying
+//! Encrypted Client Hello, a record of another kind inside one or of a version
+//! no client writes, a request line opened by whitespace, spaced by anything
+//! but spaces and tabs, or holding a control byte, a carriage return that ends
+//! no line, a header folded onto a further line, two `Host` headers, a target
+//! with user information in it, and a host written as anything but a host name
+//! or an address. So it does where a server could take the body of a request,
+//! or the protocol after it, for something else than the stack does; see
+//! [`read_head`]. The stack answers those as it answers a server the rules
 //! refuse.
 //!
 //! A reading, once it is more than [`Reading::Incomplete`], does not change as
-//! more of the stream arrives, so the stack decides a flow once.
+//! more of the stream arrives, so the stack decides a head once.
 //!
 //! [`Hold`]: super::policy::Hold
 
@@ -44,8 +51,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use super::dns;
 use super::report::FlowRefusal;
 
-/// The most of a stream's first bytes the stack reads for the server they ask
-/// for. A ClientHello or a request head not whole within them is refused.
+/// The most bytes the stack reads for the server a ClientHello or a request
+/// head asks for, from the stream's start, or from a later request's. A
+/// ClientHello or a request head not whole within them is refused.
 ///
 /// The clients measured send a ClientHello of 400 to 1,600 bytes, the largest
 /// carrying a post-quantum key share, and a request head is commonly well
@@ -129,7 +137,52 @@ pub(super) enum Host {
     Address(IpAddr),
 }
 
-/// What a stream's first bytes ask for, as far as they have arrived.
+/// A protocol an HTTP/1 request asks its connection to leave HTTP for, where
+/// the host's answer grants it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Switch {
+    /// A tunnel, which a `2xx` answer to a `CONNECT` opens.
+    Tunnel,
+    /// The WebSocket protocol, which a `101` answer begins.
+    WebSocket,
+}
+
+/// How the body of an HTTP/1 message is framed (RFC 9112, section 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Body {
+    /// So many bytes, none where the message has no body.
+    Length(u64),
+    /// Chunks, each with its size, and then trailers.
+    Chunked,
+}
+
+/// What follows a request's head on its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Follows {
+    /// The request's body, and then the next request.
+    Body(Body),
+    /// What the host's answer makes it: the protocol the request asks for, or
+    /// the next request.
+    Answer(Switch),
+    /// Nothing. The request is HTTP/0.9's, which the end of its connection
+    /// ends.
+    Nothing,
+}
+
+/// A whole HTTP/1 request head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Request {
+    /// The servers it asks for: the target's host and then the `Host`
+    /// header's, where the two differ, and none where it names none.
+    pub(super) hosts: Vec<Host>,
+    /// How many bytes it takes, from the first one read to the end of the
+    /// empty line that ends it.
+    pub(super) length: usize,
+    /// What follows it.
+    pub(super) follows: Follows,
+}
+
+/// What a stream's bytes ask for, as far as they have arrived.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Reading {
     /// The bytes begin a ClientHello or a request head, or may yet, and do not
@@ -137,15 +190,13 @@ pub(super) enum Reading {
     Incomplete,
     /// The bytes begin neither, and the stack carries them as they stand.
     Other,
-    /// A whole ClientHello or request head, which asks for `hosts`, none where
-    /// it names no server.
-    Asks {
-        /// The protocol the bytes begin.
-        protocol: Protocol,
-        /// The servers, at most one for TLS, and for HTTP the target's host
-        /// and then the `Host` header's, where the two differ.
-        hosts: Vec<Host>,
+    /// A whole ClientHello.
+    Hello {
+        /// The server it names, if it names one.
+        host: Option<Host>,
     },
+    /// A whole request head.
+    Request(Request),
     /// A ClientHello or a request head the stack does not read a server from.
     Unreadable {
         /// The protocol the bytes begin.
@@ -158,16 +209,28 @@ pub(super) enum Reading {
 /// Reads `bytes`, a stream's first bytes as far as they have arrived, for the
 /// server they ask for. Only the first [`MAX_HEAD`] of them are read.
 pub(super) fn read(bytes: &[u8]) -> Reading {
+    match bytes {
+        [RECORD_HANDSHAKE, ..] => read_within(bytes, Protocol::Tls, read_tls),
+        _ => read_request(bytes),
+    }
+}
+
+/// Reads `bytes`, as far as they have arrived, for the server an HTTP/1
+/// request they begin asks for, where nothing but a request is looked for: a
+/// later one on its connection, say. Only the first [`MAX_HEAD`] of them are
+/// read.
+pub(super) fn read_request(bytes: &[u8]) -> Reading {
+    read_within(bytes, Protocol::Http, read_http)
+}
+
+/// Reads the first [`MAX_HEAD`] of `bytes` with `reader`, and refuses what
+/// `protocol` has not finished within them.
+fn read_within(bytes: &[u8], protocol: Protocol, reader: fn(&[u8]) -> Reading) -> Reading {
     let bytes = &bytes[..bytes.len().min(MAX_HEAD)];
-    let (protocol, reading) = match bytes {
-        [] => return Reading::Incomplete,
-        [RECORD_HANDSHAKE, ..] => (Protocol::Tls, read_tls(bytes)),
-        _ => (Protocol::Http, read_http(bytes)),
-    };
-    match reading {
+    match reader(bytes) {
         Reading::Incomplete if bytes.len() == MAX_HEAD => Reading::Unreadable {
             protocol,
-            reason: "it is not whole within the stream's first 16 KiB",
+            reason: "it is not whole within 16 KiB",
         },
         reading => reading,
     }
@@ -284,10 +347,7 @@ fn read_tls(bytes: &[u8]) -> Reading {
             }
             if let Some(hello) = handshake.get(HANDSHAKE_HEADER..HANDSHAKE_HEADER + length) {
                 return match server_name(hello) {
-                    Ok(host) => Reading::Asks {
-                        protocol: Protocol::Tls,
-                        hosts: host.into_iter().collect(),
-                    },
+                    Ok(host) => Reading::Hello { host },
                     Err(reason) => unreadable(reason),
                 };
             }
@@ -440,7 +500,7 @@ fn is_request_line(words: &[&[u8]]) -> bool {
 /// The line of `bytes` that starts at `at`, without its line feed or a
 /// carriage return before it, and where the next line starts; `None` where no
 /// line feed has arrived.
-fn line_at(bytes: &[u8], at: usize) -> Option<(&[u8], usize)> {
+pub(super) fn line_at(bytes: &[u8], at: usize) -> Option<(&[u8], usize)> {
     let length = bytes[at..].iter().position(|&byte| byte == b'\n')?;
     let line = &bytes[at..at + length];
     Some((line.strip_suffix(b"\r").unwrap_or(line), at + length + 1))
@@ -552,10 +612,11 @@ fn read_http(bytes: &[u8]) -> Reading {
         // lenient reading established.
         _ => {
             return match target_host(words[0], words[1]) {
-                Ok(host) => Reading::Asks {
-                    protocol: Protocol::Http,
+                Ok(host) => Reading::Request(Request {
                     hosts: host.into_iter().collect(),
-                },
+                    length: head,
+                    follows: Follows::Nothing,
+                }),
                 Err(reason) => unreadable(reason),
             };
         }
@@ -564,7 +625,18 @@ fn read_http(bytes: &[u8]) -> Reading {
         return unreadable("its request line is not a method, a target and a version");
     }
     match version {
-        [b'1', b'.', minor] if minor.is_ascii_digit() => read_head(bytes, head, words[0], words[1]),
+        [b'1', b'.', minor] if minor.is_ascii_digit() => {
+            let line = RequestLine {
+                method: words[0],
+                target: words[1],
+                minor: *minor,
+            };
+            match read_head(bytes, head, line) {
+                Ok(Some(request)) => Reading::Request(request),
+                Ok(None) => Reading::Incomplete,
+                Err(reason) => unreadable(reason),
+            }
+        }
         [b'2', ..] => unreadable(
             "it opens HTTP/2 without TLS, whose host is in compressed headers the stack does \
              not read",
@@ -600,60 +672,247 @@ fn opens_git(bytes: &[u8]) -> bool {
         && !packet.contains(&b'\n')
 }
 
-/// Reads the head of an HTTP/1 request whose request line was `method` and
-/// `target`, from `at` in `bytes` to the empty line that ends it, for the
-/// servers it asks for.
-fn read_head(bytes: &[u8], mut at: usize, method: &[u8], target: &[u8]) -> Reading {
-    let unreadable = |reason| Reading::Unreadable {
-        protocol: Protocol::Http,
-        reason,
-    };
+/// Why a head that declares a body is refused where its lines end in a line
+/// feed alone.
+const FED_BODY: &str = "a line feed alone ends the lines of a head that declares a body";
+
+/// A request line of version 1, in its words.
+struct RequestLine<'a> {
+    method: &'a [u8],
+    target: &'a [u8],
+    /// The version's minor digit.
+    minor: u8,
+}
+
+/// Reads the head of an HTTP/1 request from `at` in `bytes`, past its request
+/// line, to the empty line that ends it, for the servers it asks for and what
+/// follows it. Answers `None` where the head has not ended, and why where it is
+/// refused.
+///
+/// What follows a head is read from it as a strict server reads it, and a head
+/// two servers could read differently is refused:
+///
+/// - A body is framed by one `Content-Length`, a plain number, or by one
+///   `Transfer-Encoding` of `chunked` alone under HTTP/1.1; see [`Framing`].
+/// - A body is declared only under a method that [carries](carries_content)
+///   one, since a server may answer another without reading it and take the
+///   body for its next request.
+/// - A head's lines all end in a carriage return and a line feed, or all in a
+///   line feed alone, and in the first where it declares a body. A server that
+///   ends a line only there, as gunicorn 20 does, takes a line that ends in a
+///   line feed alone for a part of the one it stands in. Behind a line that ends
+///   for both, that makes a `Host` header's value of the line after it, and at a
+///   head's end it makes the body a part of the head. A head all in line feeds
+///   is a part of its own request line there, and with no body behind it, what
+///   follows is a head the stack reads too.
+/// - The one protocol a request may ask to upgrade its connection to is
+///   WebSocket, with `GET`, since the stack reads no server from any other. An
+///   `h2c` connection, say, names a host in each request's compressed headers.
+fn read_head(
+    bytes: &[u8],
+    mut at: usize,
+    request: RequestLine<'_>,
+) -> Result<Option<Request>, &'static str> {
+    let RequestLine {
+        method,
+        target,
+        minor,
+    } = request;
     let mut host_header = None;
+    let mut framing = Framing::default();
+    let mut upgrade = None;
+    let crlf = bytes[..at].ends_with(b"\r\n");
     loop {
         let Some((line, next)) = line_at(bytes, at) else {
-            return Reading::Incomplete;
+            return Ok(None);
         };
+        if bytes[at..next].ends_with(b"\r\n") != crlf {
+            return Err("a line feed alone ends some of its lines, and not others");
+        }
         at = next;
         if line.is_empty() {
             break;
         }
-        if line.contains(&b'\r') {
-            return unreadable("a carriage return in its head ends no line");
-        }
-        if line.iter().any(|&byte| is_control(byte)) {
-            return unreadable("a header holds a control byte");
-        }
-        if is_separator(line[0]) {
-            return unreadable("a header is folded onto a further line");
-        }
-        let name = line.split(|&byte| byte == b':').next().unwrap_or_default();
-        if name.len() == line.len() || name.is_empty() || !name.iter().all(|&b| is_token_byte(b)) {
-            return unreadable("a header line is not a name, a colon and a value");
-        }
+        let (name, value) = header(line)?;
         if name.eq_ignore_ascii_case(b"host") {
-            if host_header.is_some() {
-                return unreadable("it carries more than one Host header");
+            if host_header.replace(value).is_some() {
+                return Err("it carries more than one Host header");
             }
-            host_header = Some(line[name.len() + 1..].trim_ascii());
+        } else if name.eq_ignore_ascii_case(b"upgrade") {
+            if upgrade.replace(value).is_some() {
+                return Err("it carries more than one Upgrade header");
+            }
+        } else {
+            framing.take(name, value)?;
         }
     }
-    let mut hosts = Vec::new();
-    match target_host(method, target) {
-        Ok(host) => hosts.extend(host),
-        Err(reason) => return unreadable(reason),
+    let body = framing.body()?.unwrap_or(Body::Length(0));
+    if body != Body::Length(0) {
+        if body == Body::Chunked && minor != b'1' {
+            return Err("it sends a chunked body under a version other than HTTP/1.1");
+        }
+        if !carries_content(method) {
+            return Err(
+                "it declares a body under a method a server may answer without reading one",
+            );
+        }
+        if !crlf {
+            return Err(FED_BODY);
+        }
     }
+    let connect = method.eq_ignore_ascii_case(b"CONNECT");
+    let follows = match upgrade {
+        None if connect => Follows::Answer(Switch::Tunnel),
+        None => Follows::Body(body),
+        Some(value) if value.eq_ignore_ascii_case(b"h2c") => {
+            return Err(
+                "it asks to upgrade to h2c, HTTP/2 without TLS, whose host is in compressed \
+                 headers the stack does not read",
+            );
+        }
+        Some(value) if !value.eq_ignore_ascii_case(b"websocket") => {
+            return Err("it asks to upgrade to a protocol other than WebSocket");
+        }
+        Some(_) if method != b"GET" => {
+            return Err("it asks to upgrade to WebSocket with a method other than GET");
+        }
+        Some(_) => Follows::Answer(Switch::WebSocket),
+    };
+    let mut hosts = Vec::from_iter(target_host(method, target)?);
     if let Some(value) = host_header.filter(|value| !value.is_empty()) {
-        let Some(host) = authority_host(value) else {
-            return unreadable("its Host header names neither a host name nor an address");
-        };
+        let host = authority_host(value)
+            .ok_or("its Host header names neither a host name nor an address")?;
         if !hosts.contains(&host) {
             hosts.push(host);
         }
     }
-    Reading::Asks {
-        protocol: Protocol::Http,
+    Ok(Some(Request {
         hosts,
+        length: at,
+        follows,
+    }))
+}
+
+/// The name and the value of `line`, a header's line, or why it is not read as
+/// one: it holds a control byte or a carriage return, continues the header
+/// before it, or is not a name, a colon and a value.
+pub(super) fn header(line: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
+    if line.contains(&b'\r') {
+        return Err("a carriage return in its head ends no line");
     }
+    if line.iter().any(|&byte| is_control(byte)) {
+        return Err("a header holds a control byte");
+    }
+    if line.first().copied().is_some_and(is_separator) {
+        return Err("a header is folded onto a further line");
+    }
+    let name = line.split(|&byte| byte == b':').next().unwrap_or_default();
+    if name.len() == line.len() || name.is_empty() || !name.iter().all(|&b| is_token_byte(b)) {
+        return Err("a header line is not a name, a colon and a value");
+    }
+    Ok((name, line[name.len() + 1..].trim_ascii()))
+}
+
+/// Whether `method` is one whose request may carry a body: those defined to
+/// carry content, in their own spelling.
+///
+/// A server that answers a request without reading the body it declares, and
+/// keeps its connection, takes the body for the next request, whose host the
+/// stack has not read. Python's `http.server` leaves the body to the method's
+/// handler, and one written for `GET`, `HEAD`, `DELETE` or `OPTIONS` seldom
+/// reads one, so a body under those, or under a method this does not know, is
+/// refused. Under the methods here a handler that answers early, before it
+/// reads the body, leaves the same gap, which a stack that carries bodies
+/// cannot close.
+fn carries_content(method: &[u8]) -> bool {
+    const METHODS: [&[u8]; 12] = [
+        b"POST",
+        b"PUT",
+        b"PATCH",
+        b"QUERY",
+        // WebDAV's, and its extensions' (RFC 4918, 3253, 3744, 4791, 5323).
+        b"PROPFIND",
+        b"PROPPATCH",
+        b"MKCOL",
+        b"LOCK",
+        b"REPORT",
+        b"ACL",
+        b"MKCALENDAR",
+        b"SEARCH",
+    ];
+    METHODS.contains(&method)
+}
+
+/// The headers that frame an HTTP/1 message's body, as far as they have been
+/// read.
+///
+/// This is a second reading of them beside `provision::http`'s, which reads
+/// what a mirror answers the caller's own client, and takes what a sender may
+/// write that changes nothing for that client. Here the sender may choose each
+/// byte for a server to read otherwise than the stack does, so what two servers
+/// could read differently is refused. The network stack also builds without the
+/// provisioners.
+#[derive(Debug, Default)]
+pub(super) struct Framing {
+    length: Option<u64>,
+    chunked: bool,
+}
+
+impl Framing {
+    /// Takes the header `name` with `value`, where it frames the body, or says
+    /// why two readers could frame the body differently by it: a second
+    /// `Content-Length` or one that is not a plain number, a transfer coding
+    /// other than one `chunked`, or either name written with an underscore,
+    /// which a server that hands its application variables, as uWSGI does,
+    /// reads as the header itself.
+    pub(super) fn take(&mut self, name: &[u8], value: &[u8]) -> Result<(), &'static str> {
+        let named = |header: &[u8]| {
+            name.len() == header.len()
+                && name.iter().zip(header).all(|(&byte, &letter)| {
+                    byte.to_ascii_lowercase() == letter || (byte == b'_' && letter == b'-')
+                })
+        };
+        let (length, coding) = (named(b"content-length"), named(b"transfer-encoding"));
+        if (length || coding) && name.contains(&b'_') {
+            return Err("a header writes Content-Length or Transfer-Encoding with an underscore");
+        }
+        if length {
+            let value = content_length(value).ok_or("its Content-Length is not a plain number")?;
+            if self.length.replace(value).is_some() {
+                return Err("it carries more than one Content-Length header");
+            }
+        }
+        if coding {
+            if self.chunked || !value.eq_ignore_ascii_case(b"chunked") {
+                return Err("its Transfer-Encoding is not chunked alone");
+            }
+            self.chunked = true;
+        }
+        Ok(())
+    }
+
+    /// How the headers taken frame the body, `None` where none of them does.
+    pub(super) fn body(&self) -> Result<Option<Body>, &'static str> {
+        match (self.length, self.chunked) {
+            (Some(_), true) => {
+                Err("it carries both a Content-Length and a Transfer-Encoding header")
+            }
+            (Some(length), false) => Ok(Some(Body::Length(length))),
+            (None, true) => Ok(Some(Body::Chunked)),
+            (None, false) => Ok(None),
+        }
+    }
+}
+
+/// The number a `Content-Length` of `value` gives, where it is one: decimal
+/// digits alone, with no zero before them, since a reader may take one as
+/// octal's, and no more than a signed 64-bit number holds.
+fn content_length(value: &[u8]) -> Option<u64> {
+    if value.len() > 1 && value.starts_with(b"0") || !value.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let length = std::str::from_utf8(value).ok()?.parse::<i64>().ok()?;
+    u64::try_from(length).ok()
 }
 
 /// The server a request's `target` names, for a request of `method`: the host
@@ -761,12 +1020,18 @@ pub(super) fn exercise(bytes: &[u8]) {
             read_bytes.escape_ascii()
         );
     }
-    if let Reading::Asks { hosts, .. } = &whole {
-        for host in hosts {
-            if let Host::Name(name) = host {
-                assert!(dns::host_name_flaw(name).is_none(), "{name:?}");
-                assert_eq!(*name, name.to_ascii_lowercase());
-            }
+    let hosts = match &whole {
+        Reading::Hello { host } => host.as_slice(),
+        Reading::Request(request) => {
+            assert!(bytes[..request.length].ends_with(b"\n"), "{request:?}");
+            &request.hosts
+        }
+        Reading::Incomplete | Reading::Other | Reading::Unreadable { .. } => &[],
+    };
+    for host in hosts {
+        if let Host::Name(name) = host {
+            assert!(dns::host_name_flaw(name).is_none(), "{name:?}");
+            assert_eq!(*name, name.to_ascii_lowercase());
         }
     }
     for cut in [0, bytes.len() / 2, bytes.len().saturating_sub(1)] {
@@ -817,7 +1082,8 @@ pub(super) fn exercise_client_hello(input: &[u8]) {
 /// Runs the reader over `bytes` as a request head, for a fuzz target: they
 /// read as [`exercise`] requires, bytes some server may read as a request are
 /// never carried unread, and where they hold no carriage return, they read as
-/// the same bytes with each line feed after one.
+/// the same bytes with each line feed after one, unless they declare a body,
+/// which is then refused.
 #[cfg(any(test, fuzzing))]
 pub(super) fn exercise_http_head(bytes: &[u8]) {
     exercise(bytes);
@@ -840,7 +1106,29 @@ pub(super) fn exercise_http_head(bytes: &[u8]) {
             }
             crlf.push(byte);
         }
-        assert_eq!(read(bytes), read(&crlf));
+        match (read(bytes), read(&crlf)) {
+            (Reading::Request(fed), Reading::Request(returned)) => {
+                assert_eq!(fed.hosts, returned.hosts);
+                assert_eq!(fed.follows, returned.follows);
+                let lines = bytes[..fed.length].iter().filter(|&&b| b == b'\n').count();
+                assert_eq!(fed.length + lines, returned.length);
+            }
+            (Reading::Unreadable { reason, .. }, returned) if reason == FED_BODY => {
+                // The same head is refused for something past the body it
+                // declares, or is read.
+                match returned {
+                    Reading::Request(Request { follows, .. }) => assert!(
+                        matches!(follows, Follows::Body(body) if body != Body::Length(0)),
+                        "{follows:?}"
+                    ),
+                    returned => assert!(
+                        matches!(returned, Reading::Unreadable { .. }),
+                        "{returned:?}"
+                    ),
+                }
+            }
+            (fed, returned) => assert_eq!(fed, returned),
+        }
     }
 }
 
@@ -932,18 +1220,32 @@ mod tests {
         ),
     ];
 
-    fn asks(protocol: Protocol, hosts: &[&str]) -> Reading {
-        Reading::Asks {
-            protocol,
-            hosts: hosts
-                .iter()
-                .map(|host| match host.parse() {
-                    Ok(address) => Host::Address(address),
-                    Err(_) => Host::Name(host.to_string()),
-                })
-                .collect(),
+    fn host(text: &str) -> Host {
+        match text.parse() {
+            Ok(address) => Host::Address(address),
+            Err(_) => Host::Name(text.to_string()),
         }
     }
+
+    /// The reading of a ClientHello that names `server`, or no server.
+    fn hello_to(server: Option<&str>) -> Reading {
+        Reading::Hello {
+            host: server.map(host),
+        }
+    }
+
+    /// The reading of a request head of `length` bytes that asks for `hosts`
+    /// and that `follows` follows.
+    fn asks(hosts: &[&str], length: usize, follows: Follows) -> Reading {
+        Reading::Request(Request {
+            hosts: hosts.iter().map(|text| host(text)).collect(),
+            length,
+            follows,
+        })
+    }
+
+    /// What follows a request without a body.
+    const NEXT: Follows = Follows::Body(Body::Length(0));
 
     fn unreadable(protocol: Protocol, reason: &'static str) -> Reading {
         Reading::Unreadable { protocol, reason }
@@ -966,11 +1268,7 @@ mod tests {
     #[test]
     fn each_clients_hello_asks_for_its_server_name() {
         for (client, hello) in FIXTURES {
-            assert_eq!(
-                read(hello),
-                asks(Protocol::Tls, &["example.com"]),
-                "{client}"
-            );
+            assert_eq!(read(hello), hello_to(Some("example.com")), "{client}");
             // Read as it arrives: unfinished until its last byte.
             for cut in 0..hello.len() {
                 assert_eq!(
@@ -1013,7 +1311,7 @@ mod tests {
                 let split = records(message, size);
                 assert_eq!(
                     read(&split),
-                    asks(Protocol::Tls, &["example.com"]),
+                    hello_to(Some("example.com")),
                     "{client} in records of {size}"
                 );
             }
@@ -1069,17 +1367,14 @@ mod tests {
     fn a_hello_without_a_server_name_asks_for_none() {
         // Without extensions, as before TLS 1.2, and with some but none the
         // server name's.
-        assert_eq!(read(&hello(&hello_body(None))), asks(Protocol::Tls, &[]));
+        assert_eq!(read(&hello(&hello_body(None))), hello_to(None));
         let alpn = (16, b"\x00\x09\x08http/1.1".to_vec());
-        assert_eq!(
-            read(&hello(&hello_body(Some(&[alpn])))),
-            asks(Protocol::Tls, &[])
-        );
+        assert_eq!(read(&hello(&hello_body(Some(&[alpn])))), hello_to(None));
         // The name is lowered, and its trailing dot dropped.
         let named = (0, server_names(&[(HOST_NAME, b"WWW.Example.COM.")]));
         assert_eq!(
             read(&hello(&hello_body(Some(&[named])))),
-            asks(Protocol::Tls, &["www.example.com"])
+            hello_to(Some("www.example.com"))
         );
     }
 
@@ -1165,7 +1460,7 @@ mod tests {
             let extensions = [named.clone(), (kind, ech.clone())];
             assert_eq!(
                 read(&hello(&hello_body(Some(&extensions)))),
-                asks(Protocol::Tls, &["example.com"]),
+                hello_to(Some("example.com")),
                 "{kind:#06x}"
             );
         }
@@ -1285,14 +1580,208 @@ mod tests {
                 &["b.example"],
             ),
         ] {
-            assert_eq!(
-                read(request),
-                asks(Protocol::Http, hosts),
-                "{}",
-                request.escape_ascii()
-            );
+            let Reading::Request(read) = read(request) else {
+                panic!("{} is no request", request.escape_ascii());
+            };
+            let hosts: Vec<Host> = hosts.iter().map(|text| host(text)).collect();
+            assert_eq!(read.hosts, hosts, "{}", request.escape_ascii());
             settles_once(request);
         }
+    }
+
+    #[test]
+    fn a_request_says_what_follows_it() {
+        for (head, follows) in [
+            (&b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n"[..], NEXT),
+            (b"\r\nGET / HTTP/1.0\r\n\r\n", NEXT),
+            (b"POST / HTTP/1.1\r\n\r\n", NEXT),
+            (b"DELETE / HTTP/1.1\r\nContent-Length: 0\r\n\r\n", NEXT),
+            (
+                b"POST / HTTP/1.1\r\ncontent-length:\t12 \r\n\r\n",
+                Follows::Body(Body::Length(12)),
+            ),
+            (
+                b"PROPFIND / HTTP/1.0\r\nContent-Length: 9223372036854775807\r\n\r\n",
+                Follows::Body(Body::Length(9_223_372_036_854_775_807)),
+            ),
+            (
+                b"PUT /x HTTP/1.1\r\nExpect: 100-continue\r\nTransfer-Encoding: Chunked\r\n\r\n",
+                Follows::Body(Body::Chunked),
+            ),
+            (
+                b"CONNECT a.example:443 HTTP/1.1\r\nHost: a.example\r\n\r\n",
+                Follows::Answer(Switch::Tunnel),
+            ),
+            (
+                b"GET /chat HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: WebSocket\r\n\r\n",
+                Follows::Answer(Switch::WebSocket),
+            ),
+            (b"GET http://a.example/\r\n", Follows::Nothing),
+        ] {
+            let whole = read(head);
+            let Reading::Request(request) = &whole else {
+                panic!("{} is no request: {whole:?}", head.escape_ascii());
+            };
+            assert_eq!(request.follows, follows, "{}", head.escape_ascii());
+            assert_eq!(request.length, head.len(), "{}", head.escape_ascii());
+            // What follows the head is none of it.
+            let mut more = head.to_vec();
+            more.extend_from_slice(b"GET / HTTP/1.1\r\nHost: b.example\r\n\r\n");
+            assert_eq!(read(&more), whole, "{}", head.escape_ascii());
+            settles_once(&more);
+        }
+    }
+
+    #[test]
+    fn a_request_framed_in_two_ways_is_refused() {
+        let refused = |head: &[u8], reason| {
+            assert_eq!(
+                read(head),
+                unreadable(Protocol::Http, reason),
+                "{}",
+                head.escape_ascii()
+            );
+            settles_once(head);
+        };
+        for (headers, reason) in [
+            (
+                "Content-Length: 5\r\nTransfer-Encoding: chunked",
+                "it carries both a Content-Length and a Transfer-Encoding header",
+            ),
+            (
+                "Content-Length: 5\r\nContent-Length: 5",
+                "it carries more than one Content-Length header",
+            ),
+            (
+                "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked",
+                "its Transfer-Encoding is not chunked alone",
+            ),
+        ] {
+            refused(
+                format!("POST / HTTP/1.1\r\n{headers}\r\n\r\n").as_bytes(),
+                reason,
+            );
+        }
+        for length in [
+            "",
+            "+5",
+            "-5",
+            "5, 5",
+            "5,5",
+            "0x5",
+            "05",
+            "00",
+            "5 5",
+            "5a",
+            "\u{a0}5",
+            "9223372036854775808",
+            "18446744073709551621",
+        ] {
+            refused(
+                format!("POST / HTTP/1.1\r\nContent-Length: {length}\r\n\r\n").as_bytes(),
+                "its Content-Length is not a plain number",
+            );
+        }
+        for coding in [
+            "",
+            "identity",
+            "gzip, chunked",
+            "chunked, chunked",
+            ",chunked",
+            "xchunked",
+        ] {
+            refused(
+                format!("POST / HTTP/1.1\r\nTransfer-Encoding: {coding}\r\n\r\n").as_bytes(),
+                "its Transfer-Encoding is not chunked alone",
+            );
+        }
+        for name in ["Content_Length", "content_length", "Transfer_Encoding"] {
+            refused(
+                format!("POST / HTTP/1.1\r\n{name}: 5\r\n\r\n").as_bytes(),
+                "a header writes Content-Length or Transfer-Encoding with an underscore",
+            );
+        }
+        for version in ["1.0", "1.2"] {
+            refused(
+                format!("POST / HTTP/{version}\r\nTransfer-Encoding: chunked\r\n\r\n").as_bytes(),
+                "it sends a chunked body under a version other than HTTP/1.1",
+            );
+        }
+        // A method whose server may answer without reading the body it
+        // declares, one spelled as no server's is, and one unheard of.
+        for method in [
+            "GET", "HEAD", "DELETE", "OPTIONS", "TRACE", "CONNECT", "post", "PURGE",
+        ] {
+            for framing in ["Content-Length: 5", "Transfer-Encoding: chunked"] {
+                refused(
+                    format!("{method} a.example:80 HTTP/1.1\r\n{framing}\r\n\r\n").as_bytes(),
+                    "it declares a body under a method a server may answer without reading one",
+                );
+            }
+        }
+        for body in ["Content-Length: 5", "Transfer-Encoding: chunked"] {
+            refused(format!("POST / HTTP/1.1\n{body}\n\n").as_bytes(), FED_BODY);
+        }
+        // Each reads as another head to a server that ends a line only at a
+        // carriage return and a line feed: the second header of the first is
+        // a part of the value of its Host header there.
+        for head in [
+            &b"GET / HTTP/1.1\r\nHost:\nb.example: x\r\n\r\n"[..],
+            b"GET / HTTP/1.1\nHost: a.example\r\n\r\n",
+            b"GET / HTTP/1.1\r\nHost: a.example\n\n",
+            b"GET / HTTP/1.1\r\nHost: a.example\r\n\n",
+            b"GET / HTTP/1.1\n\r\n",
+        ] {
+            refused(
+                head,
+                "a line feed alone ends some of its lines, and not others",
+            );
+        }
+    }
+
+    #[test]
+    fn a_request_for_another_protocol_than_websocket_is_refused() {
+        const OTHER: &str = "it asks to upgrade to a protocol other than WebSocket";
+        for (head, reason) in [
+            (
+                "GET / HTTP/1.1\r\nConnection: Upgrade, HTTP2-Settings\r\nUpgrade: h2c\r\n\
+                 HTTP2-Settings: AAMAAABkAAQAAP__\r\n\r\n",
+                "it asks to upgrade to h2c, HTTP/2 without TLS, whose host is in compressed \
+                 headers the stack does not read",
+            ),
+            ("GET / HTTP/1.1\r\nUpgrade: HTTP/2.0\r\n\r\n", OTHER),
+            ("OPTIONS * HTTP/1.1\r\nUpgrade: TLS/1.0\r\n\r\n", OTHER),
+            ("GET / HTTP/1.1\r\nUpgrade: websocket, h2c\r\n\r\n", OTHER),
+            ("GET / HTTP/1.1\r\nUpgrade:\r\n\r\n", OTHER),
+            (
+                "GET / HTTP/1.1\r\nUpgrade: websocket\r\nUpgrade: h2c\r\n\r\n",
+                "it carries more than one Upgrade header",
+            ),
+            (
+                "POST / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n",
+                "it asks to upgrade to WebSocket with a method other than GET",
+            ),
+            (
+                "CONNECT a.example:80 HTTP/1.1\r\nUpgrade: websocket\r\n\r\n",
+                "it asks to upgrade to WebSocket with a method other than GET",
+            ),
+        ] {
+            assert_eq!(
+                read(head.as_bytes()),
+                unreadable(Protocol::Http, reason),
+                "{head:?}"
+            );
+            settles_once(head.as_bytes());
+        }
+    }
+
+    #[test]
+    fn a_later_request_is_read_as_one_and_as_nothing_else() {
+        let head = b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n";
+        assert_eq!(read_request(head), read(head));
+        let (_, hello) = FIXTURES[1];
+        assert_eq!(read_request(hello), Reading::Other);
+        assert_eq!(read_request(&[]), Reading::Incomplete);
     }
 
     #[test]
@@ -1358,10 +1847,7 @@ mod tests {
         long.resize(MAX_HEAD, b'a');
         assert_eq!(
             read(&long),
-            unreadable(
-                Protocol::Http,
-                "it is not whole within the stream's first 16 KiB"
-            )
+            unreadable(Protocol::Http, "it is not whole within 16 KiB")
         );
         assert_eq!(read(&long[..MAX_HEAD - 1]), Reading::Incomplete);
     }
@@ -1505,7 +1991,7 @@ mod tests {
         let method = vec![b'A'; 64];
         let mut request = method.clone();
         request.extend_from_slice(b" / HTTP/1.1\r\nHost: evil.example\r\n\r\n");
-        assert_eq!(read(&request), asks(Protocol::Http, &["evil.example"]));
+        assert_eq!(read(&request), asks(&["evil.example"], request.len(), NEXT));
         // Until the bytes say, they may yet begin a request.
         for bytes in [
             &b""[..],
@@ -1555,7 +2041,15 @@ mod tests {
                 }
                 crlf.push(byte);
             }
-            assert_eq!(read(request), read(&crlf), "{}", request.escape_ascii());
+            match (read(request), read(&crlf)) {
+                (Reading::Request(fed), Reading::Request(returned)) => assert_eq!(
+                    (fed.hosts, fed.follows),
+                    (returned.hosts, returned.follows),
+                    "{}",
+                    request.escape_ascii()
+                ),
+                (fed, returned) => assert_eq!(fed, returned, "{}", request.escape_ascii()),
+            }
         }
     }
 

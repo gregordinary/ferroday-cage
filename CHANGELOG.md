@@ -273,6 +273,20 @@ consumer upgrading can skip it.
   A line some server reads as a request line is refused, and bytes that open
   with a word and a space are held until a line ends. Git's own protocol, which
   opens so and sends a NUL and no line feed, is recognized and carried at once.
+- **Breaking.** Under name rules the network stack reads every request of a
+  plain HTTP/1 connection it holds, and not only the first. A guest could name
+  any other site at the same address in a second request, or in an HTTP/2
+  connection it upgraded the first one to with `Upgrade: h2c`. Each request's
+  head is now held, read and decided as the first is, and a later one the rules
+  refuse resets the flow. Bodies are carried as they come. The stack also
+  refuses a request whose end two servers could find in different places, a
+  head that ends some of its lines in a line feed alone, a body under a method
+  such as `GET` or `DELETE`, bytes behind a request that begin none, and a
+  request to upgrade to any protocol but WebSocket. What
+  follows a `CONNECT` or a WebSocket upgrade waits on the server's answer. A
+  client that offers `h2c` by default, as Java's `HttpClient` does, needs to be
+  set to HTTP/1.1. A refusal's text says what the flow asks for rather than
+  what its first bytes do.
 
 ### Added
 

@@ -53,8 +53,9 @@
 //! see [`NetStackBuilder::nameserver`]. The destination rules decide each
 //! question before it is relayed, and the addresses each answer gives are what
 //! a name rule admits a flow by. Under name rules the stack also reads the
-//! server a TCP flow's first bytes ask for, a TLS server name or an HTTP host,
-//! and holds it to the rules before it forwards anything the guest sent.
+//! server a TCP flow asks for, a TLS server name or the host of each HTTP
+//! request on it, and holds it to the rules before it forwards the ClientHello
+//! or the request.
 //!
 //! Only TCP and UDP are forwarded, and only from the guest's own address: a
 //! segment or datagram from any other source is dropped, since nothing sent
@@ -119,7 +120,14 @@ pub(crate) mod fuzzing {
     pub fn http_head(bytes: &[u8]) {
         super::server_name::exercise_http_head(bytes);
     }
+
+    /// Reads `input` as the stack reads both sides of a held TCP flow, the
+    /// guest's requests and the host's answers to those that ask to leave HTTP.
+    pub fn held_stream(input: &[u8]) {
+        super::held_stream::exercise(input);
+    }
 }
+mod held_stream;
 mod nameserver;
 mod own;
 mod pins;
@@ -932,7 +940,7 @@ impl NetStackBuilder {
     /// as the rest of it is, and the guest resolves through whatever its
     /// `resolv.conf` names that the stack forwards to. An allow name rule then
     /// has no addresses to admit, so [`build`](Self::build) refuses one. A deny
-    /// name rule still refuses the server a TCP flow's first bytes ask for; see
+    /// name rule still refuses the server a TCP flow asks for; see
     /// [`deny`](Self::deny).
     pub fn nameserver(mut self, enabled: bool) -> Self {
         self.nameserver = enabled;
@@ -991,6 +999,15 @@ impl NetStackBuilder {
     /// stand, and so is a ClientHello or a request naming no server. A
     /// ClientHello carrying Encrypted Client Hello is refused, a browser's
     /// GREASE one included, since its server reads a name the stack cannot.
+    ///
+    /// Each later request on an HTTP/1 connection is read and held to the rules
+    /// as the first is, and one refused resets the flow. So does a request
+    /// whose end two servers could find in different places, bytes behind a
+    /// request that begin none, and a request to upgrade to a protocol other
+    /// than WebSocket, HTTP/2 (`h2c`) among them. What follows a `CONNECT`, or a
+    /// request to upgrade to WebSocket, waits on the server's answer, and is
+    /// carried as it stands where the server grants it.
+    ///
     /// Inside TLS the stack sees nothing after the first ClientHello, a second
     /// after a HelloRetryRequest and the HTTP host included, so a client that
     /// names an admitted server and asks it for another site reaches that site
@@ -1042,12 +1059,12 @@ impl NetStackBuilder {
     /// a name it matches with NXDOMAIN. With ports or without, it refuses a
     /// flow on its ports to an address the nameserver resolved such a name to,
     /// over either transport unless `tcp:` qualifies it, and a TCP flow on its
-    /// ports whose first bytes ask for such a name as their server, as
-    /// [`allow`](Self::allow) describes. Under deny rules alone a flow to an
-    /// address the guest learned other than through the nameserver is carried,
-    /// so a name deny holds only where the guest resolves through the stack or
-    /// names the server in its first bytes. It holds there with the nameserver
-    /// turned off too.
+    /// ports that asks for such a name as its server, in a ClientHello or in any
+    /// of its HTTP requests, as [`allow`](Self::allow) describes. Under deny
+    /// rules alone a flow to an address the guest learned other than through the
+    /// nameserver is carried, so a name deny holds only where the guest resolves
+    /// through the stack or names the server on the flow. It holds there with
+    /// the nameserver turned off too.
     ///
     /// What the rules decide, and what they leave to grants of their own, is
     /// as [`allow`](Self::allow) describes.
@@ -1850,8 +1867,8 @@ mod tests {
         }
         // A name rule the nameserver resolves for builds, a deny over every
         // name among them, and a deny name rule builds without the
-        // nameserver, since the server a flow's first bytes ask for gives it
-        // names to match.
+        // nameserver, since the server a flow asks for gives it names to
+        // match.
         for builder in [
             NetStack::builder().allow(rule("example.com")),
             NetStack::builder()

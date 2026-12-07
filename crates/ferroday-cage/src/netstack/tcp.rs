@@ -25,13 +25,20 @@
 //! not established both sides within [`ESTABLISH_DEADLINE`] is aborted, which
 //! bounds what a connection flood can pin.
 //!
-//! Under name rules a flow may be held at its first bytes ([`Hold`]): nothing
-//! the guest sends is forwarded until the server those bytes ask for, a TLS
-//! server name or an HTTP host, has been read and held to the rules, while the
-//! host connect proceeds and whatever the host sends reaches the guest. A flow
-//! refused there answers the guest in its own protocol, resets the host side,
-//! takes nothing more from the guest, and closes; see
-//! [`TcpFlow::read_first_bytes`].
+//! Under name rules a flow may be held ([`Hold`]): nothing the guest sends is
+//! forwarded until the server it asks for, a TLS server name or an HTTP host,
+//! has been read and held to the rules, while the host connect proceeds and
+//! whatever the host sends reaches the guest. A flow whose first bytes are a
+//! ClientHello, or neither, is released once they are admitted. One whose first
+//! bytes are an HTTP/1 request stays held for as long as it lasts, since each
+//! request behind it asks for a server again: the bytes of a request's body are
+//! forwarded as they come, and each later head waits to be read and decided
+//! ([`HeldStream`]). A flow refused at its first bytes answers the guest in
+//! its own protocol, resets the host side, takes nothing more from the guest,
+//! and closes. One refused at a later request is reset on both sides, since the
+//! host may still be answering the requests before it, and an answer of the
+//! stack's own would land in the middle of the host's. See
+//! [`TcpFlow::read_held`].
 //!
 //! An established flow whose guest stops reading fills the transmit buffer, so
 //! no forwarding is possible until the guest reads again. Such a flow stays
@@ -74,10 +81,11 @@ use smoltcp::iface::SocketHandle;
 use smoltcp::socket::tcp;
 use smoltcp::wire::IpEndpoint;
 
+use super::held_stream::{HeldStream, Standing};
 use super::policy::{Hold, Policy};
 use super::pump::Refused;
 use super::report::FlowRefusal;
-use super::server_name::{self, Protocol, Reading};
+use super::server_name::{self, Protocol};
 use crate::mechanism::netns::socket_for;
 
 /// The most TCP connections of the guest's own opening served at once. A
@@ -111,17 +119,17 @@ pub(super) const BUFFER_SIZE: usize = 64 * 1024;
 /// aborted.
 pub(super) const ESTABLISH_DEADLINE: Duration = Duration::from_secs(30);
 
-/// How long a guest has to finish first bytes it has begun, where the
-/// destination rules hold them: a TLS ClientHello or an HTTP request head. A
-/// flow still unfinished then is reset, and refused as
+/// How long a guest has to finish what it has begun of a TLS ClientHello, of an
+/// HTTP request head, or of a line of a request's framing, where the destination
+/// rules hold it. A flow still unfinished then is reset, and refused as
 /// [`FlowRefusal::ServerNameUnfinished`].
 ///
-/// The clock starts at the guest's first byte, not at the connection: a client
-/// that connects and waits for the server to speak first sends nothing and is
-/// held to nothing. Ten seconds is far past what a client takes to write a
-/// ClientHello or a request head it has begun, and short beside the
-/// [`ESTABLISH_DEADLINE`] a flow that never finishes would otherwise hold its
-/// slot for.
+/// The clock starts at the first byte of what is unfinished, not at the
+/// connection: a client that connects and waits for the server to speak first
+/// sends nothing and is held to nothing, and so is one that waits between two
+/// requests. Ten seconds is far past what a client takes to write a ClientHello
+/// or a request head it has begun, and short beside the [`ESTABLISH_DEADLINE`]
+/// a flow that never finishes would otherwise hold its slot for.
 pub(super) const FIRST_BYTES_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Written out as ten seconds in the documentation above, in
@@ -268,29 +276,60 @@ pub(super) struct TcpFlow {
     /// The flow arrived through a published port, which decides the budget
     /// it counts against: [`MAX_PUBLISHED_FLOWS`] rather than [`MAX_FLOWS`].
     pub(super) published: bool,
-    /// What holds the guest's first bytes, where the destination rules hold
-    /// them; `None` once they are read and admitted, and for a flow the rules
-    /// do not hold. Nothing the guest sends is forwarded while it is held.
+    /// What holds what the guest sends, where the destination rules hold it;
+    /// `None` once the stream is released to be carried as it stands, and for a
+    /// flow the rules do not hold. What the guest sends is forwarded only as it
+    /// is cleared while it is held.
     held: Option<Held>,
     /// When the flow was refused at its first bytes. From then it takes
     /// nothing more from the guest, and ends once the guest closes its side.
     refused_at: Option<Instant>,
-    /// A refusal of the flow's first bytes the pump has yet to report.
+    /// A refusal of the flow's bytes the pump has yet to report.
     pub(super) refusal: Option<Refused>,
 }
 
-/// What holds a flow's first bytes.
+/// What holds a flow's bytes.
 struct Held {
     /// What the destination rules hold them to.
     hold: Hold,
     /// The name the flow's reports name its destination by.
     name: Option<Arc<str>>,
-    /// When the guest sent its first byte, which starts the
-    /// [`FIRST_BYTES_DEADLINE`].
+    /// The guest's stream, read past the bytes that are cleared.
+    stream: HeldStream,
+    /// How many bytes at the front of the receive buffer are cleared, and wait
+    /// for the host to take them.
+    cleared: usize,
+    /// When the guest began what it has not finished, behind the cleared bytes,
+    /// which starts the [`FIRST_BYTES_DEADLINE`].
     began: Option<Instant>,
-    /// How many bytes the receive buffer held at the last read, so a pass
-    /// that brought nothing new reads nothing again.
-    read: usize,
+    /// How many bytes the receive buffer held at the last read, less what has
+    /// been forwarded since, so a pass that brought nothing new reads nothing
+    /// again; `None` where the last read left some of them to read once what is
+    /// cleared ahead of them is forwarded, and where the host has since
+    /// answered what they waited on.
+    read: Option<usize>,
+}
+
+impl Held {
+    /// Whether the bytes left in `socket`'s receive buffer wait on the guest's
+    /// next ones, or on the host's answer, rather than on the host to take
+    /// them.
+    fn waits(&self, socket: &tcp::Socket) -> bool {
+        self.cleared == 0 && self.read == Some(socket.recv_queue())
+    }
+
+    /// Reads `bytes`, the next from the host as they pass to the guest, and an
+    /// end of the host's stream where there are none, for an answer bytes of
+    /// the guest's wait on. Those bytes are read again where it has come.
+    fn observe(&mut self, bytes: &[u8]) {
+        let answered = match bytes {
+            [] => self.stream.host_ended(),
+            bytes => self.stream.observe(bytes),
+        };
+        if answered {
+            self.read = None;
+        }
+    }
 }
 
 impl TcpFlow {
@@ -375,114 +414,115 @@ impl TcpFlow {
         }
     }
 
-    /// Whether the flow's first bytes are held.
+    /// Whether what the guest sends on the flow is held.
     #[cfg(test)]
     pub(super) fn is_held(&self) -> bool {
         self.held.is_some()
     }
 
-    /// Holds the flow's first bytes to `hold`. `name` is the name the flow's
-    /// reports name its destination by.
+    /// Holds what the guest sends on the flow to `hold`. `name` is the name the
+    /// flow's reports name its destination by.
     pub(super) fn hold(&mut self, hold: Hold, name: Option<Arc<str>>) {
         self.held = Some(Held {
             hold,
             name,
+            stream: HeldStream::new(),
+            cleared: 0,
             began: None,
-            read: 0,
+            read: None,
         });
     }
 
-    /// Reads the guest's first bytes on a held flow, as far as they have
-    /// arrived, and settles the hold where they are enough to. Returns whether
-    /// it settled.
+    /// Reads what the guest has sent on a held flow past the bytes already
+    /// cleared, as far as it has arrived: clears what may be forwarded, and
+    /// settles the hold where the stream is released or refused. Returns whether
+    /// it cleared any or settled it.
     ///
-    /// Bytes that ask for a server the rules admit, or for none, or that are
-    /// neither TLS nor HTTP, release the hold, and the flow forwards them on.
-    /// Bytes that ask for a server the rules refuse, or that the stack does not
-    /// read, are answered in their own protocol, a TLS alert or an HTTP
-    /// response, by [`refuse_first_bytes`](Self::refuse_first_bytes). A guest
-    /// that ends its side of the flow with its bytes unfinished is reset.
+    /// First bytes that ask for a server the rules refuse, or that the stack
+    /// does not read, are answered in their own protocol, a TLS alert or an HTTP
+    /// response, by [`refuse`](Self::refuse), and a later request is refused by
+    /// a reset of both sides. So is a guest that ends its side of the flow with
+    /// a ClientHello, a head, or a line of its framing unfinished.
     ///
     /// The bytes are read where they wait, in the receive buffer of the flow's
-    /// own socket. Nothing has been taken from it, and smoltcp fills a ring
-    /// from its start, so the stream's first bytes lie contiguous there up to
-    /// the buffer's size, past [`MAX_HEAD`](server_name::MAX_HEAD). A ring that
-    /// held them in two pieces regardless would read as unfinished, and hold
-    /// the flow to its deadline, never read as other bytes than the guest sent.
-    pub(super) fn read_first_bytes(
-        &mut self,
-        socket: &mut tcp::Socket,
-        policy: &Policy,
-        now: Instant,
-    ) -> bool {
+    /// own socket, so the window the guest sees is what the host has taken, as
+    /// it is on any flow. The buffer is a ring, and what it holds may lie in two
+    /// pieces. The first is read, and the second once the first has been
+    /// forwarded and the ring has come round to it. Only bytes that begin
+    /// something unfinished at the first piece's end need both: they are never
+    /// more than [`MAX_HEAD`](server_name::MAX_HEAD), and are copied out to be
+    /// read once nothing cleared is left ahead of them.
+    fn read_held(&mut self, socket: &mut tcp::Socket, policy: &Policy, now: Instant) -> bool {
         let Some(held) = &mut self.held else {
             return false;
         };
-        if self.dead {
-            return false;
-        }
         let queued = socket.recv_queue();
         let finished = guest_finished(socket);
-        if queued == 0 {
-            // A guest that has sent nothing is held to no deadline, and one
-            // that has ended its side without sending has nothing to read.
-            if finished {
-                self.held = None;
-            }
-            return finished;
-        }
-        held.began.get_or_insert(now);
-        if queued == held.read && !finished {
+        // A guest that has sent nothing new has nothing to read, and one that
+        // has sent nothing at all is held to no deadline.
+        if queued == 0 || (held.read == Some(queued) && !finished) {
             return false;
         }
-        held.read = queued;
-        let reading = match socket.peek(server_name::MAX_HEAD) {
-            Ok(bytes) => server_name::read(bytes),
-            Err(_) => return false,
+        let (hold, destination) = (held.hold, self.destination);
+        let decide = |hosts: &[_]| {
+            policy.decide_servers(hold, destination.addr.into(), destination.port, hosts)
         };
-        let (protocol, refusal) = match reading {
-            Reading::Incomplete if finished => (None, FlowRefusal::ServerNameUnfinished),
-            Reading::Incomplete => return false,
-            Reading::Other => {
+        let Ok(piece) = socket.peek(queued) else {
+            return false;
+        };
+        let mut whole = piece.len() == queued;
+        let unread = piece.get(held.cleared..).unwrap_or_default();
+        let (mut cleared, mut standing) = held.stream.read(unread, decide);
+        if !whole && held.cleared + cleared == 0 && standing == Standing::Unfinished {
+            let mut joined = vec![0; queued.min(server_name::MAX_HEAD)];
+            let length = socket.peek_slice(&mut joined).unwrap_or_default();
+            whole = length == queued;
+            (cleared, standing) = held.stream.read(&joined[..length], decide);
+        }
+        held.cleared += cleared;
+        // With nothing cleared the bytes wait on something else than the host
+        // to take them, however they lie.
+        held.read = (whole || held.cleared == 0).then_some(queued);
+        let unfinished = whole && standing == Standing::Unfinished;
+        if cleared > 0 || !unfinished {
+            held.began = None;
+        }
+        match standing {
+            Standing::Released => {
                 self.held = None;
-                return true;
+                true
             }
-            Reading::Asks { protocol, hosts } => {
-                let destination = self.destination;
-                match policy.decide_servers(
-                    held.hold,
-                    destination.addr.into(),
-                    destination.port,
-                    &hosts,
-                ) {
-                    Ok(()) => {
-                        self.held = None;
-                        return true;
-                    }
-                    Err(refusal) => (Some(protocol), refusal),
+            Standing::Refused { answer, refusal } => {
+                self.refuse(socket, answer, refusal, now);
+                true
+            }
+            _ if unfinished && finished => {
+                self.refuse(socket, None, FlowRefusal::ServerNameUnfinished, now);
+                true
+            }
+            _ => {
+                if unfinished {
+                    held.began.get_or_insert(now);
                 }
+                cleared > 0
             }
-            Reading::Unreadable { protocol, reason } => {
-                (Some(protocol), FlowRefusal::ServerNameUnreadable { reason })
-            }
-        };
-        self.refuse_first_bytes(socket, protocol, refusal, now);
-        true
+        }
     }
 
-    /// Refuses a held flow at its first bytes, for `refusal`, and records the
-    /// refusal for the pump to report.
+    /// Refuses a held flow, for `refusal`, and records the refusal for the pump
+    /// to report.
     ///
-    /// The host side has taken nothing of the guest's, and is reset. Where the
-    /// bytes began `protocol`, the guest is answered in it
-    /// ([`server_name::answer`]) and the guest's side is closed after the
-    /// answer: a refusal the client reads as the server's, where a reset alone
-    /// would read as a broken server. Bytes left unfinished have no answer in
-    /// their protocol, and the guest's side is reset.
-    fn refuse_first_bytes(
+    /// Where `answer` names the protocol the stream's first bytes begin, the
+    /// host side has taken nothing of the guest's and is reset. The guest is
+    /// answered in that protocol ([`server_name::answer`]) and its side is
+    /// closed after the answer: a refusal the client reads as the server's,
+    /// where a reset alone would read as a broken server. Bytes left unfinished
+    /// have no answer in their protocol, and the answers to the requests before
+    /// a later one may still be on their way, so both sides are reset there.
+    fn refuse(
         &mut self,
         socket: &mut tcp::Socket,
-        protocol: Option<Protocol>,
+        answer: Option<Protocol>,
         refusal: FlowRefusal,
         now: Instant,
     ) {
@@ -490,7 +530,7 @@ impl TcpFlow {
         if let Some(host) = self.host.take() {
             reset_on_close(&host);
         }
-        match protocol {
+        match answer {
             Some(protocol) => {
                 // The answer is a few hundred bytes at most. Only a host that
                 // spoke first and filled the transmit buffer leaves it too
@@ -548,9 +588,9 @@ impl TcpFlow {
 
     /// When this flow's nearest deadline falls due, if it has one: the
     /// [`ANSWER_DEADLINE`] of a flow refused at its first bytes, and otherwise
-    /// the nearer of the [`FIRST_BYTES_DEADLINE`] of first bytes begun and held,
-    /// and the establish deadline before both sides are up or the drain
-    /// deadline of a stall after.
+    /// the nearer of the [`FIRST_BYTES_DEADLINE`] of bytes begun and held, and
+    /// the establish deadline before both sides are up or the drain deadline of
+    /// a stall after.
     fn due(&self, socket: &tcp::Socket) -> Option<Instant> {
         if let Some(refused_at) = self.refused_at {
             return Some(refused_at + ANSWER_DEADLINE);
@@ -559,16 +599,16 @@ impl TcpFlow {
             true => self.stalled_since.map(|since| since + DRAIN_DEADLINE),
             false => Some(self.deadline),
         };
-        match (flow, self.first_bytes_due()) {
-            (Some(flow), Some(first_bytes)) => Some(flow.min(first_bytes)),
-            (flow, first_bytes) => flow.or(first_bytes),
+        match (flow, self.unfinished_due()) {
+            (Some(flow), Some(unfinished)) => Some(flow.min(unfinished)),
+            (flow, unfinished) => flow.or(unfinished),
         }
     }
 
-    /// When the first bytes the guest has begun on a held flow fall due, at
-    /// the [`FIRST_BYTES_DEADLINE`]; `None` where it has begun none, and where
-    /// nothing holds them.
-    fn first_bytes_due(&self) -> Option<Instant> {
+    /// When what the guest has begun on a held flow and not finished falls due,
+    /// at the [`FIRST_BYTES_DEADLINE`]; `None` where it has begun nothing, and
+    /// where nothing holds it.
+    fn unfinished_due(&self) -> Option<Instant> {
         self.held
             .as_ref()
             .and_then(|held| held.began)
@@ -589,10 +629,11 @@ impl TcpFlow {
         if !self.host_eof && socket.can_send() {
             interest |= PollFlags::IN;
         }
-        if !self.host_shutdown && socket.can_recv() && self.held.is_none() {
+        let waits = self.held.as_ref().is_some_and(|held| held.waits(socket));
+        if !self.host_shutdown && socket.can_recv() && !waits {
             // Guest bytes are waiting because an earlier host send did not
             // take them; wake when the host can. Bytes held for reading wait
-            // on the guest's next ones instead.
+            // on the guest's next ones, or on the host's answer, instead.
             interest |= PollFlags::OUT;
         }
         // Watch for the host closing or resetting even when the guest has
@@ -612,23 +653,35 @@ impl TcpFlow {
         interest
     }
 
-    /// Moves the flow forward: connect completion, both copy directions,
-    /// and shutdown propagation. Returns whether anything moved.
-    pub(super) fn service(&mut self, socket: &mut tcp::Socket, now: Instant) -> bool {
+    /// Moves the flow forward: the reading of held bytes, connect completion,
+    /// both copy directions, and shutdown propagation. Returns whether anything
+    /// moved.
+    ///
+    /// Held bytes are read whether or not the host connect has concluded, so a
+    /// refusal does not wait on a host that is slow to answer.
+    pub(super) fn service(
+        &mut self,
+        socket: &mut tcp::Socket,
+        policy: &Policy,
+        now: Instant,
+    ) -> bool {
         if self.dead {
             return false;
         }
         if self.refused_at.is_some() {
             return self.wind_down(socket);
         }
-        let mut progress = false;
+        let mut progress = self.read_held(socket, policy, now);
+        if self.dead || self.refused_at.is_some() {
+            return true;
+        }
 
         if !self.connected {
             if !self
                 .events
                 .intersects(PollFlags::OUT | PollFlags::ERR | PollFlags::HUP)
             {
-                return self.end_if_abandoned(socket);
+                return progress | self.end_if_abandoned(socket);
             }
             // Writability on a connecting socket means the connect
             // concluded; SO_ERROR says how. The host descriptor is always
@@ -675,8 +728,8 @@ impl TcpFlow {
         // Taken before the copy toward the guest refills the buffer that a
         // guest's acknowledgement has drained.
         let acknowledged = socket.send_queue() < self.unacknowledged;
-        progress |= self.guest_to_host(socket);
-        if self.dead {
+        progress |= self.guest_to_host(socket, policy, now);
+        if self.dead || self.refused_at.is_some() {
             return true;
         }
         progress |= self.host_to_guest(socket);
@@ -807,13 +860,13 @@ impl TcpFlow {
     /// deadlines [`due`](Self::due) names. Returns whether it did, since the
     /// guest's reset then waits on the socket's next dispatch.
     ///
-    /// First bytes begun and unfinished at their deadline are refused as
+    /// Held bytes begun and unfinished at their deadline are refused as
     /// [`FlowRefusal::ServerNameUnfinished`], recorded for the pump to report.
     pub(super) fn enforce_deadline(&mut self, socket: &mut tcp::Socket, now: Instant) -> bool {
         if self.dead || self.due(socket).is_none_or(|due| now < due) {
             return false;
         }
-        if self.first_bytes_due().is_some_and(|due| now >= due) {
+        if self.unfinished_due().is_some_and(|due| now >= due) {
             let name = self.held.take().and_then(|held| held.name);
             self.refusal = Some(Refused {
                 refusal: FlowRefusal::ServerNameUnfinished,
@@ -886,19 +939,29 @@ impl TcpFlow {
     /// smoltcp's own timeout, the stream ended without a FIN and may be
     /// truncated, and the flow's end resets the host side instead; see the
     /// [`Drop`] implementation.
-    fn guest_to_host(&mut self, socket: &mut tcp::Socket) -> bool {
-        // Held bytes wait to be read where they are.
-        if self.held.is_some() {
-            return false;
-        }
-        // The descriptor is released only after both half-closes, at which
-        // point `host_shutdown` is already set and this does nothing.
-        let Some(host) = self.host.as_ref() else {
-            return false;
-        };
+    ///
+    /// On a held flow only the bytes that are cleared are copied. What follows
+    /// them waits where it is to be read, the end of stream behind it too.
+    fn guest_to_host(&mut self, socket: &mut tcp::Socket, policy: &Policy, now: Instant) -> bool {
         let mut progress = false;
         while !self.host_shutdown {
+            progress |= self.read_held(socket, policy, now);
+            if self.dead || self.refused_at.is_some() {
+                return true;
+            }
+            let cleared = match &self.held {
+                Some(held) if held.cleared == 0 && socket.can_recv() => break,
+                // The end of the guest's stream, with nothing ahead of it.
+                Some(held) => held.cleared,
+                None => usize::MAX,
+            };
+            // The descriptor is released only after both half-closes, at which
+            // point `host_shutdown` is already set and this does nothing.
+            let Some(host) = self.host.as_ref() else {
+                break;
+            };
             let outcome = socket.recv(|buf| {
+                let buf = &buf[..buf.len().min(cleared)];
                 // Nothing queued while the guest's stream is open.
                 if buf.is_empty() {
                     return (0, Copy::Blocked);
@@ -911,7 +974,13 @@ impl TcpFlow {
             });
             match outcome {
                 Ok(Copy::Moved(0)) | Ok(Copy::Blocked) => break,
-                Ok(Copy::Moved(_)) => progress = true,
+                Ok(Copy::Moved(sent)) => {
+                    progress = true;
+                    if let Some(held) = &mut self.held {
+                        held.cleared -= sent;
+                        held.read = held.read.map(|read| read - sent);
+                    }
+                }
                 Ok(Copy::Failed) => {
                     // The host side is gone; reset the guest.
                     socket.abort();
@@ -950,10 +1019,22 @@ impl TcpFlow {
             && socket.can_send()
             && (self.host_hangup || self.events.contains(PollFlags::IN))
         {
+            let mut held = self.held.as_mut();
+            let mut observe = |bytes: &[u8]| {
+                if let Some(held) = &mut held {
+                    held.observe(bytes);
+                }
+            };
             let outcome = socket.send(|buf| {
                 match rustix::net::recv(host, &mut buf[..], RecvFlags::empty()) {
-                    Ok((0, _)) => (0, Copy::Finished),
-                    Ok((read, _)) => (read, Copy::Moved(read)),
+                    Ok((0, _)) => {
+                        observe(&[]);
+                        (0, Copy::Finished)
+                    }
+                    Ok((read, _)) => {
+                        observe(&buf[..read]);
+                        (read, Copy::Moved(read))
+                    }
                     Err(Errno::AGAIN | Errno::INTR) => (0, Copy::Blocked),
                     Err(_) => (0, Copy::Failed),
                 }
@@ -1175,7 +1256,10 @@ mod tests {
         let (mut flow, peer) = connected_flow(handle);
         let socket = sockets.get_mut::<tcp::Socket>(handle);
 
-        assert!(flow.service(socket, Instant::now()), "the end is progress");
+        assert!(
+            flow.service(socket, &Policy::default(), Instant::now()),
+            "the end is progress"
+        );
         assert!(!flow.host_shutdown, "no end of stream was passed on");
         assert!(!peer_at_eof(&peer), "the host peer sees no end of stream");
         // A closed guest socket ends the flow; the pump reaps it next pass.
@@ -1193,7 +1277,7 @@ mod tests {
         let (mut flow, peer) = connected_flow(handle);
         let socket = sockets.get_mut::<tcp::Socket>(handle);
 
-        flow.service(socket, Instant::now());
+        flow.service(socket, &Policy::default(), Instant::now());
         assert!(!flow.host_shutdown, "the guest has yet to say anything");
         assert!(!peer_at_eof(&peer), "the host peer sees no end of stream");
         assert!(!flow.dead);
@@ -1212,7 +1296,7 @@ mod tests {
         flow.events = PollFlags::RDHUP;
         let now = Instant::now();
 
-        flow.service(socket, now);
+        flow.service(socket, &Policy::default(), now);
         assert!(!flow.dead, "a hangup alone destroys nothing");
         assert!(flow.host_hangup, "the hangup is remembered");
         assert_eq!(flow.stalled_since, Some(now), "the stall clock is running");
@@ -1232,7 +1316,7 @@ mod tests {
         let socket = sockets.get_mut::<tcp::Socket>(handle);
         flow.events = PollFlags::ERR;
 
-        assert!(flow.service(socket, Instant::now()));
+        assert!(flow.service(socket, &Policy::default(), Instant::now()));
         assert!(flow.dead, "a failed host side is not worth draining");
     }
 

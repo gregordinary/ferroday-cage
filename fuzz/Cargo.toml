@@ -38,6 +38,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "held_stream"
+path = "fuzz_targets/held_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "gentoo_dependencies"
 path = "fuzz_targets/gentoo_dependencies.rs"
 test = false
