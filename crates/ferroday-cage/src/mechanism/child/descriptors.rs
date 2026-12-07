@@ -43,7 +43,7 @@ use super::Context;
 ///
 /// Post-fork safe: raw syscalls only.
 ///
-/// [`supervisor_hygiene`]: crate::mechanism::child::supervisor_hygiene
+/// [`supervisor_hygiene`]: crate::mechanism::child::supervisor::supervisor_hygiene
 /// [`wire_stdio`]: crate::mechanism::child::wire_stdio
 pub(super) fn hold_closed_streams(null: BorrowedFd<'_>) -> Result<(), Errno> {
     loop {
