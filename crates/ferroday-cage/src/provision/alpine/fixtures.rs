@@ -1,9 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use super::Alpine;
+use super::builder::AlpineBuilder;
 use super::keyring::KeySet;
 use super::repository::Repository;
-use super::{Alpine, AlpineBuilder};
 use crate::provision::fetch::fixture::Canned;
 use crate::scratch::Scratch;
 

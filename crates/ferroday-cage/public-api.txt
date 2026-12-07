@@ -245,10 +245,11 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::provision::alpine::
 pub struct ferroday_cage::provision::alpine::Alpine
 impl ferroday_cage::provision::alpine::Alpine
 pub fn ferroday_cage::provision::alpine::Alpine::available(&mut self) -> core::result::Result<ferroday_cage::provision::Available, ferroday_cage::provision::alpine::AlpineError>
-pub fn ferroday_cage::provision::alpine::Alpine::builder(impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::alpine::AlpineBuilder
 pub fn ferroday_cage::provision::alpine::Alpine::resolve(&mut self) -> core::result::Result<ferroday_cage::provision::alpine::Plan, ferroday_cage::provision::alpine::AlpineError>
 pub fn ferroday_cage::provision::alpine::Alpine::resolve_layer(&mut self) -> core::result::Result<ferroday_cage::provision::alpine::Plan, ferroday_cage::provision::alpine::AlpineError>
 pub fn ferroday_cage::provision::alpine::Alpine::stage_layer(&mut self, impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::BuildLayer, ferroday_cage::provision::ProvisionError>
+impl ferroday_cage::provision::alpine::Alpine
+pub fn ferroday_cage::provision::alpine::Alpine::builder(impl core::convert::Into<alloc::string::String>) -> ferroday_cage::provision::alpine::AlpineBuilder
 impl ferroday_cage::provision::alpine::Alpine
 pub fn ferroday_cage::provision::alpine::Alpine::observe<'o>(&'o mut self, &'o mut dyn ferroday_cage::provision::alpine::AlpineObserver) -> ferroday_cage::provision::alpine::Observed<'o>
 impl core::fmt::Debug for ferroday_cage::provision::alpine::Alpine

@@ -63,11 +63,10 @@ pub(super) struct IndexSlot<'a> {
 /// The slots are the walk [`Alpine::read_indexes`] makes — every repository, and
 /// within it every component it publishes — so slot *i* of a plan is the one
 /// described at *i* here. The correspondence is positional, which is what
-/// [`validate_plan`] holds a caller-supplied plan to and what lets a package
+/// `validate_plan` holds a caller-supplied plan to and what lets a package
 /// reach the mirror list it is fetched over.
 ///
 /// [`Alpine::read_indexes`]: crate::provision::alpine::Alpine::read_indexes
-/// [`validate_plan`]: crate::provision::alpine::validate_plan
 pub(super) fn index_slots<'a>(
     repositories: &'a [Repository],
     architecture: &str,

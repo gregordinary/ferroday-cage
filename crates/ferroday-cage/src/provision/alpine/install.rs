@@ -34,10 +34,8 @@ const APK_CACHE: &str = ".fcage-apks";
 /// executes nothing, so such a run reaches none of this.
 ///
 /// A caller-supplied plan is not checked here: it is checked by
-/// [`validate_plan`] at `build()`, where the configuration is frozen and where
+/// `validate_plan` at `build()`, where the configuration is frozen and where
 /// the refusal reaches a caller who never provisions at all.
-///
-/// [`validate_plan`]: crate::provision::alpine::validate_plan
 pub(super) fn preflight(alpine: &Alpine) -> Result<(), AlpineError> {
     if alpine.extract_only {
         return Ok(());
