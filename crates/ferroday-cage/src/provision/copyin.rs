@@ -1754,10 +1754,11 @@ mod tests {
             outside: 100_000,
             count: 65_536,
         }];
-        let ids = Translation {
-            uid: extent.clone(),
-            gid: extent,
-        };
+        let map = crate::ResolvedMap::new(extent.clone(), extent);
+        let ids = Translation::of(&crate::mechanism::ChildMap::Delegated {
+            mapper: &crate::DirectMapper::new(),
+            map: &map,
+        });
         const NONE: u32 = ferroday_cage_testkit::xattr::NO_ID;
         let masked = |named: u32| {
             ferroday_cage_testkit::xattr::acl(&[
