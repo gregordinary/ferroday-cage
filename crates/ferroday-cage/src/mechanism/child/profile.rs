@@ -14,11 +14,11 @@ use std::cell::Cell;
 use std::ffi::CStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use rustix::fs::{self, AtFlags, Mode, OFlags, StatxAttributes, StatxFlags};
+use rustix::fs::{self, AtFlags, Mode, OFlags, ResolveFlags, StatxFlags};
 use rustix::io::Errno;
 use rustix::mount;
 
-use super::super::{MountAction, MountOp};
+use super::super::{MountAction, MountOp, resolve};
 use super::mount::{
     attach, bind, clone_tree, links_to, mount_fresh, mount_overlay_at, open_in_root,
     read_only_in_place,
@@ -520,18 +520,17 @@ const MAX_HELD_DIRECTORIES: usize = 4096;
 ///
 /// `parent` is the directory the name is in, root-relative and empty where
 /// that is the root, the parent of the `index`th op's target, resolved from the
-/// anchor that op's target was resolved from (see [`Profile`]). The walk climbs
-/// from it through `..` and stops at the first mount root, which its own mount
-/// cannot rename, or at the sandbox's root. A parent that is the anchor's own
-/// target is a mount root already. A kernel that does not say whether a
-/// directory is a mount root (before Linux 5.8) has every directory up to the
-/// sandbox's root held instead: one that is already a mount root gains a mount
-/// stacked on it, and nothing is lost.
+/// anchor it lies beneath (see [`Profile`]). A parent that is the anchor's own
+/// target is a mount root already.
 ///
 /// Each hold is a clone of the directory's tree with every mount beneath it,
 /// so the read-only bind and each hold below stay in view, and runs after the
 /// empty root and every hidden directory are made read-only, so a hold cloned
-/// from one of them is as read-only as it.
+/// from one of them is as read-only as it. A hold above an earlier mount of the
+/// profile covers that mount with its copy. A path in it made read-only is still
+/// held, in the mount covered: the kernel refuses to rename a directory any
+/// mount of the namespace stands on, whichever mount it is reached through and
+/// whether that mount is in view.
 pub(super) fn hold_name(
     profile: &Profile<'_>,
     index: usize,
@@ -540,59 +539,97 @@ pub(super) fn hold_name(
     if parent.is_empty() {
         return Ok(());
     }
-    let held = |errno| (SetupStep::HoldReadOnlyName, errno);
     let opened = |errno| (SetupStep::OpenMountTarget, errno);
-    let top = fs::fstat(profile.root).map_err(held)?;
     let anchor = profile.anchor(index, parent);
-    let start = profile.within(anchor, |at| {
-        let rest = profile
-            .beneath(anchor, parent)
-            .ok_or(opened(Errno::INVAL))?;
-        match open_target(at, rest, OFlags::PATH | OFlags::DIRECTORY).map_err(opened)? {
-            Target::Opened(dir) => Ok(Some(dir)),
-            Target::Anchor(_) => Ok(None),
-        }
-    })?;
-    let Some(mut dir) = start else {
+    hold_directories(|| {
+        profile.within(anchor, |at| {
+            let rest = profile
+                .beneath(anchor, parent)
+                .ok_or(opened(Errno::INVAL))?;
+            match open_target(at, rest, OFlags::PATH | OFlags::DIRECTORY).map_err(opened)? {
+                Target::Opened(dir) => Ok(Some(dir)),
+                Target::Anchor(_) => Ok(None),
+            }
+        })
+    })
+}
+
+/// Binds the directory `resolve` opens, and each above it up to the nearest
+/// mount root, onto itself, the topmost first. `resolve` opening nothing names
+/// a mount root.
+///
+/// The directories are counted by climbing from the lowest. Each is then reached
+/// for its own hold by resolving the lowest anew and climbing as many: a
+/// resolution crosses the holds made before it, so every hold is made in the one
+/// above it. Made from the lowest up instead, the holds would all be made in the
+/// one mount, and each would clone those below it along with what they cover,
+/// twice as many mounts at every directory. From the top down, a hold clones the
+/// mounts that stood beneath its directory and no other hold of the path, so a
+/// path adds a mount for each directory held and a copy of every mount beneath
+/// that directory.
+///
+/// Every resolution opens the directory the first one did, or the hold fails
+/// with `ESTALE`: a process writing a root two sandboxes share can rename what
+/// the path runs through between two of them.
+fn hold_directories(
+    resolve: impl Fn() -> Result<Option<OwnedFd>, (SetupStep, Errno)>,
+) -> Result<(), (SetupStep, Errno)> {
+    let held = |errno| (SetupStep::HoldReadOnlyName, errno);
+    let identity = |dir: &OwnedFd| {
+        fs::fstat(dir)
+            .map(|stat| (stat.st_dev, stat.st_ino))
+            .map_err(held)
+    };
+    let Some(mut dir) = resolve()? else {
         return Ok(());
     };
-    for _ in 0..MAX_HELD_DIRECTORIES {
-        let at = fs::fstat(&dir).map_err(held)?;
-        if (at.st_dev, at.st_ino) == (top.st_dev, top.st_ino)
-            || is_mount_root(dir.as_fd()).map_err(held)? == Some(true)
-        {
-            return Ok(());
+    let first = identity(&dir)?;
+    let mut count = 0;
+    while let Some(up) = directory_above(&dir).map_err(held)? {
+        if count == MAX_HELD_DIRECTORIES {
+            return Err(held(Errno::LOOP));
+        }
+        count += 1;
+        dir = up;
+    }
+    for climbs in (0..count).rev() {
+        let mut dir = resolve()?.ok_or(held(Errno::STALE))?;
+        if identity(&dir)? != first {
+            return Err(held(Errno::STALE));
+        }
+        for _ in 0..climbs {
+            dir = directory_above(&dir)
+                .map_err(held)?
+                .ok_or(held(Errno::STALE))?;
         }
         let tree = clone_tree(dir.as_fd()).map_err(held)?;
         attach(tree.as_fd(), dir.as_fd()).map_err(held)?;
-        dir = fs::openat(
-            &dir,
-            c"..",
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(opened)?;
     }
-    Err(held(Errno::LOOP))
+    Ok(())
 }
 
-/// Whether the directory `dir` names is the root of a mount, or `None` where
-/// the kernel does not say: before Linux 5.8, which added the attribute, or
-/// where `statx` itself is refused.
-fn is_mount_root(dir: BorrowedFd<'_>) -> Result<Option<bool>, Errno> {
-    match fs::statx(dir, c"", AtFlags::EMPTY_PATH, StatxFlags::empty()) {
-        Ok(stat)
-            if stat
-                .stx_attributes_mask
-                .contains(StatxAttributes::MOUNT_ROOT) =>
-        {
-            Ok(Some(
-                stat.stx_attributes.contains(StatxAttributes::MOUNT_ROOT),
-            ))
-        }
-        Ok(_) | Err(Errno::NOSYS) => Ok(None),
-        Err(errno) => Err(errno),
-    }
+/// Opens the directory above `dir`, or answers `None` where `dir` is the root
+/// of its mount, which that mount holds in place, or of the sandbox.
+///
+/// `RESOLVE_NO_XDEV` refuses a `..` out of a mount, which tells a mount root
+/// from a directory inside one on every kernel with `openat2`. The sandbox's
+/// root has nothing above it where its mount stands on `/`, the process's own
+/// root, and a `..` there opens the same directory.
+fn directory_above(dir: &OwnedFd) -> Result<Option<OwnedFd>, Errno> {
+    let up = match resolve::openat2(
+        dir.as_fd(),
+        c"..",
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::NO_XDEV,
+    ) {
+        Ok(up) => up,
+        Err(Errno::XDEV) => return Ok(None),
+        Err(errno) => return Err(errno),
+    };
+    let (below, above) = (fs::fstat(dir)?, fs::fstat(&up)?);
+    let same = (below.st_dev, below.st_ino) == (above.st_dev, above.st_ino);
+    Ok((!same).then_some(up))
 }
 
 #[cfg(test)]
@@ -957,6 +994,59 @@ mod tests {
             "1: the link was made in the tmpfs underneath; 100 and up: the child could not \
              set up",
         );
+    }
+
+    #[test]
+    fn a_hold_fails_where_the_directory_was_renamed_between_two_resolutions() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        // Each hold resolves the directory again. A process writing the root
+        // can put another at its path meanwhile, and a hold made above that one
+        // would be one the path made read-only is not beneath.
+        let dir = Scratch::new("held-rename");
+        let base = std::fs::canonicalize(dir.path()).expect("the scratch directory resolves");
+        let root = base.join("root");
+        std::fs::create_dir_all(root.join("mounted")).unwrap();
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::create_dir_all(root.join("other/b")).unwrap();
+        let ops = [op(MountAction::Bind {
+            source: c_path(&root),
+            target: c"mounted".into(),
+            read_only: false,
+        })];
+        let (held, other) = (
+            c_path(&root.join("mounted/a/b")),
+            c_path(&root.join("mounted/other/b")),
+        );
+        let hold = |later: &CStr| {
+            run_profile(
+                &c_path(&root),
+                &ops,
+                None,
+                || {},
+                |_| {
+                    let resolved = Cell::new(0u32);
+                    let outcome = hold_directories(|| {
+                        let path = match resolved.replace(resolved.get() + 1) {
+                            0 => held.as_c_str(),
+                            _ => later,
+                        };
+                        let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC;
+                        fs::open(path, flags, Mode::empty())
+                            .map(Some)
+                            .map_err(|errno| (SetupStep::OpenMountTarget, errno))
+                    });
+                    match outcome {
+                        Ok(()) => 0,
+                        Err((SetupStep::HoldReadOnlyName, Errno::STALE)) => 1,
+                        Err(_) => 2,
+                    }
+                },
+            )
+        };
+        assert_eq!(hold(&held), Some(0), "1: refused; 2: failed otherwise");
+        assert_eq!(hold(&other), Some(1), "0: held; 2: failed otherwise");
     }
 
     #[test]

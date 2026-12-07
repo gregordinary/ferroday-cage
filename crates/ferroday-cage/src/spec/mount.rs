@@ -325,7 +325,9 @@ impl Hide {
 /// afterwards would read instead. So once the profile is in place, every
 /// directory between the path and the nearest mount above it is bound onto
 /// itself as well, and renaming or removing one fails with `EBUSY` while
-/// writes inside it are as allowed as before. A failure there is
+/// writes inside it are as allowed as before. Each is a mount of its own, so
+/// moving or linking an entry from one into another fails with `EXDEV`. A
+/// failure to hold one is
 /// [`SetupStep::HoldReadOnlyName`](crate::SetupStep::HoldReadOnlyName).
 ///
 /// The path must exist when the sequence reaches it, or the launch fails at

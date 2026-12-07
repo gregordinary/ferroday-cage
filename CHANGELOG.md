@@ -1272,6 +1272,12 @@ consumer upgrading can skip it.
   as before.
 - `fcage --apply-changes --protect-name` refuses `.` and `..` as a usage error.
   Neither is the name of an entry, so neither protected anything.
+- A path made read-only deep in a tree no longer fails its launch with `ENOSPC`
+  at `SetupStep::HoldReadOnlyName`. Holding its name doubled the sandbox's
+  mounts at each directory above it, past the kernel's default `fs.mount-max`
+  at sixteen directories. It now adds a mount for each directory held and a
+  copy of each mount beneath that directory. Eight paths six directories deep
+  add 69 mounts in place of 365.
 
 ### Internal
 

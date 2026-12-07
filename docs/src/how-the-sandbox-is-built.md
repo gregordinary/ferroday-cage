@@ -589,10 +589,14 @@ the kernel asks that only of the entry renamed. Renaming a directory above it
 carries the mount away and frees the name for a new entry. So a path made
 read-only where it stands, inside a writable bind, has its name held too. Once
 the profile is in place, each directory between the path and the nearest mount
-above it is bound onto itself. Renaming or removing one of them then fails with
-`EBUSY`, and what is inside it stays as writable as it was. A tree whose
-directories are held cannot be removed whole, so an `rm -rf` of one fails at
-its last step.
+above it is bound onto itself, the topmost first. Renaming or removing one of
+them then fails with `EBUSY`, and what is inside it stays as writable as it was.
+A tree whose directories are held cannot be removed whole, so an `rm -rf` of one
+fails at its last step. Each held directory is a mount of its own, so a `rename`
+or a `link` from one into another fails with `EXDEV`, which `mv` answers with a
+copy. A hold carries a copy of every mount beneath its directory, so a path adds
+a mount for each directory held and one more for each mount beneath each of
+them.
 
 ### The root is `nosuid`
 

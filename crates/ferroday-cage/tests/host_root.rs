@@ -10,7 +10,7 @@ use common::Collect;
 
 use std::path::Path;
 
-use ferroday_cage::{Cage, CageBuilder, ConfigError, Error, ResolvedMount, ResolvedRoot};
+use ferroday_cage::{Cage, CageBuilder, ConfigError, Error, Overlay, ResolvedMount, ResolvedRoot};
 
 /// Runs `script` under `builder`'s sandbox with `/bin/sh`, its errors folded
 /// into its output, and returns whether it exited cleanly and what it printed.
@@ -399,6 +399,116 @@ fn a_read_only_path_keeps_its_name_while_the_directories_above_it_stay_writable(
         );
         assert!(work.join("lib/sub/inside").is_file());
         assert!(!work.join("lib.held").exists() && !work.join("lib/sub.held").exists());
+    }
+}
+
+/// How many mounts a sandbox over the host's userland holds with `work` bound
+/// at `/work` and, with a `depth`, the file that many directories into it made
+/// read-only, as the command's mount table counts them.
+fn mounts_holding_a_name(work: &Path, depth: Option<usize>) -> usize {
+    let mut builder = common::host_userland().bind(work, "/work");
+    if let Some(depth) = depth {
+        let path = format!("{}kept", "d/".repeat(depth));
+        std::fs::create_dir_all(work.join("d/".repeat(depth))).unwrap();
+        std::fs::write(work.join(&path), b"kept").unwrap();
+        builder = builder.read_only(Path::new("/work").join(&path));
+    }
+    let (ok, printed) = run(builder, "grep -c . /proc/self/mountinfo");
+    assert!(ok, "{printed}");
+    printed.trim().parse().expect("a count of mounts")
+}
+
+#[test]
+fn holding_a_name_adds_two_mounts_for_each_directory_held() {
+    if !common::require::userns() {
+        return;
+    }
+    let work = common::scratch_dir("host-root-read-only-depth");
+    let bound = mounts_holding_a_name(&work, None);
+    for depth in [1, 4, 10, 40] {
+        // The path itself, and each directory above it with the copy of the
+        // path beneath it.
+        assert_eq!(
+            mounts_holding_a_name(&work, Some(depth)) - bound,
+            1 + 2 * depth,
+            "{depth} directories between the bind and the path",
+        );
+    }
+}
+
+#[test]
+fn a_name_in_a_mount_another_path_s_holds_cover_is_held_as_well() {
+    if !common::require::userns() {
+        return;
+    }
+    // Holding the directories above `a/b/c/t` covers the mount at `a/b/x` with
+    // a copy, which is what the command sees. The directories above the path
+    // made read-only in that mount are held through the copy too, in whichever
+    // order the profile names the two.
+    let work = common::scratch_dir("host-root-read-only-nested");
+    let (tree, inner) = (work.join("tree"), work.join("inner"));
+    std::fs::create_dir_all(tree.join("a/b/c")).unwrap();
+    std::fs::create_dir_all(tree.join("a/b/x")).unwrap();
+    std::fs::write(tree.join("a/b/c/t"), b"t").unwrap();
+    std::fs::create_dir_all(inner.join("d/e")).unwrap();
+    std::fs::write(inner.join("d/e/t"), b"t").unwrap();
+
+    // What stands at `a/b/x`, with where in the sandbox it holds `inner`.
+    type Shape<'a> = (&'a str, &'a dyn Fn(CageBuilder) -> CageBuilder);
+    let bound = |builder: CageBuilder| builder.bind(&inner, "/work/a/b/x");
+    let hidden = |builder: CageBuilder| {
+        builder
+            .hide("/work/a/b/x")
+            .bind(&inner, "/work/a/b/x/inner")
+    };
+    let overlaid = |builder: CageBuilder| {
+        let layers = Overlay::new().lower(&inner).upper(work.join("upper"));
+        builder.overlay_at("/work/a/b/x", layers)
+    };
+    let mut shapes: Vec<Shape<'_>> = vec![("x", &bound), ("x/inner", &hidden)];
+    if common::require::overlay(&work) {
+        shapes.push(("x", &overlaid));
+    }
+    for (at, shape) in shapes {
+        for inner_first in [false, true] {
+            let mut paths = ["/work/a/b/c/t".to_string(), format!("/work/a/b/{at}/d/e/t")];
+            if inner_first {
+                paths.reverse();
+            }
+            let mut builder = shape(common::host_userland().bind(&tree, "/work"));
+            for path in &paths {
+                builder = builder.read_only(path);
+            }
+            let (ok, printed) = run(
+                builder,
+                &format!(
+                    "cd /work/a/b/{at}; \
+                     mv d/e d/moved || echo e held; \
+                     mv d moved || echo d held; \
+                     echo planted > d/e/t || echo t refused; \
+                     touch d/written d/e/written && echo contents written; \
+                     cd /work; \
+                     mv a/b/c a/b/moved || echo c held; \
+                     mv a/b/x a/b/moved || echo x held; \
+                     mv a moved || echo a held"
+                ),
+            );
+            assert!(ok, "{at}, inner first {inner_first}: {printed}");
+            for said in [
+                "e held",
+                "d held",
+                "t refused",
+                "contents written",
+                "c held",
+                "x held",
+                "a held",
+            ] {
+                assert!(
+                    printed.contains(said),
+                    "{said}, {at}, inner first {inner_first}: {printed}"
+                );
+            }
+        }
     }
 }
 
