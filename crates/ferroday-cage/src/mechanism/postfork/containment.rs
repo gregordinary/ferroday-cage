@@ -146,7 +146,7 @@ pub(crate) fn read_link<'b>(
     // answer.
     #[expect(clippy::disallowed_methods)]
     let read = rustix::fs::readlinkat_raw(dir, name, &mut buffer[..])?;
-    Ok((read < LINK_BUF).then_some(&buffer[..read]))
+    Ok(buffer.get(..read).filter(|target| target.len() < LINK_BUF))
 }
 
 /// Opens the named pipe `name` the caller just created in `dir`, so its
