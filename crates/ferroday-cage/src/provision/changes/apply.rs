@@ -1706,6 +1706,75 @@ mod tests {
         assert!(names(&scratch.join("elsewhere")).is_empty());
     }
 
+    /// A regular file where a change's path needs a directory is refused as a
+    /// link is: the walk opens no component but a directory.
+    #[test]
+    fn a_file_where_a_change_needs_a_directory_is_refused_as_a_link() {
+        let (scratch, overlay, lower, upper) = layers("apply-file-mid-path");
+        write(lower.join("via/f"), "lower\n");
+        let since = after_a_tick();
+        write(upper.join("via/f"), "run\n");
+        let changes = ChangeSet::read(&overlay).unwrap();
+
+        // Another target, where `via` is a regular file.
+        let target = scratch.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("via"), "a file\n").unwrap();
+        let reasons: Vec<_> = changes
+            .apply(&target)
+            .since(since)
+            .check()
+            .unwrap()
+            .into_iter()
+            .map(|refusal| refusal.reason().clone())
+            .collect();
+        assert_eq!(reasons, [ApplyRefusalReason::Link]);
+    }
+
+    /// A change whose path is longer than `PATH_MAX` applies: the reader lists
+    /// an upper however deeply it nests, and the apply opens a change's path a
+    /// component at a time rather than as one path.
+    #[test]
+    fn a_change_deeper_than_path_max_applies() {
+        // `level/` 700 times is 4,200 bytes, past Linux's `PATH_MAX` of 4,096.
+        const DEPTH: usize = 700;
+        let file = |dir: &OwnedFd, content: &str| {
+            let file = fs::openat(
+                dir,
+                c"f",
+                OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::CLOEXEC,
+                Mode::from_raw_mode(0o644),
+            )
+            .unwrap();
+            rustix::io::write(&file, content.as_bytes()).unwrap();
+        };
+        let (_scratch, overlay, lower, upper) = layers("apply-deep");
+        file(
+            &crate::provision::tests::deep_chain(&lower, DEPTH),
+            "lower\n",
+        );
+        let since = after_a_tick();
+        file(&crate::provision::tests::deep_chain(&upper, DEPTH), "run\n");
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let report = changes.apply(&lower).since(since).run().unwrap();
+        assert_eq!(report.applied().len(), 1, "{:?}", report.applied());
+        assert!(report.applied()[0].as_os_str().len() > 4096);
+
+        let mut dir = fs::open(
+            &lower,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        for _ in 0..DEPTH {
+            dir = containment::open_child_dir(&dir, OsStr::new("level"), OFlags::PATH).unwrap();
+        }
+        let read = fs::openat(&dir, c"f", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        let mut content = [0u8; 16];
+        let n = rustix::io::read(&read, &mut content).unwrap();
+        assert_eq!(&content[..n], b"run\n");
+    }
+
     /// An upper changed since it was read is not written unread, and the
     /// target is left as it was.
     #[test]

@@ -2589,7 +2589,7 @@ mod tests {
     /// Lays out a chain of `depth` directories under `root`, each named
     /// `level`, through relative descriptors: a chain this deep is longer than
     /// `PATH_MAX` and cannot be spelled as one path. Returns the deepest.
-    fn deep_chain(root: &Path, depth: usize) -> std::os::fd::OwnedFd {
+    pub(super) fn deep_chain(root: &Path, depth: usize) -> std::os::fd::OwnedFd {
         let mut deep = rustix::fs::open(
             root,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
