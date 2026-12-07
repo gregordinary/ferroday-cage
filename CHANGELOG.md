@@ -282,11 +282,11 @@ consumer upgrading can skip it.
   refuses a request whose end two servers could find in different places, a
   head that ends some of its lines in a line feed alone, a body under a method
   such as `GET` or `DELETE`, bytes behind a request that begin none, and a
-  request to upgrade to any protocol but WebSocket. What
-  follows a `CONNECT` or a WebSocket upgrade waits on the server's answer. A
-  client that offers `h2c` by default, as Java's `HttpClient` does, needs to be
-  set to HTTP/1.1. A refusal's text says what the flow asks for rather than
-  what its first bytes do.
+  request to upgrade to any protocol but WebSocket. What follows a `CONNECT` or
+  a WebSocket upgrade waits on the server's answer. A client that offers `h2c`
+  by default, as Java's `HttpClient` does, needs to be set to HTTP/1.1. A
+  refusal's text says what the flow asks for rather than what its first bytes
+  do.
 - Under name rules the network stack reads three kinds of first line it carried
   unread, though a server reads a request and a `Host` header from them: a
   method and a path with no version, which Python's `http.server` and waitress

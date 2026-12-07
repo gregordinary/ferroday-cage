@@ -644,7 +644,7 @@ impl Policy {
     /// the rest, and one without admits everything by default. The allow rule
     /// named is the first address rule that matches, and only where none does,
     /// the first name rule: an address rule is the exact grant, and a flow it
-    /// admits is not held to the server its first bytes ask for
+    /// admits is not held to the allow rules by the servers it asks for
     /// ([`hold`](Self::hold)). The destinations no rule can admit are the
     /// caller's to refuse first.
     ///
