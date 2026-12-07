@@ -2487,4 +2487,35 @@ mod tests {
             "is neither setuid-root nor granted a file capability",
         );
     }
+
+    #[test]
+    fn a_presented_identity_parses_and_renders_its_two_forms() {
+        for (text, presented) in [
+            ("own", PresentedIdentity::Own),
+            (
+                "1000:100",
+                PresentedIdentity::Ids {
+                    uid: 1000,
+                    gid: 100,
+                },
+            ),
+            ("0:0", PresentedIdentity::Ids { uid: 0, gid: 0 }),
+        ] {
+            assert_eq!(text.parse::<PresentedIdentity>(), Ok(presented));
+            assert_eq!(presented.to_string(), text);
+        }
+        for text in [
+            "",
+            "OWN",
+            "1000",
+            "1000:",
+            ":1000",
+            "1000:100:10",
+            "-1:0",
+            "a:b",
+        ] {
+            let err = text.parse::<PresentedIdentity>().unwrap_err();
+            assert_eq!(err.text(), text);
+        }
+    }
 }
