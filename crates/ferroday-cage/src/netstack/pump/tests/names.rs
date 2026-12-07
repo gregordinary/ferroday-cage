@@ -131,7 +131,7 @@ fn a_name_rule_admits_what_its_name_resolved_to_and_answers_the_rest() {
     let _ = datagrams_to_guest(&guest);
 
     // A name no rule admits is answered at once, and never asked upstream.
-    let refused = dns_query(0x0101, "other.example", 1);
+    let refused = dns::query(0x0101, "other.example", 1);
     let frame = query_frame(5354, &refused);
     assert!(engine.consider(classify(&frame)));
     deliver(&mut engine, &frame);
@@ -141,7 +141,7 @@ fn a_name_rule_admits_what_its_name_resolved_to_and_answers_the_rest() {
     assert_eq!(answers[0][..2], [0x01, 0x01]);
     assert_eq!(answers[0][3] & 0x0f, 3, "NXDOMAIN");
     // An HTTPS question for an admitted name is answered with no records.
-    let https = dns_query(0x0102, "named.example", 65);
+    let https = dns::query(0x0102, "named.example", 65);
     let frame = query_frame(5355, &https);
     deliver(&mut engine, &frame);
     engine.poll_interface();
@@ -319,7 +319,7 @@ fn an_exchange_is_served_where_the_poll_reported_it() {
     };
 
     // Two queries over datagrams, and between them one over the connection.
-    let queries = [1, 2, 3].map(|id| dns_query(id, "ready.example", 1));
+    let queries = [1, 2, 3].map(|id| dns::query(id, "ready.example", 1));
     let mut asked = [0u8; 512];
     let mut ask = |engine: &mut Engine, query: &[u8]| {
         guest_sends(engine, &query_frame(5353, query));
@@ -391,7 +391,7 @@ fn an_exchange_whose_socket_reports_an_error_alone_fails() {
     let (tap, guest) = tap_pair();
     let (mut engine, _reports) = naming_engine(tap, NetStack::default().plan, upstream);
     guest_sends(&mut engine, &resolve_gateway());
-    let query = dns_query(0x0606, "refused.example", 1);
+    let query = dns::query(0x0606, "refused.example", 1);
     guest_sends(&mut engine, &query_frame(5353, &query));
     {
         let nameserver = engine.nameserver.as_ref().expect("a nameserver");
@@ -414,7 +414,7 @@ fn a_query_given_up_is_answered_on_the_pass_that_gives_it_up() {
     let (tap, guest) = tap_pair();
     let (mut engine, reports) = naming_engine(tap, NetStack::default().plan, upstream);
     let next = guest_connects_to_the_nameserver(&mut engine, &guest);
-    let query = dns_query(0x0707, "slow.example", 1);
+    let query = dns::query(0x0707, "slow.example", 1);
     let length = u8::try_from(query.len()).expect("a short query");
     let framed = [&[0, length][..], &query].concat();
     guest_tells_the_nameserver(&mut engine, TcpControl::Psh, GUEST_ISN + 1, next, &framed);

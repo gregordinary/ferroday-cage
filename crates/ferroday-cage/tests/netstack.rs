@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::dns::{KNOWN_NAME, Record, Resolver};
+use common::dns::{self, KNOWN_NAME, Record, Resolver};
 use common::{Collect, sleeper, wait_gone};
 
 use std::io::{Read, Write};
@@ -1882,16 +1882,10 @@ fn printf_bytes(bytes: &[u8]) -> String {
 /// A query under `id` for `name`'s records of `record_type`, with recursion
 /// desired, and an OPT record where `edns` says.
 fn raw_query(id: u16, name: &str, record_type: u16, edns: bool) -> Vec<u8> {
-    let mut query = id.to_be_bytes().to_vec();
-    query.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, u8::from(edns)]);
-    for label in name.split('.') {
-        query.push(u8::try_from(label.len()).expect("a label's length"));
-        query.extend_from_slice(label.as_bytes());
-    }
-    query.push(0);
-    query.extend_from_slice(&record_type.to_be_bytes());
-    query.extend_from_slice(&[0, 1]);
+    let mut query = dns::query(id, name, record_type);
     if edns {
+        // The header's additional count, then the record.
+        query[11] = 1;
         query.extend_from_slice(&[0, 0, 41, 0x04, 0xd0, 0, 0, 0, 0, 0, 0]);
     }
     query

@@ -181,6 +181,17 @@ impl Resolver {
     }
 }
 
+/// A query under `id` for `name`'s records of `record_type`, class IN, with
+/// recursion desired: one question, and no other record.
+pub fn query(id: u16, name: &str, record_type: u16) -> Vec<u8> {
+    let mut query = id.to_be_bytes().to_vec();
+    query.extend_from_slice(&[0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    query.extend_from_slice(&wire(name));
+    query.extend_from_slice(&record_type.to_be_bytes());
+    query.extend_from_slice(&[0, 1]);
+    query
+}
+
 /// The wire form of a dotted name.
 fn wire(name: &str) -> Vec<u8> {
     let mut bytes = Vec::new();

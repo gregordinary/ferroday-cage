@@ -39,6 +39,7 @@ use super::super::policy::Hold;
 use super::super::{PumpExit, listen};
 use super::sniff::classify;
 use crate::reports::Reports;
+use ferroday_cage_testkit::dns;
 
 /// The gateway's IPv4 address under the default plan.
 const GATEWAY: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 2);
@@ -446,20 +447,6 @@ fn queue(engine: &mut Engine, frame: &[u8]) {
 /// The stack's nameserver under the default plan.
 const NAMESERVER: Ipv4Addr = Ipv4Addr::new(10, 0, 2, 3);
 
-/// A query for `name`'s records of `record_type`, under `id`.
-fn dns_query(id: u16, name: &str, record_type: u16) -> Vec<u8> {
-    let mut query = id.to_be_bytes().to_vec();
-    query.extend_from_slice(&[0x01, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-    for label in name.split('.') {
-        query.push(u8::try_from(label.len()).expect("a label's length"));
-        query.extend_from_slice(label.as_bytes());
-    }
-    query.push(0);
-    query.extend_from_slice(&record_type.to_be_bytes());
-    query.extend_from_slice(&[0, 1]);
-    query
-}
-
 /// The guest's query `query`, from its `guest_port` to the nameserver, as
 /// a frame.
 fn query_frame(guest_port: u16, query: &[u8]) -> Vec<u8> {
@@ -518,7 +505,7 @@ fn resolve_by(
     alias: Option<&str>,
     address: Ipv4Addr,
 ) {
-    let query = dns_query(0x4242, name, 1);
+    let query = dns::query(0x4242, name, 1);
     let frame = query_frame(5353, &query);
     assert!(engine.consider(classify(&frame)));
     deliver(engine, &frame);
@@ -538,7 +525,7 @@ fn resolve_by(
     // alias record, whose data is the name a query for it asks about.
     let mut owner = 12;
     if let Some(alias) = alias {
-        let asked = dns_query(0, alias, 5);
+        let asked = dns::query(0, alias, 5);
         let target = &asked[12..asked.len() - 4];
         answer[7] = 2;
         answer.extend_from_slice(&[0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 1, 0]);

@@ -1172,10 +1172,7 @@ mod tests {
 
     /// A query for `example.com`, type A, under `id`.
     fn query_under(id: u16) -> Vec<u8> {
-        let mut message = id.to_be_bytes().to_vec();
-        message.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
-        message.extend_from_slice(b"\x07example\x03com\x00\x00\x01\x00\x01");
-        message
+        ferroday_cage_testkit::dns::query(id, "example.com", 1)
     }
 
     /// The answer to `query`: the same message with QR set and `extra` bytes

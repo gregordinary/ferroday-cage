@@ -766,13 +766,7 @@ mod tests {
     /// A query for `name` (dotted, no trailing dot) of type A, id 0x1234, with
     /// recursion desired.
     fn query(name: &str) -> Vec<u8> {
-        let mut message = vec![0x12, 0x34, RD, 0, 0, 1, 0, 0, 0, 0, 0, 0];
-        for label in name.split('.') {
-            message.push(u8::try_from(label.len()).unwrap());
-            message.extend_from_slice(label.as_bytes());
-        }
-        message.extend_from_slice(&[0, 0, 1, 0, 1]);
-        message
+        ferroday_cage_testkit::dns::query(0x1234, name, 1)
     }
 
     #[test]

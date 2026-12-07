@@ -732,6 +732,7 @@ report name a package and its version bare.
 | Hand the caller a report, without its source waiting on a reader | `reports::Reporter`, whose `offer` never waits, and which the caller reads as `Reports`. The network stack's is `netstack::report::Reporter`, and a refused UDP flow is reported once through `netstack::udp::UdpTables::refuse`. `fcage`'s own lines have the CLI's `Reports`, a crate apart, and a session's connection the CLI's `session::Outbox`, which also carries the responses it must not drop |
 | A prefix length's mask, whether a network holds an address, and the IPv4 address NAT64's well-known prefix embeds | `netstack::prefix` |
 | Which IPv4 address of the host's own does a test reach a server on through the network stack? | the testkit's `require::routable_v4` |
+| Write a DNS query in a test, or stand in for the host's resolver | `ferroday_cage_testkit::dns`: `query`, and `Resolver`, which answers on a loopback port |
 | Read a DNS message a guest sent, or write the reply the stack's nameserver gives in place of an answer | `netstack::dns`: `read_query`, `refusal`, `failure`, `blocked`, `no_records`, `truncated` |
 | Which addresses does an answer give the name its question asked about, and which aliases does it pass through? | `netstack::dns::read_answer` |
 | What spelling is a DNS name compared and reported in? | `netstack::dns::Query::name`, over the module's one name walk, and `dns::host_name_text` for a name a TLS server name or an HTTP host writes |
