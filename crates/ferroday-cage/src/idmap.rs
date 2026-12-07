@@ -1932,8 +1932,27 @@ fn coalesce(allocation: &[(u32, u32)]) -> Vec<(u32, u32)> {
     merged
 }
 
+/// Helpers the unit tests of identity maps share.
+#[cfg(test)]
+mod fixture {
+    use super::{IdRange, IdentityMap};
+
+    pub(super) fn range(inside: u32, outside: u32, count: u32) -> IdRange {
+        IdRange {
+            inside,
+            outside,
+            count,
+        }
+    }
+
+    pub(super) fn ranges_map(uid: Vec<IdRange>, gid: Vec<IdRange>) -> IdentityMap {
+        IdentityMap::Ranges { uid, gid }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fixture::{range, ranges_map};
     use super::*;
     use crate::scratch::Scratch;
 
@@ -2027,18 +2046,6 @@ mod tests {
         assert_eq!(read_own_map(path.to_str().unwrap()), None);
         // As is a file that cannot be read.
         assert_eq!(read_own_map("/proc/self/no-such-map"), None);
-    }
-
-    fn range(inside: u32, outside: u32, count: u32) -> IdRange {
-        IdRange {
-            inside,
-            outside,
-            count,
-        }
-    }
-
-    fn ranges_map(uid: Vec<IdRange>, gid: Vec<IdRange>) -> IdentityMap {
-        IdentityMap::Ranges { uid, gid }
     }
 
     #[test]
