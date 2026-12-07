@@ -452,14 +452,13 @@ impl CageBuilder {
     }
 
     /// Lowers the hardening request and holds it to what the sandbox and this
-    /// kernel enforce, so the command stage only replays frozen data.
+    /// kernel enforce, through [`settle_sandbox`](crate::hardening::settle_sandbox).
     /// `present_as` is the presented identity the build settled.
     #[cfg(feature = "hardening")]
-    fn settle_hardening(&self, present_as: Option<PresentPlan>) -> Result<HardeningPlan, Error> {
-        // The host's own root restricts unix sockets unless the caller
-        // says otherwise: it leaves the host's sockets connectable through
-        // the read-only tree wherever no hide covers them.
-        let mut hardening = self.hardening.lower(self.host_rootfs)?;
+    fn settle_hardening(
+        &self,
+        present_as: Option<PresentPlan>,
+    ) -> Result<HardeningPlan, ConfigError> {
         // Whether the command switches from root inside to a non-root id.
         // A presented identity is never root inside, and a run-as identity
         // under one is the identity the command already holds, so there is
@@ -467,52 +466,16 @@ impl CageBuilder {
         // mapped uid 0 for a kept set-id capability to return to.
         let switches_from_root =
             present_as.is_none() && matches!(&self.run_as, Some(identity) if identity.uid != 0);
-        // A kept set-id capability would let a non-root command return
-        // to the mapped uid 0 under the securebits below; refuse the
-        // combination rather than ship an identity that is not a
-        // boundary.
-        if let Some(keep) = hardening.keep_caps
-            && switches_from_root
-        {
-            use rustix::thread::CapabilitySet;
-            for (capability, name) in [
-                (CapabilitySet::SETUID, "CAP_SETUID"),
-                (CapabilitySet::SETGID, "CAP_SETGID"),
-                (CapabilitySet::SETPCAP, "CAP_SETPCAP"),
-            ] {
-                if keep & capability.bits() != 0 {
-                    return Err(
-                        ConfigError::SetidCapWithNonRootIdentity { capability: name }.into(),
-                    );
-                }
-            }
-        }
-        // The securebits that carry a kept capability set across the
-        // identity switch. An explicitly empty keep set needs them too:
-        // its bounding-set narrowing runs after the switch, which would
-        // otherwise have cleared the CAP_SETPCAP it requires.
-        hardening.set_securebits = switches_from_root && hardening.keep_caps.is_some();
-        // Where no namespace of the sandbox stands behind a reach (the host
-        // network under host networking, the host's processes without a
-        // PID namespace), a Landlock request is that reach's only boundary.
-        // Refuse a build whose request this kernel cannot enforce rather
-        // than run without it, the posture the restriction fallback takes
-        // for its Landlock-only confinement. The ABI is probed only when
-        // such a request exists.
-        hardening.ensure_sandbox_enforceable(
-            matches!(self.network, Network::Host),
-            !self.pid_namespace,
+        crate::hardening::settle_sandbox(
+            &self.hardening,
+            &crate::hardening::Sandbox {
+                host_rootfs: self.host_rootfs,
+                host_network: matches!(self.network, Network::Host),
+                host_pids: !self.pid_namespace,
+                switches_from_root,
+            },
             crate::mechanism::probe_landlock_abi,
-        )?;
-        // The unix-socket restriction is refused where the caller asked
-        // for it and the kernel cannot enforce it, and dropped where it is
-        // the host root's default.
-        crate::hardening::settle_resolve_unix(
-            &mut hardening,
-            self.hardening.resolve_unix() == Some(true),
-            crate::mechanism::probe_landlock_abi,
-        )?;
-        Ok(hardening)
+        )
     }
 
     /// Resolves the root's overlay, holds every overlay the sandbox mounts

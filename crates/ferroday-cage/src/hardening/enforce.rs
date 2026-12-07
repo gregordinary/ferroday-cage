@@ -8,12 +8,85 @@
 //! for a sandbox by [`HardeningPlan::ensure_sandbox_enforceable`]; one that a
 //! namespace also bounds is left to the command stage, which masks it to the
 //! kernel's ABI. The unix-socket restriction is refused or dropped by whether
-//! the caller named it ([`settle_resolve_unix`]).
+//! the caller named it ([`settle_resolve_unix`]). A sandbox's request is
+//! lowered and held to all of it by [`settle_sandbox`].
 
+use std::cell::LazyCell;
+
+use super::Request;
 use super::landlock::{FsAccess, LandlockScope, NetAccess};
 use crate::error::ConfigError;
 use crate::mechanism::HardeningPlan;
 use crate::mechanism::landlock::{fs_access, fs_access_for_abi, net_access_for_abi, scope_for_abi};
+
+/// What a sandbox is, as far as its hardening request is held to it.
+pub(crate) struct Sandbox {
+    /// Whether it is rooted on the host's own tree, which restricts unix
+    /// sockets unless the caller says otherwise: that root leaves the host's
+    /// sockets connectable through the read-only tree wherever no hide covers
+    /// them.
+    pub(crate) host_rootfs: bool,
+    /// Whether it shares the host's network, so that no network namespace of
+    /// its own stands behind a network grant or the socket scope.
+    pub(crate) host_network: bool,
+    /// Whether it shares the host's processes, so that no PID namespace of
+    /// its own stands behind the signal scope.
+    pub(crate) host_pids: bool,
+    /// Whether the command switches from root inside to a non-root id.
+    pub(crate) switches_from_root: bool,
+}
+
+/// Lowers a sandbox's hardening request and holds it to what `sandbox` and
+/// the kernel enforce, so the command stage only replays frozen data.
+///
+/// `landlock_abi` answers the kernel's Landlock ABI, `None` without the LSM.
+/// It is asked at most once, and only where a check needs the answer: a
+/// caller confined by a syscall filter of its own issues no Landlock syscall
+/// it had no use for.
+pub(crate) fn settle_sandbox(
+    request: &Request,
+    sandbox: &Sandbox,
+    landlock_abi: impl FnOnce() -> Option<i32>,
+) -> Result<HardeningPlan, ConfigError> {
+    let mut plan = request.lower(sandbox.host_rootfs)?;
+    // A kept set-id capability would let a non-root command return
+    // to the mapped uid 0 under the securebits below; refuse the
+    // combination rather than ship an identity that is not a
+    // boundary.
+    if let Some(keep) = plan.keep_caps
+        && sandbox.switches_from_root
+    {
+        use rustix::thread::CapabilitySet;
+        for (capability, name) in [
+            (CapabilitySet::SETUID, "CAP_SETUID"),
+            (CapabilitySet::SETGID, "CAP_SETGID"),
+            (CapabilitySet::SETPCAP, "CAP_SETPCAP"),
+        ] {
+            if keep & capability.bits() != 0 {
+                return Err(ConfigError::SetidCapWithNonRootIdentity { capability: name });
+            }
+        }
+    }
+    // The securebits that carry a kept capability set across the
+    // identity switch. An explicitly empty keep set needs them too:
+    // its bounding-set narrowing runs after the switch, which would
+    // otherwise have cleared the CAP_SETPCAP it requires.
+    plan.set_securebits = sandbox.switches_from_root && plan.keep_caps.is_some();
+    let abi = LazyCell::new(landlock_abi);
+    // Where no namespace of the sandbox stands behind a reach (the host
+    // network under host networking, the host's processes without a
+    // PID namespace), a Landlock request is that reach's only boundary.
+    // Refuse a build whose request this kernel cannot enforce rather
+    // than run without it, the posture the restriction fallback takes
+    // for its Landlock-only confinement. The ABI is probed only when
+    // such a request exists.
+    plan.ensure_sandbox_enforceable(sandbox.host_network, sandbox.host_pids, || *abi)?;
+    // The unix-socket restriction is refused where the caller asked
+    // for it and the kernel cannot enforce it, and dropped where it is
+    // the host root's default.
+    settle_resolve_unix(&mut plan, request.resolve_unix() == Some(true), || *abi)?;
+    Ok(plan)
+}
 
 /// Refuses the unix-socket restriction on a kernel that cannot enforce it: one
 /// below Landlock ABI 9, or one without the Landlock LSM (`None`).
@@ -269,8 +342,73 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::hardening::Request;
     use crate::mechanism::landlock::{net_access, scope};
+
+    /// A sandbox with a namespace of its own behind every reach.
+    const ISOLATED: Sandbox = Sandbox {
+        host_rootfs: false,
+        host_network: false,
+        host_pids: false,
+        switches_from_root: false,
+    };
+
+    /// A sandbox's request asks for the kernel's Landlock ABI only where a
+    /// check needs it, and then once, however many checks do.
+    #[test]
+    fn a_sandbox_s_request_asks_for_the_landlock_abi_once_and_only_where_it_must() {
+        // A grant a namespace also bounds is narrowed by the command stage.
+        let mut bounded = Request::default();
+        bounded.grant_fs(FsAccess::READ, Path::new("/usr"));
+        bounded.grant_net(NetAccess::CONNECT, 443);
+        settle_sandbox(&bounded, &ISOLATED, || panic!("no check needs the ABI"))
+            .expect("the request settles");
+
+        // A network grant under the host's network and the unix-socket
+        // restriction each need it.
+        let mut both = Request::default();
+        both.grant_net(NetAccess::CONNECT, 443);
+        both.set_resolve_unix(true);
+        let shared = Sandbox {
+            host_network: true,
+            ..ISOLATED
+        };
+        let asked = std::cell::Cell::new(0);
+        let abi = || {
+            asked.set(asked.get() + 1);
+            Some(9)
+        };
+        settle_sandbox(&both, &shared, abi).expect("ABI 9 enforces both");
+        assert_eq!(asked.get(), 1);
+    }
+
+    /// A request a kernel cannot enforce in two ways is refused for the reach
+    /// no namespace bounds, ahead of the unix-socket restriction.
+    #[test]
+    fn a_sandbox_s_unbounded_reach_is_refused_ahead_of_the_unix_socket_restriction() {
+        let mut net = Request::default();
+        net.grant_net(NetAccess::CONNECT, 443);
+        net.set_resolve_unix(true);
+        let shared_network = Sandbox {
+            host_network: true,
+            ..ISOLATED
+        };
+        assert!(matches!(
+            settle_sandbox(&net, &shared_network, || Some(3)),
+            Err(ConfigError::HostNetworkLandlockUnenforceable { abi: Some(3) })
+        ));
+
+        let mut signal = Request::default();
+        signal.set_scope([LandlockScope::Signal]);
+        signal.set_resolve_unix(true);
+        let shared_pids = Sandbox {
+            host_pids: true,
+            ..ISOLATED
+        };
+        assert!(matches!(
+            settle_sandbox(&signal, &shared_pids, || Some(5)),
+            Err(ConfigError::LandlockScopeUnenforceable { abi: Some(5), .. })
+        ));
+    }
 
     /// Asked for, the restriction is refused on a kernel below ABI 9 or
     /// without Landlock; as a default, it is dropped there, and kept on ABI 9.

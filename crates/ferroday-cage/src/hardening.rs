@@ -32,7 +32,8 @@ pub(crate) mod serde_request;
 
 pub use capability::{Capability, ParseCapabilityError};
 pub(crate) use enforce::{
-    ensure_scopes_enforceable, fs_enforced, net_enforced, scope_enforced, settle_resolve_unix,
+    Sandbox, ensure_scopes_enforceable, fs_enforced, net_enforced, scope_enforced,
+    settle_resolve_unix, settle_sandbox,
 };
 pub use landlock::{
     FsAccess, LandlockScope, NetAccess, ParseFsAccessError, ParseLandlockScopeError,
