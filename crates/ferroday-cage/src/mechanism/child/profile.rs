@@ -19,12 +19,12 @@ use rustix::io::Errno;
 use rustix::mount;
 
 use super::super::{MountAction, MountOp};
-use super::stack::fd_path;
-use super::targets::{create_mount_dir, hide, hold_file_target, place_file};
-use super::{
+use super::mount::{
     attach, bind, clone_tree, links_to, mount_fresh, mount_overlay_at, open_in_root,
     read_only_in_place,
 };
+use super::stack::fd_path;
+use super::targets::{create_mount_dir, hide, hold_file_target, place_file};
 use crate::error::SetupStep;
 use crate::spec::covers;
 
