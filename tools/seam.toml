@@ -381,7 +381,7 @@ why = "As above: what the merged view shows."
 
 [[reach]]
 item = "provision::rooted::Rooted"
-code = 13
+code = 14
 cost = "share"
 why = "Confined reads and writes inside a root, which the launch checks use too. Its methods are called on values, so they are this entry."
 

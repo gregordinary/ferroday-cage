@@ -12,7 +12,8 @@ use super::super::{Delegate, Fetch, HttpFetch, compose_mirrors};
 use super::error::GentooError;
 use super::keyring::{EMBEDDED_KEYRING, RELEASE_CERTIFICATES};
 use super::plan::Plan;
-use super::{DEFAULT_MAX_POINTER_AGE, DEFAULT_MIRROR, Gentoo, Stage3, atom, resolve};
+use super::stage3::Stage3;
+use super::{DEFAULT_MAX_POINTER_AGE, DEFAULT_MIRROR, Gentoo, atom, resolve};
 
 impl Gentoo {
     /// Returns a builder for a bootstrap of `architecture` — the tree the

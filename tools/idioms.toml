@@ -234,7 +234,7 @@ The file name of a `.deb` path the bootstrap composed itself, from the \
 archive directory it creates and a package's digest."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/gentoo.rs"
+path = "crates/ferroday-cage/src/provision/gentoo/stage3.rs"
 count = 1
 why = """\
 The file name at the end of an archive-relative path, which a signed pointer \

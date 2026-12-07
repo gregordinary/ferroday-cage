@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use super::Stage3;
+use super::stage3::Stage3;
 
 /// Something the Gentoo provisioner is doing, reported to a [`GentooObserver`].
 ///
