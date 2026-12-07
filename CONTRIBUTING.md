@@ -450,11 +450,14 @@ therefore replaces the crate page with that line's metadata.
   keeps its path, and its tests their names.
 - **Visibility names the narrowest audience that compiles.** A private item
   belongs to its module and that module's children, `pub(super)` reaches the
-  parent's subtree where that is narrower than the crate, `pub(crate)` reaches
-  the crate, and `pub` other crates. In a child of the crate root the parent's
-  subtree is the crate, so an item its siblings use is `pub(crate)`. A
-  visibility states who may depend on an item, wherever its file sits, so one
-  wider than its uses claims a dependency nothing has.
+  parent's subtree where that is narrower than the crate, `pub(in crate::path)`
+  reaches the subtree of an ancestor further out than the parent, `pub(crate)`
+  reaches the crate, and `pub` other crates. An item of `mechanism::child`'s
+  children that the rest of `mechanism` uses is `pub(in crate::mechanism)`,
+  for example. In a child of the crate root the parent's subtree is the crate,
+  so an item its siblings use is `pub(crate)`. A visibility states who may
+  depend on an item, wherever its file sits, so one wider than its uses claims
+  a dependency nothing has.
 - **A module's re-exports are its interface.** Its children are private, and
   an item the rest of the crate uses is `pub(crate)` in its child and named
   again in the parent, as `pub(crate) use child::Item;`. Callers outside reach
