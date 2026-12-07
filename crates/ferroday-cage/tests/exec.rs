@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use std::io::Read as _;
 
-use ferroday_cage::{Cage, ConfigError, Error, Exec, IdentityMap, Running, Stdio, Terminal};
+use ferroday_cage::{
+    Cage, ConfigError, Error, Exec, IdentityMap, Observer, Progress, Running, Stdio, Terminal,
+};
 
 /// How long a test waits for an outcome it expects promptly.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -51,8 +53,42 @@ fn exec_script(sandbox: &Running<'_>, script: &str) -> (ferroday_cage::ExitStatu
     )
 }
 
+/// The launch milestones a further command reports, in order.
+#[derive(Default)]
+struct Milestones(Vec<Progress>);
+
+impl Observer for Milestones {
+    fn progress(&mut self, event: Progress) {
+        self.0.push(event);
+    }
+}
+
 /// The script line that waits until the first command has written its pid.
 const AWAIT_FIRST: &str = "while [ ! -s /tmp/first ]; do sleep 0.01; done";
+
+#[test]
+fn a_further_command_reports_its_milestones_to_its_observer() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let sandbox = running_sandbox(rootfs, false);
+    let mut observer = Milestones::default();
+    let status = {
+        let mut running = sandbox
+            .exec_with(&Exec::new("/bin/sh").args(["-c", "true"]), &mut observer)
+            .expect("the further command launches");
+        common::outcome_within(&mut running, PATIENCE)
+    };
+    assert!(status.success());
+    assert_eq!(
+        observer.0,
+        [
+            Progress::Launching,
+            Progress::Supervised,
+            Progress::Executing,
+        ],
+    );
+}
 
 #[test]
 fn a_further_command_runs_beside_the_first_in_its_sandbox() {

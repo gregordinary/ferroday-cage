@@ -2,8 +2,10 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::io::Write;
 use std::os::fd::RawFd;
+use std::rc::Rc;
 
 use ferroday_cage::{Cage, Observer, Progress, Stdio};
 
@@ -17,6 +19,17 @@ struct Milestones {
 impl Observer for Milestones {
     fn progress(&mut self, event: Progress) {
         self.progress.push(event);
+    }
+}
+
+/// The milestones a launch reports, readable while the launch still holds the
+/// observer that records them.
+#[derive(Default)]
+struct SharedMilestones(Rc<RefCell<Vec<Progress>>>);
+
+impl Observer for SharedMilestones {
+    fn progress(&mut self, event: Progress) {
+        self.0.borrow_mut().push(event);
     }
 }
 
@@ -100,6 +113,33 @@ fn launch_progress_milestones_arrive_in_order() {
     assert!(status.success());
     assert_eq!(
         observer.progress,
+        [
+            Progress::Launching,
+            Progress::Supervised,
+            Progress::Executing,
+        ],
+    );
+}
+
+#[test]
+fn a_pending_launch_reports_the_gate_before_it_opens_and_the_exec_after() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let mut observer = SharedMilestones::default();
+    let progress = Rc::clone(&observer.0);
+    let cage = common::shell(rootfs, "true");
+    let pending = cage
+        .spawn_pending_with(&mut observer)
+        .expect("the sandbox launches");
+    assert_eq!(
+        *progress.borrow(),
+        [Progress::Launching, Progress::Supervised]
+    );
+    let mut running = pending.proceed().expect("the command is released");
+    assert!(running.wait().expect("the wait completes").success());
+    assert_eq!(
+        *progress.borrow(),
         [
             Progress::Launching,
             Progress::Supervised,
@@ -469,9 +509,11 @@ fn a_directed_output_stream_refuses_a_capturing_launch() {
     assert!(
         matches!(
             err,
-            ferroday_cage::Error::Config(
-                ferroday_cage::ConfigError::StreamAttachmentConflict { .. }
-            )
+            ferroday_cage::Error::Config(ferroday_cage::ConfigError::StreamAttachmentConflict {
+                stream: "standard output",
+                attachment: "an observer's capture pipe",
+                ..
+            })
         ),
         "{err:?}",
     );

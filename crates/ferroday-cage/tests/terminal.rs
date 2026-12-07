@@ -386,10 +386,19 @@ fn a_terminal_launch_is_refused_against_a_directed_stream() {
     // destination means the caller asked for two things. `Inherit` states no
     // destination and so is no contradiction, which is why the tests above pass
     // without saying anything about their streams.
-    for builder in [
-        Cage::builder().rootfs(rootfs).stdin(Stdio::Null),
-        Cage::builder().rootfs(rootfs).stdout(Stdio::Null),
-        Cage::builder().rootfs(rootfs).stderr(Stdio::Null),
+    for (builder, stream) in [
+        (
+            Cage::builder().rootfs(rootfs).stdin(Stdio::Null),
+            "standard input",
+        ),
+        (
+            Cage::builder().rootfs(rootfs).stdout(Stdio::Null),
+            "standard output",
+        ),
+        (
+            Cage::builder().rootfs(rootfs).stderr(Stdio::Null),
+            "standard error",
+        ),
     ] {
         let cage = builder
             .command("/bin/sh")
@@ -402,7 +411,11 @@ fn a_terminal_launch_is_refused_against_a_directed_stream() {
         assert!(
             matches!(
                 err,
-                Error::Config(ConfigError::StreamAttachmentConflict { .. })
+                Error::Config(ConfigError::StreamAttachmentConflict {
+                    stream: refused,
+                    attachment: "a terminal",
+                    ..
+                }) if refused == stream
             ),
             "{err:?}",
         );
