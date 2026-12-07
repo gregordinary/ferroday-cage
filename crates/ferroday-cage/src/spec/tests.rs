@@ -1,10 +1,8 @@
-use std::os::fd::OwnedFd;
-
 use rustix::fs::RawMode;
 use rustix::io::Errno;
 use rustix::mount::MountFlags;
 
-use super::fixture::{placed_file, sh_in};
+use super::fixture::{FakeMapper, open_null, placed_file, sh_in};
 use super::overlay::fixture::overlap_scratch;
 use super::*;
 use crate::error::OverlayLayer;
@@ -905,13 +903,6 @@ fn a_capturing_launch_is_indifferent_to_standard_input() {
     ));
 }
 
-/// An owned descriptor for `/dev/null`, for the descriptor disposition.
-fn open_null() -> OwnedFd {
-    std::fs::File::open("/dev/null")
-        .expect("/dev/null is openable")
-        .into()
-}
-
 #[test]
 fn a_raw_mount_lowers_with_its_flags_in_declaration_order() {
     // Declared before the bind, so it is applied before the bind. The two
@@ -1371,40 +1362,6 @@ fn denied_network_isolates_but_leaves_loopback_down() {
             .op_labels
             .contains(&"/etc/resolv.conf".to_string())
     );
-}
-
-/// A test delegate resolving whatever it is asked, recording nothing:
-/// the subordinate form resolves to a fixed allocation-shaped map.
-#[derive(Debug)]
-pub(super) struct FakeMapper;
-
-impl crate::IdMapper for FakeMapper {
-    fn resolve(&self, request: &IdentityMap) -> Result<crate::ResolvedMap, crate::IdMapError> {
-        let fixed = |own| {
-            vec![
-                crate::IdRange {
-                    inside: 0,
-                    outside: own,
-                    count: 1,
-                },
-                crate::IdRange {
-                    inside: 1,
-                    outside: 100000,
-                    count: 65536,
-                },
-            ]
-        };
-        Ok(match request {
-            IdentityMap::Ranges { uid, gid, .. } => {
-                crate::ResolvedMap::new(uid.clone(), gid.clone())
-            }
-            _ => crate::ResolvedMap::new(fixed(1000), fixed(1000)),
-        })
-    }
-
-    fn apply(&self, _pid: u32, _map: &crate::ResolvedMap) -> Result<(), crate::IdMapError> {
-        Ok(())
-    }
 }
 
 fn subordinate_cage() -> CageBuilder {
