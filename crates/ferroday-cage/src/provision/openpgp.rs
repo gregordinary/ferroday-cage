@@ -34,11 +34,13 @@ use crate::provision::now_epoch;
 /// whole, never read short.
 pub(crate) const MAX_SIGNED_DOCUMENT_BYTES: u64 = 1024 * 1024;
 
-/// The most signatures a signed document may carry.
+/// The most signatures a signed document may carry that are checked.
 ///
-/// Each signature is hashed over the whole document and checked against every
-/// key in the keyring it might have been made with, which is every key when
-/// its issuer subpackets name none. A Debian release carries two or three
+/// Each is hashed over the whole document and checked against every key in
+/// the keyring it might have been made with, which is every key when its
+/// issuer subpackets name none. One the document is not hashed for is not
+/// counted: one that is no statement about its text, or one over a hash
+/// irongall does not implement. A Debian release carries two or three
 /// signatures, one per archive key in rotation.
 ///
 /// irongall's default policy bounds a document to the same count. The bound
@@ -195,9 +197,9 @@ impl Keyring {
     /// that made it may: see its `policy` module for the rules.
     ///
     /// The document is held to [`MAX_SIGNED_DOCUMENT_BYTES`] before any of it
-    /// is read, and, once parsed, to [`MAX_DOCUMENT_SIGNATURES`] signatures. Unless
-    /// `require_fresh` is cleared for a deliberately pinned snapshot, the
-    /// signature must not itself have expired.
+    /// is read, and, once parsed, to [`MAX_DOCUMENT_SIGNATURES`] signatures to
+    /// check. Unless `require_fresh` is cleared for a deliberately pinned
+    /// snapshot, the signature must not itself have expired.
     ///
     /// The returned text is the signed body, with the cleartext framing removed
     /// and its lines joined with CR LF, in the form the signature covers.
@@ -225,6 +227,10 @@ impl Keyring {
                 message.text(),
             )
             .map_err(|refusal| OpenPgpError::Signature(refused(&refusal, message.skipped())))?;
+        // A text signature verifies over UTF-8 alone, and no other kind
+        // verifies a cleartext document, so irongall has refused a text that
+        // is not UTF-8 by here. The conversion states the same for the type,
+        // and refuses rather than alter a text should that ever not hold.
         let body = String::from_utf8(message.text().to_vec())
             .map_err(|_| OpenPgpError::Signature("the signed text is not UTF-8".to_string()))?;
         Ok(Verified {
@@ -271,7 +277,8 @@ pub(crate) struct Horizon {
     pub(crate) fingerprint: String,
     /// The certificate's primary user id, as it spells itself, or `None` where
     /// it carries none this crate can read: none that is UTF-8, or none whose
-    /// certification by the certificate's own key irongall can verify.
+    /// certification by the certificate's own key irongall can verify. `None`
+    /// too where the certificate grants nothing, as a revoked one does.
     pub(crate) user_id: Option<String>,
     /// When the certificate's authority lapses.
     ///
@@ -510,7 +517,7 @@ mod tests {
     use irongall::cert::Certificate;
     use irongall::packet::PacketErrorKind;
     #[cfg(feature = "debian")]
-    use irongall::policy::Authority;
+    use irongall::policy::{Authority, Window};
     use pgp::composed::CleartextSignedMessage;
     #[cfg(feature = "debian")]
     use pgp::composed::{Deserializable, SignedPublicKey};
@@ -555,16 +562,16 @@ mod tests {
                 certificate.primary().fingerprint(),
                 authority.lapse(),
             );
-            let lapses: Vec<u64> = authority
+            let windows: Vec<Window> = authority
                 .signers()
                 .filter_map(|(_, standing)| standing.ok())
-                .map(|window| {
-                    window
-                        .expires()
-                        .expect("each archive key records a key-expiration time")
-                })
                 .collect();
-            if lapses.iter().any(|lapse| *lapse > now) {
+            for window in &windows {
+                window
+                    .expires()
+                    .expect("each archive key records a key-expiration time");
+            }
+            if windows.iter().any(|window| window.is_open(now)) {
                 valid_now += 1;
             }
         }
@@ -1379,32 +1386,38 @@ mod tests {
         }
     }
 
+    /// `key`'s certificate, revoked by its own primary key as of now.
+    #[cfg(test)]
+    fn revoked(key: &pgp::composed::SignedSecretKey) -> pgp::composed::SignedPublicKey {
+        use pgp::packet::{SignatureConfig, Subpacket};
+        use pgp::types::Password;
+        let mut config =
+            SignatureConfig::from_key(rand::thread_rng(), &**key, SignatureType::KeyRevocation)
+                .expect("signature config");
+        config.hashed_subpackets = vec![
+            Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))
+                .expect("creation-time subpacket"),
+            Subpacket::regular(SubpacketData::IssuerFingerprint(key.fingerprint()))
+                .expect("issuer subpacket"),
+        ];
+        let revocation = config
+            .sign_key(&**key, &Password::empty(), key.public_key())
+            .expect("signing the revocation");
+        let mut revoked = key.to_public_key();
+        revoked.details.revocation_signatures.push(revocation);
+        revoked
+    }
+
     #[test]
     fn a_revoked_certificate_is_kept_and_refuses_with_its_reason() {
         // A revocation is the certificate's own statement, weighed when the
         // certificate signs: the keyring keeps it, and a release it signed is
         // refused with the reason, naming the key, where a certificate dropped
         // as the keyring was read would leave only "nothing verified".
-        use pgp::packet::{SignatureConfig, Subpacket};
-        use pgp::types::Password;
         let archive = test_key("archive <archive@test.invalid>");
         let signed = clearsign(&archive, SIGNED_BODY);
-        let mut config =
-            SignatureConfig::from_key(rand::thread_rng(), &*archive, SignatureType::KeyRevocation)
-                .expect("signature config");
-        config.hashed_subpackets = vec![
-            Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))
-                .expect("creation-time subpacket"),
-            Subpacket::regular(SubpacketData::IssuerFingerprint(archive.fingerprint()))
-                .expect("issuer subpacket"),
-        ];
-        let revocation = config
-            .sign_key(&*archive, &Password::empty(), archive.public_key())
-            .expect("signing the revocation");
-        let mut revoked = archive.to_public_key();
-        revoked.details.revocation_signatures.push(revocation);
 
-        let keyring = keyring_of([revoked]);
+        let keyring = keyring_of([revoked(&archive)]);
         let [certificate] = keyring.certificates.certificates() else {
             panic!("the keyring holds the revoked certificate");
         };
@@ -1420,5 +1433,34 @@ mod tests {
             "{reason}"
         );
         assert!(reason.contains(&fingerprint), "{reason}");
+    }
+
+    // The horizon is the Gentoo layer's report.
+    #[cfg(feature = "gentoo")]
+    #[test]
+    fn a_revoked_certificate_reports_its_fingerprint_alone() {
+        // A certificate that grants nothing states nothing a report can rest
+        // on, the name it gives itself included: a revoked one reports no
+        // user id and no date, and that it cannot sign.
+        let archive = test_key("archive <archive@test.invalid>");
+        let horizon = keyring_of([archive.to_public_key()]).horizon();
+        let [held] = horizon.as_slice() else {
+            panic!("the keyring holds the certificate");
+        };
+        assert_eq!(
+            (held.user_id.as_deref(), held.signs),
+            (Some("archive <archive@test.invalid>"), true),
+        );
+        let fingerprint = held.fingerprint.clone();
+
+        let horizon = keyring_of([revoked(&archive)]).horizon();
+        let [held] = horizon.as_slice() else {
+            panic!("the keyring holds the revoked certificate");
+        };
+        assert_eq!(held.fingerprint, fingerprint);
+        assert_eq!(
+            (held.user_id.as_deref(), held.expires, held.signs),
+            (None, Expiry::Unknown, false),
+        );
     }
 }

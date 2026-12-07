@@ -929,9 +929,9 @@ dependencies = [
 
 [[package]]
 name = "irongall"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eff71788e7c0a680708ccfe65135264da53b75be4ecf4e8c25460694c39300ee"
+checksum = "7da9d5f2761aa6029865bb20563b16634b70963032e8cb264605a052cd140951"
 
 [[package]]
 name = "itoa"

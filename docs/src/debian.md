@@ -1617,9 +1617,9 @@ for it, each chaining back to that signature.
 
 Nothing signed states how large the `InRelease` is, so it is held to a ceiling
 of one mebibyte, four times the largest an archive serves. Verification also
-refuses a document carrying more than 16 signatures. Each bound keeps a mirror
-from choosing how much work checking its answer costs. A release past one is
-refused, never read short.
+refuses a document carrying more than 16 signatures to check. Each bound keeps
+a mirror from choosing how much work checking its answer costs. A release past
+one is refused, never read short.
 
 A different keyring is supplied with [`keyring`]. `build` reads and parses it, so
 a file that holds no usable key is refused there, before anything is fetched.

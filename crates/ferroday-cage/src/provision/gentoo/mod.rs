@@ -646,7 +646,9 @@ pub struct CertificateHorizon {
     pub fingerprint: String,
     /// The certificate's primary user id, as it spells itself, or `None` where
     /// it carries none that is UTF-8, or none this crate can verify the
-    /// certificate's own key certified.
+    /// certificate's own key certified. `None` too where the certificate
+    /// grants nothing, as a revoked one does: its [`expires`](Self::expires)
+    /// is then [`Expiry::Unknown`].
     pub user_id: Option<String>,
     /// When the certificate's authority lapses: at an epoch, or
     /// [`Expiry::Never`] where nothing bounds it.

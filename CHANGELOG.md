@@ -431,6 +431,26 @@ consumer upgrading can skip it.
   follow a link of the base's that the merged root does not hold. Where the
   marker is there and another id's directory keeps its value from the caller,
   the write is refused.
+- The library requires irongall 0.2.1, with which the Debian and Gentoo layers
+  verify an archive's signed documents. It holds a certificate to more of what
+  the certificate says of itself. A statement that says it is not exportable
+  grants nothing. One that says it is not revocable is not withdrawn by a
+  certification revocation, which withdraws only from the time it was made,
+  and only the signature it names where it names one. Once a self-signature
+  has expired, the newest older one that has not governs again. A version 6
+  primary key signs only where its direct-key signature grants it the right
+  to. irongall 0.2.0 could accept a signature from a key that one of these
+  kept from signing. A signature that marks its Signer's User ID critical is
+  refused. Judging a version 4 certificate hashes a subkey once for each hash
+  algorithm of the back-signatures its bindings embed. irongall 0.2.0 hashed
+  it once for each back-signature, which let a certificate built to be costly
+  hash 1,640 octets for each octet of them. A signature the document is not
+  hashed for, such as one over a hash irongall does not implement, no longer
+  counts toward the 16 a document may carry.
+  `gentoo::CertificateHorizon::user_id` is `None` for a certificate that
+  grants nothing, such as a revoked one, which reported the user id the
+  certificate gave itself. The library reads certificates only from the
+  keyrings it embeds and the files its caller names.
 
 ### Added
 
