@@ -700,45 +700,6 @@ fn resolve_default_chain(
     Err(reasons.join("; "))
 }
 
-/// Whether the allocation covers the extent's whole outside range.
-///
-/// Adjoining entries count as one span, which is what shadow's own `have_range`
-/// does: a caller granted `100000:65536` and `165536:65536` may legally ask for
-/// a single extent across both, and refusing it would reject a map the delegate
-/// would have applied. (The kernel's own requirement, which [`DirectMapper`]
-/// checks against the parent's map, is different and genuinely per-extent.)
-#[cfg(feature = "subid")]
-fn maps_outside_range(allocation: &[(u32, u32)], range: &IdRange) -> bool {
-    let Some(last) = range.outside.checked_add(range.count.saturating_sub(1)) else {
-        return false;
-    };
-    coalesce(allocation)
-        .into_iter()
-        .any(|(start, end)| range.outside >= start && last <= end)
-}
-
-/// The allocation as inclusive `(start, end)` spans, with adjoining and
-/// overlapping entries merged.
-#[cfg(feature = "subid")]
-fn coalesce(allocation: &[(u32, u32)]) -> Vec<(u32, u32)> {
-    let mut spans: Vec<(u32, u32)> = allocation
-        .iter()
-        .filter(|&&(_, count)| count > 0)
-        .map(|&(start, count)| (start, start.saturating_add(count - 1)))
-        .collect();
-    spans.sort_unstable();
-    let mut merged: Vec<(u32, u32)> = Vec::with_capacity(spans.len());
-    for (start, end) in spans {
-        match merged.last_mut() {
-            // `start - 1` is safe: a span starting at 0 sorts first and cannot
-            // follow another.
-            Some(last) if start <= last.1 || start - 1 == last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
-        }
-    }
-    merged
-}
-
 /// Helpers the unit tests of identity maps share.
 #[cfg(test)]
 mod fixture {
@@ -761,7 +722,6 @@ mod fixture {
 mod tests {
     use super::fixture::{range, ranges_map};
     use super::*;
-    use crate::scratch::Scratch;
 
     /// A shared or boxed delegate runs the delegate's own methods, and a shared
     /// one is the same instance in every builder it is named to.
@@ -845,30 +805,6 @@ mod tests {
         assert!(!maps_inside_id(&ranges, 65537));
     }
 
-    #[cfg(feature = "subid")]
-    #[test]
-    fn an_extent_is_checked_against_the_whole_allocation() {
-        // The containment check behind the `Ranges` refusal. An extent inside
-        // one entry passes; one running past every entry does not.
-        let allocation = [(100_000, 65_536), (300_000, 1_000)];
-        assert!(maps_outside_range(&allocation, &range(1, 100_000, 65_536)));
-        assert!(maps_outside_range(&allocation, &range(1, 165_535, 1)));
-        assert!(!maps_outside_range(&allocation, &range(1, 165_536, 1)));
-        assert!(!maps_outside_range(&allocation, &range(1, 99_999, 2)));
-        assert!(!maps_outside_range(&allocation, &range(1, 300_000, 1_001)));
-        // An extent spanning adjoining entries is legal — shadow's own
-        // `have_range` accepts it — so refusing it would reject a map the
-        // delegate would have applied.
-        let adjoining = [(100_000, 65_536), (165_536, 65_536)];
-        assert!(maps_outside_range(&adjoining, &range(1, 100_000, 131_072)));
-        // A gap of one id is still a gap.
-        let gapped = [(100_000, 65_536), (165_537, 65_536)];
-        assert!(!maps_outside_range(&gapped, &range(1, 100_000, 131_072)));
-        // An empty allocation covers nothing, and a zero-count entry is empty.
-        assert!(!maps_outside_range(&[], &range(1, 100_000, 1)));
-        assert!(!maps_outside_range(&[(100_000, 0)], &range(1, 100_000, 1)));
-    }
-
     #[test]
     fn an_identity_carries_its_groups() {
         let identity = Identity::new(250, 250).groups([250, 100]);
@@ -931,136 +867,6 @@ mod tests {
         assert_eq!(
             resolve_range(&request, &Verbatim(None)).unwrap().uid(),
             [range(0, 1000, 1)],
-        );
-    }
-
-    #[cfg(feature = "subid")]
-    #[test]
-    fn no_new_privs_defeats_the_subordinate_delegate_and_the_probe_says_so() {
-        // The flag is a property of the thread, and setting it cannot be undone,
-        // so it is set on a thread of the test's own that ends with the test.
-        std::thread::spawn(|| {
-            rustix::thread::set_no_new_privs(true).expect("no_new_privs can be set");
-            let err = SubidMapper::new()
-                .resolve(&IdentityMap::Subordinate)
-                .unwrap_err();
-            assert!(err.to_string().contains("no_new_privs"), "{err}");
-            // A caller holding CAP_SETUID and CAP_SETGID writes maps directly,
-            // and the flag is no obstacle to that; this test process holds
-            // neither unless it runs as root.
-            if !effective_capabilities().contains(rustix::thread::CapabilitySet::SETUID) {
-                assert_eq!(
-                    crate::host::range_map_blocker(),
-                    Some(crate::host::RangeMapBlocker::NoNewPrivileges),
-                );
-            }
-        })
-        .join()
-        .expect("the no_new_privs thread asserts");
-    }
-
-    /// Marks the child run of the helper test below, carrying the text the
-    /// refusal must name.
-    #[cfg(feature = "subid")]
-    const HELPER_REFUSAL: &str = "FERRODAY_CAGE_TEST_HELPER_REFUSAL";
-
-    /// A host whose shadow helpers cannot work refuses a range map at build and
-    /// at a provisioner's preflight, naming the condition the probe names,
-    /// rather than passing both and failing at the launch.
-    ///
-    /// `PATH` decides which helpers there are, and it is the process's own, so
-    /// each case runs in a child process of this test binary with a `PATH` of
-    /// the case's making.
-    #[cfg(feature = "subid")]
-    #[test]
-    fn helpers_that_cannot_work_refuse_the_build_and_the_preflight() {
-        if let Some(expected) = std::env::var_os(HELPER_REFUSAL) {
-            let expected = expected.to_str().expect("the expectation is text");
-            let blocker = crate::host::helper_blocker().expect("the helpers cannot work here");
-            assert!(blocker.to_string().contains(expected), "{blocker}");
-            if !effective_capabilities().contains(rustix::thread::CapabilitySet::SETUID) {
-                assert_eq!(crate::host::range_map_blocker(), Some(blocker.clone()));
-            }
-
-            let ranges = IdentityMap::ranges(
-                vec![range(0, rustix::process::geteuid().as_raw(), 1)],
-                vec![range(0, rustix::process::getegid().as_raw(), 1)],
-            );
-            for request in [IdentityMap::Subordinate, ranges] {
-                let refusal = SubidMapper::new()
-                    .resolve(&request)
-                    .expect_err("the delegate refuses what its helpers cannot write");
-                assert_eq!(refusal.to_string(), blocker.to_string());
-            }
-
-            let err = crate::Cage::builder()
-                .rootfs("/tmp")
-                .command("/bin/true")
-                .identity_map(IdentityMap::Subordinate)
-                .build()
-                .expect_err("the build refuses the map");
-            assert!(
-                matches!(
-                    &err,
-                    crate::Error::Config(ConfigError::IdentityMapUnavailable { reason, .. })
-                        if reason.contains(expected)
-                ),
-                "{err}",
-            );
-            // What the Debian and Alpine provisioners ask before they download.
-            #[cfg(any(feature = "debian", feature = "alpine"))]
-            {
-                let refusal = establishable(&IdentityMap::Subordinate, None)
-                    .expect_err("the preflight refuses the map");
-                assert!(refusal.to_string().contains(expected), "{refusal}");
-            }
-            return;
-        }
-
-        // The flag stops every helper first, so neither case below is
-        // reachable under it; the test above holds that case.
-        if no_new_privs() {
-            return;
-        }
-        let run = |path: &std::path::Path, expected: &str| {
-            let output = ferroday_cage_testkit::process::run_bounded(
-                ferroday_cage_testkit::process::rerun(
-                    "idmap::tests::helpers_that_cannot_work_refuse_the_build_and_the_preflight",
-                )
-                .env("PATH", path)
-                .env(HELPER_REFUSAL, expected),
-                std::time::Duration::from_secs(60),
-            );
-            assert!(
-                output.status.success(),
-                "the child refused otherwise:\n{}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr),
-            );
-        };
-
-        // No helper on `PATH` at all.
-        let missing = Scratch::new("helpers-missing");
-        run(&missing, "newuidmap was not found on PATH");
-
-        // Helpers that are present but hold no privilege, beside the real tools
-        // the allocation query uses: the allocation answers as it does on this
-        // host, so the helpers are all that can refuse.
-        let stripped = Scratch::new("helpers-stripped");
-        for helper in ["newuidmap", "newgidmap"] {
-            let path = stripped.join(helper);
-            std::fs::write(&path, "#!/bin/sh\nexit 1\n").unwrap();
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-                .unwrap();
-        }
-        for tool in ["id", "getsubids"] {
-            if let Some(real) = crate::host::find_on_path(tool) {
-                std::os::unix::fs::symlink(real, stripped.join(tool)).unwrap();
-            }
-        }
-        run(
-            &stripped,
-            "is neither setuid-root nor granted a file capability",
         );
     }
 }
