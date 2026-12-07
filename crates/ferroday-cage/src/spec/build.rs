@@ -22,11 +22,15 @@ use super::overlay::{
 use super::stdio::Stdio;
 use super::target::sandbox_target;
 use super::{Cage, CageBuilder, cstring, embedded_nul};
+use crate::cgroup::{CgroupLimit, CgroupPlan};
 use crate::error::{ConfigError, Error};
 use crate::idmap::{self, Identity, IdentityMap, PresentedIdentity};
 use crate::limits::{Limit, Resource};
+#[cfg(feature = "hardening")]
+use crate::mechanism::HardeningPlan;
 use crate::mechanism::{
-    Confinement, IdentityPlan, LaunchPlan, PresentPlan, RlimitPlan, RootPlan, RunAsPlan, StdioPlan,
+    Confinement, IdentityPlan, LaunchPlan, ManagedPlaceholders, MountOp, PresentPlan, RlimitPlan,
+    RootPlan, RunAsPlan, StdioPlan,
 };
 use crate::path;
 use crate::placeholder::{RootLayers, created_file_targets};
@@ -75,6 +79,100 @@ impl CageBuilder {
     /// has been accepted, and removes what it created if the overlay is then
     /// refused, so a refused build leaves nothing behind.
     pub fn build(self) -> Result<Cage, Error> {
+        // What the configuration says of itself, held to its own terms before
+        // the host is read for any of it.
+        self.check_contradictions()?;
+        let rootfs = self.named_root()?;
+        let command = self.lower_command()?;
+        let hostname = self
+            .hostname
+            .as_deref()
+            .map(validate_hostname)
+            .transpose()?;
+        let workdir = self
+            .workdir
+            .as_deref()
+            .map(validate_workdir)
+            .transpose()?
+            .flatten();
+        let (unshare, configure_loopback) = self.namespaces();
+
+        // What the host holds of it: the root, what the mounts are made from,
+        // the identity map, and what this kernel enforces.
+        let canonical = rootfs.map(canonical_rootfs).transpose()?;
+        let lowering = self.lower_mounts()?;
+        let SettledIdentity {
+            identity,
+            present_as,
+            run_as,
+        } = self.settle_identity()?;
+        // The nested user namespace the command enters before it hardens, which
+        // is what locks the flags of every mount the sandbox established. Its
+        // map reflects the one resolved above, and the procfs it is written
+        // through is the profile's, so both are settled here and the command
+        // stage replays frozen bytes.
+        let nested = build_nested_plan(&identity, present_as, &lowering.ops, self.pid_namespace)?;
+        #[cfg(feature = "hardening")]
+        let hardening = self.settle_hardening(present_as)?;
+
+        // What the build creates on the host, once everything else has been
+        // accepted, and kept only once nothing is left to refuse.
+        let (root_overlay, created) =
+            self.create_overlays(canonical.as_deref(), &lowering.overlays)?;
+        let (root, managed_placeholders) =
+            self.plan_root(canonical.as_deref(), root_overlay, &lowering.ops)?;
+        let mount_filter = self.get_mount_filter() && rests_on_a_name(&lowering.ops, &root);
+        created.keep();
+
+        Ok(Cage {
+            plan: Arc::new(LaunchPlan {
+                confinement: Confinement::Container,
+                identity,
+                nested: Some(nested),
+                run_as,
+                present_as,
+                runs_command: command.program.is_some(),
+                program: command.program.unwrap_or_default(),
+                program_search: command.program_search,
+                args: command.args,
+                env: command.env,
+                root,
+                unshare,
+                pid_namespace: self.pid_namespace,
+                // Lower each disposition into the plan's own form; the descriptor
+                // variant carries the shared descriptor through unchanged.
+                stdin: StdioPlan::of(&self.stdin),
+                stdout: StdioPlan::of(&self.stdout),
+                stderr: StdioPlan::of(&self.stderr),
+                // The session follows standard input alone: it is the stream
+                // whose inheritance carries the caller's session with it.
+                own_session: !matches!(self.stdin, Stdio::Inherit),
+                stop_with_caller: self.stop_with_caller.unwrap_or(false),
+                hostname,
+                configure_loopback,
+                network: self.network,
+                workdir,
+                ops: lowering.ops,
+                mount_filter,
+                op_labels: lowering.labels,
+                managed_placeholders,
+                exec_label: command.exec_label,
+                rlimits: command.rlimits,
+                rlimit_labels: command.rlimit_labels,
+                cgroup: command.cgroup,
+                cgroup_unapplied: command.cgroup_unapplied,
+                #[cfg(feature = "hardening")]
+                hardening,
+            }),
+            stated_tie: self.stop_with_caller,
+        })
+    }
+
+    /// Refuses a configuration that contradicts itself, reading nothing from
+    /// the host: a managed mount asked for with the profile declined, and
+    /// nameservers with no `resolv.conf` to go in, more of them than are read,
+    /// or one that names no server.
+    fn check_contradictions(&self) -> Result<(), ConfigError> {
         // Opting out of the managed mounts while explicitly asking for one of
         // them is a contradiction. Refuse it rather than let either side win
         // quietly: a consumer that wrote both wants something the sandbox
@@ -92,45 +190,35 @@ impl CageBuilder {
                 ),
             ] {
                 if toggle == Some(true) {
-                    return Err(ConfigError::ManagedMountsContradiction { toggle: name }.into());
+                    return Err(ConfigError::ManagedMountsContradiction { toggle: name });
                 }
             }
         }
         // The same contradiction one switch down: the managed `resolv.conf`
         // declined, and the servers for it named.
         if self.resolv_conf == Some(false) && !self.nameservers.is_empty() {
-            return Err(ConfigError::ResolvConfContradiction.into());
+            return Err(ConfigError::ResolvConfContradiction);
         }
         if self.nameservers.len() > MAX_NAMESERVERS {
             return Err(ConfigError::TooManyNameservers {
                 count: self.nameservers.len(),
                 max: MAX_NAMESERVERS,
-            }
-            .into());
+            });
         }
         if let Some(&nameserver) = self.nameservers.iter().find(|ns| ns.is_unspecified()) {
             return Err(ConfigError::NameserverInvalid {
                 nameserver,
                 reason: "the unspecified address names no server",
-            }
-            .into());
+            });
         }
+        Ok(())
+    }
 
-        // The managed profile resolved to plain booleans up front, before any
-        // field is moved out of `self` below, through the accessors that
-        // report it: each is the caller's explicit choice or the documented
-        // default, and none survives opting out of the profile as a whole. The
-        // `resolv.conf` bind also folds in the caller's own claim on the
-        // target: a mount of theirs at it, or a tree of theirs over it,
-        // replaces the bind.
-        let profile_managed = self.get_managed_mounts();
-        let mount_proc = self.get_mount_proc();
-        let mount_dev = self.get_mount_dev();
-        let mount_tmp = self.get_mount_tmp();
-        let resolv_conf = self.get_resolv_conf();
-        let base_env = self.get_base_env();
-        let mount_filter = self.get_mount_filter();
-
+    /// The host directory the root is made from: a plain rootfs, or the first
+    /// lower of an overlay, the base the overlay mounts over. `None` for an
+    /// empty root and for the host's own, which have no host path of the
+    /// caller's.
+    fn named_root(&self) -> Result<Option<&Path>, ConfigError> {
         // Exactly one root is in force: a plain rootfs, an overlay whose first
         // lower is the base the overlay mounts over, or an empty root, which
         // has no host path at all. The builder's setters keep them exclusive,
@@ -144,26 +232,31 @@ impl CageBuilder {
             self.host_rootfs,
         ];
         if named.into_iter().filter(|&named| named).count() > 1 {
-            return Err(ConfigError::RootContradiction.into());
+            return Err(ConfigError::RootContradiction);
         }
-        let rootfs = match (&self.rootfs, &self.overlay) {
-            (Some(rootfs), _) => Some(rootfs.clone()),
-            (None, Some(overlay)) => Some(
-                overlay
-                    .lower
-                    .first()
-                    .ok_or(ConfigError::OverlayLowerMissing)?
-                    .clone(),
-            ),
-            (None, None) if self.empty_rootfs || self.host_rootfs => None,
-            (None, None) => return Err(ConfigError::RootfsMissing.into()),
-        };
+        match (&self.rootfs, &self.overlay) {
+            (Some(rootfs), _) => Ok(Some(rootfs)),
+            (None, Some(overlay)) => match overlay.lower.first() {
+                Some(base) => Ok(Some(base)),
+                None => Err(ConfigError::OverlayLowerMissing),
+            },
+            (None, None) if self.empty_rootfs || self.host_rootfs => Ok(None),
+            (None, None) => Err(ConfigError::RootfsMissing),
+        }
+    }
+
+    /// Lowers the command and what it runs with: the program and the
+    /// candidates a bare name is executed through, the environment, the label
+    /// a failed exec reports, the resource limits, the cgroup and the
+    /// arguments, each checked in that order.
+    fn lower_command(&self) -> Result<LoweredCommand, Error> {
         // A cage built without a command is a sandbox to start, with
         // `Cage::start`, and to run further commands in, and a launch that runs
         // the cage's own command refuses it then. A command given empty is no
         // command, and is refused here as one.
         let command = self
             .command
+            .clone()
             .map(|command| validate_command(Some(command), Some(self.path_lookup)))
             .transpose()?;
         // With the base opted out of, the caller's pairs are the whole
@@ -176,7 +269,7 @@ impl CageBuilder {
                 .run_as
                 .as_ref()
                 .is_none_or(|identity| identity.uid == 0);
-        let base: &[(&str, &str)] = match (base_env, runs_as_root) {
+        let base: &[(&str, &str)] = match (self.get_base_env(), runs_as_root) {
             (false, _) => &[],
             (true, true) => &BASE_ENV,
             (true, false) => &BASE_ENV_UNPRIVILEGED,
@@ -205,19 +298,22 @@ impl CageBuilder {
             .iter()
             .map(|arg| cstring(arg))
             .collect::<Result<Vec<_>, _>>()?;
+        Ok(LoweredCommand {
+            program: command.map(|command| command.program),
+            program_search,
+            exec_label,
+            args,
+            env,
+            rlimits,
+            rlimit_labels,
+            cgroup,
+            cgroup_unapplied,
+        })
+    }
 
-        let hostname = self
-            .hostname
-            .map(|name| validate_hostname(&name))
-            .transpose()?;
-        let workdir = self
-            .workdir
-            .map(|path| validate_workdir(&path))
-            .transpose()?
-            .flatten();
-
-        let canonical = rootfs.as_deref().map(canonical_rootfs).transpose()?;
-
+    /// The namespaces the sandbox unshares, and whether the launch configures
+    /// the loopback interface of a network namespace of its own.
+    fn namespaces(&self) -> (UnshareFlags, bool) {
         let mut unshare = UnshareFlags::NEWUSER
             | UnshareFlags::NEWNS
             | UnshareFlags::NEWUTS
@@ -237,6 +333,25 @@ impl CageBuilder {
             }
             Network::Host => false,
         };
+        (unshare, configure_loopback)
+    }
+
+    /// Lowers the mount profile into the ops a launch performs, in the order
+    /// it performs them: the managed profile, the host root's hides, the
+    /// caller's mounts and the managed `resolv.conf`, with every overlay
+    /// mounted at a path resolved and none created. The host is read for what
+    /// a mount is made from.
+    fn lower_mounts(&self) -> Result<Lowering, Error> {
+        // The managed profile resolved to plain booleans through the accessors
+        // that report it: each is the caller's explicit choice or the
+        // documented default, and none survives opting out of the profile as a
+        // whole. The `resolv.conf` bind also folds in the caller's own claim on
+        // the target: a mount of theirs at it, or a tree of theirs over it,
+        // replaces the bind.
+        let mount_proc = self.get_mount_proc();
+        let mount_dev = self.get_mount_dev();
+        let mount_tmp = self.get_mount_tmp();
+        let resolv_conf = self.get_resolv_conf();
 
         // The managed profile, each mount resolved through `managed` so that
         // opting out of the profile as a whole suppresses every one of them —
@@ -255,41 +370,7 @@ impl CageBuilder {
         if mount_tmp {
             lowering.push_tmp()?;
         }
-        // The host root's default hides, part of the managed profile, less the
-        // ones the caller took back. A path taken back from nothing is refused
-        // rather than ignored: it is most likely a misspelling of one that is
-        // hidden. Each of `/proc`, `/dev` and `/tmp` the profile mounts nothing
-        // of the sandbox's own at is hidden with them, or the host's would show
-        // through the read-only clone.
-        let replaced = [mount_proc, mount_dev, mount_tmp];
-        let hidden_by_default = HOST_ROOT_HIDDEN
-            .iter()
-            .chain(
-                HOST_ROOT_REPLACED
-                    .iter()
-                    .zip(replaced)
-                    .filter(|(_, mounted)| !mounted)
-                    .map(|(hidden, _)| hidden),
-            )
-            .map(|hidden| Ok((*hidden, sandbox_target(Path::new(hidden))?)))
-            .collect::<Result<Vec<_>, Error>>()?;
-        let mut revealed = Vec::with_capacity(self.reveal.len());
-        for path in &self.reveal {
-            let target = sandbox_target(path).ok().filter(|target| {
-                self.host_rootfs && hidden_by_default.iter().any(|(_, hidden)| hidden == target)
-            });
-            match target {
-                Some(target) => revealed.push(target),
-                None => return Err(ConfigError::RevealUnhidden { path: path.clone() }.into()),
-            }
-        }
-        if self.host_rootfs && profile_managed {
-            for (hidden, target) in &hidden_by_default {
-                if !revealed.contains(target) {
-                    lowering.push_hide(&Hide::new(hidden))?;
-                }
-            }
-        }
+        self.hide_host_root_defaults(&mut lowering, [mount_proc, mount_dev, mount_tmp])?;
         // The caller's mounts in declaration order, every kind in one pass.
         // The managed profile above goes first because it establishes the tree
         // these land in; among the caller's own, the order is theirs.
@@ -328,7 +409,58 @@ impl CageBuilder {
         if self.host_rootfs {
             settle_host_root_targets(&mut lowering.ops)?;
         }
+        Ok(lowering)
+    }
 
+    /// Hides what the host's own root hides by default, and refuses a path
+    /// taken back from nothing. `replaced` is whether the managed profile
+    /// mounts each of [`HOST_ROOT_REPLACED`].
+    fn hide_host_root_defaults(
+        &self,
+        lowering: &mut Lowering,
+        replaced: [bool; 3],
+    ) -> Result<(), Error> {
+        // The host root's default hides, part of the managed profile, less the
+        // ones the caller took back. A path taken back from nothing is refused
+        // rather than ignored: it is most likely a misspelling of one that is
+        // hidden. Each of `/proc`, `/dev` and `/tmp` the profile mounts nothing
+        // of the sandbox's own at is hidden with them, or the host's would show
+        // through the read-only clone.
+        let hidden_by_default = HOST_ROOT_HIDDEN
+            .iter()
+            .chain(
+                HOST_ROOT_REPLACED
+                    .iter()
+                    .zip(replaced)
+                    .filter(|(_, mounted)| !mounted)
+                    .map(|(hidden, _)| hidden),
+            )
+            .map(|hidden| Ok((*hidden, sandbox_target(Path::new(hidden))?)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let mut revealed = Vec::with_capacity(self.reveal.len());
+        for path in &self.reveal {
+            let target = sandbox_target(path).ok().filter(|target| {
+                self.host_rootfs && hidden_by_default.iter().any(|(_, hidden)| hidden == target)
+            });
+            match target {
+                Some(target) => revealed.push(target),
+                None => return Err(ConfigError::RevealUnhidden { path: path.clone() }.into()),
+            }
+        }
+        if self.host_rootfs && self.get_managed_mounts() {
+            for (hidden, target) in &hidden_by_default {
+                if !revealed.contains(target) {
+                    lowering.push_hide(&Hide::new(hidden))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Settles who the command is: the presented identity, the identity map,
+    /// resolved through its delegate, and the run-as identity under it, with a
+    /// resource limit the command's host user is exempt from refused.
+    fn settle_identity(&self) -> Result<SettledIdentity, Error> {
         // The presented identity: the single-identity map's one id as the
         // command will see it. A range map refuses one before its delegate is
         // consulted, since a range map has ids of its own to run as.
@@ -366,77 +498,90 @@ impl CageBuilder {
         if let Some(host_uid) = command_host_uid(&identity, inside_uid) {
             ensure_rlimits_hold(&self.rlimits, host_uid)?;
         }
+        Ok(SettledIdentity {
+            identity,
+            present_as,
+            run_as,
+        })
+    }
 
-        // The nested user namespace the command enters before it hardens, which
-        // is what locks the flags of every mount the sandbox established. Its
-        // map reflects the one resolved above, and the procfs it is written
-        // through is the profile's, so both are settled here and the command
-        // stage replays frozen bytes.
-        let nested = build_nested_plan(&identity, present_as, &lowering.ops, self.pid_namespace)?;
-
-        // The hardening request, compiled and validated here so the command
-        // stage only replays frozen data.
-        #[cfg(feature = "hardening")]
-        let hardening = {
-            // The host's own root restricts unix sockets unless the caller
-            // says otherwise: it leaves the host's sockets connectable through
-            // the read-only tree wherever no hide covers them.
-            let mut hardening = self.hardening.lower(self.host_rootfs)?;
-            // Whether the command switches from root inside to a non-root id.
-            // A presented identity is never root inside, and a run-as identity
-            // under one is the identity the command already holds, so there is
-            // no switch for the securebits to carry capabilities across and no
-            // mapped uid 0 for a kept set-id capability to return to.
-            let switches_from_root =
-                present_as.is_none() && matches!(&self.run_as, Some(identity) if identity.uid != 0);
-            // A kept set-id capability would let a non-root command return
-            // to the mapped uid 0 under the securebits below; refuse the
-            // combination rather than ship an identity that is not a
-            // boundary.
-            if let Some(keep) = hardening.keep_caps
-                && switches_from_root
-            {
-                use rustix::thread::CapabilitySet;
-                for (capability, name) in [
-                    (CapabilitySet::SETUID, "CAP_SETUID"),
-                    (CapabilitySet::SETGID, "CAP_SETGID"),
-                    (CapabilitySet::SETPCAP, "CAP_SETPCAP"),
-                ] {
-                    if keep & capability.bits() != 0 {
-                        return Err(
-                            ConfigError::SetidCapWithNonRootIdentity { capability: name }.into(),
-                        );
-                    }
+    /// Lowers the hardening request and holds it to what the sandbox and this
+    /// kernel enforce, so the command stage only replays frozen data.
+    /// `present_as` is the presented identity the build settled.
+    #[cfg(feature = "hardening")]
+    fn settle_hardening(&self, present_as: Option<PresentPlan>) -> Result<HardeningPlan, Error> {
+        // The host's own root restricts unix sockets unless the caller
+        // says otherwise: it leaves the host's sockets connectable through
+        // the read-only tree wherever no hide covers them.
+        let mut hardening = self.hardening.lower(self.host_rootfs)?;
+        // Whether the command switches from root inside to a non-root id.
+        // A presented identity is never root inside, and a run-as identity
+        // under one is the identity the command already holds, so there is
+        // no switch for the securebits to carry capabilities across and no
+        // mapped uid 0 for a kept set-id capability to return to.
+        let switches_from_root =
+            present_as.is_none() && matches!(&self.run_as, Some(identity) if identity.uid != 0);
+        // A kept set-id capability would let a non-root command return
+        // to the mapped uid 0 under the securebits below; refuse the
+        // combination rather than ship an identity that is not a
+        // boundary.
+        if let Some(keep) = hardening.keep_caps
+            && switches_from_root
+        {
+            use rustix::thread::CapabilitySet;
+            for (capability, name) in [
+                (CapabilitySet::SETUID, "CAP_SETUID"),
+                (CapabilitySet::SETGID, "CAP_SETGID"),
+                (CapabilitySet::SETPCAP, "CAP_SETPCAP"),
+            ] {
+                if keep & capability.bits() != 0 {
+                    return Err(
+                        ConfigError::SetidCapWithNonRootIdentity { capability: name }.into(),
+                    );
                 }
             }
-            // The securebits that carry a kept capability set across the
-            // identity switch. An explicitly empty keep set needs them too:
-            // its bounding-set narrowing runs after the switch, which would
-            // otherwise have cleared the CAP_SETPCAP it requires.
-            hardening.set_securebits = switches_from_root && hardening.keep_caps.is_some();
-            // Where no namespace of the sandbox stands behind a reach (the host
-            // network under host networking, the host's processes without a
-            // PID namespace), a Landlock request is that reach's only boundary.
-            // Refuse a build whose request this kernel cannot enforce rather
-            // than run without it, the posture the restriction fallback takes
-            // for its Landlock-only confinement. The ABI is probed only when
-            // such a request exists.
-            hardening.ensure_sandbox_enforceable(
-                matches!(self.network, Network::Host),
-                !self.pid_namespace,
-                crate::mechanism::probe_landlock_abi,
-            )?;
-            // The unix-socket restriction is refused where the caller asked
-            // for it and the kernel cannot enforce it, and dropped where it is
-            // the host root's default.
-            crate::hardening::settle_resolve_unix(
-                &mut hardening,
-                self.hardening.resolve_unix() == Some(true),
-                crate::mechanism::probe_landlock_abi,
-            )?;
-            hardening
-        };
+        }
+        // The securebits that carry a kept capability set across the
+        // identity switch. An explicitly empty keep set needs them too:
+        // its bounding-set narrowing runs after the switch, which would
+        // otherwise have cleared the CAP_SETPCAP it requires.
+        hardening.set_securebits = switches_from_root && hardening.keep_caps.is_some();
+        // Where no namespace of the sandbox stands behind a reach (the host
+        // network under host networking, the host's processes without a
+        // PID namespace), a Landlock request is that reach's only boundary.
+        // Refuse a build whose request this kernel cannot enforce rather
+        // than run without it, the posture the restriction fallback takes
+        // for its Landlock-only confinement. The ABI is probed only when
+        // such a request exists.
+        hardening.ensure_sandbox_enforceable(
+            matches!(self.network, Network::Host),
+            !self.pid_namespace,
+            crate::mechanism::probe_landlock_abi,
+        )?;
+        // The unix-socket restriction is refused where the caller asked
+        // for it and the kernel cannot enforce it, and dropped where it is
+        // the host root's default.
+        crate::hardening::settle_resolve_unix(
+            &mut hardening,
+            self.hardening.resolve_unix() == Some(true),
+            crate::mechanism::probe_landlock_abi,
+        )?;
+        Ok(hardening)
+    }
 
+    /// Resolves the root's overlay, holds every overlay the sandbox mounts
+    /// apart from the others, and creates the upper and work directory of
+    /// each, returning the root's overlay and what was created.
+    ///
+    /// `canonical` is the root as the host resolves it, and `mounted` the
+    /// overlays mounted at a path. What was created is removed again unless the
+    /// caller [keeps](CreatedDirs::keep) it, so a refusal here, or of anything
+    /// the build checks after, leaves the host as it was.
+    fn create_overlays(
+        &self,
+        canonical: Option<&Path>,
+        mounted: &[ResolvedOverlay],
+    ) -> Result<(Option<ResolvedOverlay>, CreatedDirs), Error> {
         // Every overlay the sandbox mounts, its root among them, resolved, held
         // apart from each other, and its upper and work directory created. This
         // is the one step that creates anything on the host, so it runs once
@@ -446,19 +591,28 @@ impl CageBuilder {
         // establish an unprivileged overlay is refused now, before any fork.
         // An overlay root's `canonical` is the base lower the overlay mounts
         // over, and any further lowers are resolved beside it.
-        let root_overlay = match (&canonical, &self.overlay) {
+        let root_overlay = match (canonical, &self.overlay) {
             (Some(canonical), Some(overlay)) => Some(resolve_overlay(Some(canonical), overlay)?),
             _ => None,
         };
-        let overlays: Vec<&ResolvedOverlay> =
-            root_overlay.iter().chain(&lowering.overlays).collect();
+        let overlays: Vec<&ResolvedOverlay> = root_overlay.iter().chain(mounted).collect();
         check_overlays_apart(&overlays)?;
         let mut created = CreatedDirs::default();
         for overlay in &overlays {
             create_overlay(overlay, &mut created)?;
         }
-        created.keep();
+        Ok((root_overlay, created))
+    }
 
+    /// The root a launch pivots into, with the mount targets the launch
+    /// creates in a layer of the caller's. `canonical` is the root as the host
+    /// resolves it, `overlay` the root's overlay, and `ops` the lowered mounts.
+    fn plan_root(
+        &self,
+        canonical: Option<&Path>,
+        overlay: Option<ResolvedOverlay>,
+        ops: &[MountOp],
+    ) -> Result<(RootPlan, ManagedPlaceholders), Error> {
         // The root, with every mount target the launch has to create in a
         // layer of the caller's as an empty file, as the host path it comes to
         // rest at. A file the sandbox creates only to mount over is not part of
@@ -472,18 +626,15 @@ impl CageBuilder {
         // the host's is read-only: what the launch creates in either outside
         // an overlay mount goes with the sandbox, and none of it has a host
         // path.
-        let (root, managed_placeholders) = match (&canonical, root_overlay) {
+        Ok(match (canonical, overlay) {
             (None, _) if self.host_rootfs => (
                 RootPlan::HostReadOnly,
-                created_file_targets(&lowering.ops, &RootLayers::Own),
+                created_file_targets(ops, &RootLayers::Own),
             ),
-            (None, _) => (
-                RootPlan::Empty,
-                created_file_targets(&lowering.ops, &RootLayers::Own),
-            ),
+            (None, _) => (RootPlan::Empty, created_file_targets(ops, &RootLayers::Own)),
             (Some(canonical), None) => (
                 RootPlan::Bind(cstring(canonical.as_os_str())?),
-                created_file_targets(&lowering.ops, &RootLayers::Plain(canonical)),
+                created_file_targets(ops, &RootLayers::Plain(canonical)),
             ),
             (Some(canonical), Some(overlay)) => {
                 let lower = overlay.plan.lower_paths();
@@ -491,7 +642,7 @@ impl CageBuilder {
                     upper: overlay.plan.upper_path(),
                     lower: &lower,
                 };
-                let placeholders = created_file_targets(&lowering.ops, &layers);
+                let placeholders = created_file_targets(ops, &layers);
                 (
                     RootPlan::Overlay {
                         base: cstring(canonical.as_os_str())?,
@@ -500,53 +651,42 @@ impl CageBuilder {
                     placeholders,
                 )
             }
-        };
-
-        let mount_filter = mount_filter && rests_on_a_name(&lowering.ops, &root);
-
-        Ok(Cage {
-            plan: Arc::new(LaunchPlan {
-                confinement: Confinement::Container,
-                identity,
-                nested: Some(nested),
-                run_as,
-                present_as,
-                runs_command: command.is_some(),
-                program: command.map(|command| command.program).unwrap_or_default(),
-                program_search,
-                args,
-                env,
-                root,
-                unshare,
-                pid_namespace: self.pid_namespace,
-                // Lower each disposition into the plan's own form; the descriptor
-                // variant carries the shared descriptor through unchanged.
-                stdin: StdioPlan::of(&self.stdin),
-                stdout: StdioPlan::of(&self.stdout),
-                stderr: StdioPlan::of(&self.stderr),
-                // The session follows standard input alone: it is the stream
-                // whose inheritance carries the caller's session with it.
-                own_session: !matches!(self.stdin, Stdio::Inherit),
-                stop_with_caller: self.stop_with_caller.unwrap_or(false),
-                hostname,
-                configure_loopback,
-                network: self.network,
-                workdir,
-                ops: lowering.ops,
-                mount_filter,
-                op_labels: lowering.labels,
-                managed_placeholders,
-                exec_label,
-                rlimits,
-                rlimit_labels,
-                cgroup,
-                cgroup_unapplied,
-                #[cfg(feature = "hardening")]
-                hardening,
-            }),
-            stated_tie: self.stop_with_caller,
         })
     }
+}
+
+/// A command lowered for a launch, with what it runs with: what
+/// [`CageBuilder::build`] freezes of both into the plan.
+struct LoweredCommand {
+    /// The command as `execve` is handed it, and as `argv[0]`. `None` for a
+    /// cage built without one.
+    program: Option<CString>,
+    /// The candidates a bare name is executed through, in order.
+    program_search: Vec<CString>,
+    /// The label a failed exec step reports as its subject.
+    exec_label: String,
+    /// The arguments after `argv[0]`.
+    args: Vec<CString>,
+    /// The environment, as sorted `NAME=value` strings.
+    env: Vec<CString>,
+    /// The resource limits, in their resources' order.
+    rlimits: Vec<RlimitPlan>,
+    /// What names each limit in a setup error.
+    rlimit_labels: Vec<String>,
+    /// The cgroup the launch creates for the sandbox, where it creates one.
+    cgroup: Option<CgroupPlan>,
+    /// The cgroup limits the launch runs without.
+    cgroup_unapplied: Vec<CgroupLimit>,
+}
+
+/// Who a sandbox's command is, as [`CageBuilder::build`] settles it.
+struct SettledIdentity {
+    /// The identity map of the sandbox's user namespace.
+    identity: IdentityPlan,
+    /// The identity the single-identity map presents its one id as.
+    present_as: Option<PresentPlan>,
+    /// The identity the command switches to before it executes.
+    run_as: Option<RunAsPlan>,
 }
 
 /// Resolves a presented identity and checks it, through [`present_plan`].
