@@ -1243,9 +1243,12 @@ fn an_entry_stating_another_owner_is_laid_down_as_root_and_declared() {
     let helper = &subject.declared[0];
     let on_disk = std::fs::symlink_metadata(staging.join("usr/libexec/helper"))
         .expect("the helper is laid down");
-    assert!(
-        std::os::unix::fs::MetadataExt::ino(&on_disk) == helper.ino
-            && std::os::unix::fs::MetadataExt::dev(&on_disk) == helper.dev,
+    assert_eq!(
+        helper.laid,
+        Some(Laid {
+            dev: std::os::unix::fs::MetadataExt::dev(&on_disk),
+            ino: std::os::unix::fs::MetadataExt::ino(&on_disk),
+        }),
         "the entry is named as it lies on disk",
     );
 }
@@ -2800,7 +2803,8 @@ fn lay(packages: &[(&str, &str, Vec<u8>)]) -> (Scratch, Result<Database, Provisi
             &mut database,
             at,
             &mut reader,
-            &mut |_, _| {},
+            &mut |_| Ok(false),
+            &mut |_, _, _| {},
             &mut || false,
         ) {
             return (scratch, Err(err));
@@ -3188,6 +3192,221 @@ fn an_increment_s_kinds_are_settled_against_its_base_s_tree() {
         "recorded as the package spells it: {installed}"
     );
     assert_eq!(two.file("usr/real/y"), "of bb");
+}
+
+/// The permission bits of the directory at `path`.
+fn dir_mode(path: &Path) -> u32 {
+    let stat = std::fs::symlink_metadata(path).expect("the directory is there");
+    assert!(stat.is_dir(), "{}", path.display());
+    stat.permissions().mode() & 0o7777
+}
+
+#[test]
+fn a_directory_two_packages_ship_has_one_package_s_mode_and_each_record_its_own() {
+    // `foo` keeps its state to itself and `foo-plugin`, installed after it,
+    // ships the directory at the default mode to hold a file in it. apk leaves
+    // the directory as `foo` states it, whichever is installed first, and each
+    // package's record says what the package does.
+    let shipping = |name: &str, extra: &str, mode| {
+        package_of(
+            name,
+            extra,
+            &[
+                ("srv", Ships::Dir(0o755)),
+                ("srv/foo", Ships::Dir(mode)),
+                (
+                    if name == "foo" {
+                        "srv/foo/state"
+                    } else {
+                        "srv/foo/plugin"
+                    },
+                    Ships::File(0o644, b"x"),
+                ),
+            ],
+        )
+    };
+    let records = |foo: &str, plugin: &str| {
+        let lines = |mode: &str, file: &str| format!("F:srv\nF:srv/foo\n{mode}R:{file}\n");
+        (lines(foo, "state"), lines(plugin, "plugin"))
+    };
+    for (extra, want, reversed) in [
+        ("", 0o700, false),
+        ("", 0o700, true),
+        ("replaces_priority = 1\n", 0o755, false),
+        ("replaces_priority = 1\n", 0o755, true),
+    ] {
+        let mut packages = vec![
+            shipping("foo", "", 0o700),
+            shipping("foo-plugin", extra, 0o755),
+        ];
+        if reversed {
+            packages.reverse();
+        }
+        let scratch = Scratch::new("alpine-shared-directory");
+        let root = scratch.join("root");
+        let installed =
+            lay_root(&scratch, &root, None, &packages).expect("the directory is shared");
+        assert_eq!(
+            dir_mode(&root.join("srv/foo")),
+            want,
+            "{extra:?} {reversed}"
+        );
+        let (foo, plugin) = records("M:0:0:700\n", "");
+        assert!(installed.contains(&foo), "{installed}");
+        assert!(installed.contains(&plugin), "{installed}");
+        for file in ["state", "plugin"] {
+            assert!(root.join("srv/foo").join(file).is_file());
+        }
+    }
+}
+
+#[test]
+fn an_increment_leaves_a_directory_the_base_holds_as_the_base_holds_it() {
+    // apk add leaves a directory a root already holds as it finds it, whoever
+    // put it there, whatever the package states and whatever its priority. The
+    // merged view is what a layered build leaves, and a directory of the
+    // upper's is the one the view shows.
+    let scratch = Scratch::new("alpine-base-directory");
+    let base = scratch.join("base");
+    lay_root(
+        &scratch,
+        &base,
+        None,
+        &[package_of(
+            "foo",
+            "",
+            &[("srv", Ships::Dir(0o755)), ("srv/foo", Ships::Dir(0o711))],
+        )],
+    )
+    .expect("the base lays down");
+    // One no package of the base records, as a script makes one, and one the
+    // base's package records and something since has given another mode.
+    for (path, mode) in [("srv/made", 0o700), ("srv", 0o751)] {
+        let path = base.join(path);
+        std::fs::create_dir_all(&path).expect("the directory is creatable");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("settable");
+    }
+
+    let upper = scratch.join("upper");
+    let installed = lay_root(
+        &scratch,
+        &upper,
+        Some(&base),
+        &[
+            package_of(
+                "bar",
+                "replaces_priority = 9\n",
+                &[
+                    ("srv", Ships::Dir(0o755)),
+                    ("srv/foo", Ships::Dir(0o755)),
+                    ("srv/foo/bar", Ships::File(0o644, b"bar")),
+                    ("srv/made", Ships::Dir(0o755)),
+                    ("srv/new", Ships::Dir(0o750)),
+                ],
+            ),
+            // Once the upper holds the directory, to hold the file above.
+            package_of(
+                "baz",
+                "",
+                &[("srv", Ships::Dir(0o755)), ("srv/foo", Ships::Dir(0o700))],
+            ),
+        ],
+    )
+    .expect("the increment lays down");
+    assert_eq!(
+        dir_mode(&upper.join("srv/foo")),
+        0o711,
+        "it holds the increment's file, at the base's mode"
+    );
+    assert_eq!(dir_mode(&upper.join("srv")), 0o751);
+    assert!(
+        !upper.join("srv/made").exists(),
+        "the base's directory shows through"
+    );
+    assert_eq!(
+        dir_mode(&upper.join("srv/new")),
+        0o750,
+        "the increment's own"
+    );
+    assert!(
+        installed.contains("P:bar\n")
+            && installed.contains("F:srv\nF:srv/foo\nR:bar\n")
+            && installed.contains("F:srv/made\nF:srv/new\nM:0:0:750\n"),
+        "the increment's record says what its package does: {installed}"
+    );
+    assert!(
+        installed.contains("F:srv\nF:srv/foo\nM:0:0:711\n"),
+        "{installed}"
+    );
+}
+
+#[test]
+fn a_package_s_record_states_the_owner_it_does_whoever_the_directory_has() {
+    // Three packages ship one directory, and each states an owner for it. The
+    // directory is given the owner of the package that describes it, and each
+    // package's record states its own, so each is declared against its package,
+    // and the two that give nothing say so.
+    let scratch = Scratch::new("alpine-declared-directory");
+    let staging = scratch.join("root");
+    std::fs::create_dir_all(&staging).expect("the staging tree is creatable");
+    let shipping = |name: &str, ids: Option<u32>| {
+        let mut tree = ferroday_cage_testkit::tar::Tar::new();
+        tree.dir("srv", 0o755);
+        match ids {
+            Some(id) => tree.dir_owned("srv/shared", 0o750, id, id),
+            None => tree.dir("srv/shared", 0o755),
+        };
+        acquired_from(
+            &scratch,
+            &container_of(
+                &format!("pkgname = {name}\npkgver = 1.0-r0\narch = x86_64\nsize = 1\n"),
+                &tree.finish(),
+            ),
+        )
+    };
+    let declared = |packages: &[Acquired]| -> Vec<(String, u32, bool)> {
+        let root = staging.join(packages.len().to_string());
+        std::fs::create_dir_all(&root).expect("creatable");
+        let order: Vec<usize> = (0..packages.len()).collect();
+        let (_, subjects) = lay_down(
+            &root,
+            None,
+            Carried::default(),
+            packages,
+            "x86_64",
+            &order,
+            &mut Silent,
+        )
+        .expect("the packages lay down");
+        let mut declared = Vec::new();
+        for (at, subject) in subjects.iter().enumerate() {
+            for entry in &subject.declared {
+                assert_eq!(entry.record, at);
+                assert_eq!(entry.path, b"srv/shared");
+                declared.push((subject.name.clone(), entry.uid, entry.laid.is_some()));
+            }
+        }
+        declared
+    };
+    // `aa` describes it, laid down after one it outranks and before another.
+    assert_eq!(
+        declared(&[
+            shipping("bb", Some(5)),
+            shipping("aa", Some(7)),
+            shipping("cc", Some(9)),
+        ]),
+        [
+            ("bb".to_string(), 5, false),
+            ("aa".to_string(), 7, true),
+            ("cc".to_string(), 9, false),
+        ],
+    );
+    // And where the package that describes it states root, nothing is given and
+    // the other's record says what it states.
+    assert_eq!(
+        declared(&[shipping("bb", Some(5)), shipping("aa", None)]),
+        [("bb".to_string(), 5, false)],
+    );
 }
 
 #[test]

@@ -577,6 +577,7 @@ report name a package and its version bare.
 | Does this candidate satisfy this dependency's version constraint? | `provision::gentoo::atom::Atom::matches`, `ferrata::dependency::Dependency::admits` (read with `alpine::DIALECT.dependency`) and, for an Alpine package by its own name or a name it provides, `ferrata::record::Record::answers`, `debian::version::Constraint::satisfied_by` |
 | What version does a `Provides`-style entry supply a name at? | `ferrata::record::Provide::version`, `provision::debian::version::Constraint::exact_version` |
 | Which packages does an Alpine request install, and in what order does apk install them? | `provision::alpine::resolution::resolve`, over ferrata's `Resolver`, and `ferrata::resolve::order` for a set no resolution ordered |
+| Which package of an Alpine root holds a path, and what may another do with it? | `provision::alpine::installed::Database::claim`, over the install's own records and a layered build's base's, whose file lines `alpine::installed::CarriedRecord` reads |
 | Which `apk-tools` do an Alpine root's repositories offer, and is it the release the resolution's rules were measured against? | `provision::alpine::apk_tools_of`, over ferrata's `Dialect::for_release` |
 | What does a Gentoo root already have installed? | `provision::gentoo::installed` |
 | Which targets does a Gentoo root accept a binary package built for? | `provision::gentoo::Installed::targets`, held by `gpkg::check_target` |

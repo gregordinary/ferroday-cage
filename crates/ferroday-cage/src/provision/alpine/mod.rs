@@ -79,7 +79,7 @@ use super::identity::Ownership;
 use super::layer::{Rooting, Staging};
 use super::layer_error::layer_error;
 use super::observe::layer_observer;
-use super::rooted::Rooted;
+use super::rooted::{AncestorLink, Merged, Rooted, merged_lookup};
 use super::settings;
 use super::tar::TarReader;
 use super::{
@@ -88,7 +88,7 @@ use super::{
     mirror_url,
 };
 use crate::{IdMapper, IdentityMap};
-use bootstrap::{Declared, ScriptSubject};
+use bootstrap::{Declared, Laid, ScriptSubject};
 use ferrata::record::Record;
 use ferrotape::{Entry, EntryKind};
 use index::Index;
@@ -537,6 +537,9 @@ impl Alpine {
     /// base's package keeps the path, nothing is laid over the base's file.
     /// Anything else fails the staging with [`AlpineError::Collision`], as it
     /// fails a bootstrap.
+    ///
+    /// A directory the base holds keeps the base's owner and mode, as `apk add`
+    /// leaves a directory a root already holds.
     ///
     /// # Preconditions
     ///
@@ -2219,6 +2222,13 @@ fn install_order(acquired: &[Acquired]) -> Result<Vec<usize>, AlpineError> {
 /// [`declared`](ScriptSubject::declared), with the device and inode it was laid
 /// down as, for the configure wave to give it that owner once the package's
 /// pre-install has run.
+///
+/// A directory several packages ship has the mode and the owner one of them
+/// states ([`Database::claim`]), and one the base holds keeps the base's, since
+/// `apk add` leaves a directory a root already holds as it finds it. Each
+/// package's record states what the package does, whichever the directory has,
+/// so an owner a package states for a directory it does not describe is returned
+/// among its subject's declarations as well, with nothing laid down to give it.
 fn lay_down(
     staging: &Path,
     over: Option<(&Path, Ownership)>,
@@ -2229,6 +2239,11 @@ fn lay_down(
     observer: &mut dyn AlpineObserver,
 ) -> Result<(Database, Vec<ScriptSubject<'static>>), ProvisionError> {
     let (over, ownership) = over.unzip();
+    let below = over
+        .map(|base| {
+            Rooted::open(base).map_err(|err| ProvisionError::io("opening the base", base, err))
+        })
+        .transpose()?;
     let mut extraction = Extraction::new(staging)?
         .root_mode(ROOTFS_ROOT_MODE)
         .over(over)?
@@ -2239,7 +2254,13 @@ fn lay_down(
     // written at a path is the one on disk, so it is the one whose owner holds,
     // and an entry stating root clears an earlier one's.
     let mut stated: HashMap<Vec<u8>, Declared> = HashMap::new();
+    // The directories a package states an owner for and another describes.
+    let mut unapplied: Vec<Declared> = Vec::new();
     let tree = Rooted::open(staging).map_err(|err| ProvisionError::io("opening", staging, err))?;
+    let mut held_below = |path: &[u8]| match &below {
+        Some(below) => holds_directory(&tree, below, path),
+        None => Ok(false),
+    };
 
     for at in order {
         // A package boundary again: the staging tree is discarded wholesale by
@@ -2280,11 +2301,21 @@ fn lay_down(
             &mut database,
             at,
             &mut archive,
-            &mut |entry, path| {
-                match stated_owner(at, entry, &path) {
+            &mut held_below,
+            &mut |entry, path, placement| {
+                let declared = stated_owner(at, entry, &path);
+                if placement == Placement::Skip {
+                    unapplied.extend(declared);
+                    return;
+                }
+                let superseded = match declared {
                     Some(declared) => stated.insert(path, declared),
                     None => stated.remove(&path),
                 };
+                // A directory an earlier package described until this one did:
+                // its record still holds it, and states the owner it stated.
+                unapplied
+                    .extend(superseded.filter(|earlier| earlier.directory && earlier.record != at));
             },
             &mut || observer.cancelled(),
         )?;
@@ -2325,17 +2356,37 @@ fn lay_down(
         else {
             continue;
         };
-        declared.dev = stat.st_dev;
-        declared.ino = stat.st_ino;
+        declared.laid = Some(Laid::of(&stat));
         // A subject was pushed for every record added, in the same pass, so a
         // record's number is its subject's place.
+        subjects[declared.record].declared.push(declared);
+    }
+    for declared in unapplied {
         subjects[declared.record].declared.push(declared);
     }
     Ok((database, subjects))
 }
 
+/// Whether the base `below` holds a directory at `path` that the merged view of
+/// it and the upper `tree` shows, on its own or beneath one the upper holds: a
+/// directory carried up, to hold what an earlier entry wrote in it, is the
+/// base's all the same.
+fn holds_directory(tree: &Rooted, below: &Rooted, path: &[u8]) -> Result<bool, ProvisionError> {
+    let relative = Path::new(OsStr::from_bytes(path));
+    let inspecting = |err| ProvisionError::io("inspecting", below.path(relative), err);
+    // A base's link at an ancestor is one its own tree resolves, so the question
+    // passes down through the copy of it the upper holds.
+    let shown =
+        merged_lookup(&[tree, below], relative, AncestorLink::PassesDown).map_err(inspecting)?;
+    let Merged::Entry { .. } = shown else {
+        return Ok(false);
+    };
+    let stat = below.stat(relative).map_err(inspecting)?;
+    Ok(stat.is_some_and(|stat| rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir()))
+}
+
 /// The owner `entry` states, where it is anyone but root, as a [`Declared`]
-/// for the record numbered `at`, its device and inode still to be read.
+/// for the record numbered `at`, not yet read as it was laid down.
 ///
 /// An owner is root where its name is `root` or absent and its id is 0, which
 /// is how nearly every entry of every package is owned. The name `root` is not
@@ -2353,17 +2404,18 @@ fn stated_owner(at: usize, entry: &Entry, path: &[u8]) -> Option<Declared> {
         gname: entry.gname().to_vec(),
         uid: entry.uid(),
         gid: entry.gid(),
-        dev: 0,
-        ino: 0,
+        laid: None,
     })
 }
 
 /// Lays one package's file tree into `tree` through the collision policy,
 /// recording each entry against the package numbered `at`.
 ///
-/// `written` hears each entry the extraction writes, with its root-relative
-/// path, after the record has it, and `cancelled` is asked as
-/// [`Extraction::extract`] asks it.
+/// `laid` hears each entry the record of it took, with its root-relative path
+/// and whether the extraction writes it: a directory the record holds and
+/// another package describes, or the base holds, is left as it is. `held_below`
+/// answers whether the base holds a directory at a path. `cancelled` is asked
+/// as [`Extraction::extract`] asks it.
 ///
 /// A directory laid where an earlier package's link is
 /// ([`Claim::Through`]) is the one claim the record cannot settle alone,
@@ -2373,23 +2425,36 @@ fn stated_owner(at: usize, entry: &Entry, path: &[u8]) -> Option<Declared> {
 /// link was is a link replaced, and refused as `apk` refuses it. Asking the
 /// tree afterwards rather than resolving the link here keeps that rule in one
 /// place, the extraction's.
+///
+/// The extraction and the tree it writes come apart, as do the database and the
+/// package's number in it, so this takes one argument more than the lint allows
+/// rather than a bundle gathered for this call alone.
+#[expect(clippy::too_many_arguments)]
 fn lay_package<R: std::io::Read>(
     extraction: &mut Extraction,
     tree: &Rooted,
     database: &mut Database,
     at: usize,
     archive: &mut TarReader<R>,
-    written: &mut dyn FnMut(&Entry, Vec<u8>),
+    held_below: &mut HeldBelow<'_>,
+    laid: &mut dyn FnMut(&Entry, Vec<u8>, Placement),
     cancelled: &mut Cancelled<'_>,
 ) -> Result<(), ProvisionError> {
     let mut through = Vec::new();
     extraction.extract(
         archive,
         &mut |entry, components| {
-            let placement = record_entry(database, at, entry, components, &mut through)?;
-            if placement == Placement::Write {
-                written(entry, components.join(&b'/'));
-            }
+            let recorded = record_entry(database, at, entry, components, &mut through)?;
+            let path = components.join(&b'/');
+            let placement = match recorded {
+                Recorded::Kept => return Ok(Placement::Skip),
+                Recorded::Shared => Placement::Skip,
+                Recorded::Taken if entry.kind() == EntryKind::Directory && held_below(&path)? => {
+                    Placement::Skip
+                }
+                Recorded::Taken => Placement::Write,
+            };
+            laid(entry, path, placement);
             Ok(placement)
         },
         cancelled,
@@ -2412,13 +2477,28 @@ fn lay_package<R: std::io::Read>(
     Ok(())
 }
 
+/// Whether a layered build's base holds a directory at a root-relative path.
+type HeldBelow<'a> = dyn FnMut(&[u8]) -> Result<bool, ProvisionError> + 'a;
+
+/// What became of an entry the collision policy was asked about.
+#[derive(Debug, PartialEq, Eq)]
+enum Recorded {
+    /// The record took it: lay it down.
+    Taken,
+    /// The record took a directory that another package describes.
+    Shared,
+    /// The earlier package keeps the path, and the record does not hold it.
+    Kept,
+}
+
 /// Records one archive entry against the package laying it down, and decides
 /// whether it may.
 ///
 /// A kept claim skips the entry rather than failing it: returning an error would
 /// abandon the package, and what the policy says is that *this file* stays as the
-/// earlier package left it. The extractor is told so through [`Placement::Skip`],
-/// which is the only way to say it — the record and the tree have to agree, and a
+/// earlier package left it. The extractor is told so through
+/// [`Placement::Skip`], which is the only way to say it — the record and the tree
+/// have to agree, and a
 /// record saying the earlier package still owns the path while the later
 /// package's bytes sat on disk would leave the finished root disagreeing with its
 /// own `Z:` digest.
@@ -2440,7 +2520,7 @@ fn record_entry(
     entry: &Entry,
     components: &[Vec<u8>],
     through: &mut Vec<(Vec<u8>, String)>,
-) -> Result<Placement, ProvisionError> {
+) -> Result<Recorded, ProvisionError> {
     let path = components.join(&b'/');
     if path.contains(&b'\n') {
         return Err(ProvisionError::EntryRefused {
@@ -2470,9 +2550,11 @@ fn record_entry(
         })
     };
 
+    let mut recorded = Recorded::Taken;
     match database.claim(at, &path, shape) {
         Claim::Free | Claim::Replaces => {}
-        Claim::Kept => return Ok(Placement::Skip),
+        Claim::Shared => recorded = Recorded::Shared,
+        Claim::Kept => return Ok(Recorded::Kept),
         Claim::Through { owner } => through.push((path.clone(), owner)),
         Claim::Contested { owner } => return Err(collision(database, owner, None)),
         Claim::Unlike { owner, directory } => {
@@ -2490,7 +2572,7 @@ fn record_entry(
                 .file(&path, uid, gid, entry.mode(), checksum);
         }
     }
-    Ok(Placement::Write)
+    Ok(recorded)
 }
 
 /// The SHA-1 an `APK-TOOLS.checksum.SHA1` pax record states for `entry`, where

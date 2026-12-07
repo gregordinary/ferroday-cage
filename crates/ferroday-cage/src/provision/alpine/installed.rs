@@ -712,9 +712,10 @@ pub(super) struct Database {
     /// What holds each path laid down as an entry that is not a directory, for
     /// the collision policy.
     owner: HashMap<Vec<u8>, Owner>,
-    /// The package that first laid each path down as a directory. A directory
-    /// is shared, so this names the first of the packages that ship it, which
-    /// is the one a collision with it is reported against.
+    /// The package that describes each path laid down as a directory. A
+    /// directory is shared, so this names the one of the packages that ship it
+    /// whose statement of it holds ([`share`](Self::share)), which is the one a
+    /// collision with it is reported against.
     directory: HashMap<Vec<u8>, Holder>,
     /// What a base layer already held, for a database an increment writes.
     /// Empty for a full bootstrap, which has no base.
@@ -771,9 +772,12 @@ pub(super) enum Shape {
 /// What a package may do with a path another package has already laid down.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Claim {
-    /// Nothing has this path, or a directory shares it with this one: lay it
-    /// down.
+    /// Nothing has this path, or a directory shares it with this one, which
+    /// describes it: lay it down.
     Free,
+    /// A directory another package of the install describes: record it, and
+    /// leave it as that package states it.
+    Shared,
     /// The later package's metadata says it may take it.
     Replaces,
     /// The earlier package's metadata says it keeps it.
@@ -921,12 +925,7 @@ impl Database {
                     owner: name(owner.holder()),
                     directory: name(Holder::Own(at)),
                 },
-                None => {
-                    self.directory
-                        .entry(path.to_vec())
-                        .or_insert(Holder::Own(at));
-                    Claim::Free
-                }
+                None => self.share(at, path),
             };
         }
         if let Some(&holder) = self.directory.get(path) {
@@ -976,6 +975,37 @@ impl Database {
             }
         }
         claim
+    }
+
+    /// What the package numbered `at` may do with a directory at `path`, which
+    /// it describes where it outranks whatever describes it already.
+    ///
+    /// Every package that ships a directory records the owner and the mode it
+    /// states for it, and the directory has one of each: those of the package
+    /// with the highest `replaces_priority`, and among packages with one
+    /// priority, of the one whose name sorts first. Neither `replaces` nor the
+    /// order the packages are installed in has a say. So `foo`, which keeps its
+    /// state to itself in a directory of its own, is not overruled by
+    /// `foo-plugin`, which ships the directory only to hold a file in it. That is
+    /// what apk 3.0.9 does with the packages of one transaction, as measured.
+    ///
+    /// What a base holds is not the database's to say: apk leaves a directory a
+    /// root already holds as it finds it, whoever put it there and whatever the
+    /// package states, so the caller asks the base's tree.
+    fn share(&mut self, at: usize, path: &[u8]) -> Claim {
+        let rank = |record: &Record| std::cmp::Reverse(record.replaces_priority);
+        match self.directory.get(path) {
+            Some(&Holder::Own(held)) if held != at => {
+                let (held, mine) = (&self.records[held], &self.records[at]);
+                if (rank(held), &held.name) < (rank(mine), &mine.name) {
+                    return Claim::Shared;
+                }
+            }
+            Some(Holder::Base(_)) => return Claim::Free,
+            Some(Holder::Own(_)) | None => {}
+        }
+        self.directory.insert(path.to_vec(), Holder::Own(at));
+        Claim::Free
     }
 
     /// What the collision policy reads of the package `holder` names.
@@ -1877,13 +1907,63 @@ mod tests {
     fn directories_share_a_path_and_a_file_beside_them_is_still_contested() {
         assert_eq!(
             kinds(Shape::Directory, Shape::Directory, "", ""),
-            Claim::Free
+            Claim::Shared
         );
         assert_eq!(
             kinds(Shape::File, Shape::Link, "", ""),
             Claim::Contested {
                 owner: "first".to_string()
             },
+        );
+    }
+
+    #[test]
+    fn a_directory_s_owner_and_mode_are_the_highest_ranked_package_s() {
+        // apk 3.0.9, the packages of one transaction, in whichever order it
+        // installs them: the highest `replaces_priority`, then the name that
+        // sorts first as bytes.
+        let described_by = |packages: &[(&'static str, &str)]| {
+            let mut database = Database::default();
+            let mut last = None;
+            for (name, extra) in packages {
+                let at = database.add(record(&info(name, "1.0-r0", extra)));
+                match database.claim(at, b"srv/shared", Shape::Directory) {
+                    Claim::Free => last = Some(*name),
+                    Claim::Shared => {}
+                    other => panic!("{name}: {other:?}"),
+                }
+                // Describing it again is the package's to do, or not, as it was.
+                let again = database.claim(at, b"srv/shared", Shape::Directory);
+                assert_eq!(again == Claim::Free, last == Some(*name), "{name}");
+            }
+            last.expect("some package describes it")
+        };
+        let priority = "replaces_priority = 5\n";
+        for (want, packages) in [
+            ("aa", &[("aa", ""), ("bb", "")][..]),
+            ("aa", &[("bb", ""), ("aa", "")]),
+            ("bb", &[("aa", ""), ("bb", priority)]),
+            ("bb", &[("bb", priority), ("aa", "")]),
+            ("bb", &[("cc", priority), ("aa", ""), ("bb", priority)]),
+            ("a", &[("a-b", ""), ("a", ""), ("a0", "")]),
+            ("a-b", &[("a0", ""), ("a-b", "")]),
+            ("a0", &[("ab", ""), ("a0", "")]),
+            // `replaces` has no say, and nor has a shared source.
+            ("aa", &[("aa", ""), ("bb", "replaces = aa\n")]),
+            ("aa", &[("aa", "origin = s\n"), ("bb", "origin = s\n")]),
+        ] {
+            assert_eq!(described_by(packages), want, "{packages:?}");
+        }
+
+        // A base's is the tree's to answer for, whatever its record states.
+        let mut merged = Database::carrying(Carried {
+            records: carried(&recorded("", "F:srv/shared\nM:0:0:700\n")),
+            ..Carried::default()
+        });
+        let at = merged.add(record(&info("bb", "1.0-r0", "")));
+        assert_eq!(
+            merged.claim(at, b"srv/shared", Shape::Directory),
+            Claim::Free
         );
     }
 

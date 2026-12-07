@@ -1383,6 +1383,13 @@ consumer upgrading can skip it.
   the base's record, so the merged `installed` claims each path once. A base
   whose database `apk` itself refuses, for a file line before any directory or an
   `r:` or `q:` that does not read, is refused as the base is read.
+- A directory several Alpine packages ship has the owner and the mode that the
+  package with the highest `replaces_priority` states, and among packages with
+  one priority the one whose name sorts first, as `apk` gives it, rather than
+  those of whichever was laid down last. Each package's record states the owner
+  its package does. Under a layered build's increment, a directory the base holds
+  keeps the base's owner and mode. A package holding one file in another's private
+  directory no longer opens it.
 
 ### Internal
 

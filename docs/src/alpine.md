@@ -474,6 +474,13 @@ that resolves to a directory, which a later directory entry passes through.
 `alpine-baselayout` ships `var/run` as a link to `../run`, so a package that
 ships `var/run/` lays its files in `run`.
 
+A directory several packages ship has the owner and the mode one of them states:
+the package with the highest `replaces_priority`, and among packages with one
+priority, the one whose name sorts first. The order they are installed in has no
+say, so `foo-plugin`, which ships `/var/lib/foo` only to hold a file in it, does
+not open the directory `foo` keeps to itself. Each package's record states the
+owner and the mode the package does.
+
 A package whose path holds a newline is refused with
 `ProvisionError::EntryRefused` before the entry is written. The installed
 database is read a line at a time, so what follows the newline would read back
@@ -550,6 +557,10 @@ increment's package takes the path, its file shadows the base's, and the base's
 record in the upper gives the path up. Where the base's package keeps it, the
 merged view shows the base's file. Two packages that disagree fail the staging
 with `AlpineError::Collision`.
+
+A directory the base holds keeps the base's owner and mode, whichever package
+put it there and whatever the increment's package states, as `apk add` leaves a
+directory a root already holds.
 
 Files land where the merged view puts them. Where the base links a directory
 elsewhere, as `/var/run` to `../run`, the increment's files land at the link's
@@ -757,6 +768,9 @@ is given that owner as `apk` gives it, between the package's `.pre-install` and
   the archive records.
 - **Only the entry the package laid down.** An entry a pre-configure overlay or
   an earlier script has replaced keeps the owner the replacement has.
+- **Once for a directory several packages ship.** The package whose statement of
+  it holds, as [Two packages, one path](#two-packages-one-path) says, gives it
+  its owner.
 
 The extraction runs as the calling user, so a child entered into the root's map
 gives each entry its owner, and puts back the setuid and setgid bits the change

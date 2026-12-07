@@ -248,7 +248,7 @@ fn run_script(
 }
 
 /// Gives each entry in `declared` the owner its package states, and records the
-/// ids in `database`, reporting whether any entry was given one.
+/// ids in `database`, reporting whether any was recorded.
 ///
 /// The names are looked up in the root's accounts as they stand now, which is
 /// after the package's pre-install, as `apk` looks them up. A layered build's
@@ -261,7 +261,9 @@ fn run_script(
 /// package laid down, which is checked here and again by the child that
 /// applies it ([`copyin::reown`]). A caller's pre-configure overlay or an
 /// earlier script may have replaced it, and the replacement is not the entry
-/// the owner was stated for.
+/// the owner was stated for. A directory another package's statement holds for
+/// is given nothing, and the record of the package that states this one says
+/// so, which is what apk's record says of it.
 fn reown_declared(
     site: Site<'_>,
     tree: &Rooted,
@@ -276,34 +278,37 @@ fn reown_declared(
     let users = accounts::ids(tree, state.beneath, passwd).map_err(AlpineError::from)?;
     let groups = accounts::ids(tree, state.beneath, group).map_err(AlpineError::from)?;
     let mut owed = Vec::new();
+    let mut recorded = false;
     for entry in declared {
         let uid = users.get(&entry.uname).copied().unwrap_or(entry.uid);
         let gid = groups.get(&entry.gname).copied().unwrap_or(entry.gid);
         if (uid, gid) == (0, 0) {
             continue;
         }
-        let relative = Path::new(OsStr::from_bytes(&entry.path));
-        let held = tree
-            .stat(relative)
-            .map_err(AlpineError::at("inspecting an entry", tree.path(relative)))?;
-        if !held.is_some_and(|stat| entry.is(&stat)) {
-            continue;
+        if let Some(laid) = entry.laid {
+            let relative = Path::new(OsStr::from_bytes(&entry.path));
+            let held = tree
+                .stat(relative)
+                .map_err(AlpineError::at("inspecting an entry", tree.path(relative)))?;
+            if !held.is_some_and(|stat| Laid::of(&stat) == laid) {
+                continue;
+            }
+            owed.push(Owed {
+                path: entry.path.clone(),
+                owner: Owner::Tree { uid, gid },
+                dev: laid.dev,
+                ino: laid.ino,
+            });
         }
         database
             .record(entry.record)
             .own(&entry.path, entry.directory, uid, gid);
-        owed.push(Owed {
-            path: entry.path.clone(),
-            owner: Owner::Tree { uid, gid },
-            dev: entry.dev,
-            ino: entry.ino,
-        });
+        recorded = true;
     }
-    if owed.is_empty() {
-        return Ok(false);
+    if !owed.is_empty() {
+        copyin::reown(site.staging, &owed, state.ownership).map_err(AlpineError::Ownership)?;
     }
-    copyin::reown(site.staging, &owed, state.ownership).map_err(AlpineError::Ownership)?;
-    Ok(true)
+    Ok(recorded)
 }
 
 /// Removes what the scripts leave that belongs to their run rather than to the
@@ -648,17 +653,29 @@ pub(super) struct Declared {
     /// The owning group's id, which stands where the root has no group named
     /// [`gname`](Self::gname).
     pub(super) gid: u32,
-    /// The device the entry was laid down on.
+    /// The entry as it was laid down, which is given the owner, or `None` for a
+    /// directory whose owner another package states, or a base holds. Its
+    /// record states the owner its package does all the same, as apk's does.
+    pub(super) laid: Option<Laid>,
+}
+
+/// What an entry was laid down as, which tells it apart from anything that has
+/// taken its name since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Laid {
+    /// The device it was laid down on.
     pub(super) dev: u64,
-    /// Its inode number then, which with [`dev`](Self::dev) tells it apart
-    /// from anything that has taken its name since.
+    /// Its inode number then.
     pub(super) ino: u64,
 }
 
-impl Declared {
-    /// Whether `stat` is the entry this was laid down as.
-    pub(super) fn is(&self, stat: &Stat) -> bool {
-        stat.st_dev == self.dev && stat.st_ino == self.ino
+impl Laid {
+    /// The entry `stat` is of.
+    pub(super) fn of(stat: &Stat) -> Laid {
+        Laid {
+            dev: stat.st_dev,
+            ino: stat.st_ino,
+        }
     }
 }
 
@@ -1115,8 +1132,7 @@ mod tests {
             gname: gname.as_bytes().to_vec(),
             uid,
             gid,
-            dev: stat.st_dev,
-            ino: stat.st_ino,
+            laid: Some(Laid::of(&stat)),
         }
     }
 
@@ -1191,6 +1207,48 @@ mod tests {
         );
         let installed = String::from_utf8(database.installed()).expect("the database is text");
         assert!(installed.contains("R:helper\na:0:0:4750\n"), "{installed}");
+    }
+
+    #[test]
+    fn a_directory_another_package_describes_is_recorded_as_stated_and_not_given() {
+        // Its record says what its package states, resolved as any owner is,
+        // and nothing on disk changes, so no child is asked for: the map here
+        // could not be established.
+        let (staging, tree) = scratch_tree("alpine-bootstrap", "owners-shared");
+        tree.write("etc/passwd", b"svc:x:100:101::/:/sbin/nologin\n")
+            .unwrap();
+        tree.write("etc/group", b"svc:x:101:\n").unwrap();
+        std::fs::create_dir_all(staging.join("var/lib/svc")).unwrap();
+        let declared = [Declared {
+            directory: true,
+            laid: None,
+            ..stated(&tree, "var/lib/svc", ("svc", "svc"), 0, 0)
+        }];
+        let mut database = holding(&[]);
+        database.record(0).directory(b"var/lib/svc", 0, 0, 0o750);
+        let site = Site {
+            staging: &staging,
+            rooting: Rooting::over(None),
+            identity_map: &IdentityMap::Subordinate,
+            id_mapper: None,
+            source_date_epoch: None,
+        };
+        assert!(
+            reown_declared(
+                site,
+                &tree,
+                &owned_through(&Ownership::default()),
+                &mut database,
+                &declared
+            )
+            .expect("nothing is given"),
+            "the database is written again with what it records"
+        );
+        let installed = String::from_utf8(database.installed()).expect("the database is text");
+        assert!(
+            installed.contains("F:var/lib/svc\nM:100:101:750\n"),
+            "{installed}"
+        );
     }
 
     #[cfg(feature = "subid")]
