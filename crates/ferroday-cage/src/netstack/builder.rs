@@ -907,18 +907,47 @@ mod tests {
     }
 
     #[test]
-    fn a_prefix_too_long_for_the_address_plan_is_refused() {
-        let err = NetStack::builder()
-            .ipv4_cidr(Ipv4Addr::new(10, 0, 2, 0), 28)
-            .build()
-            .expect_err("/28 cannot hold host 15 below broadcast");
-        assert!(matches!(err, NetStackError::PrefixInvalid { .. }), "{err}");
-
-        let err = NetStack::builder()
-            .ipv6_cidr("fd00::".parse().unwrap(), 121)
-            .build()
-            .expect_err("/121 does not leave the final byte");
-        assert!(matches!(err, NetStackError::PrefixInvalid { .. }), "{err}");
+    fn a_prefix_length_the_address_plan_cannot_take_is_refused() {
+        // Refused for its length before the address is looked at: the zero
+        // network's /0, the one network a /0 can be, would otherwise be
+        // refused for its range.
+        let for_length = |built: Result<NetStack, NetStackError>, why: &str, expected: &str| {
+            let err = built.expect_err(why);
+            assert!(
+                matches!(err, NetStackError::PrefixInvalid { reason, .. } if reason == expected),
+                "{why}: {err}"
+            );
+        };
+        let v4 = "the IPv4 prefix length must be between 1 and 27";
+        let v6 = "the IPv6 prefix length must be between 1 and 120";
+        for_length(
+            NetStack::builder()
+                .ipv4_cidr(Ipv4Addr::new(10, 0, 2, 0), 28)
+                .build(),
+            "/28 cannot hold host 15 below broadcast",
+            v4,
+        );
+        for_length(
+            NetStack::builder()
+                .ipv4_cidr(Ipv4Addr::UNSPECIFIED, 0)
+                .build(),
+            "/0 is every IPv4 address",
+            v4,
+        );
+        for_length(
+            NetStack::builder()
+                .ipv6_cidr("fd00::".parse().unwrap(), 121)
+                .build(),
+            "/121 does not leave the final byte",
+            v6,
+        );
+        for_length(
+            NetStack::builder()
+                .ipv6_cidr("::".parse().unwrap(), 0)
+                .build(),
+            "/0 is every IPv6 address",
+            v6,
+        );
     }
 
     #[test]
