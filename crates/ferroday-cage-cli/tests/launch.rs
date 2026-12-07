@@ -219,3 +219,95 @@ fn a_restriction_writes_its_seccomp_refusals_however_it_starts() {
         "unshare",
     );
 }
+
+/// The environment a launch composes follows one rule on either of `fcage`'s
+/// paths: the sandbox's, built from a profile and the flags, and the
+/// restriction's, built from the flags alone. The command's `TERM` is
+/// `--setenv`'s, else a profile's, else the caller's own beneath the base
+/// environment, else absent, and the rest of the environment does not move
+/// with it. The caller's `TERM` is set, or removed, in `fcage`'s own
+/// environment, which is where both paths read it.
+#[test]
+fn a_launch_composes_its_term_by_one_rule_on_either_path() {
+    let dir = common::scratch_dir("fcage-composed-term");
+    let profile = dir.join("profile.toml");
+    std::fs::write(
+        &profile,
+        "host-rootfs = true\n\n[env]\nTERM = \"from-profile\"\n",
+    )
+    .expect("the profile is written");
+    let profile = profile.to_str().expect("a UTF-8 scratch path");
+
+    // The composed environment `--print-resolved` reports for `args`, with
+    // the caller's TERM `host`, as its TERM and everything else.
+    let composed = |host: Option<&str>, args: &[String]| {
+        let mut command = Command::new(FCAGE);
+        command
+            .arg("--print-resolved")
+            .args(args)
+            .args(["--", "/bin/true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        match host {
+            Some(term) => command.env("TERM", term),
+            None => command.env_remove("TERM"),
+        };
+        let output = common::run_bounded(&mut command, PATIENCE);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let printed: toml::Table = String::from_utf8_lossy(&output.stdout)
+            .parse()
+            .expect("the inputs are TOML");
+        let mut env = printed
+            .get("env")
+            .and_then(toml::Value::as_table)
+            .cloned()
+            .unwrap_or_default();
+        let term = env
+            .remove("TERM")
+            .map(|value| value.as_str().expect("a TERM of text").to_string());
+        (term, env)
+    };
+
+    let owned = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
+    let mut paths: Vec<(&str, Vec<String>)> = vec![
+        ("a sandbox", owned(&["--host-rootfs"])),
+        ("a sandbox from a profile", owned(&["--profile", profile])),
+    ];
+    if common::require::landlock(ferroday_cage::host::landlock_abi()) {
+        paths.push((
+            "a restriction",
+            owned(&["--restrict", "--landlock-ro", "/"]),
+        ));
+    }
+    for (path, chosen) in &paths {
+        let profiled = chosen[0] == "--profile";
+        for base in [true, false] {
+            let mut fixed = chosen.clone();
+            if !base {
+                fixed.push("--no-base-env".to_string());
+            }
+            let (_, unnamed) = composed(None, &fixed);
+            for host in [Some("from-host"), None] {
+                for setenv in [Some("from-setenv"), None] {
+                    let case = format!("{path}, base {base}, host {host:?}, setenv {setenv:?}");
+                    let mut args = fixed.clone();
+                    if let Some(value) = setenv {
+                        args.extend(owned(&["--setenv", "TERM", value]));
+                    }
+                    let fallback = match profiled {
+                        true => Some("from-profile"),
+                        false => host.filter(|_| base),
+                    };
+                    let (term, rest) = composed(host, &args);
+                    assert_eq!(term.as_deref(), setenv.or(fallback), "{case}");
+                    assert_eq!(rest, unnamed, "{case}: the rest of the environment");
+                }
+            }
+        }
+    }
+}
