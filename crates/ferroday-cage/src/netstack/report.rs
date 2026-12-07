@@ -457,9 +457,9 @@ pub enum FlowRefusal {
     /// `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` or `fc00::/7`, or on
     /// one of the host's own networks as it stood when the stack attached: one
     /// of its addresses, the network one of them is on, or one its main
-    /// routing table reaches directly. A name rule admits no such address,
-    /// since a name anyone can register can be resolved to the host's own
-    /// network. An address rule admits one.
+    /// routing table, or any over IPv6, reaches directly. A name rule admits no
+    /// such address, since a name anyone can register can be resolved to the
+    /// host's own network. An address rule admits one.
     #[non_exhaustive]
     PrivateBehindName {
         /// The first allow name rule, in the order given, that matches the

@@ -314,6 +314,12 @@ consumer upgrading can skip it.
   records, with the keys a client encrypts its server name with. Each is
   reported as `QuestionWithheld`, and a report names `AXFR` and `IXFR` by
   mnemonic.
+- An allow name rule admits no address on a network the host's IPv6 routes reach
+  without a gateway, in any routing table, as it admits none on one its main
+  IPv4 table reaches that way. On a LAN whose prefix a router advertises while
+  DHCPv6 gives each address alone, a name resolved to another machine on the LAN
+  was admitted. An IPv6 address configured with a prefix shorter than a `/12`
+  counts alone; a `/0` had a name rule admit no IPv6 address at all.
 
 ### Added
 

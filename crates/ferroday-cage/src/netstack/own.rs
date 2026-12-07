@@ -1,6 +1,5 @@
 //! The host's own networks: the addresses its interfaces hold, each with the
-//! network its prefix makes of it, and the networks its main routing table
-//! reaches directly.
+//! network its prefix makes of it, and the networks its routes reach directly.
 //!
 //! A name anyone can register can be resolved to an address on the host's own
 //! network, so an allow name rule admits none there, as it admits none in a
@@ -15,11 +14,14 @@
 //! lists them in no file, and IPv6's from `/proc/net/if_inet6`. Each address is
 //! taken whatever routes it has: a public `/32` reached through an `onlink`
 //! gateway, one added with `noprefixroute`, and one whose routes are in a table
-//! other than main. The routes `/proc/net/route` lists with no gateway, the
-//! default route aside, add the main table's other networks. That file lists
-//! the main table alone, so a network that only another table's route reaches
-//! is not among them. Loopback and link-local addresses are refused under every
-//! rule and are left out here.
+//! other than main. The routes `/proc/net/route` and `/proc/net/ipv6_route` list
+//! with no gateway, the default route aside, add the networks no address's
+//! prefix makes: a LAN whose router advertises its prefix as on-link while
+//! DHCPv6 gives each address alone, as a `/128`, among them. The files say all
+//! that is asked of a route here, so no route is asked for over rtnetlink.
+//! IPv4's file lists the main table alone, so a network that only another
+//! table's route reaches is not among them. IPv6's lists every table. Loopback
+//! and link-local addresses are refused under every rule and are left out here.
 
 use std::io::Read as _;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -31,7 +33,7 @@ use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType};
 use super::prefix;
 use crate::mechanism::frame::retry_on_intr;
 
-/// The most of one of the two files, or of the kernel's answer listing the
+/// The most of one of the three files, or of the kernel's answer listing the
 /// IPv4 addresses, that is read. A host's on-link routes and addresses take a
 /// line or a message each, of about a hundred bytes; a router holding a full
 /// table lists its routes with a gateway, which this leaves out, and reading
@@ -44,6 +46,27 @@ const MAX_NETWORKS: usize = 1024;
 
 /// The scope `/proc/net/if_inet6` gives a global address.
 const SCOPE_GLOBAL: u32 = 0;
+
+/// The shortest prefix taken for that of an IPv6 network the host is on. The
+/// registries are given IPv6's address space a `/12` at a time, so no network
+/// holds a wider block.
+///
+/// A wider route is the default route, or a part of one: a tunnel's is often
+/// given in parts, as `::/1` and `8000::/1` or `2000::/4` and `3000::/4`, which
+/// override the default without replacing it. Through a tunnel it names no
+/// gateway, and taken for a network of the host's own it would have a name rule
+/// admit nothing the tunnel carries.
+const MIN_PREFIX_V6: u8 = 12;
+
+/// The flags `/proc/net/ipv6_route` gives a route (`linux/route.h`,
+/// `linux/ipv6_route.h`) through a gateway, and one to an address the host
+/// answers at itself.
+const RTF_GATEWAY: u32 = 0x0002;
+const RTF_LOCAL: u32 = 0x8000_0000;
+
+/// The name of the loopback device, which the kernel gives it in every network
+/// namespace.
+const LOOPBACK_DEVICE: &str = "lo";
 
 /// What rtnetlink's dump of the IPv4 addresses is asked and answered with
 /// (`linux/netlink.h`, `linux/rtnetlink.h`, `linux/if_addr.h`): the sizes of a
@@ -88,6 +111,7 @@ pub(super) fn networks() -> Vec<(IpAddr, u8)> {
     let mut networks = addresses_v4();
     networks.extend(addresses_v6(&read("/proc/net/if_inet6")));
     networks.extend(routes_v4(&read("/proc/net/route")));
+    networks.extend(routes_v6(&read("/proc/net/ipv6_route")));
     networks.truncate(MAX_NETWORKS);
     networks
 }
@@ -283,7 +307,8 @@ fn routes_v4(text: &str) -> Vec<(IpAddr, u8)> {
 }
 
 /// The networks `/proc/net/if_inet6`'s `text` gives the host's global
-/// addresses: each address with the prefix length it is configured with.
+/// addresses: each address with the prefix length it is configured with, or
+/// alone where that is shorter than [a network's](MIN_PREFIX_V6).
 fn addresses_v6(text: &str) -> Vec<(IpAddr, u8)> {
     text.lines()
         .filter_map(|line| {
@@ -291,8 +316,44 @@ fn addresses_v6(text: &str) -> Vec<(IpAddr, u8)> {
             let address = u128::from_str_radix(fields.first()?, 16).ok()?;
             let prefix_len = u8::from_str_radix(fields.get(2)?, 16).ok()?;
             let scope = u32::from_str_radix(fields.get(3)?, 16).ok()?;
+            let network_len = match prefix_len {
+                ..MIN_PREFIX_V6 => 128,
+                _ => prefix_len,
+            };
             (scope == SCOPE_GLOBAL && prefix_len <= 128)
-                .then_some((IpAddr::V6(Ipv6Addr::from(address)), prefix_len))
+                .then_some((IpAddr::V6(Ipv6Addr::from(address)), network_len))
+        })
+        .take(MAX_NETWORKS)
+        .collect()
+}
+
+/// The networks `/proc/net/ipv6_route`'s `text` routes to directly: a route
+/// with no gateway, other than [the default](MIN_PREFIX_V6).
+///
+/// The file lists the routes of every table, those the kernel keeps for the
+/// host's own addresses among them. A route to an address the host answers at,
+/// its own or an anycast one, is taken as any other is: `local` can give the
+/// host a whole block to answer for, which no interface's address shows. Any
+/// other route over the loopback device is one that refuses what it matches,
+/// a blackhole or an unreachable network, which the kernel lists there and
+/// which reaches nothing. Such a route is commonly a site's aggregate, around
+/// networks other routes reach through a gateway.
+fn routes_v6(text: &str) -> Vec<(IpAddr, u8)> {
+    text.lines()
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let network = u128::from_str_radix(fields.first()?, 16).ok()?;
+            let prefix_len = u8::from_str_radix(fields.get(1)?, 16).ok()?;
+            let flags = u32::from_str_radix(fields.get(8)?, 16).ok()?;
+            let device = *fields.get(9)?;
+            let network = Ipv6Addr::from(network);
+            let direct =
+                flags & RTF_GATEWAY == 0 && (device != LOOPBACK_DEVICE || flags & RTF_LOCAL != 0);
+            let unicast = !network.is_loopback()
+                && !network.is_multicast()
+                && !network.is_unicast_link_local();
+            (direct && unicast && (MIN_PREFIX_V6..=128).contains(&prefix_len))
+                .then_some((IpAddr::V6(network), prefix_len))
         })
         .take(MAX_NETWORKS)
         .collect()
@@ -307,6 +368,8 @@ pub(super) fn holds(networks: &[(IpAddr, u8)], address: IpAddr) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::require;
+
     use super::*;
 
     // The text is as a little-endian host's kernel prints it.
@@ -346,6 +409,178 @@ fe800000000000000000000000000005 02 40 20 80     eth0
         let networks = addresses_v6(addresses);
         assert!(holds(&networks, "2001:db8:1:2::77".parse().unwrap()));
         assert!(!holds(&networks, "2001:db8:1:3::5".parse().unwrap()));
+    }
+
+    #[test]
+    fn an_address_s_prefix_too_wide_for_a_network_gives_the_address_alone() {
+        let addresses = "\
+20010db8001600000000000000000001 03 00 00 82       v1
+20010db8001700000000000000000001 04 0b 00 80       v2
+20010db8001800000000000000000001 05 0c 00 80       v3
+";
+        assert_eq!(
+            addresses_v6(addresses),
+            [
+                network("2001:db8:16::1", 128),
+                network("2001:db8:17::1", 128),
+                network("2001:db8:18::1", 12),
+            ]
+        );
+    }
+
+    /// The lines as a kernel printed them for routes made over a dummy device
+    /// `d0` and a tunnel `t0`.
+    #[test]
+    fn the_ipv6_networks_the_host_reaches_directly_are_read_and_the_rest_left_out() {
+        let none = "00000000000000000000000000000000";
+        let line = |network: &str, len: &str, gateway: &str, flags: &str, device: &str| {
+            format!(
+                "{network} {len} {none} 00 {gateway} 00000400 00000001 00000000 {flags} {device:>8}\n"
+            )
+        };
+        let direct = |network: &str, len: &str, flags: &str, device: &str| {
+            line(network, len, none, flags, device)
+        };
+        // A LAN whose router advertises its prefix as on-link, with the host's
+        // own /128 on it and that address's entry in the local table; a network
+        // of a nexthop object's; the far end of a point-to-point link; a block
+        // `local` has the host answer for; and an anycast address of the host's
+        // own.
+        let own = [
+            direct("20010db8000100020000000000000000", "40", "00000001", "d0"),
+            direct("20010db8000100020000000000000005", "80", "80200001", "d0"),
+            direct("20010db8000b00000000000000000000", "30", "00000001", "d0"),
+            direct("20010db8001700000000000000000002", "80", "00000001", "t0"),
+            direct("20010db8001200000000000000000000", "30", "80000001", "lo"),
+            direct("20010db8001900000000000000000000", "80", "00300001", "d0"),
+        ];
+        assert_eq!(
+            routes_v6(&own.concat()),
+            [
+                network("2001:db8:1:2::", 64),
+                network("2001:db8:1:2::5", 128),
+                network("2001:db8:b::", 48),
+                network("2001:db8:17::2", 128),
+                network("2001:db8:12::", 48),
+                network("2001:db8:19::", 128),
+            ]
+        );
+        let gateway = "fe800000000000000000000000000001";
+        for left_out in [
+            // Through a gateway.
+            line(
+                "20010db8000900000000000000000000",
+                "30",
+                gateway,
+                "00000003",
+                "d0",
+            ),
+            // The default route through a tunnel, and the parts of one.
+            direct(none, "00", "00000001", "t0"),
+            direct(none, "01", "00000001", "t0"),
+            direct("20000000000000000000000000000000", "04", "00000001", "t0"),
+            // A blackhole, one held in a nexthop object, and the kernel's own
+            // entry for what nothing routes.
+            direct("20010db8000e00000000000000000000", "30", "00200200", "lo"),
+            direct("20010db8000d00000000000000000000", "30", "00000001", "lo"),
+            direct(none, "00", "00200200", "lo"),
+            // Loopback, link-local and multicast, refused under every rule.
+            direct("00000000000000000000000000000001", "80", "80200001", "lo"),
+            direct("fe800000000000000000000000000000", "40", "00000001", "d0"),
+            direct("ff000000000000000000000000000000", "08", "00000001", "d0"),
+            // Lines that do not read.
+            "20010db8001a00000000000000000000 40\n".to_string(),
+            direct("20010db8001b00000000000000000000", "90", "00000001", "d0"),
+        ] {
+            assert_eq!(routes_v6(&left_out), [], "{left_out}");
+        }
+    }
+
+    /// Set, in a rerun of
+    /// [`the_kernel_lists_the_ipv6_networks_the_host_reaches_directly`], to
+    /// make the rerun's namespace the host it reads.
+    const IPV6_ROUTES: &str = "FERRODAY_CAGE_TEST_IPV6_ROUTES";
+
+    /// The rerun's host is a network namespace of its own, with a tunnel
+    /// device, the address DHCPv6 gives a host, and the routes beside it.
+    #[test]
+    fn the_kernel_lists_the_ipv6_networks_the_host_reaches_directly() {
+        use std::process::{Command, Stdio};
+
+        if std::env::var_os(IPV6_ROUTES).is_some() {
+            let networks = networks();
+            for (own, what) in [
+                ("2001:db8:1:2::5", "the host's own address"),
+                ("2001:db8:1:2::77", "a peer on the on-link prefix"),
+                ("2001:db8:12::9", "a block the host answers for"),
+            ] {
+                assert!(
+                    holds(&networks, own.parse().unwrap()),
+                    "{what} in {networks:?}"
+                );
+            }
+            for (elsewhere, what) in [
+                ("2001:db8:9::9", "a network through a gateway"),
+                ("2001:db8:e::9", "a blackhole"),
+                ("2a00::1", "the tunnel's default route"),
+            ] {
+                assert!(
+                    !holds(&networks, elsewhere.parse().unwrap()),
+                    "{what} in {networks:?}"
+                );
+            }
+            return;
+        }
+        if !require::userns()
+            || !require::tun()
+            || !require::TUN.holds(
+                std::path::Path::new("/proc/net/if_inet6").exists(),
+                "the kernel has IPv6 turned off",
+            )
+            || !require::TUN.holds(
+                Command::new("ip")
+                    .arg("-V")
+                    .output()
+                    .is_ok_and(|version| version.stdout.starts_with(b"ip utility, iproute2")),
+                "the host has no `ip` of iproute2's",
+            )
+        {
+            return;
+        }
+        let script = "set -e
+            ip link set lo up
+            ip tuntap add dev t0 mode tun
+            ip link set t0 up
+            ip -6 address add 2001:db8:1:2::5/128 dev t0 nodad
+            ip -6 route add 2001:db8:1:2::/64 dev t0
+            ip -6 route add 2001:db8:9::/48 via 2001:db8:1:2::1 dev t0
+            ip -6 route add blackhole 2001:db8:e::/48
+            ip -6 route add local 2001:db8:12::/48 dev lo
+            ip -6 route add default dev t0
+            ip -6 route add 2000::/4 dev t0
+            exec \"$@\"";
+        let mut command = Command::new("unshare");
+        command
+            .args(["--user", "--map-root-user", "--net", "--", "sh", "-c"])
+            .args([script, "sh"])
+            .arg(std::env::current_exe().expect("the test binary has a path"))
+            .args(ferroday_cage_testkit::process::rerun_args(
+                "netstack::own::tests::the_kernel_lists_the_ipv6_networks_the_host_reaches_directly",
+            ))
+            .env(IPV6_ROUTES, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = ferroday_cage_testkit::process::run_bounded(
+            &mut command,
+            std::time::Duration::from_secs(60),
+        );
+        assert!(
+            output.status.success(),
+            "the rerun read otherwise:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     /// A netlink message of type `kind`, answering the request `sequence`
@@ -472,7 +707,7 @@ fe800000000000000000000000000005 02 40 20 80     eth0
 
     #[test]
     fn the_kernel_lists_the_address_the_host_connects_from() {
-        let Some(own) = ferroday_cage_testkit::require::routable_v4() else {
+        let Some(own) = require::routable_v4() else {
             return;
         };
         let addresses = addresses_v4();

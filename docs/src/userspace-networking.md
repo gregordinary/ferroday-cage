@@ -425,10 +425,12 @@ A flow is then held to the names pinned at its address:
 - It admits no address on the host's own networks either, as they stand when
   the stack attaches: each address the host's interfaces hold, with the
   network its prefix makes of it, and each network the host's main routing
-  table reaches without a gateway. That covers a LAN numbered from global
-  addresses, and the host's own public address, where a service bound to every
-  address answers, whatever routes it has. A network only a routing table
-  other than main reaches, and one the host joins later, are not among them.
+  table reaches without a gateway, or any of its tables over IPv6. That covers a
+  LAN numbered from global addresses, whether its prefix is an address's or a
+  router's advertisement, and the host's own public address, where a service
+  bound to every address answers, whatever routes it has. An IPv4 network only a
+  routing table other than main reaches, and a network the host joins later, are
+  not among them.
 - A deny name rule refuses a flow on its ports to an address pinned to a name it
   matches, or reached through an alias it matches. It refuses both transports,
   unless `tcp:` qualifies it.
