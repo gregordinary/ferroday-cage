@@ -387,6 +387,102 @@ mod tests {
     }
 
     #[test]
+    fn an_id_reads_back_through_the_extent_that_holds_it_in_both_directions() {
+        // Root as one id, the rest from a range, with the gid map's extents in
+        // the other order and at other host ids, so each side and each extent
+        // answers for itself.
+        let uid = [
+            IdRange {
+                inside: 0,
+                outside: 1_000,
+                count: 1,
+            },
+            IdRange {
+                inside: 1,
+                outside: 100_000,
+                count: 65_536,
+            },
+        ];
+        let gid = [
+            IdRange {
+                inside: 1,
+                outside: 200_000,
+                count: 1_000,
+            },
+            IdRange {
+                inside: 0,
+                outside: 2_000,
+                count: 1,
+            },
+        ];
+        let map = ResolvedMap::new(uid.to_vec(), gid.to_vec());
+        let ids = Translation::of(&ChildMap::Delegated {
+            mapper: &crate::DirectMapper::new(),
+            map: &map,
+        });
+        let path = Path::new("/src/file");
+        // Each extent's first and last id, inside and on the host.
+        for (inside, host) in [(0, 1_000), (1, 100_000), (65_536, 165_535)] {
+            assert!(ids.holds_uid(inside), "uid {inside}");
+            assert_eq!(ids.maps_uid(host), Some(inside), "host uid {host}");
+            assert_eq!(ids.uid(host, path).unwrap(), inside, "host uid {host}");
+            #[cfg(feature = "tarball")]
+            assert_eq!(ids.host_uid(inside), Some(host), "uid {inside}");
+        }
+        for (inside, host) in [(0, 2_000), (1, 200_000), (1_000, 200_999)] {
+            assert!(ids.holds_gid(inside), "gid {inside}");
+            assert_eq!(ids.maps_gid(host), Some(inside), "host gid {host}");
+            assert_eq!(ids.gid(host, path).unwrap(), inside, "host gid {host}");
+            #[cfg(feature = "tarball")]
+            assert_eq!(ids.host_gid(inside), Some(host), "gid {inside}");
+        }
+        // The ids just past each extent, on either side, are not mapped.
+        for inside in [65_537, u32::MAX] {
+            assert!(!ids.holds_uid(inside), "uid {inside}");
+            #[cfg(feature = "tarball")]
+            assert_eq!(ids.host_uid(inside), None, "uid {inside}");
+        }
+        for host in [999, 1_001, 99_999, 165_536] {
+            assert_eq!(ids.maps_uid(host), None, "host uid {host}");
+            assert!(ids.uid(host, path).is_err(), "host uid {host}");
+        }
+        for inside in [1_001, u32::MAX] {
+            assert!(!ids.holds_gid(inside), "gid {inside}");
+            #[cfg(feature = "tarball")]
+            assert_eq!(ids.host_gid(inside), None, "gid {inside}");
+        }
+        for host in [1_999, 2_001, 199_999, 201_000] {
+            assert_eq!(ids.maps_gid(host), None, "host gid {host}");
+            assert!(ids.gid(host, path).is_err(), "host gid {host}");
+        }
+    }
+
+    #[test]
+    fn the_single_map_holds_root_alone_as_the_caller() {
+        // The map the child writes itself: inside 0 is the caller's effective
+        // uid and gid, and no other id is mapped either way.
+        let (euid, egid) = (
+            rustix::process::geteuid().as_raw(),
+            rustix::process::getegid().as_raw(),
+        );
+        let map = compose_child_map(&IdentityMap::Single, None).expect("the single map");
+        let ids = Translation::of(&map.child_map());
+        assert!(ids.holds_uid(0) && ids.holds_gid(0));
+        assert!(!ids.holds_uid(1) && !ids.holds_gid(1));
+        assert_eq!(ids.maps_uid(euid), Some(0));
+        assert_eq!(ids.maps_gid(egid), Some(0));
+        assert_eq!(ids.maps_uid(euid.wrapping_add(1)), None);
+        assert_eq!(ids.maps_gid(egid.wrapping_add(1)), None);
+        #[cfg(feature = "tarball")]
+        {
+            assert_eq!(ids.host_uid(0), Some(euid));
+            assert_eq!(ids.host_gid(0), Some(egid));
+            assert_eq!(ids.host_uid(1), None);
+            assert_eq!(ids.host_gid(1), None);
+        }
+    }
+
+    #[test]
     fn a_mapped_id_that_would_not_fit_a_u32_is_refused_rather_than_wrapped() {
         // An extent is three `u32`s, so `inside + count` can pass `u32::MAX`.
         // Computed in `u32` the sum wraps in a release build and panics in a
