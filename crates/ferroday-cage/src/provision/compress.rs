@@ -26,6 +26,13 @@
 //! bound at construction and checks it against the header before allocating
 //! anything.
 //!
+//! Every format also has parts that decode to nothing, as many of them as a
+//! stream cares to hold: zero padding and empty members, skippable frames,
+//! blocks of no bytes, an index. A read of a decoded stream returns once there
+//! is something to return, so a stream of nothing but those holds one read for
+//! as long as its source lasts. What a decoder may read without its output
+//! accounting for it is bounded too, at [`MAX_UNPRODUCTIVE`].
+//!
 //! A decoder fails for one of two reasons, and they are not one failure. It
 //! refuses the stream, which is malformed or truncated, and that is the
 //! stream's; or the source it reads from fails, an OS error or a transport's,
@@ -92,6 +99,35 @@ const MAX_LZMA_DICTIONARY: u64 = MAX_ZSTD_WINDOW;
 /// eight-byte frame content size). Peeking a whole header keeps a short
 /// skippable frame from needing a second pass to consume.
 const ZSTD_HEADER_PEEK: usize = 4 + 14;
+
+/// The most of its source a decoder may read past what its output accounts for,
+/// anywhere in a stream.
+///
+/// Every byte of output accounts for two of input. A compressor that meets
+/// bytes it cannot compress stores them, at a few bytes in every thousand more
+/// than they were, so the parts of a stream that hold anything spend none of
+/// this. What spends it is the rest of a stream, whatever the format calls it,
+/// and the output a decoder has not yet given up: `ruzstd` keeps a window's
+/// worth back, which is [`MAX_ZSTD_WINDOW`] of input at most where the window
+/// is incompressible. The bound is twice that, so a hundred and twenty-eight
+/// mebibytes are left for an index, a seek table, or padding.
+///
+/// What legitimately decodes to nothing is far under it. GNU tar pads the
+/// stream it compresses, which is output. bsdtar pads after compressing, by
+/// less than the four mebibytes of its largest record. A seek table of the
+/// zstd seekable format holds at most twelve bytes a frame, an xz index under
+/// eighteen a block, and an empty gzip member with a name is under three
+/// hundred bytes.
+const MAX_UNPRODUCTIVE: u64 = 2 * MAX_ZSTD_WINDOW;
+
+/// The most one read of a [`Guarded`] decoder asks it for.
+///
+/// What a decoder reads is accounted for as it gives up what it decoded, and
+/// some fill the buffer they are given before they return: given one of
+/// hundreds of mebibytes, as reading a long document to its end in memory gives
+/// one, such a decoder reads most of [`MAX_UNPRODUCTIVE`] for output it has
+/// already produced. A read is free to answer with less than it was asked for.
+const GUARDED_READ: usize = 64 * 1024;
 
 /// Fills `buf` from `reader`, returning how much was filled: all of it, unless
 /// the input ends first.
@@ -167,7 +203,15 @@ impl Codec {
 /// shorter than a magic is not one: it is read as the plain stream it is.
 /// Everything a decoder finds wrong with what follows, the frame or the block
 /// it refuses, arrives through the stream's own reads.
-pub(crate) fn decoder<'r>(mut source: impl Read + 'r) -> io::Result<(Codec, Box<dyn Read + 'r>)> {
+pub(crate) fn decoder<'r>(source: impl Read + 'r) -> io::Result<(Codec, Box<dyn Read + 'r>)> {
+    decoder_within(MAX_UNPRODUCTIVE, source)
+}
+
+/// [`decoder`], with `unproductive` in place of [`MAX_UNPRODUCTIVE`].
+fn decoder_within<'r>(
+    unproductive: u64,
+    mut source: impl Read + 'r,
+) -> io::Result<(Codec, Box<dyn Read + 'r>)> {
     let mut head = [0u8; MAGIC_LEN];
     let filled = read_fully(&mut source, &mut head)?;
     let codec = Codec::of(&head[..filled]);
@@ -177,15 +221,19 @@ pub(crate) fn decoder<'r>(mut source: impl Read + 'r) -> io::Result<(Codec, Box<
         // single-member decoder stops silently at the first member's end. A tar
         // reader tolerates a missing terminator at end of input, so a truncated
         // read there provisions an incomplete rootfs without an error.
-        Codec::Gzip => Box::new(guard("the gzip stream does not decode", stream, |source| {
-            GzipReader::new(io::BufReader::with_capacity(GZIP_BUFFER, source))
-        })),
+        Codec::Gzip => Box::new(guard_within(
+            unproductive,
+            "the gzip stream does not decode",
+            stream,
+            |source| GzipReader::new(io::BufReader::with_capacity(GZIP_BUFFER, source)),
+        )),
         // Every block of every stream declares its own dictionary and every one
         // is allocated, so the decode runs under a memory budget the decoder
         // checks against each block header before it allocates. Multiple
         // concatenated xz streams are legal in one file and some producers emit
         // them; the reader decodes them as one.
-        Codec::Xz => Box::new(guard(
+        Codec::Xz => Box::new(guard_within(
+            unproductive,
             "the xz stream does not decode",
             stream,
             XzReader::new,
@@ -194,9 +242,12 @@ pub(crate) fn decoder<'r>(mut source: impl Read + 'r) -> io::Result<(Codec, Box<
         // (often behind a leading skippable frame). Decode every frame, each
         // under the window cap: an uncapped decoder would buffer a hostile
         // window into an OOM.
-        Codec::Zstd => Box::new(guard("the zstd stream does not decode", stream, |source| {
-            ZstdReader::new(Box::new(source))
-        })),
+        Codec::Zstd => Box::new(guard_within(
+            unproductive,
+            "the zstd stream does not decode",
+            stream,
+            |source| ZstdReader::new(Box::new(source)),
+        )),
         Codec::Plain => Box::new(stream),
     };
     Ok((codec, decoded))
@@ -317,6 +368,10 @@ impl std::error::Error for Refusal {
 /// is the decoder's. An interrupted read is neither, and is passed through to
 /// be retried.
 ///
+/// The decoder is held to [`MAX_UNPRODUCTIVE`] as well, at the source, where
+/// alone what it reads can be seen: a stream that holds its decoder to reading
+/// and produces nothing never returns from the decoder's own read.
+///
 /// A failure ends the stream. A decoder read on past one answers whatever its
 /// state makes of the next bytes: `flate2` the end of a member whose checksum
 /// it has just refused, and `lzma-rust2` the stream's own bytes past a block
@@ -330,24 +385,49 @@ pub(crate) fn guard<R: Read, D: Read>(
     source: R,
     build: impl FnOnce(Watched<R>) -> D,
 ) -> Guarded<D> {
-    let failed = Rc::new(Cell::new(None));
+    guard_within(MAX_UNPRODUCTIVE, what, source, build)
+}
+
+/// [`guard`], with `unproductive` in place of [`MAX_UNPRODUCTIVE`].
+fn guard_within<R: Read, D: Read>(
+    unproductive: u64,
+    what: &'static str,
+    source: R,
+    build: impl FnOnce(Watched<R>) -> D,
+) -> Guarded<D> {
+    let watch = Rc::new(Watch {
+        what,
+        limit: unproductive,
+        unaccounted: Cell::new(0),
+        failed: Cell::new(None),
+    });
     Guarded {
         decoder: build(Watched {
             source,
-            failed: Rc::clone(&failed),
+            watch: Rc::clone(&watch),
         }),
-        failed,
-        what,
+        watch,
         ended: false,
     }
+}
+
+/// What a [`Guarded`] decoder and the [`Watched`] source beneath it share.
+struct Watch {
+    /// What refuses, as a [`Refusal`] states it.
+    what: &'static str,
+    /// The most the source is read past what the output accounts for.
+    limit: u64,
+    /// How much the source has been read past what the output accounts for.
+    unaccounted: Cell<u64>,
+    /// The failure the source's last read ended in, held for the read of the
+    /// decoder it ends.
+    failed: Cell<Option<io::Error>>,
 }
 
 /// A decoder [`guard`] watches the source of.
 pub(crate) struct Guarded<D> {
     decoder: D,
-    /// The failure the source last returned, held for the read it ends.
-    failed: Rc<Cell<Option<io::Error>>>,
-    what: &'static str,
+    watch: Rc<Watch>,
     /// Whether a read has failed, after which every read does.
     ended: bool,
 }
@@ -356,42 +436,63 @@ impl<D: Read> Read for Guarded<D> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.ended {
             return Err(Refusal::mark(
-                self.what,
+                self.watch.what,
                 io::Error::other("the stream ended at an earlier failure"),
             ));
         }
-        let err = match self.decoder.read(buf) {
-            Ok(read) => return Ok(read),
+        let most = buf.len().min(GUARDED_READ);
+        let err = match self.decoder.read(&mut buf[..most]) {
+            Ok(read) => {
+                let unaccounted = &self.watch.unaccounted;
+                unaccounted.set(unaccounted.get().saturating_sub(2 * read as u64));
+                return Ok(read);
+            }
             Err(err) => err,
         };
-        let failure = match self.failed.take() {
+        let failure = match self.watch.failed.take() {
             Some(failure) => failure,
             None if err.kind() == io::ErrorKind::Interrupted => return Err(err),
-            None => Refusal::mark(self.what, err),
+            None => Refusal::mark(self.watch.what, err),
         };
         self.ended = true;
         Err(failure)
     }
 }
 
-/// The source of a [`Guarded`] decoder, holding aside a failure to read it.
+/// The source of a [`Guarded`] decoder, holding aside a failure to read it and
+/// counting what is read.
 pub(crate) struct Watched<R> {
     source: R,
-    failed: Rc<Cell<Option<io::Error>>>,
+    watch: Rc<Watch>,
 }
 
 impl<R: Read> Read for Watched<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.source.read(buf).map_err(|err| {
-            if err.kind() == io::ErrorKind::Interrupted {
-                return err;
-            }
-            // The decoder is told what kind of failure it met, and the failure
-            // itself waits for the read the decoder fails in turn.
-            let stand_in = io::Error::new(err.kind(), "the stream beneath the decoder failed");
-            self.failed.set(Some(err));
+        let watch = &self.watch;
+        // The decoder is told what kind of failure it met, and the failure
+        // itself waits for the read the decoder fails in turn.
+        let hold = |failure: io::Error| {
+            let stand_in = io::Error::new(failure.kind(), "the stream beneath the decoder failed");
+            watch.failed.set(Some(failure));
             stand_in
-        })
+        };
+        let read = match self.source.read(buf) {
+            Ok(read) => read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => return Err(err),
+            Err(err) => return Err(hold(err)),
+        };
+        let unaccounted = watch.unaccounted.get().saturating_add(read as u64);
+        if unaccounted > watch.limit {
+            return Err(hold(Refusal::mark(
+                watch.what,
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("more than {} bytes of it decode to nothing", watch.limit),
+                ),
+            )));
+        }
+        watch.unaccounted.set(unaccounted);
+        Ok(read)
     }
 }
 

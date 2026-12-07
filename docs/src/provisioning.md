@@ -723,6 +723,13 @@ not on the first alone. A hostile declaration in the last block of an otherwise
 ordinary archive costs exactly as much as one in the first. Nothing
 published by Debian, Alpine, postmarketOS, or Gentoo comes close to the cap.
 
+A compressed stream can also hold parts that decode to nothing, such as zero
+padding, skippable frames, empty members, or an index. A read of the decoded
+stream returns once there is something to return, so a stream of nothing but
+those would hold a run for as long as it lasted. More than 256 MiB of them,
+beyond what the stream's output accounts for, fails the run. What archivers
+write is far below that.
+
 The archive comes from a path or from any reader:
 
 ```rust,no_run

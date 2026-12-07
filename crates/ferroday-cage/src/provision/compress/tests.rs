@@ -748,6 +748,147 @@ fn a_read_after_a_failure_fails_again() {
     }
 }
 
+/// A source that serves `head` and then `unit` over and over, counting what
+/// is read of it, and ends once it has served `total` bytes: far more than any
+/// bound a test sets, where an endless one would hold a decoder that has none.
+struct Repeating {
+    head: Vec<u8>,
+    unit: Vec<u8>,
+    total: usize,
+    served: Rc<Cell<usize>>,
+}
+
+impl Read for Repeating {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let at = self.served.get();
+        let read = buf.len().min(self.total - at);
+        for (offset, slot) in buf[..read].iter_mut().enumerate() {
+            let at = at + offset;
+            *slot = match self.head.get(at) {
+                Some(byte) => *byte,
+                None => self.unit[(at - self.head.len()) % self.unit.len()],
+            };
+        }
+        self.served.set(at + read);
+        Ok(read)
+    }
+}
+
+#[test]
+fn what_decodes_to_nothing_is_bounded_in_every_format() {
+    // Each of these decodes to nothing for as long as it lasts, so the one
+    // read of the decoded stream that meets it does not return.
+    const BOUND: u64 = 64 * 1024;
+    let gzip_member = ferroday_cage_testkit::compress::gzip(b"payload");
+    // A member's header, and then deflate's stored block of no bytes, which is
+    // not the last.
+    let gzip_header = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    let stored_nothing = vec![0x00, 0x00, 0x00, 0xff, 0xff];
+    let zstd_frame = ferroday_cage_testkit::compress::zstd(b"payload");
+    let mut skips_the_rest = zstd_frame.clone();
+    skips_the_rest.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
+    skips_the_rest.extend_from_slice(&u32::MAX.to_le_bytes());
+    // A frame's header, and then a raw block of no bytes, which is not the last.
+    let zstd_header = [&ZSTD_MAGIC[..], &[0x00, 0x00]].concat();
+    let xz = xz_stream(Check::None, &[Block::new(4096, b"payload")]);
+    let xz_header = {
+        let flags = [0x00u8, Check::None.id()];
+        [&XZ_MAGIC[..], &flags, &crc32(&flags)].concat()
+    };
+    // A block whose LZMA2 stream is its end marker alone.
+    let mut empty_block = vec![0x02, 0x00, 0x21, 0x01, dictionary_property(4096), 0, 0, 0];
+    empty_block.extend_from_slice(&crc32(&empty_block));
+    empty_block.extend_from_slice(&[0x00; 4]);
+    // An index announcing far more records than any index holds.
+    let mut index = xz_header.clone();
+    index.push(0x00);
+    index.extend_from_slice(&vli(1 << 60));
+    for (what, head, unit) in [
+        ("gzip padding", gzip_member.clone(), vec![0]),
+        (
+            "empty gzip members",
+            gzip_member,
+            ferroday_cage_testkit::compress::gzip(b""),
+        ),
+        ("empty deflate blocks", gzip_header, stored_nothing),
+        (
+            "skippable zstd frames",
+            zstd_frame.clone(),
+            skippable_frame(b"metadata"),
+        ),
+        ("a long skippable zstd frame", skips_the_rest, vec![0]),
+        (
+            "empty zstd frames",
+            zstd_frame,
+            zstd_frame_declaring(0x00, b""),
+        ),
+        ("empty zstd blocks", zstd_header, vec![0, 0, 0]),
+        ("xz padding", xz.clone(), vec![0]),
+        ("empty xz streams", xz, xz_stream(Check::None, &[])),
+        ("empty xz blocks", xz_header, empty_block),
+        ("an xz index", index, vec![0x01, 0x00]),
+    ] {
+        let served = Rc::new(Cell::new(0));
+        let source = Repeating {
+            head,
+            unit,
+            total: 16 * BOUND as usize,
+            served: Rc::clone(&served),
+        };
+        let (_, mut reader) = decoder_within(BOUND, source).expect("the head reads");
+        let err = reader
+            .read_to_end(&mut Vec::new())
+            .expect_err("the stream is refused");
+        let refusal = Refusal::of(err).unwrap_or_else(|err| panic!("{what}: {err} is unmarked"));
+        let cause = refusal.into_cause().to_string();
+        assert!(cause.contains("decode to nothing"), "{what}: {cause}");
+        // The bound, and the buffer the read that met it filled.
+        assert!(
+            served.get() as u64 <= BOUND + XZ_CHUNK as u64,
+            "{what}: {} bytes were read",
+            served.get(),
+        );
+    }
+}
+
+#[test]
+fn what_a_stream_decodes_to_accounts_for_what_is_read_of_it() {
+    // A stream many times the bound long, of bytes that do not compress: what
+    // is read of it is what it holds, and none of it counts, but for what a
+    // decoder reads ahead of its output.
+    const BOUND: u64 = 256 * 1024;
+    let mut state = 1u32;
+    let payload: Vec<u8> = (0..1 << 20)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        })
+        .collect();
+    let frames: Vec<u8> = payload
+        .chunks(1000)
+        .flat_map(|chunk| zstd_frame_declaring(0x00, chunk))
+        .collect();
+    for (what, stream) in [
+        ("gzip", ferroday_cage_testkit::compress::gzip(&payload)),
+        ("xz", ferroday_cage_testkit::compress::xz(&payload)),
+        ("zstd", frames),
+    ] {
+        assert!(stream.len() >= payload.len(), "{what} did not compress it");
+        let (_, mut reader) = decoder_within(BOUND, &stream[..]).expect("the head reads");
+        let mut decoded = Vec::new();
+        reader
+            .read_to_end(&mut decoded)
+            .unwrap_or_else(|err| panic!("{what}: {err:?}"));
+        assert!(decoded == payload, "{what}");
+    }
+
+    // What an archiver leaves after the stream is under the bound in force:
+    // the whole of the largest record bsdtar pads a compressed archive to.
+    let mut padded = ferroday_cage_testkit::compress::gzip(&payload);
+    padded.resize(padded.len() + (4 << 20), 0);
+    assert!(decode_all(&padded).expect("padding is read past") == payload);
+}
+
 #[test]
 fn inflating_tells_a_refused_stream_from_an_overlong_one() {
     // At the bound exactly the document is whole; one byte under it, the

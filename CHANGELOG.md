@@ -402,6 +402,11 @@ consumer upgrading can skip it.
   the next request, which was then delivered a resource it did not name, to
   fail the digest check above. A connection whose peer has closed it is
   likewise passed over, rather than failing a request first.
+- A compressed archive is refused where more than 256 MiB of it, past what its
+  output accounts for, decodes to nothing: gzip's zero padding and empty
+  members, zstd's skippable frames, xz's index and stream padding. A stream of
+  those held an extraction for as long as its source lasted, outside the bound
+  on what may follow an archive's end.
 
 ### Added
 
