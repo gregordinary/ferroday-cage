@@ -1270,6 +1270,8 @@ consumer upgrading can skip it.
   file and the bound, rather than read whole into memory: a path such as
   `/dev/zero` had no bound. A pipe, `/dev/stdin` among them, is read to its end
   as before.
+- `fcage --apply-changes --protect-name` refuses `.` and `..` as a usage error.
+  Neither is the name of an entry, so neither protected anything.
 
 ### Internal
 

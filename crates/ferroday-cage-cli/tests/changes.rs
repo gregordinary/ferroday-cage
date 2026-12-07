@@ -382,6 +382,32 @@ fn the_change_modes_take_their_own_flags_alone() {
             ][..],
             "--only requires a path relative to the target's top",
         ),
+        (
+            &[
+                "--apply-changes",
+                "/srv/upper",
+                "--overlay-lower",
+                "/l",
+                "--to",
+                "/t",
+                "--protect-name",
+                ".",
+            ][..],
+            "--protect-name requires one path component",
+        ),
+        (
+            &[
+                "--apply-changes",
+                "/srv/upper",
+                "--overlay-lower",
+                "/l",
+                "--to",
+                "/t",
+                "--protect-name",
+                "..",
+            ][..],
+            "--protect-name requires one path component",
+        ),
     ] {
         let args: Vec<&std::ffi::OsStr> = args.iter().map(std::ffi::OsStr::new).collect();
         let out = fcage(&args);

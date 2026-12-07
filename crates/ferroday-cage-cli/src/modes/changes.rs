@@ -83,7 +83,9 @@ pub(crate) fn parse_apply_changes(args: Vec<OsString>) -> Result<Invocation, Str
         } else if let Some(value) = mode_value("--protect", &arg, &mut args)? {
             protected.push(Protected::path(relative_value("--protect", value)?));
         } else if let Some(value) = mode_value("--protect-name", &arg, &mut args)? {
-            if value.is_empty() || value.as_bytes().contains(&b'/') {
+            let one = !value.as_bytes().contains(&b'/')
+                && relative_value("--protect-name", value.clone()).is_ok();
+            if !one {
                 return Err(format!(
                     "--protect-name requires one path component, and was given {value:?}"
                 ));
