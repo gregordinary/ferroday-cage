@@ -31,6 +31,7 @@ use std::io;
 use std::path::Path;
 use std::sync::Arc;
 
+use super::installed::{MAX_STATUS, STATUS, is_configured};
 use super::repository::{Repository, Trust};
 use super::{DebianError, DebianEvent, DebianObserver};
 use crate::provision::Stream;
@@ -109,9 +110,6 @@ pub(crate) fn keyring_path(stem: &str) -> String {
 /// from what its package shipped.
 const STATOVERRIDE: &str = "var/lib/dpkg/statoverride";
 
-/// The dpkg status database, which records what is installed and configured.
-pub(super) const STATUS: &str = "var/lib/dpkg/status";
-
 /// dpkg's access-method selection.
 const CMETHOPT: &str = "var/lib/dpkg/cmethopt";
 
@@ -165,14 +163,6 @@ const RUN_RECORDS: [&str; 3] = [
 /// presets, and whether a root's first boot does that is the deployment's
 /// decision rather than the bootstrap's.
 const MACHINE_ID: &str = "etc/machine-id";
-
-/// The most of the dpkg status database a host-side step reads.
-///
-/// The database records a stanza of about a kilobyte per installed package:
-/// a desktop's two thousand packages come to under three megabytes. This is far
-/// past a root holding every package an archive publishes, and it is what a
-/// maintainer script that grew the file without writing to it meets first.
-const MAX_STATUS: u64 = 256 * 1024 * 1024;
 
 /// The most of a statoverride database a host-side step reads: a line of a few
 /// dozen bytes per overridden path, for a few paths a root.
@@ -751,25 +741,6 @@ fn installed_packages(tree: &Rooted) -> Result<HashSet<String>, DebianError> {
     Ok(installed)
 }
 
-/// Whether a dpkg `Status` field describes a package present and configured in
-/// the tree.
-///
-/// The field is three words, `<want> <error flag> <state>`. Only the last two
-/// speak to what is on disk: the state must be `installed` — not `unpacked`,
-/// `half-configured`, or `config-files` — and the error flag must be `ok`, since
-/// a package awaiting reinstallation cannot be assumed whole. The want is the
-/// administrator's intention rather than the tree's contents, so a held package
-/// (`hold ok installed`) counts exactly as an `install ok installed` one does.
-///
-/// The one reading for every question this layer puts to a status database:
-/// whether a bootstrap's packages reached the installed state, whether a root
-/// holds the archive keyring package, and what a base layer already supplies.
-pub(super) fn is_configured(status: &str) -> bool {
-    let mut words = status.split_ascii_whitespace();
-    let (_want, flag, state) = (words.next(), words.next(), words.next());
-    words.next().is_none() && flag == Some("ok") && state == Some("installed")
-}
-
 /// Verifies every selected package reached the installed state, as
 /// [`is_configured`] reads it.
 fn verify_installed(tree: &Rooted, selected: &[String]) -> Result<(), DebianError> {
@@ -1166,15 +1137,6 @@ fn write_script(tree: &Rooted, rootfs_path: &str, contents: &str) -> Result<(), 
 fn remove_if_present(tree: &Rooted, rootfs_path: &str) -> Result<(), DebianError> {
     tree.remove(rootfs_path)
         .map_err(at("removing", tree, rootfs_path))
-}
-
-/// Reads the dpkg status database of a caller-supplied base tree, anchored to
-/// that tree so nothing in it can redirect the read.
-///
-/// The failure is the raw one, so the layered build can tell an absent database
-/// — which it reports as a misconfigured base — from a read that failed.
-pub(super) fn read_base_status(base: &Path) -> io::Result<String> {
-    Rooted::open(base)?.read_text(STATUS, MAX_STATUS)
 }
 
 /// Opens a tree for the host-side steps that read and write inside it.

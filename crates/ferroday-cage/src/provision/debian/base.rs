@@ -249,7 +249,7 @@ impl Base {
 /// thread nothing.
 ///
 /// Only packages the status database records as installed and error-free count,
-/// as [`is_configured`](super::bootstrap::is_configured) reads the field. The
+/// as [`is_configured`](super::installed::is_configured) reads the field. The
 /// base must be a fully configured bootstrap, so a base whose status database is
 /// absent or lists nothing installed — an `extract_only` tree — is rejected
 /// rather than treated as an empty base, which would draw the whole base system
@@ -265,7 +265,7 @@ pub(super) fn read_installed_set(
     base: &Path,
     architecture: &str,
 ) -> Result<InstalledSet, DebianError> {
-    let text = match super::bootstrap::read_base_status(base) {
+    let text = match super::installed::read_base_status(base) {
         Ok(text) => text,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Err(DebianError::config(format!(
@@ -277,7 +277,7 @@ pub(super) fn read_installed_set(
         Err(source) => {
             return Err(DebianError::io(
                 "reading the base layer's dpkg status database",
-                base.join(super::bootstrap::STATUS),
+                base.join(super::installed::STATUS),
                 source,
             ));
         }
@@ -311,7 +311,7 @@ pub(super) fn read_installed_set(
         };
         // Anything short of present-and-configured is not a dependency the
         // increment may assume satisfied.
-        if !super::bootstrap::is_configured(&status) {
+        if !super::installed::is_configured(&status) {
             continue;
         }
         // A version dpkg would not have written is read as none: the database

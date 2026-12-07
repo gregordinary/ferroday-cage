@@ -44,6 +44,7 @@ mod bootstrap;
 mod deb;
 mod digests;
 mod index;
+mod installed;
 mod keyring;
 mod pin;
 mod plan;
