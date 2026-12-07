@@ -10463,6 +10463,23 @@ mod tests {
             Some(Path::new("/srv/rootfs/alpine"))
         );
     }
+
+    /// Under the single-identity map a command's host user is the caller,
+    /// whatever uid it holds inside: a presented uid of 1000 is the caller's
+    /// own uid on the host, not the host id a map's extent would give 1000,
+    /// which is what holds a root caller to `RlimitRootExempt` through
+    /// `present_as`.
+    #[test]
+    fn under_the_single_map_the_command_s_host_user_is_the_caller() {
+        let caller = rustix::process::geteuid().as_raw();
+        for inside in [0, 1000] {
+            assert_eq!(
+                command_host_uid(&IdentityPlan::Single, inside),
+                Some(caller),
+                "inside uid {inside}"
+            );
+        }
+    }
 }
 
 #[cfg(all(test, feature = "serde"))]
