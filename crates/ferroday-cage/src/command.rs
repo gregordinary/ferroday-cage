@@ -40,14 +40,17 @@ pub(crate) const BASE_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/us
 pub(crate) const BASE_ENV: [(&str, &str); 2] = [("PATH", BASE_PATH), ("HOME", "/root")];
 
 /// The base environment of a command running as an identity other than uid 0:
-/// a [presented identity](crate::spec::CageBuilder::present_as), or a non-root
-/// [run-as identity](crate::spec::CageBuilder::run_as).
+/// a sandbox's under a
+/// [presented identity](crate::spec::CageBuilder::present_as) or a non-root
+/// [run-as identity](crate::spec::CageBuilder::run_as), and a restriction's,
+/// which runs as the calling user.
 ///
 /// It carries no `HOME`. The library cannot know where that identity's home is
-/// in the sandbox, and contributes nothing rather than something wrong: a
-/// program that needs one falls back to its passwd entry, and the caller sets
-/// `HOME` where it knows better. `USER` and `LOGNAME` are the caller's to set
-/// for every identity.
+/// in a sandbox, and reading the host's for a restriction would leave the
+/// environment no longer deterministic, so it contributes nothing rather than
+/// something wrong: a program that needs one falls back to its passwd entry,
+/// and the caller sets `HOME` where it knows better. `USER` and `LOGNAME` are
+/// the caller's to set for every identity.
 pub(crate) const BASE_ENV_UNPRIVILEGED: [(&str, &str); 1] = [("PATH", BASE_PATH)];
 
 /// Composes a command's environment: the given deterministic base plus the

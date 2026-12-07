@@ -197,15 +197,6 @@ use crate::running::Running;
 use crate::spec::Stdio;
 use crate::status::ExitStatus;
 
-/// The base environment every restricted command starts with.
-///
-/// Deterministic, like the cage's base: nothing is read from the host. Like
-/// the cage's base for an identity other than uid 0, it carries no `HOME`: the
-/// command runs as the real calling user, for whom `/root` would be wrong, and
-/// reading the host's `HOME` would break determinism. A caller that wants
-/// `HOME` sets it.
-const BASE_ENV: [(&str, &str); 1] = [("PATH", command::BASE_PATH)];
-
 /// Whether a restriction applies the unix-socket restriction where its caller
 /// leaves it unset: it does, since a restriction has no root of its own to
 /// leave the host's sockets out of, and the session bus and the user's service
@@ -938,7 +929,13 @@ impl RestrictionBuilder {
             .iter()
             .map(|arg| command::cstring(arg))
             .collect::<Result<Vec<_>, _>>()?;
-        let base: &[(&str, &str)] = if self.base_env { &BASE_ENV } else { &[] };
+        // A restricted command runs as the calling user, so its base is the
+        // one a sandbox gives a command that is not uid 0.
+        let base: &[(&str, &str)] = if self.base_env {
+            &command::BASE_ENV_UNPRIVILEGED
+        } else {
+            &[]
+        };
         let env = command::compose_env(base, &self.env)?;
         let workdir = self
             .workdir
