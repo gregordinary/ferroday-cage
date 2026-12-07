@@ -391,7 +391,7 @@ why = "The answer."
 
 [[idiom]]
 name = "reading a nameserver out of a resolv.conf"
-pattern = 'strip_prefix\("nameserver"\)'
+pattern = 'strip_prefix\(b?"nameserver"\)'
 answer = """\
 `netstack::nameserver::first_nameserver`, which the network stack's nameserver \
 reads the host's resolver with. It is crate-private, so a site in another \
@@ -399,7 +399,9 @@ crate cannot reach it, and one that reads the file needs a reason to here. A \
 consumer composing a sandbox's DNS names the stack's nameserver instead, \
 through `CageBuilder::nameservers`, and reads no `resolv.conf` at all. The rule \
 any reader keeps is glibc's: the keyword and its value are separated by \
-whitespace, and a line running them together is ignored."""
+whitespace, and a line running them together is ignored. The file is bytes, \
+as the C libraries read it: a comment or a search domain can hold bytes that \
+are not UTF-8, and a reader of text finds no nameserver in such a file."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage/src/netstack/nameserver.rs"

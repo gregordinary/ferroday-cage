@@ -1081,6 +1081,10 @@ consumer upgrading can skip it.
   a delegated cgroup can name one. `/proc/self/cgroup` was read as text, so in
   such a cgroup `own_cgroup` answered `None`, and `fcage --host-report` named
   no cgroup.
+- The network stack's nameserver forwards to the first nameserver the host's
+  `/etc/resolv.conf` names where the file holds bytes that are not UTF-8, as a
+  comment or a search domain can. The file was read as text, so such a file
+  named none, and the stack forwarded to `127.0.0.1` instead.
 
 ### Internal
 

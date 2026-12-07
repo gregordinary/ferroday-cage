@@ -123,8 +123,12 @@ const MAX_MESSAGE: usize = u16::MAX as usize;
 /// The resolver the host itself asks: the first nameserver its `resolv.conf`
 /// names, on [`PORT`], or `127.0.0.1` where it names none, as glibc and musl
 /// take a file that names none.
+///
+/// The file is read as bytes, as the C libraries read it. A comment or a
+/// search domain can hold bytes that are not UTF-8, and a file read as text
+/// would then name no nameserver at all.
 pub(super) fn host_upstream() -> SocketAddr {
-    let named = std::fs::read_to_string("/etc/resolv.conf")
+    let named = std::fs::read("/etc/resolv.conf")
         .ok()
         .and_then(|contents| first_nameserver(&contents));
     SocketAddr::new(named.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)), PORT)
@@ -133,18 +137,21 @@ pub(super) fn host_upstream() -> SocketAddr {
 /// The first nameserver `contents`, a `resolv.conf`, names that reads as an
 /// address.
 ///
-/// A `nameserver` line is the keyword, whitespace, and the address, and the C
-/// libraries read the address as far as the next whitespace. A line that runs
-/// the keyword into its value names nothing to them, so it names nothing here.
-/// An address with a scope, `fe80::1%eth0`, names an interface by name, which
-/// this does not resolve, so the line is passed over for the next.
-pub(super) fn first_nameserver(contents: &str) -> Option<IpAddr> {
-    contents.lines().find_map(|line| {
-        let value = line.strip_prefix("nameserver")?;
-        if !value.starts_with([' ', '\t']) {
+/// A `nameserver` line is the keyword, a space or a tab, and the address, and
+/// the C libraries read the address as far as the next whitespace: a byte C's
+/// `isspace` counts, which is `is_ascii_whitespace`'s and a vertical tab. A line that runs the keyword into its value names nothing
+/// to them, so it names nothing here. An address with a scope, `fe80::1%eth0`,
+/// names an interface by name, which this does not resolve, so the line is
+/// passed over for the next, as is one whose address is not text.
+pub(super) fn first_nameserver(contents: &[u8]) -> Option<IpAddr> {
+    let space = |byte: &u8| byte.is_ascii_whitespace() || *byte == b'\x0b';
+    contents.split(|&byte| byte == b'\n').find_map(|line| {
+        let value = line.strip_prefix(b"nameserver")?;
+        if !matches!(value.first(), Some(b' ' | b'\t')) {
             return None;
         }
-        value.split_whitespace().next()?.parse().ok()
+        let address = value.split(space).find(|word| !word.is_empty())?;
+        std::str::from_utf8(address).ok()?.parse().ok()
     })
 }
 
@@ -955,24 +962,100 @@ mod tests {
     #[test]
     fn the_first_nameserver_line_that_reads_is_the_upstream() {
         let contents =
-            "# generated\nsearch example.com\nnameserver 127.0.0.53\nnameserver 9.9.9.9\n";
+            b"# generated\nsearch example.com\nnameserver 127.0.0.53\nnameserver 9.9.9.9\n";
         assert_eq!(
             first_nameserver(contents),
             Some(IpAddr::from([127, 0, 0, 53]))
         );
         // Trailing text after the address is the C libraries' to ignore.
         assert_eq!(
-            first_nameserver("nameserver\t2001:db8::53  # the resolver\n"),
+            first_nameserver(b"nameserver\t2001:db8::53  # the resolver\n"),
             Some("2001:db8::53".parse().unwrap()),
         );
         // The keyword run into its value names nothing; a scoped address names
         // an interface this does not look up.
         assert_eq!(
-            first_nameserver("nameserver8.8.8.8\nnameserver fe80::1%eth0\nnameserver 192.0.2.53\n"),
+            first_nameserver(
+                b"nameserver8.8.8.8\nnameserver fe80::1%eth0\nnameserver 192.0.2.53\n"
+            ),
             Some(IpAddr::from([192, 0, 2, 53])),
         );
-        assert_eq!(first_nameserver("options edns0\n"), None);
-        assert_eq!(first_nameserver(""), None);
+        assert_eq!(first_nameserver(b"options edns0\n"), None);
+        assert_eq!(first_nameserver(b""), None);
+    }
+
+    /// A `resolv.conf` is bytes: what is not UTF-8 elsewhere in the file
+    /// leaves its nameserver read, and an address that is not names nothing.
+    #[test]
+    fn a_file_of_bytes_names_its_nameserver() {
+        assert_eq!(
+            first_nameserver(
+                b"search \xfe.example\nnameserver 192.0.2.\xff\nnameserver 192.0.2.53\n"
+            ),
+            Some(IpAddr::from([192, 0, 2, 53])),
+        );
+        // A vertical tab ends the address, as any whitespace `isspace` counts.
+        assert_eq!(
+            first_nameserver(b"nameserver 192.0.2.53\x0b# the resolver\n"),
+            Some(IpAddr::from([192, 0, 2, 53])),
+        );
+    }
+
+    /// Set, in a rerun of
+    /// [`the_host_s_resolver_is_read_from_a_file_that_is_not_utf8`], to the
+    /// file the rerun binds over `/etc/resolv.conf` before it asks
+    /// [`host_upstream`].
+    const RESOLV_CONF: &str = "FERRODAY_CAGE_TEST_RESOLV_CONF";
+
+    /// The host's resolver is read from a `resolv.conf` holding bytes that are
+    /// not UTF-8, as a comment or a search domain can, rather than taken for a
+    /// file that names none. The rerun binds a scratch file over
+    /// `/etc/resolv.conf` in a user and a mount namespace of its own, as the
+    /// host's `unshare` makes them.
+    #[test]
+    fn the_host_s_resolver_is_read_from_a_file_that_is_not_utf8() {
+        use std::process::{Command, Stdio};
+
+        if let Some(file) = std::env::var_os(RESOLV_CONF) {
+            rustix::mount::mount_bind(std::path::Path::new(&file), "/etc/resolv.conf")
+                .expect("the scratch file binds over the host's");
+            assert_eq!(
+                host_upstream(),
+                SocketAddr::new(IpAddr::from([192, 0, 2, 53]), PORT)
+            );
+            return;
+        }
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        let scratch = crate::scratch::Scratch::new("resolv-conf-not-utf8");
+        let file = scratch.join("resolv.conf");
+        std::fs::write(
+            &file,
+            b"# written by \xff\nsearch \xfe.example\nnameserver 192.0.2.53\n",
+        )
+        .expect("the scratch file is written");
+        let mut command = Command::new("unshare");
+        command
+            .args(["--user", "--map-root-user", "--mount", "--"])
+            .arg(std::env::current_exe().expect("the test binary has a path"))
+            .args(ferroday_cage_testkit::process::rerun_args(
+                "netstack::nameserver::tests::the_host_s_resolver_is_read_from_a_file_that_is_not_utf8",
+            ))
+            .env(RESOLV_CONF, &file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = ferroday_cage_testkit::process::run_bounded(
+            &mut command,
+            std::time::Duration::from_secs(60),
+        );
+        assert!(
+            output.status.success(),
+            "the rerun read otherwise:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     /// A connected pair of nonblocking sockets of `kind`: the first stands in
