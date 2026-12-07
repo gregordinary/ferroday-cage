@@ -94,7 +94,7 @@ pub(in crate::mechanism) fn export_child(
         }
         Err((step, errno)) => {
             let (name, len) = walker.blamed();
-            emit_error(stream, step, errno, &name[..len]);
+            emit_error(stream, step, errno, name.get(..len).unwrap_or_default());
             sys::exit_group(1)
         }
     }
@@ -163,10 +163,12 @@ impl<'a> Walker<'a> {
     /// entry of the directory the parent holds as current, and hands it back.
     fn blame(&self, name: &CStr, failure: (ExportStep, Errno)) -> (ExportStep, Errno) {
         let name = name.to_bytes();
+        let name = name.get(..NAME_MAX).unwrap_or(name);
         let mut held = [0; NAME_MAX];
-        let len = name.len().min(NAME_MAX);
-        held[..len].copy_from_slice(&name[..len]);
-        self.blamed.set((held, len));
+        if let Some(slot) = held.get_mut(..name.len()) {
+            slot.copy_from_slice(name);
+        }
+        self.blamed.set((held, name.len()));
         failure
     }
 
@@ -227,8 +229,8 @@ impl<'a> Walker<'a> {
         }
         let Arena { names, order } = arena;
         let crowded = (ExportStep::Crowded, Errno::NOBUFS);
-        let mut used = 0;
-        let mut count = 0;
+        let mut used: usize = 0;
+        let mut count: usize = 0;
         // From the first entry, whatever the descriptor has already read.
         fs::seek(dir, fs::SeekFrom::Start(0)).map_err(|e| (ExportStep::ReadDir, e))?;
         let mut buf = [MaybeUninit::uninit(); DIRENTS_BUF];
@@ -242,20 +244,25 @@ impl<'a> Walker<'a> {
             if name.len() > NAME_MAX {
                 return Err((ExportStep::ReadDir, Errno::NAMETOOLONG));
             }
-            let end = used + name.len() + 2;
-            if end > names.len() || count == order.len() {
+            let end = used
+                .checked_add(name.len())
+                .and_then(|end| end.checked_add(2))
+                .ok_or(crowded)?;
+            let (Some([length, stored @ .., terminator]), Some(slot)) =
+                (names.get_mut(used..end), order.get_mut(count))
+            else {
                 return Err(crowded);
-            }
-            names[used] = name.len() as u8;
-            names[used + 1..end - 1].copy_from_slice(name);
-            names[end - 1] = 0;
-            order[count] = u32::try_from(used).map_err(|_| crowded)?;
+            };
+            *length = name.len() as u8;
+            stored.copy_from_slice(name);
+            *terminator = 0;
+            *slot = u32::try_from(used).map_err(|_| crowded)?;
             used = end;
-            count += 1;
+            count = count.saturating_add(1);
         }
 
-        let (mine, names) = names.split_at_mut(used);
-        let (sorted, order) = order.split_at_mut(count);
+        let (mine, names) = names.split_at_mut_checked(used).ok_or(crowded)?;
+        let (sorted, order) = order.split_at_mut_checked(count).ok_or(crowded)?;
         let mine: &[u8] = mine;
         sorted.sort_unstable_by(|a, b| stored_name(mine, *a).cmp(stored_name(mine, *b)));
         for &at in sorted.iter() {
@@ -305,7 +312,7 @@ impl<'a> Walker<'a> {
                 self.emit_meta(FRAME_DIR, name, &stat, Some(child.as_fd()))
                     .map_err(on_entry)?;
                 if !self.filtered || self.sent()? {
-                    self.walk_dir(child.as_fd(), depth + 1, arena)?;
+                    self.walk_dir(child.as_fd(), depth.saturating_add(1), arena)?;
                 }
                 emit_tag_checked(self.stream, FRAME_LEAVE)
             }
@@ -389,7 +396,9 @@ impl<'a> Walker<'a> {
             Err(Errno::NOTSUP) | Err(Errno::NODATA) => 0,
             Err(e) => return Err((ExportStep::Xattr, e)),
         };
-        let list = &names[..list_len];
+        let list = names
+            .get(..list_len)
+            .ok_or((ExportStep::Xattr, Errno::RANGE))?;
 
         // Count the NUL-terminated names first, so the count leads the block.
         let count = list.iter().filter(|b| **b == 0).count();
@@ -397,15 +406,14 @@ impl<'a> Walker<'a> {
         put(stream, &count.to_le_bytes())?;
 
         let mut value = [0u8; XATTR_SIZE_MAX];
-        let mut start = 0;
-        for (i, byte) in list.iter().enumerate() {
-            if *byte != 0 {
-                continue;
-            }
-            // The name including its terminator is a valid C string.
-            let name = CStr::from_bytes_with_nul(&list[start..=i])
-                .map_err(|_| (ExportStep::Xattr, Errno::INVAL))?;
-            start = i + 1;
+        // Each name with its terminator is a valid C string; bytes after the
+        // last terminator are no name.
+        let terminated = list
+            .split_inclusive(|byte| *byte == 0)
+            .filter(|name| name.ends_with(&[0]));
+        for name in terminated {
+            let name =
+                CStr::from_bytes_with_nul(name).map_err(|_| (ExportStep::Xattr, Errno::INVAL))?;
             let value_len = match fs::fgetxattr(fd, name, &mut value[..]) {
                 Ok(len) => len,
                 // The attribute vanished between listing and reading; emit it
@@ -413,9 +421,12 @@ impl<'a> Walker<'a> {
                 Err(Errno::NODATA) => 0,
                 Err(e) => return Err((ExportStep::Xattr, e)),
             };
+            let held = value
+                .get(..value_len)
+                .ok_or((ExportStep::Xattr, Errno::RANGE))?;
             put_bytes_u16(stream, name.to_bytes())?;
             put(stream, &(value_len as u32).to_le_bytes())?;
-            put(stream, &value[..value_len])?;
+            put(stream, held)?;
         }
         Ok(())
     }
@@ -494,17 +505,17 @@ impl<'a> Walker<'a> {
 /// A name [`Walker::walk_dir`] stored at `at` in its arena: the bytes after
 /// the length byte, without the terminator.
 fn stored_name(names: &[u8], at: u32) -> &[u8] {
-    let at = at as usize;
-    let len = names.get(at).copied().unwrap_or(0) as usize;
-    names.get(at + 1..at + 1 + len).unwrap_or(&[])
+    let Some((&len, rest)) = names.get(at as usize..).and_then(<[u8]>::split_first) else {
+        return &[];
+    };
+    rest.get(..usize::from(len)).unwrap_or_default()
 }
 
 /// A name [`Walker::walk_dir`] stored at `at`, with its terminator, for the
 /// `*at` calls that resolve it.
 fn stored_cstr(names: &[u8], at: u32) -> Option<&CStr> {
-    let at = at as usize;
-    let len = *names.get(at)? as usize;
-    CStr::from_bytes_with_nul(names.get(at + 1..=at + 1 + len)?).ok()
+    let (&len, rest) = names.get(at as usize..)?.split_first()?;
+    CStr::from_bytes_with_nul(rest.get(..=usize::from(len))?).ok()
 }
 
 /// Writes `data` in full to the frame stream, retrying short writes and
@@ -575,7 +586,7 @@ const ERROR_FRAME_MAX: usize = 1 + frame::RECORD_LEN + 2 + NAME_MAX;
 /// One write, of at most [`ERROR_FRAME_MAX`] bytes, which is under `PIPE_BUF`,
 /// so the frame arrives whole or not at all.
 fn emit_error(stream: BorrowedFd<'_>, step: ExportStep, errno: Errno, name: &[u8]) {
-    let name = &name[..name.len().min(NAME_MAX)];
+    let name = name.get(..NAME_MAX).unwrap_or(name);
     let record = frame::encode_record(step.wire(), errno.raw_os_error());
     let len = (name.len() as u16).to_le_bytes();
     let mut error = [0u8; ERROR_FRAME_MAX];
