@@ -143,19 +143,9 @@ pub(super) fn check_overlays_apart(overlays: &[&ResolvedOverlay]) -> Result<(), 
                 .filter(|(other, _)| *other != at)
                 .flat_map(|(_, other)| other)
             {
-                let (inner, outer) = if path.starts_with(path_other) {
-                    ((*layer, path), (*other, path_other))
-                } else if path_other.starts_with(path) {
-                    ((*other, path_other), (*layer, path))
-                } else {
-                    continue;
-                };
-                return Err(ConfigError::OverlayLayersOverlap {
-                    layer: inner.0,
-                    path: inner.1.clone(),
-                    within: outer.0,
-                    within_path: outer.1.clone(),
-                });
+                if let Some(refusal) = layers_overlap((*layer, path), (*other, path_other)) {
+                    return Err(refusal);
+                }
             }
         }
     }
@@ -348,22 +338,33 @@ fn check_layers_disjoint(lowers: &[PathBuf], upper: &Path, work: &Path) -> Resul
         .collect();
     for (index, &(layer, path)) in layers.iter().enumerate() {
         for &(earlier, earlier_path) in &layers[..index] {
-            let (inner, outer) = if path.starts_with(earlier_path) {
-                ((layer, path), (earlier, earlier_path))
-            } else if earlier_path.starts_with(path) {
-                ((earlier, earlier_path), (layer, path))
-            } else {
-                continue;
-            };
-            return Err(ConfigError::OverlayLayersOverlap {
-                layer: inner.0,
-                path: inner.1.to_path_buf(),
-                within: outer.0,
-                within_path: outer.1.to_path_buf(),
-            });
+            if let Some(refusal) = layers_overlap((layer, path), (earlier, earlier_path)) {
+                return Err(refusal);
+            }
         }
     }
     Ok(())
+}
+
+/// The refusal two layers earn when one is the other or lies beneath it,
+/// naming the inner layer within the outer, or `None` where they are apart.
+fn layers_overlap(
+    (layer, path): (OverlayLayer, &Path),
+    (other, other_path): (OverlayLayer, &Path),
+) -> Option<ConfigError> {
+    let (inner, outer) = if path.starts_with(other_path) {
+        ((layer, path), (other, other_path))
+    } else if other_path.starts_with(path) {
+        ((other, other_path), (layer, path))
+    } else {
+        return None;
+    };
+    Some(ConfigError::OverlayLayersOverlap {
+        layer: inner.0,
+        path: inner.1.to_path_buf(),
+        within: outer.0,
+        within_path: outer.1.to_path_buf(),
+    })
 }
 
 /// Creates an overlay layer directory if it is absent, refusing to adopt an
