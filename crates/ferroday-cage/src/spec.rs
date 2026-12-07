@@ -2,6 +2,8 @@
 
 mod build;
 mod builder;
+#[cfg(all(feature = "serde", any(test, fuzzing)))]
+pub(crate) mod fuzzing;
 #[cfg(feature = "hardening")]
 mod hardening;
 mod host_root;

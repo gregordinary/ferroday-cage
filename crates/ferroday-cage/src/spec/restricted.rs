@@ -429,6 +429,51 @@ fn restricted_mount_refusal(mount: &Mount) -> Option<&'static str> {
     }
 }
 
+/// Reads `bytes` in the format `F` as a profile from a source nothing vouches
+/// for, for a fuzz target. It may not panic, and the two ways the library
+/// offers agree: the text reads as a `RestrictedProfile` exactly where it
+/// reads as a [`CageBuilder`] that [`RestrictedProfile::try_from`] admits, to
+/// the same builder, and where it is refused for an operation, the refusal
+/// names the operation the conversion names. An admitted profile writes back
+/// in the format, and what it writes reads back as a restricted profile with
+/// the same builder.
+#[cfg(any(test, fuzzing))]
+pub(super) fn exercise<F: super::fuzzing::ProfileFormat>(bytes: &[u8]) {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return;
+    };
+    let read = F::read::<RestrictedProfile>(text);
+    let builder = match F::read::<CageBuilder>(text) {
+        Ok(builder) => builder,
+        Err(refusal) => {
+            assert!(
+                read.is_err(),
+                "read as restricted, refused as a builder: {refusal}"
+            );
+            return;
+        }
+    };
+    let admitted = match (RestrictedProfile::try_from(builder), read) {
+        (Ok(admitted), Ok(read)) => {
+            assert_eq!(format!("{:?}", read.0), format!("{:?}", admitted.0));
+            admitted
+        }
+        (Err(ConfigError::ProfileOperationForbidden { operation }), Err(refusal)) => {
+            assert!(refusal.contains(operation), "{operation}: {refusal}");
+            return;
+        }
+        (converted, read) => panic!("converted to {converted:?}, read as {read:?}"),
+    };
+    let written = F::write(&admitted.0).unwrap_or_else(|why| panic!("{admitted:?}: {why}"));
+    let reread = F::read::<RestrictedProfile>(&written)
+        .unwrap_or_else(|refusal| panic!("{written}\nrefused: {refusal}"));
+    assert_eq!(
+        format!("{:?}", reread.0),
+        format!("{:?}", admitted.0),
+        "{written}"
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -841,5 +886,27 @@ seccomp-reports = true
             LandlockScope::ALL.len()
         );
         assert!(builder.get_seccomp().is_some());
+    }
+
+    #[test]
+    fn the_fuzz_targets_own_reading_holds_the_tests_profiles() {
+        // The oracle over each profile the policy refuses, profiles it admits,
+        // every key among them where the hardening is built, and text no
+        // profile reads as, so that it is held to what the policy does as the
+        // tests above are.
+        use crate::spec::fuzzing::Toml;
+
+        let refused = RESTRICTED_REFUSALS.iter().map(|(profile, _)| *profile);
+        let admitted = ["empty-rootfs = true\ncommand = \"/bin/sh\"\n"];
+        #[cfg(feature = "hardening")]
+        let admitted = admitted
+            .into_iter()
+            .chain(RESTRICTED_ADMITTED)
+            .chain(OTHER_FORM_PROFILES);
+        let unread = ["rootfs = ", "[[mount]]\nkind = \"tunnel\"\n"];
+        for profile in refused.chain(admitted).chain(unread) {
+            exercise::<Toml>(profile.as_bytes());
+        }
+        exercise::<Toml>(b"rootfs = \"\xff\"\n");
     }
 }

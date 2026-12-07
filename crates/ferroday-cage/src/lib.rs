@@ -310,6 +310,8 @@ pub mod fuzzing {
     pub use crate::provision::fuzzing::{gentoo_dependencies, gpkg};
     #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
     pub use crate::provision::fuzzing::{http_response, stanza_document};
+    #[cfg(feature = "serde")]
+    pub use crate::spec::fuzzing::{ProfileFormat, restricted_profile};
 
     #[cfg(test)]
     mod tests {
@@ -351,6 +353,11 @@ pub mod fuzzing {
             ("gentoo_dependencies", super::gentoo_dependencies),
             #[cfg(feature = "gentoo")]
             ("gpkg", super::gpkg),
+            #[cfg(feature = "serde")]
+            (
+                "restricted_profile",
+                super::restricted_profile::<crate::spec::fuzzing::Toml>,
+            ),
         ];
 
         /// Every file under `tests/fixtures`, in a stable order. Each is the
@@ -399,7 +406,8 @@ pub mod fuzzing {
             feature = "tarball",
             feature = "debian",
             feature = "alpine",
-            feature = "gentoo"
+            feature = "gentoo",
+            feature = "serde"
         ))]
         #[test]
         fn the_targets_run_here_are_the_harness_s() {

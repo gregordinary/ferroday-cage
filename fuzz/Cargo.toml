@@ -9,7 +9,10 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-ferroday-cage = { path = "../crates/ferroday-cage", features = ["netstack", "tarball", "debian", "alpine", "gentoo"] }
+ferroday-cage = { path = "../crates/ferroday-cage", features = ["netstack", "tarball", "debian", "alpine", "gentoo", "serde", "hardening"] }
+# The profile target reads profiles in TOML, the format `fcage` reads.
+serde = "1.0"
+toml = "1.1"
 
 # A workspace of its own, so the fuzzing harness never joins the library's
 # build.
@@ -117,6 +120,13 @@ bench = false
 [[bin]]
 name = "dns_stream"
 path = "fuzz_targets/dns_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "restricted_profile"
+path = "fuzz_targets/restricted_profile.rs"
 test = false
 doc = false
 bench = false
