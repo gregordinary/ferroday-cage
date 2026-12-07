@@ -1,7 +1,7 @@
 use std::os::fd::OwnedFd;
 
 use super::*;
-use crate::mechanism::ManagedTarget;
+use crate::mechanism::{ManagedTarget, NestedMap};
 use crate::provision::rooted::Rooted;
 use crate::scratch::Scratch;
 
