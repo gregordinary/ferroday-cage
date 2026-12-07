@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use ferroday_cage::{
     CageBuilder, ErrorChain, NetStack, NetStackBuilder, NetStackError, NetStackHandle, Pending,
+    Running,
 };
 
 use super::start::{start, supervise, wait_with_deadline};
@@ -69,21 +70,11 @@ pub(super) fn netstack_builder(options: &Options, base: NetStackBuilder) -> NetS
 }
 
 /// Builds and runs a sandbox held at the pending seam: build, hold the command,
-/// attach the native network stack and make the `--forward-loopback`
-/// listeners, then release it, so the network and the listeners are up before
-/// the command's first instruction.
-///
-/// `shown` is which of the stack's reports the run writes, where it writes any.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the parts of one launch, each a field of `Launch`, which hands them over whole"
-)]
+/// start what `wanted` asks for beside it, then release it, so the network and
+/// the listeners are up before the command's first instruction.
 pub(super) fn run_pending(
     builder: CageBuilder,
-    stack: Option<NetStack>,
-    shown: Option<netstack::Shown>,
-    publications: &[(SocketAddr, u16)],
-    forwards: Vec<(SocketAddr, forward::Target)>,
+    wanted: Wanted,
     terminal: bool,
     timeout: Option<Duration>,
     kill_after: Duration,
@@ -101,10 +92,8 @@ pub(super) fn run_pending(
     } else {
         None
     };
-    // Hold the command at the gate, attach the stack to the sandbox's
-    // namespace and make the listeners on its loopback, then release the
-    // command. A failure drops the pending launch, which tears the sandbox
-    // down.
+    // Hold the command at the gate, start what runs beside the sandbox, then
+    // release the command.
     //
     // With a terminal, the primary comes back here rather than out of
     // `proceed`: the sandbox allocates the pseudoterminal and sends its primary
@@ -122,44 +111,9 @@ pub(super) fn run_pending(
         Ok(held) => held,
         Err(failure) => return finish(relay, Err(failure)),
     };
-    let handle = match stack.map(|stack| stack.attach(&pending)).transpose() {
-        Ok(handle) => handle,
-        Err(error) => return finish(relay, Err(Failure::Fcage(error.into()))),
-    };
-    let mut beside = Beside {
-        handle,
-        ..Beside::default()
-    };
-    if let Err(failure) = beside.start_forwards_and_reports(&pending, forwards, shown) {
-        drop(pending);
-        let _ = beside.stop();
-        return finish(relay, Err(failure));
-    }
-    // A publication that left the port to the kernel is useless until the
-    // caller knows which one it got, so standard error says that one; an event
-    // stream says every one. Said before the command is released, and before a
-    // terminal session takes the caller's terminal into raw mode. A reader
-    // that has gone is told nothing, so the command is not released: dropping
-    // the pending launch tears the sandbox down, and the stack stops with it.
-    let published = beside
-        .handle
-        .as_ref()
-        .map_or_else(Vec::new, |handle| handle.published().to_vec());
-    for ((requested, guest_port), bound) in publications.iter().zip(published) {
-        if output::say_event(&Event::published(*guest_port, bound, requested.port() == 0)).is_err()
-        {
-            drop(pending);
-            // A stack that does not stop cleanly has nowhere left to say so.
-            let _ = beside.stop();
-            return finish(relay, Err(Failure::ReaderGone));
-        }
-    }
-    let running = match pending.proceed() {
-        Ok(running) => running,
-        Err(error) => {
-            let _ = beside.stop();
-            return finish(relay, Err(error.into()));
-        }
+    let (running, beside) = match Beside::release(pending, wanted) {
+        Ok(released) => released,
+        Err(failure) => return finish(relay, Err(failure)),
     };
 
     // The relay when a terminal was allocated, the plain wait otherwise. Both
@@ -175,37 +129,122 @@ pub(super) fn run_pending(
     // Printed after the stream relays have delivered the command's output, so
     // it lands after that output, and after the terminal relay has restored the
     // caller's terminal, so it is not stair-stepped.
-    if let Err(error) = stopped {
-        output::report(format_args!(
-            "fcage: the network stack did not stop cleanly: {}",
-            ErrorChain::new(&error)
-        ));
-    }
+    report_unclean_stop(stopped);
     settled_code(outcome, &undelivered)
 }
 
-/// What a run held at the pending seam starts beside the sandbox: the native
+/// What a launch starts beside its sandbox, which holds the sandbox at the
+/// pending seam until it has: the native network stack, the ports it
+/// publishes, the forwards, and the reporting the run asks for.
+#[derive(Default)]
+pub(super) struct Wanted {
+    /// The native network stack, built and not yet attached.
+    pub(super) stack: Option<NetStack>,
+    /// Which of the stack's reports the run writes, where it writes any.
+    pub(super) shown: Option<netstack::Shown>,
+    /// The stack's publications as requested, each a host address and the
+    /// sandbox's port behind it.
+    pub(super) publications: Vec<(SocketAddr, u16)>,
+    /// The `--forward-loopback` listeners and their targets.
+    pub(super) forwards: Vec<(SocketAddr, forward::Target)>,
+    /// Whether a session's own reports go through the run's reports thread
+    /// too, which then starts whatever else asks for it.
+    pub(super) session_reports: bool,
+}
+
+impl Wanted {
+    /// Whether anything starts beside the sandbox, so that a launch holds it
+    /// at the pending seam.
+    pub(super) fn holds(&self) -> bool {
+        self.stack.is_some() || !self.forwards.is_empty()
+    }
+}
+
+/// What runs beside a sandbox released from the pending seam: the native
 /// network stack, the forwards, and the threads that write their reports.
 #[derive(Default)]
 pub(super) struct Beside {
     /// The attached stack.
-    pub(super) handle: Option<NetStackHandle>,
+    handle: Option<NetStackHandle>,
     /// The `--forward-loopback` forwards.
-    pub(super) forwards: Option<forward::Forwards>,
+    forwards: Option<forward::Forwards>,
     /// The thread handing on the stack's reports, where the run writes any.
-    pub(super) stack_reports: Option<netstack::StackReports>,
+    stack_reports: Option<netstack::StackReports>,
     /// The thread every report of the run's goes through to standard error,
     /// where the run writes any.
-    pub(super) reports: Option<output::Reports>,
+    reports: Option<output::Reports>,
 }
 
 impl Beside {
+    /// Starts what `wanted` asks for beside the sandbox `pending` holds, says
+    /// the port each publication got, and releases the sandbox, so the network
+    /// and the listeners are up before its first instruction.
+    ///
+    /// A failure is the run's. The sandbox is torn down first, by dropping
+    /// `pending`, and what had started beside it is then stopped.
+    pub(super) fn release<'obs>(
+        pending: Pending<'obs>,
+        wanted: Wanted,
+    ) -> Result<(Running<'obs>, Beside), Failure> {
+        let mut beside = Beside::default();
+        if let Err(failure) = beside.attach(&pending, wanted) {
+            drop(pending);
+            beside.abandon();
+            return Err(failure);
+        }
+        match pending.proceed() {
+            Ok(running) => Ok((running, beside)),
+            Err(error) => {
+                beside.abandon();
+                Err(error.into())
+            }
+        }
+    }
+
+    /// [`release`](Self::release)'s steps before the release: attaches the
+    /// stack to the sandbox's namespace, starts the forwards on its loopback
+    /// and the reporting the run asks for, and says each publication.
+    ///
+    /// A failure leaves what had started for [`abandon`](Self::abandon).
+    fn attach(&mut self, pending: &Pending<'_>, wanted: Wanted) -> Result<(), Failure> {
+        let Wanted {
+            stack,
+            shown,
+            publications,
+            forwards,
+            session_reports,
+        } = wanted;
+        self.handle = stack
+            .map(|stack| stack.attach(pending))
+            .transpose()
+            .map_err(|error| Failure::Fcage(error.into()))?;
+        self.start_forwards_and_reports(pending, forwards, shown)?;
+        if session_reports {
+            self.start_reports()?;
+        }
+        // A publication that left the port to the kernel is useless until the
+        // caller knows which one it got, so standard error says that one; an
+        // event stream says every one. Said before the sandbox is released,
+        // and so before a terminal session takes the caller's terminal into
+        // raw mode. A reader that has gone is told nothing, so the sandbox is
+        // not released.
+        let published = self
+            .handle
+            .as_ref()
+            .map_or_else(Vec::new, |handle| handle.published().to_vec());
+        for ((requested, guest_port), bound) in publications.iter().zip(published) {
+            output::say_event(&Event::published(*guest_port, bound, requested.port() == 0))
+                .map_err(|output::ReaderGone| Failure::ReaderGone)?;
+        }
+        Ok(())
+    }
+
     /// Starts the forwards `wanted` names and the reporting the run asks for:
     /// the stack's reports `shown` selects, and the thread both write through.
     ///
     /// A failure is the run's, and leaves what had started for
-    /// [`stop`](Self::stop).
-    pub(super) fn start_forwards_and_reports(
+    /// [`abandon`](Self::abandon).
+    fn start_forwards_and_reports(
         &mut self,
         pending: &Pending<'_>,
         wanted: Vec<(SocketAddr, forward::Target)>,
@@ -215,7 +254,7 @@ impl Beside {
         if wanted.is_empty() && shown.is_none() {
             return Ok(());
         }
-        let reporter = self.reporter()?;
+        let reporter = self.start_reports()?;
         if let (Some(shown), Some(handle)) = (shown, self.handle.as_mut()) {
             let taken = handle
                 .take_reports()
@@ -240,7 +279,7 @@ impl Beside {
 
     /// A reporter writing through the run's reports thread, which this starts
     /// where nothing has yet.
-    pub(super) fn reporter(&mut self) -> Result<output::Reporter, Failure> {
+    fn start_reports(&mut self) -> Result<output::Reporter, Failure> {
         if let Some(reports) = &self.reports {
             return Ok(reports.reporter());
         }
@@ -254,6 +293,12 @@ impl Beside {
             )
         })?;
         Ok(self.reports.insert(reports).reporter())
+    }
+
+    /// A reporter writing through the run's reports thread, where one runs:
+    /// always where the release was asked for a session's reports.
+    pub(super) fn reporter(&self) -> Option<output::Reporter> {
+        self.reports.as_ref().map(output::Reports::reporter)
     }
 
     /// Stops what started, once the sandbox is gone or was never released: the
@@ -277,6 +322,25 @@ impl Beside {
             reports.finish();
         }
         stopped.map(|_| ())
+    }
+
+    /// Stops what started, where the run fails before its sandbox is released
+    /// or before it serves. The run's own failure is what it says, so a stack
+    /// that does not stop cleanly has nowhere left to say so.
+    pub(super) fn abandon(self) {
+        let _ = self.stop();
+    }
+}
+
+/// Says that the network stack did not stop cleanly, where `stopped`, what
+/// [`Beside::stop`] returned, says so: a warning, since the stack loses no
+/// data, which the caller says once the run's own output is delivered.
+pub(super) fn report_unclean_stop(stopped: Result<(), NetStackError>) {
+    if let Err(error) = stopped {
+        output::report(format_args!(
+            "fcage: the network stack did not stop cleanly: {}",
+            ErrorChain::new(&error)
+        ));
     }
 }
 

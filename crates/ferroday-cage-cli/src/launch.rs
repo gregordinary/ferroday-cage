@@ -11,24 +11,23 @@ mod start;
 pub(crate) use pending::DNS_PORT;
 
 use std::ffi::OsString;
-use std::net::SocketAddr;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ferroday_cage::provision::Provisioned;
 use ferroday_cage::relay::Signals;
-use ferroday_cage::{
-    Cage, CageBuilder, Error, ErrorChain, NetStack, NetStackBuilder, Network, Overlay,
-};
+use ferroday_cage::{Cage, CageBuilder, Error, ErrorChain, NetStackBuilder, Network, Overlay};
 
 use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp};
 use crate::events::{EndReason, Event};
 use crate::exit::{Diagnostic, Failure, fail, finish, usage_error};
 use crate::profile::{Profile, ProfileFormat, load_profile};
 use crate::provisioning::{provision, provisioner};
-use crate::{forward, netstack, output, session, streams};
-use pending::{Beside, name_the_stacks_nameserver, netstack_builder, run_pending};
+use crate::{netstack, output, session, streams};
+use pending::{
+    Beside, Wanted, name_the_stacks_nameserver, netstack_builder, report_unclean_stop, run_pending,
+};
 use process::apply_process;
 use resolved::{Around, print_resolved_inputs};
 use restricted::run_restricted;
@@ -127,7 +126,7 @@ pub(crate) fn run(options: Options) -> ExitCode {
             timeout: launch.timeout,
             kill_after: launch.kill_after,
             relayed: launch.streams.as_ref().map(streams::Judged::relayed),
-            forwards: &launch.forwards,
+            forwards: &launch.beside.forwards,
             stack: launch.stack_settings.as_ref(),
         };
         let added = around.table();
@@ -217,22 +216,18 @@ impl Serving {
 /// filesystem.
 struct Launch {
     builder: CageBuilder,
-    /// The native network stack, for a `--netstack` run.
-    stack: Option<NetStack>,
+    /// What starts beside the sandbox: the native network stack, for a
+    /// `--netstack` run, and the `--forward-loopback` listeners.
+    beside: Wanted,
     /// The settings that stack was built from, which `--print-resolved`
     /// prints.
     stack_settings: Option<NetStackBuilder>,
-    /// Which of the stack's reports the run writes, where it writes any.
-    shown: Option<netstack::Shown>,
     /// The standard streams the launch hands over, judged, or `None` where a
     /// pseudoterminal of the sandbox's own replaces all three.
     streams: Option<streams::Judged>,
     terminal: bool,
     timeout: Option<Duration>,
     kill_after: Duration,
-    publications: Vec<(SocketAddr, u16)>,
-    /// The `--forward-loopback` listeners and their targets.
-    forwards: Vec<(SocketAddr, forward::Target)>,
 }
 
 impl Launch {
@@ -451,15 +446,18 @@ impl Launch {
 
         Ok(Launch {
             builder,
-            stack,
+            beside: Wanted {
+                stack,
+                shown: netstack::Shown::of(options.netstack_log, ruled),
+                publications,
+                forwards: options.forwards,
+                session_reports: options.serve.is_some(),
+            },
             stack_settings,
-            shown: netstack::Shown::of(options.netstack_log, ruled),
             streams,
             terminal: options.terminal,
             timeout: options.timeout,
             kill_after: options.kill_after.unwrap_or(KILL_AFTER),
-            publications,
-            forwards: options.forwards,
         })
     }
 
@@ -467,15 +465,12 @@ impl Launch {
     fn run(self) -> ExitCode {
         let Launch {
             builder,
-            stack,
+            beside,
             stack_settings: _,
-            shown,
             streams,
             terminal,
             timeout,
             kill_after,
-            publications,
-            forwards,
         } = self;
         let Some(judged) = streams else {
             return run_on_a_terminal(builder, timeout, kill_after);
@@ -484,18 +479,8 @@ impl Launch {
             Ok(routed) => routed,
             Err(code) => return code,
         };
-        if stack.is_some() || !forwards.is_empty() {
-            return run_pending(
-                builder,
-                stack,
-                shown,
-                &publications,
-                forwards,
-                terminal,
-                timeout,
-                kill_after,
-                relay,
-            );
+        if beside.holds() {
+            return run_pending(builder, beside, terminal, timeout, kill_after, relay);
         }
         let outcome = start(builder, Cage::spawn).and_then(|running| {
             Ok(supervise(running, |running| {
@@ -516,11 +501,8 @@ impl Launch {
     fn serve(self, serving: Serving) -> ExitCode {
         let Launch {
             builder,
-            stack,
-            shown,
+            beside,
             kill_after,
-            publications,
-            forwards,
             ..
         } = self;
         let Serving {
@@ -539,59 +521,16 @@ impl Launch {
             Ok(pending) => pending,
             Err(failure) => return failure.report(),
         };
-        let handle = match stack.map(|stack| stack.attach(&pending)).transpose() {
-            Ok(handle) => handle,
-            Err(error) => return fail(error),
-        };
-        let mut beside = Beside {
-            handle,
-            ..Beside::default()
-        };
-        // The session's own reports, a refused connection among them, go
-        // through the run's reports thread as the forwards' do, so the session
-        // never waits on their reader. That thread finishes only once every
-        // reporter of it is gone, so each way out before the session runs
-        // drops this one before what runs beside the sandbox stops.
-        let reporter = beside
-            .start_forwards_and_reports(&pending, forwards, shown)
-            .and_then(|()| beside.reporter());
-        let reporter = match reporter {
-            Ok(reporter) => reporter,
-            Err(failure) => {
-                drop(pending);
-                let _ = beside.stop();
-                return failure.report();
-            }
-        };
-        let published = beside
-            .handle
-            .as_ref()
-            .map_or_else(Vec::new, |handle| handle.published().to_vec());
-        for ((requested, guest_port), bound) in publications.iter().zip(published) {
-            if output::say_event(&Event::published(*guest_port, bound, requested.port() == 0))
-                .is_err()
-            {
-                drop(pending);
-                drop(reporter);
-                let _ = beside.stop();
-                return Failure::ReaderGone.report();
-            }
-        }
-        let mut sandbox = match pending.proceed() {
-            Ok(sandbox) => sandbox,
-            Err(error) => {
-                drop(reporter);
-                let _ = beside.stop();
-                return Failure::from(error).report();
-            }
+        let (mut sandbox, beside) = match Beside::release(pending, beside) {
+            Ok(released) => released,
+            Err(failure) => return failure.report(),
         };
         let listener = match socket.listen() {
             Ok(listener) => listener,
             Err(error) => {
                 let _ = sandbox.kill();
                 let _ = sandbox.wait();
-                drop(reporter);
-                let _ = beside.stop();
+                beside.abandon();
                 return fail(format_args!(
                     "listening on {}: {}",
                     socket.path().display(),
@@ -606,10 +545,17 @@ impl Launch {
             drop(listener);
             let _ = sandbox.kill();
             let _ = sandbox.wait();
-            drop(reporter);
-            let _ = beside.stop();
+            beside.abandon();
             return Failure::ReaderGone.report();
         }
+        // The session's own reports, a refused connection among them, go
+        // through the run's reports thread as the forwards' do, so the session
+        // never waits on their reader. The release started that thread for
+        // them. The reporter is taken only now: the thread finishes once every
+        // reporter of it is gone, and each way out above stops it.
+        let reporter = beside
+            .reporter()
+            .expect("a release for a session's reports starts their thread");
         let session = session::Session::new(
             sandbox,
             listener,
@@ -624,12 +570,7 @@ impl Launch {
         // The socket goes before the session says it ended, so a program that
         // reads `ended` finds the path free.
         drop(socket);
-        if let Err(error) = stopped {
-            output::report(format_args!(
-                "fcage: the network stack did not stop cleanly: {}",
-                ErrorChain::new(&error)
-            ));
-        }
+        report_unclean_stop(stopped);
         match outcome {
             Ok(reason) => {
                 let code = match reason {
@@ -690,6 +631,7 @@ pub(crate) mod fixture {
 
 #[cfg(test)]
 mod tests {
+    use std::net::SocketAddr;
 
     use ferroday_cage::{DestinationRule, SeccompRules};
 
@@ -871,16 +813,16 @@ mod tests {
             Launch::prepare(*run_options(args)).unwrap_or_else(|_| panic!("{args:?} composes"))
         };
         let launch = prepared(&["--profile", profile, "--netstack"]);
-        assert!(launch.stack.is_some());
-        assert_eq!(launch.shown, Some(netstack::Shown::Refusals));
+        assert!(launch.beside.stack.is_some());
+        assert_eq!(launch.beside.shown, Some(netstack::Shown::Refusals));
         assert_eq!(
-            launch.publications,
+            launch.beside.publications,
             [("127.0.0.1:0".parse::<SocketAddr>().unwrap(), 80)]
         );
         // Without --netstack the table configures nothing that is attached.
         let launch = prepared(&["--profile", profile]);
-        assert!(launch.stack.is_none());
-        assert!(launch.publications.is_empty());
+        assert!(launch.beside.stack.is_none());
+        assert!(launch.beside.publications.is_empty());
     }
 
     #[test]
@@ -943,7 +885,7 @@ mod tests {
             .unwrap_or_else(|_| panic!("the JSON profile composes"));
         assert_eq!(launch.builder.get_command(), Some(Path::new("/bin/sh")));
         assert_eq!(launch.builder.get_args(), ["-c", "exit 3"]);
-        assert!(launch.stack.is_some());
+        assert!(launch.beside.stack.is_some());
     }
 
     #[test]
