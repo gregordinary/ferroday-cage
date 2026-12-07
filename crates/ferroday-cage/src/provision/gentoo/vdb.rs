@@ -70,7 +70,8 @@
 //! so two entries claim the path. The merge reports each path it replaced, so
 //! a caller learns of it rather than finding it.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -250,7 +251,16 @@ fn entry_dir(planned: &PlannedPackage) -> String {
 
 /// Extracts the container's image into the root, recording what it laid down
 /// and the paths it replaced something other than a directory at, which
-/// `layers`, the root's merged view, held before.
+/// `layers`, the root's merged view, held before: the root itself first.
+///
+/// tar permits an image to ship one path twice, and a database that recorded it
+/// twice would describe one file by two. The path is recorded once, as the
+/// entry that is there when the image is laid down, which is what portage
+/// records: it unpacks the image and then reads what it unpacked. That is the
+/// last entry the image ships at the path, except for a directory shipped where
+/// the image shipped a link. The extraction keeps a link that resolves to a
+/// directory and replaces one that does not, so the tree is asked which, once
+/// the image is down.
 fn extract_image(
     root: &Path,
     over: Option<&Path>,
@@ -261,9 +271,13 @@ fn extract_image(
 ) -> Result<(Vec<Laid>, Vec<String>), ProvisionError> {
     let mut image = package.image(container)?;
     let mut laid: Vec<Laid> = Vec::new();
-    // The image's own paths so far, so a path it ships twice is not reported
-    // as one the root held.
-    let mut named: HashSet<String> = HashSet::new();
+    // Where each of the image's own paths is described, so a path it ships
+    // twice is described again rather than twice, and is not reported as one
+    // the root held.
+    let mut described: HashMap<String, usize> = HashMap::new();
+    let mut shipped = 0;
+    // The directories shipped where the image had shipped a link.
+    let mut through: Vec<(String, usize)> = Vec::new();
     let mut replaced = Vec::new();
     let mut extraction = Extraction::new(root)?
         .over(over)?
@@ -271,7 +285,7 @@ fn extract_image(
     extraction.extract(
         &mut image,
         &mut |entry, components| {
-            if laid.len() >= MAX_CONTENTS_ENTRIES {
+            if shipped >= MAX_CONTENTS_ENTRIES {
                 // The extraction stops here rather than at the end: a container
                 // that ships more paths than this is not one to keep unpacking
                 // into a root while deciding what to do about it.
@@ -281,6 +295,7 @@ fn extract_image(
                 )
                 .into());
             }
+            shipped += 1;
             // A path is bytes and `CONTENTS` is a text file portage reads line by
             // line, so one it cannot read back as written cannot be recorded --
             // and a path in the database that does not describe what is on disk is
@@ -293,14 +308,14 @@ fn extract_image(
                 ))
             })?;
             if entry.kind() != EntryKind::Directory
-                && !named.contains(&path)
+                && !described.contains_key(&path)
                 && holds_other_than_a_directory(layers, &path)
                     .map_err(|err| GentooError::io("inspecting", root.join(&path), err))?
             {
                 replaced.push(path.clone());
             }
-            named.insert(path.clone());
-            laid.push(match entry.kind() {
+            let at = described.entry(path.clone());
+            let line = match entry.kind() {
                 EntryKind::Directory => Laid::Directory(path),
                 EntryKind::Symlink => {
                     let target = recordable(entry.link_target().to_vec()).map_err(|why| {
@@ -315,12 +330,33 @@ fn extract_image(
                 // Regular files, and what the reader reads as one -- which is
                 // what the extractor writes them as too.
                 _ => Laid::File(path, entry.mtime().secs()),
-            });
+            };
+            match at {
+                Entry::Vacant(at) => {
+                    at.insert(laid.len());
+                    laid.push(line);
+                }
+                Entry::Occupied(at) => match (&laid[*at.get()], &line) {
+                    (Laid::Link(..), Laid::Directory(path)) => {
+                        through.push((path.clone(), *at.get()));
+                    }
+                    _ => laid[*at.get()] = line,
+                },
+            }
             Ok(Placement::Write)
         },
         cancelled,
     )?;
     extraction.finalize(root)?;
+    for (path, at) in through {
+        let is_directory = layers[0]
+            .stat(&path)
+            .map_err(|err| GentooError::io("inspecting", root.join(&path), err))?
+            .is_some_and(|stat| rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir());
+        if is_directory {
+            laid[at] = Laid::Directory(path);
+        }
+    }
     Ok((laid, replaced))
 }
 
@@ -606,6 +642,63 @@ mod tests {
                 "sym /usr/lib/libz.so -> libz.so.1.3.2 1700000000",
             ],
         );
+    }
+
+    #[test]
+    fn a_path_the_image_ships_twice_is_recorded_as_what_is_there() {
+        // tar permits it, and the entry that survives on disk is the last, as
+        // it is when portage unpacks the image. So it is one line, and the one
+        // that describes what is there: two would have portage check one path
+        // against two files, and a file's line cannot be rendered over a link.
+        let library = &b"image/usr/lib/libz.so.1.3.2"[..];
+        let alias = &b"image/usr/lib64"[..];
+        for (case, raw, path, line) in [
+            (
+                "a file over a file",
+                vec![(library, b'0', &b""[..])],
+                "/usr/lib/libz.so.1.3.2",
+                "obj /usr/lib/libz.so.1.3.2 d41d8cd98f00b204e9800998ecf8427e 1700000000",
+            ),
+            (
+                "a link over a file",
+                vec![(library, b'2', &b"libz.so.2"[..])],
+                "/usr/lib/libz.so.1.3.2",
+                "sym /usr/lib/libz.so.1.3.2 -> libz.so.2 1700000000",
+            ),
+            (
+                "a file over a link",
+                vec![(&b"image/usr/lib/libz.so"[..], b'0', &b""[..])],
+                "/usr/lib/libz.so",
+                "obj /usr/lib/libz.so d41d8cd98f00b204e9800998ecf8427e 1700000000",
+            ),
+            (
+                "a directory over a link that resolves to one, which the link satisfies",
+                vec![(alias, b'2', &b"lib"[..]), (alias, b'5', &b""[..])],
+                "/usr/lib64",
+                "sym /usr/lib64 -> lib 1700000000",
+            ),
+            (
+                "a directory over a link that resolves to none, which it replaces",
+                vec![(alias, b'2', &b"nowhere"[..]), (alias, b'5', &b""[..])],
+                "/usr/lib64",
+                "dir /usr/lib64",
+            ),
+        ] {
+            let dir = merged_container(
+                case,
+                1,
+                Built {
+                    raw,
+                    ..Built::ordinary()
+                },
+            );
+            let contents = read(&dir, CONTENTS_FILE);
+            let found: Vec<&str> = contents
+                .lines()
+                .filter(|line| line.split(' ').nth(1) == Some(path))
+                .collect();
+            assert_eq!(found, [line], "{case}:\n{contents}");
+        }
     }
 
     #[test]

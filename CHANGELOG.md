@@ -1358,6 +1358,9 @@ consumer upgrading can skip it.
   runs the package's trigger once over an Alpine increment, where it ran twice.
 - A Gentoo pointer is refused with `GentooError::Stale` where the system clock
   is before the Unix epoch and so cannot judge its age. The bound was skipped.
+- A Gentoo binary package whose image ships one path twice is recorded with one
+  `CONTENTS` line for it, describing what is there. It was recorded with a line
+  per entry, or failed to merge where a link followed a file.
 
 ### Internal
 
