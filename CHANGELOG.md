@@ -1283,6 +1283,8 @@ consumer upgrading can skip it.
 - `provision::Staged` refuses a destination that names no file, such as `/`,
   with `InvalidInput`. It staged one under a name holding the whole path. No
   caller passes such a destination.
+- The network stack sends the SERVFAIL of a query on a TCP connection that ran
+  out of time on the pass that gives it up, rather than on the one after.
 
 ## [0.6.0] - 2026-11-13
 

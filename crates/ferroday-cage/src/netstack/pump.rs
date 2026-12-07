@@ -901,6 +901,8 @@ impl Engine {
             report_refusal(&mut self.reports, flow);
         }
         if let Some(nameserver) = &mut self.nameserver {
+            // A reply it writes to a session waits on the interface as an
+            // aborted flow's reset does.
             aborted |= nameserver.enforce_deadlines(&mut self.sockets, now);
         }
         if aborted {

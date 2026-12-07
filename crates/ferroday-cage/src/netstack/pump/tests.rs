@@ -2717,6 +2717,33 @@ fn a_guest_that_ends_its_connection_within_a_query_is_closed_at_once() {
 }
 
 #[test]
+fn a_query_given_up_is_answered_on_the_pass_that_gives_it_up() {
+    // A resolver that takes the connection and never answers on it.
+    let silent = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let upstream = silent.local_addr().expect("an address");
+    let (tap, guest) = tap_pair();
+    let (mut engine, reports) = naming_engine(tap, NetStack::default().plan, upstream);
+    let next = guest_connects_to_the_nameserver(&mut engine, &guest);
+    let query = dns_query(0x0707, "slow.example", 1);
+    let length = u8::try_from(query.len()).expect("a short query");
+    let framed = [&[0, length][..], &query].concat();
+    guest_tells_the_nameserver(&mut engine, TcpControl::Psh, GUEST_ISN + 1, next, &framed);
+    engine.service();
+    engine.poll_interface();
+    assert_eq!(reported(&reports).len(), 1, "the question is relayed");
+    let _ = sent_to_guest(&guest);
+
+    engine.reap(std::time::Instant::now() + nameserver::EXCHANGE_DEADLINE);
+    let sent = sent_to_guest(&guest);
+    let reply: Vec<u8> = sent
+        .iter()
+        .flat_map(|segment| segment.data.clone())
+        .collect();
+    assert_eq!(reply.get(2..4), Some(&[0x07, 0x07][..]), "{sent:?}");
+    assert_eq!(reply[5] & 0x0f, 2, "SERVFAIL");
+}
+
+#[test]
 fn a_flow_is_held_to_the_aliases_its_name_resolved_through() {
     let upstream = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a host socket binds");
     let address = upstream.local_addr().expect("an address");

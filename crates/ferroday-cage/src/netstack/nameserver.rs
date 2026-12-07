@@ -822,8 +822,8 @@ impl Nameserver {
     /// Gives up the exchanges past their deadline, answering a TCP
     /// connection's with SERVFAIL, and resets the sessions idle past
     /// [`SESSION_IDLE`] or whose socket has ended. Returns whether any socket
-    /// was aborted, since its reset then waits on the interface's next
-    /// dispatch.
+    /// was written to or aborted, since what it sends then waits on the
+    /// interface's next dispatch.
     pub(super) fn enforce_deadlines(
         &mut self,
         sockets: &mut SocketSet<'static>,
@@ -840,14 +840,14 @@ impl Nameserver {
                 }
             }
         }
+        let mut unsent = false;
         if !failed.is_empty() {
             for (origin, reply) in failed {
                 self.deliver(origin, reply);
             }
             // Nothing else would wake the pump to write the replies out.
-            self.flush_sessions(sockets, now);
+            unsent |= self.flush_sessions(sockets, now);
         }
-        let mut aborted = false;
         for session in &mut self.sessions {
             if session.dead {
                 continue;
@@ -866,12 +866,12 @@ impl Nameserver {
                 _ if now >= session.last_active + SESSION_IDLE => {
                     socket.abort();
                     session.dead = true;
-                    aborted = true;
+                    unsent = true;
                 }
                 _ => {}
             }
         }
-        aborted
+        unsent
     }
 
     /// Removes the finished exchanges, and the ended sessions with their
