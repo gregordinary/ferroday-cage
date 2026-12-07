@@ -8,10 +8,9 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use super::tree_value;
 use crate::args::{
     Invocation, fetchable_mirror, help_or_version, into_string, mode_conflict, mode_value,
-    parse_pointer_age,
+    parse_pointer_age, tree_value,
 };
 use crate::exit::fail;
 use crate::output;

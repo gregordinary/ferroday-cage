@@ -9,10 +9,9 @@ use std::process::ExitCode;
 
 use ferroday_cage::IdentityMap;
 
-use super::tree_value;
 use crate::args::{
     Arity, Invocation, flag_value, help_or_version, into_string, mode_conflict, mode_value,
-    parse_identity_map, value_for,
+    parse_identity_map, tree_value, value_for,
 };
 use crate::exit::fail;
 

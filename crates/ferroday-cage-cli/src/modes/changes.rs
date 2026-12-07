@@ -10,10 +10,9 @@ use std::process::ExitCode;
 use ferroday_cage::Overlay;
 use ferroday_cage::provision::{ChangeSet, Protected, ProvisionError};
 
-use super::tree_value;
 use crate::args::{
     Invocation, help_or_version, into_string, mode_conflict, mode_value, parse_epoch,
-    relative_value,
+    relative_value, tree_value,
 };
 use crate::exit::fail;
 use crate::{listing, output};

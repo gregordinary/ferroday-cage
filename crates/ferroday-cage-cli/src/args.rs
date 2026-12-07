@@ -17,6 +17,7 @@ pub(crate) use seccomp::{Joining, compose_seccomp};
 pub(crate) use values::{
     AlpineKeys, AlpineRepositorySpec, check_env_name, duration_of_seconds, fetchable_mirror,
     parse_epoch, parse_identity_map, parse_pointer_age, parse_seconds, parse_stdin, relative_value,
+    tree_value,
 };
 
 use std::ffi::{OsStr, OsString};

@@ -20,6 +20,22 @@ use super::extend_comma;
 use super::seccomp::parse_u64_literal;
 use crate::launch::DNS_PORT;
 
+/// The tree a mode flag names, refusing an empty value.
+///
+/// An empty value is almost always a variable that was never set, as in
+/// `--remove-rootfs "$ROOT"`, and names no tree the caller meant. It is a usage
+/// error here, reported before the mode runs, for a removal and a listing
+/// alike.
+pub(crate) fn tree_value(flag: &str, value: OsString) -> Result<PathBuf, String> {
+    if value.is_empty() {
+        return Err(format!(
+            "{flag} requires a directory, and was given an empty value, which is what an \
+             unset variable expands to"
+        ));
+    }
+    Ok(PathBuf::from(value))
+}
+
 /// A path relative to an apply's target that `flag` takes: one that names
 /// something beneath the top, with no `..`.
 pub(crate) fn relative_value(flag: &str, value: OsString) -> Result<PathBuf, String> {
