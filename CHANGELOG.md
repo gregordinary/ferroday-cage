@@ -1329,6 +1329,9 @@ consumer upgrading can skip it.
 - Removing a further command's cgroup no longer removes one named `sandbox` the
   command made beneath it, which only the sandbox's own cgroup has for a leaf
   of the launch's.
+- A member of a `.deb` whose name ends in two slashes, or is padded with
+  anything but spaces, is refused as dpkg-deb refuses it, and so is a member
+  size padded with anything but spaces. Each was read as the member it is not.
 
 ### Internal
 

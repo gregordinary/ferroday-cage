@@ -467,19 +467,26 @@ fn control_from_tar(path: &Path, at: u64, member: &[u8]) -> Result<String, Provi
         .map_err(|_| refused(path, at, "the .deb's control file is not UTF-8"))
 }
 
-/// Trims an `ar` member name: trailing spaces and the GNU terminator slash.
+/// An `ar` member's name: the field without the spaces that pad it, and without
+/// the one slash GNU `ar` ends a name with.
+///
+/// Both are dpkg-deb's reading, as measured against 1.22.6: it pads with
+/// nothing but a space and takes off one slash, so `control.tar//` and a name
+/// padded with a tab are members it does not know, and are neither here.
 ///
 /// Only the fixed-name short form is handled, which is all a `.deb` uses; the
 /// GNU long-name table and BSD extensions are not needed and are not
 /// implemented.
 fn ar_name(field: &[u8]) -> String {
     let text = String::from_utf8_lossy(field);
-    text.trim_end().trim_end_matches('/').to_string()
+    let name = text.trim_end_matches(' ');
+    name.strip_suffix('/').unwrap_or(name).to_string()
 }
 
-/// Reads a space-padded ASCII `ar` header field.
+/// Reads a space-padded ASCII `ar` header field, padded on either side as
+/// dpkg-deb reads one.
 fn ascii_field(field: &[u8]) -> String {
-    String::from_utf8_lossy(field).trim().to_string()
+    String::from_utf8_lossy(field).trim_matches(' ').to_string()
 }
 
 /// Reads `bytes` as a `.deb`: its control member, and the way to its data
@@ -646,6 +653,45 @@ mod tests {
         archive.extend_from_slice(&header);
         let reason = member_of(&archive, Member::Data).unwrap_err();
         assert!(reason.contains("is not a number"), "{reason}");
+    }
+
+    #[test]
+    fn a_member_header_is_read_as_dpkg_reads_it() {
+        // dpkg-deb 1.22.6 takes one slash off the end of a name, which is GNU
+        // ar's terminator, and pads a name and a size with spaces alone. Each
+        // of the others is a member it refuses.
+        let data = |name: &str| {
+            member_of(
+                &ferroday_cage_testkit::deb::ar(&[
+                    ("debian-binary/", b"2.0\n"),
+                    ("control.tar/", b""),
+                    (name, b"payload!"),
+                ]),
+                Member::Data,
+            )
+        };
+        assert_eq!(data("data.tar/").unwrap(), b"payload!");
+        for name in ["data.tar//", "data.tar /", "data.tar\t", "data.tar\n"] {
+            let reason = data(name).expect_err(name);
+            assert!(reason.contains("names a compression"), "{name:?}: {reason}");
+        }
+
+        // The size field of the first member.
+        let sized = |size: &[u8; 10]| {
+            let mut archive = ferroday_cage_testkit::deb::ar(&[
+                ("debian-binary", b"2.0\n"),
+                ("control.tar", b"odd"),
+            ]);
+            archive[AR_MAGIC.len() + 48..AR_MAGIC.len() + 58].copy_from_slice(size);
+            member_of(&archive, Member::Control)
+        };
+        for size in [b"4         ", b"         4", b" 4        ", b"0000000004"] {
+            assert_eq!(sized(size).expect("the size is read"), b"odd");
+        }
+        for size in [b"4\t        ", b"\t4        "] {
+            let reason = sized(size).expect_err("a tab is no padding");
+            assert!(reason.contains("is not a number"), "{reason}");
+        }
     }
 
     /// A single-entry uncompressed tar holding `./control`, the shape of a

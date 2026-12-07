@@ -408,13 +408,6 @@ a composed suffix may or may not begin with one, so the join owns both. A \
 doubled or missing separator addresses no archive, and a join decided at each \
 site is a separator decided at each site."""
 
-[[idiom.site]]
-path = "crates/ferroday-cage/src/provision/debian/deb.rs"
-count = 1
-why = """\
-Not a URL at all: it trims the `/` that terminates a member name in an `ar` \
-archive's header, the System V spelling a `.deb` writer may use."""
-
 [[idiom]]
 name = "a hand-rolled mirror walk"
 # Anchored on the accumulator such a walk keeps, which is what tells it apart
