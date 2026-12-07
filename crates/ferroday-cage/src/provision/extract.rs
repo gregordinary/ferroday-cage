@@ -110,6 +110,14 @@ pub(crate) type Cancelled<'f> = dyn FnMut() -> bool + 'f;
 /// entry of many gigabytes, or a run of skipped ones, still stops promptly.
 const CANCEL_EVERY: u64 = 4 * 1024 * 1024;
 
+/// How much of a file's data is held between reading it and writing it.
+///
+/// One buffer of this serves every entry of an archive, and one every file of
+/// an overlay, where a buffer of each file's own would be cleared whole for
+/// each, however little the file holds. The shared one keeps what earlier
+/// reads left in it, so only the part a read reports filled is the file's.
+const DATA_BUFFER: usize = 64 * 1024;
+
 /// Whether an entry is written, as the per-entry hook decides.
 ///
 /// The channel exists because a hook that keeps a record of the tree may know
@@ -664,11 +672,12 @@ impl Extraction {
             owed: &self.owed,
             lists: &lists,
         };
+        let mut buffer = vec![0; DATA_BUFFER];
         loop {
             // Whatever the last entry left unread, a skipped entry's data, is
             // read past here rather than by the next header's read, so it is
             // read past in steps the cancellation check is asked between.
-            skip_data(archive, cancelled)?;
+            skip_data(archive, &mut buffer, cancelled)?;
             if cancelled() {
                 return Err(ProvisionError::Cancelled);
             }
@@ -762,6 +771,7 @@ impl Extraction {
                     &entry,
                     &components,
                     &mut self.dir_meta,
+                    &mut buffer,
                     cancelled,
                 )?,
             }
@@ -811,19 +821,19 @@ pub(crate) fn extract_archive<R: Read>(
     extraction.finalize(root)
 }
 
-/// Reads past what remains of the current entry's data, asking `cancelled`
-/// every [`CANCEL_EVERY`] bytes.
+/// Reads past what remains of the current entry's data, through `buf`, asking
+/// `cancelled` every [`CANCEL_EVERY`] bytes.
 ///
 /// What is read past is what the archive stores: a sparse member's holes are
 /// no bytes of it, and its file can be up to 2^60 bytes long.
 fn skip_data<R: Read>(
     archive: &mut TarReader<R>,
+    buf: &mut [u8],
     cancelled: &mut Cancelled<'_>,
 ) -> Result<(), ProvisionError> {
-    let mut buf = [0u8; 65536];
     let mut unasked = 0;
     loop {
-        let got = archive.read_stored(&mut buf)?;
+        let got = archive.read_stored(buf)?;
         if got == 0 {
             return Ok(());
         }
@@ -838,7 +848,8 @@ fn skip_data<R: Read>(
 /// length, which the archive states and can be up to 2^60 bytes, costs what
 /// the archive holds.
 ///
-/// `cancelled` is asked every [`CANCEL_EVERY`] bytes written.
+/// The data is copied through `buf`, and `cancelled` is asked every
+/// [`CANCEL_EVERY`] bytes written.
 ///
 /// `mechanism::frame::receive_runs` writes runs into a file the same way. Its
 /// runs arrive framed on a descriptor; these come from the archive's map and
@@ -848,10 +859,10 @@ fn write_sparse<R: Read>(
     archive: &mut TarReader<R>,
     entry: &Entry,
     sparse: &Sparse,
+    buf: &mut [u8],
     cancelled: &mut Cancelled<'_>,
 ) -> Result<(), ProvisionError> {
     let writing = |err| ProvisionError::io("writing", bytes_to_path(entry.path()), err);
-    let mut buf = [0u8; 65536];
     let mut unasked = 0;
     for region in sparse.regions() {
         if region.length() == 0 {
@@ -1271,6 +1282,7 @@ fn extract_file<R: Read>(
     entry: &Entry,
     components: &[Vec<u8>],
     dir_meta: &mut DeferredDirs,
+    buf: &mut [u8],
     cancelled: &mut Cancelled<'_>,
 ) -> Result<(), ProvisionError> {
     let parent = open_parent(tree, components, entry.path(), dir_meta)?;
@@ -1293,12 +1305,11 @@ fn extract_file<R: Read>(
 
     let mut file = File::from(fd);
     match entry.sparse() {
-        Some(sparse) => write_sparse(&mut file, archive, entry, sparse, cancelled)?,
+        Some(sparse) => write_sparse(&mut file, archive, entry, sparse, buf, cancelled)?,
         None => {
-            let mut buf = [0u8; 65536];
             let mut unasked = 0;
             loop {
-                let got = archive.read_data(&mut buf)?;
+                let got = archive.read_data(buf)?;
                 if got == 0 {
                     break;
                 }
@@ -1915,6 +1926,7 @@ fn overlay_dir(
 ) -> Result<(), ProvisionError> {
     let mut components: Vec<Vec<u8>> = Vec::new();
     let mut stack = vec![SourceLevel::open(source, source_path.to_path_buf())?];
+    let mut buffer = vec![0; DATA_BUFFER];
 
     while let Some(level) = stack.last_mut() {
         let Some(name) = level.names.next() else {
@@ -1980,7 +1992,15 @@ fn overlay_dir(
                         }
                     })?;
                 let mode = narrowed(file.as_fd())?;
-                overlay_file(tree, File::from(file), &entry, mode, &components, dir_meta)?;
+                overlay_file(
+                    tree,
+                    File::from(file),
+                    &entry,
+                    mode,
+                    &components,
+                    dir_meta,
+                    &mut buffer,
+                )?;
             }
             _ => {}
         }
@@ -2048,7 +2068,7 @@ fn overlay_mkdir(
 /// Copies the overlay file `source` to the name `components` gives, replacing
 /// whatever occupies the name; the leaf is created `O_NOFOLLOW`, so a symlink
 /// in the way is replaced rather than written through. `entry` is the source's
-/// host path, for a failure.
+/// host path, for a failure, and the data is copied through `buf`.
 #[cfg(any(feature = "debian", feature = "alpine"))]
 fn overlay_file(
     tree: Tree<'_>,
@@ -2057,6 +2077,7 @@ fn overlay_file(
     mode: u32,
     components: &[Vec<u8>],
     dir_meta: &mut DeferredDirs,
+    buf: &mut [u8],
 ) -> Result<(), ProvisionError> {
     let path = join(components);
     let parent = open_parent(tree, components, &path, dir_meta)?;
@@ -2078,9 +2099,8 @@ fn overlay_file(
     )?;
 
     let mut dest = File::from(fd);
-    let mut buf = [0u8; 65536];
     loop {
-        let got = read_fully(&mut source, &mut buf)
+        let got = read_fully(&mut source, buf)
             .map_err(|err| ProvisionError::io("reading the overlay file", entry, err))?;
         if got == 0 {
             break;
@@ -2323,6 +2343,28 @@ mod tests {
             fs::read(root.join("etc/default/keyboard")).unwrap(),
             b"XKBLAYOUT=de\n",
         );
+    }
+
+    #[test]
+    fn an_overlays_file_holds_its_own_bytes_and_none_of_those_read_before_it() {
+        // Laid in the order of their names, each through the buffer the one
+        // before it left filled.
+        let base = Scratch::for_test("overlay", "own-bytes");
+        let (root, source) = (base.join("root"), base.join("source"));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&source).unwrap();
+        let large = vec![b'l'; 2 * DATA_BUFFER + 7];
+        let files = [("1", &large[..]), ("2", b"a"), ("3", b""), ("4", b"bc")];
+        for (name, holds) in files {
+            fs::write(source.join(name), holds).unwrap();
+        }
+
+        overlay_tree(&root, &source, None).expect("the overlay applies");
+
+        for (name, holds) in files {
+            let found = fs::read(root.join(name)).expect("the file is laid");
+            assert!(found == holds, "{name}: {} bytes", found.len());
+        }
     }
 
     #[test]
@@ -2666,6 +2708,71 @@ mod cancel_tests {
         );
         assert_eq!(run.shown, 2);
         assert!(run.root.join("b").is_dir() && !run.root.join("c").exists());
+    }
+}
+
+// What a file is given of the buffer every file's data passes through.
+#[cfg(test)]
+mod data_tests {
+    use ferroday_cage_testkit::tar::Tar;
+
+    use super::{DATA_BUFFER, Placement, TarReader, extract_archive};
+    use crate::scratch::Scratch;
+
+    #[test]
+    fn a_file_holds_its_own_bytes_and_none_of_those_read_before_it() {
+        // Each large entry leaves the buffer holding more than the entry after
+        // it has, whether it was written, read past, or written with holes.
+        let root = Scratch::for_test("extract", "own-bytes");
+        let large = vec![b'l'; 2 * DATA_BUFFER + 7];
+        let full = vec![b'f'; DATA_BUFFER];
+        let skipped = vec![b's'; DATA_BUFFER + 1];
+        let stored = vec![b'r'; DATA_BUFFER + 3];
+        let length = 1 << 20;
+        let mut tar = Tar::new();
+        tar.file("large", 0o644, &large)
+            .file("after-large", 0o644, b"a")
+            .file("empty", 0o644, b"")
+            .file("full", 0o644, &full)
+            .file("skipped", 0o644, &skipped)
+            .file("after-skipped", 0o644, b"bc")
+            .gnu_sparse_file(
+                "sparse",
+                0o644,
+                &[(512, &stored[..]), (length / 2, &b"d"[..])],
+                length,
+            )
+            .file("after-sparse", 0o644, b"efg");
+        extract_archive(
+            &mut TarReader::in_memory(&tar.finish()[..]),
+            &root,
+            &mut |entry, _| {
+                Ok(if entry.path() == b"skipped" {
+                    Placement::Skip
+                } else {
+                    Placement::Write
+                })
+            },
+            &mut || false,
+        )
+        .expect("the archive extracts");
+
+        let mut sparse = vec![0; length as usize];
+        sparse[512..][..stored.len()].copy_from_slice(&stored);
+        sparse[length as usize / 2] = b'd';
+        for (name, holds) in [
+            ("large", &large[..]),
+            ("after-large", b"a"),
+            ("empty", b""),
+            ("full", &full),
+            ("after-skipped", b"bc"),
+            ("sparse", &sparse),
+            ("after-sparse", b"efg"),
+        ] {
+            let found = std::fs::read(root.join(name)).expect("the file is laid");
+            assert!(found == holds, "{name}: {} bytes", found.len());
+        }
+        assert!(!root.join("skipped").exists());
     }
 }
 

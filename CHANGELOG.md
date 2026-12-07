@@ -783,6 +783,10 @@ consumer upgrading can skip it.
 
 ### Changed
 
+- Extracting an archive, and laying a pre-configure overlay, copies every
+  file's data through one buffer rather than one cleared for each entry. An
+  uncompressed archive of some hundred and thirty thousand small files extracts
+  in close to a tenth less processor time.
 - `CageBuilder::drop_all_capabilities` and the guide's capability drop state
   that a command creating a user namespace of its own holds every capability
   inside it, over what that namespace owns, unless a seccomp policy refuses
