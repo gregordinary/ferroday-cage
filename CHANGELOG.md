@@ -1292,6 +1292,11 @@ consumer upgrading can skip it.
   watched nothing, so an event loop that waited on it before asking the handle
   anything waited for good. A launch whose descriptor cannot watch the sandbox
   fails with `Error::Spawn` and ends the sandbox.
+- An `/etc/subuid` or `/etc/subgid` allocation that reaches the top of the id
+  space composes to a map that stops at 4294967294, the last id the kernel
+  maps, rather than failing the build as the delegate's defect. One whose count
+  is wider than an id is read as shadow reads it, up to the same id, rather
+  than passed over.
 
 ### Internal
 

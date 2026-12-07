@@ -320,11 +320,7 @@ fn query_getsubids(kind: Kind, keys: &[String]) -> Result<Vec<(u32, u32)>, Getsu
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             let mut fields = line.split_whitespace();
             let (_index, _owner) = (fields.next(), fields.next());
-            if let (Some(start), Some(count)) = (fields.next(), fields.next())
-                && let (Ok(start), Ok(count)) = (start.parse(), count.parse())
-            {
-                ranges.push((start, count));
-            }
+            ranges.extend(entry(fields.next(), fields.next()));
         }
     }
     Ok(ranges)
@@ -384,13 +380,36 @@ fn parse_subid_file(path: &str, keys: &[String]) -> Vec<(u32, u32)> {
         if !keys.iter().any(|key| key == owner) {
             continue;
         }
-        if let (Some(start), Some(count)) = (fields.next(), fields.next())
-            && let (Ok(start), Ok(count)) = (start.parse(), count.parse())
-        {
-            ranges.push((start, count));
-        }
+        ranges.extend(entry(fields.next(), fields.next()));
     }
     ranges
+}
+
+/// The last id an identity map can name. The kernel refuses an extent that
+/// reaches `(u32)-1` on either side, the id it keeps for none, and
+/// [`validate_resolved`](super::checks::validate_resolved) refuses one as it
+/// does.
+const LAST_ID: u32 = u32::MAX - 1;
+
+/// An allocation entry, `count` ids from `start`, or `None` where the fields
+/// spell no entry, or one that begins past the last id.
+///
+/// shadow keeps both numbers wider than an id, so an entry may run far past the
+/// last one. It grants the ids up to there, and its count is cut to what an id
+/// space holds at most; [`span`] cuts the entry at its end.
+fn entry(start: Option<&str>, count: Option<&str>) -> Option<(u32, u32)> {
+    let start: u32 = start?.parse().ok()?;
+    let count: u64 = count?.parse().ok()?;
+    Some((start, u32::try_from(count).unwrap_or(u32::MAX)))
+}
+
+/// The ids `start` onward, `count` of them, as an inclusive span cut at
+/// [`LAST_ID`], or `None` where that leaves none.
+///
+/// Inclusive, so a span that ends at the last id needs no id past it.
+fn span(start: u32, count: u32) -> Option<(u32, u32)> {
+    let last = start.saturating_add(count.checked_sub(1)?).min(LAST_ID);
+    (start <= last).then_some((start, last))
 }
 
 /// Why the caller's subordinate allocation cannot be used, for the host
@@ -460,19 +479,13 @@ fn compose_subordinate(own: u32, allocation: &[(u32, u32)]) -> Vec<IdRange> {
 /// extent in `mapped` maps yet, as `(start, count)` pairs in ascending
 /// order.
 ///
-/// A span running past the last id is cut at it, as the entry's own
-/// arithmetic cannot carry it further.
+/// An entry running past the last id is cut at it, as [`span`] cuts one.
 fn unmapped_parts(mapped: &[IdRange], start: u32, count: u32) -> Vec<(u32, u32)> {
-    if count == 0 {
-        return Vec::new();
-    }
-    // Inclusive bounds, so a span ending at the last id needs no id past it.
-    let mut parts = vec![(start, start.saturating_add(count - 1))];
+    let mut parts = Vec::from_iter(span(start, count));
     for extent in mapped {
-        let taken_first = extent.outside;
-        let taken_last = extent
-            .outside
-            .saturating_add(extent.count.saturating_sub(1));
+        let Some((taken_first, taken_last)) = span(extent.outside, extent.count) else {
+            continue;
+        };
         parts = parts
             .into_iter()
             .flat_map(|(first, last)| {
@@ -492,9 +505,10 @@ fn unmapped_parts(mapped: &[IdRange], start: u32, count: u32) -> Vec<(u32, u32)>
             })
             .collect();
     }
+    // A part ends at `LAST_ID` at the latest, so the count fits.
     parts
         .into_iter()
-        .map(|(first, last)| (first, (last - first).saturating_add(1)))
+        .map(|(first, last)| (first, last - first + 1))
         .collect()
 }
 
@@ -521,8 +535,7 @@ fn maps_outside_range(allocation: &[(u32, u32)], range: &IdRange) -> bool {
 fn coalesce(allocation: &[(u32, u32)]) -> Vec<(u32, u32)> {
     let mut spans: Vec<(u32, u32)> = allocation
         .iter()
-        .filter(|&&(_, count)| count > 0)
-        .map(|&(start, count)| (start, start.saturating_add(count - 1)))
+        .filter_map(|&(start, count)| span(start, count))
         .collect();
     spans.sort_unstable();
     let mut merged: Vec<(u32, u32)> = Vec::with_capacity(spans.len());
@@ -701,6 +714,63 @@ mod tests {
                     count: 1000
                 },
             ]
+        );
+    }
+
+    /// The id past the last one is `(u32)-1`, which no map can name, so an
+    /// allocation that reaches it composes to a map that stops short of it
+    /// rather than to one the build refuses as the delegate's defect.
+    #[test]
+    fn an_allocation_reaching_the_top_of_the_id_space_stops_at_the_last_usable_id() {
+        let top = u32::MAX - 0xffff;
+        for (allocation, extents) in [
+            (vec![(top, 65_536)], vec![range(1, top, 65_535)]),
+            // One that overflows, past the same end.
+            (vec![(top, u32::MAX)], vec![range(1, top, 65_535)]),
+            // One that ends there already.
+            (vec![(top, 65_535)], vec![range(1, top, 65_535)]),
+            (vec![(u32::MAX - 1, 1)], vec![range(1, u32::MAX - 1, 1)]),
+            // One whose only id is no id, beside one that has some.
+            (
+                vec![(u32::MAX, 1), (300_000, 10)],
+                vec![range(1, 300_000, 10)],
+            ),
+            // One granted twice, the second reaching past the first.
+            (
+                vec![(top, 10), (top, 65_536)],
+                vec![range(1, top, 10), range(11, top + 10, 65_525)],
+            ),
+        ] {
+            let map = compose_subordinate(1000, &allocation);
+            assert_eq!(map[1..], extents, "{allocation:?}");
+            crate::idmap::checks::validate_resolved(&ResolvedMap::new(map.clone(), map))
+                .expect("the kernel takes the map");
+        }
+        // What an explicit range is held to is cut at the same id.
+        assert_eq!(
+            coalesce(&[(top, 65_536), (u32::MAX, 5)]),
+            [(top, u32::MAX - 1)]
+        );
+    }
+
+    /// shadow reads an entry's numbers wider than an id, and reads no further
+    /// than the third field of a line.
+    #[test]
+    fn an_entry_is_read_as_shadow_reads_it() {
+        let dir = Scratch::new("subid-entries");
+        let path = dir.join("subuid");
+        std::fs::write(
+            &path,
+            "alice:100000:8589934592\n\
+             alice:8589934592:65536\n\
+             alice:300000:10:more\n\
+             alice:400000\n\
+             alice:500000:\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parse_subid_file(path.to_str().unwrap(), &["alice".to_string()]),
+            [(100_000, u32::MAX), (300_000, 10)],
         );
     }
 
