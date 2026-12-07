@@ -838,9 +838,10 @@ impl Closure<'_> {
     /// A package stays where the seeds reach it: through any group of a
     /// package already reached, by any alternative the selection answers it
     /// with, by name or by `Provides`. A base package the increment replaces is
-    /// reached as a seed is, and so is what answers an install list entry the
-    /// base answered. Nothing is dropped unless something was unselected: every
-    /// other selection was made for a group of a package already reached.
+    /// reached as a seed is, whatever version the base states for it, and so is
+    /// what answers an install list entry the base answered. Nothing is dropped
+    /// unless something was unselected: every other selection was made for a
+    /// group of a package already reached.
     fn sweep(&mut self) {
         if self.unselected.is_empty() {
             return;
@@ -854,9 +855,10 @@ impl Closure<'_> {
             .iter()
             .map(|name| vec![unversioned(name)])
             .collect();
-        let roots = self.selected.keys().filter(|name| {
-            self.seeds.contains(name.as_str()) || installed.installed(name).is_some()
-        });
+        let roots = self
+            .selected
+            .keys()
+            .filter(|name| self.seeds.contains(name.as_str()) || installed.package(name).is_some());
         pending.extend(roots.cloned());
         for group in &answered {
             pending.extend(group_answers(index, &self.selected, group));
@@ -873,7 +875,7 @@ impl Closure<'_> {
         let selected = &self.selected;
         self.refusals.refused.retain(|refusal| {
             let by = refusal.required_by();
-            by == THE_INSTALL_LIST || selected.contains_key(by) || installed.installed(by).is_some()
+            by == THE_INSTALL_LIST || selected.contains_key(by) || installed.package(by).is_some()
         });
     }
     /// One pass of the merged set's check, as [`resolve_seeded`] describes it.

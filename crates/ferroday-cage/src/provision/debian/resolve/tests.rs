@@ -1606,6 +1606,48 @@ fn an_upgrade_breaking_a_selected_dependency_is_refused_in_either_order() {
 }
 
 #[test]
+fn a_base_package_stating_no_version_is_one_the_root_keeps() {
+    // A status stanza with no version, or a malformed one, is a package the
+    // base holds all the same. xx unselects bb here, so the resolution sweeps
+    // what only bb needed and the refusals no package of the root states, and
+    // neither sweep may take a package of the base's for one that is not there.
+    let unselecting = format!(
+        "{}{}{}{}{}{}",
+        stanza("aa", "mm, ww", ""),
+        stanza("mm", "bb | cc", ""),
+        stanza("bb", "stated (>= 2.0)", ""),
+        stanza("cc", "", ""),
+        stanza("ww", "xx", ""),
+        stanza("xx", "", "Conflicts: bb"),
+    );
+    let depends = |text| super::super::index::parse_relations(text, "amd64");
+
+    // The dependency of one the base keeps, which the increment breaks.
+    let index = libcore_upgrade(&unselecting);
+    let mut base = assumed_at(&[("libcore", "1.0")]);
+    base.install("kept", None, depends("libcore (= 1.0)"));
+    let refusal =
+        resolve_seeded(&index, &[], &["app-new".into(), "aa".into()], &[], &base).into_refusal();
+    assert_eq!(refusal.required_by(), "kept", "{refusal}");
+
+    // And one the increment replaces, which a package the base keeps needs at
+    // the version that replaces it.
+    let index = self::index(&format!(
+        "{unselecting}{}",
+        stanza_at("stated", "2.0", "", "")
+    ));
+    let mut base = assumed_at(&[]);
+    base.install("stated", None, Vec::new());
+    base.install("kept", Some("1.0"), depends("stated (>= 2.0)"));
+    let selected = resolve_seeded(&index, &[], &["aa".into()], &[], &base).into_packages();
+    assert_eq!(
+        names(&selected),
+        ["aa", "cc", "mm", "stated", "ww", "xx"],
+        "stated stays for kept, though bb, which selected it, is gone"
+    );
+}
+
+#[test]
 fn a_dependency_an_upgrade_breaks_takes_its_next_alternative_in_either_order() {
     // app-old takes libcore 1.0 or libcompat. Once app-new's upgrade
     // replaces libcore 1.0, libcompat answers, whichever entry comes first:

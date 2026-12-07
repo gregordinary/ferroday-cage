@@ -1350,6 +1350,10 @@ consumer upgrading can skip it.
   generators write, are accepted as before.
 - A numeric zone offset in a Debian release's date is a sign and four digits. A
   second sign inside it, as in `+-905`, was read as part of the offset.
+- A layered Debian resolution that unselects a package keeps the refusal of a
+  base package whose status stanza states no version, and the increment's
+  replacement for one. The first was dropped, leaving the dependency unmet, and
+  the second went from under the packages needing it.
 
 ### Internal
 
