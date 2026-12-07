@@ -65,20 +65,19 @@
 //! up only what is written to it. An exec whose seccomp filter reports its
 //! refusals has a thread handing them on.
 
+mod protocol;
 mod socket;
 mod wire;
 
+pub(crate) use protocol::{Disposition, ExecParams, line};
 pub(crate) use socket::{Socket, address_in, open_directory, open_until_closed, place};
 pub(crate) use wire::{Framed, Reader, send_message};
 
-use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, Read as _, Write as _};
 use std::net::Shutdown;
-use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt as _;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -86,18 +85,17 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ferroday_cage::relay::{Escalation, Signals};
-use ferroday_cage::{Exec, ExitStatus, Reports, Running, SeccompReport, Stdio};
+use ferroday_cage::{ExitStatus, Reports, Running, SeccompReport};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use rustix::net::SendFlags;
 use rustix::process::Signal;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::events::{self, Bytes, EndReason, Event, Fault};
+use crate::events::{self, EndReason, Event, Fault};
 use crate::output::{QUEUED_REPORTS, Reporter};
 use crate::seccomp::LAST_REPORTS;
-use crate::streams;
+use protocol::{Refusal, Request, SignalParams, exec_event, result};
 
 /// The most responses a connection's writer holds unwritten before the server
 /// takes the client for one that does not read, and closes the connection.
@@ -810,314 +808,6 @@ fn refuse_peer(stream: &UnixStream, answer: &io::Result<bool>) {
 }
 
 // ---------------------------------------------------------------------------
-// Requests
-// ---------------------------------------------------------------------------
-
-/// A request, its shape checked.
-struct Request {
-    /// Its id, a number or a string, which its response and its exec's events
-    /// carry back.
-    id: Value,
-    /// The method it names.
-    method: String,
-    /// Its parameters, where it has any.
-    params: Option<serde_json::Map<String, Value>>,
-}
-
-impl Request {
-    /// Reads `message` as a request, or answers why not, with the id the
-    /// response carries: the request's own where it could be read.
-    fn parse(message: &[u8]) -> Result<Request, (Value, Refusal)> {
-        let value: Value = serde_json::from_slice(message).map_err(|error| {
-            (
-                Value::Null,
-                Refusal::new("parse", format!("the message is not JSON: {error}")),
-            )
-        })?;
-        let Value::Object(mut object) = value else {
-            return Err((
-                Value::Null,
-                Refusal::new("invalid-request", "a request is a JSON object".to_string()),
-            ));
-        };
-        let id = match object.remove("id") {
-            Some(id @ (Value::Number(_) | Value::String(_))) => id,
-            _ => {
-                return Err((
-                    Value::Null,
-                    Refusal::new(
-                        "invalid-request",
-                        "a request has an id, a number or a string".to_string(),
-                    ),
-                ));
-            }
-        };
-        let invalid = |text: String| (id.clone(), Refusal::new("invalid-request", text));
-        let method = match object.remove("method") {
-            Some(Value::String(method)) => method,
-            _ => {
-                return Err(invalid(
-                    "a request names its method as a string".to_string(),
-                ));
-            }
-        };
-        let params = match object.remove("params") {
-            None => None,
-            Some(Value::Object(params)) => Some(params),
-            Some(_) => {
-                return Err((
-                    id,
-                    Refusal::new(
-                        "invalid-params",
-                        "a request's params are an object".to_string(),
-                    ),
-                ));
-            }
-        };
-        if let Some(member) = object.keys().next() {
-            return Err(invalid(format!(
-                "a request has no member {member:?}; its members are id, method and params"
-            )));
-        }
-        Ok(Request { id, method, params })
-    }
-
-    /// Refuses parameters for a method that takes none.
-    fn no_params(&self) -> Result<(), Refusal> {
-        match &self.params {
-            Some(params) if !params.is_empty() => Err(Refusal::new(
-                "invalid-params",
-                format!("{} takes no params", self.method),
-            )),
-            _ => Ok(()),
-        }
-    }
-
-    /// The parameters, read as `T`.
-    fn params_as<T: for<'de> Deserialize<'de>>(&self) -> Result<T, Refusal> {
-        let params = Value::Object(self.params.clone().unwrap_or_default());
-        serde_json::from_value(params).map_err(|error| {
-            Refusal::new(
-                "invalid-params",
-                format!("{}'s params: {error}", self.method),
-            )
-        })
-    }
-}
-
-/// An `exec` request's parameters: what the server reads, and what
-/// `fcage --exec` writes, so the two ends share one schema.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub struct ExecParams {
-    /// The command: an absolute path, or with path lookup a bare name.
-    pub command: Bytes,
-    /// Its arguments, after the command.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub args: Vec<Bytes>,
-    /// Variables set over the launch's environment, in order, as pairs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub env: Vec<(Bytes, Bytes)>,
-    /// The working directory, where not the launch's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<Bytes>,
-    /// Whether a bare command name is looked up on `PATH`, where not as the
-    /// launch says.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path_lookup: Option<bool>,
-    /// Standard input.
-    #[serde(default)]
-    pub stdin: Disposition,
-    /// Standard output.
-    #[serde(default)]
-    pub stdout: Disposition,
-    /// Standard error.
-    #[serde(default)]
-    pub stderr: Disposition,
-    /// Seconds until the command is asked to end, as `--timeout` counts them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<f64>,
-    /// Seconds from that until it is killed, as `--kill-after` counts them.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kill_after: Option<f64>,
-}
-
-/// A `signal` request's parameters.
-#[derive(Deserialize)]
-#[serde(rename_all = "kebab-case", deny_unknown_fields)]
-struct SignalParams {
-    /// The id of the request that started the exec.
-    exec: Value,
-    /// The signal, by its number, as an `exited` event writes one.
-    signal: i32,
-}
-
-/// Where one of an exec's standard streams goes.
-#[derive(Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq)]
-#[serde(rename_all = "kebab-case")]
-pub enum Disposition {
-    /// Nowhere: `/dev/null`.
-    #[default]
-    Null,
-    /// A descriptor the request passes, in stream order.
-    Passed,
-}
-
-/// The streams by the names a refusal gives them, in stream order.
-const STREAM_NAMES: [&str; 3] = ["stdin", "stdout", "stderr"];
-
-impl ExecParams {
-    /// The exec the parameters describe, its streams the descriptors `fds`
-    /// passed in stream order, with its timeout and the grace before its kill.
-    /// `path_lookup` and `kill_after` are what the session gives an exec that
-    /// does not say.
-    fn into_exec(
-        self,
-        fds: Vec<OwnedFd>,
-        path_lookup: bool,
-        kill_after: Duration,
-    ) -> Result<(Exec, Option<Duration>, Duration), Refusal> {
-        let dispositions = [self.stdin, self.stdout, self.stderr];
-        let passed = dispositions
-            .iter()
-            .filter(|&&disposition| disposition == Disposition::Passed)
-            .count();
-        if passed != fds.len() {
-            return Err(Refusal::new(
-                "invalid-params",
-                format!(
-                    "the request passes {} descriptors and names {passed} streams \"passed\"",
-                    fds.len()
-                ),
-            ));
-        }
-        let mut fds = fds.into_iter();
-        let mut streams: [Stdio; 3] = [Stdio::Null, Stdio::Null, Stdio::Null];
-        for ((stream, disposition), name) in streams.iter_mut().zip(dispositions).zip(STREAM_NAMES)
-        {
-            if disposition == Disposition::Passed {
-                let fd = fds.next().expect("counted above");
-                judge_passed(&fd, name)?;
-                *stream = Stdio::from_fd(fd);
-            }
-        }
-        let seconds = |name: &str, seconds: Option<f64>| {
-            seconds
-                .map(|seconds| crate::duration_of_seconds(name, seconds))
-                .transpose()
-                .map_err(|message| Refusal::new("invalid-params", message))
-        };
-        let timeout = seconds("timeout", self.timeout)?;
-        let kill_after = seconds("kill-after", self.kill_after)?.unwrap_or(kill_after);
-        let [stdin, stdout, stderr] = streams;
-        let os = |bytes: &Bytes| OsStr::from_bytes(&bytes.0).to_os_string();
-        let mut exec = Exec::new(PathBuf::from(os(&self.command)))
-            .args(self.args.iter().map(os))
-            .envs(self.env.iter().map(|(name, value)| (os(name), os(value))))
-            .path_lookup(self.path_lookup.unwrap_or(path_lookup))
-            .stdin(stdin)
-            .stdout(stdout)
-            .stderr(stderr)
-            // The server is the exec's caller: a server that goes takes its
-            // execs with it.
-            .stop_with_caller(true);
-        if let Some(cwd) = &self.cwd {
-            exec = exec.current_dir(PathBuf::from(os(cwd)));
-        }
-        Ok((exec, timeout, kill_after))
-    }
-}
-
-/// Refuses a passed descriptor the command could not be handed as it is; see
-/// the module documentation, and [`streams`], whose judgement this is.
-fn judge_passed(fd: &OwnedFd, stream: &'static str) -> Result<(), Refusal> {
-    let refused = |what: &str| {
-        Refusal::new(
-            "stream-refused",
-            format!(
-                "the {stream} passed is {what}; an exec is given a pipe, a socket or a \
-                 character device"
-            ),
-        )
-        .with("stream", json!(stream))
-    };
-    match streams::handling(fd.as_fd()) {
-        Ok(streams::Handling::HandOver) => Ok(()),
-        Ok(streams::Handling::Relay(_)) => Err(refused(
-            "a file, which the command could reopen through /proc/self/fd with more access than \
-             the descriptor carries; relay it through a pipe",
-        )),
-        Ok(streams::Handling::Refuse(what)) => Err(refused(what)),
-        Err(error) => Err(refused(&format!(
-            "a descriptor that cannot be examined ({})",
-            ferroday_cage::ErrorChain::new(&error)
-        ))),
-    }
-}
-
-/// Why a request is refused: the error a response carries.
-struct Refusal {
-    /// The error's members: `code`, `text`, and those the code names.
-    members: serde_json::Map<String, Value>,
-}
-
-impl Refusal {
-    /// A refusal with `code`, saying `text`.
-    fn new(code: &str, text: String) -> Refusal {
-        let mut members = serde_json::Map::new();
-        members.insert("code".to_string(), json!(code));
-        members.insert("text".to_string(), json!(text));
-        Refusal { members }
-    }
-
-    /// A refusal naming `fault` as the event stream names a failure: its kind
-    /// as the code, and its step and errno where it has them.
-    fn of_fault(fault: Fault) -> Refusal {
-        let mut refusal = Refusal::new(fault.error, fault.message);
-        if let Some(step) = fault.step {
-            refusal = refusal.with("step", json!(step));
-        }
-        if let Some(errno) = fault.errno {
-            refusal = refusal.with("errno", json!(errno));
-        }
-        refusal
-    }
-
-    /// The refusal with the member `name` added.
-    fn with(mut self, name: &str, value: Value) -> Refusal {
-        self.members.insert(name.to_string(), value);
-        self
-    }
-
-    /// The response refusing the request `id` names.
-    fn response(self, id: &Value) -> Vec<u8> {
-        line(&json!({"id": id, "error": Value::Object(self.members)}))
-    }
-}
-
-/// The response answering the request `id` names with `value`.
-fn result(id: &Value, value: Value) -> Vec<u8> {
-    line(&json!({"id": id, "result": value}))
-}
-
-/// `event` as a line of the connection, naming the exec `id` started.
-fn exec_event(event: &Event, id: &Value) -> Vec<u8> {
-    let mut value = serde_json::to_value(event).unwrap_or(Value::Null);
-    if let Value::Object(members) = &mut value {
-        members.insert("exec".to_string(), id.clone());
-    }
-    line(&value)
-}
-
-/// `value` as one line of a connection: its JSON and a newline.
-pub fn line(value: &Value) -> Vec<u8> {
-    // A value built of maps with string keys always writes.
-    let mut line = serde_json::to_vec(value).unwrap_or_default();
-    line.push(b'\n');
-    line
-}
-
-// ---------------------------------------------------------------------------
 // Writing a connection
 // ---------------------------------------------------------------------------
 
@@ -1419,105 +1109,5 @@ mod fixture {
     /// A descriptor to pass: one end of a pipe.
     pub(super) fn descriptor() -> OwnedFd {
         rustix::pipe::pipe().expect("a pipe").0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fixture::descriptor;
-    use super::*;
-
-    #[test]
-    fn a_request_is_read_strictly() {
-        let id = |message: &str| match Request::parse(message.as_bytes()) {
-            Ok(request) => Ok(request.id),
-            Err((id, refusal)) => Err((id, refusal.members["code"].clone())),
-        };
-        assert_eq!(id(r#"{"id": "a", "method": "hello"}"#), Ok(json!("a")));
-        assert_eq!(
-            id(r#"{"id": 7, "method": "hello", "params": {}}"#),
-            Ok(json!(7))
-        );
-        for (message, answered_id, code) in [
-            ("[]", Value::Null, "invalid-request"),
-            (r#"{"method": "hello"}"#, Value::Null, "invalid-request"),
-            (
-                r#"{"id": null, "method": "hello"}"#,
-                Value::Null,
-                "invalid-request",
-            ),
-            (r#"{"id": 1.5e400}"#, Value::Null, "parse"),
-            (r#"{"id": 3}"#, json!(3), "invalid-request"),
-            (r#"{"id": 3, "method": 4}"#, json!(3), "invalid-request"),
-            (
-                r#"{"id": 3, "method": "hello", "params": []}"#,
-                json!(3),
-                "invalid-params",
-            ),
-            (
-                r#"{"id": 3, "method": "hello", "jsonrpc": "2.0"}"#,
-                json!(3),
-                "invalid-request",
-            ),
-        ] {
-            assert_eq!(id(message), Err((answered_id, json!(code))), "{message}");
-        }
-    }
-
-    #[test]
-    fn a_signal_names_its_exec_and_the_signals_number() {
-        let read = |value: Value| serde_json::from_value::<SignalParams>(value).is_ok();
-        assert!(read(json!({"exec": 1, "signal": 2})));
-        assert!(read(json!({"exec": "a", "signal": 15})));
-        for refused in [
-            json!({"signal": 2}),
-            json!({"exec": 1}),
-            json!({"exec": 1, "signal": "INT"}),
-            json!({"exec": 1, "signal": 2.5}),
-            json!({"exec": 1, "signal": 2, "group": true}),
-        ] {
-            assert!(!read(refused.clone()), "{refused}");
-        }
-    }
-
-    #[test]
-    fn an_exec_names_as_many_passed_streams_as_it_passes() {
-        let params = |value: Value| -> ExecParams {
-            serde_json::from_value(value).expect("the params read")
-        };
-        let refused = |value: Value, fds: Vec<OwnedFd>| {
-            params(value)
-                .into_exec(fds, false, Duration::from_secs(10))
-                .err()
-                .map(|refusal| refusal.members["code"].clone())
-        };
-        assert_eq!(
-            refused(
-                json!({"command": "/bin/true", "stdout": "passed"}),
-                Vec::new()
-            ),
-            Some(json!("invalid-params"))
-        );
-        assert_eq!(
-            refused(json!({"command": "/bin/true"}), vec![descriptor()]),
-            Some(json!("invalid-params"))
-        );
-        assert_eq!(
-            refused(
-                json!({"command": "/bin/true", "stdin": "passed"}),
-                vec![descriptor()]
-            ),
-            None
-        );
-        let (exec, timeout, kill_after) = params(json!({
-            "command": "/bin/true", "timeout": 1.5, "path-lookup": false,
-        }))
-        .into_exec(Vec::new(), true, Duration::from_secs(10))
-        .ok()
-        .expect("accepted");
-        assert_eq!(timeout, Some(Duration::from_millis(1500)));
-        assert_eq!(kill_after, Duration::from_secs(10), "the session's grace");
-        assert!(!exec.get_path_lookup(), "the exec's own setting wins");
-        assert!(exec.get_stop_with_caller(), "an exec ends with its server");
     }
 }
