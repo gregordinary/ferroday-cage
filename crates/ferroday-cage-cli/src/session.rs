@@ -1590,8 +1590,20 @@ fn hand_on(
     }
 }
 
+/// Helpers the unit tests of the session's modules share.
+#[cfg(test)]
+mod fixture {
+    use std::os::fd::OwnedFd;
+
+    /// A descriptor to pass: one end of a pipe.
+    pub(super) fn descriptor() -> OwnedFd {
+        rustix::pipe::pipe().expect("a pipe").0
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fixture::descriptor;
     use super::*;
 
     /// Sends `bytes` on `stream` in one message, with `fds` attached to its
@@ -1610,11 +1622,6 @@ mod tests {
         )
         .expect("the message is sent");
         assert_eq!(sent, bytes.len());
-    }
-
-    /// A descriptor to pass: one end of a pipe.
-    fn descriptor() -> OwnedFd {
-        rustix::pipe::pipe().expect("a pipe").0
     }
 
     /// What `reader` makes of `stream` next.
