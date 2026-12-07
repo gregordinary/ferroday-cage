@@ -288,10 +288,6 @@ impl<'a> Session<'a> {
     /// running when the sandbox ends is answered, and each connection's writer
     /// given [`LAST_WORDS`] to deliver what it holds.
     pub fn run(mut self) -> Result<EndReason, Fault> {
-        // A handle's readiness descriptor reports its work once a wait has
-        // asked it what it holds, so the sandbox's is asked once before the
-        // poll waits on it, as each exec's is once it starts.
-        self.collect_sandbox();
         while !self.finished() {
             for slot in self.wait()? {
                 self.serve(slot);
@@ -821,7 +817,6 @@ impl<'a> Session<'a> {
             kill_after,
             reports,
         });
-        self.collect(index);
         Ok(())
     }
 
