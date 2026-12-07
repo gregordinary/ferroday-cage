@@ -783,6 +783,12 @@ consumer upgrading can skip it.
 
 ### Changed
 
+- The network stack reads a UDP flow's host socket, and serves a question its
+  nameserver has in flight, only where its poll reported the socket. It tried
+  every one of them up to four times whenever anything woke it, so quiet UDP
+  flows slowed the sandbox's other traffic: with 256 open, the most the stack
+  carries, a bulk TCP transfer now runs about twice as fast, for half the
+  processor time.
 - Parsing a Debian archive's package indexes takes about a sixth less time: a
   name that a package's relations mention is copied only the first time it is
   met, rather than parsed out with its version and qualifier at every mention.

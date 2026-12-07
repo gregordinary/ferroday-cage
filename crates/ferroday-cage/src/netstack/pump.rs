@@ -168,6 +168,11 @@ struct Inbound {
 }
 
 /// Who a poll slot belongs to.
+///
+/// An index is into the table its slot's poll set was made from. The set
+/// borrows each table's descriptors until its results are copied out, and they
+/// are recorded before any table changes, so an index names the flow or the
+/// exchange whose descriptor was polled.
 #[derive(Clone, Copy)]
 enum SlotOwner {
     /// The descriptor a [`Stop`] wakes.
@@ -176,14 +181,13 @@ enum SlotOwner {
     Tap,
     /// A TCP flow's host socket, by index.
     Tcp(usize),
-    /// A UDP flow's host socket; a readable slot merely wakes the loop, so
-    /// no index is needed.
-    Udp,
+    /// A UDP flow's host socket, by index.
+    Udp(usize),
     /// A published port's listener, by index.
     Listener(usize),
-    /// A socket of the nameserver's toward its upstream; like a UDP flow's, a
-    /// ready slot merely wakes the loop, which serves every exchange.
-    Nameserver,
+    /// A socket of the nameserver's toward its upstream, by its exchange's
+    /// index.
+    Nameserver(usize),
 }
 
 /// The engine state: the device, the interface terminating the guest's
@@ -360,14 +364,14 @@ impl Engine {
             // A UDP host socket is waited on only for replies, and only while
             // its port socket has room for one: a reply that cannot be queued
             // stays on the host socket, which would otherwise stay readable and
-            // return every poll at once. The draining itself is unconditional.
-            for host in self.udp.reply_interest(&self.sockets) {
-                self.owners.push(SlotOwner::Udp);
+            // return every poll at once.
+            for (index, host) in self.udp.reply_interest(&self.sockets) {
+                self.owners.push(SlotOwner::Udp(index));
                 fds.push(PollFd::new(host, PollFlags::IN));
             }
             if let Some(nameserver) = &self.nameserver {
-                for (host, interest) in nameserver.interest() {
-                    self.owners.push(SlotOwner::Nameserver);
+                for (index, host, interest) in nameserver.interest() {
+                    self.owners.push(SlotOwner::Nameserver(index));
                     fds.push(PollFd::new(host, interest));
                 }
             }
@@ -406,14 +410,18 @@ impl Engine {
             for flow in &mut self.flows {
                 flow.events = PollFlags::empty();
             }
+            self.udp.presume_ready();
             for (owner, &revents) in self.owners.iter().zip(&self.events) {
                 match owner {
                     SlotOwner::Stop => stop_requested = !revents.is_empty(),
                     SlotOwner::Tap => tap_readable = !revents.is_empty(),
                     SlotOwner::Tcp(index) => self.flows[*index].events = revents,
-                    // UDP draining and the nameserver's exchanges are served
-                    // unconditionally, so their wakeups need no bookkeeping.
-                    SlotOwner::Udp | SlotOwner::Nameserver => {}
+                    SlotOwner::Udp(index) => self.udp.note_polled(*index, !revents.is_empty()),
+                    SlotOwner::Nameserver(index) => {
+                        if let Some(nameserver) = &mut self.nameserver {
+                            nameserver.note_polled(*index, !revents.is_empty());
+                        }
+                    }
                     SlotOwner::Listener(index) if !revents.is_empty() => {
                         self.accepting.push(*index);
                     }

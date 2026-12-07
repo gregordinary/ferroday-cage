@@ -145,6 +145,10 @@ struct UdpFlow {
     host: OwnedFd,
     /// When the flow last carried a datagram, for idle expiry.
     last_active: Instant,
+    /// Whether the host socket may hold a reply or an error to read, as far as
+    /// the pump's last poll and the reads since say; see
+    /// [`UdpTables::presume_ready`].
+    ready: bool,
     /// The host socket reported a hard error (a refused destination, say);
     /// the flow is torn down at the next expiry pass rather than lingering to
     /// the idle timeout.
@@ -270,7 +274,8 @@ impl UdpTables {
     }
 
     /// The host sockets to wait on for replies, for the pump's poll set: each
-    /// flow whose port socket has room for a reply right now.
+    /// flow whose port socket has room for a reply right now, with the index
+    /// [`note_polled`](Self::note_polled) takes what `poll` reports of it by.
     ///
     /// The TCP flows' interest model, applied to UDP. A reply is read only when
     /// it can be queued (see [`host_to_guest`](Self::host_to_guest)), so a host
@@ -282,15 +287,46 @@ impl UdpTables {
     pub(super) fn reply_interest<'a>(
         &'a self,
         sockets: &'a SocketSet<'static>,
-    ) -> impl Iterator<Item = &'a OwnedFd> {
+    ) -> impl Iterator<Item = (usize, &'a OwnedFd)> {
         self.flows
             .iter()
-            .filter(move |flow| {
+            .enumerate()
+            .filter(move |(_, flow)| {
                 self.ports
                     .get(&flow.destination.port)
                     .is_some_and(|port| sockets.get::<udp::Socket>(port.handle).can_send())
             })
-            .map(|flow| &flow.host)
+            .map(|(index, flow)| (index, &flow.host))
+    }
+
+    /// Takes every flow's host socket for ready, ahead of what a poll reported
+    /// of those it watched ([`note_polled`](Self::note_polled)).
+    ///
+    /// A host socket is read only while it is ready, until a read of it would
+    /// block, so a pass makes no read for a flow whose peer is quiet. A poll
+    /// says nothing of a flow whose port socket was full, which its set left
+    /// out, and a reply waiting there is owed the room this iteration makes. It
+    /// says nothing either of what the guest has sent since, so a flow the
+    /// guest opens or sends on is ready again ([`forward_out`]). A flow keeps
+    /// no datagram of its own between passes, so a host socket left unread
+    /// holds nothing back: whatever arrives there is the next poll's to report.
+    pub(super) fn presume_ready(&mut self) {
+        for flow in &mut self.flows {
+            flow.ready = true;
+        }
+    }
+
+    /// Records whether a poll reported anything at the host socket
+    /// [`reply_interest`](Self::reply_interest) gave `index` for, a reply and
+    /// an error alike.
+    pub(super) fn note_polled(&mut self, index: usize, ready: bool) {
+        self.flows[index].ready = ready;
+    }
+
+    /// The host socket of the flow at `index`.
+    #[cfg(test)]
+    pub(super) fn host(&self, index: usize) -> &OwnedFd {
+        &self.flows[index].host
     }
 
     /// Records that the stack refuses the flow from `guest` to `destination`
@@ -434,8 +470,8 @@ impl UdpTables {
         progress
     }
 
-    /// Reads each host socket's replies and sends them back to the guest,
-    /// stamped with the original destination as their source.
+    /// Reads the replies of each host socket that is ready and sends them back
+    /// to the guest, stamped with the original destination as their source.
     ///
     /// A reply is taken off the host socket only once the guest's ring has a
     /// slot for it, since `recv` consumes the datagram: judging the room
@@ -451,7 +487,7 @@ impl UdpTables {
             scratch,
             ..
         } = self;
-        for flow in flows.iter_mut() {
+        for flow in flows.iter_mut().filter(|flow| flow.ready) {
             let Some(port) = ports.get(&flow.destination.port) else {
                 continue;
             };
@@ -499,7 +535,11 @@ impl UdpTables {
                             break;
                         }
                     }
-                    Err(Errno::AGAIN | Errno::INTR) => break,
+                    // Nothing more to read until a poll reports it.
+                    Err(Errno::AGAIN | Errno::INTR) => {
+                        flow.ready = false;
+                        break;
+                    }
                     Err(_) => {
                         // A hard error (a refused destination surfacing as
                         // ECONNREFUSED, say) means the host side is gone; tear
@@ -601,6 +641,9 @@ fn forward_out(
         if rustix::net::send(&flow.host, payload, SendFlags::NOSIGNAL).is_ok() {
             flow.last_active = now;
         }
+        // A destination on the host can refuse a datagram before its send
+        // returns, so this pass looks for the refusal.
+        flow.ready = true;
         return Forwarded::Carried;
     }
     // The destination is decided before the budget, so a refused one is
@@ -626,6 +669,7 @@ fn forward_out(
         destination,
         host,
         last_active: now,
+        ready: true,
         dead: false,
     });
     Forwarded::Opened(carried)
@@ -714,6 +758,7 @@ mod tests {
             destination: IpEndpoint::new(IpAddress::v4(10, 0, 2, 3), 53),
             host,
             last_active: Instant::now(),
+            ready: true,
             dead: false,
         }
     }
@@ -756,6 +801,8 @@ mod tests {
             let (flow_side, _peer) = host_pair();
             let mut flow = flow_over(flow_side);
             flow.last_active = base;
+            // Expiry is the clock's, whatever a poll made of the host socket.
+            flow.ready = false;
             tables.adopt(flow);
             tables.expire(&mut sockets, base + elapsed);
             (tables.flows.len(), tables.ports.len())
@@ -847,6 +894,31 @@ mod tests {
     }
 
     #[test]
+    fn a_flow_a_pass_leaves_unfinished_is_read_by_the_next() {
+        // The host socket may still hold what the pass had no room for, so it
+        // is read again as soon as there is room, with no poll between.
+        let mut tables = UdpTables::new(1500);
+        let mut sockets = SocketSet::new(Vec::new());
+        tables.ensure_port(53, &mut sockets);
+        let (flow_side, peer) = host_pair();
+        for _ in 0..PACKET_SLOTS + 1 {
+            rustix::net::send(&peer, b"reply", SendFlags::NOSIGNAL).unwrap();
+        }
+        tables.adopt(flow_over(flow_side));
+
+        assert!(tables.host_to_guest(&mut sockets, Instant::now()));
+        let socket = sockets.get_mut::<udp::Socket>(tables.port(53));
+        assert_eq!(socket.send_queue(), PACKET_SLOTS * b"reply".len());
+        // The interface empties the ring.
+        socket.close();
+        socket.bind(53).expect("a closed socket binds");
+        assert!(tables.host_to_guest(&mut sockets, Instant::now()));
+        let socket = sockets.get_mut::<udp::Socket>(tables.port(53));
+        assert_eq!(socket.send_queue(), b"reply".len());
+        assert!(drained(&tables.flows[0]), "every reply was taken");
+    }
+
+    #[test]
     fn an_empty_reply_does_not_end_the_drain() {
         // A datagram socket has no end of stream, so a zero-length read is a
         // zero-length datagram — legitimate in several protocols. Reading it as
@@ -911,6 +983,59 @@ mod tests {
         assert!(
             !drained(&tables.flows[0]),
             "the reply is still on the host socket",
+        );
+    }
+
+    #[test]
+    fn a_flow_the_guest_opens_or_sends_on_is_read_before_the_next_poll() {
+        // A destination on the host can refuse a datagram before its send
+        // returns, and the refusal is read on the pass that sent it.
+        let peer = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .expect("a host socket binds");
+        let port = peer.local_addr().expect("an address").port();
+        let plan = super::super::NetStack::builder()
+            .host_loopback_port(port)
+            .build()
+            .expect("a valid configuration")
+            .plan;
+        let gateway = endpoint(10, 0, 2, 2, port);
+        let mut tables = UdpTables::new(1500);
+        let mut sockets = SocketSet::new(Vec::new());
+        tables.ensure_port(port, &mut sockets);
+        let now = Instant::now();
+        let send = |tables: &mut UdpTables| {
+            forward_out(
+                &mut tables.flows,
+                guest(40_000),
+                gateway,
+                b"query",
+                &plan,
+                None,
+                now,
+            )
+        };
+        let answer = |tables: &UdpTables| {
+            let to = rustix::net::getsockname(tables.host(0)).expect("an address");
+            rustix::net::sendto(&peer, b"answer", SendFlags::NOSIGNAL, &to).expect("sent");
+            let deadline = Instant::now() + Duration::from_secs(5);
+            assert!(
+                ferroday_cage_testkit::fd::readable_by(tables.host(0), deadline),
+                "the answer arrives"
+            );
+        };
+
+        assert!(matches!(send(&mut tables), Forwarded::Opened(_)));
+        answer(&tables);
+        assert!(
+            tables.host_to_guest(&mut sockets, now),
+            "read as the flow opens"
+        );
+        answer(&tables);
+        assert!(!tables.host_to_guest(&mut sockets, now), "read unreported");
+        assert!(matches!(send(&mut tables), Forwarded::Carried));
+        assert!(
+            tables.host_to_guest(&mut sockets, now),
+            "read as the guest sends on"
         );
     }
 

@@ -214,6 +214,10 @@ struct Exchange {
     stream: Option<Stream>,
     /// When the query is given up.
     deadline: Instant,
+    /// Whether the socket may take or hold something, as far as the pump's last
+    /// poll and the sends and reads since say; see
+    /// [`Nameserver::note_polled`].
+    ready: bool,
     /// The exchange is over, answered or failed; it is reaped.
     done: bool,
 }
@@ -506,6 +510,7 @@ impl Nameserver {
             host,
             stream,
             deadline: now + EXCHANGE_DEADLINE,
+            ready: true,
             done: false,
         });
         true
@@ -555,11 +560,14 @@ impl Nameserver {
 
     /// The upstream sockets to wait on, with what each waits for: a stream
     /// still sending its query waits to write, and everything else to read.
-    pub(super) fn interest(&self) -> impl Iterator<Item = (&OwnedFd, PollFlags)> {
+    /// Each comes with the index [`note_polled`](Self::note_polled) takes what
+    /// `poll` reports of it by.
+    pub(super) fn interest(&self) -> impl Iterator<Item = (usize, &OwnedFd, PollFlags)> {
         self.exchanges
             .iter()
-            .filter(|exchange| !exchange.done)
-            .map(|exchange| {
+            .enumerate()
+            .filter(|(_, exchange)| !exchange.done)
+            .map(|(index, exchange)| {
                 let writing = exchange
                     .stream
                     .as_ref()
@@ -569,8 +577,20 @@ impl Nameserver {
                 } else {
                     PollFlags::IN
                 };
-                (&exchange.host, interest)
+                (index, &exchange.host, interest)
             })
+    }
+
+    /// Records whether a poll reported anything at the upstream socket
+    /// [`interest`](Self::interest) gave `index` for.
+    ///
+    /// An exchange is served only while its socket is ready, until a send or a
+    /// read there would block, so a pass makes no call for one whose upstream
+    /// is quiet. A new exchange's socket is ready until then, since no poll has
+    /// watched it. An exchange keeps no whole answer between passes, so beside
+    /// its socket it waits on its deadline alone.
+    pub(super) fn note_polled(&mut self, index: usize, ready: bool) {
+        self.exchanges[index].ready = ready;
     }
 
     /// How many upstream sockets [`interest`](Self::interest) can yield.
@@ -700,14 +720,14 @@ impl Nameserver {
         progress
     }
 
-    /// Moves every exchange: a stream's query up, and any answer back. An
-    /// answer `policy` refuses is reported to `reports`, and its refusal goes
+    /// Moves every exchange that is ready: a stream's query up, and any answer
+    /// back. An answer `policy` refuses is reported to `reports`, and its refusal goes
     /// back in its place.
     fn serve_exchanges(&mut self, policy: &Policy, reports: &mut Reporter) -> bool {
         let mut progress = false;
         let mut finished = Vec::new();
         for (index, exchange) in self.exchanges.iter_mut().enumerate() {
-            if exchange.done {
+            if exchange.done || !exchange.ready {
                 continue;
             }
             let outcome = match &mut exchange.stream {
@@ -717,7 +737,11 @@ impl Nameserver {
                 }
             };
             match outcome {
-                Outcome::Waiting { moved } => progress |= moved,
+                Outcome::Waiting { moved } => {
+                    exchange.ready = false;
+                    progress |= moved;
+                }
+                Outcome::Unfinished => {}
                 Outcome::Answered(answer) => {
                     progress = true;
                     exchange.done = true;
@@ -906,8 +930,12 @@ fn announced(socket: &mut tcp::Socket<'_>) -> Option<usize> {
 
 /// What a pass over one exchange came to.
 enum Outcome {
-    /// No answer yet; `moved` says whether any byte went either way.
+    /// No answer yet, and the socket would block; `moved` says whether any byte
+    /// went either way.
     Waiting { moved: bool },
+    /// No answer among the datagrams one pass reads, and the socket may hold
+    /// more.
+    Unfinished,
     /// The answer, whole.
     Answered(Vec<u8>),
     /// The upstream refused the query, or its connection failed.
@@ -957,12 +985,12 @@ fn read_datagram(host: &OwnedFd, id: u16, scratch: &mut [u8]) -> Outcome {
                     return Outcome::Answered(answer.to_vec());
                 }
             }
-            Err(Errno::AGAIN) => break,
+            Err(Errno::AGAIN) => return Outcome::Waiting { moved: false },
             Err(Errno::INTR) => {}
             Err(_) => return Outcome::Failed,
         }
     }
-    Outcome::Waiting { moved: false }
+    Outcome::Unfinished
 }
 
 /// Moves a stream exchange on: the rest of its query up, then as much of its
@@ -1194,12 +1222,121 @@ mod tests {
         rustix::net::send(&upstream, &answer_to(&query, 0), SendFlags::empty()).unwrap();
         assert!(matches!(
             read_datagram(&host, 0x4242, &mut scratch),
-            Outcome::Waiting { moved: false }
+            Outcome::Unfinished
         ));
         assert!(matches!(
             read_datagram(&host, 0x4242, &mut scratch),
             Outcome::Answered(_)
         ));
+    }
+
+    /// A nameserver with one exchange in flight over `host`, for a query
+    /// under id 9, and whether a poll reported its socket `ready`.
+    fn exchanging(host: OwnedFd, ready: bool) -> Nameserver {
+        let mut nameserver = Nameserver::new("127.0.0.1:53".parse().unwrap(), 1500);
+        nameserver.exchanges.push(Exchange {
+            origin: Origin::Datagram {
+                guest: guest(40000),
+                server: server(),
+            },
+            guest: guest(40000),
+            query: query_under(9),
+            name: Arc::from("example.com"),
+            id: 9,
+            host,
+            stream: None,
+            deadline: Instant::now() + EXCHANGE_DEADLINE,
+            ready,
+            done: false,
+        });
+        nameserver
+    }
+
+    #[test]
+    fn an_exchange_a_pass_leaves_unfinished_is_served_by_the_next() {
+        let (host, upstream) = upstream_pair(SocketType::DGRAM);
+        let stray = answer_to(&query_under(0x4243), 0);
+        for _ in 0..ANSWER_BATCH {
+            rustix::net::send(&upstream, &stray, SendFlags::empty()).unwrap();
+        }
+        rustix::net::send(
+            &upstream,
+            &answer_to(&query_under(9), 0),
+            SendFlags::empty(),
+        )
+        .unwrap();
+        let mut nameserver = exchanging(host, true);
+        let (mut reports, _reports) = Reporter::new();
+        assert!(!nameserver.serve_exchanges(&Policy::default(), &mut reports));
+        // With no poll between the two.
+        assert!(nameserver.serve_exchanges(&Policy::default(), &mut reports));
+        assert_eq!(nameserver.outbox.len(), 1, "the answer goes back");
+    }
+
+    #[test]
+    fn an_exchange_that_would_block_waits_for_the_next_poll() {
+        for kind in [SocketType::DGRAM, SocketType::STREAM] {
+            let (host, upstream) = upstream_pair(kind);
+            let mut nameserver = exchanging(host, true);
+            let answer = answer_to(&query_under(9), 0);
+            let mut framed = answer.clone();
+            if kind == SocketType::STREAM {
+                nameserver.exchanges[0].stream = Some(Stream {
+                    out: Vec::new(),
+                    written: 0,
+                    inbound: Vec::new(),
+                });
+                framed = [&(answer.len() as u16).to_be_bytes()[..], &answer].concat();
+            }
+            let (mut reports, _reports) = Reporter::new();
+            assert!(!nameserver.serve_exchanges(&Policy::default(), &mut reports));
+            rustix::net::send(&upstream, &framed, SendFlags::empty()).unwrap();
+            assert!(!nameserver.serve_exchanges(&Policy::default(), &mut reports));
+            nameserver.note_polled(0, true);
+            assert!(nameserver.serve_exchanges(&Policy::default(), &mut reports));
+            assert_eq!(nameserver.outbox.len(), 1, "the answer goes back");
+        }
+    }
+
+    #[test]
+    fn an_exchange_the_poll_passed_over_is_given_up_at_its_deadline() {
+        let (host, _upstream) = upstream_pair(SocketType::DGRAM);
+        let mut nameserver = exchanging(host, false);
+        let due = nameserver.exchanges[0].deadline;
+        nameserver.enforce_deadlines(&mut SocketSet::new(Vec::new()), due);
+        assert!(nameserver.exchanges[0].done);
+    }
+
+    #[test]
+    fn a_new_exchange_is_served_before_any_poll_has_watched_it() {
+        use std::os::fd::AsFd as _;
+
+        let upstream = std::net::UdpSocket::bind("127.0.0.1:0").expect("a loopback socket");
+        let address = upstream.local_addr().expect("an address");
+        let mut nameserver = Nameserver::new(address, 1500);
+        let (mut reports, _reports) = Reporter::new();
+        let query = query_under(9);
+        nameserver.query_datagram(
+            guest(40000),
+            server(),
+            &query,
+            &Policy::default(),
+            &mut reports,
+            Instant::now(),
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let arrives = |socket: std::os::fd::BorrowedFd<'_>| {
+            assert!(ferroday_cage_testkit::fd::readable_by(socket, deadline));
+        };
+        arrives(upstream.as_fd());
+        let mut asked = [0u8; 512];
+        let (_, from) = upstream.recv_from(&mut asked).expect("the query is sent");
+        upstream
+            .send_to(&answer_to(&query, 0), from)
+            .expect("the answer is sent");
+        arrives(nameserver.exchanges[0].host.as_fd());
+        assert!(nameserver.serve_exchanges(&Policy::default(), &mut reports));
+        assert_eq!(nameserver.outbox.len(), 1, "the answer goes back");
     }
 
     #[test]
@@ -1333,6 +1470,7 @@ mod tests {
                 inbound: Vec::new(),
             }),
             deadline: now,
+            ready: true,
             done: false,
         });
         nameserver.enforce_deadlines(&mut sockets, now);
@@ -1372,6 +1510,7 @@ mod tests {
                 inbound: Vec::new(),
             }),
             deadline: now + std::time::Duration::from_secs(10),
+            ready: true,
             done: false,
         });
         nameserver.sessions[0].dead = true;
@@ -1459,6 +1598,7 @@ mod tests {
                 inbound: Vec::new(),
             }),
             deadline: now + EXCHANGE_DEADLINE,
+            ready: true,
             done: false,
         });
         let answer = aliased_answer(9, addressed);
@@ -1623,6 +1763,7 @@ mod tests {
             host,
             stream: None,
             deadline: Instant::now() + EXCHANGE_DEADLINE,
+            ready: true,
             done: false,
         });
         // One byte past what an IPv4 packet of 1500 carries as a UDP payload.

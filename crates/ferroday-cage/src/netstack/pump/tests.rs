@@ -1068,6 +1068,175 @@ fn a_reply_the_guest_cannot_take_yet_does_not_spin_the_pump() {
     );
 }
 
+/// Polls the engine's descriptors once and records what each reported, as an
+/// iteration of the pump begins. A stop sent ahead of the poll makes it return
+/// at once, with what is ready by then, and ends the iteration there.
+fn poll_once(engine: &mut Engine) {
+    let (stop, polled) = Stop::new().expect("an eventfd");
+    stop.send();
+    assert!(
+        matches!(engine.run(&polled), PumpExit::Clean),
+        "the stop ends the iteration"
+    );
+}
+
+/// Services the engine's flows and has the interface send what came of it, as
+/// each round of an iteration does, and returns the UDP datagrams the guest
+/// received.
+fn round(engine: &mut Engine, guest: &OwnedFd) -> Vec<Vec<u8>> {
+    engine.service();
+    engine.poll_interface();
+    datagrams_to_guest(guest)
+}
+
+/// A host UDP socket on the loopback for a flow to reach, with its port.
+fn udp_peer() -> (UdpSocket, u16) {
+    let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a host socket binds");
+    peer.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout");
+    let port = peer.local_addr().expect("an address").port();
+    (peer, port)
+}
+
+/// A plan with each of `ports` of the gateway's mapped onto host loopback.
+fn mapping_each(ports: &[u16]) -> Plan {
+    let builder = ports.iter().fold(NetStack::builder(), |builder, &port| {
+        builder.host_loopback_port(port)
+    });
+    builder.build().expect("a valid configuration").plan
+}
+
+/// Opens a flow from the guest's `guest_port` to the gateway's port of `peer`,
+/// and returns the host address `peer` hears the flow from. The pass that opens
+/// the flow reads its host socket dry.
+fn open_udp_flow(engine: &mut Engine, guest_port: u16, peer: &UdpSocket) -> StdSocketAddr {
+    let port = peer.local_addr().expect("an address").port();
+    guest_sends(engine, &datagram_from(guest_port, to(GATEWAY, port)));
+    let mut datagram = [0u8; 64];
+    let (_, from) = recv_retrying(peer, &mut datagram).expect("the datagram goes out");
+    from
+}
+
+/// Sends `payload` from `peer` to the flow at `index`, which `peer` hears from
+/// `flow` and which has nothing to read, and waits until it has arrived at the
+/// flow's host socket.
+fn reply(engine: &Engine, index: usize, peer: &UdpSocket, flow: StdSocketAddr, payload: &[u8]) {
+    peer.send_to(payload, flow).expect("the reply goes out");
+    assert_arrived(engine.udp.host(index));
+}
+
+/// Holds that something arrives at `host` to be read.
+fn assert_arrived(host: impl std::os::fd::AsFd) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    assert!(
+        ferroday_cage_testkit::fd::readable_by(host, deadline),
+        "nothing arrived at the host socket"
+    );
+}
+
+/// A UDP flow's host socket is read once a poll reports it, and no other is:
+/// a quiet flow costs the rounds of an iteration nothing.
+#[test]
+fn a_udp_flow_is_read_where_the_poll_reported_it() {
+    let (peer, port) = udp_peer();
+    let (tap, guest) = tap_pair();
+    let mut engine = engine(tap, mapping(port), Vec::new());
+    guest_sends(&mut engine, &resolve_gateway());
+    let flows = [40_000, 40_001, 40_002].map(|from| open_udp_flow(&mut engine, from, &peer));
+    let _ = datagrams_to_guest(&guest);
+
+    // Nothing had arrived at the poll, so what arrives after it waits for the
+    // next.
+    poll_once(&mut engine);
+    reply(&engine, 1, &peer, flows[1], b"second");
+    assert_eq!(round(&mut engine, &guest), [b""; 0], "read unreported");
+
+    // The next reports that flow alone.
+    poll_once(&mut engine);
+    reply(&engine, 0, &peer, flows[0], b"first");
+    reply(&engine, 2, &peer, flows[2], b"third");
+    assert_eq!(round(&mut engine, &guest), [b"second"]);
+    assert_eq!(round(&mut engine, &guest), [b""; 0], "read unreported");
+
+    poll_once(&mut engine);
+    assert_eq!(round(&mut engine, &guest), [&b"first"[..], b"third"]);
+}
+
+/// A flow the poll set left out, its port's ring full, is owed the room an
+/// iteration makes, and the flows left out beside one that was polled are not
+/// taken for it.
+#[test]
+fn a_udp_flow_the_poll_set_left_out_is_read_once_its_port_has_room() {
+    let (full, full_port) = udp_peer();
+    let (other, other_port) = udp_peer();
+    let (tap, guest) = tap_pair();
+    let mut engine = engine(tap, mapping_each(&[full_port, other_port]), Vec::new());
+    open_udp_flow(&mut engine, 40_000, &full);
+    let quiet = open_udp_flow(&mut engine, 40_001, &full);
+    let polled = open_udp_flow(&mut engine, 40_002, &other);
+
+    // The stack has not learned the guest's hardware address, so what fills
+    // the port's ring stays in it.
+    let handle = engine.udp.port_socket(full_port).expect("a port socket");
+    let ring = engine.sockets.get_mut::<udp_socket::Socket>(handle);
+    let mut filled = 0;
+    while ring.can_send() {
+        let meta = udp_socket::UdpMetadata {
+            endpoint: from_guest(40_000),
+            local_address: Some(GATEWAY.into()),
+            meta: Default::default(),
+        };
+        ring.send_slice(b"queued", meta).expect("the ring has room");
+        filled += 1;
+    }
+    reply(&engine, 1, &full, quiet, b"quiet");
+    reply(&engine, 2, &other, polled, b"polled");
+    let watched = engine.udp.reply_interest(&engine.sockets);
+    assert_eq!(watched.map(|(index, _)| index).collect::<Vec<_>>(), [2]);
+
+    // The poll reports the third flow alone. The guest then makes itself
+    // known, as it does to send anything, which empties the ring, and the same
+    // iteration's rounds read what waited on it.
+    poll_once(&mut engine);
+    guest_sends(&mut engine, &resolve_gateway());
+    let mut sent = datagrams_to_guest(&guest);
+    sent.extend(round(&mut engine, &guest));
+    sent.sort_unstable();
+    let mut expected = vec![b"polled".to_vec(), b"quiet".to_vec()];
+    expected.resize(2 + filled, b"queued".to_vec());
+    expected.sort_unstable();
+    assert_eq!(sent, expected);
+}
+
+/// A poll that reports an error at a host socket, and nothing to read, is
+/// acted on as a reply is: the flow's host side has failed, and the flow ends.
+#[test]
+fn a_udp_flow_whose_host_socket_reports_an_error_alone_ends() {
+    let (peer, port) = udp_peer();
+    let (tap, _guest) = tap_pair();
+    let mut engine = engine(tap, mapping(port), Vec::new());
+    open_udp_flow(&mut engine, 40_000, &peer);
+    refuse_next(&peer, engine.udp.host(0));
+
+    poll_once(&mut engine);
+    engine.service();
+    engine.reap(std::time::Instant::now());
+    assert_eq!(engine.udp.flow_count(), 0);
+}
+
+/// Has the host refuse the next datagram `host` sends `peer`, sends one, and
+/// waits until the refusal has reached `host`.
+///
+/// Connecting `peer` elsewhere leaves nothing on its port that takes a datagram
+/// from `host`. Closing it would not, where a process another test forked
+/// meanwhile holds a copy of it.
+fn refuse_next(peer: &UdpSocket, host: &OwnedFd) {
+    peer.connect((Ipv4Addr::LOCALHOST, UNMAPPED))
+        .expect("the peer turns elsewhere");
+    rustix::net::send(host, b"refused", rustix::net::SendFlags::NOSIGNAL).expect("a send");
+    assert_arrived(host);
+}
+
 #[test]
 fn published_connections_have_a_budget_of_their_own() {
     let host = (Ipv4Addr::LOCALHOST, 0).into();
@@ -2440,6 +2609,7 @@ fn resolve_by(
             "the answer was pinned"
         );
         std::thread::sleep(Duration::from_millis(5));
+        poll_once(engine);
         engine.service();
     }
 }
@@ -2714,6 +2884,136 @@ fn a_guest_that_ends_its_connection_within_a_query_is_closed_at_once() {
         engine.reap(std::time::Instant::now());
         assert_eq!(sessions(&engine), [], "{cut_short:?}");
     }
+}
+
+/// An upstream for the nameserver that takes datagrams and connections on one
+/// address, with the address.
+fn upstream_both() -> (UdpSocket, TcpListener, StdSocketAddr) {
+    loop {
+        let streams = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+        let address = streams.local_addr().expect("an address");
+        if let Ok(datagrams) = UdpSocket::bind(address) {
+            datagrams
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("a read timeout");
+            return (datagrams, streams, address);
+        }
+    }
+}
+
+/// The answer to `query`, with no records.
+fn empty_answer(query: &[u8]) -> Vec<u8> {
+    let mut answer = query.to_vec();
+    answer[2] |= 0x80;
+    answer
+}
+
+/// An exchange is served once a poll reports its upstream socket, over each
+/// transport, and no other is.
+#[test]
+fn an_exchange_is_served_where_the_poll_reported_it() {
+    use std::io::{Read as _, Write as _};
+
+    let (datagrams, streams, upstream) = upstream_both();
+    let (tap, guest) = tap_pair();
+    let (mut engine, _reports) = naming_engine(tap, NetStack::default().plan, upstream);
+    let next = guest_connects_to_the_nameserver(&mut engine, &guest);
+    // Holds that an answer has arrived at the exchange at `index`.
+    let assert_answered = |engine: &Engine, index: usize| {
+        let nameserver = engine.nameserver.as_ref().expect("a nameserver");
+        let mut sockets = nameserver.interest();
+        let (_, host, _) = sockets
+            .find(|(of, _, _)| *of == index)
+            .expect("the exchange is in flight");
+        assert_arrived(host);
+    };
+
+    // Two queries over datagrams, and between them one over the connection.
+    let queries = [1, 2, 3].map(|id| dns_query(id, "ready.example", 1));
+    let mut asked = [0u8; 512];
+    let mut ask = |engine: &mut Engine, query: &[u8]| {
+        guest_sends(engine, &query_frame(5353, query));
+        recv_retrying(&datagrams, &mut asked)
+            .expect("the query went upstream")
+            .1
+    };
+    let first = ask(&mut engine, &queries[0]);
+    let framed = |message: &[u8]| {
+        let length = u8::try_from(message.len()).expect("a short message");
+        [&[0, length][..], message].concat()
+    };
+    let query = framed(&queries[1]);
+    guest_tells_the_nameserver(&mut engine, TcpControl::Psh, GUEST_ISN + 1, next, &query);
+    assert_arrived(&streams);
+    let (mut stream, _) = streams.accept().expect("the query connects");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout");
+    // Its connect may conclude only after the pass that started it.
+    poll_once(&mut engine);
+    engine.service();
+    let mut arrived = vec![0u8; query.len()];
+    stream.read_exact(&mut arrived).expect("the query is sent");
+    let third = ask(&mut engine, &queries[2]);
+    engine.poll_interface();
+    let _ = datagrams_to_guest(&guest);
+
+    // Nothing had arrived at the poll, so what arrives after it waits for the
+    // next.
+    poll_once(&mut engine);
+    datagrams
+        .send_to(&empty_answer(&queries[2]), third)
+        .expect("the answer goes back");
+    assert_answered(&engine, 2);
+    assert_eq!(round(&mut engine, &guest), [b""; 0], "served unreported");
+
+    // The next reports that exchange alone.
+    poll_once(&mut engine);
+    datagrams
+        .send_to(&empty_answer(&queries[0]), first)
+        .expect("the answer goes back");
+    assert_answered(&engine, 0);
+    assert_eq!(round(&mut engine, &guest), [empty_answer(&queries[2])]);
+
+    // The stream's answer arrives once a poll has reported the other alone.
+    poll_once(&mut engine);
+    stream
+        .write_all(&framed(&empty_answer(&queries[1])))
+        .expect("the answer goes back");
+    assert_answered(&engine, 1);
+    assert_eq!(round(&mut engine, &guest), [empty_answer(&queries[0])]);
+    assert_answered(&engine, 1);
+    poll_once(&mut engine);
+    engine.service();
+    engine.poll_interface();
+    assert_eq!(
+        payload_of(&sent_to_guest(&guest)),
+        framed(&empty_answer(&queries[1]))
+    );
+}
+
+/// A poll that reports an error at an exchange's socket, and nothing to read,
+/// fails the exchange, which is answered at once.
+#[test]
+fn an_exchange_whose_socket_reports_an_error_alone_fails() {
+    let (peer, _) = udp_peer();
+    let upstream = peer.local_addr().expect("an address");
+    let (tap, guest) = tap_pair();
+    let (mut engine, _reports) = naming_engine(tap, NetStack::default().plan, upstream);
+    guest_sends(&mut engine, &resolve_gateway());
+    let query = dns_query(0x0606, "refused.example", 1);
+    guest_sends(&mut engine, &query_frame(5353, &query));
+    {
+        let nameserver = engine.nameserver.as_ref().expect("a nameserver");
+        let (_, host, _) = nameserver.interest().next().expect("a query in flight");
+        refuse_next(&peer, host);
+    }
+    let _ = datagrams_to_guest(&guest);
+
+    poll_once(&mut engine);
+    let sent = round(&mut engine, &guest);
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0][3] & 0x0f, 2, "SERVFAIL");
 }
 
 #[test]
