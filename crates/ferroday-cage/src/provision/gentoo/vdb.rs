@@ -75,15 +75,15 @@ use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use super::error::GentooError;
 use super::gpkg::{IMAGE_DIR, Package};
 use super::plan::PlannedPackage;
-use super::{BINPKGMD5_FILE, COUNTER_FILE, DB_DIR, GentooError, MAX_CONTENTS_ENTRIES};
+use super::{BINPKGMD5_FILE, COUNTER_FILE, DB_DIR, MAX_CONTENTS_ENTRIES};
 use crate::path;
-use crate::provision::ProvisionError;
-use crate::provision::digest;
 use crate::provision::extract::{Cancelled, Extraction, Placement};
 use crate::provision::overlay::{AncestorLink, Merged, merged_lookup};
 use crate::provision::rooted::Rooted;
+use crate::provision::{ProvisionError, digest};
 use ferrotape::EntryKind;
 
 /// Where portage keeps the ordinal it stamped the last merge into a root with:

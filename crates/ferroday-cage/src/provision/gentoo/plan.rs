@@ -44,8 +44,9 @@
 
 use std::borrow::Cow;
 
+use super::error::GentooError;
 use super::index::{self, Record};
-use super::{GentooError, atom, version};
+use super::{atom, version};
 use crate::provision::coordinate::{self, Nesting};
 use crate::provision::document::{self, Carried, Draft};
 

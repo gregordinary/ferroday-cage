@@ -537,12 +537,12 @@ tests = 1
 why = "As above."
 
 [[reverse]]
-item = "provision::gentoo::GentooError"
+item = "provision::gentoo::error::GentooError"
 tests = 3
 why = "As above."
 
 [[reverse]]
-item = "provision::gentoo::GentooError::io"
+item = "provision::gentoo::error::GentooError::io"
 tests = 1
 why = "As above."
 

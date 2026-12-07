@@ -30,7 +30,7 @@
 //! pointer's currency rather than the age of what it points at. That is the
 //! `Valid-Until` analogue, and it is inside the signature.
 
-use super::GentooError;
+use super::error::GentooError;
 use crate::number;
 use crate::provision::coordinate::{self, Nesting};
 

@@ -99,14 +99,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read};
 use std::path::Path;
 
+use super::error::GentooError;
 use super::plan::PlannedPackage;
-use super::{GentooError, MAX_METADATA_BYTES, atom, installed};
-use crate::ErrorChain;
-use crate::path;
+use super::{MAX_METADATA_BYTES, atom, installed};
 use crate::provision::digest::{self, Algorithm, Digest};
 use crate::provision::openpgp::{Keyring, MAX_SIGNED_DOCUMENT_BYTES};
 use crate::provision::tar::{self, TarReader};
 use crate::provision::{ProvisionError, compress};
+use crate::{ErrorChain, path};
 use ferrotape::EntryKind;
 
 /// The member every container must carry, and the marker that says which format

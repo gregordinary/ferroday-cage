@@ -23,7 +23,7 @@
 //! is not named in this document, nothing signs it, and reading it would leave
 //! the chain resting on an unauthenticated file. It is never fetched.
 
-use super::GentooError;
+use super::error::GentooError;
 use crate::provision::digest::{Algorithm, Digest};
 
 /// The header token naming the algorithm this layer reads.

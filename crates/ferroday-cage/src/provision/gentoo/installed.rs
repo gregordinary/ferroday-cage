@@ -47,9 +47,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::atom::{self, Atom, Candidate, Dependency};
+use super::error::GentooError;
 use super::index::{self, MAX_FLAGS_BYTES, MAX_SLOT_BYTES};
-use super::version;
-use super::{BINPKGMD5_FILE, COUNTER_FILE, DB_DIR, GentooError};
+use super::{BINPKGMD5_FILE, COUNTER_FILE, DB_DIR, version};
 use crate::provision::overlay::{AncestorLink, Merged, merged_lookup};
 use crate::provision::rooted::Rooted;
 
