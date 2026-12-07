@@ -10,7 +10,9 @@ mod gentoo;
 mod host_report;
 mod remove;
 
-pub(crate) use changes::{apply_changes, list_changes, parse_apply_changes, parse_changes};
+pub(crate) use changes::{
+    ChangesArgs, apply_changes, apply_changes_invocation, changes_invocation, list_changes,
+};
 pub(crate) use exec::parse_exec;
 pub(crate) use export::{ExportArgs, export_invocation, export_rootfs};
 pub(crate) use gentoo::{

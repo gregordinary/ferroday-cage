@@ -6,6 +6,7 @@ use std::ffi::OsString;
 use std::net::IpAddr;
 use std::path::PathBuf;
 
+use ferroday_cage::provision::Protected;
 use ferroday_cage::{
     Bind, FsAccess, Hide, Mount, NetAccess, Network, Overlay, OverlayMount, PresentedIdentity,
     ReadOnly, Resource, Symlink,
@@ -17,8 +18,9 @@ use super::values::{
     fetchable_mirror, parse_alpine_keys, parse_alpine_repository, parse_caps, parse_cgroup_limit,
     parse_cidr, parse_cidr6, parse_destination_rule, parse_epoch, parse_host_address,
     parse_identity_map, parse_mtu, parse_pointer_age, parse_port, parse_priority, parse_raw_mount,
-    parse_repository, parse_rlimit, parse_run_as, parse_scopes, parse_seconds,
-    parse_source_date_epoch, parse_stdin, parse_upstream, tree_value,
+    parse_repository, parse_rlimit, parse_run_as, parse_scopes, parse_seconds, parse_since,
+    parse_source_date_epoch, parse_stdin, parse_upstream, protected_name, relative_value,
+    tree_value,
 };
 use super::{CapsChoice, Options, extend_comma, into_string, set_profile};
 use crate::forward;
@@ -1231,7 +1233,10 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Changes],
         selects: true,
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.changes.upper = Some(tree_value(flag, value)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1250,7 +1255,10 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::ApplyChanges],
         selects: true,
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.changes.upper = Some(tree_value(flag, value)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1259,7 +1267,10 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "DIR",
         help: &["Where --apply-changes writes: usually the lower the run started from"],
         modes: &[Mode::ApplyChanges],
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.changes.to = Some(tree_value(flag, value)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1271,7 +1282,13 @@ pub(super) const FLAGS: &[Flag] = &[
             "to the target's top, or what lies beneath it (repeatable)",
         ],
         modes: &[Mode::ApplyChanges],
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options
+                .changes
+                .protected
+                .push(Protected::path(relative_value(flag, value)?));
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1283,7 +1300,10 @@ pub(super) const FLAGS: &[Flag] = &[
             "NAME at any depth, or what lies beneath one (repeatable)",
         ],
         modes: &[Mode::ApplyChanges],
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.changes.protected.push(protected_name(flag, value)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1294,7 +1314,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "--protect and --protect-name still add theirs",
         ],
         modes: &[Mode::ApplyChanges],
-        take: Take::Refused(Arity::Bare),
+        take: Take::Bare(|options| options.changes.no_protection = true),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1306,7 +1326,10 @@ pub(super) const FLAGS: &[Flag] = &[
             "target's top, and beneath it (repeatable)",
         ],
         modes: &[Mode::ApplyChanges],
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.changes.only.push(relative_value(flag, value)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1319,7 +1342,10 @@ pub(super) const FLAGS: &[Flag] = &[
             "was created: an entry it changed since is refused",
         ],
         modes: &[Mode::ApplyChanges],
-        take: Take::Refused(Arity::One),
+        take: Take::One(|options, flag, value| {
+            options.changes.since = Some(parse_since(flag, &into_string(flag, value)?)?);
+            Ok(())
+        }),
         ..Flag::DEFAULTS
     },
     Flag {
@@ -1331,7 +1357,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "which it refuses otherwise",
         ],
         modes: &[Mode::ApplyChanges],
-        take: Take::Refused(Arity::Bare),
+        take: Take::Bare(|options| options.changes.links_leading_out = true),
         ..Flag::DEFAULTS
     },
     Flag {

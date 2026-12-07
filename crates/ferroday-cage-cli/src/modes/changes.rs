@@ -2,140 +2,70 @@
 //! listed one change a line or as one document, or written into another
 //! tree.
 
-use std::ffi::OsString;
-use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 use ferroday_cage::Overlay;
 use ferroday_cage::provision::{ChangeSet, Protected, ProvisionError};
 
-use crate::args::{
-    Invocation, help_or_version, into_string, mode_conflict, mode_value, parse_epoch,
-    relative_value, tree_value,
-};
+use crate::args::{Invocation, Options};
 use crate::exit::fail;
 use crate::{listing, output};
 
-/// Parses a `--changes` invocation.
-pub(crate) fn parse_changes(args: Vec<OsString>) -> Result<Invocation, String> {
-    if let Some(answer) = help_or_version(&args) {
-        return Ok(answer);
-    }
-    let mut overlay = Overlay::new();
-    let mut upper = false;
-    let mut json = false;
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if let Some(value) = mode_value("--changes", &arg, &mut args)? {
-            overlay = overlay.upper(tree_value("--changes", value)?);
-            upper = true;
-        } else if let Some(value) = mode_value("--overlay-lower", &arg, &mut args)? {
-            overlay = overlay.lower(tree_value("--overlay-lower", value)?);
-        } else if arg == "--json" {
-            json = true;
-        } else {
-            return Err(mode_conflict(
-                &arg,
-                "--changes",
-                &["--changes", "--overlay-lower", "--json"],
-            ));
-        }
-    }
-    // The caller established that the flag is present, so this is a guard
+/// What `--changes` and `--apply-changes` take of their own: the upper a run
+/// wrote through, and for an application the tree the changes go into and
+/// which of them it writes.
+///
+/// The lowers the changes are read against are `--overlay-lower`, a launch's
+/// flag meaning the same in all three, and `--json` is the one every listing
+/// shares; both are read from the options a launch reads them from.
+#[derive(Default)]
+pub(crate) struct ChangesArgs {
+    pub(crate) upper: Option<PathBuf>,
+    pub(crate) to: Option<PathBuf>,
+    /// The paths and names `--protect` and `--protect-name` keep, in the order
+    /// given.
+    pub(crate) protected: Vec<Protected>,
+    pub(crate) no_protection: bool,
+    pub(crate) only: Vec<PathBuf>,
+    pub(crate) since: Option<SystemTime>,
+    pub(crate) links_leading_out: bool,
+}
+
+/// A `--changes` invocation, from the options its command line gave.
+pub(crate) fn changes_invocation(options: Options) -> Result<Invocation, String> {
+    // The walk established that the flag is present, so this is a guard
     // rather than a live path.
-    if !upper {
-        return Err("--changes requires a value".to_string());
-    }
-    if overlay.get_lowers().is_empty() {
+    let upper = options
+        .changes
+        .upper
+        .ok_or_else(|| "--changes requires a value".to_string())?;
+    if options.overlay_lowers.is_empty() {
         return Err(
             "--changes requires --overlay-lower, the lowers the run's changes are read against"
                 .to_string(),
         );
     }
-    Ok(Invocation::Changes { overlay, json })
+    Ok(Invocation::Changes {
+        overlay: written_through(upper, options.overlay_lowers),
+        json: options.json,
+    })
 }
 
-/// Parses an `--apply-changes` invocation.
-pub(crate) fn parse_apply_changes(args: Vec<OsString>) -> Result<Invocation, String> {
-    if let Some(answer) = help_or_version(&args) {
-        return Ok(answer);
-    }
-    let mut overlay = Overlay::new();
-    let mut upper = false;
-    let mut to = None;
-    let mut defaults = true;
-    let mut protected = Vec::new();
-    let mut only = Vec::new();
-    let mut since = None;
-    let mut links_leading_out = false;
-    let mut json = false;
-    let mut args = args.into_iter();
-    while let Some(arg) = args.next() {
-        if let Some(value) = mode_value("--apply-changes", &arg, &mut args)? {
-            overlay = overlay.upper(tree_value("--apply-changes", value)?);
-            upper = true;
-        } else if let Some(value) = mode_value("--overlay-lower", &arg, &mut args)? {
-            overlay = overlay.lower(tree_value("--overlay-lower", value)?);
-        } else if let Some(value) = mode_value("--to", &arg, &mut args)? {
-            to = Some(tree_value("--to", value)?);
-        } else if let Some(value) = mode_value("--protect", &arg, &mut args)? {
-            protected.push(Protected::path(relative_value("--protect", value)?));
-        } else if let Some(value) = mode_value("--protect-name", &arg, &mut args)? {
-            let one = !value.as_bytes().contains(&b'/')
-                && relative_value("--protect-name", value.clone()).is_ok();
-            if !one {
-                return Err(format!(
-                    "--protect-name requires one path component, and was given {value:?}"
-                ));
-            }
-            protected.push(Protected::name(value));
-        } else if arg == "--no-protection" {
-            defaults = false;
-        } else if arg == "--links-leading-out" {
-            links_leading_out = true;
-        } else if arg == "--json" {
-            json = true;
-        } else if let Some(value) = mode_value("--only", &arg, &mut args)? {
-            only.push(relative_value("--only", value)?);
-        } else if let Some(value) = mode_value("--since", &arg, &mut args)? {
-            let epoch = parse_epoch("--since", &into_string("--since", value)?)?;
-            since = Some(
-                u64::try_from(epoch)
-                    .ok()
-                    .and_then(|seconds| {
-                        std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
-                    })
-                    .ok_or_else(|| {
-                        format!(
-                            "--since: {epoch} is no time a run began at: it is before 1970 or \
-                             past what the clock holds"
-                        )
-                    })?,
-            );
-        } else {
-            return Err(mode_conflict(
-                &arg,
-                "--apply-changes",
-                &[
-                    "--apply-changes",
-                    "--overlay-lower",
-                    "--to",
-                    "--protect",
-                    "--protect-name",
-                    "--no-protection",
-                    "--only",
-                    "--since",
-                    "--links-leading-out",
-                    "--json",
-                ],
-            ));
-        }
-    }
-    if !upper {
-        return Err("--apply-changes requires a value".to_string());
-    }
-    if overlay.get_lowers().is_empty() {
+/// An `--apply-changes` invocation, from the options its command line gave.
+pub(crate) fn apply_changes_invocation(options: Options) -> Result<Invocation, String> {
+    let ChangesArgs {
+        upper,
+        to,
+        mut protected,
+        no_protection,
+        only,
+        since,
+        links_leading_out,
+    } = options.changes;
+    let upper = upper.ok_or_else(|| "--apply-changes requires a value".to_string())?;
+    if options.overlay_lowers.is_empty() {
         return Err(
             "--apply-changes requires --overlay-lower, the lowers the run's changes \
                     are read against"
@@ -145,18 +75,26 @@ pub(crate) fn parse_apply_changes(args: Vec<OsString>) -> Result<Invocation, Str
     let to = to.ok_or_else(|| {
         "--apply-changes requires --to, the directory the changes are written into".to_string()
     })?;
-    if defaults {
+    if !no_protection {
         protected.splice(0..0, Protected::defaults());
     }
     Ok(Invocation::ApplyChanges {
-        overlay,
+        overlay: written_through(upper, options.overlay_lowers),
         to,
         protected,
         only,
         since,
         links_leading_out,
-        json,
+        json: options.json,
     })
+}
+
+/// The overlay a run wrote through: `upper` over `lowers`, in the order the
+/// command line gave them.
+fn written_through(upper: PathBuf, lowers: Vec<PathBuf>) -> Overlay {
+    lowers
+        .into_iter()
+        .fold(Overlay::new().upper(upper), Overlay::lower)
 }
 
 /// Prints what a run wrote through `overlay`: one change a line, or with

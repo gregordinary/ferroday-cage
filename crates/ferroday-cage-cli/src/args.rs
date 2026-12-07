@@ -15,8 +15,8 @@ pub(crate) use flags::Arity;
 pub(crate) use help::{mode_conflict, usage};
 pub(crate) use seccomp::{Joining, compose_seccomp};
 pub(crate) use values::{
-    AlpineKeys, AlpineRepositorySpec, check_env_name, duration_of_seconds, parse_epoch,
-    parse_seconds, parse_stdin, relative_value, tree_value,
+    AlpineKeys, AlpineRepositorySpec, check_env_name, duration_of_seconds, parse_seconds,
+    parse_stdin, tree_value,
 };
 
 use std::ffi::{OsStr, OsString};
@@ -34,9 +34,9 @@ use ferroday_cage::{
 };
 
 use crate::modes::{
-    ExportArgs, ListingArgs, Removal, RemovalArgs, export_invocation, gentoo_installed_invocation,
-    gentoo_packages_invocation, gentoo_variants_invocation, host_report_invocation,
-    parse_apply_changes, parse_changes, parse_exec, removal_invocation,
+    ChangesArgs, ExportArgs, ListingArgs, Removal, RemovalArgs, apply_changes_invocation,
+    changes_invocation, export_invocation, gentoo_installed_invocation, gentoo_packages_invocation,
+    gentoo_variants_invocation, host_report_invocation, parse_exec, removal_invocation,
 };
 use crate::{client, forward};
 use flags::{FLAGS, Flag, Mode, Take};
@@ -315,6 +315,8 @@ pub(crate) struct Options {
     pub(crate) removal: RemovalArgs,
     /// What an export takes of its own.
     pub(crate) export: ExportArgs,
+    /// What `--changes` and `--apply-changes` take of their own.
+    pub(crate) changes: ChangesArgs,
 }
 
 /// The capability posture requested on the command line.
@@ -439,8 +441,6 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
     // than being silently accepted and then ignored by a removal that never
     // reads it.
     let mode = match selected_mode(&args) {
-        Some(Mode::Changes) => return parse_changes(args),
-        Some(Mode::ApplyChanges) => return parse_apply_changes(args),
         Some(Mode::Exec) => return parse_exec(args),
         selected => selected.unwrap_or(Mode::Launch),
     };
@@ -460,7 +460,9 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         Mode::HostReport => host_report_invocation(options),
         Mode::Remove => removal_invocation(options),
         Mode::Export => export_invocation(options),
-        Mode::Changes | Mode::ApplyChanges | Mode::Exec => {
+        Mode::Changes => changes_invocation(options),
+        Mode::ApplyChanges => apply_changes_invocation(options),
+        Mode::Exec => {
             unreachable!("each has a parser of its own, called above")
         }
     }
@@ -947,7 +949,7 @@ fn set_profile(options: &mut Options, path: PathBuf, restricted: bool) -> Result
 /// the word `--help`. Answering it up front is what stops the destination arm
 /// from consuming it: `fcage --remove-rootfs --help` would otherwise take it as
 /// the tree to delete.
-pub(crate) fn help_or_version(args: &[OsString]) -> Option<Invocation> {
+fn help_or_version(args: &[OsString]) -> Option<Invocation> {
     if args.iter().any(|arg| arg == "-h" || arg == "--help") {
         return Some(Invocation::Help);
     }
@@ -1026,7 +1028,7 @@ pub(crate) fn value_for(
 /// cannot reach another crate's code, so sharing the argument-parsing functions
 /// would mean publishing a crate for them. Each side owns the wording of its
 /// own diagnostics.
-pub(crate) fn into_string(name: &str, value: OsString) -> Result<String, String> {
+fn into_string(name: &str, value: OsString) -> Result<String, String> {
     value
         .into_string()
         .map_err(|_| format!("{name} requires a valid UTF-8 value"))

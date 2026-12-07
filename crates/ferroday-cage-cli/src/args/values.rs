@@ -7,8 +7,9 @@ use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ferroday_cage::provision::Protected;
 use ferroday_cage::provision::debian::{Priority, Repository};
 use ferroday_cage::{
     Capability, CgroupLimit, DestinationRule, ErrorChain, IdRange, Identity, IdentityMap,
@@ -38,7 +39,7 @@ pub(crate) fn tree_value(flag: &str, value: OsString) -> Result<PathBuf, String>
 
 /// A path relative to an apply's target that `flag` takes: one that names
 /// something beneath the top, with no `..`.
-pub(crate) fn relative_value(flag: &str, value: OsString) -> Result<PathBuf, String> {
+pub(super) fn relative_value(flag: &str, value: OsString) -> Result<PathBuf, String> {
     let path = PathBuf::from(&value);
     let plain = !path.as_os_str().is_empty()
         && path
@@ -53,15 +54,43 @@ pub(crate) fn relative_value(flag: &str, value: OsString) -> Result<PathBuf, Str
     Ok(path)
 }
 
+/// The name `--protect-name` protects wherever it appears beneath an apply's
+/// target: one path component, with no `/`, that [`relative_value`] accepts.
+pub(super) fn protected_name(flag: &str, value: OsString) -> Result<Protected, String> {
+    let one = !value.as_bytes().contains(&b'/') && relative_value(flag, value.clone()).is_ok();
+    if !one {
+        return Err(format!(
+            "{flag} requires one path component, and was given {value:?}"
+        ));
+    }
+    Ok(Protected::name(value))
+}
+
 /// Parses the Unix timestamp in seconds that `flag` takes: `--clamp-mtime`'s
 /// ceiling, or the date a bootstrap's `--*-source-date-epoch` gives it.
 ///
 /// Signed, because the ceiling is a plain timestamp rather than a duration and
 /// a tree may legitimately be pinned to an instant before the epoch.
-pub(crate) fn parse_epoch(flag: &str, value: &str) -> Result<i64, String> {
+pub(super) fn parse_epoch(flag: &str, value: &str) -> Result<i64, String> {
     value
         .parse::<i64>()
         .map_err(|_| format!("{flag}: {value:?} is not a Unix timestamp in whole seconds"))
+}
+
+/// Parses the time `--since` names, a timestamp as [`parse_epoch`] reads one,
+/// refusing one before the epoch or past what the clock holds: neither is a
+/// time a run began at.
+pub(super) fn parse_since(flag: &str, value: &str) -> Result<SystemTime, String> {
+    let epoch = parse_epoch(flag, value)?;
+    u64::try_from(epoch)
+        .ok()
+        .and_then(|seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
+        .ok_or_else(|| {
+            format!(
+                "{flag}: {epoch} is no time a run began at: it is before 1970 or past what the \
+                 clock holds"
+            )
+        })
 }
 
 /// Parses the date a `--debian-source-date-epoch` or `--alpine-source-date-epoch`
