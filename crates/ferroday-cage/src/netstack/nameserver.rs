@@ -667,15 +667,15 @@ impl Nameserver {
             return None;
         }
         let socket = sockets.get_mut::<tcp::Socket>(session.handle);
-        let length = announced(socket)?;
-        if length == 0 || length > dns::MAX_QUERY {
-            socket.abort();
-            session.dead = true;
-            return None;
-        }
-        if socket.recv_queue() < 2 + length {
-            return None;
-        }
+        let length = match framed(announced(socket), socket.recv_queue()) {
+            Framed::Incomplete => return None,
+            Framed::Refused => {
+                socket.abort();
+                session.dead = true;
+                return None;
+            }
+            Framed::Whole(length) => length,
+        };
         let mut framed = vec![0; 2 + length];
         let read = socket.recv_slice(&mut framed).ok()?;
         debug_assert_eq!(read, framed.len(), "the queue held the whole query");
@@ -925,7 +925,48 @@ impl Nameserver {
 fn announced(socket: &mut tcp::Socket<'_>) -> Option<usize> {
     let mut prefix = [0u8; 2];
     let read = socket.peek_slice(&mut prefix).ok()?;
-    (read == prefix.len()).then(|| usize::from(u16::from_be_bytes(prefix)))
+    stated(&prefix[..read.min(prefix.len())])
+}
+
+/// The length the first bytes of a stream of DNS messages state for the
+/// message they begin: over TCP two bytes go before each message, its length
+/// in network order (RFC 1035, section 4.2.2). `None` where fewer than the two
+/// have arrived.
+fn stated(head: &[u8]) -> Option<usize> {
+    let prefix = head.first_chunk::<2>()?;
+    Some(usize::from(u16::from_be_bytes(*prefix)))
+}
+
+/// What a guest TCP connection's receive queue says of the query at its head.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Framed {
+    /// The query's length, or the query it states, has not arrived whole.
+    Incomplete,
+    /// The length is one no query the nameserver takes has: zero, or past
+    /// [`dns::MAX_QUERY`].
+    Refused,
+    /// A whole query of this many bytes, after the two that state its length.
+    Whole(usize),
+}
+
+/// Reads the head of a guest TCP connection's receive queue, which holds
+/// `queued` bytes and begins with a query of the length `announced`, where its
+/// length has arrived.
+///
+/// A length is judged as soon as it has arrived, before the query it states
+/// has, so a connection is not waited on for a query that would be refused
+/// once whole.
+fn framed(announced: Option<usize>, queued: usize) -> Framed {
+    let Some(length) = announced else {
+        return Framed::Incomplete;
+    };
+    if length == 0 || length > dns::MAX_QUERY {
+        return Framed::Refused;
+    }
+    if queued < 2 + length {
+        return Framed::Incomplete;
+    }
+    Framed::Whole(length)
 }
 
 /// What a pass over one exchange came to.
@@ -1016,9 +1057,9 @@ fn advance_stream(host: &OwnedFd, stream: &mut Stream, id: u16, scratch: &mut [u
         // Read no further than the answer's own end, which its prefix states
         // once two bytes are in. A prefix of zero states an answer of no
         // bytes, which nothing follows.
-        let wanted = match stream.inbound.get(..2) {
-            Some([0, 0]) => return Outcome::Failed,
-            Some(prefix) => 2 + usize::from(u16::from_be_bytes([prefix[0], prefix[1]])),
+        let wanted = match stated(&stream.inbound) {
+            Some(0) => return Outcome::Failed,
+            Some(length) => 2 + length,
             None => 2,
         };
         if stream.inbound.len() >= wanted && wanted > 2 {
