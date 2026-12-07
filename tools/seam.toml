@@ -501,7 +501,7 @@ why = "A scratch directory that removes itself."
 
 [[reach]]
 item = "scratch::Scratch::for_test"
-tests = 86
+tests = 89
 cost = "test"
 why = "As above."
 

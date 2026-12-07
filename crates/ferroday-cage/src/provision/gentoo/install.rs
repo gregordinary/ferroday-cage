@@ -1382,4 +1382,210 @@ mod tests {
             "392",
         );
     }
+
+    /// The container of `app-misc/{name}-1`, build 1, built for `chost` and
+    /// signed by `key`, and the plan entry that names it.
+    fn named(
+        key: &pgp::composed::SignedSecretKey,
+        scratch: &Scratch,
+        name: &str,
+        chost: &str,
+    ) -> (PlannedPackage, Vec<u8>) {
+        let written = scratch.join(format!("{name}.gpkg.tar"));
+        gpkg::fixture::Built {
+            prefix: format!("{name}-1-1"),
+            metadata: gpkg::fixture::metadata_with(&[
+                ("CATEGORY", Some("app-misc")),
+                ("PF", Some(&format!("{name}-1"))),
+                ("CHOST", Some(chost)),
+            ]),
+            ..gpkg::fixture::Built::ordinary()
+        }
+        .write(&written, key);
+        let mut planned = gpkg::fixture::planned_for(&format!("app-misc/{name}-1"), 1, &written);
+        planned.path = format!("app-misc/{name}/{name}-1-1.gpkg.tar");
+        planned.size = 1_048_576;
+        (
+            planned,
+            std::fs::read(&written).expect("the container is written"),
+        )
+    }
+
+    /// What a transport was handed: one request, or a batch of them.
+    #[derive(Debug, PartialEq)]
+    enum Handed {
+        One(String),
+        Batch(Vec<String>),
+    }
+
+    /// A transport serving what `served` serves that records, in `handed`,
+    /// each request it is handed and whether it came in a batch.
+    struct Batches {
+        served: Canned,
+        handed: std::sync::Arc<std::sync::Mutex<Vec<Handed>>>,
+    }
+
+    impl Fetch for Batches {
+        fn fetch(
+            &mut self,
+            request: &crate::provision::FetchRequest<'_>,
+            sink: &mut dyn std::io::Write,
+        ) -> Result<(), crate::provision::FetchError> {
+            let url = request.url().to_string();
+            self.handed.lock().unwrap().push(Handed::One(url));
+            self.served.fetch(request, sink)
+        }
+
+        fn fetch_all(
+            &mut self,
+            jobs: &mut [crate::provision::FetchJob<'_>],
+        ) -> Vec<Result<(), crate::provision::FetchError>> {
+            let urls = jobs
+                .iter_mut()
+                .map(|job| job.parts().0.url().to_string())
+                .collect();
+            self.handed.lock().unwrap().push(Handed::Batch(urls));
+            self.served.fetch_all(jobs)
+        }
+    }
+
+    #[test]
+    fn a_wave_downloads_what_the_cache_lacks_as_one_batch_and_nothing_it_holds() {
+        // The containers the cache lacks are asked for together before any
+        // is read, which is what lets a transport download them side by side.
+        // One the cache holds is read from it rather than downloaded again.
+        let scratch = Scratch::for_test("gentoo", "wave-batch");
+        let key = fixture::signing_key("releng <releng@test.invalid>");
+        let cache = scratch.join("cache");
+        let directory = index::directory(ARCH, BINHOST);
+        let mut plan = Plan::parse_document(&format!(
+            "Format: ferroday-cage-gentoo-plan 2\nArchitecture: {ARCH}\nBinhost: {BINHOST}\n",
+        ))
+        .expect("a fixture plan");
+        let mut served = HashMap::new();
+        for name in ["held", "first", "second"] {
+            let (planned, bytes) = named(&key, &scratch, name, gpkg::fixture::CHOST);
+            if name == "held" {
+                let entry = cache_entry(&cache, &directory, &planned);
+                std::fs::create_dir_all(entry.parent().expect("a parent")).unwrap();
+                cache::seed(&entry, &bytes);
+            }
+            served.insert(binhost_url(&planned.path), bytes);
+            plan.packages.push(planned);
+        }
+        let handed = std::sync::Arc::default();
+        let mut gentoo = provisioner(
+            &key,
+            Box::new(Batches {
+                served: Canned::new(served),
+                handed: std::sync::Arc::clone(&handed),
+            }),
+        );
+        gentoo.plan = Some(plan);
+        gentoo.cache_dir = Some(cache);
+
+        let root = supplied_root(&scratch, "root");
+        gentoo
+            .install_wave(&root, None, &mut Silent)
+            .unwrap_or_else(|err| panic!("the wave installs: {}", ErrorChain::new(&err)));
+        for name in ["held", "first", "second"] {
+            assert!(root.join(format!("{DB_DIR}/app-misc/{name}-1")).is_dir());
+        }
+        assert_eq!(
+            *handed.lock().unwrap(),
+            [Handed::Batch(vec![
+                binhost_url("app-misc/first/first-1-1.gpkg.tar"),
+                binhost_url("app-misc/second/second-1-1.gpkg.tar"),
+            ])],
+        );
+    }
+
+    #[test]
+    fn a_merge_over_a_file_the_root_held_names_the_paths_it_replaced() {
+        // Another package's library is in the root, and the package ships it
+        // too. The merge replaces it and says so; a merge into a root that
+        // held nothing there says nothing.
+        let scratch = Scratch::for_test("gentoo", "wave-replaced");
+        let key = fixture::signing_key("releng <releng@test.invalid>");
+        let built = container(&key, gpkg::fixture::Built::ordinary());
+        let held = supplied_root(&scratch, "held");
+        std::fs::create_dir_all(held.join("usr/lib")).unwrap();
+        std::fs::write(held.join("usr/lib/libz.so.1.3.2"), b"another's").unwrap();
+        let clean = supplied_root(&scratch, "clean");
+
+        for (root, expected) in [
+            (
+                &held,
+                vec![(
+                    "sys-libs/zlib".to_string(),
+                    vec!["usr/lib/libz.so.1.3.2".to_string()],
+                )],
+            ),
+            (&clean, Vec::new()),
+        ] {
+            let mut replaced: Vec<(String, Vec<String>)> = Vec::new();
+            installing(&key, BINHOST, built.clone(), &scratch.join("cache"))
+                .install_wave(root, None, &mut |event: GentooEvent<'_>| {
+                    if let GentooEvent::Replaced { package, paths, .. } = event {
+                        replaced.push((package.to_string(), paths.to_vec()));
+                    }
+                })
+                .expect("the package installs");
+            assert_eq!(replaced, expected, "{}", root.display());
+        }
+    }
+
+    #[test]
+    fn a_resolved_wave_into_a_root_that_states_no_target_takes_the_first_packages() {
+        // A resolution reads no container before the merge, so the first
+        // package merged settles the root's target, and the next is held to
+        // it as it is merged. Which of the two comes first is the
+        // resolution's order; either way one merges and the other is refused.
+        let scratch = Scratch::for_test("gentoo", "resolved-first-target");
+        let key = fixture::signing_key("releng <releng@test.invalid>");
+        let mut index = String::from("TIMESTAMP: 1787145736\nPACKAGES: 2\n");
+        let mut served = HashMap::new();
+        for (name, chost) in [
+            ("native", gpkg::fixture::CHOST),
+            ("foreign", "aarch64-unknown-linux-gnu"),
+        ] {
+            let (planned, bytes) = named(&key, &scratch, name, chost);
+            index.push_str(&format!(
+                "\nBUILD_ID: 1\nBUILD_TIME: {}\nCPV: app-misc/{name}-1\nMD5: {}\nPATH: {}\n\
+                 RDEPEND: {}\nSIZE: {}\nSLOT: {}\nUSE: {}\n",
+                planned.build_time,
+                planned.md5,
+                planned.path,
+                planned.rdepend,
+                planned.size,
+                planned.slot,
+                planned.use_flags,
+            ));
+            served.insert(binhost_url(&planned.path), bytes);
+        }
+        served.insert(binhost_url("Packages"), index.into_bytes());
+        let mut gentoo = provisioner(&key, Box::new(Canned::new(served)));
+        gentoo.binhost = Some(BINHOST.to_string());
+        gentoo.install = ["app-misc/native", "app-misc/foreign"]
+            .into_iter()
+            .map(|atom| super::super::atom::parse(atom).expect("a fixture atom"))
+            .collect();
+        gentoo.cache_dir = Some(scratch.join("cache"));
+
+        let root = supplied_root(&scratch, "root");
+        let err = gentoo
+            .install_wave(&root, None, &mut Silent)
+            .expect_err("a second target in one root is refused");
+        assert!(
+            ErrorChain::new(&err)
+                .to_string()
+                .contains("not one this root can run"),
+            "{err}",
+        );
+        let merged = ["native", "foreign"]
+            .into_iter()
+            .filter(|name| root.join(format!("{DB_DIR}/app-misc/{name}-1")).is_dir())
+            .count();
+        assert_eq!(merged, 1, "the first merges and the second is refused");
+    }
 }
