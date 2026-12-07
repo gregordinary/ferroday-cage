@@ -310,6 +310,26 @@ pub(crate) fn open_child_dir(
     )
 }
 
+/// [`open_child_dir`], for reading, where `leaf` is a directory of `parent`'s
+/// own mount: `EBUSY`, as `rmdir` answers for a mount point, where a mount
+/// stands over it.
+///
+/// For a walk that removes what it reaches: what a mount shows at a name of the
+/// tree is not the tree's. `RESOLVE_NO_XDEV` refuses the step onto a mount, a
+/// bind mount of the same filesystem included, so a mount made after the walk
+/// looked at the name is refused as one it found there. It allocates nothing,
+/// so a post-fork child calls it.
+pub(crate) fn open_child_dir_on_mount(
+    parent: BorrowedFd<'_>,
+    leaf: &CStr,
+) -> Result<OwnedFd, Errno> {
+    let access = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    match resolve::openat2(parent, leaf, access, Mode::empty(), ResolveFlags::NO_XDEV) {
+        Err(Errno::XDEV) => Err(Errno::BUSY),
+        opened => opened,
+    }
+}
+
 /// Whether `stat` describes an overlay whiteout: a character device numbered
 /// `0:0`, which the overlay shows as nothing at all, hiding whatever a lower
 /// layer holds at the name.

@@ -242,6 +242,17 @@ consumer upgrading can skip it.
   Alpine and Gentoo layers record nothing: an Alpine index and a Gentoo
   binhost's index state no date, and a Gentoo stage3 pointer stays bounded by
   its signed timestamp and `max_pointer_age`.
+- An `Apply` refuses a change that reaches another filesystem than the target's
+  top, or crosses a mount from it, wherever it would: the entry itself, a file
+  or a directory, and everything beneath a directory the change removes. A bind
+  mount of the same filesystem counts. Only the directory a change lies in was
+  held to the target's filesystem, by its device alone, so a removed or replaced
+  mount point was emptied of what the mount showed, and a modified one had its
+  mode and attributes set on the mounted directory. The refusal is
+  `ApplyRefusalReason::OtherFilesystem`, and it is made again just before each
+  change, for a mount made meanwhile. A removal, `provision::remove` and
+  `Remove` included, no longer enters a mount point it is given: it fails as
+  busy with what the mount shows untouched, as it did for one inside the tree.
 
 ### Added
 

@@ -206,7 +206,9 @@ with no final component such as `.`, is refused.
 Both attempts walk the tree iteratively and never follow a symbolic link. A walk
 holds a few descriptors whatever the depth, where a recursive removal holds one
 per level. A tree a sandbox nested deeper than the caller's descriptor limit is
-therefore removed like any other.
+therefore removed like any other. Neither crosses a mount. A mount point in the
+tree, or at the path itself, is refused as busy, and nothing it shows is
+removed.
 
 `remove` escalates through the bundled delegate chain, which covers a tree
 written under the subordinate map or a bundled-delegate range map. Some trees
@@ -1050,7 +1052,9 @@ the rest through. A change is refused for one of these reasons:
   entry's change time against the upper's birth time, or a time `since` names.
 - The target lacks the directory the change lies in, or reaches it through a
   symbolic link.
-- The change lies on another filesystem than the target's top.
+- It reaches another filesystem than the target's top, or crosses a mount, a
+  bind mount of the same filesystem included. That holds for the entry itself
+  and for everything beneath a directory the change removes.
 - It writes a symbolic link that leads out of the target. A link is the run's,
   and the next tool to write through it writes where it leads, such as
   `/home/user/.bashrc` or `../../.ssh/authorized_keys`. That is a link whose

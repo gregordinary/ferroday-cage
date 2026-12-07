@@ -454,8 +454,10 @@ nothing given a `&CStr`, so a post-fork child calls it too."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage/src/provision/containment.rs"
-count = 1
-why = "The answer."
+count = 2
+why = """\
+The answer, and `open_child_dir_on_mount`, the form of it a removal opens a \
+directory through, which refuses a mount point."""
 
 [[idiom]]
 name = "a staging file created by hand"

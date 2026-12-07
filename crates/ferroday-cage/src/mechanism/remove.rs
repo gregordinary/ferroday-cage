@@ -270,6 +270,10 @@ fn removal_child(gate: BorrowedFd<'_>, parent: &CStr, leaf: &CStr, duty: MapDuty
 /// partway leaves the tree partly removed, with directories from deeper in it
 /// standing in the start under the walk's names.
 ///
+/// A mount is never crossed: a mount point at `leaf`, or one inside the tree, is
+/// `EBUSY`, and nothing the mount shows is removed. What is in the tree beside
+/// one may be gone by then.
+///
 /// A symbolic link is never followed: one at `leaf` is removed as a link, and
 /// one inside the tree is unlinked like any other entry. An entry that is
 /// already gone — `leaf` itself, or a name another process removed while a
@@ -287,7 +291,7 @@ pub(crate) fn delete_tree(parent: BorrowedFd<'_>, leaf: &CStr) -> Result<(), Err
     // EPERM is only a guess at "directory": an immutable file is refused the
     // same way. Where the open proves it was not one, the first refusal is the
     // honest diagnostic, not the ENOTDIR that disproved the guess.
-    let start = match crate::provision::containment::open_child_dir(parent, leaf, OFlags::RDONLY) {
+    let start = match crate::provision::containment::open_child_dir_on_mount(parent, leaf) {
         Ok(start) => start,
         Err(Errno::NOENT) => return Ok(()),
         Err(Errno::NOTDIR) => return Err(refused),
@@ -312,10 +316,9 @@ pub(crate) fn delete_tree(parent: BorrowedFd<'_>, leaf: &CStr) -> Result<(), Err
                 Removal::Removed => changed = true,
                 Removal::Gone => {}
                 Removal::NotEmpty => {
-                    let child = match crate::provision::containment::open_child_dir(
+                    let child = match crate::provision::containment::open_child_dir_on_mount(
                         start.as_fd(),
                         name,
-                        OFlags::RDONLY,
                     ) {
                         Ok(child) => child,
                         // Removed, or renamed away, since the pass found it.
@@ -558,6 +561,73 @@ mod tests {
                 "round {round}: the walk reached beside the tree ({removed:?})",
             );
         }
+    }
+
+    /// What a mount shows is not the tree's: a removal given a mount point, or
+    /// meeting one deep in the tree, refuses it as busy and removes nothing the
+    /// mount shows.
+    #[test]
+    fn a_mount_at_or_in_the_tree_is_never_crossed() {
+        use super::super::child::{HOST_PROCFS, MapDuty};
+        use rustix::mount::{self, MountPropagationFlags};
+        use rustix::thread::UnshareFlags;
+
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        let dir = Scratch::new("remove-mounts");
+        let path = |relative: &str| {
+            std::ffi::CString::new(dir.join(relative).into_os_string().into_encoded_bytes())
+                .expect("a scratch path holds no NUL")
+        };
+        for made in ["tree", "whole/a/b/mount", "outside/kept"] {
+            std::fs::create_dir_all(dir.join(made)).expect("the tree is laid out");
+        }
+        let (parent, outside) = (path(""), path("outside"));
+        let (tree, deep) = (path("tree"), path("whole/a/b/mount"));
+        let (uid_line, gid_line) = crate::idmap::single_identity_lines();
+        let probe = || {
+            let duty = MapDuty::Write {
+                procfs: HOST_PROCFS,
+                uid_line: &uid_line,
+                gid_line: &gid_line,
+            };
+            if super::super::child::enter_mapped_namespace(&[], UnshareFlags::NEWNS, duty, None)
+                .is_err()
+                || mount::mount_change(
+                    c"/",
+                    MountPropagationFlags::PRIVATE | MountPropagationFlags::REC,
+                )
+                .is_err()
+                || mount::mount_bind(outside.as_c_str(), tree.as_c_str()).is_err()
+                || mount::mount_bind(outside.as_c_str(), deep.as_c_str()).is_err()
+            {
+                return 10;
+            }
+            let Ok(parent) = fs::open(
+                parent.as_c_str(),
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) else {
+                return 11;
+            };
+            match (
+                delete_tree(parent.as_fd(), c"tree"),
+                delete_tree(parent.as_fd(), c"whole"),
+            ) {
+                (Err(Errno::BUSY), Err(Errno::BUSY)) => 0,
+                (Err(Errno::BUSY), _) => 20,
+                _ => 21,
+            }
+        };
+        // SAFETY: the probe makes raw syscalls over paths formatted before the
+        // fork, with no allocation, no lock and no panic.
+        let outcome = unsafe { sys::probe(probe) }.ok().flatten();
+        assert!(
+            dir.join("outside/kept").exists(),
+            "{outcome:?}: the mount was crossed"
+        );
+        assert_eq!(outcome, Some(0));
     }
 
     /// A delegate that resolves the map, forks a bystander process, and then

@@ -276,7 +276,10 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// - the directory it lies in is neither in the target nor added by a chosen
 ///   change, or a component of its path is a symbolic link in the target;
 /// - it lies on another filesystem than the target's top, where the apply
-///   stages what it writes;
+///   stages what it writes, or across a mount from it, a bind mount of the same
+///   filesystem included: the entry itself, or anything beneath a directory the
+///   change removes. Before Linux 5.8, which first says which mount an entry is
+///   reached through, a mount is told by its directory's device alone;
 /// - the reader could not read it whole ([`Change::is_readable`]);
 /// - it writes a symbolic link that leads out of the target, unless
 ///   [`links_leading_out`](Self::links_leading_out) allows one (below).
@@ -461,9 +464,10 @@ impl<'a> Apply<'a> {
             Mode::empty(),
         )
         .map_err(|errno| ProvisionError::io("applying changes to", &self.target, errno.into()))?;
-        let target_dev = fs::fstat(&target)
-            .map_err(|errno| ProvisionError::io("applying changes to", &self.target, errno.into()))?
-            .st_dev;
+        let applying =
+            |errno: Errno| ProvisionError::io("applying changes to", &self.target, errno.into());
+        let target_dev = fs::fstat(&target).map_err(applying)?.st_dev;
+        let target_mount = mount_id(target.as_fd(), c"").map_err(applying)?;
         let since = self.since.or(self.changes.born).ok_or_else(|| {
             ProvisionError::io(
                 "finding when the run began, for",
@@ -485,6 +489,7 @@ impl<'a> Apply<'a> {
             target_path: &self.target,
             target,
             target_dev,
+            target_mount,
             fence: fence(since),
             chosen,
             refusals: Vec::new(),
@@ -585,7 +590,8 @@ pub enum ApplyRefusalReason {
     /// A component of the change's path in the target is a symbolic link, or
     /// holds something other than a directory.
     Link,
-    /// The change lies on another filesystem than the target's top.
+    /// The change, or something beneath a directory it removes, lies on another
+    /// filesystem than the target's top, or across a mount from it.
     OtherFilesystem,
     /// The reader could not read the change whole.
     Unreadable,
@@ -611,9 +617,9 @@ impl fmt::Display for ApplyRefusalReason {
             ApplyRefusalReason::Link => f.write_str(
                 "a component of its path in the target is a symbolic link or not a directory",
             ),
-            ApplyRefusalReason::OtherFilesystem => {
-                f.write_str("it lies on another filesystem than the target's top")
-            }
+            ApplyRefusalReason::OtherFilesystem => f.write_str(
+                "it reaches another filesystem than the target's top, or across a mount from it",
+            ),
             ApplyRefusalReason::Unreadable => f.write_str("the change could not be read whole"),
             ApplyRefusalReason::LinkLeadsOut(target) => write!(
                 f,
@@ -631,6 +637,8 @@ struct Plan<'p> {
     target: OwnedFd,
     /// The target's top's filesystem.
     target_dev: u64,
+    /// The mount the target's top is reached through, where the kernel says.
+    target_mount: Option<u64>,
     /// The change time from which an entry counts as changed after the run
     /// began; see [`fence`].
     fence: i128,
@@ -716,23 +724,28 @@ impl Plan<'_> {
             return Ok(None);
         }
         let named = self.target_path.join(change.path());
+        let io = |errno: Errno| ProvisionError::io("reading", &named, errno.into());
         let dir = match resolve(self.target.as_fd(), parent) {
             Ok(dir) => dir,
             Err(Errno::NOENT) => return Ok(Some(ApplyRefusalReason::ParentMissing)),
             Err(Errno::NOTDIR | Errno::LOOP) => return Ok(Some(ApplyRefusalReason::Link)),
-            Err(errno) => return Err(ProvisionError::io("reading", named, errno.into())),
+            Err(errno) => return Err(io(errno)),
         };
-        let dev = fs::fstat(&dir)
-            .map_err(|errno| ProvisionError::io("reading", &named, errno.into()))?
-            .st_dev;
-        if dev != self.target_dev {
+        let stat = fs::fstat(&dir).map_err(io)?;
+        if self.is_elsewhere(dir.as_fd(), c"", &stat).map_err(io)? {
             return Ok(Some(ApplyRefusalReason::OtherFilesystem));
         }
         let held = match fs::statat(&dir, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Some(stat),
             Err(Errno::NOENT) => None,
-            Err(errno) => return Err(ProvisionError::io("reading", named, errno.into())),
+            Err(errno) => return Err(io(errno)),
         };
+        if kind != ChangeKind::Added
+            && let Some(stat) = &held
+            && self.is_elsewhere(dir.as_fd(), &leaf, stat).map_err(io)?
+        {
+            return Ok(Some(ApplyRefusalReason::OtherFilesystem));
+        }
         let reason = match (kind, held) {
             (ChangeKind::Added, None) => None,
             (ChangeKind::Added, Some(_)) => Some(ApplyRefusalReason::Occupied),
@@ -752,9 +765,50 @@ impl Plan<'_> {
         Ok(reason)
     }
 
+    /// Whether the entry `name` of `dir`, which `stat` describes, lies on
+    /// another filesystem than the target's top, or across a mount from it: the
+    /// directory `dir` itself where `name` is empty.
+    ///
+    /// A mount is told by its id, which a bind mount of the target's own
+    /// filesystem differs in and its device does not. A directory is held to
+    /// its device as well: a subvolume is no mount of its own, and nothing
+    /// staged at the target's top can be renamed into one. A file's device says
+    /// nothing, since an overlay whose layers lie on several filesystems gives
+    /// a file that of its layer.
+    fn is_elsewhere(&self, dir: BorrowedFd<'_>, name: &CStr, stat: &Stat) -> Result<bool, Errno> {
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory
+            && stat.st_dev != self.target_dev
+        {
+            return Ok(true);
+        }
+        Ok(match (mount_id(dir, name)?, self.target_mount) {
+            (Some(theirs), Some(ours)) => theirs != ours,
+            _ => false,
+        })
+    }
+
+    /// The target's directory at `path`, opened to make `change` in, and
+    /// refused where a mount made since the change was checked stands over it.
+    fn opened(&self, path: &Path, change: &Change) -> Result<OwnedFd, io::Error> {
+        self.on_target(resolve(self.target.as_fd(), path)?, change)
+    }
+
+    /// `dir`, a directory of the target opened to make `change` in or of,
+    /// refused where it lies on another filesystem or across a mount.
+    fn on_target(&self, dir: OwnedFd, change: &Change) -> Result<OwnedFd, io::Error> {
+        if self.is_elsewhere(dir.as_fd(), c"", &fs::fstat(&dir)?)? {
+            return Err(io::Error::other(refusal(
+                change,
+                ApplyRefusalReason::OtherFilesystem,
+            )));
+        }
+        Ok(dir)
+    }
+
     /// Why removing the directory `leaf` of `dir`, at `path`, is refused for
     /// what the target holds beneath it, or `None`: an entry changed after the
-    /// run began, or one a protected path covers.
+    /// run began, one a protected path covers, or one on another filesystem or
+    /// across a mount.
     fn beneath(
         &self,
         dir: BorrowedFd<'_>,
@@ -775,6 +829,9 @@ impl Plan<'_> {
                 }
                 let name = cstring(&name, &entry)?;
                 let stat = fs::statat(&dir, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+                if self.is_elsewhere(dir.as_fd(), &name, &stat).map_err(io)? {
+                    return Ok(Some(ApplyRefusalReason::OtherFilesystem));
+                }
                 if changed_at(&stat) >= self.fence {
                     return Ok(Some(ApplyRefusalReason::Changed));
                 }
@@ -936,8 +993,9 @@ impl Plan<'_> {
         {
             let (parent, leaf) =
                 split(change.path()).map_err(|errno| failed(change, errno.into()))?;
-            let dir = resolve(self.target.as_fd(), parent)
-                .map_err(|errno| failed(change, errno.into()))?;
+            let dir = self
+                .opened(parent, change)
+                .map_err(|err| failed(change, err))?;
             self.recheck(dir.as_fd(), &leaf, change, true)
                 .map_err(|err| failed(change, err))?;
             delete_tree(dir.as_fd(), &leaf).map_err(|errno| failed(change, errno.into()))?;
@@ -961,8 +1019,9 @@ impl Plan<'_> {
             }
             let (parent, leaf) =
                 split(change.path()).map_err(|errno| failed(change, errno.into()))?;
-            let dir = resolve(self.target.as_fd(), parent)
-                .map_err(|errno| failed(change, errno.into()))?;
+            let dir = self
+                .opened(parent, change)
+                .map_err(|err| failed(change, err))?;
             if change.kind() == ChangeKind::Modified {
                 // A directory's change time moves with every entry written or
                 // removed in it, this apply's own among them, so it is held to
@@ -995,8 +1054,9 @@ impl Plan<'_> {
                     let first = first_of[&(entry.dev, entry.ino)];
                     let (first_parent, first_leaf) =
                         split(first.path()).map_err(|errno| failed(change, errno.into()))?;
-                    let first_dir = resolve(self.target.as_fd(), first_parent)
-                        .map_err(|errno| failed(change, errno.into()))?;
+                    let first_dir = self
+                        .opened(first_parent, first)
+                        .map_err(|err| failed(change, err))?;
                     containment::link_replacing(first_dir.as_fd(), &first_leaf, dir.as_fd(), &leaf)
                         .map_err(|errno| failed(change, errno.into()))?;
                 }
@@ -1033,7 +1093,9 @@ impl Plan<'_> {
             }
             let target_dir = resolve(self.target.as_fd(), parent)
                 .and_then(|dir| containment::open_child_dir(&dir, &leaf, OFlags::RDONLY))
-                .map_err(|errno| failed(change, errno.into()))?;
+                .map_err(io::Error::from)
+                .and_then(|dir| self.on_target(dir, change))
+                .map_err(|err| failed(change, err))?;
             align_attributes(source_dir.as_fd(), target_dir.as_fd())
                 .map_err(|errno| failed(change, errno.into()))?;
             fs::fchmod(&target_dir, Mode::from_raw_mode(carried_mode(entry.mode)))
@@ -1043,8 +1105,8 @@ impl Plan<'_> {
     }
 
     /// Checks again, just before it is changed, that the target's entry
-    /// `leaf` in `dir` is still what the lowers held, and where `time` asks,
-    /// unchanged since the run began.
+    /// `leaf` in `dir` is still what the lowers held, on the target's own
+    /// mount, and where `time` asks, unchanged since the run began.
     fn recheck(
         &self,
         dir: BorrowedFd<'_>,
@@ -1061,6 +1123,12 @@ impl Plan<'_> {
         if Some(EntryKind::of(&stat)) != change.before() {
             return Err(missing());
         }
+        if self.is_elsewhere(dir, leaf, &stat)? {
+            return Err(io::Error::other(refusal(
+                change,
+                ApplyRefusalReason::OtherFilesystem,
+            )));
+        }
         if time && changed_at(&stat) >= self.fence {
             return Err(io::Error::other(refusal(
                 change,
@@ -1068,6 +1136,25 @@ impl Plan<'_> {
             )));
         }
         Ok(())
+    }
+}
+
+/// The id of the mount the entry `name` of `dir` is reached through, or `dir`
+/// itself where `name` is empty, or `None` where the kernel does not say:
+/// before Linux 5.8, which added it, or where `statx` is refused.
+///
+/// Asked of a name a walk reaches, which the kernel answers for the mount at
+/// the name, where the name is a mount point. The launch asks whether two
+/// descriptors name one directory of one mount, after a fork, and answers that
+/// in `mechanism::child`.
+fn mount_id(dir: BorrowedFd<'_>, name: &CStr) -> Result<Option<u64>, Errno> {
+    let flags = AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT | AtFlags::EMPTY_PATH;
+    match fs::statx(dir, name, flags, fs::StatxFlags::MNT_ID) {
+        Ok(statx) if statx.stx_mask & fs::StatxFlags::MNT_ID.bits() != 0 => {
+            Ok(Some(statx.stx_mnt_id))
+        }
+        Ok(_) | Err(Errno::NOSYS | Errno::PERM) => Ok(None),
+        Err(errno) => Err(errno),
     }
 }
 
@@ -1842,6 +1929,220 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(names(&lower), ["a-first", "locked"]);
+    }
+
+    /// Set, in a rerun under `unshare`, to the scratch directory the rerun
+    /// lays its trees and its mounts out in.
+    const MOUNTS: &str = "FERRODAY_CAGE_TEST_APPLY_MOUNTS";
+
+    /// Runs `within` in a user and a mount namespace of its own, as the host's
+    /// `unshare` makes them, in a rerun of the test `name`, so it can mount.
+    fn with_mounts(name: &str, within: impl FnOnce(&Path)) {
+        use std::process::{Command, Stdio};
+
+        if let Some(dir) = std::env::var_os(MOUNTS) {
+            let dir = PathBuf::from(dir);
+            within(&dir);
+            std::fs::write(dir.join("done"), b"").expect("the marker is written");
+            return;
+        }
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        let scratch = Scratch::new("apply-mounts");
+        let mut command = Command::new("unshare");
+        command
+            .args(["--user", "--map-root-user", "--mount", "--"])
+            .arg(std::env::current_exe().expect("the test binary has a path"))
+            .args(ferroday_cage_testkit::process::rerun_args(&format!(
+                "provision::changes::apply::tests::{name}"
+            )))
+            .env(MOUNTS, scratch.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output =
+            ferroday_cage_testkit::process::run_bounded(&mut command, Duration::from_secs(60));
+        assert!(
+            output.status.success() && scratch.join("done").exists(),
+            "the rerun failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    /// The overlay of a lower and an upper made in `dir`, and the two.
+    fn layers_in(dir: &Path) -> (Overlay, PathBuf, PathBuf) {
+        let (lower, upper) = (dir.join("lower"), dir.join("upper"));
+        std::fs::create_dir(&lower).unwrap();
+        std::fs::create_dir(&upper).unwrap();
+        let overlay = Overlay::new().lower(&lower).upper(&upper);
+        (overlay, lower, upper)
+    }
+
+    /// A reference time every change time in the tree lies before.
+    fn later() -> SystemTime {
+        SystemTime::now() + Duration::from_secs(3600)
+    }
+
+    /// What lies on another filesystem, or across a mount of the same one, is
+    /// refused wherever a change would reach it: the entry itself, a directory
+    /// or a file, what lies beneath it, and what lies beneath a directory the
+    /// change removes.
+    #[test]
+    fn a_change_never_reaches_across_a_mount() {
+        with_mounts("a_change_never_reaches_across_a_mount", |dir| {
+            let (overlay, lower, upper) = layers_in(dir);
+            let outside = dir.join("outside");
+            // What each name of the lower is bound to: directories of the
+            // filesystem the lower is on itself, and a file of it.
+            for bound in ["removed", "deep/a/mnt", "modified", "within/sub"] {
+                std::fs::create_dir_all(lower.join(bound)).unwrap();
+                write(outside.join(bound).join("kept"), "outside\n");
+                rustix::mount::mount_bind(outside.join(bound), lower.join(bound)).unwrap();
+            }
+            for bound in ["file", "removed-file"] {
+                write(lower.join(bound), "lower\n");
+                write(outside.join(bound), "outside\n");
+                rustix::mount::mount_bind(outside.join(bound), lower.join(bound)).unwrap();
+            }
+            // Another filesystem, a tmpfs.
+            std::fs::create_dir(lower.join("tmpfs")).unwrap();
+            rustix::mount::mount(
+                "tmpfs",
+                lower.join("tmpfs"),
+                "tmpfs",
+                rustix::mount::MountFlags::empty(),
+                None,
+            )
+            .unwrap();
+            write(lower.join("tmpfs/kept"), "tmpfs\n");
+            write(lower.join("plain/removed"), "lower\n");
+
+            for gone in ["removed", "deep", "removed-file", "tmpfs"] {
+                assert!(overlay::whiteout(&upper.join(gone)));
+            }
+            std::fs::create_dir(upper.join("modified")).unwrap();
+            std::fs::set_permissions(upper.join("modified"), PermissionsExt::from_mode(0o700))
+                .unwrap();
+            write(upper.join("file"), "run\n");
+            write(upper.join("within/sub/kept"), "run\n");
+            std::fs::create_dir(upper.join("plain")).unwrap();
+            assert!(overlay::whiteout(&upper.join("plain/removed")));
+
+            let changes = ChangeSet::read(&overlay).unwrap();
+            let refused: Vec<_> = changes
+                .apply(&lower)
+                .since(later())
+                .check()
+                .unwrap()
+                .into_iter()
+                .map(|refusal| {
+                    (
+                        refusal.path().display().to_string(),
+                        refusal.reason().clone(),
+                    )
+                })
+                .collect();
+            assert_eq!(
+                refused,
+                [
+                    "deep",
+                    "file",
+                    "modified",
+                    "removed",
+                    "removed-file",
+                    "tmpfs",
+                    "within/sub/kept",
+                ]
+                .map(|path| (path.to_string(), ApplyRefusalReason::OtherFilesystem))
+            );
+            assert!(changes.apply(&lower).since(later()).run().is_err());
+            for kept in [
+                "removed/kept",
+                "deep/a/mnt/kept",
+                "modified/kept",
+                "file",
+                "removed-file",
+            ] {
+                assert!(outside.join(kept).exists(), "{kept} is kept");
+            }
+            assert!(lower.join("tmpfs/kept").exists());
+
+            // What stays on the target's own mount applies.
+            let report = changes
+                .apply(&lower)
+                .since(later())
+                .filter(|change| change.path().starts_with("plain"))
+                .run()
+                .unwrap();
+            assert_eq!(report.applied(), [Path::new("plain/removed")]);
+        });
+    }
+
+    /// A mount made after the changes were checked is refused where the change
+    /// is made, before anything across it is touched.
+    #[test]
+    fn a_mount_made_while_an_apply_runs_is_not_reached_across() {
+        with_mounts(
+            "a_mount_made_while_an_apply_runs_is_not_reached_across",
+            |dir| {
+                let (overlay, lower, upper) = layers_in(dir);
+                let outside = dir.join("outside");
+                for bound in ["removed", "modified", "above"] {
+                    std::fs::create_dir(lower.join(bound)).unwrap();
+                    write(outside.join(bound).join("kept"), "outside\n");
+                }
+                for modified in [&lower, &outside] {
+                    std::fs::set_permissions(
+                        modified.join("modified"),
+                        PermissionsExt::from_mode(0o755),
+                    )
+                    .unwrap();
+                }
+                assert!(overlay::whiteout(&upper.join("removed")));
+                std::fs::create_dir(upper.join("modified")).unwrap();
+                std::fs::set_permissions(upper.join("modified"), PermissionsExt::from_mode(0o700))
+                    .unwrap();
+                write(upper.join("above/new"), "run\n");
+                let changes = ChangeSet::read(&overlay).unwrap();
+
+                for (bound, at) in [
+                    ("removed", "removed"),
+                    ("modified", "modified"),
+                    ("above", "above/new"),
+                ] {
+                    let apply = changes
+                        .apply(&lower)
+                        .since(later())
+                        .filter(move |change| change.path().starts_with(bound));
+                    let plan = apply.plan().unwrap();
+                    assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+                    let staged = plan.stage(&upper).unwrap();
+                    rustix::mount::mount_bind(outside.join(bound), lower.join(bound)).unwrap();
+                    match plan.commit(staged, &upper) {
+                        Err(ProvisionError::ApplyIncomplete {
+                            applied,
+                            path,
+                            source,
+                            ..
+                        }) => {
+                            assert!(applied.is_empty(), "{applied:?}");
+                            assert_eq!(path, Path::new(at));
+                            let refusal = source
+                                .get_ref()
+                                .and_then(|err| err.downcast_ref::<ApplyRefusal>())
+                                .unwrap_or_else(|| panic!("{bound}: {source:?}"));
+                            assert_eq!(refusal.reason(), &ApplyRefusalReason::OtherFilesystem);
+                        }
+                        other => panic!("{bound}: {other:?}"),
+                    }
+                    assert_eq!(names(&outside.join(bound)), ["kept"]);
+                    assert_eq!(mode(outside.join("modified")), 0o755);
+                }
+            },
+        );
     }
 
     #[test]
