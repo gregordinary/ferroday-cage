@@ -1553,6 +1553,126 @@ fn an_empty_overlay_lower_is_refused_by_every_mode_that_takes_one() {
 }
 
 #[test]
+fn a_change_listing_and_an_application_take_their_flags_as_given() {
+    // What each mode is built from, field by field: the lowers in the order
+    // given under the last upper named, the protections in the order given
+    // after the library's defaults unless --no-protection drops those, and
+    // --since read as seconds since the epoch.
+    let Invocation::Changes { overlay, json } = parse_args(&[
+        "--overlay-lower",
+        "/roots/base",
+        "--changes",
+        "/roots/first",
+        "--overlay-lower=/roots/tools",
+        "--changes=/roots/up",
+    ])
+    .expect("the listing parses") else {
+        panic!("expected a change listing");
+    };
+    let base = Overlay::new().lower("/roots/base");
+    assert_eq!(
+        overlay,
+        base.clone().lower("/roots/tools").upper("/roots/up")
+    );
+    assert!(!json);
+
+    let apply = |given: &[&str]| {
+        let mut args = vec![
+            "--apply-changes",
+            "/roots/up",
+            "--overlay-lower",
+            "/roots/base",
+            "--to",
+            "/roots/target",
+        ];
+        args.extend_from_slice(given);
+        match parse_args(&args).expect("the application parses") {
+            Invocation::ApplyChanges {
+                overlay,
+                to,
+                protected,
+                only,
+                since,
+                links_leading_out,
+                json,
+            } => (overlay, to, protected, only, since, links_leading_out, json),
+            _ => panic!("expected an application of {args:?}"),
+        }
+    };
+    let (overlay, to, protected, only, since, links_leading_out, json) = apply(&[]);
+    assert_eq!(overlay, base.upper("/roots/up"));
+    assert_eq!(to, PathBuf::from("/roots/target"));
+    assert_eq!(protected, Protected::defaults());
+    assert!(only.is_empty());
+    assert_eq!(since, None);
+    assert!(!links_leading_out && !json);
+
+    let (_, to, protected, only, since, links_leading_out, json) = apply(&[
+        "--protect",
+        "etc/shadow",
+        "--protect-name=keys",
+        "--protect",
+        "var/lib/db",
+        "--only",
+        "etc",
+        "--only=usr/local",
+        "--since",
+        "1700000000",
+        "--links-leading-out",
+        "--json",
+        "--to",
+        "/roots/second",
+    ]);
+    let mut expected = Protected::defaults();
+    expected.extend([
+        Protected::path("etc/shadow"),
+        Protected::name("keys"),
+        Protected::path("var/lib/db"),
+    ]);
+    assert_eq!(protected, expected);
+    assert_eq!(
+        to,
+        PathBuf::from("/roots/second"),
+        "the last --to is the one"
+    );
+    assert_eq!(only, [PathBuf::from("etc"), PathBuf::from("usr/local")]);
+    assert_eq!(
+        since,
+        Some(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000)),
+    );
+    assert!(links_leading_out && json);
+
+    let (_, _, protected, ..) = apply(&["--protect", "etc/shadow", "--no-protection"]);
+    assert_eq!(
+        protected,
+        [Protected::path("etc/shadow")],
+        "--no-protection drops the defaults and keeps the caller's own",
+    );
+
+    // A run began at a time the clock holds, after 1970.
+    let refused = |since: &str| {
+        parse_error(&[
+            "--apply-changes",
+            "/roots/up",
+            "--overlay-lower",
+            "/roots/base",
+            "--to",
+            "/roots/target",
+            "--since",
+            since,
+        ])
+    };
+    assert_eq!(
+        refused("-1"),
+        "--since: -1 is no time a run began at: it is before 1970 or past what the clock holds",
+    );
+    assert_eq!(
+        refused("today"),
+        "--since: \"today\" is not a Unix timestamp in whole seconds",
+    );
+}
+
+#[test]
 fn the_grace_a_launch_defaults_to_is_the_one_its_help_states() {
     // The help is text, so the number in it is stated twice; this holds the
     // two together.
