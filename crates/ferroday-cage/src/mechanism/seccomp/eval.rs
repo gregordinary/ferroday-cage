@@ -250,3 +250,292 @@ pub(crate) fn run(program: &[SockFilter], call: &Call) -> u32 {
     answer(program, call)
         .unwrap_or_else(|| panic!("the kernel's verifier would refuse the program"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{RET_ALLOW, install, jump, stmt};
+    use super::*;
+    use crate::mechanism::sys;
+
+    // -- The evaluator: every instruction the kernel's verifier accepts -------
+
+    /// A call of syscall 5 under audit architecture 7, made from an address
+    /// whose halves differ, with arguments that tell each other apart.
+    const CALL: Call = Call {
+        arch: 7,
+        nr: 5,
+        instruction_pointer: 0x1122_3344_5566_7788,
+        args: [10, 20, 30, 40, 50, 60],
+    };
+
+    /// What `program` answers [`CALL`].
+    fn answered(program: &[SockFilter]) -> Option<u32> {
+        answer(program, &CALL)
+    }
+
+    /// The accumulator after `a` meets `k` under `op`, or the program's
+    /// refusal, for an operation with an immediate operand and then the same
+    /// with the index register as the operand.
+    fn arithmetic(op: u16, a: u32, k: u32) -> [Option<u32>; 2] {
+        use bpf::more::{ALU, LD_IMM, LDX_IMM, X};
+        [
+            answered(&[stmt(LD_IMM, a), stmt(ALU | op, k), stmt(bpf::RET_A, 0)]),
+            answered(&[
+                stmt(LDX_IMM, k),
+                stmt(LD_IMM, a),
+                stmt(ALU | op | X, 0),
+                stmt(bpf::RET_A, 0),
+            ]),
+        ]
+    }
+
+    #[test]
+    fn the_evaluator_reads_every_load() {
+        use bpf::more::{LD_IMM, LD_MEM, LD_W_LEN, LDX_IMM, LDX_MEM, LDX_W_LEN, ST, STX, TAX, TXA};
+        let low_half = |offset: u32| {
+            if cfg!(target_endian = "little") {
+                offset
+            } else {
+                offset + 4
+            }
+        };
+        let ret_a = stmt(bpf::RET_A, 0);
+        assert_eq!(answered(&[stmt(bpf::LD_W_ABS, 0), ret_a]), Some(5));
+        assert_eq!(answered(&[stmt(bpf::LD_W_ABS, 4), ret_a]), Some(7));
+        assert_eq!(
+            answered(&[stmt(bpf::LD_W_ABS, low_half(8)), ret_a]),
+            Some(0x5566_7788)
+        );
+        assert_eq!(
+            answered(&[stmt(bpf::LD_W_ABS, low_half(56)), ret_a]),
+            Some(60)
+        );
+        assert_eq!(answered(&[stmt(LD_W_LEN, 0), ret_a]), Some(64));
+        assert_eq!(
+            answered(&[stmt(LDX_W_LEN, 0), stmt(TXA, 0), ret_a]),
+            Some(64)
+        );
+        assert_eq!(
+            answered(&[
+                stmt(LD_IMM, 9),
+                stmt(TAX, 0),
+                stmt(LD_IMM, 1),
+                stmt(TXA, 0),
+                ret_a
+            ]),
+            Some(9)
+        );
+        // Scratch words, stored from either register and loaded into either.
+        let program = [
+            stmt(LD_IMM, 42),
+            stmt(ST, 15),
+            stmt(LDX_IMM, 7),
+            stmt(STX, 0),
+            stmt(LD_MEM, 15),
+            stmt(LDX_MEM, 0),
+            stmt(bpf::more::ALU | bpf::more::SUB | bpf::more::X, 0),
+            ret_a,
+        ];
+        assert_eq!(answered(&program), Some(35));
+        assert_eq!(answered(&[stmt(bpf::RET_K, 0x1234)]), Some(0x1234));
+    }
+
+    #[test]
+    fn the_evaluator_does_the_verifiers_arithmetic() {
+        use bpf::more::{ADD, AND, DIV, LSH, MUL, OR, RSH, SUB, XOR};
+        assert_eq!(arithmetic(ADD, u32::MAX, 2), [Some(1); 2]);
+        assert_eq!(arithmetic(SUB, 1, 2), [Some(u32::MAX); 2]);
+        assert_eq!(arithmetic(MUL, 0x8000_0000, 3), [Some(0x8000_0000); 2]);
+        assert_eq!(arithmetic(DIV, 7, 2), [Some(3); 2]);
+        assert_eq!(arithmetic(OR, 0b1100, 0b1010), [Some(0b1110); 2]);
+        assert_eq!(arithmetic(AND, 0b1100, 0b1010), [Some(0b1000); 2]);
+        assert_eq!(arithmetic(XOR, 0b1100, 0b1010), [Some(0b0110); 2]);
+        assert_eq!(arithmetic(LSH, 1, 31), [Some(0x8000_0000); 2]);
+        assert_eq!(arithmetic(RSH, 0x8000_0000, 31), [Some(1); 2]);
+        // A zero divisor the verifier sees is refused; one in the index
+        // register ends the program with 0, as the kernel's does.
+        assert_eq!(arithmetic(DIV, 7, 0), [None, Some(0)]);
+        // A shift past the width is refused as a constant, and takes the low
+        // five bits from the register.
+        assert_eq!(arithmetic(LSH, 1, 33), [None, Some(2)]);
+        assert_eq!(
+            answered(&[
+                stmt(bpf::more::LD_IMM, 1),
+                stmt(bpf::more::ALU_NEG, 0),
+                stmt(bpf::RET_A, 0)
+            ]),
+            Some(u32::MAX)
+        );
+    }
+
+    #[test]
+    fn the_evaluator_takes_every_jump() {
+        use bpf::more::{JEQ, JGE, JGT, JMP, JSET, LD_IMM, LDX_IMM, X};
+        // A program that answers 1 where the test holds and 2 where it does
+        // not, comparing 6 with the operand, given as `k` or in the register.
+        let tested = |test: u16, operand: u32| {
+            let with_k = [
+                stmt(LD_IMM, 6),
+                jump(JMP | test, operand, 0, 1),
+                stmt(bpf::RET_K, 1),
+                stmt(bpf::RET_K, 2),
+            ];
+            let with_x = [
+                stmt(LDX_IMM, operand),
+                stmt(LD_IMM, 6),
+                jump(JMP | test | X, 0, 0, 1),
+                stmt(bpf::RET_K, 1),
+                stmt(bpf::RET_K, 2),
+            ];
+            let (k, x) = (answered(&with_k), answered(&with_x));
+            assert_eq!(k, x, "test {test:#x} against {operand}");
+            k
+        };
+        assert_eq!(tested(JEQ, 6), Some(1));
+        assert_eq!(tested(JEQ, 5), Some(2));
+        assert_eq!(tested(JGT, 5), Some(1));
+        assert_eq!(tested(JGT, 6), Some(2));
+        assert_eq!(tested(JGE, 6), Some(1));
+        assert_eq!(tested(JGE, 7), Some(2));
+        assert_eq!(tested(JSET, 2), Some(1));
+        assert_eq!(tested(JSET, 1), Some(2));
+        let skipped = [
+            stmt(bpf::JMP_JA, 1),
+            stmt(bpf::RET_K, 1),
+            stmt(bpf::RET_K, 2),
+        ];
+        assert_eq!(answered(&skipped), Some(2));
+    }
+
+    #[test]
+    fn the_evaluator_refuses_what_the_verifier_refuses() {
+        let ret_a = stmt(bpf::RET_A, 0);
+        for refused in [
+            // Off a word boundary, and beyond `seccomp_data`.
+            vec![stmt(bpf::LD_W_ABS, 2), ret_a],
+            vec![stmt(bpf::LD_W_ABS, 64), ret_a],
+            // A half-word load, which classic BPF has and seccomp refuses.
+            vec![stmt(0x28, 0), ret_a],
+            // A scratch word past the sixteenth.
+            vec![stmt(bpf::more::ST, 16), ret_a],
+            // The remainder, which the verifier leaves out.
+            vec![stmt(bpf::more::ALU | 0x90, 2), ret_a],
+            // A jump past the end, and a program with no return.
+            vec![stmt(bpf::JMP_JA, 5), ret_a],
+            vec![stmt(bpf::more::LD_IMM, 1)],
+            vec![],
+        ] {
+            assert_eq!(answered(&refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn the_evaluator_refuses_what_the_verifier_refuses_off_the_calls_path() {
+        use bpf::more::{ALU, DIV, LD_IMM, LD_MEM, LSH, ST};
+        let ret_a = stmt(bpf::RET_A, 0);
+        let allow = stmt(bpf::RET_K, RET_ALLOW);
+        // CALL's syscall number is 5, so a test for 5 takes the first branch
+        // and the second is never run.
+        let on_five = |rest: u8| jump(bpf::JMP_JEQ_K, 5, 0, rest);
+        for refused in [
+            // The branch the call does not take jumps past the end.
+            vec![stmt(bpf::LD_W_ABS, 0), jump(bpf::JMP_JEQ_K, 5, 0, 9), allow],
+            // An instruction outside the set, a division by a constant zero
+            // and a shift past the width, none of them run.
+            vec![
+                stmt(bpf::LD_W_ABS, 0),
+                on_five(1),
+                allow,
+                stmt(0x28, 0),
+                allow,
+            ],
+            vec![
+                stmt(bpf::LD_W_ABS, 0),
+                on_five(1),
+                allow,
+                stmt(ALU | DIV, 0),
+                allow,
+            ],
+            vec![
+                stmt(bpf::LD_W_ABS, 0),
+                on_five(1),
+                allow,
+                stmt(ALU | LSH, 32),
+                allow,
+            ],
+            // A scratch word stored on the path the call takes and not on the
+            // other, then loaded where the two meet.
+            vec![
+                stmt(bpf::LD_W_ABS, 0),
+                on_five(1),
+                stmt(ST, 3),
+                stmt(LD_MEM, 3),
+                ret_a,
+            ],
+            // A last instruction that is not a return, after the return the
+            // call reaches.
+            vec![stmt(bpf::LD_W_ABS, 0), on_five(1), allow, stmt(LD_IMM, 1)],
+            // One instruction more than the kernel takes.
+            std::iter::repeat_n(allow, 4097).collect(),
+        ] {
+            assert_eq!(answered(&refused), None, "{refused:?}");
+        }
+        // A word stored on every path to its load is the kernel's to take.
+        let stored_on_both = [
+            stmt(bpf::LD_W_ABS, 0),
+            stmt(ST, 3),
+            on_five(1),
+            stmt(ST, 3),
+            stmt(LD_MEM, 3),
+            ret_a,
+        ];
+        assert_eq!(answered(&stored_on_both), Some(5));
+        assert_eq!(answered(&[allow; 4096]), Some(RET_ALLOW));
+    }
+
+    #[test]
+    fn the_evaluator_tracks_scratch_words_as_the_running_kernel_does() {
+        use bpf::more::{LD_MEM, ST};
+        if !ferroday_cage_testkit::require::seccomp() {
+            return;
+        }
+        let allow = stmt(bpf::RET_K, RET_ALLOW);
+        // Each program stores a scratch word on the branch that runs on and
+        // jumps from there to a load of it, past one instruction, which the
+        // other branch reaches with no word stored.
+        let past = |other| {
+            [
+                stmt(bpf::LD_W_ABS, 0),
+                jump(bpf::JMP_JEQ_K, u32::MAX, 2, 0),
+                stmt(ST, 0),
+                stmt(bpf::JMP_JA, 1),
+                other,
+                stmt(LD_MEM, 0),
+                allow,
+            ]
+        };
+        for (program, taken) in [
+            // A return carries no word to the load.
+            (past(allow), false),
+            (past(stmt(bpf::RET_A, 0)), false),
+            // A jump over the load reaches it with nothing.
+            (past(stmt(bpf::JMP_JA, 1)), true),
+            // A store beside the jump's.
+            (past(stmt(ST, 0)), true),
+            (past(stmt(ST, 1)), false),
+        ] {
+            assert_eq!(accepted(&program), taken, "{program:?}");
+            // SAFETY: the child makes raw syscalls over a program allocated
+            // before the fork, with no allocation, no lock, no libc and no
+            // panic, and every program here that installs allows its exit.
+            let installed = unsafe {
+                sys::probe(|| {
+                    let installed =
+                        rustix::thread::set_no_new_privs(true).is_ok() && install(&program).is_ok();
+                    i32::from(installed)
+                })
+            };
+            assert_eq!(installed, Ok(Some(i32::from(taken))), "{program:?}");
+        }
+    }
+}
