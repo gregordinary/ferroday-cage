@@ -51,9 +51,15 @@ for the code and another for its tests, which `tools/rust_source.py` separates.
 
 Usage:
 
-    python3 tools/check-seam.py
+    python3 tools/check-seam.py [--rekey OLD=NEW]...
 
 Exits non-zero, naming every difference, when the tree and the record disagree.
+
+A move changes the keys an entry is recorded under while what it counts stays
+the same: a gate's file, or a reached item's module path. `--rekey OLD=NEW`
+re-keys the record to follow it, a file for the gates and a module path for the
+reach and reverse entries, and writes the record only when the check then
+passes. `tools/rekey.py` says what it checks.
 """
 
 from __future__ import annotations
@@ -73,6 +79,7 @@ from pathlib import Path
 # does not, and a run leaves no bytecode beside it.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rekey import Entry, Rekeying, moves, rekeyed  # noqa: E402
 from rust_source import code, strip_comments  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -556,8 +563,25 @@ def recorded(entries: list[dict], key: str) -> dict[str, Counter]:
 
 
 def main() -> int:
-    record = tomllib.loads(RECORD.read_text(encoding="utf-8"))
+    pairs, rest = moves(sys.argv[1:])
+    if rest:
+        print(__doc__, file=sys.stderr)
+        return 2
+    text = RECORD.read_text(encoding="utf-8")
+    record = tomllib.loads(text)
     userland, layers = record["userland"], record["layers"]
+    census = take_census(userland, layers)
+
+    def rekey_entries(rekeying: Rekeying, found: list[Entry]) -> None:
+        gates = {path: (n["code"], n["tests"]) for path, n in census.gates.items()}
+        rekeying.files([e for e in found if e.table == "gate"], ("code", "tests"), gates, "gate")
+        for table in ("reach", "reverse"):
+            rekeying.items([e for e in found if e.table == table], table)
+
+    rekeying = rekeyed(text, pairs, rekey_entries) if pairs else None
+    if rekeying:
+        text = rekeying.result()
+        record = tomllib.loads(text)
     failures = []
 
     malformed = [
@@ -572,7 +596,6 @@ def main() -> int:
     if malformed:
         failures.append("\n".join(["The record is malformed."] + malformed))
 
-    census = take_census(userland, layers)
     changes = (
         differences("reach", recorded(record.get("reach", []), "item"), census.reaches)
         + differences("reverse", recorded(record.get("reverse", []), "item"), census.reverse)
@@ -596,10 +619,17 @@ def main() -> int:
     if failures:
         print(
             "\nReach through the public API, or record the reach in tools/seam.toml "
-            "with what it would cost.",
+            "with what it would cost. Where code moved, --rekey OLD=NEW re-keys the "
+            "record to follow it.",
             file=sys.stderr,
         )
+        if rekeying:
+            print("tools/seam.toml is left as it was.", file=sys.stderr)
         return 1
+    if rekeying:
+        RECORD.write_text(text, encoding="utf-8")
+        for line in rekeying.report("tools/seam.toml", text):
+            print(line)
 
     def total(entries: list[dict]) -> tuple[int, int]:
         return sum(e.get("code", 0) for e in entries), sum(e.get("tests", 0) for e in entries)

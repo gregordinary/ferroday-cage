@@ -285,11 +285,13 @@ Two further gates matter when the public API moves:
   feature too. Any difference fails, in code or in tests.
 
   A new entry goes in `tools/seam.toml` with what it would cost, and one that
-  goes away leaves in the same change. The check refuses a layer naming another
-  in code, since the three formats are deliberately not shared. It refuses a
-  glob import from outside the userland side too, since a reach through one
-  would go unseen. The
-  [stability
+  goes away leaves in the same change. Code that moves keeps its entries:
+  `--rekey OLD=NEW`, naming a file or a module path, rewrites the record to
+  follow the move, and `tools/check-idioms.py` takes the same option for its
+  own record. The check refuses a layer naming another in code, since the
+  three formats are deliberately not shared. It refuses a glob import from
+  outside the userland side too, since a reach through one would go unseen.
+  The [stability
   chapter](https://gregordinary.github.io/ferroday-cage/stability.html) records
   how the userlands version with the library.
 

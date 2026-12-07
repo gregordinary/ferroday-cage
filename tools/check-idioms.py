@@ -31,13 +31,18 @@ reading, shared with `tools/check-seam.py`.
 
 Usage:
 
-    python3 tools/check-idioms.py
+    python3 tools/check-idioms.py [--rekey OLD=NEW]...
 
 Exits non-zero, naming every difference, when the tree and the record disagree.
+
+A move changes the file a site is recorded under while the site stays what it
+was. `--rekey OLD=NEW` re-keys the record to follow it, and writes the record
+only when the check then passes. `tools/rekey.py` says what it checks.
 """
 
 from __future__ import annotations
 
+import functools
 import re
 import sys
 import tomllib
@@ -48,6 +53,7 @@ from pathlib import Path
 # leaves no bytecode behind it.
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rekey import Entry, Rekeying, moves, rekeyed  # noqa: E402
 from rust_source import code  # noqa: E402
 
 REPO = Path(__file__).resolve().parent.parent
@@ -66,6 +72,7 @@ def sources() -> list[Path]:
     )
 
 
+@functools.cache
 def census(pattern: str) -> dict[str, int]:
     """Where `pattern` occurs in the crates' code, and how often."""
     found = {}
@@ -92,8 +99,29 @@ def differences(recorded: dict[str, int], found: dict[str, int]) -> list[str]:
     return lines
 
 
+def rekey_sites(rekeying: Rekeying, found: list[Entry]) -> None:
+    """Re-keys each idiom's sites against that idiom's own census."""
+    groups: list[list[Entry]] = []
+    for entry in found:
+        if entry.table == "idiom":
+            groups.append([])
+        elif entry.table == "idiom.site":
+            groups[-1].append(entry)
+    for idiom, sites in zip(tomllib.loads(rekeying.text)["idiom"], groups, strict=True):
+        found_now = {path: (count,) for path, count in census(idiom["pattern"]).items()}
+        rekeying.files(sites, ("count",), found_now, f"idiom {idiom['name']!r}")
+
+
 def main() -> int:
-    inventory = tomllib.loads(INVENTORY.read_text(encoding="utf-8"))
+    pairs, rest = moves(sys.argv[1:])
+    if rest:
+        print(__doc__, file=sys.stderr)
+        return 2
+    text = INVENTORY.read_text(encoding="utf-8")
+    rekeying = rekeyed(text, pairs, rekey_sites) if pairs else None
+    if rekeying:
+        text = rekeying.result()
+    inventory = tomllib.loads(text)
     failures, sites = [], 0
 
     for idiom in inventory["idiom"]:
@@ -117,10 +145,17 @@ def main() -> int:
     if failures:
         print(
             "\nReach for the answer, or record the site in tools/idioms.toml "
-            "with the reason it is a second one.",
+            "with the reason it is a second one. Where code moved, --rekey "
+            "OLD=NEW re-keys the record to follow it.",
             file=sys.stderr,
         )
+        if rekeying:
+            print("tools/idioms.toml is left as it was.", file=sys.stderr)
         return 1
+    if rekeying:
+        INVENTORY.write_text(text, encoding="utf-8")
+        for line in rekeying.report("tools/idioms.toml", text):
+            print(line)
     print(f"{len(inventory['idiom'])} idioms, {sites} recorded sites: unchanged.")
     return 0
 
