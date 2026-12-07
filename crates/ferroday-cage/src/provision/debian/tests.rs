@@ -1755,7 +1755,7 @@ fn a_package_cannot_redirect_the_dpkg_database_out_of_the_tree() {
         let staging = dir.join(format!("{tag}-staging"));
         std::fs::create_dir_all(&staging).unwrap();
         let install = installables(&archives, &[("hostile", deb_of(data))]);
-        let outcome = stage_extract(&staging, "amd64", &install, &archives, &mut Silent);
+        let outcome = extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent);
         assert!(
             ferroday_cage_testkit::scratch::entries(&outside).is_empty(),
             "{tag}: the bootstrap wrote outside the tree: {:?}",

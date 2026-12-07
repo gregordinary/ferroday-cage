@@ -52,7 +52,7 @@ mod repository;
 mod resolve;
 mod version;
 
-use layer::InstalledSet;
+use layer::{Base, InstalledSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -604,18 +604,29 @@ impl Debian {
         &mut self,
         observer: &mut dyn DebianObserver,
     ) -> Result<Plan, DebianError> {
-        let Some(base) = self.base_layer.clone() else {
-            return Err(DebianError::config(
-                "resolve_layer requires a base layer set with DebianBuilder::base_layer",
-            ));
-        };
+        let base = self.required_base_layer("resolve_layer")?;
         // Reading the base's set is what refuses a base that is not a
         // configured bootstrap, so it runs whether or not a plan makes the
         // resolution below unnecessary.
-        let assume_installed = layer::read_installed_set(&base, &self.architecture)?;
+        let base = Base::read(&base, &self.architecture)?;
 
         let (config, fetcher) = self.split();
-        Ok(resolution(&config, Some(&assume_installed), fetcher, observer)?.into_plan())
+        Ok(resolution(&config, Some(base.installed()), fetcher, observer)?.into_plan())
+    }
+
+    /// The base layer a layered call stages or resolves over, refusing a
+    /// provisioner that has none: an increment has nothing to layer over
+    /// otherwise.
+    ///
+    /// `call` names the call, so the refusal says which one was made. Cloned
+    /// rather than borrowed: the configuration is borrowed out of the same
+    /// value after it, and the base is one path.
+    fn required_base_layer(&self, call: &str) -> Result<PathBuf, DebianError> {
+        self.base_layer.clone().ok_or_else(|| {
+            DebianError::config(format!(
+                "{call} requires a base layer set with DebianBuilder::base_layer"
+            ))
+        })
     }
 
     /// Stages this provisioner's packages as an increment over the base layer,
@@ -673,27 +684,15 @@ impl Debian {
         upper: &Path,
         observer: &mut dyn DebianObserver,
     ) -> Result<BuildLayer, ProvisionError> {
-        // A base layer is required; the increment has nothing to layer over
-        // otherwise. Cloned rather than borrowed: the configuration is borrowed
-        // out of the same value below, and the base is one path.
-        let Some(base) = self.base_layer.clone() else {
-            return Err(ProvisionError::from(DebianError::config(
-                "stage_layer requires a base layer set with DebianBuilder::base_layer",
-            )));
-        };
-
-        // Preflights before any download, the same fail-early posture the full
-        // bootstrap takes: the increment's configure wave runs the target's
-        // binaries, and a range map must be establishable.
-        arch::preflight_foreign(&arch::host_architecture(), &self.architecture)
+        let base = self
+            .required_base_layer("stage_layer")
             .map_err(ProvisionError::from)?;
-        super::preflight::sandbox_preflight(&self.identity_map, self.id_mapper.as_ref())
-            .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
+        let (config, fetcher) = self.split();
+        preflight(&config)?;
 
         // The base's configured set seeds the resolver, and reading it refuses a
         // base that is not a configured bootstrap.
-        let assume_installed =
-            layer::read_installed_set(&base, &self.architecture).map_err(ProvisionError::from)?;
+        let base = Base::read(&base, config.architecture).map_err(ProvisionError::from)?;
 
         // Create the upper and refuse a host that cannot establish an
         // unprivileged overlay on its filesystem, before any download. The
@@ -702,70 +701,15 @@ impl Debian {
         // orphaning it: there is no handle in an `Err` for the caller to drop.
         // It disposes only of an upper this call created; one that was already
         // there is the caller's.
-        let staging = Staging::begin(upper, self.identity_map.clone(), self.id_mapper.clone())?;
+        let staging = Staging::begin(
+            upper,
+            config.identity_map.clone(),
+            config.id_mapper.cloned(),
+        )?;
         super::preflight::overlay_preflight(upper)
             .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
 
-        // The archives cache: the caller's shared one, or a sibling of the
-        // upper, which goes with this frame however it ends.
-        let archives = PackageCache::beside(upper, self.cache_dir.as_deref(), DEB_CACHE)?;
-
-        // Resolve the increment against the base's installed set, download it,
-        // extract it into the upper, and configure it through the overlay.
-        let (config, fetcher) = self.split();
-        let wanted = resolution(&config, Some(&assume_installed), fetcher, observer)
-            .map_err(ProvisionError::from)?
-            .wanted();
-        // An empty increment — every requested package already in the base, or a
-        // plan that names none — takes every step below over no package, and
-        // launches no dpkg wave (`bootstrap::configure`). The pre-configure overlay
-        // is still the caller's configuration of the build root, the root keeps
-        // the mode a rootfs root has, and what a run does not keep is cleared:
-        // whether the packages asked for were already in the base is no reason
-        // for the root to differ.
-        let installables = acquire_debs(
-            fetcher,
-            config.repositories,
-            &wanted,
-            archives.path(),
-            observer,
-        )?;
-        let private = private_copy(upper, config.cache_dir, &installables)?;
-        let installing = private.as_ref().unwrap_or(&archives).path();
-        let statoverride = extract_packages(
-            upper,
-            Some((&base, Ownership::new(config.identity_map, config.id_mapper))),
-            config.architecture,
-            &installables,
-            installing,
-            observer,
-        )?;
-
-        let env = maintainer_env(config.source_date_epoch);
-        let wave = bootstrap::Configure {
-            archives_host: installing,
-            installables: &installables,
-            statoverride: &statoverride,
-            identity_map: config.identity_map,
-            id_mapper: config.id_mapper,
-            env: &env,
-            source_date_epoch: config.source_date_epoch,
-        };
-        bootstrap::configure(
-            upper,
-            Some(&base),
-            &wave,
-            config.repositories,
-            config.overlay,
-            observer,
-        )
-        .map_err(ProvisionError::from)?;
-
-        // The read-only archives bind left an empty mount point in the upper.
-        // Removed as the empty directory it is: anything else at the name is
-        // not the launch's to take.
-        let _ = std::fs::remove_dir(upper.join(bootstrap::ARCHIVES.trim_start_matches('/')));
-
+        install(upper, Some(&base), &config, fetcher, observer)?;
         Ok(staging.finish())
     }
 }
@@ -1655,7 +1599,8 @@ impl Debian {
         )
         .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
         let (config, fetcher) = self.split();
-        bootstrap_suite(request.staging(), &config, fetcher, observer)
+        preflight(&config)?;
+        install(request.staging(), None, &config, fetcher, observer)
     }
 }
 
@@ -1705,9 +1650,38 @@ impl Observed<'_> {
     }
 }
 
-/// The whole bootstrap, as a free function over borrowed configuration.
-fn bootstrap_suite(
-    staging: &Path,
+/// The checks a call that runs the target's binaries makes before anything is
+/// fetched, the same fail-early posture for a whole root and an increment: the
+/// host must be able to run the target's binaries, and the identity map must
+/// be establishable. An extract-only call runs nothing and makes neither.
+fn preflight(config: &Bootstrap<'_>) -> Result<(), ProvisionError> {
+    if config.extract_only {
+        return Ok(());
+    }
+    arch::preflight_foreign(&arch::host_architecture(), config.architecture)
+        .map_err(ProvisionError::from)?;
+    super::preflight::sandbox_preflight(config.identity_map, config.id_mapper)
+        .map_err(|reason| ProvisionError::from(DebianError::config(reason)))
+}
+
+/// Resolve or take the plan, acquire every package, lay the packages down, and
+/// configure them.
+///
+/// `into` is the tree being written, a whole root for a bootstrap or the
+/// overlay upper for a layered build, and `base` is the configured root beneath
+/// it where there is one. One body serves both, so a layered build differs from
+/// a bootstrap in what it resolves against and where its waves are rooted, and
+/// in nothing else.
+///
+/// An increment with nothing in it, every package asked for already in the
+/// base or a plan that names none, takes every step over no package, and its
+/// configure runs no dpkg wave. The pre-configure overlay is still the
+/// caller's configuration of the build root, the root keeps the mode a rootfs
+/// root has, and what a run does not keep is cleared: whether the packages
+/// asked for were already in the base is no reason for the root to differ.
+fn install(
+    into: &Path,
+    base: Option<&Base>,
     config: &Bootstrap<'_>,
     fetcher: &mut dyn Fetch,
     observer: &mut dyn DebianObserver,
@@ -1728,46 +1702,52 @@ fn bootstrap_suite(
         excludes: _,
         pin: _,
     } = config;
-    // A full bootstrap must be able to run the target's binaries.
-    if !extract_only {
-        arch::preflight_foreign(&arch::host_architecture(), architecture)
-            .map_err(ProvisionError::from)?;
-        super::preflight::sandbox_preflight(identity_map, id_mapper)
-            .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
-    }
-
-    let packages = resolution(config, None, fetcher, observer)
+    let packages = resolution(config, base.map(Base::installed), fetcher, observer)
         .map_err(ProvisionError::from)?
         .wanted();
 
-    // The cache disposes of itself when this frame ends, on the failure paths
-    // below as on the success path, and so does a private copy taken from it.
-    let archives = PackageCache::beside(staging, cache_dir, DEB_CACHE)?;
+    // The cache, the caller's shared one or a sibling of the tree, disposes of
+    // itself when this frame ends, on the failure paths below as on the
+    // success path, and so does a private copy taken from it.
+    let archives = PackageCache::beside(into, cache_dir, DEB_CACHE)?;
     let installables = acquire_debs(fetcher, repositories, &packages, archives.path(), observer)?;
-    let private = private_copy(staging, cache_dir, &installables)?;
+    let private = private_copy(into, cache_dir, &installables)?;
     let installing = private.as_ref().unwrap_or(&archives).path();
-
-    let statoverride = stage_extract(staging, architecture, &installables, installing, observer)?;
-
-    if !extract_only {
-        let env = maintainer_env(source_date_epoch);
-        let wave = bootstrap::Configure {
-            archives_host: installing,
-            installables: &installables,
-            statoverride: &statoverride,
-            identity_map,
-            id_mapper,
-            env: &env,
-            source_date_epoch,
-        };
-        bootstrap::configure(staging, None, &wave, repositories, overlay, observer)
-            .map_err(ProvisionError::from)?;
-        // The read-only bind mount left an empty mount point in the rootfs.
-        // Removed as the empty directory it is: anything else at the name is
-        // not the launch's to take.
-        let _ = std::fs::remove_dir(staging.join(bootstrap::ARCHIVES.trim_start_matches('/')));
+    let statoverride = extract_packages(
+        into,
+        base.map(|base| (base.path(), Ownership::new(identity_map, id_mapper))),
+        architecture,
+        &installables,
+        installing,
+        observer,
+    )?;
+    if extract_only {
+        return Ok(());
     }
 
+    let env = maintainer_env(source_date_epoch);
+    let wave = bootstrap::Configure {
+        archives_host: installing,
+        installables: &installables,
+        statoverride: &statoverride,
+        identity_map,
+        id_mapper,
+        env: &env,
+        source_date_epoch,
+    };
+    bootstrap::configure(
+        into,
+        base.map(Base::path),
+        &wave,
+        repositories,
+        overlay,
+        observer,
+    )
+    .map_err(ProvisionError::from)?;
+    // The read-only archives bind left an empty mount point in the tree.
+    // Removed as the empty directory it is: anything else at the name is not
+    // the launch's to take.
+    let _ = std::fs::remove_dir(into.join(bootstrap::ARCHIVES.trim_start_matches('/')));
     Ok(())
 }
 
@@ -2587,41 +2567,20 @@ impl Wanted {
     }
 }
 
-/// Stage one: lay out the merged-usr farm and every package's files, and
-/// initialize the dpkg database.
-///
-/// Returns the derived [`StatOverride`] — one record per file a package ships
-/// with non-root ownership. The file is not written here: dpkg rejects a
-/// statoverride naming `root` until `base-passwd` has created `/etc/passwd`, so
-/// configuration writes it after the base-passwd wave. An extract-only rootfs,
-/// which never configures, does not carry it.
-fn stage_extract(
-    staging: &Path,
-    architecture: &str,
-    installables: &[Installable],
-    archives_host: &Path,
-    observer: &mut dyn DebianObserver,
-) -> Result<StatOverride, ProvisionError> {
-    let statoverride = extract_packages(
-        staging,
-        None,
-        architecture,
-        installables,
-        archives_host,
-        observer,
-    )?;
-    init_dpkg_database(staging)?;
-    Ok(statoverride)
-}
-
 /// Lays every package's files into `staging`, returning the derived
-/// [`StatOverride`]. A whole root gets the merged-usr farm first.
+/// [`StatOverride`]: one record per file a package ships with non-root
+/// ownership. A whole root gets the merged-usr farm first and an empty dpkg
+/// database last.
 ///
-/// The extraction half of [`stage_extract`], without the dpkg database
-/// initialization. A layered build reuses it to extract an increment into an
-/// overlay upper, where the base's own dpkg database, seen through the overlay,
-/// is left untouched, so no empty database is written over it. `over` is that
-/// base, and the base decides the layout: every entry is placed through it
+/// The statoverride is not written here: dpkg rejects one naming `root` until
+/// `base-passwd` has created `/etc/passwd`, so configuration writes it after
+/// the base-passwd wave. An extract-only rootfs, which never configures, does
+/// not carry it.
+///
+/// An increment is extracted into an overlay upper, where the base's own dpkg
+/// database, seen through the overlay, is left untouched, so no empty database
+/// is written over it. `over` is that base, and the base decides the layout:
+/// every entry is placed through it
 /// ([`Extraction::over`]), so a package shipping a legacy top-level path lands
 /// in `usr` exactly where the base's merged-usr links send it, and no farm is
 /// laid into the upper. A farm there would shadow whatever the base holds at
@@ -2636,7 +2595,8 @@ fn extract_packages(
     archives_host: &Path,
     observer: &mut dyn DebianObserver,
 ) -> Result<StatOverride, ProvisionError> {
-    if over.is_none() {
+    let whole = over.is_none();
+    if whole {
         create_merged_usr(staging, architecture)?;
     }
     let (over, ownership) = over.unzip();
@@ -2723,6 +2683,9 @@ fn extract_packages(
         }));
     }
     extraction.finalize(staging)?;
+    if whole {
+        init_dpkg_database(staging)?;
+    }
     Ok(statoverride)
 }
 

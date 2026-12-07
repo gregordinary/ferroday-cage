@@ -14,7 +14,7 @@
 //! pipeline it reuses.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::DebianError;
 use super::index::{
@@ -200,6 +200,37 @@ impl InstalledSet {
     /// Whether the base supplies nothing at all.
     pub(super) fn is_empty(&self) -> bool {
         self.supplies.is_empty()
+    }
+}
+
+/// A layered build's base: the configured root an increment is staged over,
+/// and what it holds.
+pub(super) struct Base {
+    /// The base's root.
+    path: PathBuf,
+    /// What the base holds, as [`read_installed_set`] reads it.
+    installed: InstalledSet,
+}
+
+impl Base {
+    /// Reads the base at `path`, refusing one that is not a configured
+    /// bootstrap, as [`read_installed_set`] does.
+    pub(super) fn read(path: &Path, architecture: &str) -> Result<Base, DebianError> {
+        Ok(Base {
+            installed: read_installed_set(path, architecture)?,
+            path: path.to_path_buf(),
+        })
+    }
+
+    /// The base's root.
+    pub(super) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// What the base holds, which an increment's resolution treats as
+    /// satisfied.
+    pub(super) fn installed(&self) -> &InstalledSet {
+        &self.installed
     }
 }
 
