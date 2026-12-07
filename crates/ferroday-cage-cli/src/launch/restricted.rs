@@ -5,14 +5,12 @@ use std::process::ExitCode;
 
 use ferroday_cage::{ErrorChain, Restriction, RestrictionBuilder};
 
+use super::Launch;
+use super::pending::Wanted;
 use super::process::apply_process;
-use super::resolved::{Around, print_resolved_inputs};
-use super::start::{
-    RESTRICTION_STREAMS, judge_streams, route_streams, start, supervise, wait_with_deadline,
-};
+use super::start::judge_streams;
 use crate::args::{Joining, KILL_AFTER, Options, compose_seccomp};
-use crate::exit::{Failure, conclude, fail, finish, usage_error};
-use crate::terminal;
+use crate::exit::{fail, usage_error};
 
 /// Builds and runs a restriction — the --restrict mode — mapping the outcome
 /// onto the exit status exactly as the sandbox path does.
@@ -25,63 +23,31 @@ pub(super) fn run_restricted(mut options: Options) -> ExitCode {
         Ok(builder) => builder,
         Err(message) => return usage_error(format_args!("{message}")),
     };
-    if options.print_resolved {
-        let relayed = if options.terminal {
-            None
-        } else {
-            match judge_streams(&builder, &RESTRICTION_STREAMS, false) {
-                Ok(judged) => Some(judged.relayed()),
-                Err(code) => return code,
-            }
-        };
-        let around = Around {
-            terminal: options.terminal,
-            timeout: options.timeout,
-            kill_after,
-            relayed,
-            forwards: &[],
-            stack: None,
-        };
-        return print_resolved_inputs(builder, around.table(), options.json);
-    }
-
-    if options.terminal {
-        // The restriction's terminal comes from the host's own /dev/ptmx, the
-        // one its command sees, so the fallback gets the same interactive
-        // story a cage does.
-        let signals = match terminal::HeldSignals::install() {
-            Ok(signals) => signals,
-            Err(error) => return conclude(Err(error.into())),
-        };
-        let launched = start(builder, |restriction| {
-            restriction.spawn_terminal(&terminal::terminal_for_caller())
-        });
-        let (running, pty) = match launched {
-            Ok(launched) => launched,
-            Err(failure) => return conclude(Err(failure)),
-        };
-        return conclude(
-            supervise(running, |running| {
-                terminal::relay(running, pty, signals, options.timeout, kill_after)
-            })
-            .map_err(Failure::from),
-        );
-    }
-
     // As for a sandbox: each stream is judged, and one that is a file is relayed
-    // rather than handed over.
-    let relayed = judge_streams(&builder, &RESTRICTION_STREAMS, false)
-        .and_then(|judged| route_streams(builder, judged, &RESTRICTION_STREAMS));
-    let (builder, relay) = match relayed {
-        Ok(relayed) => relayed,
-        Err(code) => return code,
+    // rather than handed over. On a terminal, the restriction's comes from the
+    // host's own /dev/ptmx, the one its command sees, so the fallback gets the
+    // same interactive story a cage does.
+    let streams = if options.terminal {
+        None
+    } else {
+        match judge_streams(&builder, false) {
+            Ok(judged) => Some(judged),
+            Err(code) => return code,
+        }
     };
-    let outcome = start(builder, Restriction::spawn).and_then(|running| {
-        Ok(supervise(running, |running| {
-            wait_with_deadline(running, options.timeout, kill_after)
-        })?)
-    });
-    finish(relay, outcome)
+    let launch = Launch {
+        builder,
+        beside: Wanted::default(),
+        stack_settings: None,
+        streams,
+        terminal: options.terminal,
+        timeout: options.timeout,
+        kill_after,
+    };
+    if options.print_resolved {
+        return launch.print_resolved(options.json);
+    }
+    launch.run_unheld()
 }
 
 /// The restriction a `--restrict` launch runs: what the restriction's flags set

@@ -21,7 +21,7 @@ use ferroday_cage::{Cage, CageBuilder, Error, ErrorChain, NetStackBuilder, Netwo
 
 use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp};
 use crate::events::{EndReason, Event};
-use crate::exit::{Diagnostic, Failure, fail, finish, usage_error};
+use crate::exit::{Diagnostic, Failure, fail, usage_error};
 use crate::profile::{Profile, ProfileFormat, load_profile};
 use crate::provisioning::{provision, provisioner};
 use crate::{netstack, output, session, streams};
@@ -29,12 +29,8 @@ use pending::{
     Beside, Wanted, name_the_stacks_nameserver, netstack_builder, report_unclean_stop, run_pending,
 };
 use process::apply_process;
-use resolved::{Around, print_resolved_inputs};
 use restricted::run_restricted;
-use start::{
-    CAGE_STREAMS, judge_streams, route_streams, run_on_a_terminal, start, supervise,
-    wait_with_deadline,
-};
+use start::{Launcher, judge_streams, run_on_a_terminal, run_plainly, start};
 
 /// The tie to `fcage`'s lifetime a launch runs with: the command line's, else
 /// the one a profile `fcage` trusts states, else on.
@@ -121,16 +117,7 @@ pub(crate) fn run(options: Options) -> ExitCode {
         Err(code) => return code,
     };
     if print_resolved {
-        let around = Around {
-            terminal: launch.terminal,
-            timeout: launch.timeout,
-            kill_after: launch.kill_after,
-            relayed: launch.streams.as_ref().map(streams::Judged::relayed),
-            forwards: &launch.beside.forwards,
-            stack: launch.stack_settings.as_ref(),
-        };
-        let added = around.table();
-        return print_resolved_inputs(launch.builder, added, json);
+        return launch.print_resolved(json);
     }
     // A session's socket is placed before anything is provisioned or started,
     // so a path it refuses costs nothing, and the input that ends it is
@@ -212,25 +199,38 @@ impl Serving {
     }
 }
 
-/// A sandbox launch composed and checked, waiting only for its root
-/// filesystem.
-struct Launch {
-    builder: CageBuilder,
+/// A launch composed and checked: a sandbox's, waiting only for its root
+/// filesystem, or a restriction's.
+struct Launch<B> {
+    builder: B,
     /// What starts beside the sandbox: the native network stack, for a
-    /// `--netstack` run, and the `--forward-loopback` listeners.
+    /// `--netstack` run, and the `--forward-loopback` listeners. Nothing, for
+    /// a restriction.
     beside: Wanted,
     /// The settings that stack was built from, which `--print-resolved`
     /// prints.
     stack_settings: Option<NetStackBuilder>,
     /// The standard streams the launch hands over, judged, or `None` where a
-    /// pseudoterminal of the sandbox's own replaces all three.
+    /// pseudoterminal of the launch's own replaces all three.
     streams: Option<streams::Judged>,
     terminal: bool,
     timeout: Option<Duration>,
     kill_after: Duration,
 }
 
-impl Launch {
+impl<B: Launcher> Launch<B> {
+    /// Runs a launch nothing holds at the pending seam: on a pseudoterminal of
+    /// its own where none of `fcage`'s streams is judged, and plainly
+    /// otherwise.
+    fn run_unheld(self) -> ExitCode {
+        match self.streams {
+            None => run_on_a_terminal(self.builder, self.timeout, self.kill_after),
+            Some(judged) => run_plainly(self.builder, judged, self.timeout, self.kill_after),
+        }
+    }
+}
+
+impl Launch<CageBuilder> {
     /// Composes the launch `options` describe, and refuses whatever the launch
     /// would refuse that does not need the root filesystem to exist.
     ///
@@ -239,7 +239,7 @@ impl Launch {
     /// otherwise surface after a bootstrap: the stack's configuration, the
     /// profile, the profile against the flags, the standard streams, and the
     /// command.
-    fn prepare(options: Options) -> Result<Launch, ExitCode> {
+    fn prepare(options: Options) -> Result<Launch<CageBuilder>, ExitCode> {
         let Profile {
             mut builder,
             stack: profile_stack,
@@ -441,7 +441,7 @@ impl Launch {
         {
             None
         } else {
-            Some(judge_streams(&builder, &CAGE_STREAMS, options.terminal)?)
+            Some(judge_streams(&builder, options.terminal)?)
         };
 
         Ok(Launch {
@@ -461,33 +461,25 @@ impl Launch {
         })
     }
 
-    /// Starts the launch's stream relays, builds the sandbox, and runs it.
-    fn run(self) -> ExitCode {
-        let Launch {
-            builder,
-            beside,
-            stack_settings: _,
-            streams,
-            terminal,
-            timeout,
-            kill_after,
-        } = self;
-        let Some(judged) = streams else {
-            return run_on_a_terminal(builder, timeout, kill_after);
-        };
-        let (builder, relay) = match route_streams(builder, judged, &CAGE_STREAMS) {
-            Ok(routed) => routed,
-            Err(code) => return code,
-        };
-        if beside.holds() {
-            return run_pending(builder, beside, terminal, timeout, kill_after, relay);
+    /// Starts the launch's stream relays, builds the sandbox, and runs it:
+    /// held at the pending seam while what runs beside it starts, where
+    /// anything does.
+    fn run(mut self) -> ExitCode {
+        // A launch held at the pending seam takes `fcage`'s streams, on a
+        // terminal of its own or not, so they were judged.
+        if self.beside.holds()
+            && let Some(judged) = self.streams.take()
+        {
+            return run_pending(
+                self.builder,
+                judged,
+                self.beside,
+                self.terminal,
+                self.timeout,
+                self.kill_after,
+            );
         }
-        let outcome = start(builder, Cage::spawn).and_then(|running| {
-            Ok(supervise(running, |running| {
-                wait_with_deadline(running, timeout, kill_after)
-            })?)
-        });
-        finish(relay, outcome)
+        self.run_unheld()
     }
 
     /// Starts the sandbox with no command, attaches what a launch attaches,

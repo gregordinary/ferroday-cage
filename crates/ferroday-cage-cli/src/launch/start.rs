@@ -1,35 +1,58 @@
 //! Starting a launch and waiting it out: the builder either kind of launch
-//! is started through, its standard streams judged and relayed, a sandbox on
-//! a terminal of its own, and the wait under the run's deadline.
+//! is started through, its standard streams judged and relayed, a launch on
+//! a terminal of its own or plainly, and the wait under the run's deadline.
 
 use std::process::ExitCode;
 use std::time::Duration;
 
 use ferroday_cage::relay::Escalation;
 use ferroday_cage::{
-    Cage, CageBuilder, Error, ResolvedCgroup, ResolvedInputs, Restriction, RestrictionBuilder,
-    Running, Stdio,
+    Cage, CageBuilder, Error, Pty, ResolvedCgroup, ResolvedInputs, Restriction, RestrictionBuilder,
+    Running, Stdio, Terminal,
 };
 
 use crate::events::Event;
-use crate::exit::{Ended, Failure, conclude, fail};
+use crate::exit::{Ended, Failure, conclude, fail, finish};
 use crate::{output, seccomp, streams, terminal};
 
-/// A launch builder as [`start`] drives one: [`CageBuilder`] or
-/// [`RestrictionBuilder`], built, and asked what the build records.
-pub(super) trait Launcher {
+/// A launch builder as `fcage` drives one: [`CageBuilder`] or
+/// [`RestrictionBuilder`], built, asked what the build records, and started
+/// plainly or on a terminal, with its three standard-stream settings.
+pub(super) trait Launcher: Sized {
     /// What the builder builds: a [`Cage`] or a [`Restriction`].
     type Built;
+
+    /// The builder's three standard-stream settings.
+    const STREAMS: StreamSettings<Self>;
 
     /// Builds the launch.
     fn build(self) -> Result<Self::Built, Error>;
 
     /// What the build resolved its inputs to.
     fn resolved_inputs(built: &Self::Built) -> ResolvedInputs;
+
+    /// Starts the built launch's command on the streams its builder holds.
+    fn spawn(built: &Self::Built) -> Result<Running<'static>, Error>;
+
+    /// Starts the built launch's command on a pseudoterminal of its own,
+    /// returning the caller's end of it.
+    fn spawn_terminal(
+        built: &Self::Built,
+        terminal: &Terminal,
+    ) -> Result<(Running<'static>, Pty), Error>;
 }
 
 impl Launcher for CageBuilder {
     type Built = Cage;
+
+    const STREAMS: StreamSettings<CageBuilder> = StreamSettings {
+        get: [
+            CageBuilder::get_stdin,
+            CageBuilder::get_stdout,
+            CageBuilder::get_stderr,
+        ],
+        set: [CageBuilder::stdin, CageBuilder::stdout, CageBuilder::stderr],
+    };
 
     fn build(self) -> Result<Cage, Error> {
         CageBuilder::build(self)
@@ -38,10 +61,31 @@ impl Launcher for CageBuilder {
     fn resolved_inputs(built: &Cage) -> ResolvedInputs {
         built.resolved_inputs()
     }
+
+    fn spawn(built: &Cage) -> Result<Running<'static>, Error> {
+        built.spawn()
+    }
+
+    fn spawn_terminal(built: &Cage, terminal: &Terminal) -> Result<(Running<'static>, Pty), Error> {
+        built.spawn_terminal(terminal)
+    }
 }
 
 impl Launcher for RestrictionBuilder {
     type Built = Restriction;
+
+    const STREAMS: StreamSettings<RestrictionBuilder> = StreamSettings {
+        get: [
+            RestrictionBuilder::get_stdin,
+            RestrictionBuilder::get_stdout,
+            RestrictionBuilder::get_stderr,
+        ],
+        set: [
+            RestrictionBuilder::stdin,
+            RestrictionBuilder::stdout,
+            RestrictionBuilder::stderr,
+        ],
+    };
 
     fn build(self) -> Result<Restriction, Error> {
         RestrictionBuilder::build(self)
@@ -49,6 +93,17 @@ impl Launcher for RestrictionBuilder {
 
     fn resolved_inputs(built: &Restriction) -> ResolvedInputs {
         built.resolved_inputs()
+    }
+
+    fn spawn(built: &Restriction) -> Result<Running<'static>, Error> {
+        built.spawn()
+    }
+
+    fn spawn_terminal(
+        built: &Restriction,
+        terminal: &Terminal,
+    ) -> Result<(Running<'static>, Pty), Error> {
+        built.spawn_terminal(terminal)
     }
 }
 
@@ -82,30 +137,6 @@ pub(super) struct StreamSettings<B> {
     set: [fn(B, Stdio) -> B; 3],
 }
 
-/// [`CageBuilder`]'s three standard-stream settings.
-pub(super) const CAGE_STREAMS: StreamSettings<CageBuilder> = StreamSettings {
-    get: [
-        CageBuilder::get_stdin,
-        CageBuilder::get_stdout,
-        CageBuilder::get_stderr,
-    ],
-    set: [CageBuilder::stdin, CageBuilder::stdout, CageBuilder::stderr],
-};
-
-/// [`RestrictionBuilder`]'s three standard-stream settings.
-pub(super) const RESTRICTION_STREAMS: StreamSettings<RestrictionBuilder> = StreamSettings {
-    get: [
-        RestrictionBuilder::get_stdin,
-        RestrictionBuilder::get_stdout,
-        RestrictionBuilder::get_stderr,
-    ],
-    set: [
-        RestrictionBuilder::stdin,
-        RestrictionBuilder::stdout,
-        RestrictionBuilder::stderr,
-    ],
-};
-
 /// Judges `fcage`'s standard streams for a launch, starting nothing.
 ///
 /// A stream the builder leaves inherited is handed over as `fcage` holds it,
@@ -115,15 +146,14 @@ pub(super) const RESTRICTION_STREAMS: StreamSettings<RestrictionBuilder> = Strea
 /// [`FAILED`] before anything is provisioned or launched.
 ///
 /// [`FAILED`]: crate::exit::FAILED
-pub(super) fn judge_streams<B>(
+pub(super) fn judge_streams<B: Launcher>(
     builder: &B,
-    streams: &StreamSettings<B>,
     terminal: bool,
 ) -> Result<streams::Judged, ExitCode> {
     let inherited = if terminal {
         [false; 3]
     } else {
-        streams
+        B::STREAMS
             .get
             .map(|get| matches!(get(builder), Stdio::Inherit))
     };
@@ -135,14 +165,13 @@ pub(super) fn judge_streams<B>(
 /// ends the run with [`FAILED`] before anything is launched.
 ///
 /// [`FAILED`]: crate::exit::FAILED
-pub(super) fn route_streams<B>(
+pub(super) fn route_streams<B: Launcher>(
     builder: B,
     judged: streams::Judged,
-    streams: &StreamSettings<B>,
 ) -> Result<(B, streams::StreamRelay), ExitCode> {
     let mut relay = judged.start().map_err(fail)?;
     let mut builder = builder;
-    for (replacement, set) in relay.take_replacements().into_iter().zip(streams.set) {
+    for (replacement, set) in relay.take_replacements().into_iter().zip(B::STREAMS.set) {
         if let Some(fd) = replacement {
             builder = set(builder, Stdio::from_fd(fd));
         }
@@ -150,15 +179,15 @@ pub(super) fn route_streams<B>(
     Ok((builder, relay))
 }
 
-/// Runs a sandbox on a pseudoterminal of its own and relays the caller's
+/// Runs a launch on a pseudoterminal of its own and relays the caller's
 /// terminal to it.
 ///
 /// The signals the relay reads are blocked first, before anything else the run
 /// may start, so no thread of this process is left able to take one; raw mode is
 /// entered last, inside the relay, so every failure up to that point leaves the
 /// caller's terminal untouched.
-pub(super) fn run_on_a_terminal(
-    builder: CageBuilder,
+pub(super) fn run_on_a_terminal<B: Launcher>(
+    builder: B,
     timeout: Option<Duration>,
     kill_after: Duration,
 ) -> ExitCode {
@@ -166,8 +195,8 @@ pub(super) fn run_on_a_terminal(
         Ok(signals) => signals,
         Err(error) => return conclude(Err(error.into())),
     };
-    let launched = start(builder, |cage| {
-        cage.spawn_terminal(&terminal::terminal_for_caller())
+    let launched = start(builder, |built| {
+        B::spawn_terminal(built, &terminal::terminal_for_caller())
     });
     let (running, pty) = match launched {
         Ok(launched) => launched,
@@ -179,6 +208,27 @@ pub(super) fn run_on_a_terminal(
         })
         .map_err(Failure::from),
     )
+}
+
+/// Runs a launch on the standard streams `judged` says it takes: starts the
+/// relays the judgement calls for, starts the launch with each relayed stream
+/// routed through its relay, and waits it out under the run's deadline.
+pub(super) fn run_plainly<B: Launcher>(
+    builder: B,
+    judged: streams::Judged,
+    timeout: Option<Duration>,
+    kill_after: Duration,
+) -> ExitCode {
+    let (builder, relay) = match route_streams(builder, judged) {
+        Ok(routed) => routed,
+        Err(code) => return code,
+    };
+    let outcome = start(builder, B::spawn).and_then(|running| {
+        Ok(supervise(running, |running| {
+            wait_with_deadline(running, timeout, kill_after)
+        })?)
+    });
+    finish(relay, outcome)
 }
 
 /// Says on standard error that the cgroup limits are not applied, where the

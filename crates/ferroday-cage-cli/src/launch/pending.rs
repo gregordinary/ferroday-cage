@@ -12,7 +12,7 @@ use ferroday_cage::{
     Running,
 };
 
-use super::start::{start, supervise, wait_with_deadline};
+use super::start::{route_streams, start, supervise, wait_with_deadline};
 use crate::args::Options;
 use crate::events::Event;
 use crate::exit::{Failure, finish, settle, settled_code};
@@ -69,17 +69,22 @@ pub(super) fn netstack_builder(options: &Options, base: NetStackBuilder) -> NetS
     stack
 }
 
-/// Builds and runs a sandbox held at the pending seam: build, hold the command,
-/// start what `wanted` asks for beside it, then release it, so the network and
-/// the listeners are up before the command's first instruction.
+/// Builds and runs a sandbox held at the pending seam, on the standard streams
+/// `judged` says it takes: build, hold the command, start what `wanted` asks
+/// for beside it, then release it, so the network and the listeners are up
+/// before the command's first instruction.
 pub(super) fn run_pending(
     builder: CageBuilder,
+    judged: streams::Judged,
     wanted: Wanted,
     terminal: bool,
     timeout: Option<Duration>,
     kill_after: Duration,
-    relay: streams::StreamRelay,
 ) -> ExitCode {
+    let (builder, relay) = match route_streams(builder, judged) {
+        Ok(routed) => routed,
+        Err(code) => return code,
+    };
     // Blocked before the stack's own thread and the forwards' exist, so those
     // threads inherit the mask and no process-directed signal can be delivered
     // behind the relay's back. Nothing is allocated for a run without a
