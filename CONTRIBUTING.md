@@ -419,6 +419,17 @@ therefore replaces the crate page with that line's metadata.
   request type. See the [stability
   chapter](https://gregordinary.github.io/ferroday-cage/stability.html) for the
   promises this keeps and how they are enforced.
+- **A module with children is a file beside their directory.** `foo.rs` is the
+  module and `foo/` holds its children, Rust's default form since the 2018
+  edition, so a file that gains a child, such as a `tests.rs`, keeps its name.
+  `tests/common/mod.rs` and `examples/common/mod.rs` keep the older form,
+  because Cargo would take `tests/common.rs` and `examples/common.rs` as a test
+  and an example of their own. `mechanism`, `netstack`, `provision` and its
+  three layers are still `mod.rs` files.
+- **Visibility is the narrowest that compiles.** An item a sibling module needs
+  is `pub(super)` before it is `pub(crate)`, and `pub(crate)` before `pub`. A
+  visibility states who may depend on an item, so one wider than its uses claims
+  a dependency nothing has.
 - **One name for one thing.** A concept the workspace already has an answer for
   is reached through that answer rather than answered again. The table under
   [The shared vocabulary](#the-shared-vocabulary) is the list of them. Where a
