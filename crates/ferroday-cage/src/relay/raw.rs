@@ -623,7 +623,8 @@ mod tests {
     fn raw_mode_on_something_that_is_not_a_terminal_is_refused() {
         // A caller that asks for raw mode on a pipe has asked for something the
         // descriptor cannot do, and hears so rather than being quietly ignored.
-        let (reader, _writer) = rustix::pipe::pipe().expect("a pipe");
+        let (reader, _writer) =
+            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe");
         let refused = RawMode::enter(reader.as_fd());
         assert!(
             matches!(refused, Err(RelayError::Io { .. })),

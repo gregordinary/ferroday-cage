@@ -1911,12 +1911,14 @@ mod tests {
         stream.extend_from_slice(frames);
         stream.push(FRAME_LEAVE);
         stream.push(FRAME_END);
-        let (read, write) = rustix::pipe::pipe().expect("a pipe is creatable");
+        let (read, write) =
+            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe is creatable");
         rustix::io::write(&write, &stream).expect("the frames fit the pipe");
         drop(write);
         // The frames above are already the ones a child streams on hearing the
         // replies, which are kept to be read back.
-        let (replies_read, replies) = rustix::pipe::pipe().expect("a pipe is creatable");
+        let (replies_read, replies) =
+            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe is creatable");
         let outcome = drive(
             std::os::fd::AsFd::as_fd(&read),
             std::os::fd::AsFd::as_fd(&replies),

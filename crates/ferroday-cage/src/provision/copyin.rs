@@ -1372,7 +1372,8 @@ mod tests {
     /// The sizes stay well under a pipe's capacity, so nothing has to drain the
     /// read end.
     fn stream_at(path: &Path, size: u64) -> Result<(), ProvisionError> {
-        let (read, write) = rustix::pipe::pipe().expect("a pipe is creatable");
+        let (read, write) =
+            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe is creatable");
         // Opened as the walk opens one: the descriptor is what the data comes
         // from, so the file streamed is the file that was typed.
         let file = std::fs::File::open(path).expect("the fixture opens");

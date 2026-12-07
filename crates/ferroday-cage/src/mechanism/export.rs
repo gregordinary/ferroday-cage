@@ -958,7 +958,7 @@ mod tests {
         .unwrap();
         let visited = |name: &CStr, replies: &[u8]| {
             let stream = stream_into(&dir);
-            let (read, write) = rustix::pipe::pipe().unwrap();
+            let (read, write) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
             frame::write_full(write.as_fd(), replies).unwrap();
             let walker = Walker::new(stream.as_fd(), read.as_fd(), true);
             let (mut names, mut order) = (vec![0u8; 4096], vec![0u32; 16]);
@@ -1011,7 +1011,7 @@ mod tests {
                 Mode::empty(),
             )
             .unwrap();
-            let (replies, _) = rustix::pipe::pipe().unwrap();
+            let (replies, _) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
             Walker::new(stream.as_fd(), replies.as_fd(), false)
                 .stream_data(file.as_fd(), declared)
                 .expect("the data streams");
@@ -1039,7 +1039,7 @@ mod tests {
         )
         .unwrap();
         let stream = stream_into(&dir);
-        let (replies, _) = rustix::pipe::pipe().unwrap();
+        let (replies, _) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
         let walker = Walker::new(stream.as_fd(), replies.as_fd(), false);
 
         let (mut names, mut order) = (vec![0u8; 4096], vec![0u32; 4]);
@@ -1106,7 +1106,7 @@ mod tests {
         )
         .unwrap();
         let stream = stream_into(&dir);
-        let (replies, _) = rustix::pipe::pipe().unwrap();
+        let (replies, _) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
         let visit = |name: &CStr, order: usize| {
             let walker = Walker::new(stream.as_fd(), replies.as_fd(), false);
             let (mut names, mut order) = (vec![0u8; 4096], vec![0u32; order]);

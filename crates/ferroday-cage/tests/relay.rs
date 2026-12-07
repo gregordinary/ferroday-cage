@@ -155,7 +155,8 @@ fn relayed(
     // one types at the terminal it also reads.
     let (pipe_reader, pipe_writer) = match wiring {
         Wiring::PipeInput => {
-            let (reader, writer) = rustix::pipe::pipe().expect("a pipe is available");
+            let (reader, writer) = rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
+                .expect("a pipe is available");
             (Some(reader), Some(writer))
         }
         Wiring::Terminal { .. } => (None, None),

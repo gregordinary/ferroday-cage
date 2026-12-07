@@ -803,6 +803,8 @@ mod fixture {
 
     /// A descriptor to pass: one end of a pipe.
     pub(super) fn descriptor() -> OwnedFd {
-        rustix::pipe::pipe().expect("a pipe").0
+        rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
+            .expect("a pipe")
+            .0
     }
 }

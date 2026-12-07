@@ -1876,7 +1876,8 @@ mod tests {
 
     /// Runs `frames` through the consuming walk against `dir`.
     fn consume_frames_in(dir: &std::path::Path, frames: &[u8]) -> Result<(), (CopyStep, Errno)> {
-        let (read, write) = rustix::pipe::pipe().expect("a pipe");
+        let (read, write) =
+            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe");
         rustix::io::write(&write, frames).expect("the frames fit the pipe buffer");
         drop(write);
         let root = fs::open(
@@ -1899,7 +1900,8 @@ mod tests {
         frames.extend_from_slice(&LEAVE);
         frames.push(COPY_END);
 
-        let (read, write) = rustix::pipe::pipe().expect("a pipe");
+        let (read, write) =
+            rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe");
         rustix::io::write(&write, &frames).expect("the frames fit the pipe buffer");
         drop(write);
         let root = fs::open(

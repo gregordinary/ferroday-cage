@@ -5027,7 +5027,8 @@ mod tests {
                 drop(removing);
             })
         };
-        let (read, write) = rustix::pipe::pipe().expect("the report pipe opens");
+        let (read, write) =
+            rustix::pipe::pipe_with(PipeFlags::CLOEXEC).expect("the report pipe opens");
 
         hold_file_target(root.as_fd(), c"target", 7, write.as_fd()).expect("the target is held");
         drop(write);
