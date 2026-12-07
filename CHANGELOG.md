@@ -1199,6 +1199,9 @@ consumer upgrading can skip it.
   `128.0.0.0/1` with no gateway, an allow name rule admitted no IPv4 address,
   each half being taken for a network of the host's own. A route wider than a
   `/8` counts for none, and neither does one that refuses what it matches.
+- A connection a sandbox makes again from the same port, right after it reset
+  the one before, is carried rather than reset, and a place such a reset freed is
+  free at once, where the stack read both from its tap together.
 
 ### Internal
 

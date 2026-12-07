@@ -655,11 +655,12 @@ impl Engine {
     /// [`settle_before_listening`]: Self::settle_before_listening
     fn admit_tcp(&mut self, src: IpEndpoint, dst: IpEndpoint) {
         // A retransmitted attempt already has its flow; the interface
-        // routes it to the existing socket.
+        // routes it to the existing socket. A flow that ended earlier in this
+        // batch is no longer one, and is here until the batch's end reaps it.
         if self
             .flows
             .iter()
-            .any(|flow| flow.guest == src && flow.destination == dst)
+            .any(|flow| !flow.dead && flow.guest == src && flow.destination == dst)
         {
             return;
         }
@@ -783,11 +784,12 @@ impl Engine {
     }
 
     /// How many flows of one kind are held: those through the published ports,
-    /// or those the guest opened.
+    /// or those the guest opened. A flow that has ended and waits to be reaped
+    /// is not among them.
     fn held(&self, published: bool) -> usize {
         self.flows
             .iter()
-            .filter(|flow| flow.published == published)
+            .filter(|flow| !flow.dead && flow.published == published)
             .count()
     }
 

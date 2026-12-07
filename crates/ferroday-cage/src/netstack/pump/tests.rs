@@ -2061,15 +2061,7 @@ fn a_connection_attempt_is_served_by_the_flow_opened_for_it() {
     // same destination arrives in the same batch as the reset.
     guest_sends(&mut engine, &syn_from(30_000, destination));
     assert!(sent_to_guest(&guest).iter().any(|segment| segment.syn));
-    let reset = tcp_v4(
-        (GUEST, 30_000),
-        (GATEWAY, port),
-        TcpControl::Rst,
-        GUEST_ISN + 1,
-        None,
-        &[],
-    );
-    queue(&mut engine, &reset);
+    queue(&mut engine, &reset_from(30_000, port));
     queue(&mut engine, &syn_from(30_001, destination));
     engine.poll_interface();
 
@@ -2093,6 +2085,78 @@ fn a_connection_attempt_is_served_by_the_flow_opened_for_it() {
     );
     engine.reap(std::time::Instant::now());
     assert_eq!(engine.flows.len(), 1);
+}
+
+/// The reset a guest's kernel sends for the attempt it made from `guest_port`
+/// to the gateway's `port`, once the stack has answered it.
+fn reset_from(guest_port: u16, port: u16) -> Vec<u8> {
+    tcp_v4(
+        (GUEST, guest_port),
+        (GATEWAY, port),
+        TcpControl::Rst,
+        GUEST_ISN + 1,
+        None,
+        &[],
+    )
+}
+
+#[test]
+fn an_attempt_repeated_in_the_batch_its_first_was_reset_in_gets_a_flow_of_its_own() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, guest) = tap_pair();
+    let (mut engine, reports) = reporting_engine(tap, mapping(port), Vec::new());
+    guest_sends(&mut engine, &resolve_gateway());
+    let destination = to(GATEWAY, port);
+    guest_sends(&mut engine, &syn_from(30_000, destination));
+    assert!(sent_to_guest(&guest).iter().any(|segment| segment.syn));
+
+    // One batch: the reset, another port's attempt, which has the stack
+    // process the reset and end the first flow, and the first port's again.
+    queue(&mut engine, &reset_from(30_000, port));
+    queue(&mut engine, &syn_from(30_001, destination));
+    queue(&mut engine, &syn_from(30_000, destination));
+    engine.poll_interface();
+    engine.reap(std::time::Instant::now());
+    let live: Vec<IpEndpoint> = engine.flows.iter().map(|flow| flow.guest).collect();
+    assert_eq!(live.len(), 2, "{live:?}");
+    assert!(live.contains(&from_guest(30_000)) && live.contains(&from_guest(30_001)));
+    let sent = sent_to_guest(&guest);
+    assert!(
+        sent.iter().all(|segment| !segment.rst),
+        "an attempt was reset: {sent:?}"
+    );
+    assert_eq!(reported(&reports).len(), 3, "each attempt is reported");
+}
+
+#[test]
+fn a_flow_reset_earlier_in_a_batch_is_not_counted_against_the_budget() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, guest) = tap_pair();
+    let (mut engine, reports) = reporting_engine(tap, mapping(port), Vec::new());
+    guest_sends(&mut engine, &resolve_gateway());
+    let destination = to(GATEWAY, port);
+    let first = 20_000;
+    for guest_port in (first..).take(tcp::MAX_FLOWS - 1) {
+        guest_sends(&mut engine, &syn_from(guest_port, destination));
+        let _ = sent_to_guest(&guest);
+    }
+    let _ = reported(&reports);
+
+    // One batch: a reset, an attempt that takes the last place and has the
+    // stack process the reset, and an attempt that takes the place it frees.
+    queue(&mut engine, &reset_from(first, port));
+    queue(&mut engine, &syn_from(30_000, destination));
+    queue(&mut engine, &syn_from(30_001, destination));
+    engine.poll_interface();
+    let refused: Vec<_> = reported(&reports)
+        .into_iter()
+        .filter(NetStackReport::is_refusal)
+        .collect();
+    assert_eq!(refused, [], "a place was free");
+    engine.reap(std::time::Instant::now());
+    assert_eq!(engine.flows.len(), tcp::MAX_FLOWS);
 }
 
 #[test]
