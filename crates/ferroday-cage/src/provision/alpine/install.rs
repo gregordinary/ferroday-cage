@@ -3,7 +3,7 @@
 //! share: it resolves or reads the plan, acquires its packages, lays them down
 //! in the order apk installs them, and configures them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use ferrata::record::Record;
@@ -91,44 +91,12 @@ pub(super) fn install(
     };
     observer.progress(AlpineEvent::Resolved { plan: &plan });
 
-    // The state the finished root carries. The base's own is carried forward
-    // rather than replaced: these files shadow the base's copies through the
-    // overlay, so each has to describe the merged root.
-    //
     // An increment with nothing in it takes every step below over no package.
     // It downloads nothing and runs nothing, and what a caller reads back from
     // the merged view — the state, the pre-configure overlay, the mode of the
     // root itself — does not depend on whether the base happened to carry
     // everything that was asked for.
-    //
-    // A plan names every package rather than the seeds a resolution closed over,
-    // and `plan()` forbids `include()` — so the configured world is empty and
-    // the plan's own names are what the root wants. Written as world, they pin
-    // the closure for a later `apk`: an empty file says nothing is wanted, which
-    // is what `apk fix` acts on.
-    let wanted: Vec<Vec<u8>> = match &alpine.plan {
-        Some(plan) => plan
-            .packages
-            .iter()
-            .map(|p| p.name.clone().into_bytes())
-            .collect(),
-        None => alpine
-            .world
-            .iter()
-            .map(|name| name.clone().into_bytes())
-            .collect(),
-    };
-    // Sorted as `apk` writes it, so the merged root's file is one list rather
-    // than the base's followed by the increment's.
-    let mut world = joined(base.map_or(&[], Base::world), wanted);
-    world.sort();
-    let sources = joined(
-        base.map_or(&[], Base::repositories),
-        alpine
-            .repositories
-            .iter()
-            .flat_map(crate::provision::alpine::Repository::sources),
-    );
+    let (world, sources) = recorded(alpine, base);
     let beneath = base
         .map(|base| {
             Rooted::open(base.path()).map_err(AlpineError::at("opening the base", base.path()))
@@ -224,6 +192,44 @@ pub(super) fn install(
     .map_err(ProvisionError::from)
 }
 
+/// The world and the repository lines the finished root records: a base's own,
+/// where there is one, with this run's added to them.
+fn recorded(alpine: &Alpine, base: Option<&Base>) -> (Vec<Vec<u8>>, Vec<String>) {
+    // The state the finished root carries. The base's own is carried forward
+    // rather than replaced: these files shadow the base's copies through the
+    // overlay, so each has to describe the merged root.
+    //
+    // A plan names every package rather than the seeds a resolution closed over,
+    // and `plan()` forbids `include()` — so the configured world is empty and
+    // the plan's own names are what the root wants. Written as world, they pin
+    // the closure for a later `apk`: an empty file says nothing is wanted, which
+    // is what `apk fix` acts on.
+    let wanted: Vec<Vec<u8>> = match &alpine.plan {
+        Some(plan) => plan
+            .packages
+            .iter()
+            .map(|p| p.name.clone().into_bytes())
+            .collect(),
+        None => alpine
+            .world
+            .iter()
+            .map(|name| name.clone().into_bytes())
+            .collect(),
+    };
+    // Sorted as `apk` writes it, so the merged root's file is one list rather
+    // than the base's followed by the increment's.
+    let mut world = joined(base.map_or(&[], Base::world), wanted);
+    world.sort();
+    let sources = joined(
+        base.map_or(&[], Base::repositories),
+        alpine
+            .repositories
+            .iter()
+            .flat_map(crate::provision::alpine::Repository::sources),
+    );
+    (world, sources)
+}
+
 /// Refuses an increment that names a package the base already carries.
 ///
 /// The resolver reports this as the upgrade it is, with the dependency that
@@ -231,12 +237,15 @@ pub(super) fn install(
 /// base at all, so the check is made against the plan rather than only inside
 /// the resolution.
 pub(super) fn refuse_carried(plan: &Plan, base: &Base) -> Result<(), AlpineError> {
-    let carried: Vec<&ferrata::Name> = base.records().map(Record::name).collect();
+    let carried: HashSet<&[u8]> = base
+        .records()
+        .map(|record| record.name().as_bytes())
+        .collect();
     let doubled: Vec<&str> = plan
         .packages
         .iter()
         .map(|package| package.name.as_str())
-        .filter(|name| carried.iter().any(|carried| carried == name))
+        .filter(|name| carried.contains(name.as_bytes()))
         .collect();
     if doubled.is_empty() {
         return Ok(());
