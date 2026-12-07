@@ -1153,7 +1153,9 @@ mod tests {
                 inbound: Vec::new(),
             };
             rustix::net::send(&upstream, sent, SendFlags::empty()).unwrap();
-            drop(upstream);
+            // The shutdown ends the stream, not the close: a process another
+            // test forks meanwhile holds a copy of the descriptor.
+            rustix::net::shutdown(&upstream, rustix::net::Shutdown::Write).unwrap();
             let mut scratch = vec![0; MAX_MESSAGE];
             assert!(
                 matches!(
