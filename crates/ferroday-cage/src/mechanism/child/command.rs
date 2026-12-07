@@ -449,6 +449,8 @@ fn wire_stdio(context: &Context<'_>, terminal: Option<BorrowedFd<'_>>) -> Result
 /// already gave the command that identity. There is no uid 0 inside for it to
 /// return to, and the flag keeps a file capability from granting it anything
 /// across `execve` either.
+///
+/// `LaunchPlan::sets_no_new_privileges` states every place a launch sets it.
 fn switch_identity(context: &Context<'_>) -> Result<(), (SetupStep, Errno)> {
     if context.plan.run_as.is_none() && context.plan.present_as.is_none() {
         return Ok(());

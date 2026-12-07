@@ -58,7 +58,8 @@ use crate::error::SetupStep;
 type Failure = (SetupStep, Errno, u32);
 
 /// Applies the hardening that precedes the identity switch: securebits,
-/// no-new-privileges, and Landlock.
+/// no-new-privileges, and Landlock. `LaunchPlan::sets_no_new_privileges`
+/// states every place a launch sets the flag.
 pub(super) fn apply_pre_switch(plan: &HardeningPlan) -> Result<(), Failure> {
     if plan.is_empty() {
         return Ok(());

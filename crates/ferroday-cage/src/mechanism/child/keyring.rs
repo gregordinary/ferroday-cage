@@ -93,7 +93,8 @@ pub(super) fn replace_session_keyring(plan: &LaunchPlan) -> Result<(), Errno> {
 /// run-as identity, or a presented identity sets it later. A restriction
 /// creates no namespace, and always runs under no-new-privileges, which its
 /// hardening sets before the exec; setting it earlier, before an install,
-/// changes nothing the command sees.
+/// changes nothing the command sees. `LaunchPlan::sets_no_new_privileges`
+/// states every place a launch sets it.
 pub(super) fn admit_filter_install(plan: &LaunchPlan) -> Result<(), Errno> {
     match plan.confinement {
         crate::mechanism::Confinement::Container => Ok(()),

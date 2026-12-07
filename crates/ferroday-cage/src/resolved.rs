@@ -1076,25 +1076,14 @@ fn project_identity(plan: &LaunchPlan) -> ResolvedIdentity {
     }
 }
 
-/// Whether the command runs with the no-new-privileges flag set.
-///
-/// The launch sets it in three places, and two of them decide this: the
-/// identity switch sets it whenever a run-as or a presented identity is
-/// configured, and the hardening layer whenever its plan holds any control.
-/// The third sets it for a restriction before any filter installs, which adds
-/// no case: a restriction's plan always holds a control, since it drops every
-/// capability.
-///
-/// The command also inherits the flag from the thread that launches it, so a
-/// caller already under it runs every command under it. The record reads the
-/// calling thread's flag when it is made, as it reads the host name: it
-/// describes a launch from that thread, which a flag set later would change.
+/// Whether the command runs with the no-new-privileges flag set: where the
+/// launch sets it, which the plan answers, or where the command inherits it
+/// from the thread that launches it, so a caller already under it runs every
+/// command under it. The record reads the calling thread's flag when it is
+/// made, as it reads the host name: it describes a launch from that thread,
+/// which a flag set later would change.
 fn no_new_privileges(plan: &LaunchPlan) -> bool {
-    #[cfg(feature = "hardening")]
-    let hardened = !plan.hardening.is_empty();
-    #[cfg(not(feature = "hardening"))]
-    let hardened = false;
-    plan.run_as.is_some() || plan.present_as.is_some() || hardened || crate::idmap::no_new_privs()
+    plan.sets_no_new_privileges() || crate::idmap::no_new_privs()
 }
 
 /// Projects one frozen resource limit.

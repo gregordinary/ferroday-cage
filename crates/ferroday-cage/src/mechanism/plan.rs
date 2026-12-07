@@ -571,6 +571,30 @@ impl LaunchPlan {
     pub(crate) fn own_process_group(&self, terminal: bool) -> bool {
         self.pid_namespace && !self.own_session && !terminal
     }
+
+    /// Whether a launch of this plan sets the no-new-privileges flag on its
+    /// command.
+    ///
+    /// Three places set it after the fork, each where the kernel requires it:
+    /// the identity switch, for a run-as or a presented identity
+    /// (`child::command::switch_identity`); the hardening layer, wherever the
+    /// plan holds a control (`harden::apply_pre_switch`); and, for a
+    /// restriction, the step before any filter installs
+    /// (`child::keyring::admit_filter_install`). This states the three
+    /// together, for a resolved-inputs record to read. A restriction is stated
+    /// for itself, though its plan always holds a control, the capability
+    /// drop: what the launch does is not left to rest on that.
+    ///
+    /// A command also inherits the flag from the thread that launches it,
+    /// which is no part of the plan.
+    pub(crate) fn sets_no_new_privileges(&self) -> bool {
+        #[cfg(feature = "hardening")]
+        let hardened =
+            matches!(self.confinement, Confinement::Restriction) || !self.hardening.is_empty();
+        #[cfg(not(feature = "hardening"))]
+        let hardened = false;
+        self.run_as.is_some() || self.present_as.is_some() || hardened
+    }
 }
 
 /// The running sandbox a further command's launch joins.
