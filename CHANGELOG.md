@@ -1257,6 +1257,9 @@ consumer upgrading can skip it.
   sending sent is held for a side that does not read it for 100 seconds, and
   the connection is then reset. An idle connection whose two sides live is held,
   half-closed or not.
+- `fcage --serve` with a profile that sets `pid-namespace = false` is a usage
+  error, exit 2, before the socket is bound or anything is provisioned, as
+  `--share-pid` is. It exited 125 once both were done.
 
 ### Internal
 

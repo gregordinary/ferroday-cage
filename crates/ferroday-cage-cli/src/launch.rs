@@ -308,6 +308,18 @@ impl Launch {
             }
         }
 
+        // The same of `--share-pid` beside `--serve`: a profile can share the
+        // PID namespace, and the parse saw only the flag.
+        if options.serve.is_some()
+            && options.pid_namespace.is_none()
+            && !builder.get_pid_namespace()
+        {
+            return Err(usage_error(format_args!(
+                "--serve cannot be used with a profile that sets pid-namespace = false: a \
+                 session's sandbox is held by an init of its own"
+            )));
+        }
+
         // The seccomp flags against the profile's own policy, which is known
         // only now. A conflict between the two is the usage error it is.
         let seccomp = compose_seccomp(

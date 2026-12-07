@@ -1123,6 +1123,48 @@ fn an_unsafe_directory_and_an_existing_path_are_refused() {
     assert!(socket.is_file(), "what held the path is left as it was");
 }
 
+#[test]
+fn a_profile_that_shares_the_pid_namespace_is_a_usage_error_before_the_socket_is_bound() {
+    let directory = socket_directory("fcage-session-shared-pid");
+    let profile = directory.join("profile.toml");
+    std::fs::write(&profile, "host-rootfs = true\npid-namespace = false\n")
+        .expect("the profile is written");
+    let socket = directory.join("s.sock");
+    let output = common::run_bounded(
+        Command::new(FCAGE)
+            .arg("--serve")
+            .arg(&socket)
+            .arg("--profile")
+            .arg(&profile)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("pid-namespace = false"), "{stderr}");
+    assert!(!stderr.contains("serving"), "{stderr}");
+
+    // The flag that takes the profile's setting back lets the session serve.
+    let profile = profile.to_str().expect("a UTF-8 scratch path");
+    if let Some(server) = Server::start_with(
+        "fcage-session-own-pid",
+        &["--profile", profile, "--pid-ns"],
+        |args| {
+            let args: Vec<&str> = args
+                .iter()
+                .copied()
+                .filter(|arg| *arg != "--host-rootfs")
+                .collect();
+            spawn(&args)
+        },
+    ) {
+        let (_, hello) = server.connect().call(&json!({"id": 1, "method": "hello"}));
+        assert_eq!(hello["result"]["protocol"], 1, "{hello}");
+    }
+}
+
 /// Set inside the sandbox to make [`probe_session_peer`] connect rather than
 /// return: the socket's path there.
 const PROBE: &str = "FCAGE_TEST_SESSION_PEER";
