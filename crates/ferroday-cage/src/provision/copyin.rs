@@ -21,20 +21,18 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, OsString};
-use std::fmt;
-use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::{fmt, io};
 
 use rustix::fs::{self, AtFlags, OFlags};
 
-use super::containment;
+use super::error::ProvisionError;
 use super::identity::{Ownership, compose_child_map};
 use super::xattr::{self, Holder, Named, Restated};
-use super::{Delegate, ProvisionError};
-use crate::IdentityMap;
+use super::{Delegate, containment};
 use crate::failure::ErrorChain;
 use crate::idmap::{IdMapper, IdRange};
 use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
@@ -43,7 +41,7 @@ use crate::mechanism::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_OWN, COPY_SYMLINK,
     ChildMap, CopyFailure, start_copy_in,
 };
-use crate::path;
+use crate::{IdentityMap, path};
 
 /// Copies a host directory tree into a rootfs, with each entry created under
 /// the identity map the rootfs is owned through.

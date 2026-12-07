@@ -68,24 +68,22 @@ pub use pin::{UnheldPin, UnheldReason};
 pub use plan::{Plan, PlannedPackage, ResolvedIndex};
 pub use repository::{Repository, RepositoryBuilder};
 
-use super::binfmt;
-use super::cache;
+use super::{binfmt, cache};
 
 use super::digest::{self, Algorithm, Digest};
 use super::extract::{Cancelled, Extraction, Placement};
 use super::identity::Ownership;
 // `super::layer` is the shared one; this module has a `layer` of its own, which
 // reads a provisioned base rather than describing how a cage is rooted on it.
+use super::error::ProvisionError;
 use super::layer::{Rooting, Staging};
 use super::layer_error::layer_error;
 use super::observe::layer_observer;
 use super::rooted::{AncestorLink, Merged, Rooted, merged_lookup};
-use super::settings;
 use super::tar::TarReader;
 use super::{
     Available, BuildLayer, Delegate, Fetch, FetchError, Fetched, HttpFetch, PackageCache,
-    ProvisionError, ProvisionRequest, Provisioner, Stream, compose_mirrors, fetch_first,
-    mirror_url,
+    ProvisionRequest, Provisioner, Stream, compose_mirrors, fetch_first, mirror_url, settings,
 };
 use crate::{IdMapper, IdentityMap};
 use bootstrap::{Declared, Laid, ScriptSubject};

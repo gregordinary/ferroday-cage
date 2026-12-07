@@ -652,7 +652,7 @@ tests = 2
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
-code = 36
+code = 35
 tests = 5
 
 [[gate]]
@@ -666,6 +666,10 @@ code = 3
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/copyin.rs"
+code = 1
+
+[[gate]]
+path = "crates/ferroday-cage/src/provision/error.rs"
 code = 1
 
 [[gate]]

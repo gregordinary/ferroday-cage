@@ -7,9 +7,10 @@ use std::io::{BufReader, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
+use super::error::ProvisionError;
 use super::extract::{Placement, extract_archive};
 use super::tar::{self, TarReader};
-use super::{ProvisionError, ProvisionEvent, ProvisionRequest, Provisioner, compress};
+use super::{ProvisionEvent, ProvisionRequest, Provisioner, compress};
 use ferrotape::Level;
 
 /// How often the byte counter reports progress: once per mebibyte consumed.

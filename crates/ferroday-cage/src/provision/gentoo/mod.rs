@@ -83,12 +83,11 @@ mod vdb;
 mod version;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::fs::File;
-use std::io;
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{fmt, io};
 
 pub use super::openpgp::Expiry;
 pub use index::Catalogue;
@@ -97,18 +96,17 @@ pub use plan::{Plan, PlannedPackage};
 
 use pointer::Pointer;
 
-use super::cache;
-use super::compress;
 use super::coordinate::{self, Nesting};
 use super::digest::{self, Digest};
+use super::error::ProvisionError;
 use super::layer::{BuildLayer, Staging};
 use super::layer_error::layer_error;
 use super::observe::layer_observer;
 use super::openpgp::{Keyring, OpenPgpError};
 use super::rooted::Rooted;
 use super::{
-    Delegate, Failover, Fetch, FetchError, Fetched, HttpFetch, PackageCache, ProvisionError,
-    ProvisionRequest, Provisioner, Tarball, compose_mirrors, fetch_first, mirror_url, no_mirror,
+    Delegate, Failover, Fetch, FetchError, Fetched, HttpFetch, PackageCache, ProvisionRequest,
+    Provisioner, Tarball, cache, compose_mirrors, compress, fetch_first, mirror_url, no_mirror,
     walk_mirrors,
 };
 use crate::IdentityMap;

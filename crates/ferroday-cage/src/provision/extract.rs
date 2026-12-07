@@ -49,15 +49,13 @@ use std::rc::Rc;
 use file_acl::Acl;
 use file_acl::text::{self, Prefer};
 use file_acl::xattr::MAX_ENTRIES;
-use rustix::fs::Timespec;
 use rustix::fs::{
-    AtFlags, FileType, Mode, OFlags, ResolveFlags, Timestamps, UTIME_OMIT, XattrFlags,
+    AtFlags, FileType, Mode, OFlags, ResolveFlags, Timespec, Timestamps, UTIME_OMIT, XattrFlags,
 };
 use rustix::io::Errno;
 
 use crate::path::{self, LeadingSlash, Refused};
 
-use super::ProvisionError;
 use super::accounts;
 #[cfg(any(feature = "debian", feature = "alpine"))]
 use super::compress::read_fully;
@@ -65,6 +63,7 @@ use super::containment::{self, Made, Reached};
 #[cfg(any(feature = "debian", feature = "alpine"))]
 use super::copyin::SourceLevel;
 use super::copyin::{Owed, Translation, reown};
+use super::error::ProvisionError;
 use super::identity::Ownership;
 use super::rooted::Rooted;
 use super::tar::TarReader;
@@ -2885,8 +2884,7 @@ mod naming_tests {
 mod list_tests {
     use super::{Placement, ProvisionError, TarReader, extract_archive};
     use crate::scratch::Scratch;
-    use ferroday_cage_testkit::tar::Tar;
-    use ferroday_cage_testkit::tar::pax_record;
+    use ferroday_cage_testkit::tar::{Tar, pax_record};
     use ferrotape::Level;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;

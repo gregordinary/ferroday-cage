@@ -24,22 +24,21 @@
 
 use std::collections::HashMap;
 use std::ffi::{CString, OsStr};
-use std::fmt;
-use std::fs;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::os::fd::BorrowedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::{fmt, fs};
 
 use file_acl::text::{self, Spelling};
 use file_acl::xattr::DecodeError;
 
-use super::containment;
 use super::copyin::Translation;
+use super::error::ProvisionError;
 use super::identity::compose_child_map;
 use super::xattr::{ACCESS_ACL, DEFAULT_ACL, is_list};
-use super::{Delegate, ProvisionError};
+use super::{Delegate, containment};
 use crate::failure::ErrorChain;
 use crate::mechanism::{
     ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE, FRAME_SYMLINK,

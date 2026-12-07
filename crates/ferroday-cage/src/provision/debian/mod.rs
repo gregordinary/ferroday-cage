@@ -53,11 +53,10 @@ mod resolve;
 mod version;
 
 use layer::InstalledSet;
-use std::fmt;
 use std::fs::File;
-use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::{fmt, io};
 
 pub use arch::{Interpreter, foreign_interpreter, host_architecture};
 pub use index::{ParsePriorityError, Priority, build_depend_names};
@@ -66,20 +65,19 @@ pub use plan::{Plan, PlannedPackage, ResolvedArchive};
 pub use pool::Pool;
 pub use repository::{Repository, RepositoryBuilder};
 
-use super::cache;
 use super::coordinate::{self, Nesting};
 use super::document::Carried;
+use super::error::ProvisionError;
 use super::extract::{Extraction, Placement};
 use super::identity::Ownership;
 use super::layer::Staging;
 use super::layer_error::layer_error;
 use super::observe::layer_observer;
 use super::rooted::Rooted;
-use super::settings;
 use super::{
     Available, BuildLayer, Delegate, Fetch, FetchError, Fetched, HttpFetch, PackageCache,
-    ProvisionError, ProvisionRequest, Provisioner, Staged, Stream, compose_mirrors, fetch_bounded,
-    fetch_first, mirror_url, walk_mirrors,
+    ProvisionRequest, Provisioner, Staged, Stream, cache, compose_mirrors, fetch_bounded,
+    fetch_first, mirror_url, settings, walk_mirrors,
 };
 use crate::provision::digest::{Algorithm, Digest};
 use crate::status::ExitStatus;

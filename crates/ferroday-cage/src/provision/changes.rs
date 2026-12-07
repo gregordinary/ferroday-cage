@@ -27,9 +27,9 @@ use std::time::{Duration, SystemTime};
 use rustix::fs::{self, AtFlags, FileType, OFlags, Stat};
 use rustix::io::Errno;
 
-use super::ProvisionError;
 use super::containment;
 use super::copyin::{by_path, read_names};
+use super::error::ProvisionError;
 use super::xattr::{self, Holder};
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::frame;

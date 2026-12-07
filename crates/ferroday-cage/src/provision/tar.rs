@@ -30,8 +30,8 @@ use std::path::{Path, PathBuf};
 
 use ferrotape::{Entry, ErrorKind, Level, Reader};
 
-use super::ProvisionError;
 use super::compress::Refusal;
+use super::error::ProvisionError;
 
 /// A tar reader over any byte source, with the archive's name for its
 /// failures.

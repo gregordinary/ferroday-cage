@@ -21,7 +21,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::{Delegate, ProvisionError};
+use super::Delegate;
+use super::error::ProvisionError;
 use crate::{IdMapper, IdentityMap};
 
 /// Where a wave of a provisioning run is rooted.

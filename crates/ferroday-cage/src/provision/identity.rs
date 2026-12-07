@@ -17,7 +17,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::ProvisionError;
+use super::error::ProvisionError;
 use crate::IdentityMap;
 use crate::error::ConfigError;
 use crate::failure::ErrorChain;
