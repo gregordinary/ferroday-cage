@@ -998,8 +998,10 @@ impl AlpineBuilder {
     /// holds.
     ///
     /// An [`Alpine`] built with a base layer is used through `stage_layer` or
-    /// `resolve_layer`; it is not passed to [`ensure`](super::ensure), which
-    /// bootstraps a whole root and would ignore the base.
+    /// `resolve_layer`, and never as a whole-root provisioner: a bootstrap
+    /// through [`ensure`](super::ensure) and [`Alpine::resolve`] each refuse it
+    /// with [`AlpineError::Config`], rather than treat the increment as a whole
+    /// root.
     pub fn base_layer(mut self, base: impl AsRef<Path>) -> Self {
         self.base_layer = Some(base.as_ref().to_path_buf());
         self
