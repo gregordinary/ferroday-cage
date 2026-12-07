@@ -2178,8 +2178,8 @@ fn still_named(
 }
 
 /// Whether `name` has the shape [`Staged::beside`] gives a staging file: a
-/// dot, the destination's name, a dot and sixteen lowercase hex digits, and
-/// [`PARTIAL`].
+/// dot, the destination's name, a dot and the lowercase hex digits
+/// [`host::unique_hex`](crate::host::unique_hex) writes, and [`PARTIAL`].
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 fn is_staging_name(name: &[u8]) -> bool {
     let Some(rest) = name
@@ -2193,7 +2193,7 @@ fn is_staging_name(name: &[u8]) -> bool {
     };
     let (dest, hex) = (&rest[..dot], &rest[dot + 1..]);
     !dest.is_empty()
-        && hex.len() == 16
+        && hex.len() == crate::host::UNIQUE_HEX_DIGITS
         && hex
             .iter()
             .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))

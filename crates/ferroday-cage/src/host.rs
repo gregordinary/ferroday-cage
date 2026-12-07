@@ -930,8 +930,12 @@ pub(crate) fn unique_hex() -> String {
     let _ = fill_random(&mut random);
     let seed = (u64::from(std::process::id()) << 32)
         | (COUNTER.fetch_add(1, Ordering::Relaxed) & u64::from(u32::MAX));
-    format!("{:016x}", seed ^ u64::from_ne_bytes(random))
+    format!("{:0UNIQUE_HEX_DIGITS$x}", seed ^ u64::from_ne_bytes(random))
 }
+
+/// How many lowercase hex digits [`unique_hex`] writes: a `u64`'s, every one
+/// spelled, so a reader such as the staging sweep can recognize its names.
+pub(crate) const UNIQUE_HEX_DIGITS: usize = 16;
 
 /// Fills `buf` from the kernel's randomness.
 ///
@@ -1557,7 +1561,7 @@ mod tests {
         // rather than the randomness.
         let names: std::collections::HashSet<String> = (0..1000).map(|_| unique_hex()).collect();
         assert_eq!(names.len(), 1000, "unique_hex repeated a name");
-        assert!(names.iter().all(|name| name.len() == 16));
+        assert!(names.iter().all(|name| name.len() == UNIQUE_HEX_DIGITS));
     }
 
     #[test]
