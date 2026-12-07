@@ -8,7 +8,9 @@ use std::sync::Arc;
 use rustix::io::Errno;
 
 use super::join::Sandbox;
-use super::{Readiness, Running, check_capture_composes, check_terminal_composes, start};
+use super::{
+    Readiness, Running, check_capture_composes, check_terminal_composes, progress_to, start,
+};
 use crate::Network;
 use crate::cgroup::Cgroup;
 use crate::error::{Error, ListenRefusal};
@@ -87,11 +89,7 @@ impl<'obs> Pending<'obs> {
                     observe,
                     None,
                     procs,
-                    &mut |event| {
-                        if let Some(observer) = observer.as_deref_mut() {
-                            observer.progress(event);
-                        }
-                    },
+                    &mut progress_to(&mut observer),
                     created,
                 )
             },
@@ -327,11 +325,7 @@ impl<'obs> Pending<'obs> {
             .take()
             .expect("a Pending holds its launch until proceed consumes it");
         let mut observer = self.observer.take();
-        let launched = inner.proceed(&mut |event| {
-            if let Some(observer) = observer.as_deref_mut() {
-                observer.progress(event);
-            }
-        })?;
+        let launched = inner.proceed(&mut progress_to(&mut observer))?;
         Running::from_launched(
             launched,
             observer,

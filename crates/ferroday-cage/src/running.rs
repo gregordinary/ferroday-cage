@@ -19,7 +19,7 @@ use rustix::process::Signal;
 use crate::cgroup::Cgroup;
 use crate::error::Error;
 use crate::mechanism::{self, CreatedTarget, LaunchPlan, STATUS_RECORD_LEN, wait_syscall_error};
-use crate::observer::{Collect, Observer, Output};
+use crate::observer::{Collect, Observer, Output, Progress};
 use crate::placeholder::PlaceholderGuard;
 use crate::poll;
 use crate::status::{ExitStatus, ResourceUsage};
@@ -313,11 +313,7 @@ impl<'obs> Running<'obs> {
                     None,
                     procs,
                     None,
-                    &mut |event| {
-                        if let Some(observer) = observer.as_deref_mut() {
-                            observer.progress(event);
-                        }
-                    },
+                    &mut progress_to(&mut observer),
                     created,
                 )
             },
@@ -1047,6 +1043,19 @@ fn guarded<T>(
     spawned: Result<T, Error>,
 ) -> Result<T, Error> {
     spawned.inspect_err(|_| drop(PlaceholderGuard::new(plan, created, None)))
+}
+
+/// The sink a launch reports its milestones to: the observer's
+/// [`progress`](Observer::progress), where the launch has an observer.
+///
+/// The sink borrows the observer only while it lives, so a launch that
+/// passes it for one statement keeps the observer for the handle after.
+fn progress_to(observer: &mut Option<&mut dyn Observer>) -> impl FnMut(Progress) {
+    move |event| {
+        if let Some(observer) = observer.as_deref_mut() {
+            observer.progress(event);
+        }
+    }
 }
 
 /// Refuses a capturing launch of a sandbox whose output pair is directed

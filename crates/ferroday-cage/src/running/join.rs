@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use rustix::io::Errno;
 
-use super::{Readiness, Running, check_capture_composes, check_terminal_composes};
+use super::{Readiness, Running, check_capture_composes, check_terminal_composes, progress_to};
 use crate::cgroup::Cgroup;
 use crate::error::{ConfigError, Error, SetupStep};
 use crate::exec::Exec;
@@ -276,11 +276,7 @@ impl<'obs> Running<'obs> {
                 holder: joinable.holder.as_fd(),
                 pid: joinable.holder_pid,
             }),
-            &mut |event| {
-                if let Some(observer) = observer.as_deref_mut() {
-                    observer.progress(event);
-                }
-            },
+            &mut progress_to(&mut observer),
             // A joining launch mounts nothing, so it creates no target.
             &mut Vec::new(),
         );
