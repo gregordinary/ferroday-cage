@@ -1,4 +1,6 @@
 use super::*;
+use crate::mechanism::ManagedTarget;
+use crate::provision::rooted::Rooted;
 use crate::scratch::Scratch;
 
 fn sh_in(rootfs: &str) -> CageBuilder {
@@ -2435,120 +2437,6 @@ fn an_overlay_root_records_the_placeholder_in_the_upper() {
         .build()
         .unwrap();
     assert!(shipped.plan.managed_placeholders.is_empty());
-}
-
-/// Marks the directory at `path` opaque, as an unprivileged overlay does,
-/// or says why the filesystem cannot. The attribute is the overlay's own,
-/// which `Rooted::is_opaque` reads.
-fn mark_opaque(path: &Path, value: &[u8]) -> Result<(), Errno> {
-    rustix::fs::setxattr(
-        path,
-        c"user.overlay.opaque",
-        value,
-        rustix::fs::XattrFlags::empty(),
-    )
-}
-
-#[test]
-fn the_merged_view_decides_what_an_overlay_root_already_ships() {
-    // Three layers as overlayfs stacks them: the upper over a middle lower
-    // over the base. The base ships `etc/x` in every case below; what the
-    // layers above do to it decides whether the merged view shows it.
-    let scratch = Scratch::new("merged-presence");
-    let (upper, middle, base) = (
-        scratch.join("upper"),
-        scratch.join("middle"),
-        scratch.join("base"),
-    );
-    let reset = || {
-        for layer in [&upper, &middle, &base] {
-            let _ = crate::provision::remove_tree(layer, &IdentityMap::Single, None);
-            std::fs::create_dir_all(layer.join("etc")).unwrap();
-        }
-        std::fs::write(base.join("etc/x"), b"shipped").unwrap();
-    };
-    let presence = || {
-        let layers: Vec<Option<Rooted>> = [&upper, &middle, &base]
-            .into_iter()
-            .map(|layer| Rooted::open(layer).ok())
-            .collect();
-        merged_presence(&layers, Path::new("etc/x"))
-    };
-
-    reset();
-    assert_eq!(presence(), Presence::Present, "the base shows through");
-
-    // A whiteout in the upper hides the base's entry. Creating the target
-    // replaces it, which the removal has to undo, so it is told apart.
-    reset();
-    if !ferroday_cage_testkit::overlay::whiteout(&upper.join("etc/x")) {
-        return;
-    }
-    assert_eq!(presence(), Presence::WhitedOut);
-
-    // One in a lower hides it too, and stays where it is.
-    reset();
-    assert!(ferroday_cage_testkit::overlay::whiteout(
-        &middle.join("etc/x")
-    ));
-    assert_eq!(presence(), Presence::Absent);
-
-    // A whiteout, or a file, where a directory above the target would have
-    // to be hides everything beneath it.
-    reset();
-    std::fs::remove_dir(upper.join("etc")).unwrap();
-    assert!(ferroday_cage_testkit::overlay::whiteout(&upper.join("etc")));
-    assert_eq!(presence(), Presence::Absent);
-    reset();
-    std::fs::remove_dir(middle.join("etc")).unwrap();
-    std::fs::write(middle.join("etc"), b"").unwrap();
-    assert_eq!(presence(), Presence::Absent);
-
-    // An entry in a higher layer is what the merged view shows, whatever
-    // the layers below it hold.
-    reset();
-    std::fs::write(upper.join("etc/x"), b"").unwrap();
-    assert!(ferroday_cage_testkit::overlay::whiteout(
-        &middle.join("etc/x")
-    ));
-    assert_eq!(presence(), Presence::Present);
-
-    // A directory above the target marked opaque hides what the layers
-    // below hold in it. The marker's other value names a directory holding
-    // whiteouts of another kind, and is not opaque.
-    reset();
-    if let Err(errno) = mark_opaque(&middle.join("etc"), b"y") {
-        ferroday_cage_testkit::require::OVERLAY
-            .skip(format!("this filesystem cannot hold a user xattr: {errno}"));
-        return;
-    }
-    assert_eq!(presence(), Presence::Absent);
-    reset();
-    mark_opaque(&middle.join("etc"), b"x").unwrap();
-    assert_eq!(presence(), Presence::Present);
-
-    // A symbolic link above the target, as a merged-usr layer carries one,
-    // is resolved by the merged view across layers: the question passes to
-    // the layers below, which carry the same link.
-    reset();
-    for layer in [&upper, &base] {
-        std::fs::create_dir_all(layer.join("usr/lib")).unwrap();
-        std::os::unix::fs::symlink("usr/lib", layer.join("lib")).unwrap();
-    }
-    crate::provision::remove_tree(&upper.join("usr"), &IdentityMap::Single, None).unwrap();
-    std::fs::write(base.join("usr/lib/y"), b"").unwrap();
-    let layers: Vec<Option<Rooted>> = [&upper, &middle, &base]
-        .into_iter()
-        .map(|layer| Rooted::open(layer).ok())
-        .collect();
-    assert_eq!(
-        merged_presence(&layers, Path::new("lib/y")),
-        Presence::Present
-    );
-    assert_eq!(
-        merged_presence(&layers, Path::new("lib/z")),
-        Presence::Absent
-    );
 }
 
 /// Builds an overlay-rooted cage and returns the overlap it is refused for:
