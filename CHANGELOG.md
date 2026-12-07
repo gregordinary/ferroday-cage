@@ -1128,6 +1128,12 @@ consumer upgrading can skip it.
   spelling it is read from. It wrote `tcp:80-90`, which reads as another rule,
   TCP to the name `80-90` on every port, or text such as `udp:53` that is
   refused. That reached a profile written back and the rule a report names.
+- The network stack reads ICMP in an IPv4 packet and ICMPv6 in an IPv6 one
+  alone. An ICMPv6 echo request or neighbor solicitation carried in IPv4, or an
+  ICMP echo request carried in IPv6, was taken for a request of the interface
+  and withheld unless it named an address the stack holds. The interface now
+  receives it and answers it with an error from the destination, as it answers
+  any protocol it does not read.
 - An `Export` refuses an entry whose POSIX access control list names a user or
   group the identity map does not hold, with `ProvisionError::EntryRefused`. The
   kernel reports such an entry with the id that stands for no one, not the

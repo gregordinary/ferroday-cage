@@ -27,7 +27,9 @@
 //! ends the interface's processing with a parameter-problem reply, so nothing
 //! behind one reaches a socket or is answered, and such a packet classifies as
 //! [`Sniff::Other`]. So does a TCP segment of port 0 at either end, or a UDP
-//! datagram to port 0, which the interface discards without an answer.
+//! datagram to port 0, which the interface discards without an answer, and an
+//! ICMP message in the other family's packet, ICMPv6 in IPv4 or ICMP in IPv6,
+//! which it answers with an error rather than as itself.
 //! Checksums are not verified here; the interface remains the arbiter of
 //! validity, and a listener created for a segment the interface then discards
 //! ends at the poll that discarded it.
@@ -203,20 +205,32 @@ fn classify_transport(
         // answers yes. A solicitation the interface ignores is how the guest
         // learns an address is nobody's, so it is classified by its target.
         // Every other ICMPv6 message is left alone: an advertisement or a
-        // router message asserts nothing on the interface's behalf.
-        IpProtocol::Icmp => match Icmpv4Packet::new_checked(payload) {
-            Ok(message) if message.msg_type() == Icmpv4Message::EchoRequest => Sniff::Echo { dst },
-            _ => Sniff::Other,
-        },
+        // router message asserts nothing on the interface's behalf. Each is
+        // read in its own family's packet alone: the interface answers ICMP
+        // in IPv6, or ICMPv6 in IPv4, with an error, never as itself.
+        IpProtocol::Icmp if matches!(dst, IpAddress::Ipv4(_)) => {
+            match Icmpv4Packet::new_checked(payload) {
+                Ok(message) if message.msg_type() == Icmpv4Message::EchoRequest => {
+                    Sniff::Echo { dst }
+                }
+                _ => Sniff::Other,
+            }
+        }
         // `new_checked` holds a solicitation to its full fixed length, so the
         // target is there to read.
-        IpProtocol::Icmpv6 => match Icmpv6Packet::new_checked(payload) {
-            Ok(message) if message.msg_type() == Icmpv6Message::EchoRequest => Sniff::Echo { dst },
-            Ok(message) if message.msg_type() == Icmpv6Message::NeighborSolicit => Sniff::Resolve {
-                target: IpAddress::Ipv6(message.target_addr()),
-            },
-            _ => Sniff::Other,
-        },
+        IpProtocol::Icmpv6 if matches!(dst, IpAddress::Ipv6(_)) => {
+            match Icmpv6Packet::new_checked(payload) {
+                Ok(message) if message.msg_type() == Icmpv6Message::EchoRequest => {
+                    Sniff::Echo { dst }
+                }
+                Ok(message) if message.msg_type() == Icmpv6Message::NeighborSolicit => {
+                    Sniff::Resolve {
+                        target: IpAddress::Ipv6(message.target_addr()),
+                    }
+                }
+                _ => Sniff::Other,
+            }
+        }
         _ => Sniff::Other,
     }
 }
@@ -301,17 +315,26 @@ pub(super) fn exercise(frame: &[u8]) {
             assert_eq!((src, dst), (from, to));
             assert_ne!(to.port, 0, "{whole:?}");
         }
-        // An echo request is type 8 in ICMP, 128 in ICMPv6.
+        // An echo request is type 8 in ICMP, 128 in ICMPv6, each in its own
+        // family's packet.
         Sniff::Echo { dst } => {
             assert!(
-                matches!((protocol, transport[0]), (1, 8) | (58, 128)),
+                matches!(
+                    (ethertype, protocol, transport[0]),
+                    (0x0800, 1, 8) | (0x86dd, 58, 128)
+                ),
                 "{whole:?}"
             );
             assert_eq!(dst, to.addr);
         }
-        // A neighbor solicitation, type 135, names its target at 8.
+        // A neighbor solicitation, type 135 in an IPv6 packet, names its
+        // target at 8.
         Sniff::Resolve { target } => {
-            assert_eq!((protocol, transport[0]), (58, 135), "{whole:?}");
+            assert_eq!(
+                (ethertype, protocol, transport[0]),
+                (0x86dd, 58, 135),
+                "{whole:?}"
+            );
             assert_eq!(target, v6(&transport[8..24]));
         }
         Sniff::Other => unreachable!("returned above"),
@@ -499,6 +522,61 @@ mod tests {
                 IpAddress::Ipv6(_) => 128,
             };
             assert_eq!(classify(&icmp_frame(message, dst)), Sniff::Echo { dst });
+        }
+    }
+
+    #[test]
+    fn icmp_in_the_other_familys_packet_asks_nothing_of_the_interface() {
+        // The interface reads ICMP in an IPv4 packet and ICMPv6 in an IPv6
+        // one, and answers the other family's message with an error from the
+        // destination, protocol unreachable or a parameter problem, never as
+        // itself: an echo request or a solicitation in the wrong family is no
+        // request of the interface.
+        let v4 = Ipv4Addr::new(203, 0, 113, 9);
+        let v6 = Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1);
+        let echo = [128, 0, 0, 0, 0, 0, 0, 0];
+        let (solicitation, _) = frames::solicitation(Ipv6Addr::new(0xfd00, 0, 0, 0, 0, 0, 1, 2));
+        let mut solicited = vec![0u8; solicitation.buffer_len()];
+        solicitation.emit(
+            &GUEST_V6,
+            &v6,
+            &mut Icmpv6Packet::new_unchecked(&mut solicited[..]),
+            &smoltcp::phy::ChecksumCapabilities::default(),
+        );
+        for (frame, what) in [
+            (
+                frames::ipv4(GUEST, v4, IpProtocol::Icmpv6, &echo),
+                "an ICMPv6 echo request in IPv4",
+            ),
+            (
+                frames::ipv4(GUEST, v4, IpProtocol::Icmpv6, &solicited),
+                "a solicitation in IPv4",
+            ),
+            (
+                frames::ipv6(
+                    GUEST_V6,
+                    v6,
+                    IpProtocol::Icmp,
+                    64,
+                    false,
+                    &[8, 0, 0, 0, 0, 0, 0, 0],
+                ),
+                "an ICMP echo request in IPv6",
+            ),
+            (
+                frames::ipv6(
+                    GUEST_V6,
+                    v6,
+                    IpProtocol::Icmp,
+                    64,
+                    true,
+                    &[8, 0, 0, 0, 0, 0, 0, 0],
+                ),
+                "an ICMP echo request in IPv6, past a hop-by-hop header",
+            ),
+        ] {
+            assert_eq!(classify(&frame), Sniff::Other, "{what}");
+            exercise(&frame);
         }
     }
 
