@@ -145,11 +145,9 @@ struct ParentSide {
     /// the sandbox sends the primary of the pseudoterminal it allocated over
     /// it, and [`receive_primary`] takes it.
     terminal: Option<OwnedFd>,
-    /// Caller end of the listener channel, present only where a seccomp
-    /// filter's refusals are reported: the command stage sends the filter's
-    /// listener over it before it executes the command.
+    /// The receiving end of the seccomp filter's reports, where they are made.
     #[cfg(feature = "hardening")]
-    listener: Option<OwnedFd>,
+    seccomp_reports: Option<SeccompReports>,
     /// The caller's terminal, where the launch lends the sandbox its
     /// foreground. Dropped with the rest of this on a launch that fails, which
     /// hands the foreground back.
@@ -170,6 +168,10 @@ struct ParentSide {
 /// The caller's terminal is lent to the sandbox here, as [`Foreground`]
 /// decides, and the decision travels to the init in the context.
 ///
+/// Where a seccomp filter's refusals are reported, the thread that serves its
+/// listener is started first, and handed the caller's end of the listener
+/// channel once the stage is forked; see [`prepare_listener`].
+///
 /// `join` names the process that holds a running sandbox's namespaces, where
 /// the launch is a further command joining that sandbox: the launch stage
 /// joins them rather than creating its own, and no map gate is made, since the
@@ -182,6 +184,8 @@ fn fork_launch(
     cgroup_procs: Option<BorrowedFd<'_>>,
     join: Option<JoinTarget<'_>>,
 ) -> Result<ParentSide, Error> {
+    #[cfg(feature = "hardening")]
+    let (listening, seccomp_reports) = prepare_listener(plan)?;
     // Every launch that builds or joins a sandbox writes an identity map in a
     // stage forked from here; see `idmap::caller_undumpable`.
     if plan.nested.is_some() && crate::idmap::caller_undumpable() {
@@ -360,11 +364,13 @@ fn fork_launch(
                 drop(sandbox);
                 caller
             });
+            // The command stage sends the filter's listener over the channel
+            // before it executes the command, and the thread receives it.
             #[cfg(feature = "hardening")]
-            let listener = listener_channel.map(|(caller, sandbox)| {
+            if let (Some(listening), Some((caller, sandbox))) = (listening, listener_channel) {
                 drop(sandbox);
-                caller
-            });
+                listening.hand(caller);
+            }
             Ok(ParentSide {
                 stage: stage_a,
                 host_sock,
@@ -376,7 +382,7 @@ fn fork_launch(
                 map_gate,
                 terminal,
                 #[cfg(feature = "hardening")]
-                listener,
+                seccomp_reports,
                 foreground,
             })
         }
@@ -384,12 +390,27 @@ fn fork_launch(
 }
 
 /// Receives the primary of the sandbox's pseudoterminal over the terminal
-/// channel.
+/// channel, for a terminal launch whose command is past the point the primary
+/// is sent: `None` for any other launch.
 ///
-/// `None` when the channel hung up without one: every process that could have
-/// sent it is gone, having failed first, and the report pipe says which step.
-fn receive_primary(channel: &OwnedFd) -> Result<Option<OwnedFd>, Error> {
-    receive_tagged(channel, TERMINAL_BYTE)
+/// The primary is already waiting on the channel, so one that does not arrive
+/// leaves the command running on a terminal nobody holds. That is a defect in
+/// this library rather than a state to hand out, so the launch is torn down
+/// through `supervisor` with it.
+fn receive_primary(parent: &ParentSide, supervisor: &OwnedFd) -> Result<Option<OwnedFd>, Error> {
+    let Some(channel) = &parent.terminal else {
+        return Ok(None);
+    };
+    match receive_tagged(channel, TERMINAL_BYTE) {
+        Ok(Some(primary)) => Ok(Some(primary)),
+        outcome => {
+            abort_launch(&parent.stage, supervisor);
+            Err(match outcome {
+                Err(err) => err,
+                _ => wait_syscall_error(Errno::PROTO),
+            })
+        }
+    }
 }
 
 /// Receives the descriptor a channel of the launch's own carries on one
@@ -431,13 +452,28 @@ fn prepare_listener(
     }
 }
 
-/// Hands a waiting listener thread the caller's end of the listener channel the
-/// launch just made.
-#[cfg(feature = "hardening")]
-fn hand_listener(listening: Option<listener::Awaiting>, parent: &mut ParentSide) {
-    if let (Some(listening), Some(channel)) = (listening, parent.listener.take()) {
-        listening.hand(channel);
-    }
+/// Starts a launch, gated or not: forks the launch stage and, for a range tier,
+/// establishes the identity map through its delegate.
+///
+/// The map is established before the supervisor is published, so a published
+/// sandbox always has a fully mapped user namespace. By the time the caller
+/// holds a [`PendingLaunch`], `/proc/<pid>/ns/user` is mapped, the ordering a
+/// network stack's helper relies on when it enters the namespace.
+///
+/// The arguments are [`fork_launch`]'s.
+fn start_launch(
+    plan: &LaunchPlan,
+    observe: bool,
+    gated: bool,
+    terminal: Option<&Terminal>,
+    cgroup_procs: Option<BorrowedFd<'_>>,
+    join: Option<JoinTarget<'_>>,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<ParentSide, Error> {
+    progress(Progress::Launching);
+    let parent = fork_launch(plan, observe, gated, terminal, cgroup_procs, join)?;
+    delegate_identity_map(plan, &parent)?;
+    Ok(parent)
 }
 
 /// Establishes a range-mapped launch's identity map through its delegate.
@@ -549,15 +585,7 @@ pub(crate) fn spawn(
     progress: &mut dyn FnMut(Progress),
     created: &mut Vec<CreatedTarget>,
 ) -> Result<(Launched, Option<OwnedFd>), Error> {
-    progress(Progress::Launching);
-    #[cfg(feature = "hardening")]
-    let (listening, seccomp_reports) = prepare_listener(plan)?;
-    let mut parent = fork_launch(plan, observe, false, terminal, cgroup_procs, join)?;
-    #[cfg(feature = "hardening")]
-    hand_listener(listening, &mut parent);
-    // A range map is established before the supervisor is published, so a
-    // published sandbox always has a fully mapped user namespace.
-    delegate_identity_map(plan, &parent)?;
+    let mut parent = start_launch(plan, observe, false, terminal, cgroup_procs, join, progress)?;
     let received = receive_supervisor(&parent.host_sock);
     if let Ok(publication) = &received
         && let Some(foreground) = &mut parent.foreground
@@ -574,22 +602,7 @@ pub(crate) fn spawn(
         // launch's primary was sent before the command was forked, so it is
         // already waiting on the channel.
         (Ok(Report::ExecSucceeded), Ok(Publication::Received(pidfd, pid))) => {
-            let primary = match &parent.terminal {
-                Some(channel) => match receive_primary(channel) {
-                    Ok(Some(primary)) => Some(primary),
-                    // The command runs on a terminal nobody holds. That is a
-                    // defect in this library rather than a state to hand out,
-                    // so the sandbox is torn down with it.
-                    outcome => {
-                        abort_launch(&parent.stage, &pidfd);
-                        return Err(match outcome {
-                            Err(err) => err,
-                            _ => wait_syscall_error(Errno::PROTO),
-                        });
-                    }
-                },
-                None => None,
-            };
+            let primary = receive_primary(&parent, &pidfd)?;
             progress(Progress::Executing);
             Ok((
                 Launched {
@@ -602,7 +615,7 @@ pub(crate) fn spawn(
                     reap: reap_after(plan.pid_namespace && join.is_none(), parent.stage),
                     foreground: parent.foreground,
                     #[cfg(feature = "hardening")]
-                    seccomp_reports,
+                    seccomp_reports: parent.seccomp_reports,
                 },
                 primary,
             ))
@@ -800,17 +813,7 @@ pub(crate) fn spawn_pending(
     progress: &mut dyn FnMut(Progress),
     created: &mut Vec<CreatedTarget>,
 ) -> Result<(PendingLaunch, Option<OwnedFd>), Error> {
-    progress(Progress::Launching);
-    #[cfg(feature = "hardening")]
-    let (listening, seccomp_reports) = prepare_listener(plan)?;
-    let mut parent = fork_launch(plan, observe, true, terminal, cgroup_procs, None)?;
-    #[cfg(feature = "hardening")]
-    hand_listener(listening, &mut parent);
-    // The map precedes the supervisor's publication, so by the time the
-    // caller holds a Pending, /proc/<pid>/ns/user is fully mapped — the
-    // ordering the network stack's helper relies on when it enters the
-    // namespace.
-    delegate_identity_map(plan, &parent)?;
+    let mut parent = start_launch(plan, observe, true, terminal, cgroup_procs, None, progress)?;
     let proceed_write = parent
         .proceed_write
         .take()
@@ -889,19 +892,7 @@ pub(crate) fn spawn_pending(
     // launch's is already waiting on the channel. Nothing writes to the
     // terminal while the launch is held, and the caller attaches its network
     // stack and proceeds with the primary already in hand.
-    let primary = match &parent.terminal {
-        Some(channel) => match receive_primary(channel) {
-            Ok(Some(primary)) => Some(primary),
-            outcome => {
-                abort_launch(&parent.stage, &pidfd);
-                return Err(match outcome {
-                    Err(err) => err,
-                    _ => wait_syscall_error(Errno::PROTO),
-                });
-            }
-        },
-        None => None,
-    };
+    let primary = receive_primary(&parent, &pidfd)?;
     Ok((
         PendingLaunch {
             stage: parent.stage,
@@ -916,7 +907,7 @@ pub(crate) fn spawn_pending(
             plan: Arc::clone(plan),
             foreground: parent.foreground,
             #[cfg(feature = "hardening")]
-            seccomp_reports,
+            seccomp_reports: parent.seccomp_reports,
         },
         primary,
     ))
