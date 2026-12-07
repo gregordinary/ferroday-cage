@@ -27,6 +27,15 @@ codegen-units = 1
 lto = "fat"
 strip = "symbols"
 
+# What a debug build, and so every test binary, is made with: line tables, which
+# a panic's backtrace and a debugger's stepping need, without the types and
+# variables of full debug information. Each integration suite is a binary of its
+# own, linking the library whole; measured on x86_64, the Debian suite's comes
+# to 43 MB rather than 113 MB. A build that wants a debugger to read variables
+# sets CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
 [workspace.lints.rust]
 unsafe_code = "deny"
 missing_docs = "warn"
