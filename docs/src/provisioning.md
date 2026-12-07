@@ -1047,7 +1047,10 @@ the rest through. A change is refused for one of these reasons:
   acts on each before the user runs anything of the project's. `protect` adds a
   path, and `protected` replaces the set. A name matches without regard to
   ASCII case, as a case-insensitive directory looks it up, so `.GIT/config`
-  touches `.git`.
+  touches `.git`. A path is read from the target's top, its `.` and `..`
+  resolved, so `/.github/workflows` and `./.github/workflows` are one path. A
+  path that names the top or climbs above it, and a name that is not one name,
+  protect everything, so the apply refuses every change and says which.
 - The target changed the path after the run began. That is judged by the
   entry's change time against the upper's birth time, or a time `since` names.
 - The target lacks the directory the change lies in, or reaches it through a

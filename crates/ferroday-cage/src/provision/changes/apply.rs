@@ -22,6 +22,7 @@ use super::super::copyin::read_names;
 use super::super::xattr::{self, Holder};
 use super::{Change, ChangeKind, ChangeSet, EntryKind};
 use crate::mechanism::delete_tree;
+use crate::path::is_ordinary_component;
 
 /// A path an [`Apply`] refuses to change.
 ///
@@ -37,6 +38,13 @@ use crate::mechanism::delete_tree;
 /// with casefolding on, resolves `.GIT` to `.git`. The other folds such a
 /// directory makes, the long `ſ` to `s` among them, are not.
 ///
+/// A change's path is relative and holds ordinary names alone, so what is
+/// protected is read into that form, by [`path`](Self::path) and
+/// [`name`](Self::name) where it is made and by [`Apply`] where it is given one
+/// made otherwise. What cannot be read into it names nothing a change could
+/// touch, and is not passed over for that: it protects everything, so an apply
+/// given one refuses every change, naming it.
+///
 /// [`defaults`](Self::defaults) is the set an apply starts from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -48,14 +56,57 @@ pub enum Protected {
 }
 
 impl Protected {
-    /// A path from the target's top, relative, such as `.github/workflows`.
+    /// A path from the target's top, such as `.github/workflows`.
+    ///
+    /// A leading `/` is the target's top, and a `.` and a trailing `/` say
+    /// nothing. A `..` climbs back over the name before it, as the path's text
+    /// has it: an apply follows no link, so the directory it climbs from is the
+    /// one named. A path naming the top itself, an empty one, one that climbs
+    /// above the top, and one holding a NUL protect the whole target.
     pub fn path(path: impl AsRef<Path>) -> Protected {
-        Protected::Path(path.as_ref().to_path_buf())
+        let path = path.as_ref();
+        Protected::Path(settled(path).unwrap_or_else(|| path.to_path_buf()))
     }
 
     /// A name at any depth, such as `.git`.
+    ///
+    /// A leading or a trailing `/` and a `.` say nothing, so `.git/` is `.git`.
+    /// What is then not one name protects the whole target: an empty one, a
+    /// `..`, one with a `/` between two names, and one holding a NUL. A path is
+    /// protected at the one place it names, by [`path`](Self::path).
     pub fn name(name: impl AsRef<OsStr>) -> Protected {
-        Protected::Name(name.as_ref().to_os_string())
+        let name = name.as_ref();
+        let mut components = Path::new(name)
+            .components()
+            .filter(|component| !matches!(component, Component::RootDir | Component::CurDir));
+        match (components.next(), components.next()) {
+            (Some(Component::Normal(only)), None) => Protected::Name(only.to_os_string()),
+            _ => Protected::Name(name.to_os_string()),
+        }
+    }
+
+    /// This, read into the form a change's path is compared with.
+    fn settled(self) -> Protected {
+        match self {
+            Protected::Path(path) => Protected::path(path),
+            Protected::Name(name) => Protected::name(name),
+        }
+    }
+
+    /// Whether this protects everything the target holds: a path that names the
+    /// target's top, and whatever is not a relative path of ordinary names, or
+    /// one ordinary name.
+    fn is_everything(&self) -> bool {
+        match self {
+            Protected::Path(path) => {
+                path.as_os_str().is_empty()
+                    || !path.components().all(|component| {
+                        matches!(component, Component::Normal(_))
+                            && is_ordinary_component(component.as_os_str().as_bytes())
+                    })
+            }
+            Protected::Name(name) => !is_ordinary_component(name.as_bytes()),
+        }
     }
 
     /// The paths where a tool acts on what it finds before the user runs
@@ -146,6 +197,7 @@ impl Protected {
     fn touched_by(&self, change: &Change) -> bool {
         let path = change.path();
         match self {
+            _ if self.is_everything() => true,
             Protected::Path(protected) => {
                 lies_within(path, protected)
                     || (lies_within(protected, path)
@@ -161,12 +213,34 @@ impl Protected {
     /// this or lies beneath it.
     fn holds(&self, path: &Path) -> bool {
         match self {
+            _ if self.is_everything() => true,
             Protected::Path(protected) => lies_within(path, protected),
             Protected::Name(name) => path
                 .components()
                 .any(|component| same_name(component.as_os_str(), name)),
         }
     }
+}
+
+/// `path` as a path from the target's top holding ordinary names alone, empty
+/// for the top itself, or `None` where it climbs above the top.
+///
+/// Not [`tree_components`](crate::path::tree_components), which refuses the
+/// `..` this climbs by.
+fn settled(path: &Path) -> Option<PathBuf> {
+    let mut within = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(name) => within.push(name),
+            Component::ParentDir => {
+                if !within.pop() {
+                    return None;
+                }
+            }
+            Component::RootDir | Component::CurDir | Component::Prefix(_) => {}
+        }
+    }
+    Some(within)
 }
 
 /// Whether two names name one entry in a directory that looks names up
@@ -190,7 +264,16 @@ fn lies_within(path: &Path, within: &Path) -> bool {
 impl fmt::Display for Protected {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Protected::Path(path) if self.is_everything() => write!(
+                f,
+                "the path {path:?}, which names no entry beneath the target's top and so \
+                 protects everything there"
+            ),
             Protected::Path(path) => write!(f, "the path {path:?}"),
+            Protected::Name(name) if self.is_everything() => write!(
+                f,
+                "the name {name:?}, which is not one name and so protects everything"
+            ),
             Protected::Name(name) => write!(f, "the name {name:?} at any depth"),
         }
     }
@@ -392,14 +475,14 @@ impl<'a> Apply<'a> {
 
     /// Adds `protected` to the paths the apply refuses to change.
     pub fn protect(mut self, protected: Protected) -> Apply<'a> {
-        self.protected.push(protected);
+        self.protected.push(protected.settled());
         self
     }
 
     /// Replaces the paths the apply refuses to change, [`Protected::defaults`]
     /// to begin with, with `protected`; an empty set protects nothing.
     pub fn protected(mut self, protected: impl IntoIterator<Item = Protected>) -> Apply<'a> {
-        self.protected = protected.into_iter().collect();
+        self.protected = protected.into_iter().map(Protected::settled).collect();
         self
     }
 
@@ -1661,6 +1744,86 @@ mod tests {
             .unwrap();
         assert_eq!(refusals.len(), 1);
         assert_eq!(refusals[0].path(), Path::new("plain"));
+    }
+
+    /// What is protected is read into the form a change's path has: a spelling
+    /// of a path or a name that differs in what says nothing is that path or
+    /// name, however it was made, and one that names no entry a change could
+    /// touch protects everything rather than nothing.
+    #[test]
+    fn what_is_protected_is_read_as_a_change_spells_its_path() {
+        let (_scratch, overlay, lower, upper) = layers("apply-protected-spellings");
+        std::fs::create_dir(lower.join("a")).unwrap();
+        let since = after_a_tick();
+        write(upper.join("a/b"), "run\n");
+        write(upper.join("c"), "run\n");
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let refused = |protected: Protected| {
+            let refusals = changes
+                .apply(&lower)
+                .since(since)
+                .protected([protected])
+                .check()
+                .unwrap();
+            let refused: Vec<String> = refusals
+                .iter()
+                .map(|refusal| refusal.path().display().to_string())
+                .collect();
+            (refused, refusals)
+        };
+        let raw = |path: &str| Protected::Path(PathBuf::from(path));
+
+        for spelling in [
+            "a/b", "/a/b", "./a/b", "a//b/", "a/./b", "x/../a/b", "a/b/c/..",
+        ] {
+            assert_eq!(Protected::path(spelling), raw("a/b"), "{spelling:?}");
+            for protected in [Protected::path(spelling), raw(spelling)] {
+                let (refused, refusals) = refused(protected);
+                assert_eq!(refused, ["a/b"], "{spelling:?}");
+                assert_eq!(
+                    refusals[0].reason(),
+                    &ApplyRefusalReason::Protected(raw("a/b")),
+                );
+            }
+        }
+        for spelling in ["b", "b/", "/b", "./b", "b/."] {
+            assert_eq!(Protected::name(spelling), Protected::name("b"));
+            for protected in [Protected::name(spelling), Protected::Name(spelling.into())] {
+                assert_eq!(refused(protected).0, ["a/b"], "{spelling:?}");
+            }
+        }
+
+        // Nothing a change could touch is named, so everything is protected,
+        // and the refusal says which was given.
+        for everything in ["", "/", ".", "a/..", "..", "../a/b", "a/../../b", "a\0b"] {
+            for protected in [Protected::path(everything), raw(everything)] {
+                assert!(protected.settled().is_everything(), "{everything:?}");
+            }
+            let (refused, refusals) = refused(Protected::path(everything));
+            assert_eq!(refused, ["a/b", "c"], "{everything:?}");
+            assert!(
+                refusals[0]
+                    .to_string()
+                    .ends_with("protects everything there"),
+                "{}",
+                refusals[0],
+            );
+        }
+        for everything in ["", "/", ".", "..", "a/b", "../b", "a\0b"] {
+            let (refused, refusals) = refused(Protected::Name(everything.into()));
+            assert_eq!(refused, ["a/b", "c"], "{everything:?}");
+            assert!(
+                refusals[0].to_string().ends_with("protects everything"),
+                "{}",
+                refusals[0],
+            );
+        }
+        assert!(Protected::defaults().iter().all(|one| !one.is_everything()));
+        assert!(
+            Protected::defaults()
+                .iter()
+                .all(|one| one.clone().settled() == *one)
+        );
     }
 
     /// The hooks and configuration git's hook managers and mise act on are

@@ -253,6 +253,13 @@ consumer upgrading can skip it.
   change, for a mount made meanwhile. A removal, `provision::remove` and
   `Remove` included, no longer enters a mount point it is given: it fails as
   busy with what the mount shows untouched, as it did for one inside the tree.
+- `Protected::path` and `Protected::name` read what they are given into the form
+  a change's path has, and `Apply` reads one made without them. A leading `/` or
+  `./`, a trailing `/`, and a `..` within the path each made an entry match
+  nothing, so `/.github/workflows` and `.git/` protected nothing. A path that
+  names the target's top or climbs above it, and a name that is not one name,
+  protect everything: the apply refuses every change, and the refusal names the
+  entry given.
 
 ### Added
 
