@@ -137,7 +137,7 @@ is counted against the directories above the link, where `tree_components` \
 refuses one outright, and a leading `/` is the answer rather than a refusal."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/copyin.rs"
+path = "crates/ferroday-cage/src/mechanism/copyin/child.rs"
 count = 2
 why = """\
 Both run post-fork, where nothing may allocate. The hardlink anchor's check \
@@ -320,7 +320,7 @@ count = 2
 why = "The answer, over a whole path and over one component."
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/copyin.rs"
+path = "crates/ferroday-cage/src/mechanism/copyin/child.rs"
 count = 1
 why = """\
 Writing arbitrary bytes into a stack buffer as a `CStr`, post-fork: the refusal \
