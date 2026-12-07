@@ -315,21 +315,6 @@ fn a_carried_flow_names_what_admitted_it() {
     );
 }
 
-/// The default plan under `allow` and `deny` rules, given as text.
-fn ruled(allow: &[&str], deny: &[&str], host_loopback_port: Option<u16>) -> Plan {
-    let mut builder = NetStack::builder();
-    for rule in allow {
-        builder = builder.allow(rule.parse().unwrap());
-    }
-    for rule in deny {
-        builder = builder.deny(rule.parse().unwrap());
-    }
-    if let Some(port) = host_loopback_port {
-        builder = builder.host_loopback_port(port);
-    }
-    builder.build().expect("address rules build").plan
-}
-
 #[test]
 fn allow_rules_carry_what_they_admit_and_nothing_else() {
     let plan = ruled(&["203.0.113.0/24:443", "udp:198.51.100.53:53"], &[], None);
@@ -515,6 +500,7 @@ use smoltcp::wire::{
 };
 use std::net::{Ipv6Addr as StdIpv6Addr, SocketAddr as StdSocketAddr, TcpListener, UdpSocket};
 
+use super::super::builder::fixture::ruled;
 use super::super::plan::{GUEST_MAC, Publication};
 use super::super::policy::Hold;
 use super::super::{PumpExit, listen};

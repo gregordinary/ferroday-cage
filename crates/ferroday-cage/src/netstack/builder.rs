@@ -735,6 +735,32 @@ mod serde_cidr {
     }
 }
 
+/// Plans the stack's tests build through the builder.
+#[cfg(test)]
+pub(super) mod fixture {
+    use crate::netstack::NetStack;
+    use crate::netstack::plan::Plan;
+
+    /// The default plan under `allow` and `deny` rules, given as text.
+    pub(in crate::netstack) fn ruled(
+        allow: &[&str],
+        deny: &[&str],
+        host_loopback_port: Option<u16>,
+    ) -> Plan {
+        let mut builder = NetStack::builder();
+        for rule in allow {
+            builder = builder.allow(rule.parse().unwrap());
+        }
+        for rule in deny {
+            builder = builder.deny(rule.parse().unwrap());
+        }
+        if let Some(port) = host_loopback_port {
+            builder = builder.host_loopback_port(port);
+        }
+        builder.build().expect("address rules build").plan
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
