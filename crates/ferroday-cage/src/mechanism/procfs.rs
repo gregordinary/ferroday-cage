@@ -28,7 +28,8 @@ use rustix::mount::{self, MountAttrFlags, MountPropagationFlags};
 use rustix::thread::UnshareFlags;
 
 use super::child::{HOST_PROCFS, MapDuty, attach, enter_mapped_namespace, fresh_mount};
-use super::{FreshFs, sys};
+use super::plan::FreshFs;
+use super::sys;
 
 /// The outcome of the procfs probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

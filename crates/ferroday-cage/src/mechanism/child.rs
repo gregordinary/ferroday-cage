@@ -112,7 +112,7 @@ use std::os::fd::BorrowedFd;
 
 use rustix::io::Errno;
 
-use super::{JoinTarget, LaunchPlan};
+use super::plan::{JoinTarget, LaunchPlan};
 use crate::error::SetupStep;
 
 /// Everything the stages touch: the frozen plan plus the pointer arrays,

@@ -40,9 +40,9 @@ use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use syscalls::Sysno;
 
+use super::plan::{ReportedFilter, SockFilter};
 use super::seccomp::{RET_ACTION_FULL, RET_DATA, RET_ERRNO, eval};
 use super::sys::errno;
-use super::{ReportedFilter, SockFilter};
 use crate::hardening::SeccompReport;
 use crate::reports::{Reporter, Reports};
 

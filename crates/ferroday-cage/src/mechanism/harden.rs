@@ -44,7 +44,7 @@ use rustix::io::Errno;
 use rustix::thread::{CapabilitiesSecureBits, CapabilitySet, CapabilitySets};
 use syscalls::Sysno;
 
-use super::HardeningPlan;
+use super::plan::HardeningPlan;
 use super::seccomp;
 use super::sys::errno;
 use crate::error::SetupStep;

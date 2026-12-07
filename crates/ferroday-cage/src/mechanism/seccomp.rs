@@ -21,8 +21,8 @@ use rustix::io::Errno;
 use rustix::thread::UnshareFlags;
 use syscalls::Sysno;
 
+use super::plan::{LaunchPlan, SockFilter};
 use super::sys::{self, errno};
-use super::{LaunchPlan, SockFilter};
 
 /// Classic-BPF opcodes and `seccomp_data` field offsets.
 pub(crate) mod bpf {
