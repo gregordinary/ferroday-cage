@@ -147,7 +147,7 @@ pub(super) fn apply_dir_meta(
             Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => continue,
             Err(errno) => {
                 return Err(ProvisionError::io(
-                    "finalizing",
+                    "opening",
                     bytes_to_path(&path),
                     errno.into(),
                 ));
@@ -185,8 +185,8 @@ pub(super) fn apply_meta_fd(
     lists: &ListIds<'_>,
     path: &Path,
 ) -> Result<(), ProvisionError> {
-    let finalizing = |errno: Errno| ProvisionError::io("finalizing", path, errno.into());
-    rustix::fs::fchmod(fd, Mode::from_raw_mode(meta.mode)).map_err(finalizing)?;
+    rustix::fs::fchmod(fd, Mode::from_raw_mode(meta.mode))
+        .map_err(ProvisionError::at("setting the mode of", path))?;
     apply_lists(
         fd,
         meta.mode,
@@ -196,7 +196,8 @@ pub(super) fn apply_meta_fd(
         path,
     )?;
     if let Some(mtime) = meta.mtime {
-        rustix::fs::futimens(fd, &timestamps(mtime)).map_err(finalizing)?;
+        rustix::fs::futimens(fd, &timestamps(mtime))
+            .map_err(ProvisionError::at("setting the times of", path))?;
     }
     Ok(())
 }
@@ -219,4 +220,94 @@ pub(super) fn timestamps(mtime: i64) -> Timestamps {
 /// The number of components in a joined path.
 fn depth(path: &[u8]) -> usize {
     path.iter().filter(|b| **b == b'/').count() + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::AsFd;
+    use std::os::unix::fs::PermissionsExt;
+
+    use rustix::fs::{Mode, OFlags};
+
+    use super::super::super::error::ProvisionError;
+    use super::super::super::identity::Ownership;
+    use super::super::lists::{Held, ListIds};
+    use super::{DeferredDirs, DirMeta, apply_dir_meta, apply_meta_fd};
+    use crate::scratch::Scratch;
+
+    #[test]
+    fn a_mode_the_deferred_pass_cannot_set_names_that_step() {
+        // A descriptor opened for its path alone takes no mode, so the first
+        // step of the directory's metadata fails, and the failure names it.
+        let root = Scratch::for_test("extract", "deferred-mode-step");
+        let held = rustix::fs::open(
+            &*root,
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .expect("the root opens");
+        let ownership = Ownership::default();
+        let lists = ListIds::new(
+            &ownership,
+            Held {
+                dir: held.as_fd(),
+                path: &root,
+            },
+            None,
+        );
+        let err = apply_meta_fd(held.as_fd(), &DirMeta::of(0o755, Some(0)), &lists, &root)
+            .expect_err("a path-only descriptor takes no mode");
+        assert!(
+            matches!(
+                &err,
+                ProvisionError::Io {
+                    op: "setting the mode of",
+                    ..
+                }
+            ),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_directory_the_deferred_pass_cannot_open_names_that_step() {
+        // A directory above it that its mode closes keeps the pass from
+        // reaching it: not a directory gone, which the pass passes over, but a
+        // failure, and the failure names the step.
+        if !ferroday_cage_testkit::require::not_root("root searches a directory its mode closes") {
+            return;
+        }
+        let root = Scratch::for_test("extract", "deferred-open-step");
+        std::fs::create_dir_all(root.join("shut/inner")).expect("the tree is made");
+        let inner = rustix::fs::stat(root.join("shut/inner")).expect("the directory is there");
+        let mut dirs = DeferredDirs::default();
+        dirs.state(&inner, b"shut/inner".to_vec(), DirMeta::of(0o755, None));
+        let held = rustix::fs::open(
+            &*root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .expect("the root opens");
+        let ownership = Ownership::default();
+        let lists = ListIds::new(
+            &ownership,
+            Held {
+                dir: held.as_fd(),
+                path: &root,
+            },
+            None,
+        );
+
+        let shut = std::fs::Permissions::from_mode(0o000);
+        std::fs::set_permissions(root.join("shut"), shut).expect("the directory is shut");
+        let applied = apply_dir_meta(held.as_fd(), dirs, &lists);
+        let open = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(root.join("shut"), open).expect("the directory is opened");
+
+        let err = applied.expect_err("the directory cannot be reached");
+        assert!(
+            matches!(&err, ProvisionError::Io { op: "opening", .. }),
+            "{err}"
+        );
+    }
 }

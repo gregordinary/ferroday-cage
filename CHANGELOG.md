@@ -972,6 +972,11 @@ consumer upgrading can skip it.
   into an `io::Error`, a rustix `Errno` among them, and convert the path or URL
   they name when the cause arrives. The closure each returns holds what it was
   given, so one given a borrowed path borrows it until it is called.
+- A failure in the pass that gives an extraction's directories their mode,
+  access control lists and modification time, once every entry is written,
+  names the step that failed, as a failure on an entry does:
+  `ProvisionError::Io`'s `op` is `opening`, `setting the mode of` or `setting
+  the times of`, where it was `finalizing`.
 
 ### Fixed
 
