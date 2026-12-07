@@ -1085,6 +1085,84 @@ fn advance_stream(host: &OwnedFd, stream: &mut Stream, id: u16, scratch: &mut [u
     }
 }
 
+/// Reads `input` as one guest TCP connection's receive queue meets it, for a
+/// fuzz target. The first byte sizes the segments the rest arrives in, each as
+/// far as the queue's [`SESSION_RX`] bytes have room, and after each the
+/// queries at the queue's head are taken as
+/// [`next_query`](Nameserver::next_query) takes them, through [`stated`] and
+/// [`framed`].
+///
+/// The queries taken, and whether the connection is refused, do not depend on
+/// the segments. Read apart from [`stated`], each query follows the two bytes
+/// that state its length, from the stream's start on, and is one the
+/// nameserver takes; what is left of the stream is a refused length, or less
+/// than a whole query. And a full queue always holds a query or a refusal, so
+/// no connection waits on a query its queue cannot hold.
+#[cfg(any(test, fuzzing))]
+pub(super) fn exercise(input: &[u8]) {
+    let Some((&segment, stream)) = input.split_first() else {
+        return;
+    };
+    let given = take_queries(stream, usize::from(segment).max(1));
+    let whole = take_queries(stream, SESSION_RX);
+    assert_eq!(
+        given,
+        whole,
+        "{} in segments of {segment}",
+        stream.escape_ascii()
+    );
+    let (queries, refused) = whole;
+    let mut end = 0;
+    for query in queries {
+        let length = usize::from(u16::from_be_bytes([stream[end], stream[end + 1]]));
+        assert_eq!(query, end + 2..end + 2 + length);
+        assert!((1..=dns::MAX_QUERY).contains(&length), "{length}");
+        end = query.end;
+    }
+    match stream[end..] {
+        [high, low, ..] => {
+            let length = usize::from(u16::from_be_bytes([high, low]));
+            let takes = (1..=dns::MAX_QUERY).contains(&length);
+            assert_eq!(refused, !takes, "a length of {length}");
+            assert!(refused || stream.len() - end < 2 + length, "{length}");
+        }
+        _ => assert!(!refused, "refused with no length left"),
+    }
+}
+
+/// The queries [`exercise`] takes from `stream` arriving in segments of
+/// `segment` bytes, as the spans of the stream they occupy, and whether the
+/// connection is refused.
+#[cfg(any(test, fuzzing))]
+fn take_queries(stream: &[u8], segment: usize) -> (Vec<std::ops::Range<usize>>, bool) {
+    // The receive queue, which begins `taken` bytes into the stream and ends
+    // `arrived` bytes into it.
+    let mut queue = Vec::with_capacity(SESSION_RX);
+    let (mut taken, mut arrived) = (0, 0);
+    let mut queries = Vec::new();
+    loop {
+        loop {
+            match framed(stated(&queue[..queue.len().min(2)]), queue.len()) {
+                Framed::Incomplete => break,
+                Framed::Refused => return (queries, true),
+                Framed::Whole(length) => {
+                    queue.drain(..2 + length);
+                    queries.push(taken + 2..taken + 2 + length);
+                    taken += 2 + length;
+                }
+            }
+        }
+        if arrived == stream.len() {
+            return (queries, false);
+        }
+        let room = SESSION_RX - queue.len();
+        assert!(room > 0, "a full queue of {} bytes waits", queue.len());
+        let next = &stream[arrived..stream.len().min(arrived + segment.min(room))];
+        queue.extend_from_slice(next);
+        arrived += next.len();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::report::FlowRefusal;
@@ -1813,5 +1891,38 @@ mod tests {
         assert_eq!(sent.message.len(), query.len(), "header and question only");
         assert_eq!(sent.message[2] & 0x02, 0x02, "TC is set");
         assert_eq!(sent.message[..2], query[..2]);
+    }
+
+    #[test]
+    fn the_fuzz_targets_own_reading_holds_streams_of_each_ending() {
+        // The oracle over streams that end in each way, in segments of each
+        // size, so that it is held to what the nameserver takes as the rest is;
+        // and each stream comes to the queries and the ending stated for it.
+        let frame = |length: u16, body: usize| [&length.to_be_bytes()[..], &vec![7; body]].concat();
+        let longest = u16::try_from(dns::MAX_QUERY).expect("a length a prefix states");
+        let streams: [(Vec<u8>, usize, bool); 9] = [
+            (Vec::new(), 0, false),
+            (vec![0], 0, false),
+            (frame(1, 1), 1, false),
+            ([frame(5, 5), frame(3, 3), frame(4, 3)].concat(), 2, false),
+            // The longest query fills the queue, and is taken whole.
+            (
+                [frame(longest, dns::MAX_QUERY), frame(2, 2)].concat(),
+                2,
+                false,
+            ),
+            ([frame(2, 2), frame(0, 0)].concat(), 1, true),
+            (frame(longest + 1, 3), 0, true),
+            ([frame(1, 1), frame(u16::MAX, 0)].concat(), 1, true),
+            // A length past the longest is refused before its query arrives.
+            ([frame(longest + 1, 1), frame(1, 1)].concat(), 0, true),
+        ];
+        for (stream, queries, refused) in &streams {
+            let (taken, was_refused) = take_queries(stream, 1);
+            assert_eq!((taken.len(), was_refused), (*queries, *refused));
+            for segment in [0, 1, 2, 5, 255] {
+                exercise(&[&[segment], &stream[..]].concat());
+            }
+        }
     }
 }

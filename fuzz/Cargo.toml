@@ -113,3 +113,10 @@ path = "fuzz_targets/guest_frame.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dns_stream"
+path = "fuzz_targets/dns_stream.rs"
+test = false
+doc = false
+bench = false

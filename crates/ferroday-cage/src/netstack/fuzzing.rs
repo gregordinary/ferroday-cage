@@ -30,3 +30,10 @@ pub fn held_stream(input: &[u8]) {
 pub fn guest_frame(frame: &[u8]) {
     super::sniff::exercise(frame);
 }
+
+/// Reads `input` as the stack's nameserver reads the queries one guest TCP
+/// connection sends, as they arrive in segments of the size `input`'s first
+/// byte gives.
+pub fn dns_stream(input: &[u8]) {
+    super::nameserver::exercise(input);
+}
