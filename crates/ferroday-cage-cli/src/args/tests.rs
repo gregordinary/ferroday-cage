@@ -1512,6 +1512,32 @@ fn an_overlay_root_needs_a_lower_and_an_upper() {
 }
 
 #[test]
+fn an_empty_overlay_lower_is_refused_by_every_mode_that_takes_one() {
+    // The empty value an unset variable expands to names no lower, in a
+    // launch as in the modes that read a run's changes against its lowers,
+    // and it is the usage error it is wherever the flag is met.
+    let none: &[&str] = &[];
+    for (line, command) in [
+        (
+            ["--overlay-upper", "/tmp/up"].as_slice(),
+            ["/bin/true"].as_slice(),
+        ),
+        (&["--changes", "/tmp/up"], none),
+        (&["--apply-changes", "/tmp/up", "--to", "/tmp/to"], none),
+    ] {
+        for lower in [["--overlay-lower", ""].as_slice(), &["--overlay-lower="]] {
+            let args = [line, lower, command].concat();
+            assert_eq!(
+                parse_error(&args),
+                "--overlay-lower requires a directory, and was given an empty value, which is \
+                 what an unset variable expands to",
+                "{args:?}",
+            );
+        }
+    }
+}
+
+#[test]
 fn seconds_parse() {
     let parsed = parse_seconds("--timeout", OsStr::new("1.5")).unwrap();
     assert_eq!(parsed, Duration::from_millis(1500));

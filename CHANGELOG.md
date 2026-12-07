@@ -963,6 +963,10 @@ consumer upgrading can skip it.
   reported `HostNetworkLandlockUnenforceable` for a network grant under the
   host's network beside it, or `LandlockScopeUnenforceable` for a scope no
   namespace bounds.
+- `fcage --overlay-lower` refuses an empty value, what an unset variable
+  expands to, as the usage error `--changes` and `--apply-changes` already
+  made it, where a launch reported an invalid configuration, `cannot use ""
+  as the rootfs`.
 
 ### Fixed
 

@@ -18,7 +18,7 @@ use super::values::{
     parse_cidr, parse_cidr6, parse_destination_rule, parse_host_address, parse_identity_map,
     parse_mtu, parse_pointer_age, parse_port, parse_priority, parse_raw_mount, parse_repository,
     parse_rlimit, parse_run_as, parse_scopes, parse_seconds, parse_source_date_epoch, parse_stdin,
-    parse_upstream,
+    parse_upstream, tree_value,
 };
 use super::{CapsChoice, Options, extend_comma, into_string, set_profile};
 use crate::forward;
@@ -1335,8 +1335,8 @@ pub(super) const FLAGS: &[Flag] = &[
             "(repeatable and ordered: the first is the base, each",
             "later one is laid over it). Alternative to --rootfs",
         ],
-        take: Take::One(|options, _flag, value| {
-            options.overlay_lowers.push(PathBuf::from(value));
+        take: Take::One(|options, flag, value| {
+            options.overlay_lowers.push(tree_value(flag, value)?);
             Ok(())
         }),
         ..Flag::DEFAULTS
