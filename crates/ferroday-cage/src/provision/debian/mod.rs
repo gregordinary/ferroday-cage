@@ -697,7 +697,7 @@ impl Debian {
         // binaries, and a range map must be establishable.
         arch::preflight_foreign(&arch::host_architecture(), &self.architecture)
             .map_err(ProvisionError::from)?;
-        super::layer::sandbox_preflight(&self.identity_map, self.id_mapper.as_ref())
+        super::preflight::sandbox_preflight(&self.identity_map, self.id_mapper.as_ref())
             .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
 
         // The base's configured set seeds the resolver, and reading it refuses a
@@ -713,7 +713,7 @@ impl Debian {
         // It disposes only of an upper this call created; one that was already
         // there is the caller's.
         let staging = Staging::begin(upper, self.identity_map.clone(), self.id_mapper.clone())?;
-        super::layer::overlay_preflight(upper)
+        super::preflight::overlay_preflight(upper)
             .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
 
         // The archives cache: the caller's shared one, or a sibling of the
@@ -1666,7 +1666,7 @@ impl Debian {
         request: &ProvisionRequest<'_>,
         observer: &mut dyn DebianObserver,
     ) -> Result<(), ProvisionError> {
-        super::layer::whole_root_preflight(
+        super::preflight::whole_root_preflight(
             self.base_layer.is_some(),
             "provision::ensure",
             "Debian::stage_layer",
@@ -1682,7 +1682,7 @@ impl Observed<'_> {
     pub fn resolve(&mut self) -> Result<Plan, DebianError> {
         // Before the plan is answered: beside a base layer, a plan is the
         // increment rather than the whole root.
-        super::layer::whole_root_preflight(
+        super::preflight::whole_root_preflight(
             self.debian.base_layer.is_some(),
             "Debian::resolve",
             "Debian::resolve_layer",
@@ -1764,7 +1764,7 @@ fn bootstrap_suite(
     if !extract_only {
         arch::preflight_foreign(&arch::host_architecture(), architecture)
             .map_err(ProvisionError::from)?;
-        super::layer::sandbox_preflight(identity_map, id_mapper)
+        super::preflight::sandbox_preflight(identity_map, id_mapper)
             .map_err(|reason| ProvisionError::from(DebianError::config(reason)))?;
     }
 

@@ -1640,7 +1640,7 @@ impl Gentoo {
         request: &ProvisionRequest<'_>,
         to: Reporting<'_>,
     ) -> Result<(), ProvisionError> {
-        super::layer::whole_root_preflight(
+        super::preflight::whole_root_preflight(
             self.base_layer.is_some(),
             "provision::ensure",
             "Gentoo::stage_layer",
@@ -2516,7 +2516,7 @@ impl Observed<'_> {
 
     /// Resolves the configured variant to a build. See [`Gentoo::resolve`].
     pub fn resolve(&mut self) -> Result<Stage3, GentooError> {
-        super::layer::whole_root_preflight(
+        super::preflight::whole_root_preflight(
             self.gentoo.base_layer.is_some(),
             "Gentoo::resolve",
             "Gentoo::resolve_packages",

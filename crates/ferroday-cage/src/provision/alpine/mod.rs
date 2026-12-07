@@ -590,7 +590,7 @@ impl Alpine {
         // map and the interpreter there. A caller who goes on to root a build
         // cage on the result meets the primitive's own check.
         if !self.extract_only {
-            super::layer::overlay_preflight(upper)
+            super::preflight::overlay_preflight(upper)
                 .map_err(|reason| ProvisionError::from(AlpineError::config(reason)))?;
         }
 
@@ -1623,7 +1623,7 @@ impl Observed<'_> {
         // The whole-root closure would answer a question a provisioner with a
         // base layer never asks -- hundreds of packages the base already
         // carries -- and read as the plan it would install.
-        super::layer::whole_root_preflight(
+        super::preflight::whole_root_preflight(
             self.alpine.base_layer.is_some(),
             "Alpine::resolve",
             "Alpine::resolve_layer",
@@ -1717,7 +1717,7 @@ fn preflight(alpine: &Alpine) -> Result<(), AlpineError> {
         return Ok(());
     }
     preflight_foreign(&host_architecture(), &alpine.architecture)?;
-    super::layer::sandbox_preflight(&alpine.identity_map, alpine.id_mapper.as_ref())
+    super::preflight::sandbox_preflight(&alpine.identity_map, alpine.id_mapper.as_ref())
         .map_err(AlpineError::config)
 }
 
@@ -1727,7 +1727,7 @@ fn bootstrap_release(
     staging: &Path,
     observer: &mut dyn AlpineObserver,
 ) -> Result<(), ProvisionError> {
-    super::layer::whole_root_preflight(
+    super::preflight::whole_root_preflight(
         alpine.base_layer.is_some(),
         "provision::ensure",
         "Alpine::stage_layer",

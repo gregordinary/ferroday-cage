@@ -40,6 +40,7 @@ userland = [
     "layer_error",
     "observe",
     "openpgp",
+    "preflight",
     "settings",
     "shadow",
 ]
@@ -612,7 +613,7 @@ tests = 2
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
-code = 31
+code = 32
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/accounts.rs"

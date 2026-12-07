@@ -653,7 +653,7 @@ report name a package and its version bare.
 | What limits do both ends of that protocol agree on? | `mechanism::bounds` |
 | Resolve a range identity map into the extents a delegate writes, validated | `idmap::resolve_delegate`, through the configured delegate or the bundled chain |
 | Can a provisioner establish its range map, asked before it downloads anything? | `idmap::establishable` |
-| Can the sandboxes a provisioner runs the target's binaries in launch here, asked before it downloads anything? | `provision::layer::sandbox_preflight`, over `layer::network_filter_preflight`, which asks `host::seccomp_available`, and `idmap::establishable`; `layer::overlay_preflight` for a layered build's overlay |
+| Can the sandboxes a provisioner runs the target's binaries in launch here, asked before it downloads anything? | `provision::preflight::sandbox_preflight`, over `preflight::network_filter_preflight`, which asks `host::seccomp_available`, and `idmap::establishable`; `preflight::overlay_preflight` for a layered build's overlay |
 | Build the cage a bootstrap runs a package's command in, and hand its output to the layer's events | `provision::layer::Rooting::script_cage`, `layer::Forward` |
 | Can this process install a seccomp filter? | `host::seccomp_available`, which installs one in a forked child through `mechanism::seccomp::installable` |
 | Can a sandbox with a PID namespace of its own mount its procfs here, and why not? | `host::procfs_blocker`, which mounts one in a forked child through `mechanism::probe_procfs_mount`, and `host::procfs_refusal` for the explanation alone |
