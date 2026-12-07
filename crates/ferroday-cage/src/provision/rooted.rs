@@ -57,7 +57,7 @@
 
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -67,10 +67,10 @@ use rustix::io::Errno;
 
 use crate::path::{self, LeadingSlash};
 
-use super::containment;
 use super::identity::Ownership;
 use super::overlay::{self, AncestorLink, Merged, merged_lookup};
 use super::reown::{Owed, reown};
+use super::{containment, read_within};
 
 /// The mode an intermediate directory is left at.
 ///
@@ -239,20 +239,15 @@ impl Rooted {
     /// file is refused as [`reader`](Self::reader) refuses it.
     pub(crate) fn read(&self, relative: impl AsRef<Path>, limit: u64) -> io::Result<Vec<u8>> {
         let relative = relative.as_ref();
-        let mut contents = Vec::new();
-        self.reader(relative)?
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut contents)?;
-        if contents.len() as u64 > limit {
-            return Err(io::Error::new(
+        read_within(self.reader(relative)?, limit)?.ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::FileTooLarge,
                 format!(
                     "{} holds more than the {limit} bytes accepted for it",
                     self.path(relative).display(),
                 ),
-            ));
-        }
-        Ok(contents)
+            )
+        })
     }
 
     /// Reads the file at `relative` as [`read`](Self::read) does, answering

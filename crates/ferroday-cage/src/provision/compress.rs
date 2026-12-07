@@ -48,6 +48,8 @@ use std::rc::Rc;
 
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
+use super::read_within;
+
 /// The number of leading bytes read to sniff the compression format. The
 /// longest magic is xz's six-byte signature.
 const MAGIC_LEN: usize = 6;
@@ -289,15 +291,9 @@ pub(crate) fn inflate(bytes: &[u8], limit: u64) -> Result<Vec<u8>, Inflate> {
         })
     };
     let (_, decoded) = decoder(bytes).map_err(undecodable)?;
-    let mut text = Vec::new();
-    decoded
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut text)
-        .map_err(undecodable)?;
-    if text.len() as u64 > limit {
-        return Err(Inflate::Overlong);
-    }
-    Ok(text)
+    read_within(decoded, limit)
+        .map_err(undecodable)?
+        .ok_or(Inflate::Overlong)
 }
 
 /// A decoder's refusal of the stream it was given, carried through `Read`.

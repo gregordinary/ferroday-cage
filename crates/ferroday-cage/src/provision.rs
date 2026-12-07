@@ -34,6 +34,7 @@ the destination.
 //! ```
 
 use std::fmt;
+use std::io::{self, Read};
 use std::path::Path;
 
 // Read by every layer that extracts an archive: an access control list
@@ -452,4 +453,21 @@ impl fmt::Debug for Delegate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "<{}>", self.0)
     }
+}
+
+/// `reader` read to its end, or `None` where it holds more than `limit` bytes.
+///
+/// One byte past `limit` is read, which tells a reader of exactly `limit`
+/// bytes from a longer one, and nothing past that: what a longer reader holds
+/// costs nothing beyond the bound, a sparse file the size of a disk included.
+/// Each caller words its own refusal, since only the caller knows what it was
+/// reading: a file in a tree is refused naming its path and the bound
+/// ([`Rooted::read`](rooted::Rooted::read)), and a decoded document is told
+/// apart from one its decoder refused (`compress::inflate`).
+pub(crate) fn read_within(reader: impl Read, limit: u64) -> io::Result<Option<Vec<u8>>> {
+    let mut held = Vec::new();
+    reader
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut held)?;
+    Ok((held.len() as u64 <= limit).then_some(held))
 }
