@@ -10,6 +10,14 @@
 # build reads, and every comment removed (`tools/rust_source.py` is that
 # reading).
 #
+# A site's reason is a claim about what the site answers, and "not this idiom's
+# question" is half of one. A site recorded as something else still answers
+# some question, and once a second site answers that question too, it is the
+# workspace's to answer once: it gets an answer, a row in the shared
+# vocabulary and, where a pattern can find it, an idiom here. A CIDR split at
+# its `/` is the worked example: not a path, and one reading that every
+# spelling of the guest's subnet shares.
+#
 # What is deliberately not here: a concept clippy can name as a method. Those
 # live in `clippy.toml`, which refuses them at the call rather than counting
 # them afterwards, and `rustix::fs::openat2` is the worked example.
@@ -833,3 +841,81 @@ once, and the two readings were kept alike by hand."""
 path = "crates/ferroday-cage/src/file_capability.rs"
 count = 2
 why = "The answer: the attribute's name and the revision field's mask."
+
+[[idiom]]
+name = "a run of digits tested by hand"
+# The test for every byte of a text, by the method's path or a closure of one
+# call. A test of a wider class, digits or uppercase letters say, is another
+# question and does not match.
+pattern = '''\ball\((?:u8::is_ascii_digit|\|&?\w+\| \w+\.is_ascii_digit\(\))\)'''
+answer = """\
+`number::is_digits` for the test, and `number::digits` for the number the run \
+spells. Rust's integer parsers take a leading `+`, so a number read by a test \
+of one's own and a `parse` either repeats the test or lets `+443` through, and \
+an empty text passes `all` where no reader wants it to."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/number.rs"
+count = 1
+why = "The answer."
+
+[[idiom.site]]
+path = "crates/ferroday-cage-cli/src/args/values.rs"
+count = 1
+why = """\
+`fcage`'s reading of a number on its command line, by the same rule. The \
+library's `number` is not part of its interface, so the CLI answers the \
+question again in `args::values::number`, and the shared vocabulary names the \
+two together."""
+
+[[idiom]]
+name = "an identity map's extent written out"
+# An `IdRange` built field by field, wherever it is: its declaration and its
+# `impl` are not sites.
+pattern = '(?<!struct )(?<!impl )\bIdRange \{'
+answer = """\
+`idmap`, which builds the extents the crate writes into a map: \
+`single_identity_extents` for the caller alone, the subordinate ranges a \
+delegate's grant composes to, and `reflect_inside` for a namespace nested in \
+one already mapped. `IdRange::outside_of` and `inside_of` translate an id \
+through one. An extent built elsewhere decides again which ids a tree's \
+entries are owned by, and the copies have to agree with what the kernel was \
+told."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/idmap/subid.rs"
+count = 2
+why = """\
+The answer for a range map: the caller's own id as the root, then the \
+subordinate allocation, each outside id mapped once."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/idmap/text.rs"
+count = 2
+why = """\
+The answer for the single-identity map, and for the map a nested user \
+namespace writes against its parent's ids."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/spec/nested.rs"
+count = 1
+why = """\
+The one extent a command writes for itself in a user namespace nested in a \
+single-identity sandbox: its outside id is the sandbox's root, 0, where \
+`single_identity_extents` names the caller's id on the host. It maps no tree's \
+owners."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage-cli/src/args/values.rs"
+count = 1
+why = """\
+An `INSIDE:OUTSIDE:COUNT` extent a flag spells, the three numbers as written. \
+The library validates the map they are given to."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage-testkit/src/delegate.rs"
+count = 1
+why = """\
+A test's stand-in for the caller's delegate, resolving to the caller alone. It \
+builds the extent itself so that a test does not hold the library to its own \
+answer."""

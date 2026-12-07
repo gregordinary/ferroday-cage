@@ -908,7 +908,9 @@ Two guards hold the table to the code, and each covers what the other cannot:
   and `tools/check-idioms.py` fails on any difference. Those shapes are an
   operator, a hand-written split, a formatted URL. It is not a ban. A new site is
   sometimes right, and is then recorded there with its reason. That is the same
-  convention in a file rather than a doc comment.
+  convention in a file rather than a doc comment. A reason that says only what a
+  site is not leaves its own question open: once a second site answers that
+  question, it is one the workspace answers once, with a row here.
 
 Neither guard decides anything. What they buy is that a second answer is
 *chosen*, in a diff a reviewer can see.

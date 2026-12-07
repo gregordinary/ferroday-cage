@@ -1693,6 +1693,10 @@ consumer upgrading can skip it.
   which both checks resolve paths through.
 - The contributing guide's shared vocabulary is in sixteen sections by subject,
   `fcage`'s rows and the tests' in sections of their own. No row changed.
+- The idiom census records two more shapes: a run of digits tested by hand,
+  whose answer is `number`, and an identity map's extent written out, whose
+  answer is `idmap`. A held stream's status line and a destination rule's
+  numeric label read their digits through `number`.
 - The vendored Gentoo service keyring is refreshed to the bytes
   `qa-reports.gentoo.org` publishes. Gentoo extended two of its infrastructure
   keys, whose expiry had passed on 2026-11-26, to 2028-11-25; no key was added
