@@ -19,9 +19,10 @@ use rustix::net::{
     SendAncillaryMessage, SendFlags,
 };
 
-/// The longest message a client may send. An `exec` carrying a command line
-/// as long as the kernel takes, `ARG_MAX`'s two mebibytes, written as base64,
-/// fits with room for its environment.
+/// The longest message a client may send, its newline included, and so the
+/// most of one that is ever held. An `exec` carrying a command line as long as
+/// the kernel takes, `ARG_MAX`'s two mebibytes, written as base64, fits with
+/// room for its environment.
 const MAX_MESSAGE: usize = 8 << 20;
 
 /// Written out as eight mebibytes in the session module's documentation.
@@ -84,6 +85,12 @@ impl Reader {
             }
             let newline = self.ahead[..peeked].iter().position(|&byte| byte == b'\n');
             let mut wanted = newline.map_or(peeked, |at| at + 1);
+            // Refused before it is read, rather than held to be refused.
+            if self.partial.len() + wanted > MAX_MESSAGE {
+                return Ok(Framed::Refused(
+                    "a message was longer than the server reads",
+                ));
+            }
             if self.partial.is_empty() {
                 // The first byte alone, so the descriptors that come with it
                 // are the ones sent with this message's first byte.
@@ -106,11 +113,6 @@ impl Reader {
                         "descriptors arrived inside a message rather than with its first byte",
                     ));
                 }
-            }
-            if self.partial.len() > MAX_MESSAGE {
-                return Ok(Framed::Refused(
-                    "a message was longer than the server reads",
-                ));
             }
             if newline.is_some() {
                 let mut message = std::mem::take(&mut self.partial);
@@ -296,6 +298,43 @@ mod tests {
                 assert_eq!(fds.len(), 1, "the first byte's descriptor is kept");
             }
             _ => panic!("the message"),
+        }
+    }
+
+    #[test]
+    fn a_message_longer_than_the_bound_is_refused_before_it_is_held() {
+        // The longest message there may be is read, and one byte more is not.
+        for (len, taken) in [(MAX_MESSAGE, true), (MAX_MESSAGE + 1, false)] {
+            let (client, server) = UnixStream::pair().expect("a socket pair");
+            let sender = std::thread::spawn(move || {
+                let mut message = vec![b'x'; len];
+                message[len - 1] = b'\n';
+                // The reader may have gone with the message unread.
+                let _ = (&client).write_all(&message);
+                client
+            });
+            let mut reader = Reader::default();
+            let read = loop {
+                match next(&mut reader, &server) {
+                    Framed::Pending => {
+                        let mut fds = [rustix::event::PollFd::new(
+                            &server,
+                            rustix::event::PollFlags::IN,
+                        )];
+                        rustix::event::poll(&mut fds, None).expect("the stream is waited on");
+                    }
+                    Framed::Message(message, _) => {
+                        assert_eq!(message.len(), len - 1);
+                        break true;
+                    }
+                    Framed::Refused(_) => break false,
+                    Framed::Closed => panic!("the message was cut off"),
+                }
+            };
+            assert_eq!(read, taken, "{len} bytes");
+            assert!(reader.partial.len() <= MAX_MESSAGE, "{len} bytes");
+            drop(server);
+            sender.join().expect("the sender ends");
         }
     }
 

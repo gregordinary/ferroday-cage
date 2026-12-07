@@ -1341,6 +1341,8 @@ consumer upgrading can skip it.
   caller passes such a destination.
 - The network stack sends the SERVFAIL of a query on a TCP connection that ran
   out of time on the pass that gives it up, rather than on the one after.
+- A session's connection holds no more of a message than the eight mebibytes
+  the longest may be, where it held up to 64 KiB past it.
 
 ## [0.6.0] - 2026-11-13
 
