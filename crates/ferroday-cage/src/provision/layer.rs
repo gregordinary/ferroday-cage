@@ -454,7 +454,7 @@ mod tests {
         std::fs::create_dir_all(upper.join("usr/bin")).unwrap();
         std::fs::write(upper.join("usr/bin/tool"), b"x").unwrap();
 
-        let work = crate::spec::overlay_work_dir(&upper).unwrap();
+        let work = crate::mechanism::overlay_work_dir(&upper).unwrap();
         std::fs::create_dir_all(work.join("work")).unwrap();
         std::fs::write(work.join("index"), b"i").unwrap();
         // The overlay artifact: a directory with no permissions at all.

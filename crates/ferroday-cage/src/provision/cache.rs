@@ -127,7 +127,7 @@ impl PackageCache {
     /// `suffix`.
     ///
     /// Composed from the tree's parent and its final component, as an overlay
-    /// upper's work directory is (`spec::overlay_work_dir`), rather than by
+    /// upper's work directory is (`mechanism::overlay_work_dir`), rather than by
     /// appending to the path as it was spelled: `/srv/upper/` names the tree
     /// `/srv/upper`, and appending would derive `/srv/upper/.fcage-debs`, a
     /// directory inside it. A tree spelled with no final component, such as

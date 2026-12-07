@@ -70,6 +70,12 @@ cost = "share"
 why = "A layered build's preflight: whether this request's identity map can be established, through the caller's own mapper."
 
 [[reach]]
+item = "mechanism::overlay::overlay_work_dir"
+tests = 1
+cost = "test"
+why = "Where a layered build's overlay keeps its work directory, for a test that removes one."
+
+[[reach]]
 item = "mechanism::sys::Disposition"
 tests = 1
 cost = "test"
@@ -529,12 +535,6 @@ item = "scratch::Scratch::new"
 tests = 79
 cost = "test"
 why = "As above."
-
-[[reach]]
-item = "spec::overlay_work_dir"
-tests = 1
-cost = "test"
-why = "Where a layered build's overlay keeps its work directory, for a test that removes one."
 
 # Code outside the userland side that names an item inside it.
 

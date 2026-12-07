@@ -3646,29 +3646,6 @@ pub(crate) fn validate_workdir(path: &Path) -> Result<Option<CString>, Error> {
     Ok(Some(cstring(path.as_os_str())?))
 }
 
-/// The overlay work directory the library manages beside `upper`: a hidden
-/// sibling keyed to the upper's name, on the same filesystem the overlay
-/// requires it share with the upper. Returns `None` when `upper` has no parent or
-/// no file name.
-///
-/// [`Remove::overlay_upper`](crate::provision::Remove::overlay_upper), and so a
-/// layered build's disposal, finds the work directory through this, and the
-/// overlay-plan construction here names it through [`overlay_work_name`], so the
-/// directory an overlay-rooted sandbox creates and the one a removal of its
-/// upper takes are the same.
-pub(crate) fn overlay_work_dir(upper: &Path) -> Option<PathBuf> {
-    let (parent, name) = (upper.parent()?, upper.file_name()?);
-    Some(parent.join(overlay_work_name(name)))
-}
-
-/// The name of the work directory managed beside an upper named `upper`.
-fn overlay_work_name(upper: &OsStr) -> OsString {
-    let mut work_name = OsString::from(".");
-    work_name.push(upper);
-    work_name.push(".work");
-    work_name
-}
-
 /// Lowers the mount profile into the frozen op list the child process
 /// executes.
 ///

@@ -8,10 +8,10 @@ use std::path::{Component, Path, PathBuf};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode};
 use rustix::io::Errno;
 
+use super::cstring;
 use super::mount::Overlay;
-use super::{cstring, overlay_work_name};
 use crate::error::{ConfigError, Error, OverlayLayer};
-use crate::mechanism::OverlayPlan;
+use crate::mechanism::{OverlayPlan, overlay_work_name};
 
 /// An overlay's layers, resolved and checked, with nothing created on the host
 /// yet: [`create_overlay`] creates its upper and work directory once the whole

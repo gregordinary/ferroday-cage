@@ -26,9 +26,13 @@
 //! filesystem can record an overlay's metadata — the `user.*` xattr support
 //! tmpfs gained in Linux 6.6 — is a separate, fork-free check the
 //! [`host`](crate::host) module makes directly on the target filesystem.
+//!
+//! [`overlay_work_dir`] names the work directory an overlay keeps beside its
+//! upper, for what creates one and what removes one.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, OsStr, OsString};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{self, Mode, OFlags};
 use rustix::io::Errno;
@@ -349,6 +353,29 @@ fn mount_by_fd_path(layers: &OverlayLayers<'_>) -> Result<OwnedFd, Errno> {
     let clone = clone?;
     detached?;
     Ok(clone)
+}
+
+/// The overlay work directory the library manages beside `upper`: a hidden
+/// sibling keyed to the upper's name, on the same filesystem the overlay
+/// requires it share with the upper. Returns `None` when `upper` has no parent or
+/// no file name.
+///
+/// [`Remove::overlay_upper`](crate::provision::Remove::overlay_upper), and so a
+/// layered build's disposal, finds the work directory through this, and the
+/// build's overlay resolution names it through [`overlay_work_name`], so the
+/// directory an overlay-rooted sandbox creates and the one a removal of its
+/// upper takes are the same.
+pub(crate) fn overlay_work_dir(upper: &Path) -> Option<PathBuf> {
+    let (parent, name) = (upper.parent()?, upper.file_name()?);
+    Some(parent.join(overlay_work_name(name)))
+}
+
+/// The name of the work directory managed beside an upper named `upper`.
+pub(crate) fn overlay_work_name(upper: &OsStr) -> OsString {
+    let mut work_name = OsString::from(".");
+    work_name.push(upper);
+    work_name.push(".work");
+    work_name
 }
 
 #[cfg(test)]

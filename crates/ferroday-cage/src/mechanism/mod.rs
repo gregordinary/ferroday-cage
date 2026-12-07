@@ -139,7 +139,10 @@ pub(crate) use export::{
     ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE, FRAME_SYMLINK,
     REPLY_SEND, REPLY_SKIP, StartError, asks_for_file, kill_export, start_export,
 };
-pub(crate) use overlay::{MAX_LOWERS, OverlayProbe, probe_overlay_mount, xattr_unsupported};
+pub(crate) use overlay::{
+    MAX_LOWERS, OverlayProbe, overlay_work_dir, overlay_work_name, probe_overlay_mount,
+    xattr_unsupported,
+};
 pub(crate) use procfs::{ProcfsProbe, probe_procfs_mount};
 pub(crate) use remove::{RemoveFailure, delete_tree, remove_tree_mapped};
 

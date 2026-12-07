@@ -1168,7 +1168,7 @@ impl Remove {
         let upper = upper.as_ref();
         Remove {
             dest: upper.to_path_buf(),
-            work: crate::spec::overlay_work_dir(upper),
+            work: crate::mechanism::overlay_work_dir(upper),
             identity_map: crate::IdentityMap::Subordinate,
             id_mapper: None,
             remove_lock: false,
@@ -2710,7 +2710,7 @@ mod tests {
         let upper = dir.join("upper");
         fs::create_dir_all(upper.join("etc")).unwrap();
         fs::write(upper.join("etc/hostname"), b"build\n").unwrap();
-        let work = crate::spec::overlay_work_dir(&upper).expect("the upper has a parent");
+        let work = crate::mechanism::overlay_work_dir(&upper).expect("the upper has a parent");
         fs::create_dir_all(work.join("work")).unwrap();
         fs::set_permissions(work.join("work"), fs::Permissions::from_mode(0o000)).unwrap();
         let lock = dir.join("upper.lock");
