@@ -1,5 +1,9 @@
 //! The sandbox specification: builder, validation, and the launch entry point.
 
+mod target;
+
+pub(crate) use target::{covers, sandbox_path};
+
 use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, OsStr, OsString};
 use std::net::IpAddr;
@@ -29,6 +33,7 @@ use crate::resolved::ResolvedInputs;
 use crate::running::{Pending, Running};
 use crate::status::ExitStatus;
 use crate::terminal::{Pty, Terminal};
+use target::{join_target, rel_cstring, sandbox_path_components, sandbox_target};
 
 /// The deterministic base `PATH`, shared by the cage's and the restriction's
 /// base environments.
@@ -4519,21 +4524,6 @@ fn procfs_root_writable(source: &CStr) -> Option<bool> {
     (procfs && root).then_some(writable)
 }
 
-/// Whether a mount at `mount` hides an entry at `covered`: the same path, or a
-/// directory the covered path sits beneath.
-///
-/// Both are rootfs-relative and carry no leading slash, as the launch freezes
-/// every target, so the comparison is a plain component-aligned prefix test.
-/// It is the one answer to whether a path is at or under a mount target, which
-/// the procfs requirement, the managed `resolv.conf` bind, the placeholder
-/// bookkeeping, and the launch's resolution of a target beneath an earlier
-/// mount all ask. The launch asks it after the fork, which it allows: it
-/// compares bytes, and neither allocates nor panics.
-pub(crate) fn covers(mount: &CStr, covered: &CStr) -> bool {
-    let (mount, covered) = (mount.to_bytes(), covered.to_bytes());
-    covered.starts_with(mount) && (covered.len() == mount.len() || covered[mount.len()] == b'/')
-}
-
 /// Builder methods for the opt-in hardening layer: Landlock filesystem and
 /// network rules and scopes, seccomp syscall filters, and capability drops. See
 /// [`crate::FsAccess`], [`crate::NetAccess`], [`crate::LandlockScope`],
@@ -6048,17 +6038,6 @@ fn found_beneath(source: &CStr, relative: &[u8]) -> bool {
     .is_ok()
 }
 
-/// The root-relative path an entry `leaf` in the root-relative directory
-/// `parent` has, the empty `parent` being the root itself.
-fn join_target(parent: &CStr, leaf: &CStr) -> CString {
-    let mut path = parent.to_bytes().to_vec();
-    if !path.is_empty() {
-        path.push(b'/');
-    }
-    path.extend_from_slice(leaf.to_bytes());
-    CString::new(path).expect("two C strings joined hold no NUL")
-}
-
 /// Resolves a configured rootfs to the canonical directory a launch roots on,
 /// and proves it can be opened as one, so a missing or unusable rootfs is a
 /// typed configuration error at build rather than a launch failure.
@@ -6081,37 +6060,6 @@ fn canonical_rootfs(rootfs: &Path) -> Result<PathBuf, Error> {
     )
     .map_err(|errno| unusable(errno.into()))?;
     Ok(canonical)
-}
-
-/// Splits an absolute sandbox path into its ordinary components.
-///
-/// The bare root is refused on top of what [`path::absolute_components`]
-/// refuses: a mount target names something *inside* the rootfs, and the rootfs
-/// itself is what the target would be established over.
-fn sandbox_path_components(path: &Path) -> Result<Vec<&OsStr>, Error> {
-    let invalid = || {
-        Error::from(ConfigError::MountTargetInvalid {
-            path: path.to_path_buf(),
-        })
-    };
-    let components = path::absolute_components(path).map_err(|_| invalid())?;
-    if components.is_empty() {
-        return Err(invalid());
-    }
-    Ok(components)
-}
-
-/// A sandbox path as the launch freezes a mount target: root-relative, with no
-/// leading slash, its components read through [`sandbox_path_components`].
-fn sandbox_target(path: &Path) -> Result<CString, Error> {
-    rel_cstring(&sandbox_path_components(path)?)
-}
-
-/// The absolute path inside the sandbox that a frozen root-relative target
-/// names, the way [`sandbox_target`] reads it back: how an error or a record
-/// names a target to a reader.
-pub(crate) fn sandbox_path(target: &CStr) -> PathBuf {
-    Path::new("/").join(OsStr::from_bytes(target.to_bytes()))
 }
 
 /// Builds the mount-target directory chain for a rootfs-relative path: one
@@ -6145,18 +6093,6 @@ fn dir_chain<S: AsRef<OsStr>>(
         parent.extend_from_slice(component.as_ref().as_bytes());
     }
     Ok(chain)
-}
-
-/// Joins rootfs-relative components with `/` into a `CString`.
-fn rel_cstring<S: AsRef<OsStr>>(components: &[S]) -> Result<CString, Error> {
-    let mut path: Vec<u8> = Vec::new();
-    for component in components {
-        if !path.is_empty() {
-            path.push(b'/');
-        }
-        path.extend_from_slice(component.as_ref().as_bytes());
-    }
-    Ok(CString::new(path).map_err(|err| embedded_nul(err.into_vec()))?)
 }
 
 /// Converts an `OsStr` to a `CString`, rejecting interior NUL bytes.
