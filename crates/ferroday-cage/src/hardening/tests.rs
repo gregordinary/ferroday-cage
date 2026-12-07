@@ -1,4 +1,5 @@
 use super::*;
+use crate::mechanism::landlock::scope;
 #[cfg(target_pointer_width = "64")]
 use crate::mechanism::seccomp::eval::{self, Call};
 
@@ -25,84 +26,6 @@ fn a_policy_compiles_for_the_host_exactly_where_pointers_are_64_bits() {
         host_target_arch().is_ok(),
         cfg!(target_pointer_width = "64")
     );
-}
-
-#[test]
-fn fs_access_composes_and_contains() {
-    let rx = FsAccess::READ | FsAccess::EXECUTE;
-    assert!(rx.contains(FsAccess::READ));
-    assert!(rx.contains(FsAccess::EXECUTE));
-    assert!(!rx.contains(FsAccess::WRITE));
-}
-
-#[test]
-fn fs_access_bit_operations() {
-    assert!(FsAccess::empty().is_empty());
-    assert_eq!(FsAccess::default(), FsAccess::empty());
-    assert_eq!(
-        FsAccess::all(),
-        FsAccess::READ | FsAccess::WRITE | FsAccess::EXECUTE | FsAccess::RESOLVE_UNIX
-    );
-
-    let mut set = FsAccess::READ;
-    set |= FsAccess::WRITE;
-    assert!(set.contains(FsAccess::WRITE));
-
-    // Masking keeps only the shared rights.
-    assert_eq!(set & FsAccess::EXECUTE, FsAccess::empty());
-    assert_eq!(set & FsAccess::READ, FsAccess::READ);
-    set &= FsAccess::READ;
-    assert_eq!(set, FsAccess::READ);
-
-    // Complement stays within the modeled rights.
-    assert_eq!(
-        !FsAccess::WRITE,
-        FsAccess::READ | FsAccess::EXECUTE | FsAccess::RESOLVE_UNIX
-    );
-    assert_eq!(!FsAccess::all(), FsAccess::empty());
-    assert_eq!(!FsAccess::empty(), FsAccess::all());
-}
-
-#[test]
-fn read_lowers_to_file_and_dir_reads() {
-    let bits = FsAccess::READ.to_landlock();
-    // Read maps to the file and directory read rights, plus device ioctls
-    // (see `a_read_or_write_grant_allows_device_ioctls`).
-    assert_eq!(
-        bits,
-        fs_access::READ_FILE | fs_access::READ_DIR | fs_access::IOCTL_DEV
-    );
-}
-
-#[test]
-fn fs_access_displays_and_parses_in_rwx_order() {
-    assert_eq!(FsAccess::empty().to_string(), "");
-    assert_eq!(FsAccess::READ.to_string(), "r");
-    assert_eq!((FsAccess::READ | FsAccess::EXECUTE).to_string(), "rx");
-    assert_eq!(FsAccess::all().to_string(), "rwxu");
-    assert_eq!(FsAccess::RESOLVE_UNIX.to_string(), "u");
-    // Display and FromStr round-trip across every subset.
-    for bits in 0..=0b1111u8 {
-        let access = [
-            FsAccess::READ,
-            FsAccess::WRITE,
-            FsAccess::EXECUTE,
-            FsAccess::RESOLVE_UNIX,
-        ]
-        .into_iter()
-        .enumerate()
-        .filter(|(at, _)| bits & (1 << at) != 0)
-        .fold(FsAccess::empty(), |set, (_, right)| set | right);
-        assert_eq!(access.to_string().parse::<FsAccess>(), Ok(access));
-    }
-}
-
-#[test]
-fn fs_access_parse_is_order_and_case_insensitive() {
-    let rwx = FsAccess::READ | FsAccess::WRITE | FsAccess::EXECUTE;
-    assert_eq!("xwr".parse::<FsAccess>(), Ok(rwx));
-    assert_eq!("RWX".parse::<FsAccess>(), Ok(rwx));
-    assert_eq!("UXWR".parse::<FsAccess>(), Ok(FsAccess::all()));
 }
 
 /// The unix-socket restriction is handled only where it is on, a grant of
@@ -178,71 +101,6 @@ fn the_unix_socket_restriction_is_refused_when_named_and_dropped_as_a_default() 
     );
     // A plan without the restriction asks the kernel nothing.
     settle_resolve_unix(&mut lowered(false), true, || unreachable!()).unwrap();
-}
-
-#[test]
-fn fs_access_parse_rejects_unknown_and_repeated_letters() {
-    let err = "rq".parse::<FsAccess>().unwrap_err();
-    assert_eq!(err.text(), "rq");
-    assert!(err.to_string().contains("r, w, x, and u"));
-    assert!("rr".parse::<FsAccess>().is_err());
-}
-
-#[test]
-fn net_access_composes_and_contains() {
-    let bc = NetAccess::BIND | NetAccess::CONNECT;
-    assert!(bc.contains(NetAccess::BIND));
-    assert!(bc.contains(NetAccess::CONNECT));
-    assert_eq!(NetAccess::all(), bc);
-
-    let mut set = NetAccess::BIND;
-    set |= NetAccess::CONNECT;
-    assert!(set.contains(NetAccess::CONNECT));
-
-    // Masking keeps only the shared rights; complement stays in the set.
-    assert_eq!(set & NetAccess::BIND, NetAccess::BIND);
-    set &= NetAccess::BIND;
-    assert_eq!(set, NetAccess::BIND);
-    assert_eq!(!NetAccess::BIND, NetAccess::CONNECT);
-    assert_eq!(!NetAccess::all(), NetAccess::empty());
-    assert_eq!(!NetAccess::empty(), NetAccess::all());
-    assert!(NetAccess::empty().is_empty());
-    assert_eq!(NetAccess::default(), NetAccess::empty());
-}
-
-#[test]
-fn net_access_lowers_to_kernel_rights() {
-    assert_eq!(NetAccess::BIND.to_landlock(), net_access::BIND_TCP);
-    assert_eq!(NetAccess::CONNECT.to_landlock(), net_access::CONNECT_TCP);
-    assert_eq!(NetAccess::all().to_landlock(), net_access::ALL);
-}
-
-#[test]
-fn net_access_displays_and_parses_in_bc_order() {
-    assert_eq!(NetAccess::empty().to_string(), "");
-    assert_eq!(NetAccess::BIND.to_string(), "b");
-    assert_eq!(NetAccess::CONNECT.to_string(), "c");
-    assert_eq!(NetAccess::all().to_string(), "bc");
-    // Display and FromStr round-trip across every subset.
-    for access in [
-        NetAccess::empty(),
-        NetAccess::BIND,
-        NetAccess::CONNECT,
-        NetAccess::all(),
-    ] {
-        assert_eq!(access.to_string().parse::<NetAccess>(), Ok(access));
-    }
-    // Order- and case-insensitive, like FsAccess.
-    assert_eq!("cb".parse::<NetAccess>(), Ok(NetAccess::all()));
-    assert_eq!("BC".parse::<NetAccess>(), Ok(NetAccess::all()));
-}
-
-#[test]
-fn net_access_parse_rejects_unknown_and_repeated_letters() {
-    let err = "bz".parse::<NetAccess>().unwrap_err();
-    assert_eq!(err.text(), "bz");
-    assert!(err.to_string().contains("b and c"));
-    assert!("bb".parse::<NetAccess>().is_err());
 }
 
 #[test]
@@ -839,16 +697,6 @@ fn a_no_op_seccomp_policy_does_not_save_a_restriction_from_the_empty_guard() {
 }
 
 #[test]
-fn a_read_or_write_grant_allows_device_ioctls() {
-    // IOCTL_DEV is in the handled set, so it must be granted with read or
-    // write access or a granted device path would deny all driver ioctls.
-    assert_ne!(FsAccess::READ.to_landlock() & fs_access::IOCTL_DEV, 0);
-    assert_ne!(FsAccess::WRITE.to_landlock() & fs_access::IOCTL_DEV, 0);
-    // An execute-only grant does not, so device ioctls stay denied there.
-    assert_eq!(FsAccess::EXECUTE.to_landlock() & fs_access::IOCTL_DEV, 0);
-}
-
-#[test]
 #[cfg(target_pointer_width = "64")]
 fn argument_conditioned_rules_compile() {
     // An allowlist that permits ioctl only for a specific request, plus a
@@ -1210,30 +1058,6 @@ fn a_host_network_sandbox_refuses_what_it_cannot_enforce_on_the_host_network() {
         "abstract-unix-socket",
         Some(5),
     ));
-}
-
-#[test]
-fn landlock_scopes_round_trip_by_name() {
-    for &scope in LandlockScope::ALL {
-        assert_eq!(scope.to_string().parse::<LandlockScope>(), Ok(scope));
-    }
-    assert_eq!(
-        "ABSTRACT_UNIX_SOCKET".parse::<LandlockScope>(),
-        Ok(LandlockScope::AbstractUnixSocket),
-    );
-    let err = "signals".parse::<LandlockScope>().unwrap_err();
-    assert_eq!(err.text(), "signals");
-    assert!(
-        err.to_string().contains("signal, abstract-unix-socket"),
-        "{err}"
-    );
-    // The kernel's own bits, distinct from each other.
-    assert_eq!(LandlockScope::AbstractUnixSocket.to_landlock(), 1);
-    assert_eq!(LandlockScope::Signal.to_landlock(), 2);
-    assert_eq!(
-        LandlockScope::bits_of([LandlockScope::Signal, LandlockScope::Signal]),
-        scope::SIGNAL,
-    );
 }
 
 #[test]

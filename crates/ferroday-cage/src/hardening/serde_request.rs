@@ -61,9 +61,10 @@ use serde::ser::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use syscalls::Sysno;
 
+use super::landlock::{FsAccess, LandlockScope, NetAccess};
 use super::{
-    Capability, CapabilityPosture, FsAccess, Grant, LandlockScope, NetAccess, NetGrant, Request,
-    SeccompAction, SeccompArg, SeccompArgLen, SeccompCompare, SeccompPolicy, SeccompRules,
+    Capability, CapabilityPosture, Grant, NetGrant, Request, SeccompAction, SeccompArg,
+    SeccompArgLen, SeccompCompare, SeccompPolicy, SeccompRules,
 };
 use crate::mechanism::seccomp::EPERM;
 
