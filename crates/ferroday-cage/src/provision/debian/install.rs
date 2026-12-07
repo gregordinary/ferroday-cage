@@ -370,7 +370,7 @@ fn extract_packages(
             .expect("the deb path has a file name");
         let path = archives_host.join(filename);
         let mut file = cache::open_own_entry(&path)
-            .map_err(|err| ProvisionError::io("reading the package", &path, err))?;
+            .map_err(ProvisionError::at("reading the package", &path))?;
         // Re-verify against the digest the package was acquired under, rather
         // than trust the bytes on disk: the download and this read are separate
         // steps. The file read here is the one every dpkg wave reads later,
@@ -428,12 +428,11 @@ fn extract_packages(
 fn create_merged_usr(staging: &Path, architecture: &str) -> Result<(), ProvisionError> {
     for dir in arch::merged_usr_dirs(architecture) {
         let target = staging.join("usr").join(dir);
-        std::fs::create_dir_all(&target)
-            .map_err(|err| ProvisionError::io("creating", &target, err))?;
+        std::fs::create_dir_all(&target).map_err(ProvisionError::at("creating", &target))?;
         let link = staging.join(dir);
         if !arch::exists(&link) {
             std::os::unix::fs::symlink(format!("usr/{dir}"), &link)
-                .map_err(|err| ProvisionError::io("linking", &link, err))?;
+                .map_err(ProvisionError::at("linking", &link))?;
         }
     }
     Ok(())
@@ -448,19 +447,18 @@ fn create_merged_usr(staging: &Path, architecture: &str) -> Result<(), Provision
 /// a link resolves inside the tree, as it does for dpkg reading it from inside
 /// the sandbox, and a name already taken is left as the package laid it.
 fn init_dpkg_database(staging: &Path) -> Result<(), ProvisionError> {
-    let tree = Rooted::open(staging)
-        .map_err(|err| ProvisionError::io("opening the tree", staging, err))?;
+    let tree = Rooted::open(staging).map_err(ProvisionError::at("opening the tree", staging))?;
     for dir in ["var/lib/dpkg/info", "var/lib/dpkg/updates"] {
         tree.create_dir_all(dir)
-            .map_err(|err| ProvisionError::io("creating", tree.path(dir), err))?;
+            .map_err(ProvisionError::at("creating", tree.path(dir)))?;
     }
     for file in ["var/lib/dpkg/status", "var/lib/dpkg/available"] {
         let taken = tree
             .exists(file)
-            .map_err(|err| ProvisionError::io("inspecting", tree.path(file), err))?;
+            .map_err(ProvisionError::at("inspecting", tree.path(file)))?;
         if !taken {
             tree.write(file, b"")
-                .map_err(|err| ProvisionError::io("writing", tree.path(file), err))?;
+                .map_err(ProvisionError::at("writing", tree.path(file)))?;
         }
     }
     Ok(())

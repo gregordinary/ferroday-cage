@@ -374,7 +374,7 @@ impl<'a> Export<'a> {
         // threads of one process included -- stage separately and the later
         // rename wins, which is what two shell redirections to one path do.
         let (staged, file) = super::Staged::beside(path)
-            .map_err(|err| ProvisionError::io("creating the staging file for", path, err))?;
+            .map_err(ProvisionError::at("creating the staging file for", path))?;
 
         export_inner(
             &self.rootfs,
@@ -385,19 +385,18 @@ impl<'a> Export<'a> {
             self.filter.as_deref(),
         )?;
         file.sync_all()
-            .map_err(|err| ProvisionError::io("syncing", staged.path(), err))?;
+            .map_err(ProvisionError::at("syncing", staged.path()))?;
         drop(file);
 
         staged
             .publish()
-            .map_err(|err| ProvisionError::io("publishing", path, err))?;
+            .map_err(ProvisionError::at("publishing", path))?;
         // The rename is durable only once the directory entry is, which is what
         // keeps a crash from resurrecting the destination the rename replaced.
-        let parent_dir =
-            fs::File::open(parent).map_err(|err| ProvisionError::io("opening", parent, err))?;
+        let parent_dir = fs::File::open(parent).map_err(ProvisionError::at("opening", parent))?;
         parent_dir
             .sync_all()
-            .map_err(|err| ProvisionError::io("syncing", parent, err))
+            .map_err(ProvisionError::at("syncing", parent))
     }
 }
 

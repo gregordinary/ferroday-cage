@@ -194,7 +194,7 @@ pub(super) fn is_scheme(text: &str) -> bool {
 ///     ) -> Result<(), FetchError> {
 ///         if request.url().ends_with("/Release") {
 ///             sink.write_all(&self.0)
-///                 .map_err(|err| FetchError::io("writing the body", request.url(), err))
+///                 .map_err(FetchError::at("writing the body", request.url()))
 ///         } else {
 ///             Err(FetchError::not_found(request.url()))
 ///         }
@@ -264,7 +264,7 @@ pub trait Fetch: Send {
     ///     ) -> Result<(), FetchError> {
     ///         if is_canned(request) {
     ///             sink.write_all(b"canned")
-    ///                 .map_err(|err| FetchError::io("writing the body", request.url(), err))
+    ///                 .map_err(FetchError::at("writing the body", request.url()))
     ///         } else {
     ///             self.0.fetch(request, sink)
     ///         }
@@ -467,6 +467,10 @@ impl FetchError {
             code,
         }
     }
+
+    // `io` and `at` are written out in the shape `failure::path_io_error!`
+    // declares for an error that names a path: a transport's names the URL it
+    // was asked for instead.
 
     /// A transport failure: connection, timeout, or a read/write error.
     ///

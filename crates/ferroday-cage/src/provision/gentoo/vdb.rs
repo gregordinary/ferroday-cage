@@ -206,7 +206,7 @@ pub(super) fn merge(
 ) -> Result<Vec<String>, ProvisionError> {
     let entry = entry_dir(planned);
     let lower = over
-        .map(|over| Rooted::open(over).map_err(|err| GentooError::io("opening", over, err)))
+        .map(|over| Rooted::open(over).map_err(GentooError::at("opening", over)))
         .transpose()?;
     let layers: Vec<&Rooted> = std::iter::once(rooted).chain(lower.as_ref()).collect();
     let (laid, replaced) = extract_image(root, over, &layers, container, package, cancelled)?;
@@ -230,18 +230,18 @@ pub(super) fn merge(
         }
         rooted
             .write(format!("{entry}/{name}"), bytes)
-            .map_err(|err| GentooError::io("writing a package database entry", root, err))?;
+            .map_err(GentooError::at("writing a package database entry", root))?;
     }
     rooted
         .write(format!("{entry}/{CONTENTS_FILE}"), contents.as_bytes())
-        .map_err(|err| GentooError::io("writing a package database entry", root, err))?;
+        .map_err(GentooError::at("writing a package database entry", root))?;
     // Newline-terminated, as portage writes it, where COUNTER is not.
     rooted
         .write(
             format!("{entry}/{BINPKGMD5_FILE}"),
             format!("{}\n", package.md5()).as_bytes(),
         )
-        .map_err(|err| GentooError::io("writing a package database entry", root, err))?;
+        .map_err(GentooError::at("writing a package database entry", root))?;
     // Written with no trailing newline, as portage writes it, where every other
     // one-line file it writes carries one.
     rooted
@@ -249,13 +249,13 @@ pub(super) fn merge(
             format!("{entry}/{COUNTER_FILE}"),
             counter.to_string().as_bytes(),
         )
-        .map_err(|err| GentooError::io("writing a package database entry", root, err))?;
+        .map_err(GentooError::at("writing a package database entry", root))?;
     // And the root's own counter advances with it, so the next merge -- this
     // layer's or portage's own, inside the finished sandbox -- takes the next
     // ordinal rather than reissuing this one.
     rooted
         .write(ROOT_COUNTER, counter.to_string().as_bytes())
-        .map_err(|err| GentooError::io("writing the merge counter", root, err))?;
+        .map_err(GentooError::at("writing the merge counter", root))?;
     Ok(replaced)
 }
 
@@ -345,7 +345,7 @@ fn extract_image(
             if entry.kind() != EntryKind::Directory
                 && !described.contains_key(&path)
                 && holds_other_than_a_directory(layers, &path)
-                    .map_err(|err| GentooError::io("inspecting", root.join(&path), err))?
+                    .map_err(GentooError::at("inspecting", root.join(&path)))?
             {
                 replaced.push(path.clone());
             }
@@ -386,7 +386,7 @@ fn extract_image(
     for (path, at) in through {
         let is_directory = layers[0]
             .stat(&path)
-            .map_err(|err| GentooError::io("inspecting", root.join(&path), err))?
+            .map_err(GentooError::at("inspecting", root.join(&path)))?
             .is_some_and(|stat| rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir());
         if is_directory {
             laid[at] = Laid::Directory(path);
@@ -447,12 +447,11 @@ fn render_contents(root: &Path, rooted: &Rooted, laid: &[Laid]) -> Result<String
                 let _ = writeln!(out, "fif /{path}");
             }
             Laid::File(path, mtime) => {
-                let mut file = rooted.reader(path).map_err(|err| {
-                    GentooError::io("digesting a merged file", root.join(path), err)
-                })?;
-                let (md5, _) = digest::md5::stream(&mut file).map_err(|err| {
-                    GentooError::io("digesting a merged file", root.join(path), err)
-                })?;
+                let mut file = rooted
+                    .reader(path)
+                    .map_err(GentooError::at("digesting a merged file", root.join(path)))?;
+                let (md5, _) = digest::md5::stream(&mut file)
+                    .map_err(GentooError::at("digesting a merged file", root.join(path)))?;
                 let _ = writeln!(out, "obj /{path} {md5} {mtime}");
             }
         }

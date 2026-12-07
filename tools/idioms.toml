@@ -718,3 +718,18 @@ from it is lost with it."""
 path = "crates/ferroday-cage/src/host.rs"
 count = 1
 why = "The answer."
+
+[[idiom]]
+name = "an OS failure's error built in a closure"
+# A `map_err` whose closure hands its cause to an error's `io`. The binding is
+# matched by a name, so a closure that drops its cause (`|_|`) and reports
+# another in its place is not this: it reports something other than what the
+# call failed with, which `at` does not.
+pattern = '\.map_err\(\s*(?:move\s*)?\|\s*[a-z]\w*\s*(?::\s*[\w:]+)?\s*\|\s*\{?\s*\w+Error::io\('
+answer = """\
+The error's `at`, declared with its `io` by `failure::path_io_error!`, or \
+`FetchError::at` and `RelayError::at`: each names the operation and the \
+subject now, and takes the cause when it arrives, as anything that converts \
+into an `io::Error`, a rustix `Errno` among them. A closure written out \
+converts the cause itself, and a second spelling of the operation's message \
+is one that drifts."""

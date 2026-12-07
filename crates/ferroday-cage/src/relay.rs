@@ -729,7 +729,9 @@ impl RelayError {
     ///
     /// Arguments run operation, then cause, which is the order every constructor
     /// in the crate takes them in; the relay's channels are the caller's own
-    /// descriptors, so there is no locator between them to name.
+    /// descriptors, so there is no locator between them to name. That is also
+    /// why this and [`at`](Self::at) are written out rather than declared by
+    /// `failure::path_io_error!`, whose errors name a path.
     pub(crate) fn io(op: &'static str, source: io::Error) -> RelayError {
         RelayError::Io { op, source }
     }

@@ -512,7 +512,10 @@ fn optional_bytes(
 ) -> Result<Vec<u8>, AlpineError> {
     tree.read_if_present(relative, limit)
         .map(Option::unwrap_or_default)
-        .map_err(|source| AlpineError::io("reading the base layer", base.join(relative), source))
+        .map_err(AlpineError::at(
+            "reading the base layer",
+            base.join(relative),
+        ))
 }
 
 /// The same, for a file whose contents are text.
@@ -524,7 +527,10 @@ fn optional_text(
 ) -> Result<Option<String>, AlpineError> {
     tree.read_text_if_present(relative, limit)
         .map(|text| text.filter(|text| !text.is_empty()))
-        .map_err(|source| AlpineError::io("reading the base layer", base.join(relative), source))
+        .map_err(AlpineError::at(
+            "reading the base layer",
+            base.join(relative),
+        ))
 }
 
 /// The non-empty lines of an optional file, trimmed.

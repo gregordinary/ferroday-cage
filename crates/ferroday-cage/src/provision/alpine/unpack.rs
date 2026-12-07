@@ -84,9 +84,7 @@ pub(super) fn lay_down(
 ) -> Result<(Database, Vec<ScriptSubject<'static>>), ProvisionError> {
     let (over, ownership) = over.unzip();
     let below = over
-        .map(|base| {
-            Rooted::open(base).map_err(|err| ProvisionError::io("opening the base", base, err))
-        })
+        .map(|base| Rooted::open(base).map_err(ProvisionError::at("opening the base", base)))
         .transpose()?;
     let mut extraction = Extraction::new(staging)?
         .root_mode(ROOTFS_ROOT_MODE)
@@ -100,7 +98,7 @@ pub(super) fn lay_down(
     let mut stated: HashMap<Vec<u8>, Declared> = HashMap::new();
     // The directories a package states an owner for and another describes.
     let mut unapplied: Vec<Declared> = Vec::new();
-    let tree = Rooted::open(staging).map_err(|err| ProvisionError::io("opening", staging, err))?;
+    let tree = Rooted::open(staging).map_err(ProvisionError::at("opening", staging))?;
     let mut held_below = |path: &[u8]| match &below {
         Some(below) => holds_directory(&tree, below, path),
         None => Ok(false),
@@ -137,7 +135,7 @@ pub(super) fn lay_down(
         // Rewound rather than reopened: the check left this descriptor at the
         // end of the file it authenticated.
         file.seek(std::io::SeekFrom::Start(held.package.data_at))
-            .map_err(|err| ProvisionError::io("reading the package", &held.path, err))?;
+            .map_err(ProvisionError::at("reading the package", &held.path))?;
         let mut archive = TarReader::new(apk::data_reader(&mut file), &held.path);
         lay_package(
             &mut extraction,
@@ -196,7 +194,7 @@ pub(super) fn lay_down(
         let relative = Path::new(OsStr::from_bytes(&declared.path));
         let Some(stat) = tree
             .stat(relative)
-            .map_err(|err| ProvisionError::io("inspecting", tree.path(relative), err))?
+            .map_err(ProvisionError::at("inspecting", tree.path(relative)))?
         else {
             continue;
         };
@@ -307,7 +305,7 @@ fn lay_package<R: std::io::Read>(
         let relative = Path::new(OsStr::from_bytes(&path));
         let stat = tree
             .stat(relative)
-            .map_err(|err| ProvisionError::io("inspecting", tree.path(relative), err))?;
+            .map_err(ProvisionError::at("inspecting", tree.path(relative)))?;
         if stat.is_some_and(|stat| rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir()) {
             let claimant = database.record(at).name.clone();
             return Err(ProvisionError::from(AlpineError::Collision {

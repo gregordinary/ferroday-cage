@@ -123,9 +123,8 @@ pub(super) fn extract_file<R: Read>(
                 if got == 0 {
                     break;
                 }
-                file.write_all(&buf[..got]).map_err(|err| {
-                    ProvisionError::io("writing", bytes_to_path(entry.path()), err)
-                })?;
+                file.write_all(&buf[..got])
+                    .map_err(ProvisionError::at("writing", bytes_to_path(entry.path())))?;
                 paced(&mut unasked, got, cancelled)?;
             }
         }

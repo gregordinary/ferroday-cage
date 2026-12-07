@@ -409,7 +409,7 @@ impl fmt::Debug for ProvisionRequest<'_> {
 ///     fn provision(&mut self, request: &ProvisionRequest<'_>) -> Result<(), ProvisionError> {
 ///         let path = request.staging().join("marker");
 ///         fs::write(&path, b"provisioned")
-///             .map_err(|err| ProvisionError::io("writing", path, err))
+///             .map_err(ProvisionError::at("writing", path))
 ///     }
 /// }
 /// ```

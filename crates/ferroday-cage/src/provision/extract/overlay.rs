@@ -322,12 +322,12 @@ fn overlay_file(
     let mut dest = File::from(fd);
     loop {
         let got = read_fully(&mut source, buf)
-            .map_err(|err| ProvisionError::io("reading the overlay file", entry, err))?;
+            .map_err(ProvisionError::at("reading the overlay file", entry))?;
         if got == 0 {
             break;
         }
         dest.write_all(&buf[..got])
-            .map_err(|err| ProvisionError::io("writing", bytes_to_path(&path), err))?;
+            .map_err(ProvisionError::at("writing", bytes_to_path(&path)))?;
     }
     rustix::fs::fchmod(&dest, Mode::from_raw_mode(mode)).map_err(ProvisionError::at(
         "setting the mode of",

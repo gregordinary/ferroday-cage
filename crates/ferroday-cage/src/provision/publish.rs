@@ -197,11 +197,10 @@ fn ensure_inner(
         });
     };
     let parent = crate::path::parent_of(dest);
-    create_private_dirs(parent).map_err(|err| ProvisionError::io("creating", parent, err))?;
+    create_private_dirs(parent).map_err(ProvisionError::at("creating", parent))?;
 
     // Held until this function returns, on the failure paths as on success.
-    let _lock =
-        lock_exclusive(&lock_path).map_err(|err| ProvisionError::io("locking", &lock_path, err))?;
+    let _lock = lock_exclusive(&lock_path).map_err(ProvisionError::at("locking", &lock_path))?;
 
     // Re-check under the lock: another caller may have finished the work
     // while this one waited.
@@ -231,7 +230,7 @@ fn ensure_inner(
         Err(err) if err.kind() == io::ErrorKind::NotFound => {}
         Err(err) => return Err(ProvisionError::io("inspecting", &staging, err)),
     }
-    fs::create_dir(&staging).map_err(|err| ProvisionError::io("creating", &staging, err))?;
+    fs::create_dir(&staging).map_err(ProvisionError::at("creating", &staging))?;
 
     // The observer is wrapped in a cell local to this frame, so its lifetime
     // and the staging path's unify — which `RefCell`'s invariance needs.
@@ -250,11 +249,10 @@ fn ensure_inner(
         return Err(err);
     }
 
-    let parent_dir =
-        fs::File::open(parent).map_err(|err| ProvisionError::io("opening", parent, err))?;
+    let parent_dir = fs::File::open(parent).map_err(ProvisionError::at("opening", parent))?;
     parent_dir
         .sync_all()
-        .map_err(|err| ProvisionError::io("syncing", parent, err))?;
+        .map_err(ProvisionError::at("syncing", parent))?;
 
     Ok(Provisioned::Created)
 }
@@ -272,8 +270,7 @@ fn ensure_inner(
 /// promise that, such as NFS, refuses the flag with `EINVAL`. There the
 /// rename is a plain one, which still refuses a non-empty directory.
 fn publish(staging: &Path, dest: &Path) -> Result<(), ProvisionError> {
-    let staging_dir =
-        fs::File::open(staging).map_err(|err| ProvisionError::io("opening", staging, err))?;
+    let staging_dir = fs::File::open(staging).map_err(ProvisionError::at("opening", staging))?;
     rustix::fs::syncfs(&staging_dir).map_err(ProvisionError::at("syncing", staging))?;
     drop(staging_dir);
 
@@ -288,7 +285,7 @@ fn publish(staging: &Path, dest: &Path) -> Result<(), ProvisionError> {
         Err(Errno::INVAL) => fs::rename(staging, dest),
         renamed => renamed.map_err(io::Error::from),
     };
-    renamed.map_err(|err| ProvisionError::io("publishing", dest, err))
+    renamed.map_err(ProvisionError::at("publishing", dest))
 }
 
 /// Provisioners the tests of a publication, and of a removal, run.
@@ -305,7 +302,7 @@ pub(super) mod fixture {
         fn provision(&mut self, request: &ProvisionRequest<'_>) -> Result<(), ProvisionError> {
             let staging = request.staging();
             fs::write(staging.join("marker"), b"provisioned")
-                .map_err(|err| ProvisionError::io("writing", staging, err))
+                .map_err(ProvisionError::at("writing", staging))
         }
     }
 
@@ -448,7 +445,7 @@ mod tests {
                 // threads pile up on the lock.
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 fs::write(staging.join("marker"), b"x")
-                    .map_err(|err| ProvisionError::io("writing", staging, err))
+                    .map_err(ProvisionError::at("writing", staging))
             }
         }
 

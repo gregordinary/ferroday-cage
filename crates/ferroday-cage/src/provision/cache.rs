@@ -215,7 +215,7 @@ fn create_own(path: &Path) -> Result<(), ProvisionError> {
     fs::DirBuilder::new()
         .mode(OWN_MODE)
         .create(path)
-        .map_err(|err| ProvisionError::io("creating the package cache", path, err))
+        .map_err(ProvisionError::at("creating the package cache", path))
 }
 
 /// Creates the cache directory `path`, and any directory above it that is
@@ -231,7 +231,7 @@ fn create_own(path: &Path) -> Result<(), ProvisionError> {
 /// Returns [`ProvisionError::Io`] naming the directory. A cache that cannot be
 /// created is a host failure whichever layer's cache it is.
 fn create(path: &Path) -> Result<(), ProvisionError> {
-    create_dir(path).map_err(|err| ProvisionError::io("creating the package cache", path, err))
+    create_dir(path).map_err(ProvisionError::at("creating the package cache", path))
 }
 
 /// [`create`], for a caller that names the failure in its own error: a layer
@@ -289,8 +289,7 @@ pub(crate) fn create_within(
             .ok()
         })
         .ok_or_else(|| fail(Errno::INVAL))?;
-    fs::create_dir_all(cache)
-        .map_err(|err| ProvisionError::io("creating the package cache", cache, err))?;
+    fs::create_dir_all(cache).map_err(ProvisionError::at("creating the package cache", cache))?;
     let root = rustix::fs::open(
         cache,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,

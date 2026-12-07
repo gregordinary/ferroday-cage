@@ -255,8 +255,7 @@ impl Provisioner for Tarball {
 
         let (reader, total): (Box<dyn Read + Send>, Option<u64>) = match &mut self.source {
             Source::Path(path) => {
-                let file =
-                    File::open(&*path).map_err(|err| ProvisionError::io("opening", &*path, err))?;
+                let file = File::open(&*path).map_err(ProvisionError::at("opening", &*path))?;
                 let total = file.metadata().ok().map(|meta| meta.len());
                 (Box::new(file), total)
             }
@@ -268,7 +267,7 @@ impl Provisioner for Tarball {
                     )
                 })?;
                 std::io::Seek::rewind(&mut file)
-                    .map_err(|err| ProvisionError::io("rewinding", &*path, err))?;
+                    .map_err(ProvisionError::at("rewinding", &*path))?;
                 let total = file.metadata().ok().map(|meta| meta.len());
                 (Box::new(file), total)
             }

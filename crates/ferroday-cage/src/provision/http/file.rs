@@ -44,13 +44,10 @@ pub fn file_url(path: &Path) -> Result<String, FetchError> {
     use std::fmt::Write as _;
     use std::os::unix::ffi::OsStrExt as _;
 
-    let absolute = std::path::absolute(path).map_err(|source| {
-        FetchError::io(
-            "resolving a path for its file:// URL",
-            path.display().to_string(),
-            source,
-        )
-    })?;
+    let absolute = std::path::absolute(path).map_err(FetchError::at(
+        "resolving a path for its file:// URL",
+        path.display().to_string(),
+    ))?;
     let mut escaped = String::with_capacity(absolute.as_os_str().len());
     for &byte in absolute.as_os_str().as_bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {

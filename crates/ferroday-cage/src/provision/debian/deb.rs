@@ -327,7 +327,7 @@ fn check_format<R: Read + Seek>(
 ) -> Result<(), ProvisionError> {
     let mut head = vec![0u8; size.min(VERSION_LINE) as usize];
     deb.read_exact(&mut head)
-        .map_err(|err| ProvisionError::io("reading", path, err))?;
+        .map_err(ProvisionError::at("reading", path))?;
     let line = head
         .iter()
         .position(|byte| *byte == b'\n')
@@ -389,7 +389,7 @@ pub(crate) fn read_control_from<R: Read + Seek>(
     let (at, size, _) = seek_to_member(path, deb, Member::Control, Some(CONTROL_MEMBER_LIMIT))?;
     let mut member = vec![0u8; size as usize];
     deb.read_exact(&mut member)
-        .map_err(|err| ProvisionError::io("reading", path, err))?;
+        .map_err(ProvisionError::at("reading", path))?;
     control_from_tar(path, at, &member)
 }
 

@@ -612,7 +612,7 @@ pub(super) fn private_copy(
         let name = cache_name(&installable.digests);
         let from = cache_dir.join(&name);
         copy_package(&from, &private.path().join(&name))
-            .map_err(|source| ProvisionError::io("copying a package to install", &from, source))?;
+            .map_err(ProvisionError::at("copying a package to install", &from))?;
     }
     Ok(Some(private))
 }
