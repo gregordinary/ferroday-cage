@@ -97,17 +97,40 @@ pub struct HttpFetch {
     idle: Option<Kept>,
 }
 
-/// A connection held open between requests, with whatever the reader had
-/// buffered past the end of the last response.
-///
-/// The buffer travels with it because it must: a framed body ends where the
-/// framing says, and anything the reader had already pulled from the socket
-/// past that point is the next response's first bytes.
+/// A connection held open between requests, with the reader the last response
+/// was read through.
 #[derive(Debug)]
 struct Kept {
     host: String,
     port: u16,
     reader: BufReader<DeadlineReader>,
+}
+
+impl Kept {
+    /// Whether nothing waits to be read on the connection, so that what is read
+    /// next is the answer to the next request.
+    ///
+    /// Each response is read before the next request is sent, so nothing this
+    /// client asked for can be waiting. Bytes that are, whether the reader
+    /// buffered them with the last response or they arrived since, are what RFC
+    /// 9112 section 9.2 has a user agent never take for a response: the two ends
+    /// disagree about where the last one ended, or the peer is saying something
+    /// of its own, as the `408` sent down a connection it is about to close. So
+    /// is the end of the stream a peer that has closed leaves, which the next
+    /// request would fail on.
+    fn is_quiet(&self) -> bool {
+        use rustix::net::RecvFlags;
+
+        self.reader.buffer().is_empty()
+            && matches!(
+                rustix::net::recv(
+                    &self.reader.get_ref().inner,
+                    &mut [0u8; 1],
+                    RecvFlags::PEEK | RecvFlags::DONTWAIT,
+                ),
+                Err(rustix::io::Errno::AGAIN)
+            )
+    }
 }
 
 impl Clone for HttpFetch {
@@ -423,13 +446,14 @@ impl HttpFetch {
     /// one that runs past `cap` bytes.
     ///
     /// Reuses the connection the last request left open where it goes to the
-    /// same host and port. A peer is free to close an idle connection at any
-    /// time and usually says nothing when it does, so a reused connection that
-    /// fails before the body has begun is retried once on a fresh one -- which
-    /// is the whole of what makes reuse safe, since that failure is
+    /// same host and port, and where nothing has arrived on it since
+    /// ([`Kept::is_quiet`]). A peer is free to close an idle connection at any
+    /// time, and the close may be on its way as the request goes out, so a
+    /// reused connection that fails before the body has begun is retried once
+    /// on a fresh one -- which is what makes reuse safe, since that failure is
     /// indistinguishable from a peer that closed while the request was in
-    /// flight. A peer that does say so, with a `408` sent as it closes, is
-    /// retried the same way.
+    /// flight. A peer that says so, with a `408` sent as it closes, is retried
+    /// the same way.
     fn request(
         &mut self,
         url: &str,
@@ -442,7 +466,8 @@ impl HttpFetch {
         let kept = self
             .idle
             .take()
-            .filter(|kept| kept.host == parsed.host && kept.port == parsed.port);
+            .filter(|kept| kept.host == parsed.host && kept.port == parsed.port)
+            .filter(Kept::is_quiet);
         let reused = kept.is_some();
         match self.exchange(url, &parsed, kept, sink, cap, deadline) {
             Err(Exchange::BeforeBody(_)) if reused => self

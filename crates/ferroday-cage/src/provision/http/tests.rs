@@ -505,6 +505,52 @@ fn a_connection_the_peer_closed_while_idle_is_retried_once() {
     served.join().expect("the server thread ends");
 }
 
+#[test]
+fn bytes_that_follow_a_response_are_not_read_as_the_next_ones() {
+    // A response nobody asked for, sent with the one that was. Read as the
+    // answer to the next request, it hands that request's caller a resource it
+    // did not name, and leaves the connection one answer behind for good.
+    let unasked = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nwrong";
+    // One response that leaves what follows it in the reader's buffer, and one
+    // that fills the buffer to its last byte, leaving what follows in the
+    // socket.
+    let head = |length: usize| format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\n");
+    let filling = 8192 - head(8151).len();
+    assert_eq!(filling, 8151, "the head's length is the body's it states");
+    for body in [&b"first"[..], &vec![b'x'; filling]] {
+        let mut answer = head(body.len()).into_bytes();
+        answer.extend_from_slice(body);
+        answer.extend_from_slice(unasked);
+        let served = Serving::new(answer);
+        let mut fetcher = HttpFetch::new();
+        fetch_repeatedly(&mut fetcher, &served.url, 3, body);
+        assert_eq!(
+            served.connections(),
+            3,
+            "a connection something waits on is not asked anything more"
+        );
+        drop(fetcher);
+    }
+}
+
+#[test]
+fn a_request_goes_down_no_connection_its_peer_has_closed() {
+    // The peer's close has arrived by the time the second request goes out, so
+    // nothing is sent down the connection it closed: the request is asked once,
+    // of a fresh one.
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst".to_vec();
+    let (url, served) = serving(1, response);
+    let mut fetcher = HttpFetch::new();
+    fetch_repeatedly(&mut fetcher, &url, 1, b"first");
+    served.join().expect("the server thread ends");
+    let kept = fetcher.idle.as_ref().expect("the connection was kept");
+    ferroday_cage_testkit::fd::readable_by(
+        &kept.reader.get_ref().inner,
+        Instant::now() + Duration::from_secs(30),
+    );
+    assert!(!kept.is_quiet(), "the peer has closed the connection");
+}
+
 /// Serves `refusal` and then the resource, down whatever connection the
 /// client keeps, and asserts the client asked both of one connection.
 fn the_connection_survives(refusal: &[u8]) -> FetchError {

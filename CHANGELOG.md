@@ -397,6 +397,11 @@ consumer upgrading can skip it.
   no ceiling, so a hostile mirror could have a fetch read thousands of times
   the size it was held to. A size line or a chunk that does not end in CRLF is
   refused.
+- `HttpFetch` reuses a kept connection only where nothing has arrived on it
+  since its last response. A server's extra response was read as the answer to
+  the next request, which was then delivered a resource it did not name, to
+  fail the digest check above. A connection whose peer has closed it is
+  likewise passed over, rather than failing a request first.
 
 ### Added
 
