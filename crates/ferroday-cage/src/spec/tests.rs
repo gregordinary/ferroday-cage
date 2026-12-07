@@ -1,6 +1,10 @@
 use std::os::fd::OwnedFd;
 
+use rustix::io::Errno;
+
+use super::overlay::fixture::overlap_scratch;
 use super::*;
+use crate::error::OverlayLayer;
 use crate::mechanism::{ManagedTarget, NestedMap};
 use crate::provision::rooted::Rooted;
 use crate::scratch::Scratch;
@@ -2455,17 +2459,6 @@ fn overlap_refusal(overlay: Overlay) -> (OverlayLayer, PathBuf, OverlayLayer, Pa
     }
 }
 
-/// A scratch tree holding a base lower with one file in it, and the base's
-/// canonical path.
-fn overlap_scratch(name: &str) -> (Scratch, PathBuf) {
-    let scratch = Scratch::new(name);
-    let base = scratch.join("base");
-    std::fs::create_dir_all(base.join("etc")).unwrap();
-    std::fs::write(base.join("etc/hostname"), b"base\n").unwrap();
-    let canonical = std::fs::canonicalize(&base).unwrap();
-    (scratch, canonical)
-}
-
 /// The names a directory holds, sorted, to show a refusal created nothing.
 fn entries(dir: &Path) -> Vec<OsString> {
     let mut names: Vec<OsString> = std::fs::read_dir(dir)
@@ -2687,22 +2680,6 @@ fn an_overlap_through_a_link_or_a_dot_dot_is_refused() {
     assert!(!scratch.join("missing").exists(), "nothing is created");
 }
 
-/// Paths compare by whole components, so a sibling whose name begins with a
-/// lower's is disjoint from it.
-#[test]
-fn a_sibling_sharing_a_lowers_name_as_a_prefix_is_disjoint() {
-    let (_scratch, base) = overlap_scratch("overlap-prefix");
-    let mut sibling = base.clone().into_os_string();
-    sibling.push("-upper");
-    let sibling = PathBuf::from(sibling);
-    check_layers_disjoint(
-        std::slice::from_ref(&base),
-        &sibling,
-        &base.with_file_name(".base-upper.work"),
-    )
-    .expect("a sibling is disjoint");
-}
-
 /// The build of `builder`, or `None` where the host cannot establish an
 /// unprivileged overlay, which the build refuses and the test skips.
 fn built_with_overlays(builder: CageBuilder) -> Option<Cage> {
@@ -2908,38 +2885,6 @@ fn an_overlay_mount_in_the_hosts_root_needs_its_target() {
         ),
         "{built:?}"
     );
-}
-
-/// A directory that does not exist yet resolves to the path it will have
-/// once its missing directories are created.
-#[test]
-fn a_missing_directory_resolves_to_where_it_will_be_created() {
-    let scratch = Scratch::new("canonical-once-created");
-    let root = std::fs::canonicalize(&*scratch).unwrap();
-    std::fs::create_dir(root.join("real")).unwrap();
-    std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
-    for (dir, expected) in [
-        (root.join("real"), root.join("real")),
-        (root.join("link"), root.join("real")),
-        (root.join("link/a/b"), root.join("real/a/b")),
-        (root.join("a/b/../c"), root.join("a/c")),
-        (root.join("a/../../x"), root.parent().unwrap().join("x")),
-        (root.join("real/./a"), root.join("real/a")),
-    ] {
-        assert_eq!(canonical_once_created(&dir).unwrap(), expected, "{dir:?}");
-    }
-    // A relative path starts from the working directory, missing in whole.
-    let missing = format!("fcage-missing-{}/a", crate::host::unique_hex());
-    assert_eq!(
-        canonical_once_created(Path::new(&missing)).unwrap(),
-        std::fs::canonicalize(std::env::current_dir().unwrap())
-            .unwrap()
-            .join(&missing),
-    );
-    // A file where a directory belongs is reported, not walked past.
-    std::fs::write(root.join("file"), b"").unwrap();
-    assert!(canonical_once_created(&root.join("file/a")).is_err());
-    assert!(!root.join("a").exists(), "nothing is created");
 }
 
 #[test]
@@ -3322,88 +3267,6 @@ fn an_overlay_without_a_lower_names_what_is_missing() {
         .unwrap_err();
     assert!(
         matches!(err, Error::Config(ConfigError::OverlayLowerMissing)),
-        "{err}"
-    );
-}
-
-/// Resolves and creates one layer directory as an overlay build does,
-/// keeping whatever it creates.
-fn prepare_layer(layer: OverlayLayer, path: &Path) -> Result<PathBuf, Error> {
-    let mut created = CreatedDirs::default();
-    let at = layer_path(layer, path)?;
-    created
-        .create_all(&at.parent)
-        .map_err(|err| overlay_unusable(layer, &at.parent, err))?;
-    create_layer_dir(layer, &at, &mut created)?;
-    created.keep();
-    Ok(at.path())
-}
-
-#[test]
-fn an_overlay_layer_directory_is_created_fresh_and_owned() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let scratch = Scratch::new("overlay-layer-dir");
-
-    // A layer directory the library creates: made here, at the stated mode.
-    // (The umask is not set here to prove the chmod that follows the
-    // `mkdir`: it is process-global, and this suite runs its tests in
-    // parallel threads, so narrowing it would reach every directory another
-    // test created meanwhile.)
-    let fresh = scratch.join("nested/fresh");
-    let prepared = prepare_layer(OverlayLayer::Upper, &fresh).unwrap();
-    assert_eq!(prepared, std::fs::canonicalize(&fresh).unwrap());
-    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
-    assert_eq!(mode(&fresh), OVERLAY_DIR_MODE);
-    assert_eq!(
-        mode(&scratch.join("nested")),
-        crate::provision::PRIVATE_DIR_MODE,
-        "a missing directory above the layer is made owner-only",
-    );
-
-    // Preparing it a second time adopts it: it is a directory this user
-    // owns, which is exactly what the first call left. An adopted directory
-    // keeps the mode its owner gave it — only a directory this created is
-    // chmod-ed, so a caller reusing a layer of its own does not find the
-    // mode changed underneath it.
-    std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(
-        prepare_layer(OverlayLayer::Upper, &fresh).unwrap(),
-        prepared
-    );
-    assert_eq!(mode(&fresh), 0o700, "an adopted layer keeps its own mode");
-
-    // A symbolic link at the path is refused rather than followed. Left
-    // followed, `upperdir=` would name the destination and every write the
-    // sandbox made would land there instead.
-    let destination = scratch.join("elsewhere");
-    std::fs::create_dir(&destination).unwrap();
-    let planted = scratch.join("planted");
-    std::os::unix::fs::symlink(&destination, &planted).unwrap();
-    let err = prepare_layer(OverlayLayer::Upper, &planted).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::Config(ConfigError::OverlayDirUnowned {
-                layer: OverlayLayer::Upper,
-                ..
-            })
-        ),
-        "{err}"
-    );
-
-    // So is an entry that is not a directory at all.
-    let file = scratch.join("file");
-    std::fs::write(&file, b"").unwrap();
-    let err = prepare_layer(OverlayLayer::Work, &file).unwrap_err();
-    assert!(
-        matches!(
-            err,
-            Error::Config(ConfigError::OverlayDirUnowned {
-                layer: OverlayLayer::Work,
-                ..
-            })
-        ),
         "{err}"
     );
 }
