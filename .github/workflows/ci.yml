@@ -19,8 +19,10 @@ permissions:
   contents: read
 
 jobs:
-  checks:
-    name: Format, lint, test, docs
+  guards:
+    name: Guards
+    # The repository's guards read the source and build nothing, so in a job
+    # of their own they fail in seconds rather than after the build.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,21 +30,6 @@ jobs:
           # Nothing after the checkout talks to the remote, so the token is not
           # left in the working copy's git configuration for a later step.
           persist-credentials: false
-      - name: Install Rust (pinned)
-        # rust-toolchain.toml pins the toolchain and its components, so fmt,
-        # clippy, and the build all run under the same rustfmt everywhere.
-        # This provisions that toolchain, the active one with no toolchain
-        # named; every cargo call below selects it.
-        run: rustup toolchain install
-      - name: Cache the dependency build
-        # Keyed on the lockfile and the job, so a job reuses only its own
-        # feature selection's artifacts and a dependency change invalidates
-        # them. The workspace's own crates are never cached.
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Idiom census
         # Some concepts have one answer in this workspace and are meant to keep
         # having one, and a second implementation is neither a compile error nor
@@ -75,8 +62,29 @@ jobs:
         # writes to the crates' source, tools/vocabulary.toml recording the
         # names that are not the workspace's, and fails on any it cannot place.
         run: python3 tools/check-vocabulary.py
-      - name: Check (default features)
-        run: cargo check --workspace --all-targets
+
+  checks:
+    name: Format, lint, test, docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (pinned)
+        # rust-toolchain.toml pins the toolchain and its components, so fmt,
+        # clippy, and the build all run under the same rustfmt everywhere.
+        # This provisions that toolchain, the active one with no toolchain
+        # named; every cargo call below selects it.
+        run: rustup toolchain install
+      - name: Cache the dependency build
+        # Keyed on the lockfile and the job, so a job reuses only its own
+        # feature selection's artifacts and a dependency change invalidates
+        # them. The workspace's own crates are never cached.
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Enable the sandbox facilities
         # Provision everything the security-property tests need, so their
         # REQUIRE guards below assert real enforcement rather than silently
@@ -172,8 +180,8 @@ jobs:
       - name: Test (serde without hardening)
         # A profile format built without the hardening layer must refuse a
         # profile that configures hardening; only this feature combination
-        # compiles that path.
-        run: cargo test -p ferroday-cage --features serde
+        # compiles that path, and the library's unit tests are what test it.
+        run: cargo test -p ferroday-cage --features serde --lib
       - name: Documentation (warning-clean)
         run: cargo doc --workspace --all-features --no-deps
         env:

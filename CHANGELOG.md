@@ -1700,6 +1700,11 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- CI's guards, the idiom census, the provisioning seam, command-line parity
+  and the shared vocabulary, run in a `guards` job of their own, which builds
+  nothing, so a difference fails in seconds. The checks job no longer runs a
+  workspace `cargo check`, which built what its clippy step builds, and tests
+  the serde-without-hardening build with the library's unit tests alone.
 - The advisory policy records RUSTSEC-2026-0620, a wrong result in
   `curve25519-dalek`'s AVX-512 backend, as one that does not reach this
   workspace: the crate enters the graph only through `pgp`, which the tests
