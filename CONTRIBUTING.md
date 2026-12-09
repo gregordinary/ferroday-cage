@@ -347,7 +347,7 @@ oracle's assertions are compiled and checked with the rest of the suite, and it
 fails where `fuzz/Cargo.toml` declares a target it does not run. CI builds every
 target on each push and fuzzes none. The `Fuzzing` workflow runs each for
 fifteen minutes, weekly and by hand, and prints a failing input in its log. Run one for a while after changing
-the reader it drives, on the nightly the `fuzz` job pins:
+the reader it drives, on the nightly `.github/actions/rust` pins:
 
 ```sh
 cd fuzz

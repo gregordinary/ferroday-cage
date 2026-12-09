@@ -1700,6 +1700,12 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- CI's jobs set up Rust through one composite action, `.github/actions/rust`:
+  the pinned toolchain or the MSRV, a target's standard library, the
+  dependency cache, and where a job asks, the pinned nightly, which the action
+  alone names, and cargo-fuzz, installed from its release's static binary
+  checked against a recorded digest rather than built from source in every
+  fuzz job.
 - CI's guards, the idiom census, the provisioning seam, command-line parity
   and the shared vocabulary, run in a `guards` job of their own, which builds
   nothing, so a difference fails in seconds. The checks job no longer runs a

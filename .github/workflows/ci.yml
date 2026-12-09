@@ -71,16 +71,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust (pinned)
-        # rust-toolchain.toml pins the toolchain and its components, so fmt,
-        # clippy, and the build all run under the same rustfmt everywhere.
-        # This provisions that toolchain, the active one with no toolchain
-        # named; every cargo call below selects it.
-        run: rustup toolchain install
-      - name: Cache the dependency build
-        # Keyed on the lockfile and the job, so a job reuses only its own
-        # feature selection's artifacts and a dependency change invalidates
-        # them. The workspace's own crates are never cached.
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/rust
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
@@ -204,9 +195,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust (pinned)
-        run: rustup toolchain install
-      - name: Cache the dependency build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/rust
       - name: Install cargo-hack
         uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
         with:
@@ -271,26 +260,16 @@ jobs:
   api:
     name: Public API surface
     runs-on: ubuntu-latest
-    env:
-      # cargo-public-api reads rustdoc's JSON output, and how that renders
-      # standard-library paths changes between nightlies: an in-progress
-      # core::io restructuring, for one, spells std::io::Write as
-      # core::io::write::Write in emitted signatures. A floating nightly would
-      # therefore fail this gate on rustdoc drift rather than on the API change
-      # it exists to catch, which is how a gate gets trained out of. Pin it,
-      # and bump deliberately -- a bump regenerates the snapshot, and that diff
-      # is reviewed like any other.
-      RUSTDOC_JSON_NIGHTLY: nightly-2026-07-09
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust (pinned, plus the pinned nightly for rustdoc JSON)
-        run: |
-          rustup toolchain install
-          rustup toolchain install "$RUSTDOC_JSON_NIGHTLY" --profile minimal
-      - name: Cache the dependency build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # cargo-public-api reads rustdoc's JSON output, from the nightly the
+        # action pins, for the reason it gives.
+        uses: ./.github/actions/rust
+        with:
+          nightly: 'true'
       - name: Install cargo-public-api
         uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
         with:
@@ -301,7 +280,7 @@ jobs:
         # gained or lost shows up in review. Blanket and auto-derived impls are
         # omitted as noise.
         run: |
-          RUSTUP_TOOLCHAIN="$RUSTDOC_JSON_NIGHTLY" cargo public-api -p ferroday-cage --all-features \
+          RUSTUP_TOOLCHAIN="$NIGHTLY" cargo public-api -p ferroday-cage --all-features \
             --omit blanket-impls,auto-derived-impls \
             > crates/ferroday-cage/public-api.txt
       - name: Fail on an unreviewed surface change
@@ -323,9 +302,7 @@ jobs:
           # fetches by default.
           fetch-depth: 0
       - name: Install Rust (pinned)
-        run: rustup toolchain install
-      - name: Cache the dependency build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/rust
       - name: Install cargo-semver-checks
         uses: taiki-e/install-action@5488ac5a951645ce95062214902ac4b6bc1a1037 # v2.87.32
         with:
@@ -395,25 +372,22 @@ jobs:
   fuzz:
     name: Fuzz targets build
     runs-on: ubuntu-latest
-    env:
-      # cargo-fuzz needs a nightly compiler for its sanitizer flags. Pinned, so
-      # this job fails on a change to the targets rather than on a nightly's
-      # regression, and bumped deliberately.
-      FUZZ_NIGHTLY: nightly-2026-07-09
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install Rust (pinned nightly) and cargo-fuzz
-        run: |
-          rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal
-          cargo install cargo-fuzz --version 0.13.2 --locked
+        uses: ./.github/actions/rust
+        with:
+          toolchain: none
+          cargo-fuzz: 'true'
+          cache: 'false'
       - name: Build every target
         # Building, not running: a fuzzing run is not a pass or fail a pull
         # request can wait on. What this catches is a target left behind by a
         # change to the reader it drives.
         working-directory: fuzz
-        run: cargo "+$FUZZ_NIGHTLY" fuzz build
+        run: cargo "+$NIGHTLY" fuzz build
 
   msrv:
     name: MSRV
@@ -426,12 +400,12 @@ jobs:
         # An independent floor guard: the `+1.91` override wins over the pinned
         # toolchain, which sits ahead of the floor, so this checks the version
         # `rust-version` actually promises rather than the one contributors use.
-        run: rustup toolchain install 1.91 --profile minimal
-      # The cache key is derived from the job, so this job's artifacts — built
-      # by the floor toolchain rather than the pinned one — stay in a cache of
-      # their own without being told which toolchain they came from.
-      - name: Cache the dependency build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        # The cache key is derived from the job, so this job's artifacts -- built
+        # by the floor toolchain rather than the pinned one -- stay in a cache of
+        # their own without being told which toolchain they came from.
+        uses: ./.github/actions/rust
+        with:
+          toolchain: '1.91'
       - name: Check
         run: cargo +1.91 check --workspace --all-targets --all-features
 
@@ -453,13 +427,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust (pinned, plus the target's standard library)
-        run: |
-          rustup toolchain install
-          rustup target add ${{ matrix.target }}
-      - name: Cache the dependency build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/rust
         with:
-          key: ${{ matrix.target }}
+          targets: ${{ matrix.target }}
+          cache-key: ${{ matrix.target }}
       - name: Clippy
         # The library builds for every architecture its launch states its raw
         # syscalls for, and every other job builds for the runner's alone. A
@@ -484,11 +455,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust (pinned)
-        run: rustup toolchain install
-      - name: Cache the dependency build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/rust
         with:
-          key: aarch64-native
+          cache-key: aarch64-native
       - name: Enable the sandbox facilities
         run: |
           sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0 || true
@@ -538,11 +507,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust (pinned, plus the static target)
-        run: |
-          rustup toolchain install
-          rustup target add x86_64-unknown-linux-musl
-      - name: Cache the dependency build
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        uses: ./.github/actions/rust
+        with:
+          targets: x86_64-unknown-linux-musl
       - name: Build fcage
         run: cargo build --release --locked -p ferroday-cage-cli --target x86_64-unknown-linux-musl
       - name: Lift the host's user-namespace restriction
@@ -639,10 +606,12 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust (pinned)
-        run: rustup toolchain install
-      # No dependency cache in this job. What it builds is what `pages`
-      # publishes, and a restored cache is compiled code the build would run:
-      # the job pays for its own dependency build rather than trust one.
+        # No dependency cache in this job. What it builds is what `pages`
+        # publishes, and a restored cache is compiled code the build would run:
+        # the job pays for its own dependency build rather than trust one.
+        uses: ./.github/actions/rust
+        with:
+          cache: 'false'
       - name: Install mdBook
         # Checked against the digest above before it is unpacked, so a
         # replaced release asset fails the job rather than building the site.

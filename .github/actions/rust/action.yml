@@ -1,0 +1,89 @@
+name: Rust toolchain
+description: >-
+  The toolchain a job builds with, any standard libraries it names, the pinned
+  nightly and cargo-fuzz where it needs them, and the dependency build's cache.
+
+inputs:
+  toolchain:
+    description: >-
+      `pinned` for the toolchain rust-toolchain.toml pins, `none` for no stable
+      toolchain at all, or a version (the MSRV), which the job then names.
+    default: pinned
+  targets:
+    description: Standard libraries to add to the pinned toolchain, separated by spaces.
+    default: ''
+  nightly:
+    description: Whether to install the pinned nightly too, named in `NIGHTLY` from then on.
+    default: 'false'
+  cargo-fuzz:
+    description: Whether to install cargo-fuzz, which drives the pinned nightly.
+    default: 'false'
+  cache:
+    description: Whether to restore the dependency build's cache, and save it at the job's end.
+    default: 'true'
+  cache-key:
+    description: Added to the cache's key, for a job that builds for another target.
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Install Rust
+      # rust-toolchain.toml pins the toolchain and its components, so fmt,
+      # clippy, and the build all run under the same rustfmt everywhere.
+      # `rustup toolchain install` with no name provisions that toolchain, the
+      # active one, which every cargo call then selects.
+      if: inputs.toolchain != 'none'
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        TARGETS: ${{ inputs.targets }}
+      run: |
+        if [ "$TOOLCHAIN" = pinned ]; then
+          rustup toolchain install
+        else
+          rustup toolchain install "$TOOLCHAIN" --profile minimal
+        fi
+        for target in $TARGETS; do
+          rustup target add "$target"
+        done
+    - name: Install the pinned nightly
+      # rustdoc's JSON output, which the public API snapshot reads, and
+      # cargo-fuzz's sanitizer flags both need a nightly compiler. Pinned, so a
+      # job fails on a change to what it checks rather than on a nightly's
+      # drift: how rustdoc renders standard-library paths changes between
+      # nightlies, which would fail the API snapshot on rustdoc rather than on
+      # the API, and a nightly's regression would fail the fuzz targets' build.
+      # Bumped deliberately, and a bump regenerates the snapshot, whose diff is
+      # reviewed like any other.
+      if: inputs.nightly == 'true' || inputs.cargo-fuzz == 'true'
+      shell: bash
+      run: |
+        nightly=nightly-2026-07-09
+        rustup toolchain install "$nightly" --profile minimal
+        echo "NIGHTLY=$nightly" >> "$GITHUB_ENV"
+    - name: Install cargo-fuzz
+      # The release's own static binary, checked against the digest of the
+      # asset as it was first fetched before it is unpacked, so a replaced asset
+      # fails the job rather than running.
+      if: inputs.cargo-fuzz == 'true'
+      shell: bash
+      env:
+        VERSION: 0.13.2
+        SHA256: b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c
+      run: |
+        archive="cargo-fuzz-${VERSION}-x86_64-unknown-linux-musl.tar.gz"
+        curl -sSLf -o "$RUNNER_TEMP/$archive" \
+          "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${VERSION}/$archive"
+        echo "${SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+        mkdir -p "$RUNNER_TEMP/bin"
+        tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" cargo-fuzz
+        echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+    - name: Cache the dependency build
+      # Keyed on the lockfile and the job, so a job reuses only its own
+      # feature selection's artifacts and a dependency change invalidates
+      # them. The workspace's own crates are never cached.
+      if: inputs.cache == 'true'
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        key: ${{ inputs.cache-key }}

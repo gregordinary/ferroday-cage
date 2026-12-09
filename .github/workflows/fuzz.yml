@@ -13,8 +13,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # The nightly the CI's fuzz job builds with, for the reason it gives.
-  FUZZ_NIGHTLY: nightly-2026-07-09
 
 permissions:
   contents: read
@@ -50,13 +48,17 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust (pinned nightly) and cargo-fuzz
-        run: |
-          rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal
-          cargo install cargo-fuzz --version 0.13.2 --locked
+        # The nightly the CI's fuzz job builds with, for the reason the action
+        # gives.
+        uses: ./.github/actions/rust
+        with:
+          toolchain: none
+          cargo-fuzz: 'true'
+          cache: 'false'
       - name: Run the target for fifteen minutes
         working-directory: fuzz
         run: >-
-          cargo "+$FUZZ_NIGHTLY" fuzz run "${{ matrix.target }}" --
+          cargo "+$NIGHTLY" fuzz run "${{ matrix.target }}" --
           -max_total_time=900 -rss_limit_mb=2048 -timeout=10
       - name: Print the input that failed
         # As base64 in the log, so a finding is reproduced from the run alone:
