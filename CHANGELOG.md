@@ -1709,7 +1709,8 @@ consumer upgrading can skip it.
   dependency cache, and where a job asks, the pinned nightly, which the action
   alone names, and cargo-fuzz, installed from its release's static binary
   checked against a recorded digest rather than built from source in every
-  fuzz job.
+  fuzz job, and given the runner's own target to build for in place of the
+  musl one it was built for.
 - CI's guards, the idiom census, the provisioning seam, command-line parity
   and the shared vocabulary, run in a `guards` job of their own, which builds
   nothing, so a difference fails in seconds. The checks job no longer runs a

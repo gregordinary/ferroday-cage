@@ -58,7 +58,7 @@ jobs:
       - name: Run the target for fifteen minutes
         working-directory: fuzz
         run: >-
-          cargo "+$NIGHTLY" fuzz run "${{ matrix.target }}" --
+          cargo "+$NIGHTLY" fuzz run --target "$FUZZ_TARGET" "${{ matrix.target }}" --
           -max_total_time=900 -rss_limit_mb=2048 -timeout=10
       - name: Print the input that failed
         # As base64 in the log, so a finding is reproduced from the run alone:

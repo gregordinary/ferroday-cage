@@ -354,7 +354,7 @@ jobs:
         # request can wait on. What this catches is a target left behind by a
         # change to the reader it drives.
         working-directory: fuzz
-        run: cargo "+$NIGHTLY" fuzz build
+        run: cargo "+$NIGHTLY" fuzz build --target "$FUZZ_TARGET"
 
   msrv:
     name: MSRV

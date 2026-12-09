@@ -16,7 +16,9 @@ inputs:
     description: Whether to install the pinned nightly too, named in `NIGHTLY` from then on.
     default: 'false'
   cargo-fuzz:
-    description: Whether to install cargo-fuzz, which drives the pinned nightly.
+    description: >-
+      Whether to install cargo-fuzz, which drives the pinned nightly, and name
+      the target its builds take in `FUZZ_TARGET`.
     default: 'false'
   cache:
     description: Whether to restore the dependency build's cache, and save it at the job's end.
@@ -66,6 +68,11 @@ runs:
       # The release's own static binary, checked against the digest of the
       # asset as it was first fetched before it is unpacked, so a replaced asset
       # fails the job rather than running.
+      #
+      # cargo-fuzz builds for the target it was itself built for unless it is
+      # given another, and this binary's is musl, whose static libc the
+      # sanitizers refuse. `FUZZ_TARGET` names the pinned nightly's own host,
+      # which every `cargo fuzz` call passes as `--target`.
       if: inputs.cargo-fuzz == 'true'
       shell: bash
       env:
@@ -79,6 +86,7 @@ runs:
         mkdir -p "$RUNNER_TEMP/bin"
         tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" cargo-fuzz
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+        echo "FUZZ_TARGET=$(rustc "+$NIGHTLY" -vV | sed -n 's/^host: //p')" >> "$GITHUB_ENV"
     - name: Cache the dependency build
       # Keyed on the lockfile and the job, so a job reuses only its own
       # feature selection's artifacts and a dependency change invalidates
