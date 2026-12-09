@@ -1700,6 +1700,11 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- The advisory policy records RUSTSEC-2026-0620, a wrong result in
+  `curve25519-dalek`'s AVX-512 backend, as one that does not reach this
+  workspace: the crate enters the graph only through `pgp`, which the tests
+  sign with, and its 4.1 line takes that backend only under a nightly
+  compiler.
 - `fcage` requires `serde_json` 1.0.157, the first release past
   RUSTSEC-2026-0649 and RUSTSEC-2026-0650: a crafted input could take the
   parser of a `Value` past its depth limit and overflow the stack, and a

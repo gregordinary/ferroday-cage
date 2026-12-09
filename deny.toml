@@ -49,6 +49,16 @@ ignore = [
     # RustCrypto generation `pgp` has not yet moved to; this is revisited when
     # it does.
     { id = "RUSTSEC-2026-0387", reason = "verification-only; no secret integer is ever operated on" },
+    # A scalar multiplication that can come out wrong in `curve25519-dalek`'s
+    # AVX-512 backend, for a point an attacker chooses. Version 4.1.3 enters
+    # the graph only through `pgp`, which the tests sign throwaway documents
+    # with, directly and by way of `ed25519-dalek` and `x25519-dalek`. The
+    # library does not depend on it. In the 4.1 line that backend is chosen
+    # only by a build with a nightly compiler, and the tests are built with the
+    # stable one `rust-toolchain.toml` pins; nor does anything in them multiply
+    # by a point another party supplied. The fix is in 5.1, which `pgp` has not
+    # yet moved to; this is revisited when it does.
+    { id = "RUSTSEC-2026-0620", reason = "tests only; the affected backend needs a nightly compiler" },
 ]
 
 # Where dependencies may come from: `cargo deny check sources` fails the build
