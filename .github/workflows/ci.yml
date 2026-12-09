@@ -77,33 +77,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - name: Enable the sandbox facilities
-        # Provision everything the security-property tests need, so their
-        # REQUIRE guards below assert real enforcement rather than silently
-        # skipping. Each command tolerates a runner that already has the
-        # facility. Landlock and seccomp are kernel features present on the
-        # runner's kernel and need no setup.
-        run: |
-          # Ubuntu 23.10+ restricts unprivileged user namespaces via AppArmor;
-          # lift the restriction so the sandbox tests can run. The sysctl is
-          # absent on other hosts, which is fine.
-          sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0 || true
-          # /dev/net/tun for the native network-stack tests.
-          sudo modprobe tun || true
-          # The subordinate-id delegate for the range-map tests: the shadow
-          # helpers and an allocation for the test-running user. The runner
-          # image already grants this user a subordinate range, and appending a
-          # second one would leave two ranges that can overlap -- which the
-          # library refuses, correctly, as an invalid map. Declare exactly one
-          # range instead, so the tests run against a known allocation whatever
-          # the image happened to hand out.
-          sudo apt-get update
-          sudo apt-get install -y uidmap
-          user="$(id -un)"
-          printf '%s:500000:65536\n' "$user" | sudo tee /etc/subuid > /dev/null
-          printf '%s:500000:65536\n' "$user" | sudo tee /etc/subgid > /dev/null
-          # The AppArmor profile tests/apparmor.rs runs a launch under, which
-          # allows everything but mounting.
-          sudo apparmor_parser --replace crates/ferroday-cage/tests/fixtures/apparmor/refuses-mounts
+        uses: ./.github/actions/sandbox-facilities
+        with:
+          apparmor-profile: 'true'
       - name: Test
         # Each REQUIRE turns a test's explicit skip into a failure, so a run
         # where a security-property suite silently skipped must not pass. They
@@ -156,18 +132,9 @@ jobs:
           FERRODAY_CAGE_REQUIRE_CGROUP: '1'
       - name: Skipped tests
         # The REQUIRE variables leave the skips no variable governs, which
-        # CONTRIBUTING.md lists, and the network suites nothing opted into. A
-        # skip still counts as a pass, so the steps above log each one, and
-        # this lists them by the variable that governs it, or `premise`.
+        # CONTRIBUTING.md lists, and the network suites nothing opted into.
         if: always()
-        run: |
-          log="$RUNNER_TEMP/skips.log"
-          if [ -f "$log" ]; then
-            cut -f3 "$log" | sort | uniq -c
-            cut -f2- "$log" | sort
-          else
-            echo "No test skipped."
-          fi
+        uses: ./.github/actions/skipped-tests
       - name: Test (serde without hardening)
         # A profile format built without the hardening layer must refuse a
         # profile that configures hardening; only this feature combination
@@ -459,14 +426,7 @@ jobs:
         with:
           cache-key: aarch64-native
       - name: Enable the sandbox facilities
-        run: |
-          sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0 || true
-          sudo modprobe tun || true
-          sudo apt-get update
-          sudo apt-get install -y uidmap
-          user="$(id -un)"
-          printf '%s:500000:65536\n' "$user" | sudo tee /etc/subuid > /dev/null
-          printf '%s:500000:65536\n' "$user" | sudo tee /etc/subgid > /dev/null
+        uses: ./.github/actions/sandbox-facilities
       - name: Test
         run: cargo test --workspace --all-features
         env:
@@ -476,14 +436,7 @@ jobs:
           FERRODAY_CAGE_REQUIRE_LANDLOCK: '1'
       - name: Skipped tests
         if: always()
-        run: |
-          log="$RUNNER_TEMP/skips.log"
-          if [ -f "$log" ]; then
-            cut -f3 "$log" | sort | uniq -c
-            cut -f2- "$log" | sort
-          else
-            echo "No test skipped."
-          fi
+        uses: ./.github/actions/skipped-tests
 
   container:
     name: Inside a container

@@ -1700,6 +1700,10 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- The sandbox facilities CI provisions for the security-property suites, and
+  the listing of the tests a run skipped, are a composite action each,
+  `.github/actions/sandbox-facilities` and `.github/actions/skipped-tests`,
+  which the x86_64 and aarch64 test jobs share.
 - CI's jobs set up Rust through one composite action, `.github/actions/rust`:
   the pinned toolchain or the MSRV, a target's standard library, the
   dependency cache, and where a job asks, the pinned nightly, which the action

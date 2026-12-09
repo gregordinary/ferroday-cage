@@ -1,0 +1,20 @@
+name: Skipped tests
+description: >-
+  Lists the tests a job's runs skipped, from the log `FERRODAY_CAGE_SKIP_LOG`
+  names: a count by the variable that governs each, or `premise`, then each
+  skip. A skip still counts as a pass, so this is where a run says how much of
+  it ran.
+
+runs:
+  using: composite
+  steps:
+    - name: Skipped tests
+      shell: bash
+      run: |
+        log="$RUNNER_TEMP/skips.log"
+        if [ -f "$log" ]; then
+          cut -f3 "$log" | sort | uniq -c
+          cut -f2- "$log" | sort
+        else
+          echo "No test skipped."
+        fi

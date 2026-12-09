@@ -1,0 +1,43 @@
+name: Sandbox facilities
+description: >-
+  Provisions everything the security-property tests need, so their REQUIRE
+  guards assert real enforcement rather than silently skipping. Each command
+  tolerates a runner that already has the facility. Landlock and seccomp are
+  kernel features present on the runner's kernel and need no setup.
+
+inputs:
+  apparmor-profile:
+    description: >-
+      Whether to load the AppArmor profile tests/apparmor.rs runs a launch
+      under, which allows everything but mounting.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Enable the sandbox facilities
+      shell: bash
+      env:
+        APPARMOR_PROFILE: ${{ inputs.apparmor-profile }}
+      run: |
+        # Ubuntu 23.10+ restricts unprivileged user namespaces via AppArmor;
+        # lift the restriction so the sandbox tests can run. The sysctl is
+        # absent on other hosts, which is fine.
+        sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_userns=0 || true
+        # /dev/net/tun for the native network-stack tests.
+        sudo modprobe tun || true
+        # The subordinate-id delegate for the range-map tests: the shadow
+        # helpers and an allocation for the test-running user. The runner
+        # image already grants this user a subordinate range, and appending a
+        # second one would leave two ranges that can overlap -- which the
+        # library refuses, correctly, as an invalid map. Declare exactly one
+        # range instead, so the tests run against a known allocation whatever
+        # the image happened to hand out.
+        sudo apt-get update
+        sudo apt-get install -y uidmap
+        user="$(id -un)"
+        printf '%s:500000:65536\n' "$user" | sudo tee /etc/subuid > /dev/null
+        printf '%s:500000:65536\n' "$user" | sudo tee /etc/subgid > /dev/null
+        if [ "$APPARMOR_PROFILE" = true ]; then
+          sudo apparmor_parser --replace crates/ferroday-cage/tests/fixtures/apparmor/refuses-mounts
+        fi
