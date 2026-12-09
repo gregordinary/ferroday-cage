@@ -36,7 +36,9 @@ toml = "1.1"
 # so the flag and a profile's `[rlimit]` keys cannot drift apart. `derive`
 # declares the event stream's vocabulary, which `serde_json` writes.
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# No earlier than the release that holds every input to the parser's depth
+# limit: a session reads a peer's message as a `Value`.
+serde_json = "1.0.157"
 # Names an errno in an event, as the library's own seccomp reports name one.
 # The library already depends on it, so it adds nothing to the build.
 syscalls = { version = "0.8", default-features = false }

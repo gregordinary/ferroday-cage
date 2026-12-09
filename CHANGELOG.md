@@ -1700,6 +1700,11 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- `fcage` requires `serde_json` 1.0.157, the first release past
+  RUSTSEC-2026-0649 and RUSTSEC-2026-0650: a crafted input could take the
+  parser of a `Value` past its depth limit and overflow the stack, and a
+  session reads a peer's message as one. No release of `fcage` read JSON from
+  a peer.
 - The child that lays a host tree into a root refuses a frame that states
   `u32::MAX` as an entry's owner, with `EINVAL`. That value is no id: `chown`
   reads it as leaving the owner as it is, and a debug build asserted against
