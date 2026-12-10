@@ -454,6 +454,13 @@ consumer upgrading can skip it.
 
 ### Added
 
+- A session's `exec` request takes `terminal`, an object stating the `rows`
+  and `cols` its pseudoterminal starts with, each optional. The command runs
+  on a terminal of its own, as `Running::exec_terminal` gives it one, which is
+  its three streams, so the request passes none. The session hands the
+  terminal's primary to the client on the exec's `started` event, attached to
+  that line's first byte, and keeps no copy: the client relays to it, sets its
+  window size, and hangs it up by closing it (`ferroday-cage-cli`).
 - `Relay::run_remote` relays the terminal of a command another process holds.
   Raw mode and its restoration, the window size, and a stop and a continue are
   the relaying process's own, as under `Relay::run`, and the command's end and

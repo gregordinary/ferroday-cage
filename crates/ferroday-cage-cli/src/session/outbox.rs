@@ -3,7 +3,10 @@
 //!
 //! A line is written where it is made, as far as the socket takes it without
 //! waiting, and what is left is written on a thread of the connection's own, so
-//! a client that stops reading holds up only its own connection. Its writer
+//! a client that stops reading holds up only its own connection. A terminal
+//! exec's `started` carries the terminal's primary on its first byte, wherever
+//! that byte is written, and the session's copy closes once it has gone, so the
+//! client holds the only one. Its writer
 //! holds what the client is owed up to a bound, and drops none of it: a line
 //! past the bound ends the connection, as does a write that fails, so a client
 //! reads all it is owed or the end of its connection. The writer holds an
@@ -17,20 +20,20 @@
 //! joined.
 
 use std::collections::VecDeque;
-use std::io::{self, Write as _};
+use std::io;
 use std::net::Shutdown;
+use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use ferroday_cage::{Reports, SeccompReport};
-use rustix::io::Errno;
-use rustix::net::SendFlags;
+use ferroday_cage::{Pty, Reports, SeccompReport};
 use serde_json::Value;
 
 use super::protocol::exec_event;
+use super::wire::{send_message, send_now};
 use crate::events::{self, Event};
 use crate::output::QUEUED_REPORTS;
 use crate::seccomp::{LAST_REPORTS, LINGERING};
@@ -61,8 +64,9 @@ enum Line {
     /// holds [`QUEUED_REPORTS`] of them already.
     Report(Vec<u8>),
     /// A response or an event the client is owed, which is never dropped while
-    /// the connection is open.
-    Owed(Vec<u8>),
+    /// the connection is open, and the terminal that goes with its first byte
+    /// where it is a terminal exec's `started`.
+    Owed(Vec<u8>, Option<Pty>),
 }
 
 /// A connection's writer: a thread of its own that writes what it is handed,
@@ -133,41 +137,56 @@ impl State {
     }
 
     /// Writes as much of `line` as the socket takes without waiting, where
-    /// nothing is held ahead of it, and leaves the rest. A write that fails
-    /// ends the connection.
+    /// nothing is held ahead of it, and leaves the rest. `terminal` goes with
+    /// the line's first byte, and is let go once that byte has gone. A write
+    /// that fails ends the connection.
     ///
     /// The socket is what bounds it, rather than how soon the writer runs: a
     /// client that reads is never taken for one that does not, however much it
     /// asks at once.
-    fn write_now(&mut self, line: &mut Vec<u8>) {
+    fn write_now(&mut self, line: &mut Vec<u8>, terminal: &mut Option<Pty>) {
         if self.writing || self.dropped > 0 || !self.lines.is_empty() {
             return;
         }
         let Some(stream) = &self.stream else {
             return;
         };
-        match rustix::net::send(stream, line, SendFlags::DONTWAIT | SendFlags::NOSIGNAL) {
-            Ok(sent) => drop(line.drain(..sent)),
-            Err(Errno::AGAIN | Errno::INTR) => {}
+        let sent = match terminal {
+            Some(terminal) => send_now(stream, line, &[terminal.as_fd()]),
+            None => send_now(stream, line, &[]),
+        };
+        match sent {
+            Ok(sent) => {
+                drop(line.drain(..sent));
+                if sent > 0 {
+                    *terminal = None;
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) => {}
             Err(_) => self.close(),
         }
     }
 
     /// Takes the next thing to write: the count of the reports dropped, where
-    /// an owed line or nothing at all comes next, and otherwise the first line.
-    fn next(&mut self) -> Option<Vec<u8>> {
+    /// an owed line or nothing at all comes next, and otherwise the first line,
+    /// with the terminal it carries.
+    fn next(&mut self) -> Option<(Vec<u8>, Option<Pty>)> {
         if self.dropped > 0 && !matches!(self.lines.front(), Some(Line::Report(_))) {
-            return Some(dropped(std::mem::take(&mut self.dropped)));
+            return Some((dropped(std::mem::take(&mut self.dropped)), None));
         }
         match self.lines.pop_front()? {
             Line::Report(bytes) => {
                 self.reports -= 1;
-                Some(bytes)
+                Some((bytes, None))
             }
-            Line::Owed(bytes) => {
+            Line::Owed(bytes, terminal) => {
                 self.owed -= 1;
                 self.owed_bytes -= bytes.len();
-                Some(bytes)
+                Some((bytes, terminal))
             }
         }
     }
@@ -202,7 +221,7 @@ impl Held {
     fn offer(&self, mut line: Vec<u8>) {
         let mut state = self.state();
         let whole = line.len();
-        state.write_now(&mut line);
+        state.write_now(&mut line, &mut None);
         if state.closed() || line.is_empty() {
             return;
         }
@@ -217,13 +236,15 @@ impl Held {
         self.changed.notify_all();
     }
 
-    /// Hands over a line the client is owed. A line that would put what the
-    /// writer holds past [`MAX_UNWRITTEN`] or [`MAX_UNWRITTEN_BYTES`] ends the
+    /// Hands over a line the client is owed, and the terminal its first byte
+    /// carries, where it carries one. A line that would put what the writer
+    /// holds past [`MAX_UNWRITTEN`] or [`MAX_UNWRITTEN_BYTES`] ends the
     /// connection instead: the client does not read, and is told so by that
-    /// end rather than left waiting for a line that never comes.
-    fn deliver(&self, mut line: Vec<u8>) {
+    /// end rather than left waiting for a line that never comes. A terminal
+    /// that does not reach the client closes with the line that carried it.
+    fn deliver(&self, mut line: Vec<u8>, mut terminal: Option<Pty>) {
         let mut state = self.state();
-        state.write_now(&mut line);
+        state.write_now(&mut line, &mut terminal);
         if state.closed() || line.is_empty() {
             return;
         }
@@ -233,7 +254,7 @@ impl Held {
         } else {
             state.owed += 1;
             state.owed_bytes = bytes;
-            state.lines.push_back(Line::Owed(line));
+            state.lines.push_back(Line::Owed(line, terminal));
         }
         self.changed.notify_all();
     }
@@ -244,9 +265,10 @@ impl Held {
         self.changed.notify_all();
     }
 
-    /// Waits for the next thing to write: `None` once the connection has
-    /// ended, or is ending and nothing is left that could be.
-    fn next(&self) -> Option<Vec<u8>> {
+    /// Waits for the next thing to write, with the terminal it carries:
+    /// `None` once the connection has ended, or is ending and nothing is left
+    /// that could be.
+    fn next(&self) -> Option<(Vec<u8>, Option<Pty>)> {
         let mut state = self.state();
         state.writing = false;
         loop {
@@ -279,7 +301,7 @@ impl OutboxHandle {
 
     /// Hands over a line the client is owed; see [`Held::deliver`].
     fn deliver(&self, line: Vec<u8>) {
-        self.0.deliver(line);
+        self.0.deliver(line, None);
     }
 
     /// Whether the connection has ended.
@@ -320,7 +342,14 @@ impl Outbox {
 
     /// Hands over a line the client is owed; see [`Held::deliver`].
     pub(super) fn deliver(&self, line: Vec<u8>) {
-        self.held.deliver(line);
+        self.held.deliver(line, None);
+    }
+
+    /// Hands over a line the client is owed with `terminal` on its first
+    /// byte, and lets go of `terminal` once that byte is written, or once the
+    /// connection ends with it unwritten; see [`Held::deliver`].
+    pub(super) fn deliver_with(&self, line: Vec<u8>, terminal: Pty) {
+        self.held.deliver(line, Some(terminal));
     }
 
     /// Whether the connection has ended, with the socket shut down: the client
@@ -370,9 +399,12 @@ impl Drop for Outbox {
 /// or the client stops taking them, and says before an owed line how many
 /// reports it dropped. The connection has ended once this returns.
 fn write_lines(stream: &UnixStream, held: &Held) {
-    let mut out = stream;
-    while let Some(bytes) = held.next() {
-        if out.write_all(&bytes).is_err() {
+    while let Some((bytes, terminal)) = held.next() {
+        let written = match &terminal {
+            Some(terminal) => send_message(stream, &bytes, &[terminal.as_fd()]),
+            None => send_message(stream, &bytes, &[]),
+        };
+        if written.is_err() {
             break;
         }
     }
@@ -471,11 +503,14 @@ fn hand_on(
 mod tests {
     use std::io::{BufRead as _, BufReader, Read as _};
     use std::net::Shutdown;
+    use std::os::fd::OwnedFd;
 
-    use ferroday_cage_testkit::wait;
+    use ferroday_cage_testkit::{fd, pty, wait};
+    use rustix::event::{PollFd, PollFlags, Timespec};
     use serde_json::json;
 
     use super::*;
+    use crate::session::{Framed, Reader};
 
     /// How long a test waits for any one thing a writer does.
     const PATIENCE: Duration = Duration::from_secs(30);
@@ -510,6 +545,102 @@ mod tests {
             .map(|line| line.expect("the client reads"))
             .filter(|line| !line.is_empty())
             .collect()
+    }
+
+    /// The next line the client reads that is not blank, with the descriptors
+    /// its first byte carried.
+    fn next_message(reader: &mut Reader, client: &UnixStream) -> (String, Vec<OwnedFd>) {
+        loop {
+            match reader.next(client).expect("the client reads") {
+                Framed::Message(bytes, fds) if bytes.is_empty() => {
+                    assert!(fds.is_empty(), "a blank line carried a descriptor");
+                }
+                Framed::Message(bytes, fds) => {
+                    return (String::from_utf8(bytes).expect("a line of text"), fds);
+                }
+                Framed::Pending => assert!(
+                    fd::readable_by(client, Instant::now() + PATIENCE),
+                    "no line within {PATIENCE:?}"
+                ),
+                Framed::Closed => panic!("the connection ended"),
+                Framed::Refused(why) => panic!("{why}"),
+            }
+        }
+    }
+
+    /// Whether the terminal `replica` is an end of has been hung up, which it
+    /// is once no copy of its primary is open.
+    fn hung_up(replica: &OwnedFd) -> bool {
+        let mut fds = [PollFd::new(replica, PollFlags::empty())];
+        rustix::event::poll(&mut fds, Some(&Timespec::default())).expect("the replica is polled");
+        fds[0].revents().contains(PollFlags::HUP)
+    }
+
+    #[test]
+    fn a_terminal_goes_with_its_lines_first_byte_and_the_sessions_copy_closes() {
+        // Written where the line is made, and by the writer where a line is
+        // ahead of it.
+        for behind in [false, true] {
+            let (client, server) = match behind {
+                true => full_connection(),
+                false => connection(),
+            };
+            let outbox = Outbox::start(&server).expect("the writer starts");
+            if behind {
+                outbox.deliver(b"0\n".to_vec());
+                wait::until(PATIENCE, "the writer never took a line", || {
+                    outbox.held.state().owed == 0
+                });
+            }
+            let (primary, replica) = pty::pair(24, 80);
+            let terminal = Pty::try_from(primary).expect("a primary becomes a Pty");
+            outbox.deliver_with(b"started\n".to_vec(), terminal);
+            outbox.deliver(b"after\n".to_vec());
+            assert_eq!(
+                outbox.held.state().lines.len(),
+                if behind { 2 } else { 0 },
+                "behind a line: {behind}"
+            );
+
+            let mut reader = Reader::default();
+            if behind {
+                assert_eq!(next_message(&mut reader, &client).0, "0");
+            }
+            let (line, mut fds) = next_message(&mut reader, &client);
+            assert_eq!(line, "started");
+            assert_eq!(fds.len(), 1, "behind a line: {behind}");
+            let (line, after) = next_message(&mut reader, &client);
+            assert_eq!(line, "after");
+            assert!(after.is_empty(), "the next line carried a descriptor");
+
+            // What arrived is the terminal's primary, and the client's is the
+            // only copy left: closing it hangs the terminal up.
+            let passed = Pty::try_from(fds.remove(0)).expect("the terminal's primary arrives");
+            passed.resize(30, 100).expect("the primary resizes");
+            let size = rustix::termios::tcgetwinsize(&replica).expect("the size is readable");
+            assert_eq!((size.ws_row, size.ws_col), (30, 100));
+            assert!(!hung_up(&replica));
+            drop(passed);
+            wait::until(PATIENCE, "the session kept a copy of the primary", || {
+                hung_up(&replica)
+            });
+        }
+    }
+
+    #[test]
+    fn a_terminal_its_connection_ends_before_writing_closes_with_it() {
+        let (_client, server) = full_connection();
+        let outbox = Outbox::start(&server).expect("the writer starts");
+        outbox.deliver(b"0\n".to_vec());
+        wait::until(PATIENCE, "the writer never took a line", || {
+            outbox.held.state().owed == 0
+        });
+        let (primary, replica) = pty::pair(24, 80);
+        let terminal = Pty::try_from(primary).expect("a primary becomes a Pty");
+        outbox.deliver_with(b"started\n".to_vec(), terminal);
+        assert!(!hung_up(&replica), "held with the line that carries it");
+        drop(outbox);
+        assert!(hung_up(&replica), "let go with the line");
     }
 
     #[test]
@@ -574,21 +705,21 @@ mod tests {
         let (client, server) = connection();
         let held = Held::new(&server);
         let count = || held.state().lines.len();
-        held.deliver(b"written\n".to_vec());
+        held.deliver(b"written\n".to_vec(), None);
         held.offer(b"a report\n".to_vec());
         assert_eq!(count(), 0, "a line the socket takes is held");
         // Behind what the writer is writing, behind a line that is held, and
         // behind the count of the reports dropped.
         held.state().writing = true;
-        held.deliver(b"behind the writer\n".to_vec());
+        held.deliver(b"behind the writer\n".to_vec(), None);
         assert_eq!(count(), 1);
         held.state().writing = false;
-        held.deliver(b"behind a line\n".to_vec());
+        held.deliver(b"behind a line\n".to_vec(), None);
         held.offer(b"a report behind a line\n".to_vec());
         assert_eq!(count(), 3);
         held.state().lines.clear();
         held.state().dropped = 1;
-        held.deliver(b"behind a count\n".to_vec());
+        held.deliver(b"behind a count\n".to_vec(), None);
         assert_eq!(count(), 1);
         held.close();
         assert_eq!(read_lines(client), ["written", "a report"]);

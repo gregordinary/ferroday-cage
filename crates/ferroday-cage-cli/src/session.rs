@@ -45,9 +45,17 @@
 //! at a time and has one `stop` waiting, and refuses another of either as
 //! `busy`. Its close ends the exec it is running.
 //!
+//! An `exec` with a `terminal` member runs on a pseudoterminal of its own, the
+//! library's `Running::exec_terminal`, allocated in the sandbox at the size the
+//! member states. The terminal is the command's three streams, so the request
+//! passes none. The server hands the terminal's primary to the client on the
+//! exec's `started` event and keeps no copy: the client relays its own
+//! terminal to it, sets its window size, and hangs it up by closing it.
+//!
 //! Descriptors travel with a message's first byte, as sd-varlink's rule has
 //! them: an `exec` that passes its streams sends them attached to the first
-//! byte of its request. The server reads each message's first byte alone and
+//! byte of its request, and a terminal exec's `started` carries the primary on
+//! its own. The server reads each message's first byte alone and
 //! the rest of it apart, peeking ahead to its newline so it never reads into
 //! the next, and a descriptor that arrives anywhere but the first byte is a
 //! protocol error that closes the connection. The kernel stops a read after the
@@ -125,7 +133,7 @@ use serde_json::{Value, json};
 use crate::events::{self, EndReason, Event, Fault};
 use crate::output::Reporter;
 use outbox::{ExecReports, Outbox};
-use protocol::{Refusal, Request, SignalParams, exec_event, result};
+use protocol::{Asked, Refusal, Request, SignalParams, exec_event, result};
 
 /// How long a session's end waits, for every connection at once, for the
 /// writers to deliver what they hold before giving up on a client that does
@@ -801,16 +809,37 @@ impl<'a> Session<'a> {
             });
         }
         let params: ExecParams = request.params_as()?;
-        let (exec, timeout, kill_after) =
-            params.into_exec(fds, self.path_lookup, self.kill_after)?;
-        let mut running = self.sandbox.exec(&exec).map_err(|error| {
+        let Asked {
+            exec,
+            terminal,
+            timeout,
+            kill_after,
+        } = params.into_exec(fds, self.path_lookup, self.kill_after)?;
+        let started = match &terminal {
+            None => self.sandbox.exec(&exec).map(|running| (running, None)),
+            Some(terminal) => self
+                .sandbox
+                .exec_terminal(&exec, terminal)
+                .map(|(running, pty)| (running, Some(pty))),
+        };
+        let (mut running, pty) = started.map_err(|error| {
             let fault = Fault::of_cage(&error);
             Refusal::of_fault(fault).with("shell-code", json!(error.shell_code()))
         })?;
-        self.answer(
-            index,
-            exec_event(&Event::started(running.pid()), &request.id),
-        );
+        let started = exec_event(&Event::started(running.pid()), &request.id);
+        match pty {
+            None => self.answer(index, started),
+            // The primary goes to the client with the event, and the session
+            // keeps no copy of it. Where no client is left to take it, it
+            // closes here, which hangs the terminal up.
+            Some(pty) => {
+                if let Some(client) = &self.connections[index].client
+                    && client.last_words.is_none()
+                {
+                    client.outbox.deliver_with(started, pty);
+                }
+            }
+        }
         let reports = self.hand_on_reports(index, &mut running, &request.id);
         self.connections[index].flight = Some(Flight {
             id: request.id.clone(),

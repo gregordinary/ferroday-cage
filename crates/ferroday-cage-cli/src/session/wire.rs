@@ -4,9 +4,11 @@
 //! [`Reader`] reads a connection's messages, peeking ahead for each one's end
 //! so that it never reads into the next, and refuses a descriptor anywhere
 //! but a message's first byte, or more than a message may carry.
-//! [`send_message`] writes one, its descriptors attached to its first byte.
-//! The server reads its clients' requests this way, and `fcage --exec` reads
-//! the session's answers.
+//! [`send_message`] writes one, its descriptors attached to its first byte,
+//! and [`send_now`] as much of one as the socket takes without waiting. The
+//! server reads its clients' requests this way and writes what it answers
+//! them, and `fcage --exec` writes its request and reads the session's
+//! answers.
 
 use std::io::{self, IoSlice, IoSliceMut, Write as _};
 use std::mem::MaybeUninit;
@@ -31,7 +33,9 @@ const _: () = assert!(MAX_MESSAGE == 8 * 1024 * 1024);
 /// How much of a connection's input one peek looks at for a message's end.
 const PEEK: usize = 64 << 10;
 
-/// The most descriptors a message carries: an exec's three streams.
+/// The most descriptors a message carries: an exec's three streams. A
+/// session's own messages carry one at most, the terminal a terminal exec's
+/// `started` hands its client.
 const MAX_DESCRIPTORS: usize = 3;
 
 /// A connection's reading of the messages its other end sends: one JSON object
@@ -174,6 +178,37 @@ fn receive(
 /// The descriptors go with the first `sendmsg`, whose data begins the message,
 /// and whatever of a long message it leaves follows without any.
 pub fn send_message(stream: &UnixStream, line: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+    let sent = loop {
+        match send_carrying(stream, line, fds, SendFlags::NOSIGNAL) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            sent => break sent?,
+        }
+    };
+    let mut rest = stream;
+    rest.write_all(&line[sent..])
+}
+
+/// Writes as much of `line` as the socket takes without waiting, `fds`
+/// attached to its first byte, and answers how much that was. A socket that
+/// takes nothing fails with [`io::ErrorKind::WouldBlock`] and has taken no
+/// descriptor either, so the descriptors have gone exactly where the answer is
+/// not zero, and what is left of the line follows without them.
+pub(super) fn send_now(
+    stream: &UnixStream,
+    line: &[u8],
+    fds: &[BorrowedFd<'_>],
+) -> io::Result<usize> {
+    send_carrying(stream, line, fds, SendFlags::DONTWAIT | SendFlags::NOSIGNAL)
+}
+
+/// One `sendmsg` of `bytes` under `flags`, with `fds` attached, which the
+/// kernel delivers with the first byte of what it takes.
+fn send_carrying(
+    stream: &UnixStream,
+    bytes: &[u8],
+    fds: &[BorrowedFd<'_>],
+    flags: SendFlags,
+) -> io::Result<usize> {
     let mut space = [MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(MAX_DESCRIPTORS))];
     let mut control = SendAncillaryBuffer::new(&mut space);
     if !fds.is_empty() && !control.push(SendAncillaryMessage::ScmRights(fds)) {
@@ -181,20 +216,12 @@ pub fn send_message(stream: &UnixStream, line: &[u8], fds: &[BorrowedFd<'_>]) ->
             "a message carries no more descriptors than an exec's three streams",
         ));
     }
-    let sent = loop {
-        match rustix::net::sendmsg(
-            stream,
-            &[IoSlice::new(line)],
-            &mut control,
-            SendFlags::NOSIGNAL,
-        ) {
-            Ok(sent) => break sent,
-            Err(Errno::INTR) => {}
-            Err(errno) => return Err(errno.into()),
-        }
-    };
-    let mut rest = stream;
-    rest.write_all(&line[sent..])
+    Ok(rustix::net::sendmsg(
+        stream,
+        &[IoSlice::new(bytes)],
+        &mut control,
+        flags,
+    )?)
 }
 
 #[cfg(test)]

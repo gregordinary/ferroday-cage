@@ -634,7 +634,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Retry one call a signal interrupted | `mechanism::frame::retry_on_intr!` |
 | Encode, decode, or read a helper child's outcome record | `mechanism::frame::encode_record`, `decode_record`, `read_record` |
 | Encode or decode the supervisor's status record, the command's outcome and what it used | `mechanism::encode_status`, `mechanism::decode_status`, with the usage read by `mechanism::sys::children_usage` |
-| Hand a descriptor across a socket, on a message of its own protocol | `mechanism::frame::send_with_fd`, `recv_with_fd`. A session's connection in `fcage`, a crate apart, carries descriptors on the first byte of a line of JSON: the CLI's `session::send_message` attaches them, and `session::Reader` reads them, for `fcage --serve` and `fcage --exec` alike |
+| Hand a descriptor across a socket, on a message of its own protocol | `mechanism::frame::send_with_fd`, `recv_with_fd`. A session's connection in `fcage`, a crate apart, carries descriptors on the first byte of a line of JSON: the CLI's `session::send_message` attaches them, and `session::Reader` reads them, for `fcage --serve` and `fcage --exec` alike. A connection's writer, which does not wait on its client, sends what the socket takes at once through the session's `send_now`, which attaches them the same way |
 | What limits do both ends of that protocol agree on? | `mechanism::bounds` |
 | State a `poll` deadline | `poll::timeout` for a duration, `poll::until` for an instant, which is zero once the instant has passed |
 | Stop watching a channel a `poll` loop has finished with | leave it out of the polled slice, as the `poll` module states |

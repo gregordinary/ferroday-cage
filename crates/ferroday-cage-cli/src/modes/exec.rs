@@ -60,6 +60,7 @@ pub(crate) fn exec_invocation(options: Options) -> Result<Invocation, String> {
         },
         stdout: session::Disposition::Passed,
         stderr: session::Disposition::Passed,
+        terminal: None,
         timeout: options.timeout.map(|timeout| timeout.as_secs_f64()),
         kill_after: options.kill_after.map(|grace| grace.as_secs_f64()),
     };

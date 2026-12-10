@@ -3,9 +3,10 @@
 //!
 //! A request is one JSON object with an `id` and a `method`, and its params,
 //! read strictly: an unknown member is refused. An `exec`'s params name the
-//! command and the streams it passes, each of the kinds a launch hands over;
-//! a `signal`'s name the exec and the signal. A response carries the request's
-//! `id`, as each of its exec's events does.
+//! command and the streams it passes, each of the kinds a launch hands over,
+//! or the terminal it runs on in their place; a `signal`'s name the exec and
+//! the signal. A response carries the request's `id`, as each of its exec's
+//! events does.
 
 use std::ffi::OsStr;
 use std::os::fd::{AsFd, OwnedFd};
@@ -13,7 +14,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ferroday_cage::{Exec, Stdio};
+use ferroday_cage::{Exec, Stdio, Terminal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -165,12 +166,43 @@ pub struct ExecParams {
     /// Standard error.
     #[serde(default)]
     pub stderr: Disposition,
+    /// The pseudoterminal the command runs on, which is then all three of its
+    /// streams, so the request passes none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<TerminalParams>,
     /// Seconds until the command is asked to end, as `--timeout` counts them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<f64>,
     /// Seconds from that until it is killed, as `--kill-after` counts them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kill_after: Option<f64>,
+}
+
+/// An `exec` request's `terminal`: the window size the command's
+/// pseudoterminal starts with. A dimension left out, or zero, which is what a
+/// terminal of unknown size reports, is the library's default for it, 24 rows
+/// and 80 columns.
+#[derive(Serialize, Deserialize, Default, Clone, Copy)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct TerminalParams {
+    /// The window's height in character cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u16>,
+    /// The window's width in character cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cols: Option<u16>,
+}
+
+/// What an `exec` request asks for, its parameters read.
+pub(super) struct Asked {
+    /// The further command.
+    pub(super) exec: Exec,
+    /// The pseudoterminal it runs on, where it asks for one.
+    pub(super) terminal: Option<Terminal>,
+    /// How long until it is asked to end, where it is bounded.
+    pub(super) timeout: Option<Duration>,
+    /// The grace between its termination and its kill.
+    pub(super) kill_after: Duration,
 }
 
 /// A `signal` request's parameters.
@@ -199,20 +231,31 @@ const STREAM_NAMES: [&str; 3] = ["stdin", "stdout", "stderr"];
 
 impl ExecParams {
     /// The exec the parameters describe, its streams the descriptors `fds`
-    /// passed in stream order, with its timeout and the grace before its kill.
-    /// `path_lookup` and `kill_after` are what the session gives an exec that
-    /// does not say.
+    /// passed in stream order, or its terminal, with its timeout and the grace
+    /// before its kill. `path_lookup` and `kill_after` are what the session
+    /// gives an exec that does not say.
     pub(super) fn into_exec(
         self,
         fds: Vec<OwnedFd>,
         path_lookup: bool,
         kill_after: Duration,
-    ) -> Result<(Exec, Option<Duration>, Duration), Refusal> {
+    ) -> Result<Asked, Refusal> {
         let dispositions = [self.stdin, self.stdout, self.stderr];
         let passed = dispositions
             .iter()
             .filter(|&&disposition| disposition == Disposition::Passed)
             .count();
+        // A terminal is all three of the command's streams, so one passed
+        // beside it asks for two different things. The library refuses the
+        // combination too, as a configuration error of the exec's; this names
+        // the request's own members.
+        if self.terminal.is_some() && (passed != 0 || !fds.is_empty()) {
+            return Err(Refusal::new(
+                "invalid-params",
+                "an exec on a terminal has the terminal as its three streams, and passes none"
+                    .to_string(),
+            ));
+        }
         if passed != fds.len() {
             return Err(Refusal::new(
                 "invalid-params",
@@ -240,22 +283,31 @@ impl ExecParams {
         };
         let timeout = seconds("timeout", self.timeout)?;
         let kill_after = seconds("kill-after", self.kill_after)?.unwrap_or(kill_after);
-        let [stdin, stdout, stderr] = streams;
         let os = |bytes: &Bytes| OsStr::from_bytes(&bytes.0).to_os_string();
         let mut exec = Exec::new(PathBuf::from(os(&self.command)))
             .args(self.args.iter().map(os))
             .envs(self.env.iter().map(|(name, value)| (os(name), os(value))))
             .path_lookup(self.path_lookup.unwrap_or(path_lookup))
-            .stdin(stdin)
-            .stdout(stdout)
-            .stderr(stderr)
             // The server is the exec's caller: a server that goes takes its
             // execs with it.
             .stop_with_caller(true);
+        // An exec on a terminal names no stream of its own.
+        if self.terminal.is_none() {
+            let [stdin, stdout, stderr] = streams;
+            exec = exec.stdin(stdin).stdout(stdout).stderr(stderr);
+        }
         if let Some(cwd) = &self.cwd {
             exec = exec.current_dir(PathBuf::from(os(cwd)));
         }
-        Ok((exec, timeout, kill_after))
+        let terminal = self
+            .terminal
+            .map(|size| Terminal::new().size(size.rows.unwrap_or(0), size.cols.unwrap_or(0)));
+        Ok(Asked {
+            exec,
+            terminal,
+            timeout,
+            kill_after,
+        })
     }
 }
 
@@ -459,6 +511,22 @@ mod tests {
                 .err()
                 .map(|refusal| refusal.members["code"].clone())
         };
+        // A terminal is the exec's three streams, so none is passed beside
+        // it, by name or as a descriptor.
+        assert_eq!(
+            refused(
+                json!({"command": "/bin/sh", "terminal": {}, "stdout": "passed"}),
+                vec![descriptor()]
+            ),
+            Some(json!("invalid-params"))
+        );
+        assert_eq!(
+            refused(
+                json!({"command": "/bin/sh", "terminal": {}}),
+                vec![descriptor()]
+            ),
+            Some(json!("invalid-params"))
+        );
         assert_eq!(
             refused(
                 json!({"command": "/bin/true", "stdout": "passed"}),
@@ -477,15 +545,48 @@ mod tests {
             ),
             None
         );
-        let (exec, timeout, kill_after) = params(json!({
+        let asked = params(json!({
             "command": "/bin/true", "timeout": 1.5, "path-lookup": false,
         }))
         .into_exec(Vec::new(), true, Duration::from_secs(10))
         .ok()
         .expect("accepted");
-        assert_eq!(timeout, Some(Duration::from_millis(1500)));
-        assert_eq!(kill_after, Duration::from_secs(10), "the session's grace");
-        assert!(!exec.get_path_lookup(), "the exec's own setting wins");
-        assert!(exec.get_stop_with_caller(), "an exec ends with its server");
+        assert_eq!(asked.timeout, Some(Duration::from_millis(1500)));
+        assert_eq!(
+            asked.kill_after,
+            Duration::from_secs(10),
+            "the session's grace"
+        );
+        assert!(!asked.exec.get_path_lookup(), "the exec's own setting wins");
+        assert!(
+            asked.exec.get_stop_with_caller(),
+            "an exec ends with its server"
+        );
+        assert!(asked.terminal.is_none(), "a terminal unasked for");
+    }
+
+    #[test]
+    fn an_exec_on_a_terminal_states_its_size_or_takes_the_default() {
+        let size = |terminal: Value| {
+            let params: ExecParams =
+                serde_json::from_value(json!({"command": "/bin/sh", "terminal": terminal})).ok()?;
+            let asked = params
+                .into_exec(Vec::new(), false, Duration::from_secs(10))
+                .ok()?;
+            asked.terminal.map(|terminal| terminal.get_size())
+        };
+        assert_eq!(size(json!({})), Some((24, 80)));
+        assert_eq!(size(json!({"rows": 50, "cols": 132})), Some((50, 132)));
+        // A dimension left out, and one a terminal of unknown size reports.
+        assert_eq!(size(json!({"rows": 50})), Some((50, 80)));
+        assert_eq!(size(json!({"rows": 0, "cols": 132})), Some((24, 132)));
+        for refused in [
+            json!(true),
+            json!({"rows": -1}),
+            json!({"rows": 70000}),
+            json!({"rows": 24, "columns": 80}),
+        ] {
+            assert_eq!(size(refused.clone()), None, "{refused}");
+        }
     }
 }

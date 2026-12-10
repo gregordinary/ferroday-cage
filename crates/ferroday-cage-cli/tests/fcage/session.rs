@@ -10,7 +10,7 @@
 //! answers fails its test rather than hanging the suite.
 
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, IoSlice, Read as _, Write as _};
+use std::io::{BufRead as _, BufReader, IoSlice, IoSliceMut, Read as _, Write as _};
 use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -20,10 +20,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
+use rustix::net::{
+    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer,
+    SendAncillaryMessage, SendFlags,
+};
 use serde_json::{Value, json};
 
-use crate::common::{self, FCAGE, events_in, kinds};
+use crate::common::{self, FCAGE, events_in, kinds, pty};
 
 /// How long a test waits for any one thing the server does.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -308,6 +311,39 @@ fn send_fds(stream: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) {
     assert_eq!(sent, bytes.len(), "one message is sent whole");
 }
 
+/// The next message on `stream`, read a byte at a time, with the descriptors
+/// that arrived with it. For a connection whose buffered reader holds nothing.
+fn receive_with_fds(stream: &UnixStream) -> (Value, Vec<OwnedFd>) {
+    let mut line = Vec::new();
+    let mut fds = Vec::new();
+    loop {
+        let mut byte = [0u8; 1];
+        let mut space = [std::mem::MaybeUninit::<u8>::uninit(); rustix::cmsg_space!(ScmRights(4))];
+        let mut control = RecvAncillaryBuffer::new(&mut space);
+        let received = rustix::net::recvmsg(
+            stream,
+            &mut [IoSliceMut::new(&mut byte)],
+            &mut control,
+            RecvFlags::CMSG_CLOEXEC,
+        )
+        .unwrap_or_else(|errno| panic!("no message within {PATIENCE:?}: {errno}"));
+        assert_eq!(received.bytes, 1, "the connection closed inside a message");
+        for message in control.drain() {
+            if let RecvAncillaryMessage::ScmRights(rights) = message {
+                fds.extend(rights);
+            }
+        }
+        if byte[0] == b'\n' {
+            break;
+        }
+        line.push(byte[0]);
+    }
+    (
+        serde_json::from_slice(&line).expect("each message is JSON"),
+        fds,
+    )
+}
+
 /// A pipe, as its read and write ends.
 fn pipe() -> (OwnedFd, OwnedFd) {
     rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe")
@@ -374,6 +410,76 @@ fn a_session_serves_an_exec_and_ends_on_a_stop() {
     assert_eq!(events[2]["reason"], "stop");
     assert_eq!(events[2]["shell-code"], 0);
     assert!(!socket.exists(), "the socket is removed");
+}
+
+/// An exec with a `terminal` runs on a pseudoterminal of the stated size,
+/// whose primary its `started` hands the client, and the session keeps no copy
+/// of it: the client's closing is the terminal's hangup.
+#[test]
+fn a_terminal_exec_runs_on_a_terminal_its_client_is_handed() {
+    let Some(server) = Server::start("fcage-session-terminal", &[]) else {
+        return;
+    };
+    let mut client = server.connect();
+
+    // A stream passed beside the terminal asks for two things.
+    let (_read_end, write_end) = pipe();
+    client.send_with(
+        &json!({"id": 1, "method": "exec", "params": {
+            "command": "/bin/true", "terminal": {}, "stdout": "passed",
+        }}),
+        &[write_end.as_fd()],
+    );
+    let (events, refused) = client.response(1);
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(refused["error"]["code"], "invalid-params", "{refused}");
+
+    client.send(&json!({"id": 2, "method": "exec", "params": {
+        "command": "/bin/sh",
+        "args": ["-c", "stty size; read line; echo got:$line; exit 5"],
+        "terminal": {"rows": 33, "cols": 77},
+    }}));
+    let (started, mut fds) = receive_with_fds(&client.stream);
+    assert_eq!(started["event"], "started", "{started}");
+    assert_eq!(started["exec"], 2);
+    assert_eq!(fds.len(), 1, "the event carries the terminal's primary");
+    let primary = fds.remove(0);
+    let mut seen = String::new();
+    assert!(
+        pty::read_until(&primary, "33 77", Instant::now() + PATIENCE, &mut seen),
+        "the command read another size: {seen}"
+    );
+    pty::send(&primary, "typed\n");
+    assert!(
+        pty::read_until(&primary, "got:typed", Instant::now() + PATIENCE, &mut seen),
+        "the command read no line: {seen}"
+    );
+    let (events, response) = client.response(2);
+    assert!(events.is_empty(), "{events:?}");
+    assert_eq!(response["result"]["code"], 5, "{response}");
+    drop(primary);
+
+    // The command leads the terminal's session, so the hangup reaches it,
+    // which it would not while the session held a copy of the primary.
+    client.send(&json!({"id": 3, "method": "exec", "params": {
+        "command": "/bin/sleep", "args": ["30"], "terminal": {},
+    }}));
+    let (started, fds) = receive_with_fds(&client.stream);
+    assert_eq!(started["event"], "started", "{started}");
+    assert_eq!(fds.len(), 1);
+    drop(fds);
+    let (_, response) = client.response(3);
+    assert_eq!(
+        response["result"]["signal"],
+        rustix::process::Signal::HUP.as_raw(),
+        "{response}"
+    );
+
+    let (_, stopped) = client.call(&json!({"id": 4, "method": "stop"}));
+    assert_eq!(stopped["result"], json!({}), "{stopped}");
+    let (status, stderr, _) = server.finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
 }
 
 #[test]
