@@ -39,6 +39,11 @@ pub(crate) fn exec_invocation(options: Options) -> Result<Invocation, String> {
         .exec_socket
         .ok_or_else(|| "--exec requires a value".to_string())?;
     let process = options.process;
+    // A terminal is all three of the command's streams, as for a launch, and
+    // the session refuses a stream stated beside one.
+    if options.terminal && matches!(process.stdin, Some(Stdio::Null)) {
+        return Err("--terminal cannot be used with --stdin null".to_string());
+    }
     let mut command_line = process.command_line.into_iter();
     let command = command_line
         .next()
@@ -54,20 +59,36 @@ pub(crate) fn exec_invocation(options: Options) -> Result<Invocation, String> {
             .collect(),
         cwd: process.chdir.map(|cwd| bytes(cwd.into_os_string())),
         path_lookup: options.path_lookup,
+        // On a terminal the client passes nothing: the session hands the
+        // terminal over, and the client states its size when it runs.
         stdin: match process.stdin {
             Some(Stdio::Null) => session::Disposition::Null,
+            _ if options.terminal => session::Disposition::Null,
             _ => session::Disposition::Passed,
         },
-        stdout: session::Disposition::Passed,
-        stderr: session::Disposition::Passed,
+        stdout: streams_of(options.terminal),
+        stderr: streams_of(options.terminal),
         terminal: None,
         timeout: options.timeout.map(|timeout| timeout.as_secs_f64()),
         kill_after: options.kill_after.map(|grace| grace.as_secs_f64()),
     };
     Ok(Invocation::Exec(ExecRequest {
-        call: Box::new(client::Call { socket, params }),
+        call: Box::new(client::Call {
+            socket,
+            params,
+            terminal: options.terminal,
+        }),
         events: options.events,
     }))
+}
+
+/// Where the command's output goes: to the client's own streams, or nowhere of
+/// the request's where the command runs on a terminal.
+fn streams_of(terminal: bool) -> session::Disposition {
+    match terminal {
+        true => session::Disposition::Null,
+        false => session::Disposition::Passed,
+    }
 }
 
 impl ExecRequest {

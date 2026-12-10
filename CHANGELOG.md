@@ -454,6 +454,16 @@ consumer upgrading can skip it.
 
 ### Added
 
+- `fcage --exec SOCKET --terminal -- COMMAND` runs the command on a
+  pseudoterminal of its own in the session's sandbox and relays the client's
+  terminal to it, as a launch with `--terminal` relays one. Raw mode and its
+  restoration, the window's size at the start and at each change, and a stop
+  and a continue are the client's, so its terminal is restored whatever
+  becomes of the session. A typed `^C` reaches what runs in the command's
+  terminal, and `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` from outside are
+  forwarded as they are without a terminal. From a script, the client relays
+  bytes around a command that still has a terminal, 24 rows by 80 columns
+  (`ferroday-cage-cli`).
 - A session's `exec` request takes `terminal`, an object stating the `rows`
   and `cols` its pseudoterminal starts with, each optional. The command runs
   on a terminal of its own, as `Running::exec_terminal` gives it one, which is

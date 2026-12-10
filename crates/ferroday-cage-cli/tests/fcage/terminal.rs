@@ -17,6 +17,9 @@
 //! Every test skips explicitly, on stderr, on a host that cannot create
 //! unprivileged user namespaces; `FERRODAY_CAGE_REQUIRE_USERNS` turns each skip
 //! into a failure so a runner can assert they really ran.
+//!
+//! The interactive harness, [`Session`], also drives `fcage --exec --terminal`
+//! for the session suite, whose client relays through the same relay.
 
 use std::io::Write as _;
 use std::os::fd::OwnedFd;
@@ -557,7 +560,7 @@ fn run_with_input(rootfs: &Path, command: &[&str], input: &str) -> std::process:
 /// This is what makes `fcage`'s standard input a terminal, which is the
 /// condition for raw mode, the size copy, and the restoration. The test holds
 /// the primary and plays the user.
-struct Session {
+pub(crate) struct Session {
     /// The primary. Reads what the session wrote; writes what it reads as typed
     /// input. Also the handle for the size and for the replica's termios, both
     /// of which the kernel redirects to the replica.
@@ -572,12 +575,19 @@ impl Session {
     /// Starts `fcage --terminal` on a fresh pseudoterminal sized `size`, in a
     /// session of its own with the replica as its controlling terminal.
     fn start(rootfs: &Path, command: &[&str], size: Winsize) -> Session {
-        let (primary, replica) = pty::pair(size.ws_row, size.ws_col);
         let mut command_line = Command::new(FCAGE);
         command_line
             .args(["--rootfs", rootfs.to_str().unwrap(), "--terminal", "--"])
             .args(command);
-        let child = pty::spawn_controlled(&mut command_line, &replica);
+        Session::of(&mut command_line, size)
+    }
+
+    /// Starts `command_line`, an `fcage` that relays its terminal, on a fresh
+    /// pseudoterminal sized `size`, in a session of its own with the replica
+    /// as its controlling terminal.
+    pub(crate) fn of(command_line: &mut Command, size: Winsize) -> Session {
+        let (primary, replica) = pty::pair(size.ws_row, size.ws_col);
+        let child = pty::spawn_controlled(command_line, &replica);
         // The test's own copy goes, so end of file on the primary means the
         // session is over rather than that this handle is still open.
         drop(replica);
@@ -592,23 +602,23 @@ impl Session {
     /// The replica's current termios, which is what the relay puts into raw
     /// mode and restores. Linux redirects a termios query on the primary to the
     /// replica, so this reads the settings `fcage` itself sees on descriptor 0.
-    fn settings(&self) -> termios::Termios {
+    pub(crate) fn settings(&self) -> termios::Termios {
         termios::tcgetattr(&self.primary).expect("the settings are readable")
     }
 
     /// Types `text` at the session.
-    fn send(&mut self, text: &str) {
+    pub(crate) fn send(&mut self, text: &str) {
         pty::send(&self.primary, text);
     }
 
     /// Resizes the caller's terminal. Does not itself signal the relay.
-    fn resize(&self, rows: u16, cols: u16) {
+    pub(crate) fn resize(&self, rows: u16, cols: u16) {
         termios::tcsetwinsize(&self.primary, pty::winsize(rows, cols))
             .expect("the size is settable");
     }
 
     /// Sends `signal` to the relay.
-    fn signal(&self, signal: rustix::process::Signal) {
+    pub(crate) fn signal(&self, signal: rustix::process::Signal) {
         let pid = rustix::process::Pid::from_raw(self.child.id() as i32).expect("a live pid");
         rustix::process::kill_process(pid, signal).expect("the signal is deliverable");
     }
@@ -619,7 +629,7 @@ impl Session {
     /// Everything is accumulated rather than searched per read, because the
     /// session's echo and the command's output arrive interleaved and in
     /// whatever chunks the line discipline chose.
-    fn read_until(&mut self, needle: &str, seconds: u64) -> String {
+    pub(crate) fn read_until(&mut self, needle: &str, seconds: u64) -> String {
         let deadline = Instant::now() + Duration::from_secs(seconds);
         pty::read_until(&self.primary, needle, deadline, &mut self.seen);
         self.seen.clone()
@@ -634,7 +644,7 @@ impl Session {
     /// waited for one would be reading its own echo and asserting against a
     /// relay that had not started yet. The shell inside is the only thing that
     /// can do the arithmetic.
-    fn await_sandbox(&mut self, marker: &str) {
+    pub(crate) fn await_sandbox(&mut self, marker: &str) {
         self.send(&format!("echo {marker}-$((20 + 2))\n"));
         let wanted = format!("{marker}-22");
         let seen = self.read_until(&wanted, 5);
@@ -679,7 +689,7 @@ impl Session {
     ///
     /// Keeps draining while it waits, so a session that fills the
     /// pseudoterminal's buffer is not blocked by this test's failure to read it.
-    fn finish(&mut self) -> std::process::ExitStatus {
+    pub(crate) fn finish(&mut self) -> std::process::ExitStatus {
         let deadline = Instant::now() + PATIENCE;
         loop {
             if let Some(status) = self.child.try_wait().expect("the child is waitable") {

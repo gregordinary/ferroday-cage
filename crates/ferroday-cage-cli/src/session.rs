@@ -110,7 +110,7 @@ mod protocol;
 mod socket;
 mod wire;
 
-pub(crate) use protocol::{Disposition, ExecParams, line};
+pub(crate) use protocol::{Disposition, ExecParams, TerminalParams, line};
 pub(crate) use socket::{Socket, address_in, open_directory, open_until_closed, place};
 pub(crate) use wire::{Framed, Reader, send_message};
 
@@ -1020,13 +1020,13 @@ fn turn_away(stream: &UnixStream, refusal: Refusal) {
     let _ = rustix::net::send(stream, &line, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
 }
 
-/// Helpers the unit tests of the session's modules share.
+/// Helpers the unit tests of the session's modules share, and its client's.
 #[cfg(test)]
-mod fixture {
+pub(crate) mod fixture {
     use std::os::fd::OwnedFd;
 
     /// A descriptor to pass: one end of a pipe.
-    pub(super) fn descriptor() -> OwnedFd {
+    pub(crate) fn descriptor() -> OwnedFd {
         rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC)
             .expect("a pipe")
             .0

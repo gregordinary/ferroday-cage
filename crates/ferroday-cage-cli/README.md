@@ -106,6 +106,14 @@ your own user runs, in its own user namespace:
 fcage --exec "$XDG_RUNTIME_DIR/build.sock" --chdir ~/project -- cargo test
 ```
 
+With `--terminal` the command runs on a terminal of its own in that sandbox, and the client
+relays this terminal to it as a launch with `--terminal` does, so a shell in the session is
+interactive:
+
+```sh
+fcage --exec "$XDG_RUNTIME_DIR/build.sock" --terminal -- /bin/sh
+```
+
 ## Confining the command
 
 The default profile is a rootless convenience for code you trust. Untrusted code calls for

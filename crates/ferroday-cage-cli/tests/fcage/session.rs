@@ -27,6 +27,7 @@ use rustix::net::{
 use serde_json::{Value, json};
 
 use crate::common::{self, FCAGE, events_in, kinds, pty};
+use crate::terminal;
 
 /// How long a test waits for any one thing the server does.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -1350,6 +1351,183 @@ fn client(server: &Server, args: &[&str]) -> Command {
     let mut command = Command::new(FCAGE);
     command.arg("--exec").arg(&server.socket).args(args);
     command
+}
+
+/// `fcage --exec --terminal` on `server`'s socket, running `command` on a
+/// terminal of its own, with a pseudoterminal of the test's as the client's
+/// terminal, sized `rows` by `cols`.
+fn client_on_a_terminal(
+    server: &Server,
+    command: &[&str],
+    rows: u16,
+    cols: u16,
+) -> terminal::Session {
+    let mut args = vec!["--terminal", "--"];
+    args.extend(command);
+    terminal::Session::of(&mut client(server, &args), pty::winsize(rows, cols))
+}
+
+/// A shell in the session's sandbox, driven from the client's terminal as a
+/// user drives one: the terminal starts at the client's size and follows it,
+/// a typed `^C` reaches the command the shell runs and not the client, and
+/// the client exits as the shell did with its own terminal restored.
+#[test]
+fn a_client_on_a_terminal_relays_its_own_to_the_commands() {
+    let Some(server) = Server::start("fcage-session-client-terminal", &[]) else {
+        return;
+    };
+    let mut session = client_on_a_terminal(&server, &["/bin/sh"], 30, 100);
+    let before = session.settings();
+
+    session.await_sandbox("relayed");
+    assert!(
+        pty::is_raw(&session.settings()),
+        "the client's terminal is raw while it relays"
+    );
+    session.send("stty size\n");
+    let seen = session.read_until("30 100", 5);
+    assert!(seen.contains("30 100"), "{seen}");
+
+    session.resize(45, 132);
+    session.signal(rustix::process::Signal::WINCH);
+    // The client sets the size on the primary it was handed; asking again is
+    // what proves it landed.
+    let mut resized = false;
+    for _ in 0..50 {
+        session.send("stty size\n");
+        if session.read_until("45 132", 1).contains("45 132") {
+            resized = true;
+            break;
+        }
+    }
+    assert!(
+        resized,
+        "the command's terminal was not resized: {}",
+        session.read_until("", 0)
+    );
+
+    // In raw mode the interrupt character is a byte of the command's
+    // terminal, whose line discipline interrupts what runs in its foreground.
+    // The marker is printed by the process that then becomes the sleep, so it
+    // is in the foreground by the time the marker is read: an interrupt that
+    // arrived while the shell was still starting its command would be the
+    // shell's to handle.
+    session.send("sh -c 'echo sleeping-$((20 + 2)); exec sleep 30'\n");
+    let seen = session.read_until("sleeping-22", 5);
+    assert!(seen.contains("sleeping-22"), "{seen}");
+    session.send("\x03");
+    session.await_sandbox("after-the-interrupt");
+
+    session.send("exit 7\n");
+    let status = session.finish();
+    assert_eq!(status.code(), Some(7), "{status}");
+    pty::assert_restored(&before, &session.settings());
+
+    let mut stop = server.connect();
+    let (_, stopped) = stop.call(&json!({"id": 1, "method": "stop"}));
+    assert_eq!(stopped["result"], json!({}), "{stopped}");
+    let (status, stderr, _) = server.finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+}
+
+/// The client's terminal is its own to restore: a server that is killed takes
+/// the command with it, and the client restores its terminal and says the
+/// session went.
+#[test]
+fn a_client_on_a_terminal_restores_it_when_its_server_is_killed() {
+    let Some(server) = Server::start("fcage-session-client-terminal-killed", &[]) else {
+        return;
+    };
+    let mut session = client_on_a_terminal(&server, &["/bin/sh"], 24, 80);
+    let before = session.settings();
+    session.await_sandbox("relayed");
+    assert!(pty::is_raw(&session.settings()));
+
+    server.signal(rustix::process::Signal::KILL);
+    let status = session.finish();
+    assert_eq!(status.code(), Some(125), "{status}");
+    pty::assert_restored(&before, &session.settings());
+    let seen = session.read_until("before the command ended", 5);
+    assert!(
+        seen.contains("the session closed the connection before the command ended"),
+        "{seen}"
+    );
+    let (status, _, _) = server.finish();
+    assert!(!status.success(), "{status}");
+}
+
+/// A signal sent to the client from outside is forwarded to the command, as
+/// it is without a terminal, and the client exits as the command ended.
+#[test]
+fn a_signal_sent_to_a_client_on_a_terminal_reaches_the_command() {
+    let Some(server) = Server::start("fcage-session-client-terminal-signal", &[]) else {
+        return;
+    };
+    let mut session = client_on_a_terminal(
+        &server,
+        &["/bin/sh", "-c", "echo ready-$((20 + 2)); exec sleep 30"],
+        24,
+        80,
+    );
+    let before = session.settings();
+    let seen = session.read_until("ready-22", 5);
+    assert!(seen.contains("ready-22"), "{seen}");
+
+    session.signal(rustix::process::Signal::TERM);
+    let status = session.finish();
+    assert_eq!(
+        status.code(),
+        Some(128 + rustix::process::Signal::TERM.as_raw()),
+        "{status}"
+    );
+    pty::assert_restored(&before, &session.settings());
+    server.signal(rustix::process::Signal::TERM);
+    let (status, stderr, _) = server.finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+}
+
+/// From a script, where the client's input is no terminal, the command still
+/// runs on a terminal of its own, at the default size, and the client relays
+/// bytes and exits as the command did. The command has ended by the time the
+/// client could relay anything, and what it wrote is delivered all the same.
+#[test]
+fn a_client_on_a_terminal_from_a_script_relays_bytes_and_exits_as_the_command_did() {
+    let Some(server) = Server::start("fcage-session-client-terminal-script", &[]) else {
+        return;
+    };
+    // Many times over, since which the client reads first, the command's end
+    // or its terminal, is a race the command usually wins.
+    for _ in 0..20 {
+        let output = common::run_bounded(
+            client(
+                &server,
+                &[
+                    "--events",
+                    "/dev/stderr",
+                    "--terminal",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    "stty size; test -t 0 && echo on-a-terminal; exit 3",
+                ],
+            )
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+            PATIENCE,
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(3), "{stdout}\n{stderr}");
+        assert!(stdout.contains("24 80"), "{stdout}");
+        assert!(stdout.contains("on-a-terminal"), "{stdout}");
+        let events = common::events_of(&stderr);
+        assert_eq!(kinds(&events), ["hello", "started", "exited"], "{stderr}");
+        assert_eq!(events[2]["code"], 3, "{stderr}");
+    }
+    server.signal(rustix::process::Signal::TERM);
+    let (status, stderr, _) = server.finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
 }
 
 #[test]

@@ -2269,9 +2269,39 @@ fn a_client_takes_a_further_commands_settings_and_its_command() {
 }
 
 #[test]
+fn a_client_on_a_terminal_passes_no_stream() {
+    let (call, _) = exec_call(&["--exec", "/s.sock", "--terminal", "--", "/bin/sh"]);
+    assert!(call.terminal);
+    // The terminal's size is the client's own terminal's, read when it runs,
+    // so the parsed request states none.
+    assert_eq!(
+        exec_params(&call),
+        serde_json::json!({
+            "command": "/bin/sh",
+            "stdin": "null",
+            "stdout": "null",
+            "stderr": "null",
+        })
+    );
+    let (call, _) = exec_call(&["--exec", "/s.sock", "/bin/sh"]);
+    assert!(!call.terminal);
+}
+
+#[test]
 fn a_client_refuses_what_configures_a_sandbox_and_a_missing_command() {
     for (args, expected) in [
         (&["--exec", "/s.sock"][..], "--exec requires a command"),
+        (
+            &[
+                "--exec",
+                "/s.sock",
+                "--terminal",
+                "--stdin",
+                "null",
+                "/bin/sh",
+            ],
+            "--terminal cannot be used with --stdin null",
+        ),
         (&["--exec", "", "/bin/true"], "an empty value"),
         (
             &["--exec", "/s.sock", "--rootfs", "/r", "/bin/true"],

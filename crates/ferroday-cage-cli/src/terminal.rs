@@ -10,7 +10,7 @@
 use std::os::fd::AsFd as _;
 use std::time::Duration;
 
-use ferroday_cage::relay::{Escalation, Relay, RelayError, Signals, install_panic_restore};
+use ferroday_cage::relay::{Escalation, Relay, RelayError, Remote, Signals, install_panic_restore};
 use ferroday_cage::{Pty, Running, Terminal};
 use rustix::termios;
 
@@ -84,6 +84,34 @@ pub fn relay(
         .0
         .as_ref()
         .expect("installed signals are held until dropped");
+    let status = between_the_callers_terminal(|relay| {
+        relay
+            .escalation(Escalation::new(timeout, kill_after))
+            .run(&mut running, &pty, held)
+    })?;
+    Ok(crate::exit::Ended {
+        status,
+        usage: running.usage(),
+    })
+}
+
+/// Relays `fcage`'s own terminal to `pty`, the terminal of a command a session
+/// holds, until `remote` reports the command's end or the terminal closes.
+///
+/// `fcage --exec --terminal`'s side of [`relay`]: the same relay between the
+/// same descriptors, with the session in the place of a handle.
+pub fn relay_remote(
+    remote: &mut dyn Remote,
+    pty: &Pty,
+    signals: &Signals,
+) -> Result<(), RelayError> {
+    between_the_callers_terminal(|relay| relay.run_remote(remote, pty, signals))
+}
+
+/// Runs `drive` with the relay between `fcage`'s standard input and output,
+/// in raw mode where its input is a terminal, and with the lines `fcage`
+/// writes meanwhile ended for a terminal in that mode.
+fn between_the_callers_terminal<T>(drive: impl FnOnce(Relay<'_>) -> T) -> T {
     let interactive = caller_is_terminal();
     if interactive {
         // The hook is the binary's to install: setting one is process-global,
@@ -99,12 +127,5 @@ pub fn relay(
     // error is one.
     let raw_stderr = interactive && termios::tcgetattr(rustix::stdio::stderr()).is_ok();
     let _lines = crate::output::RawLines::hold(raw_stderr);
-    let status = Relay::new(stdin.as_fd(), stdout.as_fd())
-        .raw(interactive)
-        .escalation(Escalation::new(timeout, kill_after))
-        .run(&mut running, &pty, held)?;
-    Ok(crate::exit::Ended {
-        status,
-        usage: running.usage(),
-    })
+    drive(Relay::new(stdin.as_fd(), stdout.as_fd()).raw(interactive))
 }
