@@ -39,13 +39,16 @@ mod common;
 
 use common::pty;
 
-use std::os::fd::{AsFd as _, OwnedFd};
+use std::io::{self, Read as _, Write as _};
+use std::ops::ControlFlow;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use ferroday_cage::relay::{Escalation, Relay, RelayError, Signals, restore_terminal};
-use ferroday_cage::{Cage, ExitStatus, Pty, Running, Terminal};
+use ferroday_cage::relay::{Escalation, Relay, RelayError, Remote, Signals, restore_terminal};
+use ferroday_cage::{Cage, Error, ExitStatus, Pty, Running, Terminal};
 use rustix::process::{Pid, Signal};
 use rustix::termios::{self, LocalModes, Termios};
 
@@ -1285,6 +1288,444 @@ fn helper_relay_started_in_the_background() {
         matches!(outcome, Ok(Some(_))),
         "the session ended on the termination request: {outcome:?}",
     );
+}
+
+// -- A command another process holds ------------------------------------------
+
+/// The far side of a session whose command another process holds, which the
+/// driver plays beside the user. No sandbox is launched: what the relay is
+/// given is a terminal and a connection, whatever is behind them.
+struct Far {
+    /// The command's end of the session's terminal, until it closes.
+    replica: Option<OwnedFd>,
+    /// The holder's end of the connection it reports on, until it goes.
+    holder: Option<UnixStream>,
+}
+
+impl Far {
+    /// The command's end of the session's terminal.
+    fn replica(&self) -> BorrowedFd<'_> {
+        self.replica
+            .as_ref()
+            .expect("the session's terminal is open")
+            .as_fd()
+    }
+
+    /// The holder's end of the connection.
+    fn holder(&self) -> &UnixStream {
+        self.holder.as_ref().expect("the holder has not gone")
+    }
+
+    /// Writes `text` to the session's terminal, as the command.
+    fn print(&self, text: &str) {
+        pty::send(self.replica(), text);
+    }
+
+    /// Reads the session's terminal, as the command, until `needle` arrives.
+    fn expect_typed(&self, needle: &str) {
+        let mut read = String::new();
+        assert!(
+            pty::read_until(self.replica(), needle, Instant::now() + PROMPTLY, &mut read),
+            "the command never read {needle:?}; it read {read:?}",
+        );
+    }
+
+    /// Waits for the session's terminal to report `size`, as the command
+    /// reads it.
+    fn expect_size(&self, size: (u16, u16)) {
+        let deadline = Instant::now() + PROMPTLY;
+        loop {
+            let now = termios::tcgetwinsize(self.replica()).expect("the size is readable");
+            if (now.ws_row, now.ws_col) == size {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the session's terminal stayed at {}x{}",
+                now.ws_row,
+                now.ws_col,
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Reports `line` to the relaying side, as the holder.
+    fn report(&self, line: &str) {
+        self.holder()
+            .write_all(format!("{line}\n").as_bytes())
+            .expect("the report is sent");
+    }
+
+    /// The next line the relaying side sent the holder.
+    fn told(&self) -> String {
+        let holder = self.holder();
+        holder
+            .set_read_timeout(Some(PROMPTLY))
+            .expect("a timeout is settable");
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        loop {
+            let mut holder = holder;
+            match holder.read(&mut byte) {
+                Ok(1) if byte[0] == b'\n' => return String::from_utf8_lossy(&line).into_owned(),
+                Ok(1) => line.push(byte[0]),
+                answer => panic!("the holder was told nothing more: {answer:?}"),
+            }
+        }
+    }
+}
+
+/// The relaying side's reading of its holder, a line a report: `ended` is the
+/// command's end, and any other line is news the relaying goes on past. A
+/// signal it is asked to pass on goes to the holder as a line of its number.
+struct Reports {
+    /// The relaying side's end of the connection, non-blocking.
+    connection: UnixStream,
+    /// What has arrived of a line not yet whole.
+    partial: Vec<u8>,
+    /// Each line that was not the end.
+    news: Vec<String>,
+    /// Whether the holder reported the command's end.
+    ended: bool,
+    /// Whether the holder went without reporting it.
+    gone: bool,
+    /// Each signal the relay asked to have passed on.
+    interrupts: Vec<i32>,
+}
+
+impl AsFd for Reports {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.connection.as_fd()
+    }
+}
+
+impl Remote for Reports {
+    fn ready(&mut self) -> ControlFlow<()> {
+        let mut buf = [0u8; 256];
+        loop {
+            let mut connection = &self.connection;
+            match connection.read(&mut buf) {
+                // Whatever the holder reported before it went is read first.
+                Ok(0) => {
+                    self.gone = true;
+                    break;
+                }
+                Ok(read) => self.partial.extend_from_slice(&buf[..read]),
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => panic!("reading the holder's reports failed: {error}"),
+            }
+        }
+        while let Some(end) = self.partial.iter().position(|&byte| byte == b'\n') {
+            let line: Vec<u8> = self.partial.drain(..=end).collect();
+            match String::from_utf8_lossy(&line[..end]).as_ref() {
+                "ended" => self.ended = true,
+                news => self.news.push(news.to_string()),
+            }
+        }
+        // A holder that reported the end and then went has not gone unheard.
+        self.gone &= !self.ended;
+        match self.ended || self.gone {
+            true => ControlFlow::Break(()),
+            false => ControlFlow::Continue(()),
+        }
+    }
+
+    fn interrupt(&mut self, signal: i32) {
+        self.interrupts.push(signal);
+        let mut connection = &self.connection;
+        connection
+            .write_all(format!("{signal}\n").as_bytes())
+            .expect("the holder is told of the signal");
+    }
+}
+
+/// What a driven session of a command held elsewhere left behind.
+struct RemoteSession {
+    /// What the relay returned.
+    outcome: Result<(), RelayError>,
+    /// The caller terminal's settings before the session, and after it.
+    before: Termios,
+    after: Termios,
+    /// Everything the user's end read.
+    seen: String,
+    /// What the relaying side made of its holder.
+    reports: Reports,
+    /// How long the relay ran.
+    ran: Duration,
+}
+
+/// Runs one session of a command held elsewhere, in raw mode: the relay on
+/// this thread, and `drive` on another playing the user and the far side.
+fn relayed_remote(drive: impl FnOnce(&mut Caller, &mut Far) + Send) -> RemoteSession {
+    relayed_remote_after(|_| {}, drive)
+}
+
+/// [`relayed_remote`], with `prepare` done at the far side before the relaying
+/// begins, and what it reported read before then too, as a caller reads its
+/// connection while it waits for the terminal to arrive.
+fn relayed_remote_after(
+    prepare: impl FnOnce(&mut Far),
+    drive: impl FnOnce(&mut Caller, &mut Far) + Send,
+) -> RemoteSession {
+    let _serial = serially();
+    let signals = Signals::install().expect("the relay's signals install");
+    let relay_thread = rustix::thread::gettid();
+
+    let (primary, replica) = pty::pair(24, 80);
+    let before = termios::tcgetattr(&primary).expect("the caller terminal reports its settings");
+    // The session's terminal, as a process that was passed its primary holds
+    // it.
+    let (far_primary, far_replica) = pty::pair(30, 100);
+    let pty = Pty::try_from(far_primary).expect("a primary becomes a Pty");
+    let (connection, holder) = UnixStream::pair().expect("a socket pair");
+    connection
+        .set_nonblocking(true)
+        .expect("the connection is made non-blocking");
+    let mut reports = Reports {
+        connection,
+        partial: Vec::new(),
+        news: Vec::new(),
+        ended: false,
+        gone: false,
+        interrupts: Vec::new(),
+    };
+
+    let relay = Relay::new(replica.as_fd(), replica.as_fd()).raw(true);
+    let mut caller = Caller {
+        primary,
+        input: None,
+        relay: relay_thread,
+        seen: String::new(),
+    };
+    let mut far = Far {
+        replica: Some(far_replica),
+        holder: Some(holder),
+    };
+    prepare(&mut far);
+    let _ = reports.ready();
+    let done = AtomicBool::new(false);
+    let outcome = {
+        let caller = &mut caller;
+        let done = &done;
+        let reports = &mut reports;
+        let pty = &pty;
+        let signals = &signals;
+        std::thread::scope(move |scope| {
+            scope.spawn(move || {
+                drive(caller, &mut far);
+                // The relaying is left to end on what the drive did. The far
+                // side closes only after that, since its closing would end the
+                // relaying another way: at the terminal's end, ahead of a
+                // report still unread.
+                let deadline = Instant::now() + PROMPTLY;
+                while !done.load(Ordering::Acquire) && Instant::now() < deadline {
+                    let step = Instant::now() + Duration::from_millis(20);
+                    pty::drain_until(&caller.primary, step, &mut caller.seen);
+                }
+                // Its going ends a relaying the drive left running, as the
+                // drive's panic does by dropping it, so a failed expectation
+                // fails the test rather than hanging it.
+                drop(far);
+                caller.drain_until_done(done);
+            });
+            let started = Instant::now();
+            let outcome = relay.run_remote(reports, pty, signals);
+            done.store(true, Ordering::Release);
+            (outcome, started.elapsed())
+        })
+    };
+    let (outcome, ran) = outcome;
+
+    let after =
+        termios::tcgetattr(&caller.primary).expect("the caller terminal reports its settings");
+    drop(replica);
+    let deadline = Instant::now() + PROMPTLY;
+    while pty::drain_until(&caller.primary, deadline, &mut caller.seen) {}
+    RemoteSession {
+        outcome,
+        before,
+        after,
+        seen: caller.seen,
+        reports,
+        ran,
+    }
+}
+
+/// Both directions are relayed in raw mode, news that is not the command's end
+/// leaves the relaying going, and the end the holder reports ends it with what
+/// the terminal held then delivered and the caller's terminal restored.
+#[test]
+fn a_remote_session_relays_until_its_holder_reports_the_commands_end() {
+    let session = relayed_remote(|caller, far| {
+        caller.send("typed-by-the-user\n");
+        far.expect_typed("typed-by-the-user");
+        far.print("printed-by-the-command\n");
+        caller.expect("printed-by-the-command");
+        assert!(
+            pty::is_raw(&caller.settings()),
+            "the caller's terminal is raw for the session's duration",
+        );
+        far.report("news");
+        far.print("after-the-news\n");
+        caller.expect("after-the-news");
+        // Reported with the command's last words still in its terminal.
+        far.print("last-words\n");
+        far.report("ended");
+    });
+
+    session
+        .outcome
+        .as_ref()
+        .expect("the relaying ends without a failure of its own");
+    assert!(session.reports.ended, "the end was the holder's report");
+    assert!(!session.reports.gone);
+    assert_eq!(session.reports.news, ["news"]);
+    assert!(session.seen.contains("last-words"), "{}", session.seen);
+    pty::assert_restored(&session.before, &session.after);
+}
+
+/// A command that ended before the relaying began, its end read already and
+/// nothing further to make the connection ready, has what its terminal holds
+/// delivered, and the relay does not wait on a connection with no more to say.
+#[test]
+fn a_command_that_ended_before_the_relaying_has_its_terminal_delivered() {
+    let session = relayed_remote_after(
+        |far| {
+            far.print("written-before-the-relaying\n");
+            far.report("ended");
+        },
+        |_, _| {},
+    );
+
+    session
+        .outcome
+        .as_ref()
+        .expect("the relaying ends without a failure of its own");
+    assert!(session.reports.ended, "the end was the holder's report");
+    assert!(
+        session.seen.contains("written-before-the-relaying"),
+        "{}",
+        session.seen
+    );
+    // The far side closes `PROMPTLY` after the drive, which would end a relay
+    // that waited.
+    assert!(
+        session.ran < PROMPTLY / 2,
+        "the relay waited {:?} on a connection it had been told the end of",
+        session.ran
+    );
+    pty::assert_restored(&session.before, &session.after);
+}
+
+/// A window change resizes the session's terminal through the primary the
+/// relaying process was passed, which no other process holds.
+#[test]
+fn a_window_change_resizes_a_remote_sessions_terminal() {
+    let session = relayed_remote(|caller, far| {
+        caller.resize(45, 132);
+        caller.signal(Signal::WINCH);
+        far.expect_size((45, 132));
+        far.report("ended");
+    });
+
+    session
+        .outcome
+        .as_ref()
+        .expect("the relaying ends without a failure of its own");
+    pty::assert_restored(&session.before, &session.after);
+}
+
+/// A signal from outside that asks the command to end is passed to the holder
+/// by its number, each one, and the relaying goes on: when the command ends is
+/// the holder's to say.
+#[test]
+fn an_interrupt_from_outside_is_passed_to_the_holder_and_the_relaying_goes_on() {
+    let session = relayed_remote(|caller, far| {
+        caller.signal(Signal::INT);
+        assert_eq!(far.told(), Signal::INT.as_raw().to_string());
+        caller.signal(Signal::TERM);
+        assert_eq!(far.told(), Signal::TERM.as_raw().to_string());
+        far.print("still-relaying\n");
+        caller.expect("still-relaying");
+        far.report("ended");
+    });
+
+    session
+        .outcome
+        .as_ref()
+        .expect("the relaying ends without a failure of its own");
+    assert_eq!(
+        session.reports.interrupts,
+        [Signal::INT.as_raw(), Signal::TERM.as_raw()]
+    );
+    assert!(session.reports.ended);
+    pty::assert_restored(&session.before, &session.after);
+}
+
+/// The terminal's closing ends the relaying with the command's end unheard,
+/// which leaves the outcome to whoever asks the holder for it.
+#[test]
+fn a_remote_sessions_terminal_closing_ends_the_relaying_before_its_holder_reports() {
+    let session = relayed_remote(|caller, far| {
+        far.print("goodbye\n");
+        caller.expect("goodbye");
+        far.replica = None;
+        // The relay's own report that it has stopped relaying, made before
+        // the holder goes.
+        caller.expect_restored();
+    });
+
+    session
+        .outcome
+        .as_ref()
+        .expect("the relaying ends without a failure of its own");
+    assert!(!session.reports.ended && !session.reports.gone);
+    pty::assert_restored(&session.before, &session.after);
+}
+
+/// A holder that goes ends the relaying, and the caller's terminal is restored
+/// whatever became of the process holding the command.
+#[test]
+fn a_holder_that_goes_ends_the_relaying_and_restores_the_terminal() {
+    let session = relayed_remote(|caller, far| {
+        far.print("ready\n");
+        caller.expect("ready");
+        assert!(pty::is_raw(&caller.settings()));
+        far.holder = None;
+    });
+
+    session
+        .outcome
+        .as_ref()
+        .expect("the relaying ends without a failure of its own");
+    assert!(session.reports.gone && !session.reports.ended);
+    pty::assert_restored(&session.before, &session.after);
+}
+
+/// Only a pseudoterminal's primary becomes a `Pty`: a replica and a pipe are
+/// each refused as no terminal a relay could drive.
+#[test]
+fn only_a_pseudoterminals_primary_becomes_a_pty() {
+    let (primary, replica) = pty::pair(24, 80);
+    let pty = Pty::try_from(primary).expect("a primary becomes a Pty");
+    pty.resize(40, 120)
+        .expect("the primary resizes its terminal");
+    let size = termios::tcgetwinsize(&replica).expect("the size is readable");
+    assert_eq!((size.ws_row, size.ws_col), (40, 120));
+
+    let (reader, _writer) =
+        rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe is available");
+    for (refused, what) in [(replica, "a replica"), (reader, "a pipe")] {
+        match Pty::try_from(refused) {
+            Err(Error::Terminal { source, .. }) => assert_eq!(
+                source.raw_os_error(),
+                Some(rustix::io::Errno::NOTTY.raw_os_error()),
+                "{what}",
+            ),
+            other => panic!("{what} became {other:?}"),
+        }
+    }
 }
 
 // -- Restoration outside a session --------------------------------------------

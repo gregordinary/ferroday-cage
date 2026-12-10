@@ -699,7 +699,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Make a file of the launch's own, empty or holding given bytes, to mount over a target | `mechanism::postfork::child::targets::own_file`, which a hidden file and a placed one share |
 | What process exit code does a launcher report? | `ExitStatus::shell_code`, `Error::shell_code`, and `ExitStatus::signaled` for an outcome of the caller's own, such as a reader gone |
 | What happens when a run's timeout runs out? | `relay::Escalation` |
-| Drive an interactive terminal session from the caller's terminal | `relay::Relay` |
+| Drive an interactive terminal session from the caller's terminal | `relay::Relay`: `run` for a command the caller holds, and `run_remote` over a `relay::Remote` for one another process holds, whose terminal reached the caller as a descriptor a `Pty` is made of |
 | Read the signals that end a program as data, in a poll loop of its own | `relay::Signals`, which a relay and `fcage --serve` both read |
 
 #### Seccomp and Landlock

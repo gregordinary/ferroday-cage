@@ -265,6 +265,28 @@ impl Pty {
     }
 }
 
+impl TryFrom<OwnedFd> for Pty {
+    type Error = Error;
+
+    /// Takes a primary another process allocated and passed across a socket,
+    /// as a process that runs commands for others passes a terminal to the
+    /// one that relays it.
+    ///
+    /// The descriptor is asked for the number of its replica, which only a
+    /// pseudoterminal's primary answers, so nothing else becomes a `Pty`: not
+    /// a replica, and not the caller's own terminal.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Terminal`] where the descriptor is not a pseudoterminal's
+    /// primary, its source the kernel's refusal, `ENOTTY` for a descriptor of
+    /// another kind.
+    fn try_from(primary: OwnedFd) -> Result<Pty, Error> {
+        rustix::pty::ptsname(&primary, Vec::new()).map_err(terminal_error)?;
+        Ok(Pty::new(primary))
+    }
+}
+
 impl AsFd for Pty {
     fn as_fd(&self) -> BorrowedFd<'_> {
         self.primary.as_fd()

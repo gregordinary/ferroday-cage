@@ -100,6 +100,19 @@
 //! stops. A deadline or an interrupt therefore ends the session however long a
 //! descendant keeps the terminal.
 //!
+//! # A command another process holds
+//!
+//! The process with the caller's terminal is not always the one that runs the
+//! command. Where one process holds a sandbox and runs commands in it for
+//! others, a terminal's primary crosses a socket to the process whose terminal
+//! it is relayed to, and a [`Pty`] is made of it there. [`Relay::run_remote`]
+//! is the same loop for that process: raw mode and its restoration, the window
+//! size and the stop and continue are its own, as they are for a command it
+//! launched, so the caller's terminal is restored whatever becomes of the
+//! process holding the command. The command's end, and the signals that ask
+//! for it, travel through a [`Remote`] the caller implements over its
+//! connection.
+//!
 //! # Raw mode and the input belong to the foreground
 //!
 //! Raw mode is entered only while the relaying process is in the foreground
@@ -159,8 +172,9 @@ mod raw;
 pub(crate) mod signals;
 
 use std::io;
-use std::os::fd::{AsFd as _, BorrowedFd};
-use std::time::Duration;
+use std::ops::ControlFlow;
+use std::os::fd::{AsFd, BorrowedFd};
+use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags};
 use rustix::fs::OFlags;
@@ -208,8 +222,10 @@ const DRAIN_LIMIT: usize = 64 * 1024;
 /// the rule, and how a loop whose retiring channels are not last keeps it.
 ///
 /// The other indices stay stable across the change, and an unpolled slot's
-/// `revents` stays as `PollFd::new` left it: empty. The command's exit does not
-/// retire while the loop runs, because its readiness is what ends the loop.
+/// `revents` stays as `PollFd::new` left it: empty. The command's slot does not
+/// retire while the loop runs. Its readiness ends the loop for a command the
+/// caller holds, and for one another process holds [`Remote::ready`] reads all
+/// that made it ready, so it is quiet again by the next pass.
 const PRIMARY: usize = 0;
 const SIGNALS: usize = 1;
 const EXIT: usize = 2;
@@ -327,12 +343,7 @@ impl<'fd> Relay<'fd> {
         pty: &Pty,
         signals: &Signals,
     ) -> Result<Option<ExitStatus>, RelayError> {
-        // A large paste must not stall the loop, so the primary is non-blocking
-        // and what does not fit waits behind POLLOUT.
-        let flags = rustix::fs::fcntl_getfl(pty)
-            .map_err(RelayError::at("reading the primary's descriptor flags"))?;
-        rustix::fs::fcntl_setfl(pty, flags | OFlags::NONBLOCK)
-            .map_err(RelayError::at("setting the primary non-blocking"))?;
+        nonblocking(pty)?;
 
         // Entered last, and dropped at every exit from here on, so the terminal
         // is restored before anything is printed or collected.
@@ -347,23 +358,64 @@ impl<'fd> Relay<'fd> {
             .escalation
             .take()
             .unwrap_or_else(|| Escalation::new(None, Duration::ZERO));
-        // A second interrupt escalates; the first is a request. Shared by the
-        // two phases, so an interrupt that arrives while the session is
-        // relaying counts toward the kill that one after it sends.
-        let mut interrupted = false;
-        let outcome = self.pump(
+        // Shared by the two phases, so an interrupt that arrives while the
+        // session is relaying counts toward the kill that one after it sends.
+        let mut held = Held {
             running,
-            pty,
-            signals,
-            guard.as_ref(),
-            &mut escalation,
-            &mut interrupted,
-        );
+            escalation: &mut escalation,
+            interrupted: false,
+        };
+        let outcome = self.pump(&mut held, pty, signals, guard.as_ref());
         drop(guard);
         outcome?;
 
-        let status = self.await_exit(running, signals, &mut escalation, &mut interrupted)?;
+        let status = self.await_exit(&mut held, signals)?;
         Ok(escalation.outcome(status))
+    }
+
+    /// Drives the terminal of a command another process holds, until that
+    /// process reports the command's end or the terminal closes, and restores
+    /// what it changed.
+    ///
+    /// The session is [`run`](Self::run)'s first phase: both directions are
+    /// relayed, in raw mode where [`raw`](Self::raw) asked for it, a window
+    /// change resizes `pty`, and a stop and a continue are answered as there.
+    /// What differs is whose the command is. Its end arrives through `remote`,
+    /// and each `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` sent to the
+    /// relaying process leaves through it: [`Remote`] states both.
+    ///
+    /// It returns once `remote` breaks, having delivered what the terminal held
+    /// at that moment, or at end-of-file on the primary, which says only that
+    /// no replica is open. A remote that breaks when first asked, before
+    /// anything is relayed, has what the terminal holds delivered all the same:
+    /// the command ended before the relaying began. The command's outcome is
+    /// the remote's to report either way, and after end-of-file the command may
+    /// still be running, with the relayed signals still blocked and still the
+    /// caller's to read.
+    ///
+    /// The deadline is the holder's to keep, so an
+    /// [`escalation`](Self::escalation) is not consulted.
+    pub fn run_remote(
+        self,
+        remote: &mut dyn Remote,
+        pty: &Pty,
+        signals: &Signals,
+    ) -> Result<(), RelayError> {
+        nonblocking(pty)?;
+        let guard = match self.raw {
+            true => Some(RawMode::enter(self.input)?),
+            false => None,
+        };
+        // Asked once before anything is waited for: what the holder said
+        // before now may have been read already, the command's end with it,
+        // and a descriptor that has been read is not ready again.
+        let ended = remote.ready().is_break();
+        self.pump(
+            &mut Reported { remote, ended },
+            pty,
+            signals,
+            guard.as_ref(),
+        )
     }
 
     /// The second phase: waits out a command whose terminal has closed.
@@ -381,36 +433,31 @@ impl<'fd> Relay<'fd> {
     /// nothing, and a window change has no terminal left to resize.
     fn await_exit(
         &self,
-        running: &mut Running<'_>,
+        held: &mut Held<'_, '_, '_>,
         signals: &Signals,
-        escalation: &mut Escalation,
-        interrupted: &mut bool,
     ) -> Result<ExitStatus, RelayError> {
         loop {
             // The clock is asked on every pass, as the loop asks it, so a wake
             // on the signal descriptor cannot postpone a deadline it overlaps.
-            if escalation.passed() {
-                escalation.expire(running)?;
-            }
-            if let Some(status) =
-                running.wait_or_readable(escalation.deadline(), signals.as_fd())?
+            held.expire()?;
+            if let Some(status) = held
+                .running
+                .wait_or_readable(held.escalation.deadline(), signals.as_fd())?
             {
                 return Ok(status);
             }
-            self.handle_signals(running, signals, None, None, interrupted)?;
+            self.handle_signals(held, signals, None, None)?;
         }
     }
 
     /// The first phase: relays both directions until end-of-file on the
-    /// primary or the command's exit.
-    fn pump(
+    /// primary or the command's end.
+    fn pump<C: Command>(
         &self,
-        running: &mut Running<'_>,
+        command: &mut C,
         pty: &Pty,
         signals: &Signals,
         guard: Option<&RawMode<'_>>,
-        escalation: &mut Escalation,
-        interrupted: &mut bool,
     ) -> Result<(), RelayError> {
         let signal_fd = signals.as_fd();
         let mut input_open = true;
@@ -418,10 +465,9 @@ impl<'fd> Relay<'fd> {
         let mut buf = [0u8; RELAY_BUF];
 
         loop {
-            // The status pipe is gone once the outcome has been read, which a
-            // caller that waited before relaying may have done already: the
-            // command has exited either way.
-            let Some(exit) = running.status_pipe() else {
+            // Nothing is left to watch once the command is known to have ended,
+            // which a caller that waited before relaying may know already.
+            let Some(exit) = command.watched() else {
                 return self.drain(pty, &mut buf);
             };
             // The caller's input is watched only while there is room to put what
@@ -446,14 +492,14 @@ impl<'fd> Relay<'fd> {
                 false => &mut slots[..INPUT],
             };
 
-            let wait = escalation.deadline().map(poll::until);
+            let wait = command.deadline().map(poll::until);
             match rustix::event::poll(watched, wait.as_ref()) {
                 Ok(_) => {}
                 Err(Errno::INTR) => continue,
                 Err(errno) => return Err(RelayError::at("waiting on the session")(errno)),
             }
             // Read out before anything else, which also ends the slots' borrow
-            // of the status pipe before `running` is signalled.
+            // of the watched descriptor before the command is signalled.
             let ready: [PollFlags; 4] = std::array::from_fn(|index| slots[index].revents());
 
             // Asked on every wakeup, not only on the one `poll` timed out on.
@@ -462,14 +508,13 @@ impl<'fd> Relay<'fd> {
             // sandbox printing without pause would postpone the escalation for
             // as long as it kept winning that race. Consulting the clock instead
             // makes the expiry a consequence of the clock.
-            if escalation.passed() {
-                // Escalate, and keep relaying: the command's exit ends the
-                // loop, and the wait that follows collects it.
-                escalation.expire(running)?;
-            }
+            //
+            // An expiry escalates, and the loop keeps relaying: the command's
+            // exit ends the loop, and the wait that follows collects it.
+            command.expire()?;
 
             if ready[SIGNALS].intersects(PollFlags::IN) {
-                self.handle_signals(running, signals, Some(pty), guard, interrupted)?;
+                self.handle_signals(command, signals, Some(pty), guard)?;
             }
 
             // Drain whatever the primary can take of the pending buffer, then
@@ -531,11 +576,11 @@ impl<'fd> Relay<'fd> {
                 }
             }
 
-            // The command has exited. Whatever still holds the terminal open
+            // The command has ended. Whatever still holds the terminal open
             // outlived it, and the session is over: what the terminal holds
             // now is delivered, and nothing after it. Answered after this
             // pass's own reads, which the drain then continues.
-            if !ready[EXIT].is_empty() {
+            if !ready[EXIT].is_empty() && command.ended() {
                 return self.drain(pty, &mut buf);
             }
         }
@@ -592,13 +637,12 @@ impl<'fd> Relay<'fd> {
     /// `pty` is the session's terminal while it is still being relayed, and
     /// `None` once it has closed; `guard` is the caller's terminal in raw mode,
     /// where the session put it there and has not yet restored it.
-    fn handle_signals(
+    fn handle_signals<C: Command>(
         &self,
-        running: &mut Running<'_>,
+        command: &mut C,
         signals: &Signals,
         pty: Option<&Pty>,
         guard: Option<&RawMode<'_>>,
-        interrupted: &mut bool,
     ) -> Result<(), RelayError> {
         while let Some(signal) = signals.next()? {
             match signal {
@@ -611,13 +655,9 @@ impl<'fd> Relay<'fd> {
                 // These arrive only from outside: in raw mode a typed `^C` is a
                 // byte the relay forwards, which the sandbox's own line
                 // discipline turns into the sandbox's own SIGINT.
-                Signal::INT | Signal::TERM | Signal::HUP | Signal::QUIT => match interrupted {
-                    true => running.kill()?,
-                    false => {
-                        running.terminate()?;
-                        *interrupted = true;
-                    }
-                },
+                Signal::INT | Signal::TERM | Signal::HUP | Signal::QUIT => {
+                    command.interrupt(signal)?;
+                }
                 // Restore before stopping, so the shell that resumes finds its
                 // terminal as it left it. The self-directed SIGSTOP returns once
                 // something continues this process, and the SIGCONT that did so
@@ -655,6 +695,208 @@ impl<'fd> Relay<'fd> {
         if let Some((rows, cols)) = raw::window_size(self.input) {
             pty.resize(rows, cols)?;
         }
+        Ok(())
+    }
+}
+
+/// Sets the primary non-blocking: a large paste must not stall the loop, so
+/// what the primary will not take waits behind `POLLOUT`.
+fn nonblocking(pty: &Pty) -> Result<(), RelayError> {
+    let flags = rustix::fs::fcntl_getfl(pty)
+        .map_err(RelayError::at("reading the primary's descriptor flags"))?;
+    rustix::fs::fcntl_setfl(pty, flags | OFlags::NONBLOCK)
+        .map_err(RelayError::at("setting the primary non-blocking"))
+}
+
+/// A command another process holds, as the relay of its terminal asks after
+/// it.
+///
+/// [`Relay::run`] relays for a command the caller launched and holds a
+/// [`Running`] for. A terminal can also reach a process without its command:
+/// one process runs the command and passes the terminal's primary across a
+/// socket, and the process that receives it relays, having the caller's
+/// terminal where the first has none. The primary becomes a [`Pty`] through
+/// its `TryFrom<OwnedFd>`, and [`Relay::run_remote`] relays it, asking this
+/// trait for the two things a [`Running`] would have answered: when the
+/// command has ended, and where a signal that asks it to end goes.
+///
+/// The descriptor is the one the holder reports on, a socket's in practice.
+/// The relay polls it for input beside the terminal and reads nothing from it.
+///
+/// ```no_run
+/// use std::ops::ControlFlow;
+/// use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+/// use std::os::unix::net::UnixStream;
+///
+/// use ferroday_cage::Pty;
+/// use ferroday_cage::relay::{Relay, RelayError, Remote, Signals};
+///
+/// /// The connection to the process that runs the command.
+/// struct Holder {
+///     connection: UnixStream,
+///     ended: bool,
+/// }
+///
+/// impl AsFd for Holder {
+///     fn as_fd(&self) -> BorrowedFd<'_> {
+///         self.connection.as_fd()
+///     }
+/// }
+///
+/// impl Remote for Holder {
+///     fn ready(&mut self) -> ControlFlow<()> {
+///         // Reads the connection without waiting, in whatever protocol the
+///         // two processes speak, and notes the message that reports the
+///         // command's end.
+///         # self.ended = true;
+///         match self.ended {
+///             true => ControlFlow::Break(()),
+///             false => ControlFlow::Continue(()),
+///         }
+///     }
+///
+///     fn interrupt(&mut self, signal: i32) {
+///         // Asks the holder to deliver the signal to the command.
+///         # let _ = signal;
+///     }
+/// }
+///
+/// /// Relays the terminal whose `primary` arrived over `connection`.
+/// fn relay(connection: UnixStream, primary: OwnedFd) -> Result<(), RelayError> {
+///     // First, before anything that might start a thread.
+///     let signals = Signals::install()?;
+///     let pty = Pty::try_from(primary)?;
+///     let mut holder = Holder { connection, ended: false };
+///     let stdin = std::io::stdin();
+///     let stdout = std::io::stdout();
+///     Relay::new(stdin.as_fd(), stdout.as_fd())
+///         .raw(true)
+///         .run_remote(&mut holder, &pty, &signals)
+///     // The caller's terminal is restored. Whether the command has ended,
+///     // and how, is for `holder` to say.
+/// }
+/// # let _ = relay;
+/// ```
+pub trait Remote: AsFd {
+    /// Reads what the holder sent, and answers whether the relaying is over.
+    ///
+    /// Called once before the relaying begins, since the caller may have read
+    /// the command's end already, and then each time the descriptor has input,
+    /// a hangup or an error. So it reads without waiting and takes all there
+    /// is: input left unread is ready again at once, and input read and held
+    /// back is not ready again at all. It breaks once the command has ended,
+    /// however long ago, and when the holder has gone or sent what cannot be
+    /// read, which end the relaying the same way. What ended it is the
+    /// implementor's to keep, since [`Relay::run_remote`] reports only its own
+    /// failures.
+    fn ready(&mut self) -> ControlFlow<()>;
+
+    /// Passes on a signal sent to the relaying process that asks the command
+    /// to end: `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT`, by its number.
+    ///
+    /// Each arrives from outside, as the module documentation states: in raw
+    /// mode a typed `^C` is a byte of the terminal's. The relay keeps relaying
+    /// after it, and counts none of them: whether a second escalates is the
+    /// holder's rule.
+    fn interrupt(&mut self, signal: i32);
+}
+
+/// The command at the far end of the session's terminal, as the loop asks
+/// after it: one the caller holds, or one another process reports on.
+trait Command {
+    /// The descriptor whose readiness may be the command's end, or `None`
+    /// once the command is known to have ended.
+    fn watched(&self) -> Option<BorrowedFd<'_>>;
+
+    /// Whether the command has ended, asked when the watched descriptor is
+    /// ready.
+    fn ended(&mut self) -> bool;
+
+    /// When the loop wakes at the latest.
+    fn deadline(&self) -> Option<Instant>;
+
+    /// Acts on a deadline that has passed, and does nothing before it.
+    fn expire(&mut self) -> Result<(), RelayError>;
+
+    /// Passes on `signal`, one of the four from outside that ask the command
+    /// to end.
+    fn interrupt(&mut self, signal: Signal) -> Result<(), RelayError>;
+}
+
+/// A command the caller holds, with the bound it runs under.
+struct Held<'run, 'observer, 'bound> {
+    /// The command's handle.
+    running: &'run mut Running<'observer>,
+    /// The deadline, and the termination and kill past it.
+    escalation: &'bound mut Escalation,
+    /// Whether a signal from outside has asked the command to end already: a
+    /// second one escalates to a kill, and the first is a request.
+    interrupted: bool,
+}
+
+impl Command for Held<'_, '_, '_> {
+    /// The status pipe, which is gone once the outcome has been read.
+    fn watched(&self) -> Option<BorrowedFd<'_>> {
+        self.running.status_pipe()
+    }
+
+    /// The status pipe is ready only once the command has exited.
+    fn ended(&mut self) -> bool {
+        true
+    }
+
+    fn deadline(&self) -> Option<Instant> {
+        self.escalation.deadline()
+    }
+
+    fn expire(&mut self) -> Result<(), RelayError> {
+        if self.escalation.passed() {
+            self.escalation.expire(self.running)?;
+        }
+        Ok(())
+    }
+
+    fn interrupt(&mut self, _signal: Signal) -> Result<(), RelayError> {
+        match self.interrupted {
+            true => self.running.kill()?,
+            false => {
+                self.running.terminate()?;
+                self.interrupted = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// A command another process holds and reports on.
+struct Reported<'remote> {
+    /// The caller's connection to the holder.
+    remote: &'remote mut dyn Remote,
+    /// Whether it has reported the command's end.
+    ended: bool,
+}
+
+impl Command for Reported<'_> {
+    fn watched(&self) -> Option<BorrowedFd<'_>> {
+        (!self.ended).then(|| self.remote.as_fd())
+    }
+
+    fn ended(&mut self) -> bool {
+        self.ended = self.remote.ready().is_break();
+        self.ended
+    }
+
+    /// The holder keeps the command's deadline.
+    fn deadline(&self) -> Option<Instant> {
+        None
+    }
+
+    fn expire(&mut self) -> Result<(), RelayError> {
+        Ok(())
+    }
+
+    fn interrupt(&mut self, signal: Signal) -> Result<(), RelayError> {
+        self.remote.interrupt(signal.as_raw());
         Ok(())
     }
 }

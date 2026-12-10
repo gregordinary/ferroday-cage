@@ -454,6 +454,13 @@ consumer upgrading can skip it.
 
 ### Added
 
+- `Relay::run_remote` relays the terminal of a command another process holds.
+  Raw mode and its restoration, the window size, and a stop and a continue are
+  the relaying process's own, as under `Relay::run`, and the command's end and
+  the signals that ask for it travel through the new `relay::Remote`, which
+  the caller implements over its connection to that process. A `Pty` is made
+  of a primary passed across a socket with `TryFrom<OwnedFd>`, which refuses a
+  descriptor that is no pseudoterminal's primary with `Error::Terminal`.
 - `fcage --exec SOCKET -- COMMAND` runs a command in the sandbox a
   `fcage --serve` session holds on `SOCKET`, with the client's own standard
   streams passed to it, a file relayed through a pipe as a launch relays one,

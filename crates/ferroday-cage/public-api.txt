@@ -1836,6 +1836,7 @@ pub fn ferroday_cage::relay::Relay<'fd>::escalation(self, ferroday_cage::relay::
 pub fn ferroday_cage::relay::Relay<'fd>::new(std::os::fd::owned::BorrowedFd<'fd>, std::os::fd::owned::BorrowedFd<'fd>) -> ferroday_cage::relay::Relay<'fd>
 pub fn ferroday_cage::relay::Relay<'fd>::raw(self, bool) -> ferroday_cage::relay::Relay<'fd>
 pub fn ferroday_cage::relay::Relay<'fd>::run(self, &mut ferroday_cage::Running<'_>, &ferroday_cage::Pty, &ferroday_cage::relay::Signals) -> core::result::Result<core::option::Option<ferroday_cage::ExitStatus>, ferroday_cage::relay::RelayError>
+pub fn ferroday_cage::relay::Relay<'fd>::run_remote(self, &mut dyn ferroday_cage::relay::Remote, &ferroday_cage::Pty, &ferroday_cage::relay::Signals) -> core::result::Result<(), ferroday_cage::relay::RelayError>
 impl<'fd> core::marker::Freeze for ferroday_cage::relay::Relay<'fd>
 impl<'fd> core::marker::Send for ferroday_cage::relay::Relay<'fd>
 impl<'fd> core::marker::Sync for ferroday_cage::relay::Relay<'fd>
@@ -1857,6 +1858,9 @@ impl core::marker::Unpin for ferroday_cage::relay::Signals
 impl core::marker::UnsafeUnpin for ferroday_cage::relay::Signals
 impl core::panic::unwind_safe::RefUnwindSafe for ferroday_cage::relay::Signals
 impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::relay::Signals
+pub trait ferroday_cage::relay::Remote: std::os::fd::owned::AsFd
+pub fn ferroday_cage::relay::Remote::interrupt(&mut self, i32)
+pub fn ferroday_cage::relay::Remote::ready(&mut self) -> core::ops::control_flow::ControlFlow<()>
 pub fn ferroday_cage::relay::install_panic_restore()
 pub fn ferroday_cage::relay::restore_terminal()
 #[non_exhaustive] pub enum ferroday_cage::Capability
@@ -3584,6 +3588,9 @@ pub struct ferroday_cage::Pty
 impl ferroday_cage::Pty
 pub fn ferroday_cage::Pty::resize(&self, u16, u16) -> core::result::Result<(), ferroday_cage::Error>
 pub fn ferroday_cage::Pty::size(&self) -> core::result::Result<(u16, u16), ferroday_cage::Error>
+impl core::convert::TryFrom<std::os::fd::owned::OwnedFd> for ferroday_cage::Pty
+pub type ferroday_cage::Pty::Error = ferroday_cage::Error
+pub fn ferroday_cage::Pty::try_from(std::os::fd::owned::OwnedFd) -> core::result::Result<ferroday_cage::Pty, ferroday_cage::Error>
 impl core::fmt::Debug for ferroday_cage::Pty
 pub fn ferroday_cage::Pty::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl std::io::Read for &ferroday_cage::Pty
