@@ -1122,6 +1122,11 @@ consumer upgrading can skip it.
   with a base was refused by `provision::ensure` and `resolve` and one built
   without by the layered calls. `Debian::stage_layer` refuses a provisioner
   built `extract_only`, which `DebianBuilder::build` refused beside a base.
+  Each `stage_layer` refuses an upper that is the base, lies inside it or
+  holds it, with the layer's `Config` error and before anything is made, and
+  `Gentoo::stage_layer` refuses a base that holds no installed package: the
+  two paths are one call's arguments, and a root given as the upper would be
+  installed into and removed with the layer.
 - **Breaking.** A Debian or Alpine plan records whether it installs a whole root
   or an increment over a base, in the new `Plan::kind`, a `provision::PlanKind`:
   `resolve` makes a whole root's and `resolve_layer` an increment's. A

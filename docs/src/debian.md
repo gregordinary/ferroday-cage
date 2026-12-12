@@ -1554,7 +1554,9 @@ Dropping the `BuildLayer` removes the upper, and the overlay work directory
 beside it, reverting the increment and leaving the base ready for the next
 component. A `stage_layer` that fails disposes of an upper it created, since it
 hands the caller no handle to drop. An upper that already existed is the
-caller's, and a failure leaves it in place.
+caller's, and a failure leaves it in place. The upper is a directory apart from
+the base: one that is the base, lies inside it or holds it is refused before
+anything is made.
 
 The base must be a full, configured bootstrap, not an
 [`extract_only`](#extract-only-and-foreign-architectures) tree. The overlay's

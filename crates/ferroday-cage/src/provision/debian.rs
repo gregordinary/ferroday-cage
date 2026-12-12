@@ -76,7 +76,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::error::ProvisionError;
-use super::layer::Staging;
+use super::layer::{Staging, refuse_overlap};
 use super::observe::layer_observer;
 use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
 use crate::{IdMapper, IdentityMap};
@@ -369,11 +369,12 @@ impl Debian {
     /// [`ProvisionError::Other`] for a fetch, resolution, or configuration
     /// failure, an unmet host precondition, or a base that is not a configured
     /// bootstrap, and [`DebianError::Config`] for a [`plan`](DebianBuilder::plan)
-    /// that is a whole root ([`PlanKind`]) and for a provisioner built
-    /// [`extract_only`](DebianBuilder::extract_only): an increment is registered
-    /// in the base's dpkg database only by running dpkg over the merged view,
-    /// so an extract-only one would leave files in the merged root that no
-    /// database records.
+    /// that is a whole root ([`PlanKind`]), for an `upper` that is the base,
+    /// lies inside it or holds it, refused before anything is made, and for a
+    /// provisioner built [`extract_only`](DebianBuilder::extract_only): an
+    /// increment is registered in the base's dpkg database only by running
+    /// dpkg over the merged view, so an extract-only one would leave files in
+    /// the merged root that no database records.
     pub fn stage_layer(
         &mut self,
         base: impl AsRef<Path>,
@@ -401,8 +402,13 @@ impl Debian {
         preflight(self)?;
 
         // The base's configured set seeds the resolver, and reading it refuses a
-        // base that is not a configured bootstrap.
-        let base = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
+        // base that is not a configured bootstrap. One that is also where the
+        // increment would be written is refused before anything is made.
+        let base = {
+            let read = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
+            refuse_overlap(base, upper, |reason| DebianError::config(reason).into())?;
+            read
+        };
 
         // Create the upper and refuse a host that cannot establish an
         // unprivileged overlay on its filesystem, before any download. The

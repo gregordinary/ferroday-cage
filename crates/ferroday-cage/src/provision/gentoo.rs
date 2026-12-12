@@ -104,7 +104,7 @@ use std::time::Duration;
 
 use super::digest::{self, Digest};
 use super::error::ProvisionError;
-use super::layer::{BuildLayer, Staging};
+use super::layer::{BuildLayer, Staging, refuse_overlap};
 use super::observe::layer_observer;
 use super::openpgp::Keyring;
 use super::{Delegate, Fetch, PackageCache, ProvisionRequest, Provisioner, Tarball, cache};
@@ -575,7 +575,11 @@ impl Gentoo {
     ///
     /// # Errors
     ///
-    /// Returns [`ProvisionError`] for the same failures an install wave reports.
+    /// Returns [`ProvisionError`] for the same failures an install wave
+    /// reports, and [`GentooError::Config`] through [`ProvisionError::Other`]
+    /// for a `base` that holds no installed package, which is no root to
+    /// resolve an increment against, and for an `upper` that is the base, lies
+    /// inside it or holds it. Both are refused before anything is made.
     ///
     /// # Example
     ///
@@ -616,6 +620,21 @@ impl Gentoo {
         //
         // Nothing here runs in a sandbox, so the increment was written by the
         // caller under no map but its own, and no delegate established one.
+        //
+        // The base is a root a bootstrap published, which holds what an
+        // increment is resolved against. A directory holding no package is not
+        // one, and is what an upper given in the base's place usually is; the
+        // root given in the upper's would then be installed into, and removed
+        // with the layer.
+        if installed::installed(base)?.is_empty() {
+            return Err(GentooError::config(format!(
+                "the base {} holds no installed package, so it is no root to stage a layer \
+                 over: an increment is resolved against what its base has",
+                base.display(),
+            ))
+            .into());
+        }
+        refuse_overlap(base, upper, |reason| GentooError::config(reason).into())?;
         let staging = Staging::begin(upper, IdentityMap::Single, None)?;
         self.install_wave(upper, Some(base), observer)?;
         Ok(staging.finish())

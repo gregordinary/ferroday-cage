@@ -437,3 +437,39 @@ fn a_failed_stage_layer_disposes_of_the_upper_it_created() {
     );
     assert_eq!(common::entries(&dir), ["base", "repo"]);
 }
+
+#[test]
+fn an_increment_is_staged_into_a_directory_apart_from_its_base() {
+    // The base given as its own upper, or an upper inside it, is refused
+    // before anything is made or fetched: the increment would be written over
+    // the base, and the layer the call returns removes its upper when dropped.
+    let dir = common::scratch_dir("debian-layer-apart");
+    let base = dir.join("base");
+    let dpkg = base.join("var/lib/dpkg");
+    std::fs::create_dir_all(&dpkg).unwrap();
+    let status = "Package: base\nStatus: install ok installed\nVersion: 1.0\n";
+    std::fs::write(dpkg.join("status"), status).unwrap();
+
+    for (upper, words) in [
+        (base.clone(), " is the base "),
+        (base.join("upper"), " lies inside the base "),
+    ] {
+        let mut debian = Debian::builder("trixie")
+            .architecture("amd64")
+            .mirror("https://mirror.invalid/debian")
+            .trust_unsigned(true)
+            .build()
+            .expect("the builder validates");
+        let err = debian
+            .stage_layer(&base, &upper)
+            .expect_err("an upper that is not apart from its base is refused");
+        let text = ferroday_cage::ErrorChain::new(&err).to_string();
+        assert!(text.contains(words), "{text}");
+    }
+    assert_eq!(common::entries(&dir), ["base"]);
+    assert_eq!(common::entries(&base), ["var"]);
+    assert_eq!(
+        std::fs::read_to_string(dpkg.join("status")).unwrap(),
+        status
+    );
+}

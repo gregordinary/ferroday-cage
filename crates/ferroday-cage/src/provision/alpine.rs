@@ -76,7 +76,7 @@ use std::sync::Arc;
 use ferrata::record::Record;
 
 use super::error::ProvisionError;
-use super::layer::Staging;
+use super::layer::{Staging, refuse_overlap};
 use super::observe::layer_observer;
 use super::{Available, BuildLayer, Delegate, Fetch, PlanKind, ProvisionRequest, Provisioner};
 use crate::{IdMapper, IdentityMap};
@@ -465,7 +465,9 @@ impl Alpine {
     ///
     /// Returns [`ProvisionError`], with an [`AlpineError`] surfaced through
     /// [`ProvisionError::Other`] for a fetch, resolution, or script failure, an
-    /// unmet host precondition, or a base that is not a provisioned Alpine root.
+    /// unmet host precondition, or a base that is not a provisioned Alpine root,
+    /// and [`AlpineError::Config`] for an `upper` that is the base, lies inside
+    /// it or holds it, refused before anything is made.
     pub fn stage_layer(
         &mut self,
         base: impl AsRef<Path>,
@@ -486,10 +488,15 @@ impl Alpine {
     ) -> Result<BuildLayer, ProvisionError> {
         // The same fail-early posture the full bootstrap takes, and then the
         // base itself: reading it refuses a tree that is not a provisioned root
-        // before anything is created or downloaded.
+        // before anything is created or downloaded, and one that is also where
+        // the increment would be written is refused there too.
         self.refuse_plan_of_another_kind(PlanKind::Increment)?;
         preflight(self).map_err(ProvisionError::from)?;
-        let base = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
+        let base = {
+            let read = Base::read(base, &self.architecture).map_err(ProvisionError::from)?;
+            refuse_overlap(base, upper, |reason| AlpineError::config(reason).into())?;
+            read
+        };
 
         // The guard is taken as the upper is created, not on the way out, so a
         // failure below disposes of a partly-installed increment instead of

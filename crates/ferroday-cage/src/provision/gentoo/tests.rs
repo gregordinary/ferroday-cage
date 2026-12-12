@@ -947,6 +947,47 @@ fn a_failed_increment_removes_an_upper_it_created_and_leaves_one_it_found() {
 }
 
 #[test]
+fn a_layer_is_staged_over_a_root_and_into_a_directory_apart_from_it() {
+    // The base and the upper are a call's two paths, and one given for the
+    // other is refused before anything is made: the root would otherwise be
+    // installed into as the upper, and removed with the layer.
+    let scratch = Scratch::for_test("gentoo", "layer-apart");
+    let key = fixture::signing_key("releng <releng@test.invalid>");
+    let root = supplied_root(&scratch, "root");
+    let empty = scratch.join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let refused = |base: &Path, upper: &Path, words: &str| {
+        let mut gentoo = installing(
+            &key,
+            BINHOST,
+            container(&key, gpkg::fixture::Built::ordinary()),
+            &scratch.join("cache"),
+        );
+        let Err(err) = gentoo.stage_layer(base, upper) else {
+            panic!("{} over {} is staged", upper.display(), base.display());
+        };
+        assert!(
+            matches!(&err, ProvisionError::Other { .. }),
+            "a configuration failure: {err:?}"
+        );
+        let text = ErrorChain::new(&err).to_string();
+        assert!(text.contains(words), "{text}");
+    };
+    let holds = || installed(&root).expect("the root's database reads").len();
+    let before = holds();
+
+    // The two the wrong way round: an upper holds no package to be a base.
+    refused(&empty, &root, "holds no installed package");
+    // The root as its own upper, and an upper inside it.
+    refused(&root, &root, " is the base ");
+    refused(&root, &root.join("var/upper"), " lies inside the base ");
+
+    assert_eq!(holds(), before, "the root is as it was");
+    assert!(!root.join("var/upper").exists(), "nothing was made in it");
+    assert!(std::fs::read_dir(&empty).unwrap().next().is_none());
+}
+
+#[test]
 fn an_increment_staged_over_a_merged_usr_base_keeps_the_bases_links() {
     // The layered path end to end, from a plan: a base whose `lib64` and
     // `sbin` are links into `usr`, as a stage3's are, and a package that

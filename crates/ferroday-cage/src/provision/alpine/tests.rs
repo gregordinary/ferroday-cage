@@ -1196,6 +1196,40 @@ fn a_download_is_announced_over_what_is_being_downloaded() {
 }
 
 #[test]
+fn an_increment_is_staged_into_a_directory_apart_from_its_base() {
+    // The base given as its own upper, or an upper inside it, is refused
+    // before anything is made: the increment would be written over the base,
+    // and the layer the call returns removes its upper when dropped.
+    let scratch = Scratch::new("alpine-layer-apart");
+    let mirror = published(&scratch, &[("musl-1.2.5-r23.apk", fixtures::MUSL)]);
+    let base = provisioned_base(&mirror, &scratch.join("base"), &["musl"]);
+    let database = std::fs::read(base.join("lib/apk/db/installed")).expect("the database reads");
+    for (upper, words) in [
+        (base.clone(), " is the base "),
+        (base.join("upper"), " lies inside the base "),
+    ] {
+        let mut alpine = Alpine::builder("v3.23")
+            .architecture("x86_64")
+            .mirror(&mirror)
+            .include(["musl"])
+            .extract_only(true)
+            .build()
+            .expect("the bootstrap configures");
+        let Err(err) = alpine.stage_layer(&base, &upper) else {
+            panic!("{} is staged over its own base", upper.display());
+        };
+        let text = ErrorChain::new(&err).to_string();
+        assert!(text.contains(words), "{text}");
+    }
+    assert!(!base.join("upper").exists(), "nothing was made in the base");
+    assert_eq!(
+        std::fs::read(base.join("lib/apk/db/installed")).expect("the database reads"),
+        database,
+        "the base is as it was",
+    );
+}
+
+#[test]
 fn an_increment_the_base_already_satisfies_still_says_what_it_wants() {
     // Every requested package is in the base, so there is nothing to
     // download and no script to run -- but the increment's own state is

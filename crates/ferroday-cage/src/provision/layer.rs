@@ -260,6 +260,79 @@ fn dispose(upper: &Path, identity_map: &IdentityMap, id_mapper: Option<&Arc<dyn 
         .run();
 }
 
+/// Refuses a layered build whose `base` and `upper` are not apart: one
+/// directory, or one inside the other.
+///
+/// The two are a call's adjacent arguments, and one given for the other is a
+/// mistake nothing else stops. An increment staged into its own base is
+/// written over it, and the layer the call returns owns the upper and removes
+/// it when dropped. Asked before anything is created, so a refused call leaves
+/// both as they were.
+///
+/// The paths compared are the ones the two resolve to: the base as it stands,
+/// and the upper as its deepest directory that exists and the names beneath
+/// it, which the staging creates. Two spellings of one directory compare
+/// equal. A directory a bind mount presents at a second path is not recognised
+/// there.
+///
+/// # Errors
+///
+/// Returns [`ProvisionError::Io`] where a path cannot be resolved, and what
+/// `refusal` makes of the reason where the two are not apart, for the layer
+/// to state as its own configuration failure.
+pub(crate) fn refuse_overlap(
+    base: &Path,
+    upper: &Path,
+    refusal: impl FnOnce(String) -> ProvisionError,
+) -> Result<(), ProvisionError> {
+    let resolved_base = std::fs::canonicalize(base)
+        .map_err(ProvisionError::at("resolving the layer's base", base))?;
+    let resolved_upper = resolved_past_missing(upper)
+        .map_err(ProvisionError::at("resolving the overlay upper", upper))?;
+    let relation = if resolved_upper == resolved_base {
+        "is"
+    } else if resolved_upper.starts_with(&resolved_base) {
+        "lies inside"
+    } else if resolved_base.starts_with(&resolved_upper) {
+        "holds"
+    } else {
+        return Ok(());
+    };
+    Err(refusal(format!(
+        "the upper {} {relation} the base {}: an increment is staged into a directory apart \
+         from its base, which is left as it is",
+        upper.display(),
+        base.display(),
+    )))
+}
+
+/// The path `path` resolves to, where its last directories may not exist yet:
+/// its deepest ancestor that does, resolved, and the names beneath it as they
+/// are written.
+fn resolved_past_missing(path: &Path) -> std::io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let mut missing = Vec::new();
+    let mut at = absolute.as_path();
+    loop {
+        match std::fs::canonicalize(at) {
+            Ok(resolved) => {
+                return Ok(missing
+                    .iter()
+                    .rev()
+                    .fold(resolved, |path, name| path.join(name)));
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else {
+                    return Err(err);
+                };
+                missing.push(name);
+                at = parent;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
 /// An increment being staged into an overlay upper, and what a failure leaves
 /// of the upper.
 ///
@@ -529,6 +602,52 @@ mod tests {
             drop(layer);
             assert!(!upper.exists(), "{name}: the layer owns the upper");
         }
+    }
+
+    #[test]
+    fn a_base_and_an_upper_that_are_not_apart_are_refused_before_anything_is_made() {
+        let dir = Scratch::for_test("layer", "overlap");
+        let base = dir.join("base");
+        let apart = dir.join("apart");
+        std::fs::create_dir_all(base.join("usr")).unwrap();
+        std::fs::create_dir(&apart).unwrap();
+        std::os::unix::fs::symlink("base", dir.join("alias")).unwrap();
+        let refused = |base: &Path, upper: &Path| match refuse_overlap(base, upper, |reason| {
+            ProvisionError::EntryRefused {
+                path: PathBuf::new(),
+                reason,
+            }
+        }) {
+            Err(ProvisionError::EntryRefused { reason, .. }) => Some(reason),
+            Ok(()) => None,
+            Err(other) => panic!("{other}"),
+        };
+        let relation = |base: &Path, upper: &Path| {
+            let reason = refused(base, upper).expect("the two are not apart");
+            ["is", "lies inside", "holds"]
+                .into_iter()
+                .find(|relation| reason.contains(&format!(" {relation} the base ")))
+                .unwrap_or_else(|| panic!("{reason}"))
+        };
+        // One directory, under either of its names.
+        assert_eq!(relation(&base, &base), "is");
+        assert_eq!(relation(&base, &dir.join("alias")), "is");
+        // An upper inside the base, there already or not, at any depth.
+        assert_eq!(relation(&base, &base.join("usr")), "lies inside");
+        assert_eq!(relation(&base, &base.join("new/upper")), "lies inside");
+        assert_eq!(relation(&base, &dir.join("alias/new")), "lies inside");
+        assert!(!base.join("new").exists(), "nothing was made in the base");
+        // A base inside the upper, which is what the two given the wrong way
+        // round often are.
+        assert_eq!(relation(&base.join("usr"), &base), "holds");
+        // Two directories apart, and an upper that is not there yet.
+        assert_eq!(refused(&base, &apart), None);
+        assert_eq!(refused(&base, &dir.join("fresh/upper")), None);
+        // A base that is not there is the host's failure to report.
+        assert!(matches!(
+            refuse_overlap(&dir.join("absent"), &apart, |_| unreachable!()),
+            Err(ProvisionError::Io { .. })
+        ));
     }
 
     #[test]
