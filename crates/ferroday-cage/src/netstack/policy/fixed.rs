@@ -31,9 +31,9 @@ use super::rule::Transport;
 ///   in both families. Refusing loopback specifically shields host services
 ///   bound to `127.0.0.1` or `::1`. Link-local covers the IPv4 cloud metadata
 ///   services at `169.254.169.254`.
-/// - The clouds' IPv6 instance services, AWS's `fd00:ec2::/32` and the
-///   metadata servers of Google Cloud and Oracle Cloud; see
-///   [`INSTANCE_SERVICES`].
+/// - The clouds' instance services outside the link-local block: AWS's
+///   `fd00:ec2::/32`, the metadata servers of Google Cloud, Oracle Cloud and
+///   Alibaba Cloud, and Azure's WireServer; see [`INSTANCE_SERVICES`].
 /// - The whole IPv4 `0.0.0.0/8` "this network" block and the IPv6 addresses that
 ///   embed an IPv4 one — the mapped `::ffff:a.b.c.d` and the deprecated
 ///   compatible `::a.b.c.d` alike — so an IPv4 refusal cannot be re-expressed in
@@ -74,15 +74,15 @@ use super::rule::Transport;
 /// smoltcp would answer for every on-link address, and a stack that did would
 /// be claiming to be each of them and then resetting.
 ///
-/// Without rules, the refusals do not shield a host service bound to a
-/// wildcard address (`0.0.0.0` or `::`): that service is reachable through the
-/// host's own routable IP, which is an ordinary accepted destination, and RFC
-/// 1918 LAN peers are reachable too, as is a metadata service at any routable
-/// address but AWS's. A deny rule over them, or allow rules that leave them
-/// out, is how a caller bounds that. The gateway address is the one special
-/// case, outside the rules: on a port `host_loopback` or `host_loopback_port`
-/// admits, a connection to it maps to the host's loopback, port preserved, and
-/// on any other port it is refused.
+/// Without rules, the refusals do not shield a host service bound to a wildcard
+/// address (`0.0.0.0` or `::`): that service is reachable through the host's
+/// own routable IP, which is an ordinary accepted destination, and RFC 1918 LAN
+/// peers are reachable too, as is a metadata service at any routable address
+/// [`INSTANCE_SERVICES`] does not list. A deny rule over them, or allow rules
+/// that leave them out, is how a caller bounds that. The gateway address is the
+/// one special case, outside the rules: on a port `host_loopback` or
+/// `host_loopback_port` admits, a connection to it maps to the host's loopback,
+/// port preserved, and on any other port it is refused.
 pub(in crate::netstack) fn host_target(
     transport: Transport,
     dst: IpEndpoint,
@@ -180,8 +180,8 @@ fn gateway(
 }
 
 /// Why the IPv4 rules refuse `addr`, other than as the gateway, or `None`
-/// where they do not: the special-purpose blocks, and the guest's own subnet
-/// where the plan has an IPv4 side.
+/// where they do not: the special-purpose blocks, the clouds' instance
+/// services, and the guest's own subnet where the plan has an IPv4 side.
 ///
 /// The gateway is the caller's to settle first, since a connection to it may
 /// map to host loopback. Reached through NAT64 it is just an address on the
@@ -202,6 +202,8 @@ fn refusal_v4(addr: std::net::Ipv4Addr, v4: Option<&PlanV4>) -> Option<FlowRefus
         Some(FlowRefusal::Loopback)
     } else if addr.is_link_local() {
         Some(FlowRefusal::LinkLocal)
+    } else if let Some(cloud) = instance_services(IpAddr::V4(addr)) {
+        Some(FlowRefusal::InstanceServices { cloud })
     } else if on_link {
         Some(FlowRefusal::GuestNetwork)
     } else {
@@ -236,7 +238,7 @@ fn refusal_v6(addr: std::net::Ipv6Addr, v6: &PlanV6, v4: Option<&PlanV4>) -> Opt
         && let Some(refusal) = refusal_v4(embedded, v4)
     {
         Some(refusal)
-    } else if let Some(cloud) = instance_services(addr) {
+    } else if let Some(cloud) = instance_services(IpAddr::V6(addr)) {
         Some(FlowRefusal::InstanceServices { cloud })
     } else if prefix::contains(IpAddr::V6(v6.gateway), v6.prefix_len, IpAddr::V6(addr)) {
         Some(FlowRefusal::GuestNetwork)
@@ -245,16 +247,16 @@ fn refusal_v6(addr: std::net::Ipv6Addr, v6: &PlanV6, v4: Option<&PlanV4>) -> Opt
     }
 }
 
-/// The IPv6 addresses clouds serve an instance's own services at: each block,
-/// its prefix length, and the cloud, as a [`FlowRefusal::InstanceServices`]
-/// names it.
+/// The addresses clouds serve an instance's own services at outside the
+/// link-local block: each block, its prefix length, and the cloud, as a
+/// [`FlowRefusal::InstanceServices`] names it.
 ///
-/// Their IPv4 counterparts sit in `169.254.0.0/16` and are refused as
-/// link-local. These are unique local addresses instead, which the host routes
-/// like any other, so nothing about the address marks them as the host's own.
-/// A metadata service answers anything on the instance that asks, with the
-/// instance's credentials among what it serves, so reaching one from the guest
-/// would hand the guest the host's cloud identity.
+/// Most clouds serve them at `169.254.169.254` or elsewhere in
+/// `169.254.0.0/16`, which is refused as link-local. These are addresses the
+/// host routes like any other, so nothing about the address marks them as the
+/// host's own. A metadata service answers anything on the instance that asks,
+/// with the instance's credentials among what it serves, so reaching one from
+/// the guest would hand the guest the host's cloud identity.
 ///
 /// - AWS reserves `fd00:ec2::/32` for them: the metadata service at
 ///   `fd00:ec2::254`, the DNS resolver at `fd00:ec2::253`, and the time
@@ -266,30 +268,53 @@ fn refusal_v6(addr: std::net::Ipv6Addr, v6: &PlanV6, v4: Option<&PlanV4>) -> Opt
 /// - Oracle Cloud serves the metadata service at `fd00:c1::a9fe:a9fe`, which
 ///   cloud-init's Oracle datasource reads. A network of its customers' may take
 ///   its range from anywhere in `fd00::/8`, so the address alone is refused.
-const INSTANCE_SERVICES: [(std::net::Ipv6Addr, u8, &str); 3] = [
+/// - Alibaba Cloud serves the metadata service at `100.100.100.200`, and with
+///   it the temporary credentials of an instance's RAM role. Its other services
+///   share `100.64.0.0/10`, its resolvers among them, so the address alone is
+///   refused.
+/// - Azure serves its WireServer at `168.63.129.16`: the goal state and the
+///   certificates its VM agent reads, the guest agent's plugin channel, and
+///   the platform's DNS resolver and DHCP. The address is refused whole, the
+///   resolver with it, as AWS's is. The stack's own nameserver asks the host's
+///   resolver from the host, which the refusal does not reach.
+const INSTANCE_SERVICES: [(IpAddr, u8, &str); 5] = [
     (
-        std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0),
+        IpAddr::V6(std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0)),
         32,
         "AWS",
     ),
     (
-        std::net::Ipv6Addr::new(0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254),
+        IpAddr::V6(std::net::Ipv6Addr::new(
+            0xfd20, 0x00ce, 0, 0, 0, 0, 0, 0x0254,
+        )),
         128,
         "Google Cloud",
     ),
     (
-        std::net::Ipv6Addr::new(0xfd00, 0x00c1, 0, 0, 0, 0, 0xa9fe, 0xa9fe),
+        IpAddr::V6(std::net::Ipv6Addr::new(
+            0xfd00, 0x00c1, 0, 0, 0, 0, 0xa9fe, 0xa9fe,
+        )),
         128,
         "Oracle Cloud",
+    ),
+    (
+        IpAddr::V4(std::net::Ipv4Addr::new(100, 100, 100, 200)),
+        32,
+        "Alibaba Cloud",
+    ),
+    (
+        IpAddr::V4(std::net::Ipv4Addr::new(168, 63, 129, 16)),
+        32,
+        "Azure",
     ),
 ];
 
 /// The cloud whose instance services `addr` is among, of
 /// [`INSTANCE_SERVICES`].
-fn instance_services(addr: std::net::Ipv6Addr) -> Option<&'static str> {
+fn instance_services(addr: IpAddr) -> Option<&'static str> {
     INSTANCE_SERVICES
         .iter()
-        .find(|(block, length, _)| prefix::contains(IpAddr::V6(*block), *length, IpAddr::V6(addr)))
+        .find(|(block, length, _)| prefix::contains(*block, *length, addr))
         .map(|(_, _, cloud)| *cloud)
 }
 
@@ -386,8 +411,20 @@ mod tests {
             (v6("fd00:ec2:ffff::1", 443), services("AWS")),
             (v6("fd20:ce::254", 80), services("Google Cloud")),
             (v6("fd00:c1::a9fe:a9fe", 80), services("Oracle Cloud")),
+            (v4(100, 100, 100, 200, 80), services("Alibaba Cloud")),
+            (v4(168, 63, 129, 16, 80), services("Azure")),
+            (v4(168, 63, 129, 16, 32526), services("Azure")),
+            // NAT64's spelling of an IPv4 service is refused as the address it
+            // embeds.
+            (v6("64:ff9b::6464:64c8", 80), services("Alibaba Cloud")),
+            (v6("64:ff9b::a83f:8110", 80), services("Azure")),
         ] {
-            assert_eq!(refusal(Transport::Tcp, dst, &plan), Some(why), "{dst}");
+            assert_eq!(
+                refusal(Transport::Tcp, dst, &plan),
+                Some(why.clone()),
+                "{dst}"
+            );
+            assert_eq!(refusal(Transport::Udp, dst, &plan), Some(why), "{dst}");
         }
         // AWS's block is exactly a /32, and the others are an address each:
         // their neighbours are ordinary unique local destinations, which a
@@ -398,6 +435,8 @@ mod tests {
             v6("fd20:ce::253", 80),
             v6("fd20:ce:1::254", 80),
             v6("fd00:c1::a9fe:a9ff", 80),
+            v4(100, 100, 100, 201, 80),
+            v4(168, 63, 129, 17, 80),
         ] {
             assert_eq!(
                 target(Transport::Tcp, dst, &plan),

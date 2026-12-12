@@ -424,10 +424,11 @@ pub enum FlowRefusal {
     /// the deprecated compatible `::a.b.c.d`, which the stack refuses so an
     /// IPv4 refusal cannot be spelled in the other family.
     EmbeddedIpv4,
-    /// A cloud's IPv6 instance services, where a metadata service answers the
-    /// instance that asks with the instance's own credentials: AWS's block,
-    /// `fd00:ec2::/32`, Google Cloud's metadata server, `fd20:ce::254`, and
-    /// Oracle Cloud's, `fd00:c1::a9fe:a9fe`.
+    /// A cloud's instance services outside the link-local block, where a
+    /// metadata service answers the instance that asks with the instance's own
+    /// credentials: AWS's block, `fd00:ec2::/32`, Google Cloud's metadata
+    /// server, `fd20:ce::254`, Oracle Cloud's, `fd00:c1::a9fe:a9fe`, Alibaba
+    /// Cloud's, `100.100.100.200`, and Azure's WireServer, `168.63.129.16`.
     #[non_exhaustive]
     InstanceServices {
         /// The cloud whose services they are, as its own documentation names
@@ -541,7 +542,7 @@ impl fmt::Display for FlowRefusal {
                 f.write_str("an IPv6 address embedding an IPv4 one is always refused")
             }
             FlowRefusal::InstanceServices { cloud } => {
-                write!(f, "{cloud}'s IPv6 instance services are always refused")
+                write!(f, "{cloud}'s instance services are always refused")
             }
             FlowRefusal::GuestNetwork => f.write_str("the sandbox's own network is always refused"),
             FlowRefusal::GatewayUnmapped => {

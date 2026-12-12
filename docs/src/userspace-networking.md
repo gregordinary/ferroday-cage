@@ -274,13 +274,18 @@ always refused. Refusing loopback keeps the sandbox away from services bound to
 the host's `127.0.0.1`.
 
 Link-local covers the cloud metadata services at `169.254.169.254`. Clouds also
-serve them over IPv6, at unique local addresses the host routes like any other,
-so the stack refuses them by name:
+serve them at addresses the host routes like any other, so the stack refuses
+those by name, and under NAT64's prefix as well:
 
 - AWS's `fd00:ec2::/32`, which holds the metadata service at `fd00:ec2::254`,
   the DNS resolver, and the time service.
 - Google Cloud's metadata server at `fd20:ce::254`.
 - Oracle Cloud's metadata service at `fd00:c1::a9fe:a9fe`.
+- Alibaba Cloud's metadata service at `100.100.100.200`, which serves the
+  credentials of an instance's role.
+- Azure's WireServer at `168.63.129.16`, which serves the VM agent's goal state
+  and certificates, and the platform's DNS resolver. The stack's nameserver
+  asks the host's resolver from the host, so its answers still reach the guest.
 
 A metadata service at any other routable address is reachable.
 
@@ -376,7 +381,7 @@ not change while a sandbox runs.
 Some of the stack's behaviour sits outside the rules:
 
 - The refusals above stand under every rule. No rule admits loopback,
-  link-local, multicast, a cloud's IPv6 instance services, or the guest's own
+  link-local, multicast, a cloud's instance services, or the guest's own
   subnet.
 - The gateway's [loopback mapping](#what-answers-and-what-checks-reachability)
   and the [published ports](#publishing-a-port) are grants of their own, and a

@@ -461,6 +461,11 @@ consumer upgrading can skip it.
   them with any other value. `allow-stale-release=`, which a variable that is
   not set leaves, turned the release's freshness check off, and
   `trust-unsigned=` read as the field being present.
+- The network stack refuses Alibaba Cloud's metadata service,
+  `100.100.100.200`, and Azure's WireServer, `168.63.129.16`, as instance
+  services, under any rules and under NAT64's prefix. The one serves the
+  credentials of an instance's role, and the other the VM agent's goal state
+  and certificates; both were carried to the host's own instance.
 
 ### Added
 
