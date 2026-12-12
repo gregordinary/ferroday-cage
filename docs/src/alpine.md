@@ -605,9 +605,13 @@ through.
 
 A signature says that *some* package was signed. Without more, a mirror could
 answer a request for `musl-1.2.5-r23` with a validly signed `musl-1.2.5-r0`. So
-before anything is unpacked, the layer recomputes the control identity over the
-bytes that arrived and compares it to the `C:` the verified index recorded, and
-compares the package's own `pkgname`, `pkgver` and `arch` to what was planned.
+the layer recomputes the control identity over the bytes that arrived and
+compares it to the `C:` the verified index recorded. It compares as soon as the
+control segment has arrived, before anything in the package is parsed. The
+signature and control segments are inflated before it, within their bounds, only
+to find where each ends. The layer then compares the package's own `pkgname`,
+`pkgver` and `arch` to the plan, and the file tree to `.PKGINFO`'s `datahash`,
+before unpacking anything.
 
 A package's *own* `.SIGN` member is read but not verified, and this is `apk`'s
 rule rather than a relaxation of it. The identity above already fixes exactly the

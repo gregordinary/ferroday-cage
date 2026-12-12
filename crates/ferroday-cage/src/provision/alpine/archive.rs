@@ -377,19 +377,15 @@ pub(super) fn read_acquired(
             .map_err(AlpineError::at("measuring a package", path))?
             .len(),
     };
+    // The identity is compared before anything in the package is parsed:
+    // until it holds, every byte is whoever served the file's.
     let package = apk::read_package(
         &subject,
         &mut apk::Segments::new(&mut file),
+        &planned.control_identity,
         MAX_CONTROL_SEGMENT,
     )?;
 
-    if package.control_identity != planned.control_identity {
-        return Err(AlpineError::Digest {
-            subject,
-            expected: planned.control_identity.clone(),
-            actual: package.control_identity,
-        });
-    }
     // The identity above already fixes the control segment's bytes, so these
     // cannot disagree with it unless the plan itself does. They are checked
     // because a plan is a document a caller may have edited, and a plan whose
@@ -446,9 +442,12 @@ pub(super) mod fixture {
         container: &[u8],
         architecture: &str,
     ) -> PlannedPackage {
+        let identity =
+            apk::identity_of(container, MAX_CONTROL_SEGMENT).expect("the fixture has an identity");
         let read = apk::read_package(
             "the fixture",
             &mut apk::Segments::new(container),
+            &identity,
             MAX_CONTROL_SEGMENT,
         )
         .expect("the fixture reads");
@@ -678,6 +677,34 @@ mod tests {
             matches!(&err, AlpineError::Config { reason } if reason.contains("not-musl")),
             "{err}",
         );
+    }
+
+    #[test]
+    fn a_package_is_held_to_its_identity_before_its_control_segment_is_read() {
+        // A control segment that is no tar, and a signature segment that holds
+        // no signature: either is refused when read, so a refusal of the
+        // identity says neither was read before the package was bound.
+        use ferroday_cage_testkit::compress::gzip;
+        let scratch = Scratch::new("alpine-identity-first");
+        let path = scratch.join("musl-1.2.5-r23.apk");
+        let container = [
+            gzip(b"not a tar"),
+            gzip(b"no members here either"),
+            gzip(b"the tree"),
+        ]
+        .concat();
+        cache::seed(&path, &container);
+
+        let mut planned = planned_from(fixtures::MUSL, "x86_64");
+        planned.size = Some(container.len() as u64);
+        let err = read_acquired(
+            File::open(&path).expect("the package opens"),
+            &path,
+            &planned,
+            "x86_64",
+        )
+        .expect_err("the served package is not the one the plan identified");
+        assert!(matches!(err, AlpineError::Digest { .. }), "{err}");
     }
 
     #[test]

@@ -529,6 +529,11 @@ consumer upgrading can skip it.
   pocket of it, and one key signs them all, so a request for `noble` accepted
   the genuine release of `noble-proposed`, or of `noble-updates`, and its
   indexes.
+- The Alpine layer holds a package to the control identity its plan records
+  as soon as the control segment has arrived, before anything in the package is
+  parsed. The members of its signature and control segments, its `.PKGINFO`
+  among them, were parsed, and its file tree digested, before a package a
+  mirror substituted was refused.
 
 ### Added
 

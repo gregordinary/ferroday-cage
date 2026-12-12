@@ -297,8 +297,9 @@ pub(super) enum Anchor<'a> {
     /// What an index is held to. Nothing above an index vouches for it, so its
     /// signature is where trust in a repository begins.
     Signature(&'a KeySet),
-    /// A control identity the caller holds and compares for itself, recorded in
-    /// a verified index or in a plan.
+    /// A control identity the caller holds for the package, recorded in a
+    /// verified index or in a plan, which the metadata segment's compressed
+    /// bytes must hash to before anything in either segment is parsed.
     ///
     /// What a package is held to. That identity is a digest of the metadata
     /// segment's compressed bytes — the very bytes a signature over the segment
@@ -314,7 +315,7 @@ pub(super) enum Anchor<'a> {
     /// which `postmarketos-keys` ships as the trust anchor, while its packages
     /// are signed by a key per builder that no package publishes — so no key set
     /// a caller could assemble would admit them.
-    ControlIdentity,
+    ControlIdentity(&'a str),
 }
 
 /// Reads a container's signature segment and the metadata segment after it,
@@ -325,6 +326,15 @@ pub(super) enum Anchor<'a> {
 /// decompressed and compressed, and is the caller's because a package's control
 /// segment and an index's records differ by three orders of magnitude.
 ///
+/// Both segments are inflated within their bounds before anything vouches for
+/// them, since a gzip member's end is found only by decoding it. Nothing in
+/// them is parsed before the anchor holds where the anchor allows it: under
+/// [`Anchor::ControlIdentity`] the identity is compared over the metadata
+/// segment's compressed bytes first, and only then are the signature
+/// segment's members and the metadata segment's read. Under
+/// [`Anchor::Signature`] the signature segment is what verifies the other, so
+/// its members are read first.
+///
 /// The walk is left positioned after the metadata segment, so a package's caller
 /// goes on to its data segment and an index's caller checks that nothing
 /// follows.
@@ -332,38 +342,87 @@ pub(super) enum Anchor<'a> {
 /// # Errors
 ///
 /// Returns [`AlpineError::Container`] where the container is not two readable
-/// gzip segments of tar within the limit, and [`AlpineError::Signature`] where
-/// the first segment is not a signature member at all, or — under
-/// [`Anchor::Signature`] — does not verify over the second.
+/// gzip segments of tar within the limit; [`AlpineError::Digest`] where, under
+/// [`Anchor::ControlIdentity`], the metadata segment is not the one the
+/// identity names; and [`AlpineError::Signature`] where the first segment is
+/// not a signature member at all, or — under [`Anchor::Signature`] — does not
+/// verify over the second.
 pub(super) fn read_metadata<R: Read>(
     subject: &str,
     segments: &mut Segments<R>,
     anchor: Anchor<'_>,
     limit: u64,
 ) -> Result<Metadata, AlpineError> {
-    let unreadable = |what: &'static str| {
-        move |err: io::Error| {
-            AlpineError::unreadable(subject, format!("its {what} segment is unreadable"), err)
+    let signature_segment = read_signature_segment(subject, segments)?;
+    let signatures = |segment: &[u8]| Signatures::parse(subject, &members(subject, segment)?);
+    let (signed_by, plain, compressed) = match anchor {
+        // Over the compressed bytes, and over the segment that follows the
+        // signature rather than the one that carries it. Both are the mistake a
+        // reimplementation makes, and both are what the negative tests pin.
+        Anchor::Signature(keys) => {
+            let signatures = signatures(&signature_segment)?;
+            let (plain, compressed) = read_metadata_segment(subject, segments, limit)?;
+            let key = signatures.verify(subject, keys, &compressed)?.key();
+            (key.to_string(), plain, compressed)
+        }
+        // Nothing was verified, so there is no key that verified; the first
+        // member's is what the segment says about itself, read once the
+        // identity has fixed the bytes after it.
+        Anchor::ControlIdentity(expected) => {
+            let (plain, compressed) = read_metadata_segment(subject, segments, limit)?;
+            let actual = super::sign::control_identity(&compressed);
+            if actual != expected {
+                return Err(AlpineError::Digest {
+                    subject: subject.to_string(),
+                    expected: expected.to_string(),
+                    actual,
+                });
+            }
+            let key = signatures(&signature_segment)?.first_key().to_string();
+            (key, plain, compressed)
         }
     };
+    Ok(Metadata {
+        members: members(subject, &plain)?,
+        compressed,
+        signed_by,
+    })
+}
 
+/// Reads a container's first segment, its signature, decompressed, and
+/// nothing in it.
+///
+/// Bounded on both sides, which is what the ceiling says it is: the
+/// decompressed side because a gzip member is an untrusted repository's to
+/// inflate, and the compressed side because the only thing bounding it
+/// otherwise is whatever the caller wrapped the container in.
+fn read_signature_segment<R: Read>(
+    subject: &str,
+    segments: &mut Segments<R>,
+) -> Result<Vec<u8>, AlpineError> {
     let mut signature_segment = Vec::new();
-    // Both sides, which is what the ceiling says it is: the decompressed side
-    // because a gzip member is an untrusted repository's to inflate, and the
-    // compressed side because the only thing bounding it otherwise is whatever
-    // the caller wrapped the container in.
     let mut raw = io::sink();
     let read = segments
         .read_segment(
             &mut LimitedWriter::new(&mut signature_segment, MAX_SIGNATURE_SEGMENT),
             &mut LimitedWriter::new(&mut raw, MAX_SIGNATURE_SEGMENT),
         )
-        .map_err(unreadable("signature"))?;
+        .map_err(|err| {
+            AlpineError::unreadable(subject, "its signature segment is unreadable", err)
+        })?;
     if read.is_none() {
         return Err(AlpineError::container(subject, "it is empty"));
     }
-    let signatures = Signatures::parse(subject, &members(subject, &signature_segment)?)?;
+    Ok(signature_segment)
+}
 
+/// Reads a container's second segment, its metadata, as it decompresses and
+/// as it lies in the container, each within `limit`, and nothing in it.
+fn read_metadata_segment<R: Read>(
+    subject: &str,
+    segments: &mut Segments<R>,
+    limit: u64,
+) -> Result<(Vec<u8>, Vec<u8>), AlpineError> {
     let mut plain = Vec::new();
     let mut compressed = Vec::new();
     let read = segments
@@ -371,29 +430,28 @@ pub(super) fn read_metadata<R: Read>(
             &mut LimitedWriter::new(&mut plain, limit),
             &mut LimitedWriter::new(&mut compressed, limit),
         )
-        .map_err(unreadable("metadata"))?;
+        .map_err(|err| {
+            AlpineError::unreadable(subject, "its metadata segment is unreadable", err)
+        })?;
     if read.is_none() {
         return Err(AlpineError::container(
             subject,
             "it ends after its signature, with nothing signed",
         ));
     }
+    Ok((plain, compressed))
+}
 
-    // Over the compressed bytes, and over the segment that follows the
-    // signature rather than the one that carries it. Both are the mistake a
-    // reimplementation makes, and both are what the negative tests pin.
-    let signed_by = match anchor {
-        Anchor::Signature(keys) => signatures.verify(subject, keys, &compressed)?.key(),
-        // Nothing was verified, so there is no key that verified; the first
-        // member's is what the segment says about itself.
-        Anchor::ControlIdentity => signatures.first_key(),
-    };
-
-    Ok(Metadata {
-        members: members(subject, &plain)?,
-        compressed,
-        signed_by: signed_by.to_string(),
-    })
+/// The control identity of the package in `bytes`: what a verified index
+/// would record for it, for a test or a fuzz target that holds no index and
+/// reads a package as one that does would. `None` where the container has no
+/// metadata segment to identify.
+#[cfg(any(test, fuzzing))]
+pub(super) fn identity_of(bytes: &[u8], limit: u64) -> Option<String> {
+    let mut segments = Segments::new(bytes);
+    read_signature_segment("identified", &mut segments).ok()?;
+    let (_, compressed) = read_metadata_segment("identified", &mut segments, limit).ok()?;
+    Some(super::sign::control_identity(&compressed))
 }
 
 roster_enum! {
@@ -467,11 +525,11 @@ pub(super) struct Package {
 /// the data segment, and the refusal of anything after it.
 /// [`data_at`](Package::data_at) says where to begin laying it down.
 ///
-/// The container is read under [`Anchor::ControlIdentity`], so the caller must
-/// compare that identity against the one a verified index or a plan recorded for
-/// this package. Nothing here does it: this function is handed a file and told
-/// nothing about which package was asked for, and a package that authenticated
-/// itself would be exactly the mirror-substitution hole the identity closes.
+/// The container is read under [`Anchor::ControlIdentity`], held to
+/// `identity`, the one a verified index or a plan recorded for this package,
+/// before anything in its signature or control segment is parsed. A package
+/// that authenticated itself would be exactly the mirror-substitution hole the
+/// identity closes.
 ///
 /// `subject` names the package being read, for the errors. `limit` bounds the
 /// control segment on both sides, compressed and decompressed.
@@ -481,15 +539,17 @@ pub(super) struct Package {
 /// Returns [`AlpineError::Container`] where the container is not two readable
 /// gzip segments followed by a file tree, or where `.PKGINFO` is missing or
 /// unreadable; [`AlpineError::Signature`] where the first segment is not a
-/// signature member at all; and [`AlpineError::Digest`] where the file tree is
-/// not the one `.PKGINFO` names — which is also how a segment spliced onto the
-/// end is caught.
+/// signature member at all; and [`AlpineError::Digest`] where the control
+/// segment is not the one `identity` names, or the file tree is not the one
+/// `.PKGINFO` names — which is also how a segment spliced onto the end is
+/// caught.
 pub(super) fn read_package<R: Read>(
     subject: &str,
     segments: &mut Segments<R>,
+    identity: &str,
     limit: u64,
 ) -> Result<Package, AlpineError> {
-    let metadata = read_metadata(subject, segments, Anchor::ControlIdentity, limit)?;
+    let metadata = read_metadata(subject, segments, Anchor::ControlIdentity(identity), limit)?;
     let data_at = segments.offset();
 
     let info = super::pkginfo::PkgInfo::parse(
@@ -831,8 +891,7 @@ mod tests {
         assert!(matches!(err, AlpineError::Signature { .. }), "{reason}");
         assert!(reason.contains("RSA256"), "{reason}");
 
-        let mut segments = Segments::new(&container[..]);
-        read_package("future", &mut segments, 16 * 1024 * 1024)
+        package("future", &container)
             .expect("the control identity binds it, and no signature is read");
     }
 
@@ -940,9 +999,7 @@ mod tests {
             .collect();
 
         let container = [&base[0][..], &segment(&borrowed)[..], &base[2][..]].concat();
-        let mut segments = Segments::new(&container[..]);
-        let err = read_package("stripped", &mut segments, 16 * 1024 * 1024)
-            .expect_err("nothing binds the file tree");
+        let err = package("stripped", &container).expect_err("nothing binds the file tree");
         let reason = err.to_string();
         assert!(matches!(err, AlpineError::Container { .. }), "{reason}");
         assert!(reason.contains("datahash"), "{reason}");
@@ -1279,12 +1336,14 @@ mod tests {
         }
     }
 
-    /// A package read through the reader under test.
+    /// A package read through the reader under test, held to the identity of
+    /// the control segment it carries, as a verified index would record it.
     ///
     /// No key set, because the reader takes none: a package is authenticated by
     /// the control identity its caller holds for it.
     fn package(name: &str, bytes: &[u8]) -> Result<Package, AlpineError> {
-        read_package(name, &mut Segments::new(bytes), 16 * 1024 * 1024)
+        let identity = identity_of(bytes, 16 * 1024 * 1024).expect("the package has an identity");
+        read_package(name, &mut Segments::new(bytes), &identity, 16 * 1024 * 1024)
     }
 
     #[test]

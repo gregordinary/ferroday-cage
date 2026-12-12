@@ -635,11 +635,19 @@ pub(super) fn exercise_metadata(bytes: &[u8]) {
 
 /// Reads `bytes` as an `.apk`, its segments and its file tree, for a fuzz
 /// target: it may not panic.
+///
+/// The package is read as one a verified index identifies, by the identity of
+/// whatever control segment it holds, so the parsing behind the comparison is
+/// reached rather than refused at it.
 #[cfg(any(test, fuzzing))]
 pub(super) fn exercise_package(bytes: &[u8]) {
+    let Some(identity) = apk::identity_of(bytes, MAX_CONTROL_SEGMENT) else {
+        return;
+    };
     let _ = apk::read_package(
         "fuzzed",
         &mut apk::Segments::new(bytes),
+        &identity,
         MAX_CONTROL_SEGMENT,
     );
 }
