@@ -1230,6 +1230,57 @@ mod tests {
         walked
     }
 
+    /// Set in the rerun of the test below, which takes `SIGPIPE` at its
+    /// default action, as a caller may.
+    const SIGPIPE_DEFAULT: &str = "FERRODAY_CAGE_TEST_COPY_SIGPIPE_DEFAULT";
+
+    #[test]
+    fn a_copy_whose_child_has_gone_reports_it_rather_than_raising_sigpipe() {
+        // Rust ignores `SIGPIPE`, and a caller of the library need not, so the
+        // copy runs again in a process of its own at the signal's default
+        // action, where a write to a child that has gone would end it.
+        if std::env::var_os(SIGPIPE_DEFAULT).is_some() {
+            crate::mechanism::sys::set_disposition(
+                rustix::process::Signal::PIPE,
+                crate::mechanism::sys::Disposition::Default,
+            )
+            .expect("SIGPIPE takes its default action");
+            let scratch = Scratch::for_test("copyin", "sigpipe");
+            let (source, dest) = (scratch.join("source"), scratch.join("dest"));
+            std::fs::create_dir_all(dest.join("a")).unwrap();
+            std::fs::write(dest.join("a/kept"), b"kept").unwrap();
+            // A file where the destination holds a directory with something in
+            // it, which the child refuses as it reads the file's header, and
+            // more data behind the header than anything between the two holds,
+            // which is written after the child has gone.
+            std::fs::create_dir(&source).unwrap();
+            std::fs::write(source.join("a"), vec![0x5a; 8 << 20]).unwrap();
+            match CopyIn::new(&source, &dest).run() {
+                Err(ProvisionError::Io { path, .. }) => assert_eq!(path, dest.join("a")),
+                other => panic!("expected the child's refusal of a, got {other:?}"),
+            }
+            return;
+        }
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        let mut rerun = ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+            a_copy_whose_child_has_gone_reports_it_rather_than_raising_sigpipe
+        ));
+        rerun.env(SIGPIPE_DEFAULT, "1");
+        let output = ferroday_cage_testkit::process::run_bounded(
+            &mut rerun,
+            std::time::Duration::from_secs(60),
+        );
+        assert!(
+            output.status.success(),
+            "the rerun failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
     #[test]
     fn a_destination_the_source_holds_is_refused_before_anything_is_copied() {
         // A copy into a directory of the tree it copies would descend into what

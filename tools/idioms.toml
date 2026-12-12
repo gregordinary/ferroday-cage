@@ -529,11 +529,6 @@ as the anomaly it is. Its byte-level readers and writers serve any descriptor, \
 not only the framed protocol between a helper child and its caller."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/mechanism/postfork/frame.rs"
-count = 1
-why = "The answer."
-
-[[idiom.site]]
 path = "crates/ferroday-cage/src/relay.rs"
 count = 1
 why = """\

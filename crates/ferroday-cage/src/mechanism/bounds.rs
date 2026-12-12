@@ -2,7 +2,7 @@
 //!
 //! The copy-in and export protocols each have a producer and a consumer that
 //! agree on how deep a tree may be, how long a name may be, and how large the
-//! buffers on either side of the pipe are. Producer and consumer live in
+//! buffers on either side of the stream between them are. Producer and consumer live in
 //! different modules — one post-fork, one on the host — so a value declared
 //! twice is a value that can drift, and a drift is silent: a host that walks
 //! deeper than the child accepts sends a frame the child refuses mid-tree.
@@ -24,7 +24,7 @@ pub(crate) const MAX_DEPTH: usize = 128;
 /// so a name that cannot be recreated faithfully is never recreated wrongly.
 pub(crate) const NAME_MAX: usize = 255;
 
-/// The file-data streaming buffer, on both sides of the pipe.
+/// The file-data streaming buffer, on both sides of the stream.
 pub(crate) const DATA_BUF: usize = 65536;
 
 /// The symbolic-link target and hardlink anchor buffer; either is at most

@@ -25,7 +25,7 @@
 //!
 //! # Frame protocol
 //!
-//! The parent writes little-endian frames to a stream pipe, each led by a
+//! The parent writes little-endian frames to a stream socket, each led by a
 //! one-byte tag. Every frame names its own entry as a single path component,
 //! never a path, which is most of the containment argument: the child creates
 //! each entry with an `*at` call relative to the directory it currently holds
@@ -371,8 +371,16 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
         entry: Vec::new(),
     };
 
-    let (stream_read, stream_write) =
-        rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(spawn_failure)?;
+    // A stream socket rather than a pipe: the caller writes it, and a write to
+    // a pipe whose reader has died raises `SIGPIPE`, which a caller may take at
+    // its default action. `frame::write_full` sends on a socket without it.
+    let (stream_read, stream_write) = rustix::net::socketpair(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(spawn_failure)?;
     // One seqpacket pair carries the control conversation: ready out and go back
     // for a delegated map, then the outcome record either way. Unlike the
     // export's gate this is always created, since the outcome has nowhere else

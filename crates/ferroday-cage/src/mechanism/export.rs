@@ -52,7 +52,7 @@
 //!
 //! # Replies
 //!
-//! The parent answers some frames on a second pipe, one byte each:
+//! The parent answers some frames on a stream socket, one byte each:
 //! [`REPLY_SEND`] or [`REPLY_SKIP`]. A file's data, and a directory's
 //! contents, cross the stream only where the parent writes them into the
 //! archive. A filtered export is asked of every directory and every file, and
@@ -219,8 +219,15 @@ pub(crate) fn start_export(
 ) -> Result<ExportChild, StartError> {
     let (stream_read, stream_write) =
         rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(StartError::Spawn)?;
-    let (replies_read, replies_write) =
-        rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).map_err(StartError::Spawn)?;
+    // A stream socket rather than a pipe, as the copy-in's frame stream is: the
+    // caller writes it, and the child it writes to can die before it reads.
+    let (replies_read, replies_write) = rustix::net::socketpair(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::CLOEXEC,
+        None,
+    )
+    .map_err(StartError::Spawn)?;
 
     // The arenas the child sorts each directory's names in, allocated here
     // because the child cannot allocate. Zeroed, so the pages are the kernel's

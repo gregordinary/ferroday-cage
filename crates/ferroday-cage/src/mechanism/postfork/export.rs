@@ -30,7 +30,8 @@ pub(crate) fn asks_for_file(filtered: bool, nlink: u64) -> bool {
     filtered || nlink > 1
 }
 
-/// The child's ends of its two pipes, and whether the export is filtered.
+/// The child's ends of its frame pipe and its replies socket, and whether the
+/// export is filtered.
 pub(in crate::mechanism) struct Ends<'a> {
     pub(in crate::mechanism) stream: BorrowedFd<'a>,
     pub(in crate::mechanism) replies: BorrowedFd<'a>,

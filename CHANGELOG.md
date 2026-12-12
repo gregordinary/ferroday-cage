@@ -1828,6 +1828,14 @@ consumer upgrading can skip it.
   export's refusal of an archive inside its tree and a layered build's of an
   upper that is not apart from its base, which now recognise a directory a bind
   mount presents at another path.
+- `CopyIn`, an export that filters or meets a hard link, and the owners a
+  Debian or Alpine layer gives what it laid down, raise no `SIGPIPE` where the
+  child process they write to has exited part-way: on an entry it refused, a
+  full disk or a refused owner. A caller that takes the signal at its default
+  action, as a C program does, was killed, where one that ignores it, as a Rust
+  program does, got the child's own report. What the caller writes to the
+  child goes over a stream socket, sent with `MSG_NOSIGNAL`, and the child's
+  report is what a caller of either kind gets.
 
 ### Internal
 

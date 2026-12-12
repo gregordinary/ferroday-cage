@@ -50,14 +50,31 @@ use crate::mechanism::bounds::DATA_BUF;
 
 /// Writes `data` in full, looping over short writes and retrying `EINTR`.
 ///
+/// A socket is written with `send` and `MSG_NOSIGNAL`, so a peer that has gone
+/// is `EPIPE` and never `SIGPIPE`: a process the library writes in may take
+/// that signal at its default action, which ends the process, and a child the
+/// caller streams frames to can die mid-stream. Every stream the caller writes
+/// a child's frames on is a socket for that reason. Anything else, which `send`
+/// answers with `ENOTSOCK`, is written with `write`.
+///
 /// A write that reports zero bytes on a descriptor that is neither full nor
 /// closed is an anomaly with no progress to make, so it is reported as `EIO`
 /// rather than looped on forever, and so is one that reports more bytes than
 /// it was given.
 pub(crate) fn write_full(fd: BorrowedFd<'_>, data: &[u8]) -> Result<(), Errno> {
     let mut rest = data;
+    let mut socket = true;
     while !rest.is_empty() {
-        match rustix::io::write(fd, rest) {
+        let written = if socket {
+            rustix::net::send(fd, rest, SendFlags::NOSIGNAL)
+        } else {
+            rustix::io::write(fd, rest)
+        };
+        if written == Err(Errno::NOTSOCK) {
+            socket = false;
+            continue;
+        }
+        match written {
             Ok(0) => return Err(Errno::IO),
             Ok(n) => rest = rest.get(n..).ok_or(Errno::IO)?,
             Err(Errno::INTR) => continue,
