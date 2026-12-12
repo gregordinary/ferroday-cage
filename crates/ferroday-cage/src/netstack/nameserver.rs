@@ -766,6 +766,15 @@ impl Nameserver {
                 continue;
             };
             let read = dns::read_answer(&query, &answer);
+            // An answer that passes through more than was read may pass
+            // through a name a deny rule matches, which no rule was shown. It
+            // is no answer to give under one, and the guest is told the
+            // resolution failed, as it is where the upstream gave none.
+            if read.cut_short && policy.denies_names() {
+                let failure = dns::failure(&query, Rcode::ServerFailure);
+                self.deliver(origin, failure);
+                continue;
+            }
             let message = match policy.decide_aliases(&read.aliases) {
                 Err((refusal, alias)) => {
                     let reason = format!("{refusal}, by way of its alias {alias}");
@@ -1679,6 +1688,18 @@ mod tests {
         stream: bool,
         addressed: bool,
     ) -> (Vec<u8>, Vec<NetStackReport>, Vec<String>, Vec<String>) {
+        answered(deny, stream, aliased_answer(9, addressed))
+    }
+
+    /// What became of `answer`, an upstream's to `query_under(9)` asked on
+    /// `stream` or not, under deny rules of `deny`: the message the guest
+    /// gets, the reports, and the names and the aliases pinned at
+    /// 198.51.100.7.
+    fn answered(
+        deny: &str,
+        stream: bool,
+        answer: Vec<u8>,
+    ) -> (Vec<u8>, Vec<NetStackReport>, Vec<String>, Vec<String>) {
         let policy = Policy {
             deny: vec![deny.parse().unwrap()],
             ..Policy::default()
@@ -1719,7 +1740,6 @@ mod tests {
             ready: true,
             done: false,
         });
-        let answer = aliased_answer(9, addressed);
         let framed = match stream {
             true => [&(answer.len() as u16).to_be_bytes()[..], &answer].concat(),
             false => answer,
@@ -1766,6 +1786,33 @@ mod tests {
                 );
                 assert!(names.is_empty() && aliases.is_empty(), "nothing is pinned");
             }
+        }
+    }
+
+    #[test]
+    fn an_answer_cut_short_is_no_answer_under_a_deny_name_rule() {
+        // The answer states one record more than it holds, so what that
+        // record says, an alias a rule matches perhaps, was never read.
+        let cut_short = || {
+            let mut answer = aliased_answer(9, true);
+            answer[7] += 1;
+            answer
+        };
+        for stream in [false, true] {
+            let (message, reports, names, aliases) =
+                answered("*.blocked.example", stream, cut_short());
+            assert_eq!(message[..2], [0, 9], "under the query's id");
+            assert_eq!(message[3] & 0x0f, Rcode::ServerFailure as u8);
+            assert_eq!(message[6..8], [0, 0], "no records");
+            assert!(reports.is_empty(), "{reports:?}");
+            assert!(names.is_empty() && aliases.is_empty(), "nothing is pinned");
+
+            // No rule has a name to hold an alias to, so the answer is the
+            // guest's as the upstream gave it.
+            let (message, _, names, _) = answered("192.0.2.0/24", stream, cut_short());
+            assert_eq!(message[3] & 0x0f, Rcode::NoError as u8);
+            assert_eq!(message, cut_short());
+            assert_eq!(names, ["example.com"]);
         }
     }
 

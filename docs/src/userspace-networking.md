@@ -420,6 +420,9 @@ the guest asks for:
   addresses or without, so a name's IPv4 and IPv6 lookups are refused alike.
 - A deny name rule with ports leaves the answer, and refuses the flows on those
   ports to its addresses.
+- An answer the stack cannot read whole, one whose aliases run past sixteen or
+  that holds a record that does not read, may pass through a name no rule was
+  shown. Under a deny name rule its question is answered SERVFAIL.
 
 No allow rule is asked of an alias. A name's aliases are its zone's to choose,
 and an allow rule's grant is of the names the guest asks for.

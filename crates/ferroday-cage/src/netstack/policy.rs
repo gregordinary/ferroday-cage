@@ -69,6 +69,12 @@ impl Policy {
             .any(DestinationRule::is_name)
     }
 
+    /// Whether any deny rule is a name rule, so an alias an answer passes
+    /// through has one to be held to.
+    pub(super) fn denies_names(&self) -> bool {
+        self.deny.iter().any(DestinationRule::is_name)
+    }
+
     /// What the rules decide of a question for `name`, a name's text as the
     /// stack's nameserver writes it, and which rule decided it.
     ///

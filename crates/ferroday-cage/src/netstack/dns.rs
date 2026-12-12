@@ -469,6 +469,10 @@ pub(super) struct Answer {
     /// The addresses it gives the name asked about, through its aliases or
     /// without one.
     pub(super) addresses: Vec<IpAddr>,
+    /// Whether the answer passes through more than was read: its chain goes on
+    /// past [`MAX_ALIASES`], or a record of its answer section did not read,
+    /// so what the records behind it say is not known.
+    pub(super) cut_short: bool,
 }
 
 /// What `answer` gives for the name `query` asks about: the aliases its answer
@@ -485,7 +489,9 @@ pub(super) struct Answer {
 /// state no error and repeat the query's question, its name in any case;
 /// anything else gives nothing. A record that does not read ends the answer
 /// section, and the records before it stand, since they reach the guest as they
-/// are.
+/// are. Such an answer, and one whose chain goes on past [`MAX_ALIASES`], is
+/// [cut short](Answer::cut_short): it may pass through a name that was not
+/// read, which is the caller's to refuse where a rule could match one.
 ///
 /// That `answer` is a response, and to this query, is [`answers`]'s to settle.
 pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
@@ -505,8 +511,10 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
     let mut aliases = Vec::new();
     let mut addresses = Vec::new();
     let mut at = question + 4;
+    let mut cut_short = false;
     for _ in 0..u16::from_be_bytes([header[6], header[7]]) {
         let Some(record) = read_record(answer, at) else {
+            cut_short = true;
             break;
         };
         at = record.end;
@@ -540,14 +548,20 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
         }
     }
     let mut chain = vec![asked];
-    while chain.len() <= MAX_ALIASES {
+    loop {
         let last = &chain[chain.len() - 1];
         match aliases.iter().find(|(owner, _)| owner == last) {
+            // The chain holds the name asked about and its aliases.
+            Some((_, target)) if !chain.contains(target) && chain.len() > MAX_ALIASES => {
+                cut_short = true;
+                break;
+            }
             Some((_, target)) if !chain.contains(target) => chain.push(target.clone()),
             _ => break,
         }
     }
     Answer {
+        cut_short,
         addresses: addresses
             .into_iter()
             .filter(|(owner, _)| chain.contains(owner))
@@ -1369,6 +1383,42 @@ mod tests {
         assert!(aliases(&asked, &answer_with(&asked, 0, &other)).is_empty());
         let missing = [cname("www.example.com", "edge.example")];
         assert!(aliases(&asked, &answer_with(&asked, 3, &missing)).is_empty());
+    }
+
+    #[test]
+    fn an_answer_that_passes_through_more_than_was_read_is_cut_short() {
+        let asked = query("www.example.com");
+        let read = |answer: &[u8]| read_answer(&read_query(&asked).unwrap(), answer);
+        // A chain of exactly the bound is read whole, and one alias more is
+        // not: the last name is one no rule was shown.
+        let name = |at: usize| match at {
+            0 => "www.example.com".to_string(),
+            at => format!("a{at}.example"),
+        };
+        let chain = |length: usize| -> Vec<_> {
+            (0..length)
+                .map(|at| cname(&name(at), &name(at + 1)))
+                .collect()
+        };
+        let whole = read(&answer_with(&asked, 0, &chain(MAX_ALIASES)));
+        assert_eq!(whole.aliases.len(), MAX_ALIASES);
+        assert!(!whole.cut_short);
+        let longer = read(&answer_with(&asked, 0, &chain(MAX_ALIASES + 1)));
+        assert_eq!(longer.aliases.len(), MAX_ALIASES);
+        assert!(longer.cut_short);
+        // A chain that comes back to a name on it ends there, read whole.
+        let looped = [
+            cname("www.example.com", "a1.example"),
+            cname("a1.example", "www.example.com"),
+        ];
+        assert!(!read(&answer_with(&asked, 0, &looped)).cut_short);
+        // A record that does not read hides what the records behind it say.
+        let mut answer = answer_with(&asked, 0, &[cname("www.example.com", "a1.example")]);
+        answer[7] = 2;
+        answer.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192]);
+        let unread = read(&answer);
+        assert_eq!(unread.aliases.len(), 1);
+        assert!(unread.cut_short);
     }
 
     #[test]
