@@ -397,6 +397,11 @@ symlink at the destination is replaced rather than followed. The new file's
 permissions are `0o644`, which the process umask can only narrow, so no user but
 its owner can write it.
 
+The walk enters at most 128 levels of directory, the root among them. A tree
+that nests deeper fails the export with `ProvisionError::Io`, naming the first
+directory past the bound, with `ELOOP` as its cause. A real root nests a dozen
+levels, and the bound keeps the export process on a stack of known size.
+
 A destination *inside* the tree being exported is refused with
 `ProvisionError::ExportDestInside`. The walk would reach the file it is being
 written to. What landed in the archive would then depend on how far the encoder

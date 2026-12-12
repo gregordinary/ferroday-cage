@@ -81,6 +81,12 @@ use frames::{Meta, read_array, read_error, read_meta, read_symlink};
 /// tree that needs more fails the export rather than being written out of
 /// order.
 ///
+/// The walk enters at most 128 levels of directory, the root among them. A
+/// tree that nests deeper fails the export with [`ProvisionError::Io`], naming
+/// the first directory past the bound, with `ELOOP` as its cause. A real root
+/// nests a dozen levels; the bound is what keeps the export process, which
+/// walks with no allocator, on a stack of known size.
+///
 /// A file that grows or shrinks while it is read fails the export with
 /// [`ProvisionError::SourceChanged`], naming the file: the archive would
 /// otherwise carry it cut or zero-padded. A name that stops holding the file
