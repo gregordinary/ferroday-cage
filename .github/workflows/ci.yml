@@ -137,9 +137,16 @@ jobs:
         uses: ./.github/actions/skipped-tests
       - name: Test (serde without hardening)
         # A profile format built without the hardening layer must refuse a
-        # profile that configures hardening; only this feature combination
-        # compiles that path, and the library's unit tests are what test it.
-        run: cargo test -p ferroday-cage --features serde --lib
+        # profile that configures hardening, and only this feature combination
+        # compiles that path. It is also the one run of a library built without
+        # the other features. A launch differs there, and installs the network
+        # and mount filters there too, so the suites that need no feature run
+        # against it, with the examples' tests and the doc examples, whose
+        # reduced-feature stubs nothing else compiles.
+        run: cargo test -p ferroday-cage --features serde
+        env:
+          FERRODAY_CAGE_REQUIRE_USERNS: '1'
+          FERRODAY_CAGE_REQUIRE_SECCOMP: '1'
       - name: Documentation (warning-clean)
         run: cargo doc --workspace --all-features --no-deps
         env:
