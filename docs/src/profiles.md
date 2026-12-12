@@ -493,7 +493,9 @@ serde format:
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 let text = std::fs::read_to_string("untrusted.toml")?;
 let restricted: ferroday_cage::RestrictedProfile = toml::from_str(&text)?;
-let builder = restricted.into_builder();      // extend with the consumer's own trusted calls
+let builder = restricted
+    .into_builder()                           // extend with the consumer's own trusted calls
+    .rootfs("/srv/sandboxes/job-17");         // the root is the consumer's to give
 # let _ = builder;
 # Ok(())
 # }
@@ -508,10 +510,10 @@ outlives its caller is the caller's to decide. [`RestrictedProfile`] lists each,
 with the key that spells it and the reason it is refused. Turning a managed
 mount off is among them: on the host's own root, which a consumer can choose
 after loading, the managed `/proc`, `/dev` and `/tmp` are what keep the host's
-out of view. Everything
-else is admitted, so a restricted profile still names its root filesystem,
-command, environment, hidden paths, limits, identity, and the hardening that
-only removes.
+out of view. A `rootfs` is among them too: the root is the consumer's to give
+after loading, and a profile can ask only for an empty one. Everything else is
+admitted, so a restricted profile still names its command, environment, hidden
+paths, limits, identity, and the hardening that only removes.
 
 Deserializing a `RestrictedProfile` reports a refusal through the format's own
 error, as text. A consumer that matches on the refusal deserializes a
@@ -519,12 +521,12 @@ error, as text. A consumer that matches on the refusal deserializes a
 conversion applies the same policy and returns
 `ConfigError::ProfileOperationForbidden`, naming the operation.
 
-The policy bounds what the profile may map in, not the host authority the
-command wields, which remains the calling user's. The rootfs the profile names
-is presented read-write, so it still grants access to that host subtree. A
-consumer that does not trust the profile to choose its own rootfs overrides it
-after loading, with `into_builder().rootfs(path)` naming a directory the
-consumer controls.
+The policy bounds what the profile maps in, not the host authority the command
+wields, which remains the calling user's. The root filesystem the consumer
+gives is presented read-write, and the launch leaves the mount points of its
+managed mounts in it. The consumer therefore gives a directory it means the
+command to have. `build` refuses the host's own root, by its path and as the
+directory it is, a bind mount of `/` at another path included.
 
 A range `identity-map` and a `run-as` identity pass the filter too. The bundled
 delegates hold the outside ids a map names to the caller's own authority: its
@@ -602,8 +604,9 @@ a profile you trust. `--restricted-profile FILE` loads under the restricted
 policy instead, refusing what [Untrusted profiles](#untrusted-profiles)
 describes for a profile from an untrusted source. It refuses a `[netstack]`
 table too, whose settings reach the host's loopback and listen on its
-addresses. The root filesystem it names still grants access to that host
-subtree, so pass one you control.
+addresses. Such a profile names no root but an empty one, so the command line
+gives the sandbox's root: `--rootfs`, `--empty-rootfs`, `--host-rootfs`, or
+`--overlay-lower`.
 
 A profile is plain data: loading one performs no filesystem access and
 grants nothing by itself. Validation happens at `build`, launch behavior is

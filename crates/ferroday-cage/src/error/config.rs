@@ -54,7 +54,8 @@ pub enum ConfigError {
         /// The error encountered while resolving or opening it.
         source: io::Error,
     },
-    /// The rootfs resolves to the host root directory.
+    /// The rootfs is the host's root directory: it resolves to `/`, or it is
+    /// that directory under another path, as a bind mount of `/` is.
     RootfsIsHostRoot,
     /// No command was provided, or the path given names nothing.
     ///
@@ -788,8 +789,8 @@ rendered as text.
 
 impl fmt::Display for ConfigError {
     // Every path and value named here is configuration, and configuration can
-    // come from a profile nothing vouches for: a `RestrictedProfile`'s rootfs,
-    // command, working directory, and hidden paths, or whatever a consumer
+    // come from a profile nothing vouches for: a `RestrictedProfile`'s command,
+    // working directory, and hidden paths, or whatever a consumer
     // composes one with. Each is named with `{:?}`, as the `failure` module
     // states, so a control character in one reaches a terminal as an escape.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

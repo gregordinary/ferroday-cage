@@ -144,6 +144,17 @@ consumer upgrading can skip it.
   The host's own root also hides the host's `/proc`, `/dev` or `/tmp` wherever
   the managed profile mounts none of its own there, and `reveal` takes such a
   hide back.
+- **Breaking.** `RestrictedProfile` refuses `rootfs`, and the consumer gives the
+  root after loading; `empty-rootfs` is admitted. A rootfs is bound read-write
+  and the launch makes its mount points in it, so a profile naming a host
+  directory reached and wrote that subtree unless the consumer remembered to
+  override it. `fcage --restricted-profile` takes the root from the command
+  line, `--rootfs`, `--empty-rootfs`, `--host-rootfs` or `--overlay-lower`, and
+  refuses a launch that gives none where the profile asks for no empty root.
+- `CageBuilder::build` refuses a rootfs that is the host's root under another
+  path, such as a bind mount of `/`, with `ConfigError::RootfsIsHostRoot`, by
+  comparing the directory with `/`. It refused only a path that resolves to
+  `/`.
 - **Breaking.** `RestrictedProfile` refuses `stop-with-caller`, either way: how
   long the sandbox outlives its caller is the caller's to decide. A restricted
   profile's `stop-with-caller = false` untied a started sandbox, which ran on

@@ -327,6 +327,20 @@ impl Launch<CageBuilder> {
         )
         .map_err(|message| usage_error(format_args!("{message}")))?;
 
+        // A restricted profile names no root but an empty one, which the
+        // restricted policy admits: a directory of the host's is the caller's
+        // to give, on the command line.
+        let rooted_by_flags = options.rootfs.is_some()
+            || options.empty_rootfs
+            || options.host_rootfs
+            || !options.overlay_lowers.is_empty();
+        if options.profile_restricted && !rooted_by_flags && !builder.get_empty_rootfs() {
+            return Err(usage_error(format_args!(
+                "--restricted-profile takes the sandbox's root from the command line, since a \
+                 restricted profile names none: give --rootfs, --empty-rootfs, --host-rootfs or \
+                 --overlay-lower"
+            )));
+        }
         if let Some(rootfs) = options.rootfs {
             builder = builder.rootfs(rootfs);
         }
@@ -686,17 +700,22 @@ mod tests {
         let untied = dir.join("untied.toml");
         std::fs::write(
             &untied,
-            "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\nstop-with-caller = false\n",
+            "command = \"/bin/true\"\nstop-with-caller = false\n",
         )
         .expect("the profile is written");
         let untied = untied.to_str().expect("a UTF-8 scratch path");
-        assert!(Launch::prepare(*run_options(&["--restricted-profile", untied])).is_err());
+        let Err(Fault {
+            message: refusal, ..
+        }) = load_profile(Path::new(untied), true)
+        else {
+            panic!("a restricted profile stated the tie");
+        };
+        assert!(refusal.contains("stop-with-caller"), "{refusal}");
         let silent = dir.join("silent.toml");
-        std::fs::write(&silent, "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\n")
-            .expect("the profile is written");
+        std::fs::write(&silent, "command = \"/bin/true\"\n").expect("the profile is written");
         let silent = silent.to_str().expect("a UTF-8 scratch path");
         let tie = |args: &[&str]| {
-            Launch::prepare(*run_options(args))
+            Launch::prepare(*run_options(&[args, &["--rootfs", "/tmp"]].concat()))
                 .unwrap_or_else(|_| panic!("{args:?} composes"))
                 .builder
                 .get_stop_with_caller()
@@ -722,15 +741,41 @@ mod tests {
         for table in [
             "[hardening]\nkeep-caps = [\"dac-override\"]\n",
             "[netstack]\nallow = [\"example.com:443\"]\n",
+            "rootfs = \"/tmp\"\n",
         ] {
-            std::fs::write(
-                &profile,
-                format!("rootfs = \"/tmp\"\ncommand = \"/bin/true\"\n{table}"),
-            )
-            .expect("the profile is written");
-            assert!(!prepared(&["--restricted-profile", path]), "{table}");
-            assert!(prepared(&["--profile", path]), "{table}");
+            std::fs::write(&profile, format!("command = \"/bin/true\"\n{table}"))
+                .expect("the profile is written");
+            assert!(
+                !prepared(&["--restricted-profile", path, "--rootfs", "/tmp"]),
+                "{table}"
+            );
+            assert!(
+                prepared(&["--profile", path, "--rootfs", "/tmp"]),
+                "{table}"
+            );
         }
+    }
+
+    #[test]
+    fn a_restricted_profile_takes_its_root_from_the_command_line() {
+        // A restricted profile names no root of the host's, so a launch of one
+        // is given its root by the caller, or by the profile's empty root.
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-restricted-root");
+        let profile = dir.join("profile.toml");
+        let path = profile.to_str().expect("a UTF-8 scratch path");
+        let prepared = |args: &[&str]| Launch::prepare(*run_options(args)).is_ok();
+        std::fs::write(&profile, "command = \"/bin/true\"\n").expect("the profile is written");
+        assert!(!prepared(&["--restricted-profile", path]));
+        assert!(prepared(&[
+            "--restricted-profile",
+            path,
+            "--rootfs",
+            "/tmp"
+        ]));
+        assert!(prepared(&["--restricted-profile", path, "--empty-rootfs"]));
+        std::fs::write(&profile, "command = \"/bin/true\"\nempty-rootfs = true\n")
+            .expect("the profile is written");
+        assert!(prepared(&["--restricted-profile", path]));
     }
 
     #[test]

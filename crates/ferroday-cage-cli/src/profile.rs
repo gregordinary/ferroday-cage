@@ -245,8 +245,7 @@ mod tests {
                 "[netstack] table is refused",
             ),
         ] {
-            std::fs::write(&profile, format!("rootfs = \"/tmp\"\n{table}"))
-                .expect("the profile is written");
+            std::fs::write(&profile, table).expect("the profile is written");
             let Err(Fault { message: error, .. }) = load_profile(&profile, true) else {
                 panic!("--restricted-profile accepted {table}");
             };

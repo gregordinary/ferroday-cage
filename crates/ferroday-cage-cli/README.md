@@ -193,7 +193,9 @@ passes one through a descriptor, as `--profile /dev/fd/3`.
 
 `--restricted-profile` is the path for a profile from a source you do not control. It
 refuses the keys that map host resources in, write to the host, or share a host namespace,
-and the hardening keys the flags add to rather than replace. The guide's [untrusted
+and the hardening keys the flags add to rather than replace. Such a profile names no root
+but an empty one, so the command line gives the sandbox's root, with `--rootfs` or one of
+its alternatives. The guide's [untrusted
 profiles](https://gregordinary.github.io/ferroday-cage/profiles.html#untrusted-profiles)
 section links the list. Flags given alongside a profile override it, and each default-on
 toggle has a counterpart in both directions.

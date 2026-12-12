@@ -65,6 +65,13 @@ The library's job is to build the boundary it says it builds. In scope:
   through the trusted path is code-equivalent configuration and can bind any
   host path. Loading an untrusted profile through that path is the caller's
   bug, and `RestrictedProfile` is the path for one.
+- **A restricted profile's command using the caller's authority.**
+  `RestrictedProfile` bounds what a profile maps into the sandbox, not the
+  authority the command holds there, which is the calling user's. The command
+  can write the root the caller gives. A custom identity delegate must hold a
+  profile's identity map to the caller's own authority, as the bundled
+  delegates do. A command that reaches what its caller gave it is not a
+  vulnerability.
 - **Host misconfiguration.** A kernel without Landlock, without seccomp, or
   with unprivileged user namespaces disabled is reported as such rather than
   silently degraded. That reporting is the correct behavior.

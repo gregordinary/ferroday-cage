@@ -526,3 +526,42 @@ fn a_document_without_end_is_refused_by_its_path_and_the_bound() {
         );
     }
 }
+
+/// A root that is the host's own under another path, a bind mount of `/`, is
+/// refused as the host's root is, by the directory it is rather than its path.
+/// The bind is made in a user and mount namespace of the test's own, which
+/// `unshare` gives it.
+#[test]
+fn a_bind_of_the_host_root_is_refused_as_the_host_root() {
+    if !common::require::userns() {
+        return;
+    }
+    let unshare = "/usr/bin/unshare";
+    if !common::require::USERNS.holds(
+        std::path::Path::new(unshare).exists(),
+        format_args!("no {unshare} on this host"),
+    ) {
+        return;
+    }
+    let dir = common::scratch_dir("fcage-host-root-alias");
+    let alias = dir.join("alias");
+    std::fs::create_dir(&alias).expect("the mount point is made");
+    let output = common::run_bounded(
+        Command::new(unshare)
+            .args(["--user", "--map-root-user", "--mount", "sh", "-c"])
+            .arg("mount --rbind / \"$1\" && exec \"$2\" --rootfs \"$1\" -- /bin/true")
+            .arg("sh")
+            .arg(&alias)
+            .arg(FCAGE)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(
+        stderr.contains("the host root directory cannot be the rootfs"),
+        "{stderr}"
+    );
+}

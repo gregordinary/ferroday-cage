@@ -1429,8 +1429,9 @@ pub(super) const FLAGS: &[Flag] = &[
             "namespace are refused, and so is the hardening the",
             "flags would add to; the library's RestrictedProfile",
             "lists each. A [netstack] table is refused as well.",
-            "The rootfs it names still grants access to that host",
-            "subtree, so pass a rootfs you control",
+            "It names no root but an empty one: give the sandbox's",
+            "root with --rootfs, --empty-rootfs, --host-rootfs or",
+            "--overlay-lower",
         ],
         take: Take::One(|options, _flag, value| {
             let path = PathBuf::from(value);

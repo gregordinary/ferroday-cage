@@ -695,6 +695,12 @@ fn validate_hostname(name: &OsStr) -> Result<CString, Error> {
 /// and proves it can be opened as one, so a missing or unusable rootfs is a
 /// typed configuration error at build rather than a launch failure.
 ///
+/// The host's root is refused by its path and as the directory it is: a bind
+/// mount of `/` at another path resolves to that path, and is `/`'s own inode
+/// on `/`'s own device. A host's root reached as some other filesystem, as a
+/// container may show its host's at a path of its own, is a directory like any
+/// other here.
+///
 /// The launch resolves the canonical path again inside the new mount
 /// namespace, where a descriptor opened here could not anchor the mounts.
 fn canonical_rootfs(rootfs: &Path) -> Result<PathBuf, Error> {
@@ -706,12 +712,17 @@ fn canonical_rootfs(rootfs: &Path) -> Result<PathBuf, Error> {
     if canonical.parent().is_none() {
         return Err(ConfigError::RootfsIsHostRoot.into());
     }
-    rustix::fs::open(
+    let held = rustix::fs::open(
         &canonical,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
     .map_err(|errno| unusable(errno.into()))?;
+    let held = rustix::fs::fstat(&held).map_err(|errno| unusable(errno.into()))?;
+    let root = rustix::fs::stat("/").map_err(|errno| unusable(errno.into()))?;
+    if (held.st_dev, held.st_ino) == (root.st_dev, root.st_ino) {
+        return Err(ConfigError::RootfsIsHostRoot.into());
+    }
     Ok(canonical)
 }
 

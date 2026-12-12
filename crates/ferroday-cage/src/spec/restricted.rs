@@ -17,10 +17,9 @@ use crate::error::ConfigError;
 /// namespace, and overmount the sandbox's managed mounts. When the profile
 /// comes from an untrusted source — a repository, a download, a multi-tenant
 /// store — deserialize it into a `RestrictedProfile` instead, in the same
-/// serde format:
+/// serde format, and give the sandbox its root with the consumer's own call:
 ///
 /// ```toml
-/// rootfs = "/srv/rootfs/alpine"
 /// command = "/usr/bin/make"
 /// workdir = "/build"
 ///
@@ -37,6 +36,13 @@ use crate::error::ConfigError;
 /// The operations that map host resources into the sandbox, write to the host
 /// outside it, or share a host namespace:
 ///
+/// - a root filesystem (`rootfs`). A rootfs is bound onto itself read-write and
+///   pivoted to `/`, and the launch makes the mount points of the managed
+///   `/proc`, `/dev` and `/tmp` in it, which stay on the host, so a profile
+///   naming a host directory would reach and write that subtree. The root is
+///   the consumer's to give after loading, with
+///   [`rootfs`](CageBuilder::rootfs) naming a directory it controls, and an
+///   empty root (`empty-rootfs`) is admitted.
 /// - a bind mount, and a raw mount (`kind = "bind"`, `kind = "raw"`). Each maps
 ///   a host resource in: a host path, or whatever a raw mount's source, type,
 ///   and data reach.
@@ -98,28 +104,27 @@ use crate::error::ConfigError;
 ///   it by default, should the consumer root the sandbox there.
 ///
 /// Everything else is admitted, so a restricted profile still shapes the
-/// sandbox: the rootfs (never the host root, which [`CageBuilder::build`]
-/// rejects for every profile), an empty root, a hidden path or one made
-/// read-only, the command, its arguments, environment, and working directory,
-/// path lookup, the hostname, the stream dispositions, the resource limits and
-/// the cgroup limits that only narrow, the identity map, the run-as and
-/// presented identities, the base environment, and the managed `resolv.conf`
-/// turned off. So is the hardening that only removes: a seccomp policy, a full
-/// capability drop (`drop-caps`), the Landlock scopes, and the unix-socket
-/// restriction turned on, each of which a consumer's own call replaces.
+/// sandbox: an empty root, a hidden path or one made read-only, the command,
+/// its arguments, environment, and working directory, path lookup, the
+/// hostname, the stream dispositions, the resource limits and the cgroup limits
+/// that only narrow, the identity map, the run-as and presented identities, the
+/// base environment, and the managed `resolv.conf` turned off. So is the
+/// hardening that only removes: a seccomp policy, a full capability drop
+/// (`drop-caps`), the Landlock scopes, and the unix-socket restriction turned
+/// on, each of which a consumer's own call replaces.
 ///
 /// # What the restricted policy does not constrain
 ///
 /// The policy bounds what the profile may *map in*, not the host authority the
 /// resulting command wields, which remains the calling user's:
 ///
-/// - **Rootfs reach.** The profile's rootfs is bind-mounted onto itself
-///   read-write and pivoted to `/`, so the command gets read-write access
-///   (bounded by the calling user's credentials) to whatever host subtree the
-///   profile named. A profile naming `rootfs = "/home/service"` therefore
-///   reaches that subtree. A consumer that does not trust the profile to
-///   choose its own rootfs should override it — `into_builder().rootfs(path)`
-///   with a directory the consumer controls — after loading.
+/// - **The root's reach.** The rootfs the consumer gives is bound onto itself
+///   read-write and pivoted to `/`, so the command gets read-write access,
+///   bounded by the calling user's credentials, to that directory, and the
+///   launch leaves the mount points of its managed mounts in it. A consumer
+///   gives a directory it means the command to have, never the host's root,
+///   which [`build`](CageBuilder::build) refuses, by its path or as the same
+///   directory under another, such as a bind mount of `/`.
 /// - **Identity.** A range [`identity_map`](CageBuilder::identity_map) and a
 ///   [`run_as`](CageBuilder::run_as) identity survive the filter. Under the
 ///   bundled delegates this is safe: each validates the requested ids against
@@ -223,9 +228,8 @@ impl CageBuilder {
             overlay,
             pid_namespace,
             hardening,
-            // Bounded by the calling user's own authority, and allowed. See
-            // this type's documentation for what a profile still governs.
-            rootfs: _,
+            // Examined below: a host directory bound in read-write.
+            rootfs,
             // A tmpfs of the sandbox's own maps nothing of the host in; what
             // the profile could then put in it, it could not bind there.
             empty_rootfs: _,
@@ -285,6 +289,14 @@ impl CageBuilder {
             cgroup,
         } = self;
 
+        // A rootfs is a host directory the sandbox gets read-write, which the
+        // launch writes its mount points into; the consumer names one after
+        // loading, as it names any bind it means to allow.
+        if rootfs.is_some() {
+            return Err(ConfigError::ProfileOperationForbidden {
+                operation: "a root filesystem (rootfs)",
+            });
+        }
         if let Some(operation) = mounts.iter().find_map(restricted_mount_refusal) {
             return Err(ConfigError::ProfileOperationForbidden { operation });
         }
@@ -504,6 +516,7 @@ mod tests {
     /// [`RestrictedProfile`]'s list names them: a profile that uses it, and the
     /// words the refusal names it in.
     const RESTRICTED_REFUSALS: &[(&str, &str)] = &[
+        ("rootfs = \"/srv/rootfs\"\n", "a root filesystem (rootfs)"),
         (
             "[[mount]]\nkind = \"bind\"\nsource = \"/etc\"\ntarget = \"/host-etc\"\n",
             "a bind mount",
@@ -531,7 +544,7 @@ mod tests {
         ),
         ("host-rootfs = true\n", "the host's own root (host-rootfs)"),
         (
-            "rootfs = \"/srv/rootfs\"\nreveal = [\"/run\"]\n",
+            "reveal = [\"/run\"]\n",
             "a path the host's root hides taken back (reveal)",
         ),
         (
@@ -621,7 +634,6 @@ mod tests {
     #[cfg(feature = "hardening")]
     const RESTRICTED_ADMITTED: [&str; 2] = [
         r#"
-rootfs = "/srv/rootfs"
 command = "/bin/sh"
 args = ["-c", "true"]
 network = "none"
@@ -717,8 +729,7 @@ seccomp-reports = true
         // A limit is set on the command process and can only narrow what the
         // caller already had, so it reaches nothing an untrusted profile is
         // kept away from.
-        let restricted: RestrictedProfile =
-            toml::from_str("rootfs = \"/srv/r\"\n[rlimit]\nprocesses = 64\n").unwrap();
+        let restricted: RestrictedProfile = toml::from_str("[rlimit]\nprocesses = 64\n").unwrap();
         assert_eq!(
             restricted.into_builder().get_rlimits().collect::<Vec<_>>(),
             [(Resource::Processes, Limit::of(64), Limit::of(64))],
@@ -728,16 +739,17 @@ seccomp-reports = true
     #[test]
     fn a_restricted_profile_accepts_a_host_mapping_free_profile() {
         // The sandbox-shaping fields are all permitted; only host-mapping
-        // operations are forbidden.
-        let profile = "rootfs = \"/srv/rootfs/alpine\"\ncommand = \"/bin/sh\"\n\
-                       network = \"isolated\"\nworkdir = \"/work\"\n";
+        // operations are forbidden. The root is the consumer's to give.
+        let profile = "command = \"/bin/sh\"\nnetwork = \"isolated\"\nworkdir = \"/work\"\n";
         let restricted: RestrictedProfile = toml::from_str(profile).unwrap();
         let builder = restricted.into_builder();
+        assert!(builder.rootfs.is_none());
+        assert_eq!(builder.command.as_deref(), Some(Path::new("/bin/sh")));
+        let builder = builder.rootfs("/srv/rootfs/alpine");
         assert_eq!(
             builder.rootfs.as_deref(),
             Some(Path::new("/srv/rootfs/alpine"))
         );
-        assert_eq!(builder.command.as_deref(), Some(Path::new("/bin/sh")));
     }
 
     /// What a restricted profile states reaches an error, and the label a setup
@@ -754,13 +766,14 @@ seccomp-reports = true
             toml::from_str::<RestrictedProfile>(&profile)
                 .expect("the restricted policy admits it")
                 .into_builder()
+                .rootfs("/tmp")
         };
         let refused = |profile: String| {
             let err = load(profile).build().expect_err("the build refuses it");
             assert_escaped(&crate::ErrorChain::new(&err).to_string());
         };
 
-        let sandbox = "rootfs = \"/tmp\"\ncommand = \"/bin/sh\"\n";
+        let sandbox = "command = \"/bin/sh\"\n";
         refused(format!(
             "{sandbox}workdir = {}\n",
             quoted(format!("work{TEXT}"))
@@ -769,14 +782,7 @@ seccomp-reports = true
             "{sandbox}[[mount]]\nkind = \"hide\"\ntarget = {}\n",
             quoted(format!("home{TEXT}")),
         ));
-        refused(format!(
-            "command = \"/bin/sh\"\nrootfs = {}\n",
-            quoted(format!("/nonexistent/{TEXT}")),
-        ));
-        refused(format!(
-            "rootfs = \"/tmp\"\ncommand = {}\n",
-            quoted(format!("bin/{TEXT}")),
-        ));
+        refused(format!("command = {}\n", quoted(format!("bin/{TEXT}"))));
 
         // A path the build accepts is named in the label of the step it fails.
         let cage = load(format!(
@@ -797,7 +803,7 @@ seccomp-reports = true
             assert_escaped(label);
         }
         let searched = load(format!(
-            "rootfs = \"/tmp\"\ncommand = \"sh\"\npath-lookup = true\n[env]\nPATH = {}\n",
+            "command = \"sh\"\npath-lookup = true\n[env]\nPATH = {}\n",
             quoted(format!("/bin/{TEXT}")),
         ))
         .build()
@@ -828,13 +834,12 @@ seccomp-reports = true
                 "the host's own root (host-rootfs)",
             ),
             (
-                "rootfs = \"/srv/rootfs\"\nreveal = [\"/run\"]\ncommand = \"/bin/sh\"\n",
+                "reveal = [\"/run\"]\ncommand = \"/bin/sh\"\n",
                 "a path the host's root hides taken back (reveal)",
             ),
             #[cfg(feature = "hardening")]
             (
-                "rootfs = \"/srv/rootfs\"\ncommand = \"/bin/sh\"\n\
-                 [hardening]\nresolve-unix = false\n",
+                "command = \"/bin/sh\"\n[hardening]\nresolve-unix = false\n",
                 "the unix-socket restriction turned off (resolve-unix = false)",
             ),
         ] {
@@ -859,13 +864,13 @@ seccomp-reports = true
     }
 
     /// A link is made before any confinement applies, and on a plain rootfs it
-    /// stays on the host, so a restricted profile carries none, whatever root
-    /// it names.
+    /// stays on the host, so a restricted profile carries none, whether it asks
+    /// for an empty root or leaves the root to the consumer.
     #[test]
     fn a_restricted_profile_rejects_a_symbolic_link() {
         let link = "[[mount]]\nkind = \"symlink\"\ntarget = \"/var/tmp/x.so\"\n\
                     path = \"/etc/ld.so.preload\"\n";
-        for root in ["rootfs = \"/srv/rootfs\"\n", "empty-rootfs = true\n"] {
+        for root in ["", "empty-rootfs = true\n"] {
             let profile = format!("{root}command = \"/bin/sh\"\n{link}");
             let err = toml::from_str::<RestrictedProfile>(&profile).unwrap_err();
             assert!(err.to_string().contains("a symbolic link"), "{err}");
@@ -893,12 +898,12 @@ seccomp-reports = true
             "landlock-scope = [\"signal\"]\n",
             "[hardening.seccomp]\ndeny = [\"ptrace\"]\n",
         ] {
-            let profile = format!("rootfs = \"/srv/rootfs\"\n[hardening]\n{hardening}");
+            let profile = format!("[hardening]\n{hardening}");
             toml::from_str::<RestrictedProfile>(&profile)
                 .unwrap_or_else(|err| panic!("{profile}\nrefused: {err}"));
         }
 
-        let profile = "rootfs = \"/srv/rootfs\"\n[hardening]\ndrop-caps = true\n\
+        let profile = "[hardening]\ndrop-caps = true\n\
                        landlock-scope = [\"signal\", \"abstract-unix-socket\"]\n\
                        seccomp = \"curated\"\n";
         let builder = toml::from_str::<RestrictedProfile>(profile)
