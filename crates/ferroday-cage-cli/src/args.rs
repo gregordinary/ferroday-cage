@@ -330,15 +330,19 @@ fn joined(arg: &OsStr) -> bool {
 /// would leave the pair's second half on the wrong side of the `=`, and
 /// `--no-proc=1` names a flag that takes nothing. Both stay unrecognized, which
 /// is what they were.
+///
+/// The argument is read as bytes, so a joined value that is not UTF-8, a path
+/// as readily as any, reaches the flag it was given to, which takes it or
+/// refuses it as it does a separated one.
 fn named(arg: &OsStr) -> Option<&'static Flag> {
-    let text = arg.to_str()?;
-    if let Some(flag) = FLAGS.iter().find(|flag| flag.long == text) {
+    let arg = arg.as_bytes();
+    if let Some(flag) = FLAGS.iter().find(|flag| flag.long.as_bytes() == arg) {
         return Some(flag);
     }
-    let (name, _) = text.split_once('=')?;
+    let name = &arg[..arg.iter().position(|&byte| byte == b'=')?];
     FLAGS
         .iter()
-        .find(|flag| flag.long == name && flag.arity() == Arity::One)
+        .find(|flag| flag.long.as_bytes() == name && flag.arity() == Arity::One)
 }
 
 /// Applies one flag to the options the walk is building.

@@ -2905,6 +2905,53 @@ fn a_number_on_the_command_line_takes_no_leading_plus() {
 }
 
 #[test]
+fn a_joined_value_that_is_not_utf8_reaches_its_flag() {
+    use std::os::unix::ffi::OsStringExt;
+
+    // A path is bytes, and a flag that takes one takes it joined as it takes
+    // it separated, in every mode.
+    let path = |bytes: &[u8]| PathBuf::from(OsString::from_vec(bytes.to_vec()));
+    let line = |args: &[&[u8]]| {
+        parse(args.iter().map(|arg| OsString::from_vec(arg.to_vec()))).expect("the line parses")
+    };
+    match line(&[
+        b"--export-rootfs",
+        b"/roots/r",
+        b"--export-to=/out/\xff.tar",
+    ]) {
+        Invocation::Export(request) => {
+            assert_eq!(request.dest, Some(path(b"/out/\xff.tar")));
+        }
+        _ => panic!("an export"),
+    }
+    match line(&[
+        b"--rootfs=/roots/\xfe",
+        b"--chdir=/work/\xfd",
+        b"--",
+        b"/bin/true",
+    ]) {
+        Invocation::Run(options) => {
+            assert_eq!(options.rootfs, Some(path(b"/roots/\xfe")));
+        }
+        _ => panic!("a launch"),
+    }
+    // A flag whose value is text refuses one that is not, by its own name.
+    let error = parse(
+        [
+            &b"--rootfs=/roots/r"[..],
+            b"--timeout=\xff",
+            b"--",
+            b"/bin/true",
+        ]
+        .iter()
+        .map(|arg| OsString::from_vec(arg.to_vec())),
+    )
+    .err()
+    .expect("a number of seconds is text");
+    assert!(error.contains("--timeout"), "{error}");
+}
+
+#[test]
 fn a_tarball_takes_its_answer_to_a_member_whose_mode_and_list_disagree() {
     use ferroday_cage::provision::ListDisagreement;
     let line = |value: &str| {
