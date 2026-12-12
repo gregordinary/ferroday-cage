@@ -18,6 +18,7 @@ mod entry;
 mod fork;
 mod protect;
 mod read;
+mod reference;
 
 pub use apply::{Apply, ApplyRefusal, ApplyRefusalReason, ApplyReport};
 pub use protect::Protected;
@@ -109,8 +110,11 @@ pub struct ChangeSet {
     upper: PathBuf,
     lowers: Vec<PathBuf>,
     changes: Vec<Change>,
-    /// When the upper was created, where its filesystem records it: the
-    /// default reference an apply holds the target's changes to.
+    /// When the run the changes are of began, where that is known: the
+    /// default reference an apply holds the target's changes to. The upper's
+    /// birth time, where its filesystem records one, or for an upper a fork
+    /// made, the reference of the change set it was forked from, which the
+    /// fork recorded on it.
     born: Option<SystemTime>,
 }
 

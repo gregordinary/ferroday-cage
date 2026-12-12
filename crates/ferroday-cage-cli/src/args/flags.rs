@@ -1375,8 +1375,9 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "EPOCH",
         help: &[
             "Hold the --apply-changes target to EPOCH, a Unix",
-            "timestamp in seconds, rather than to when the upper",
-            "was created: an entry it changed since is refused",
+            "timestamp in seconds, rather than to when the run",
+            "began, the upper's creation or the time a fork",
+            "recorded on it: an entry it changed since is refused",
         ],
         modes: &[Mode::ApplyChanges],
         take: Take::One(|options, flag, value| {

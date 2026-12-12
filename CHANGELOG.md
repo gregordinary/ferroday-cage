@@ -1860,6 +1860,13 @@ consumer upgrading can skip it.
   the one above, held to be the directory they left. They held one descriptor
   a level from the top, so a tree nested deeper than the caller's descriptor
   limit failed with `EMFILE`, and a run could make its changes unreadable.
+- An apply of an upper `ChangeSet::fork` made refuses what the target changed
+  after the run it was forked from began. The fork's upper is created when it
+  is forked, and an apply held the target to its birth, so an edit made to the
+  target during the first session was written over. The fork records the
+  reference time of the change set it copies on the new upper's top, in the
+  overlay's own `user.overlay.` namespace, which a sandbox the copy is mounted
+  for cannot write, and `ChangeSet::read` takes it from there.
 
 ### Internal
 

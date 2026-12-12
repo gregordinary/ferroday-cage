@@ -18,6 +18,7 @@ use super::super::overlay::{self, misread_record};
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
 use super::entry::{climb, held_to, open_dir};
+use super::reference;
 use super::{Change, ChangeSet, Differs, UpperEntry, file_type};
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::frame;
@@ -51,6 +52,21 @@ impl ChangeSet {
         }
         let upper_fd = open_layer(upper)?;
         let born = birth_time(upper_fd.as_fd()).map_err(ProvisionError::at("reading", upper))?;
+        // A fork's upper was created when it was forked, after the run its
+        // changes are of began, and records when that was. A recorded time
+        // later than the upper's own birth is no truer than the birth.
+        let born = match reference::recorded(upper_fd.as_fd()) {
+            Ok(None) => born,
+            Ok(Some(recorded)) => recorded.map(|at| born.map_or(at, |born| at.min(born))),
+            Err(Errno::INVAL) => {
+                return Err(ProvisionError::EntryRefused {
+                    path: upper.to_path_buf(),
+                    reason: "the reference time recorded on it is not one a fork writes"
+                        .to_string(),
+                });
+            }
+            Err(errno) => return Err(ProvisionError::io("reading", upper, errno.into())),
+        };
         // The lowers in the order the kernel consults them: the last stacked
         // first, the base last.
         let lower_fds = overlay
@@ -1208,6 +1224,22 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].path() < pair[1].path())
         );
+    }
+
+    /// A reference time recorded on the upper that no fork writes is refused,
+    /// rather than read as some other time.
+    #[test]
+    fn a_reference_no_fork_writes_is_refused() {
+        let (scratch, overlay) = layers("changes-bad-reference", &["base"]);
+        assert!(xattr::set(
+            &scratch.join("upper"),
+            "user.overlay.ferroday-cage.reference",
+            b"soon",
+        ));
+        assert!(matches!(
+            ChangeSet::read(&overlay),
+            Err(ProvisionError::EntryRefused { .. })
+        ));
     }
 
     #[test]

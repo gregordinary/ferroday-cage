@@ -282,6 +282,56 @@ fn a_name_taken_after_the_plan_is_refused_at_the_commit() {
     );
 }
 
+/// An apply of a fork holds the target to when the run it was forked from
+/// began, not to when the fork was made: an edit the target made between the
+/// two is refused, as an apply of the run's own upper refuses it.
+#[test]
+fn an_apply_of_a_fork_holds_the_target_to_when_the_run_began() {
+    let (scratch, overlay, lower, upper) = layers("apply-fork-reference");
+    write(lower.join("src/edited"), "lower\n");
+    write(lower.join("src/kept"), "lower\n");
+    // The run begins after the lower was laid out: its upper is made now.
+    std::fs::remove_dir(&upper).unwrap();
+    after_a_tick();
+    std::fs::create_dir(&upper).unwrap();
+    write(upper.join("src/edited"), "run\n");
+    write(upper.join("src/kept"), "run\n");
+    after_a_tick();
+    // The user edits the target while the run has it as its lower, and the
+    // session is forked after.
+    write(lower.join("src/edited"), "user\n");
+    after_a_tick();
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let forked = changes.fork(scratch.join("fork")).unwrap();
+    let forked = ChangeSet::read(&forked).unwrap();
+
+    for (which, changes) in [("the run's", &changes), ("the fork's", &forked)] {
+        let refusals = changes.apply(&lower).check().unwrap();
+        let refused: Vec<(&Path, &ApplyRefusalReason)> = refusals
+            .iter()
+            .map(|refusal| (refusal.path(), refusal.reason()))
+            .collect();
+        assert_eq!(
+            refused,
+            [(Path::new("src/edited"), &ApplyRefusalReason::Changed)],
+            "{which}"
+        );
+    }
+    forked
+        .apply(&lower)
+        .filter(|change| change.path() != Path::new("src/edited"))
+        .run()
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(lower.join("src/edited")).unwrap(),
+        "user\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(lower.join("src/kept")).unwrap(),
+        "run\n"
+    );
+}
+
 /// Names of one file in the target that the changes each take away or
 /// rewrite apply whole: a removal of one name moves the file's change time,
 /// which is the apply's own doing and no change of the target's.

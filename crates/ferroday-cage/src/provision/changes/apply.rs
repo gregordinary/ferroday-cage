@@ -129,7 +129,10 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// # The reference time
 ///
 /// A run begins after its upper is created, so by default the apply holds the
-/// target to the upper's birth time, where its filesystem records one.
+/// target to the upper's birth time, where its filesystem records one. An
+/// upper [`ChangeSet::fork`] made is created after the run whose changes it
+/// holds began, and the apply holds the target to the reference the fork
+/// recorded on it, the one the change set it was forked from held.
 /// [`since`](Self::since) names another, such as when a session began. A
 /// change the caller made while the run had the overlay mounted is one the run
 /// may not have seen (the kernel does not define what a mounted overlay shows
@@ -244,8 +247,13 @@ impl<'a> Apply<'a> {
         self
     }
 
-    /// Holds the target to `since` rather than to the upper's birth time: an
-    /// entry the target changed at or after it is refused.
+    /// Holds the target to `since` rather than to the change set's own
+    /// reference: an entry the target changed at or after it is refused.
+    ///
+    /// The change set's reference is its upper's birth time, or for an upper
+    /// [`ChangeSet::fork`] made, the reference of the change set it was forked
+    /// from, which the fork records. A session that began before its upper was
+    /// created names when it began here.
     pub fn since(mut self, since: SystemTime) -> Apply<'a> {
         self.since = Some(since);
         self
@@ -269,8 +277,9 @@ impl<'a> Apply<'a> {
     /// # Errors
     ///
     /// [`ProvisionError::Io`] where the target cannot be read, and where no
-    /// reference time is known: the upper's filesystem records no birth time
-    /// and none was given with [`since`](Self::since).
+    /// reference time is known: the upper's filesystem records no birth time,
+    /// or the change set it was forked from knew none, and none was given with
+    /// [`since`](Self::since).
     pub fn check(&self) -> Result<Vec<ApplyRefusal>, ProvisionError> {
         Ok(self.plan()?.refusals)
     }
@@ -315,8 +324,8 @@ impl<'a> Apply<'a> {
                 &self.changes.upper,
                 io::Error::new(
                     io::ErrorKind::Unsupported,
-                    "the upper's filesystem records no birth time, and no reference time was \
-                     given with Apply::since",
+                    "the upper's filesystem records no birth time, or the upper is a fork of \
+                     one that did not, and no reference time was given with Apply::since",
                 ),
             )
         })?;

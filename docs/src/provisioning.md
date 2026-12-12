@@ -1100,6 +1100,8 @@ the rest through. A change is refused for one of these reasons:
   protect everything, so the apply refuses every change and says which.
 - The target changed the path after the run began. That is judged by the
   entry's change time against the upper's birth time, or a time `since` names.
+  An upper a fork made is judged by when the run it was forked from began,
+  which the fork records on it.
 - The target lacks the directory the change lies in, or reaches it through a
   symbolic link.
 - It reaches another filesystem than the target's top, or crosses a mount, a
@@ -1142,6 +1144,12 @@ holds there stays.
 the same lowers over it. Two sessions then continue from one point. The copy
 keeps whiteouts, opaque markers, holes, shared inodes, modes, access control
 lists and times. Copy an upper no sandbox is writing.
+
+The copy is created when it is forked, but its changes date from when the run
+began. The fork records that time on the copy's top, as an attribute in the
+overlay's own `user.overlay.` namespace. A sandbox the copy is mounted for
+cannot write it. An apply of the copy holds the target to that time, so an edit
+made to the target during the first session is still refused.
 
 On the command line, `--changes` prints a change set, one change a line, and
 `--apply-changes` writes one into a tree. With `--json`, each prints one JSON

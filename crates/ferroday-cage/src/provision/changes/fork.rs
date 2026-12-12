@@ -16,7 +16,7 @@ use super::super::overlay::{self, misread_record};
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
 use super::entry::{carries, climb, copy_data, drop_inherited_lists, open_dir, resolve, split};
-use super::{ChangeSet, UpperEntry};
+use super::{ChangeSet, UpperEntry, reference};
 use crate::Overlay;
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::delete_tree;
@@ -40,6 +40,19 @@ impl ChangeSet {
     /// returned overlay names no work directory, so a sandbox mounting it gets
     /// one of its own beside `to`.
     ///
+    /// # The reference time
+    ///
+    /// The copy is created now, but holds changes a run made since it began,
+    /// so its birth time says nothing of when that was. The fork records on the
+    /// copy's top the reference these changes hold, the time an
+    /// [`apply`](Self::apply) of them holds the target to: the upper's birth
+    /// time, or what the fork that made this upper recorded. A
+    /// [`read`](Self::read) of the copy takes that in place of the copy's own
+    /// birth time, so an apply of the copy still refuses what the target
+    /// changed after the run began. It is recorded where a sandbox the copy is
+    /// mounted for cannot write it; see [`Apply::since`](super::Apply::since)
+    /// for another reference.
+    ///
     /// It is the second answer to laying a tree into another, beside
     /// [`CopyIn`](super::super::CopyIn). A copy-in lays a tree into a root
     /// through the identity map the root is owned through, and leaves the
@@ -49,11 +62,11 @@ impl ChangeSet {
     ///
     /// # Errors
     ///
-    /// [`ProvisionError::Io`] where `to` exists, its parent does not, or an
-    /// entry cannot be read or made, [`ProvisionError::EntryRefused`] for a
-    /// record the reader refuses or a device, and
-    /// [`ProvisionError::SourceChanged`] for a file written to while it was
-    /// copied. In each case, what the fork made is removed.
+    /// [`ProvisionError::Io`] where `to` exists, its parent does not, an entry
+    /// cannot be read or made, or the reference time cannot be recorded,
+    /// [`ProvisionError::EntryRefused`] for a record the reader refuses or a
+    /// device, and [`ProvisionError::SourceChanged`] for a file written to while it
+    /// was copied. In each case, what the fork made is removed.
     pub fn fork(&self, to: impl AsRef<Path>) -> Result<Overlay, ProvisionError> {
         let to = to.as_ref();
         let made = |errno: Errno| ProvisionError::io("forking into", to, errno.into());
@@ -74,6 +87,7 @@ impl ChangeSet {
         let copied = containment::open_child_dir(&parent_fd, &name, OFlags::RDONLY)
             .map_err(made)
             .and_then(|dest| {
+                reference::record(dest.as_fd(), self.born).map_err(made)?;
                 Fork {
                     from: &self.upper,
                     dest: &dest,
