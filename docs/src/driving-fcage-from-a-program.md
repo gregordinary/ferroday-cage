@@ -522,6 +522,14 @@ server sends the command `SIGTERM` and kills it `kill-after` seconds later. A
 program that exits or crashes therefore leaves no command behind. A client
 that only shuts down its sending side is still answered.
 
+At a connection's end, and at the end of an exec's `timeout`, the kill reaches
+what the command started only with a session cgroup. Under
+`--cgroup-parent` each exec runs in a cgroup of its own beneath the sandbox's,
+and the kill ends everything in it. Without a cgroup it ends the
+command alone, and a process the command left running runs on until the sandbox
+ends. A launch's `--timeout` ends its PID namespace, but an exec has none of
+its own.
+
 ### An exec on a terminal
 
 A `terminal` member runs the command on a pseudoterminal of its own, allocated
@@ -713,7 +721,9 @@ answer. It differs from the client above in what it takes care of:
 It takes the flags of a launch that state a command: `--chdir`, `--setenv`,
 `--path-lookup` and `--no-path-lookup`, `--stdin`, `--terminal`, `--timeout`
 and `--kill-after`. `--kill-after` without `--timeout` is the grace the
-session gives the command where the client goes first.
+session gives the command where the client goes first. The timeout and the
+client's end reach the processes the command started only where the session
+has a cgroup, as [an `exec`](#exec) says.
 
 | Exit status | Meaning |
 | --- | --- |
