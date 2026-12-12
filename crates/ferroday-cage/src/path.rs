@@ -17,9 +17,10 @@
 //! Each caller needs a different error type, so a refusal is reported as a
 //! value the caller maps into its own vocabulary.
 //!
-//! One question about a path's shape rather than its contents is answered here
-//! too, since every module that places a file beside a path asks it:
-//! [`parent_of`], the directory a path's final component is named in.
+//! Two questions about a path's shape rather than its contents are answered
+//! here too, since every module that places a file beside a path asks them:
+//! [`parent_of`], the directory a path's final component is named in, and
+//! [`hidden_sibling_name`], the name of a directory kept beside it.
 //!
 //! # What is not here
 //!
@@ -45,7 +46,7 @@
 //! about what the *kernel* is asked to do rather than about what a caller may
 //! write.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path};
 
 /// A path that is not an absolute path of ordinary components.
@@ -188,6 +189,20 @@ pub(crate) fn parent_of(path: &Path) -> &Path {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     }
+}
+
+/// The name of the directory the library keeps beside one named `name` for
+/// `role`: `.<name>.<role>`, hidden, and keyed to the name it serves.
+///
+/// A publication stages a tree as `.<name>.staging`, a removal sets one aside
+/// as `.<name>.removing`, and an overlay keeps its work directory as
+/// `.<name>.work`, each in the directory `name` is in.
+pub(crate) fn hidden_sibling_name(name: &OsStr, role: &str) -> OsString {
+    let mut sibling = OsString::from(".");
+    sibling.push(name);
+    sibling.push(".");
+    sibling.push(role);
+    sibling
 }
 
 #[cfg(test)]

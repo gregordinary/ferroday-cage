@@ -36,7 +36,9 @@ holds a complete root filesystem, never a partial one:
   `rename` publishes it. The rename replaces nothing, so a directory made at
   the destination meanwhile fails the run and stays as it was. An interrupted
   run leaves no destination for a later caller to trust, and a crash cannot
-  leave truncated files behind a completed rename.
+  leave truncated files behind a completed rename. What a crashed run left
+  beside the destination is deleted first. That is its staging directory, or a
+  tree a removal set aside and did not finish deleting.
 - Concurrent calls, including from other processes, serialize on a
   `<name>.lock` file beside the destination: exactly one provisions, the
   rest observe the published result. Locking uses `flock`, so the
@@ -274,10 +276,17 @@ itself is removed identically either way, and the flag governs the sibling file
 alone.
 
 A removal that takes the lock also holds it while it runs. It waits for a
-publication of the same destination to finish, and a publication that starts
-meanwhile waits for the removal. The lock file is deleted while it is still
-held. A publication waiting on it finds that the path no longer names the file
-it locked, and locks the file there now instead.
+publication of the same destination to finish. Before it deletes anything, it
+renames the tree to `.<name>.removing` beside it. The destination then holds
+the whole tree until that rename, and nothing after it. A publication that
+starts meanwhile finds the tree whole, or waits for the removal and provisions
+afresh. It never finds part of one.
+
+A removal that fails part-way leaves what it did not delete under that name,
+and the next removal or publication of the destination deletes it. The lock
+file is deleted while it is still held. A publication waiting on it finds that
+the path no longer names the file it locked, and locks the file there now
+instead. A removal that declines the lock deletes the tree where it stands.
 
 ## Exporting a rootfs
 

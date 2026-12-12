@@ -714,7 +714,13 @@ fn a_removal_whose_delegate_cannot_apply_is_typed() {
         "{err}"
     );
 
-    set_mode(&tree, 0o700);
+    // The removal set the tree aside before it failed, so nothing stands at
+    // its path, and what it could not delete is beside it.
+    assert!(
+        !tree.exists(),
+        "the removal left part of the tree at its path"
+    );
+    set_mode(&dir.join(".tree.removing"), 0o700);
     provision::remove(&dir).expect("the scratch tree should clean up");
 }
 
@@ -764,7 +770,13 @@ fn a_removal_whose_delegate_cannot_resolve_is_typed() {
         "{err}"
     );
 
-    set_mode(&tree, 0o700);
+    // The removal set the tree aside before it failed, so nothing stands at
+    // its path, and what it could not delete is beside it.
+    assert!(
+        !tree.exists(),
+        "the removal left part of the tree at its path"
+    );
+    set_mode(&dir.join(".tree.removing"), 0o700);
     provision::remove(&dir).expect("the scratch tree should clean up");
 }
 

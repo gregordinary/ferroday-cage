@@ -32,6 +32,28 @@ pub(super) fn lock_path(dest: &Path) -> Option<PathBuf> {
     Some(crate::path::parent_of(dest).join(lock_name(name)))
 }
 
+/// Where [`ensure`] stages the tree it publishes at `dest`, the hidden sibling
+/// `.<name>.staging`, or `None` for a path with no final component.
+///
+/// [`ensure`]: crate::provision::ensure
+pub(super) fn staging_path(dest: &Path) -> Option<PathBuf> {
+    let name = dest.file_name()?;
+    Some(crate::path::parent_of(dest).join(crate::path::hidden_sibling_name(name, "staging")))
+}
+
+/// Where a removal that holds the publication lock sets the tree at `dest`
+/// aside before it deletes it, the hidden sibling `.<name>.removing`, or `None`
+/// for a path with no final component.
+///
+/// What a removal that failed part-way left there, [`ensure`] and the next
+/// removal of `dest` delete.
+///
+/// [`ensure`]: crate::provision::ensure
+pub(super) fn removing_path(dest: &Path) -> Option<PathBuf> {
+    let name = dest.file_name()?;
+    Some(crate::path::parent_of(dest).join(crate::path::hidden_sibling_name(name, "removing")))
+}
+
 /// The mode of a directory the library creates on the host above a tree a
 /// sandbox writes: a provisioned root, or an overlay upper.
 ///

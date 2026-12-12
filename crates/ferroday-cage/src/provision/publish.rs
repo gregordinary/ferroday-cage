@@ -2,7 +2,7 @@
 //! configured): a provisioner fills a directory staged beside the destination,
 //! and a rename gives it the destination's name once it is whole.
 
-use std::ffi::{CString, OsString};
+use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
@@ -12,7 +12,7 @@ use rustix::fs::CWD;
 use super::containment;
 use super::error::ProvisionError;
 use super::removal::remove_tree;
-use super::staging::{create_private_dirs, lock_exclusive, lock_path};
+use super::staging::{create_private_dirs, lock_exclusive, lock_path, removing_path, staging_path};
 use super::{
     Delegate, ObserverCell, ProvisionObserver, ProvisionRequest, Provisioned, Provisioner,
 };
@@ -122,13 +122,19 @@ impl<'obs> Provision<'obs> {
 /// failed provision leaves beside no rootfs at all. Locking uses `flock`, so
 /// `dest` should live on a local filesystem.
 ///
+/// A [`remove`] of `dest` holds the same lock and sets the tree aside before
+/// it deletes any of it, so a publication finds the whole tree at `dest` or
+/// nothing. Under the lock, a publication deletes what a crashed run left
+/// beside `dest`: its staging directory, and a tree a removal set aside and
+/// did not finish deleting.
+///
 /// The lock, staging directory, and rename all operate on paths beside
 /// `dest`, so `dest` must live under a directory the caller controls — not a
 /// world-writable one such as a shared `/tmp`, where another user could
 /// pre-plant those paths. The lock open refuses to follow a planted symlink,
-/// and the staging cleanup removes a planted symlink rather than following it
-/// into a removal of its target, but the parent's own path components are
-/// trusted to be the caller's.
+/// and the cleanup of what a crashed run left removes a planted symlink rather
+/// than following it into a removal of its target, but the parent's own path
+/// components are trusted to be the caller's.
 ///
 /// What a sandbox writes into the rootfs is live on the host: a file it makes
 /// setuid is setuid to the calling user there, for any user who can reach it.
@@ -191,7 +197,9 @@ fn ensure_inner(
 
     // A path with no final component names no directory to publish, and has
     // no lock beside it.
-    let (Some(name), Some(lock_path)) = (dest.file_name(), lock_path(dest)) else {
+    let (Some(lock_path), Some(staging), Some(removing)) =
+        (lock_path(dest), staging_path(dest), removing_path(dest))
+    else {
         return Err(ProvisionError::DestUnusable {
             path: dest.to_path_buf(),
         });
@@ -214,22 +222,11 @@ fn ensure_inner(
         Err(_) => {}
     }
 
-    let mut staging_name = OsString::from(".");
-    staging_name.push(name);
-    staging_name.push(".staging");
-    let staging = parent.join(staging_name);
-
-    // A leftover staging tree is a crashed prior run; the lock guarantees
-    // no live owner. The removal escalates through the identity map, since
-    // the crashed run may have been range-mapped and left subordinate-owned
-    // files. The removal never follows a symlink at the staging path: one
-    // pre-planted there (in a world-writable parent) is removed as a link,
-    // never followed into a removal of whatever it points at.
-    match fs::symlink_metadata(&staging) {
-        Ok(_) => remove_tree(&staging, &crate::IdentityMap::Subordinate, None)?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(ProvisionError::io("inspecting", &staging, err)),
-    }
+    // A leftover staging tree is a crashed prior run, and a tree set aside to be
+    // removed is what a removal that failed part-way left; the lock guarantees
+    // neither has a live owner.
+    clear_leftover(&staging)?;
+    clear_leftover(&removing)?;
     fs::create_dir(&staging).map_err(ProvisionError::at("creating", &staging))?;
 
     // The observer is wrapped in a cell local to this frame, so its lifetime
@@ -255,6 +252,22 @@ fn ensure_inner(
         .map_err(ProvisionError::at("syncing", parent))?;
 
     Ok(Provisioned::Created)
+}
+
+/// Removes what a run that is no longer live left at `path` beside a
+/// destination, a staging tree or a tree set aside to be removed, for a caller
+/// that holds the destination's lock.
+///
+/// The removal escalates through the identity map, since the run may have been
+/// range-mapped and left subordinate-owned files. It never follows a symbolic
+/// link at `path`: one planted there, in a world-writable parent, is removed as
+/// a link, never followed into a removal of whatever it points at.
+fn clear_leftover(path: &Path) -> Result<(), ProvisionError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => remove_tree(path, &crate::IdentityMap::Subordinate, None),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(ProvisionError::io("inspecting", path, err)),
+    }
 }
 
 /// Publishes the complete tree at `staging` as `dest`, by a rename that
@@ -437,7 +450,10 @@ mod tests {
                 .collect();
             assert_eq!(
                 held,
-                occupant.into_iter().map(OsString::from).collect::<Vec<_>>(),
+                occupant
+                    .into_iter()
+                    .map(std::ffi::OsString::from)
+                    .collect::<Vec<_>>(),
                 "what was made at the destination is left as it was",
             );
             assert!(

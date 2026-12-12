@@ -118,8 +118,5 @@ pub(crate) fn overlay_work_dir(upper: &Path) -> Option<PathBuf> {
 
 /// The name of the work directory managed beside an upper named `upper`.
 pub(crate) fn overlay_work_name(upper: &OsStr) -> OsString {
-    let mut work_name = OsString::from(".");
-    work_name.push(upper);
-    work_name.push(".work");
-    work_name
+    crate::path::hidden_sibling_name(upper, "work")
 }

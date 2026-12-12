@@ -1836,6 +1836,15 @@ consumer upgrading can skip it.
   program does, got the child's own report. What the caller writes to the
   child goes over a stream socket, sent with `MSG_NOSIGNAL`, and the child's
   report is what a caller of either kind gets.
+- A removal that holds the publication lock, as `provision::remove` and
+  `Remove` do by default, renames the tree to `.<name>.removing` beside it
+  before deleting any of it, so the destination holds the whole tree or
+  nothing. `provision::ensure` takes any directory at its destination for a
+  published root without waiting on the lock, so a publication that started
+  while a removal walked the tree returned `Provisioned::Existing` for part of
+  it, and so did one after a removal that failed part-way. What a failed
+  removal leaves under that name, the next removal or publication of the
+  destination deletes.
 
 ### Internal
 

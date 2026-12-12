@@ -583,6 +583,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
 | Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |
 | Take a lock file | `provision::lock_exclusive` |
+| What hidden name does a directory kept beside a path take? | `path::hidden_sibling_name`, `.<name>.<role>`: a publication's `provision::staging::staging_path`, a removal's `staging::removing_path`, and an overlay's `mechanism::overlay_work_name` |
 | Write a file beside its destination and publish it by rename | `provision::Staged`, or `provision::write_atomically` for bytes in hand |
 | Hold what an untrusted producer writes to a ceiling | `provision::LimitedWriter` |
 | Keep what a command writes within a bound, without failing it for writing more | `observer::Capped`, which keeps each stream's beginning and end as an `Excerpt`, where `LimitedWriter` refuses a producer past its ceiling |

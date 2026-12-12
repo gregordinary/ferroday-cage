@@ -11,7 +11,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
 use super::error::ProvisionError;
-use super::staging::{lock_exclusive, lock_path};
+use super::staging::{lock_exclusive, lock_path, removing_path};
 use super::{Delegate, identity};
 
 /// A rootfs removal, configured then run.
@@ -188,9 +188,11 @@ impl Remove {
     ///
     /// The lock is also what a removal holds while it runs. A removal that
     /// takes the lock waits for a publication of the same destination to
-    /// finish, and a publication waits for the removal in turn, so neither
-    /// sees the other half done. A removal that declines the lock takes no part
-    /// in that exclusion.
+    /// finish, and sets the tree aside before it deletes any of it, so a
+    /// publication finds the whole tree at the destination or waits for the
+    /// removal, and neither sees the other half done. A removal that declines
+    /// the lock takes no part in that exclusion, and deletes the tree where it
+    /// stands.
     ///
     /// [`ensure`]: crate::provision::publish::ensure
     pub fn remove_lock(mut self, remove: bool) -> Remove {
@@ -245,13 +247,21 @@ impl Remove {
 /// The `<name>.lock` file [`ensure`] leaves beside the destination goes with
 /// it, so create and destroy round-trip and nothing is left behind. The removal
 /// holds that lock while it runs, so it waits for a publication of the same
-/// destination in progress, and one that starts meanwhile waits for it. A
-/// destination that was never published through `ensure` has no lock to
+/// destination in progress. Before it deletes anything it renames the tree to
+/// the hidden `.<name>.removing` beside it, so the destination holds the whole
+/// tree until that rename and nothing after it: a publication that starts
+/// meanwhile finds the tree whole, or waits for the removal and provisions
+/// afresh, and never finds part of one. A removal that fails part-way leaves
+/// what it did not delete under that name, and the next removal or publication
+/// of the destination deletes it.
+///
+/// A destination that was never published through `ensure` has no lock to
 /// remove, and a removal of a destination whose provision failed clears the
 /// lock that was left beside no rootfs. A caller whose destination *contains*
 /// published trees rather than being one wants
 /// [`Remove::remove_lock(false)`](Remove::remove_lock) instead, so the sibling
-/// of a path it never published stays where it is.
+/// of a path it never published stays where it is. Such a removal takes no
+/// lock and deletes the tree where it stands.
 ///
 /// # Errors
 ///
@@ -299,11 +309,22 @@ fn remove_dest(
     // Ahead of the lock and the absence check, so a path that cannot name a
     // tree is refused whether or not something is there.
     removal_leaf(dest)?;
+    let removing = removing_path(dest).filter(|_| lock);
     let held = match lock_path(dest).filter(|_| lock) {
-        // Nothing at either path is nothing to remove and no lock to delete,
-        // so there is no publication to exclude, and no lock file to create in
-        // a directory that may not take one.
-        Some(path) if !occupied(dest)? && !occupied(&path)? => return Ok(()),
+        // Nothing at any of the paths is nothing to remove and no lock to
+        // delete, so there is no publication to exclude, and no lock file to
+        // create in a directory that may not take one.
+        Some(path)
+            if !occupied(dest)?
+                && !occupied(&path)?
+                && !removing
+                    .as_deref()
+                    .map(occupied)
+                    .transpose()?
+                    .unwrap_or(false) =>
+        {
+            return Ok(());
+        }
         Some(path) => match lock_exclusive(&path) {
             Ok(held) => Some((path, held)),
             // The destination's directory went away in between, and with it
@@ -314,10 +335,24 @@ fn remove_dest(
         None => None,
     };
 
-    match fs::symlink_metadata(dest) {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(ProvisionError::io("inspecting", dest, err)),
-        Ok(_) => remove_tree(dest, map, mapper)?,
+    match (&held, removing) {
+        // Under the lock the tree is set aside before it is walked, so `dest`
+        // holds the whole tree until a single rename takes it away, and a
+        // publication finds the tree or nothing there. What an earlier removal
+        // left aside goes first, since it holds the name.
+        (Some(_), Some(removing)) => {
+            if occupied(&removing)? {
+                remove_tree(&removing, map, mapper)?;
+            }
+            if set_aside(dest, &removing)? {
+                remove_tree(&removing, map, mapper)?;
+            }
+        }
+        _ => match fs::symlink_metadata(dest) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(ProvisionError::io("inspecting", dest, err)),
+            Ok(_) => remove_tree(dest, map, mapper)?,
+        },
     }
 
     if let Some((path, _held)) = held {
@@ -328,6 +363,28 @@ fn remove_dest(
         }
     }
     Ok(())
+}
+
+/// Renames whatever is at `dest` to `removing`, beside it, and answers whether
+/// anything was there.
+///
+/// A rename of a mount point is `EBUSY`, which refuses a mount at `dest` as the
+/// walk would.
+fn set_aside(dest: &Path, removing: &Path) -> Result<bool, ProvisionError> {
+    let (parent, leaf) = parent_and_leaf(dest)?;
+    let (_, aside) = parent_and_leaf(removing)?;
+    let parent_dir = rustix::fs::open(
+        parent,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(ProvisionError::at("opening", parent))?;
+    let parent_dir = std::os::fd::AsFd::as_fd(&parent_dir);
+    match super::containment::rename_noreplace(parent_dir, &leaf, parent_dir, &aside) {
+        Ok(()) => Ok(true),
+        Err(Errno::NOENT) => Ok(false),
+        Err(errno) => Err(ProvisionError::at("setting aside the tree to remove", dest)(errno)),
+    }
 }
 
 /// Whether anything is at `path`, a symbolic link included, without following
@@ -683,6 +740,59 @@ mod tests {
             .expect("the removal succeeds once the lock is free");
         assert!(!dest.exists());
         assert!(!dir.join("rootfs.lock").exists(), "the lock goes with it");
+    }
+
+    #[test]
+    fn a_removal_that_fails_part_way_leaves_nothing_at_the_destination() {
+        // A publication takes any directory at its destination for a published
+        // root, so a removal takes the tree from that name before it walks it.
+        // What a failure leaves stands aside until the next removal or
+        // publication of the destination deletes it.
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = Scratch::for_test("provision", "remove-aside");
+        let dest = dir.join("rootfs");
+        let aside = dir.join(".rootfs.removing");
+        ensure(&dest, &mut Touch).expect("the root is published");
+        // A directory whose own mode denies its owner the unlink, which only
+        // the escalation could clear, and a delegate that refuses it.
+        fs::create_dir(dest.join("sealed")).unwrap();
+        fs::write(dest.join("sealed/inner"), b"kept").unwrap();
+        fs::set_permissions(dest.join("sealed"), fs::Permissions::from_mode(0o500)).unwrap();
+        let err = Remove::new(&dest)
+            .id_mapper(crate::idmap::testing::Scripted::refusing(
+                "no delegate here",
+            ))
+            .run()
+            .expect_err("the sealed directory cannot be removed");
+        assert!(
+            matches!(err, ProvisionError::RemoveUnprivileged { .. }),
+            "{err}"
+        );
+        assert!(
+            !dest.exists(),
+            "the removal left part of the tree at the destination"
+        );
+        assert!(
+            aside.join("sealed/inner").exists(),
+            "what failed stands aside"
+        );
+
+        // A publication clears it and provisions afresh.
+        fs::set_permissions(aside.join("sealed"), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
+        assert!(!aside.exists(), "the publication cleared what stood aside");
+
+        // So does a removal, the destination's tree and all.
+        fs::create_dir(&aside).unwrap();
+        fs::write(aside.join("left"), b"left").unwrap();
+        remove(&dest).expect("the removal succeeds");
+        assert!(!dest.exists() && !aside.exists());
+        assert!(!dir.join("rootfs.lock").exists(), "the lock goes with them");
+        // And with nothing at the destination but what stands aside.
+        fs::create_dir(&aside).unwrap();
+        remove(&dest).expect("the removal succeeds");
+        assert!(!aside.exists());
     }
 
     /// The marker the deep-tree test's child process finds its tree by.
