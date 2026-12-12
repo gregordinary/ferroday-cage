@@ -393,6 +393,11 @@ impl<'fd> Relay<'fd> {
     /// still be running, with the relayed signals still blocked and still the
     /// caller's to read.
     ///
+    /// The terminal was sized when the holder was asked for it, and the caller
+    /// read its signals while it waited for the terminal to arrive, a window
+    /// change among them. So `pty` is given the size of the relay's input
+    /// first, where that is a terminal, as a window change gives it.
+    ///
     /// The deadline is the holder's to keep, so an
     /// [`escalation`](Self::escalation) is not consulted.
     pub fn run_remote(
@@ -402,6 +407,7 @@ impl<'fd> Relay<'fd> {
         signals: &Signals,
     ) -> Result<(), RelayError> {
         nonblocking(pty)?;
+        self.follow_size(pty)?;
         let guard = match self.raw {
             true => Some(RawMode::enter(self.input)?),
             false => None,

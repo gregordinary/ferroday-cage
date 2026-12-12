@@ -1618,6 +1618,23 @@ fn a_command_that_ended_before_the_relaying_has_its_terminal_delivered() {
     pty::assert_restored(&session.before, &session.after);
 }
 
+/// The session's terminal was sized when it was asked for, and a window change
+/// since then reached nobody who relays, so the relaying begins by giving it
+/// the size the caller's has now.
+#[test]
+fn a_remote_sessions_terminal_starts_at_the_size_of_the_callers() {
+    let session = relayed_remote(|_, far| {
+        far.expect_size((24, 80));
+        far.report("ended");
+    });
+
+    session
+        .outcome
+        .as_ref()
+        .expect("the relaying ends without a failure of its own");
+    pty::assert_restored(&session.before, &session.after);
+}
+
 /// A window change resizes the session's terminal through the primary the
 /// relaying process was passed, which no other process holds.
 #[test]
