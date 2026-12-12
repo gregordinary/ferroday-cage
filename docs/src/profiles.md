@@ -22,8 +22,9 @@ traits and leaves the format to the consumer.
 
 Keys are kebab-case, and each sets what a builder method sets. Most share the
 method's name. `workdir` is set by `current_dir`, and `[[mount]]` entries by
-`bind`, `bind_ro`, `raw_mount` and `symlink`. In `[hardening]`, `drop-caps` and
-`keep-caps` are set by `drop_all_capabilities` and `keep_capabilities`.
+`bind`, `bind_ro`, `raw_mount`, `symlink`, `hide`, `read_only` and
+`overlay_at`. In `[hardening]`, `drop-caps` and `keep-caps` are set by
+`drop_all_capabilities` and `keep_capabilities`.
 Unknown keys are rejected — a typo in a profile is an error, not a silently
 ignored setting. Every key is optional; an omitted key keeps the library
 default.
@@ -187,6 +188,11 @@ profile. The `kind` selects which fields the entry carries:
 - `kind = "read-only"` makes `target` read-only where it stands, mounts beneath
   it included from Linux 5.12, and holds its name: the directories above it, up
   to the nearest mount, cannot be renamed or removed. The `target` must exist.
+- `kind = "overlay"` mounts an overlay at `target`, with the keys an
+  `[overlay]` table takes beside it: `lower`, base first, `upper`, and an
+  optional `work`. The sandbox's writes beneath `target` land in the upper, and
+  the layers are held apart from every other overlay's as a root's are. A
+  `RestrictedProfile` refuses it, as it refuses an overlay root.
 
 A path made read-only, one hidden in a writable tree, and any mount inside a
 writable bind also keep the command in the sandbox's mount namespace, where their
