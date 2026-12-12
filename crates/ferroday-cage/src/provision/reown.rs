@@ -95,6 +95,10 @@ pub(crate) enum Owner {
 /// the entry recorded; see the copy-in child's `COPY_OWN` frame. Nothing is
 /// forked when nothing is left to give.
 ///
+/// `root` is opened by its host path, so a link at any of its components is
+/// followed on the host. Every caller passes the root of the tree it is laying
+/// down, and never a directory beneath a root that sandboxed code has written.
+///
 /// # Errors
 ///
 /// [`ProvisionError::CopyUnprivileged`] where the map cannot be established,

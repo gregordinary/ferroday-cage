@@ -620,6 +620,11 @@ directory. A copy into a merged-usr tree therefore lands through
 `/bin -> usr/bin` rather than replacing it. The link resolves from the tree's
 root, as it does inside the sandbox.
 
+That root is the destination the copy names, and it is opened by its host path.
+A link at any component of that path is followed on the host. Name a root the
+caller controls. A directory beneath a root that sandboxed code has written can
+be a link it left, which would lead the copy out of the root.
+
 Directories, regular files, symbolic links, and named pipes are copied, with
 their modes and modification times. A symbolic link's modification time is its
 own rather than its target's. Its mode is the one thing not carried, the kernel

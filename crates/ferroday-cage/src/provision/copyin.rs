@@ -176,6 +176,13 @@ impl CopyIn {
     /// component of a caller's path is. No link inside the tree is
     /// followed: each is copied as the link it is.
     ///
+    /// `rootfs` is the root the copy resolves every destination path from, as
+    /// the sandbox would. It is opened by its host path, so a link at any of
+    /// its components is followed on the host, as one in `source` is. Name a
+    /// root the caller controls, such as the root itself, and not a directory
+    /// beneath a root that sandboxed code has written, where a link it left
+    /// would lead the copy out of the root.
+    ///
     /// The identity map defaults to [`IdentityMap::Single`], under which the
     /// in-map child writes its own one-id map and every entry lands as root —
     /// what a single-mapped sandbox sees, and what such a sandbox could have
