@@ -1087,8 +1087,10 @@ fn a_restricted_commands_refusals_are_reported() {
         return;
     }
     let unshare = Path::new("/usr/bin/unshare");
-    if !unshare.exists() {
-        eprintln!("skipping: no {} on this host", unshare.display());
+    if !common::require::SECCOMP.holds(
+        unshare.exists(),
+        format!("no {} on this host to be refused", unshare.display()),
+    ) {
         return;
     }
     let restriction = Restriction::builder()

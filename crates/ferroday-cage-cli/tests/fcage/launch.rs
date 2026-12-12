@@ -367,8 +367,10 @@ fn a_restriction_writes_its_seccomp_refusals_however_it_starts() {
         return;
     }
     let unshare = "/usr/bin/unshare";
-    if !std::path::Path::new(unshare).exists() {
-        eprintln!("skipping: no {unshare} on this host");
+    if !common::require::SECCOMP.holds(
+        std::path::Path::new(unshare).exists(),
+        format!("no {unshare} on this host to be refused"),
+    ) {
         return;
     }
     let command = [unshare, "--user", "true"];

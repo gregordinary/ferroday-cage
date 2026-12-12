@@ -1945,6 +1945,10 @@ consumer upgrading can skip it.
   resource an `[rlimit]` table names. A field that serializes only when set
   rendered nothing where the fixture left it unset, so the pin passed over a
   new one.
+- Two tests that drive the host's `unshare` to be refused, in the library's
+  hardening suite and `fcage`'s launch suite, report its absence through the
+  testkit's `require`, which `FERRODAY_CAGE_REQUIRE_SECCOMP` governs, where they
+  printed a skip of their own.
 
 ## [0.6.0] - 2026-11-13
 
