@@ -525,6 +525,114 @@ fn hook_managers_and_other_cases_of_a_protected_name_are_protected() {
     );
 }
 
+/// Where `.git` is protected, so is what git reads of a repository under
+/// other names: the git directory a `.git` link or gitfile leads to, one git
+/// takes for a git directory whatever its name, the files its configuration
+/// includes and the directory its `core.hooksPath` names, each in the target;
+/// and git's user configuration at the top. A run writes a hook through a
+/// `.git` link into the directory it leads to, and its changes name that.
+#[test]
+fn what_git_reads_of_a_repository_under_other_names_is_protected() {
+    let (_scratch, overlay, lower, upper) = layers("apply-protected-git");
+    let repository = |dir: PathBuf, config: &str| {
+        write(dir.join("HEAD"), "ref: refs/heads/main\n");
+        std::fs::create_dir_all(dir.join("objects")).unwrap();
+        std::fs::create_dir_all(dir.join("refs")).unwrap();
+        write(dir.join("config"), config);
+    };
+    repository(lower.join(".git"), "[core]\n\thooksPath = scripts/hooks\n");
+    repository(
+        lower.join("linked/gitdata"),
+        "[core]\n\thooksPath = .githooks\n[include]\n\tpath = ../shared.inc\n",
+    );
+    std::os::unix::fs::symlink("gitdata", lower.join("linked/.git")).unwrap();
+    write(lower.join("linked/shared.inc"), "[user]\n");
+    repository(
+        lower.join("store/filed.git"),
+        "[core]\nhooksPath = hooks-dir\n",
+    );
+    write(lower.join("filed/.git"), "gitdir: ../store/filed.git\n");
+    repository(lower.join("bare/x.git"), "[core]\n\tbare = true\n");
+    repository(lower.join("vendor/old/repo.git"), "");
+    write(
+        lower.join("outside/.git"),
+        "gitdir: /nonexistent/elsewhere.git\n",
+    );
+    std::fs::create_dir(lower.join("src")).unwrap();
+    let since = after_a_tick();
+
+    for path in [
+        "linked/gitdata/hooks/pre-commit",
+        "linked/.githooks/pre-commit",
+        "store/filed.git/hooks/post-checkout",
+        "filed/hooks-dir/x",
+        "bare/x.git/config",
+        "scripts/hooks/pre-push",
+        ".gitconfig",
+        "src/lib.rs",
+        "outside/file",
+    ] {
+        write(upper.join(path), "run\n");
+    }
+    write(
+        upper.join("linked/shared.inc"),
+        "[core]\n\tfsmonitor = run\n",
+    );
+    if !overlay::whiteout(&upper.join("vendor")) {
+        return;
+    }
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let refused: Vec<_> = changes
+        .apply(&lower)
+        .since(since)
+        .check()
+        .unwrap()
+        .into_iter()
+        .map(|refusal| {
+            (
+                refusal.path().display().to_string(),
+                refusal.reason().clone(),
+            )
+        })
+        .collect();
+    let protected = |path: &str, by: &str| {
+        (
+            path.to_string(),
+            ApplyRefusalReason::Protected(Protected::path(by)),
+        )
+    };
+    assert_eq!(
+        refused,
+        [
+            protected(".gitconfig", ".gitconfig"),
+            protected("bare/x.git/config", "bare/x.git"),
+            protected("filed/hooks-dir", "filed/hooks-dir"),
+            protected("filed/hooks-dir/x", "filed/hooks-dir"),
+            protected("linked/.githooks", "linked/.githooks"),
+            protected("linked/.githooks/pre-commit", "linked/.githooks"),
+            protected("linked/gitdata/hooks", "linked/gitdata"),
+            protected("linked/gitdata/hooks/pre-commit", "linked/gitdata"),
+            protected("linked/shared.inc", "linked/shared.inc"),
+            protected("scripts/hooks", "scripts/hooks"),
+            protected("scripts/hooks/pre-push", "scripts/hooks"),
+            protected("store/filed.git/hooks", "store/filed.git"),
+            protected("store/filed.git/hooks/post-checkout", "store/filed.git"),
+            protected("vendor", "vendor/old/repo.git"),
+        ]
+    );
+
+    // An empty set protects nothing, what `.git` leads to included.
+    assert!(
+        changes
+            .apply(&lower)
+            .since(since)
+            .protected([])
+            .check()
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// A link the run wrote is refused where it leads out of the target, and
 /// written as it is where the caller allows that.
 #[test]

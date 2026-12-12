@@ -1089,9 +1089,10 @@ the rest through. A change is refused for one of these reasons:
 - It touches a protected path. By default those are `.git`, `.envrc`, husky's
   `.husky` and mise's `mise.toml` and `mise.local.toml`, with or without a
   leading dot, at any depth. At the top they are `.vscode`, `.idea`,
-  `.github/workflows`, `.gitlab-ci.yml`, the shell's startup files, lefthook's
-  configuration and script directories, and mise's other configuration. A tool
-  acts on each before the user runs anything of the project's. `protect` adds a
+  `.github/workflows`, `.gitlab-ci.yml`, shell startup files, git's
+  `.gitconfig` and `.config/git`, lefthook's configuration and script
+  directories, and mise's other configuration. A tool acts on each before the
+  user runs anything of the project's. `protect` adds a
   path, and `protected` replaces the set. A name matches without regard to
   ASCII case, as a case-insensitive directory looks it up, so `.GIT/config`
   touches `.git`. A path is read from the target's top, its `.` and `..`
@@ -1114,6 +1115,23 @@ the rest through. A change is refused for one of these reasons:
   the directory it lies in. A `..` after a name is refused too, since the name
   may itself be a link. `links_leading_out` writes such links, for a tree whose
   links lead out by design, and `--links-leading-out` on the command line.
+
+A run writes through a link. A hook written through a `.git` that is a link to
+`gitdata` is listed as `gitdata/hooks/pre-commit`, which the name `.git` alone
+does not protect. Where `.git` is protected, the apply also protects what git
+reads of a repository under other names, in the target and along each change's
+path:
+
+- Any directory git takes for a git directory, whatever its name. It holds a
+  `HEAD`, and either `objects` and `refs` directories or a `commondir` file.
+- The git directory a `.git` link or gitfile leads to.
+- Each file the repository's configuration includes, by `include.path` or
+  `includeIf`.
+- Each hooks directory a `core.hooksPath` in its configuration names.
+
+A path is read from its text, relative to where it is named. An absolute path,
+or one under `~/`, counts where it lies in the target. A git directory outside
+the target is not read, so what its configuration names is not protected.
 
 The change-time check matters because an overlay hides a lower's later edits
 from the run. Say the user edits a file the run has already copied up. The run

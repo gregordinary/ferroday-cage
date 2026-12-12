@@ -534,6 +534,17 @@ consumer upgrading can skip it.
   parsed. The members of its signature and control segments, its `.PKGINFO`
   among them, were parsed, and its file tree digested, before a package a
   mirror substituted was refused.
+- An apply protects what git reads of a repository under other names, where it
+  protects `.git`, as it does by default. A run writes through a link, so a
+  hook it wrote through a `.git` that is a link was listed, and applied, under
+  the name the link leads to, `gitdata/hooks/pre-commit`; so was one in a
+  directory a gitfile names, or in a hooks directory `core.hooksPath` names.
+  Along each change's path, the apply now refuses a change in a directory git
+  takes for a git directory, whatever its name, in the git directory a `.git`
+  link or gitfile leads to, in a file the repository's configuration includes,
+  and in each directory a `core.hooksPath` names, each where it lies in the
+  target. `Protected::defaults` adds git's user configuration at the top,
+  `.gitconfig` and `.config/git`.
 
 ### Added
 

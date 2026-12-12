@@ -74,6 +74,12 @@ impl Protected {
         }
     }
 
+    /// Whether this protects the name `.git`, under which an apply protects what
+    /// a repository's `.git` leads to as well ([`super::git::protected`]).
+    pub(super) fn is_git(&self) -> bool {
+        matches!(self, Protected::Name(name) if same_name(name, OsStr::new(".git")))
+    }
+
     /// This, read into the form a change's path is compared with.
     pub(super) fn settled(self) -> Protected {
         match self {
@@ -103,7 +109,14 @@ impl Protected {
     /// caller says otherwise:
     ///
     /// - `.git`, at any depth: git reads a repository's configuration and runs
-    ///   its hooks, and `git status` alone runs `core.fsmonitor`;
+    ///   its hooks, and `git status` alone runs `core.fsmonitor`. A run writes
+    ///   through a `.git` that is a link, or a gitfile, into the directory it
+    ///   leads to, and its changes name that directory, so with `.git` an apply
+    ///   protects, in the target and along each change's path: a directory git
+    ///   takes for a repository's git directory, whatever its name; the git
+    ///   directory a `.git` leads to; the files the repository's configuration
+    ///   includes; and each hooks directory a `core.hooksPath` names. A git
+    ///   directory outside the target is not read;
     /// - `.envrc`, at any depth: direnv loads it on entering the directory;
     /// - `.husky`, at any depth: husky points git's `core.hooksPath` into it,
     ///   so git runs what it holds at the next commit;
@@ -124,7 +137,9 @@ impl Protected {
     /// - the shell's startup files at the top, for a tree that is a home
     ///   directory: `.profile`, bash's `.bashrc`, `.bash_profile`,
     ///   `.bash_login` and `.bash_logout`, zsh's `.zshenv`, `.zprofile`,
-    ///   `.zshrc`, `.zlogin` and `.zlogout`, and fish's `.config/fish`.
+    ///   `.zshrc`, `.zlogin` and `.zlogout`, and fish's `.config/fish`; and
+    ///   git's user configuration there, `.gitconfig` and `.config/git`, which
+    ///   every git command reads.
     pub fn defaults() -> Vec<Protected> {
         let names = [
             ".git",
@@ -159,6 +174,8 @@ impl Protected {
             ".zlogin",
             ".zlogout",
             ".config/fish",
+            ".gitconfig",
+            ".config/git",
         ]
         .map(Protected::path);
         let lefthook = ["lefthook", "lefthook-local"].into_iter().flat_map(|stem| {
@@ -216,7 +233,7 @@ impl Protected {
 ///
 /// Not [`tree_components`](crate::path::tree_components), which refuses the
 /// `..` this climbs by.
-fn settled(path: &Path) -> Option<PathBuf> {
+pub(super) fn settled(path: &Path) -> Option<PathBuf> {
     let mut within = PathBuf::new();
     for component in path.components() {
         match component {

@@ -21,6 +21,7 @@ use super::super::containment;
 use super::super::walk::read_names;
 use super::super::xattr::{self, Holder};
 use super::entry::{carries, climb, copy_data, drop_inherited_lists, open_dir, resolve, split};
+use super::git;
 use super::protect::Protected;
 use super::{Change, ChangeKind, ChangeSet, EntryKind, file_type};
 use crate::mechanism::delete_tree;
@@ -335,6 +336,17 @@ impl<'a> Apply<'a> {
             .iter()
             .filter(|change| self.filter.as_ref().is_none_or(|filter| filter(change)))
             .collect();
+        let git_directories = self.protected.iter().any(Protected::is_git);
+        let mut protected = self.protected.clone();
+        if git_directories {
+            protected.extend(
+                git::protected(target.as_fd(), &self.target, &chosen).map_err(
+                    |(path, errno)| {
+                        ProvisionError::io("reading", self.target.join(path), errno.into())
+                    },
+                )?,
+            );
+        }
         let mut plan = Plan {
             target_path: &self.target,
             target,
@@ -345,7 +357,8 @@ impl<'a> Apply<'a> {
             refusals: Vec::new(),
             planned: Vec::new(),
             linked_beneath: HashMap::new(),
-            protected: &self.protected,
+            protected,
+            git_directories,
             links_leading_out: self.links_leading_out,
         };
         plan.check()?;
@@ -504,7 +517,12 @@ struct Plan<'p> {
     /// index, that another chosen change takes away or rewrites under another
     /// name: removing the directory moves their change time.
     linked_beneath: HashMap<usize, Vec<(u64, u64)>>,
-    protected: &'p [Protected],
+    /// The paths the apply refuses to change: the caller's, and with `.git`
+    /// among them what a repository's `.git` leads to.
+    protected: Vec<Protected>,
+    /// Whether `.git` is protected, under which a directory beneath one a change
+    /// removes that git takes for a git directory is refused too.
+    git_directories: bool,
     /// Whether a symbolic link that leads out of the target is written.
     links_leading_out: bool,
 }
@@ -864,6 +882,9 @@ impl Plan<'_> {
             }
             if file_type(&stat) == FileType::Directory {
                 let child = containment::open_child_dir(dir, &name, OFlags::RDONLY).map_err(io)?;
+                if self.git_directories && git::is_git_directory(child.as_fd()).map_err(io)? {
+                    return Ok(Some(ApplyRefusalReason::Protected(Protected::Path(entry))));
+                }
                 at.dir = None;
                 let next = level(child, entry)?;
                 stack.push(next);
