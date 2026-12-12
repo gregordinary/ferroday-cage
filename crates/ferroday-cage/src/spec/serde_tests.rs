@@ -68,18 +68,9 @@ fn the_network_spellings_are_what_they_are() {
     }
 }
 
-/// Every key a serialized profile can carry, as the fixture's profiles render
-/// them.
-///
-/// The profile format is a compatibility commitment, and a key's spelling
-/// comes from `rename_all` on the container rather than from a `rename` on
-/// every field — so a Rust-side field rename, a changed `rename_all`, a
-/// typo in a container attribute, and a newly added field all move a key
-/// silently. This is what notices. A deliberate change to the format
-/// updates this list, and the diff is the review.
+/// Every key the fixture's profiles render between them, sorted.
 #[cfg(feature = "hardening")]
-#[test]
-fn the_profile_format_keys_are_what_they_are() {
+fn rendered_profile_keys() -> Vec<String> {
     let mut keys = Vec::new();
     for profile in std::iter::once(EVERY_KEY_PROFILE).chain(OTHER_FORM_PROFILES) {
         let builder: CageBuilder = toml::from_str(profile).expect("the profile parses");
@@ -88,10 +79,85 @@ fn the_profile_format_keys_are_what_they_are() {
     }
     keys.sort();
     keys.dedup();
+    keys
+}
 
+/// Every key a serialized profile can carry, as the fixture's profiles render
+/// them.
+///
+/// The profile format is a compatibility commitment, and a key's spelling
+/// comes from `rename_all` on the container rather than from a `rename` on
+/// every field — so a Rust-side field rename, a changed `rename_all`, a
+/// typo in a container attribute, and a newly added field all move a key
+/// silently. This is what notices, once the fixture renders the key, which
+/// [`the_fixture_renders_every_declared_key`] holds it to. A deliberate change
+/// to the format updates this list, and the diff is the review.
+#[cfg(feature = "hardening")]
+#[test]
+fn the_profile_format_keys_are_what_they_are() {
     assert_eq!(
-        keys, EXPECTED_PROFILE_KEYS,
+        rendered_profile_keys(),
+        EXPECTED_PROFILE_KEYS,
         "the profile format's keys moved"
+    );
+}
+
+/// Every key a profile table declares is one the fixture's profiles render,
+/// and every resource an `[rlimit]` table can name.
+///
+/// A field that serializes only when set renders nothing where the fixture
+/// leaves it unset, and the key pin above would then pass over a field added
+/// to the format. This reads each table's keys from its type instead, so a new
+/// field fails here until the fixture sets it, and the pin then names it. A
+/// new table is caught as a new key of the table holding it, and takes a line
+/// below.
+#[cfg(feature = "hardening")]
+#[test]
+fn the_fixture_renders_every_declared_key() {
+    use super::fixture::declared_keys;
+    use super::mount::{Bind, Hide, OverlayMount, RawMount, ReadOnly, Symlink};
+    use crate::cgroup::{CgroupSettings, CpuMax};
+
+    let rendered = rendered_profile_keys();
+    let tables = [
+        ("", declared_keys::<CageBuilder>()),
+        ("cgroup", declared_keys::<CgroupSettings>()),
+        ("cgroup.cpu-max", declared_keys::<CpuMax>()),
+        ("overlay", declared_keys::<Overlay>()),
+        ("run-as", declared_keys::<crate::Identity>()),
+        (
+            "identity-map.ranges.uid[]",
+            declared_keys::<crate::IdRange>(),
+        ),
+        ("mount[]", declared_keys::<Bind>()),
+        ("mount[]", declared_keys::<RawMount>()),
+        ("mount[]", declared_keys::<Symlink>()),
+        ("mount[]", declared_keys::<Hide>()),
+        ("mount[]", declared_keys::<ReadOnly>()),
+        ("mount[]", declared_keys::<OverlayMount>()),
+    ]
+    .into_iter()
+    .chain(crate::hardening::serde_request::profile_tables());
+    let mut declared: Vec<String> = tables
+        .flat_map(|(table, keys)| {
+            keys.iter().map(move |key| match table {
+                "" => (*key).to_string(),
+                _ => format!("{table}.{key}"),
+            })
+        })
+        .collect();
+    declared.extend(
+        crate::Resource::ALL
+            .iter()
+            .map(|resource| format!("rlimit.{}", resource.spelling())),
+    );
+    let unrendered: Vec<&String> = declared
+        .iter()
+        .filter(|key| !rendered.contains(key))
+        .collect();
+    assert!(
+        unrendered.is_empty(),
+        "keys the profile format declares that the fixture does not render: {unrendered:?}"
     );
 }
 

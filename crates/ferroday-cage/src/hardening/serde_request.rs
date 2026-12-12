@@ -684,6 +684,32 @@ fn name_syscall(number: i64) -> Result<String, String> {
         .ok_or_else(|| format!("syscall number {number} has no name on this architecture"))
 }
 
+/// The tables of the `[hardening]` profile this module spells, each at the
+/// key path a rendering names it by and with the keys its type declares, for
+/// the test that holds the profile fixture to rendering every key. An argument
+/// condition is placed under `allow-rule`, where the fixture states a mask.
+#[cfg(test)]
+pub(crate) fn profile_tables() -> [(&'static str, &'static [&'static str]); 6] {
+    use crate::spec::fixture::declared_keys;
+    [
+        ("hardening", declared_keys::<HardeningProfile>()),
+        ("hardening.landlock-fs[]", declared_keys::<GrantProfile>()),
+        (
+            "hardening.landlock-net[]",
+            declared_keys::<NetGrantProfile>(),
+        ),
+        ("hardening.seccomp", declared_keys::<SeccompLists>()),
+        (
+            "hardening.seccomp.deny-rule[]",
+            declared_keys::<RuleProfile>(),
+        ),
+        (
+            "hardening.seccomp.allow-rule[].arg[]",
+            declared_keys::<ArgProfile>(),
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use crate::CageBuilder;

@@ -1,7 +1,8 @@
 //! Helpers the unit tests of the sandbox's specification share: a builder
 //! that names a shell, a subordinate allocation's map, a null descriptor, the file a
-//! launch places at a path, the keys of a rendered document, and the profiles
-//! that between them carry every key of the profile format.
+//! launch places at a path, the keys of a rendered document and those a type
+//! declares, and the profiles that between them carry every key of the profile
+//! format.
 
 use std::os::fd::OwnedFd;
 use std::path::Path;
@@ -64,6 +65,56 @@ pub(crate) fn profile_keys(rendered: &str) -> Vec<String> {
     keys.sort();
     keys.dedup();
     keys
+}
+
+/// The keys a profile table of type `T` declares: the field names its derived
+/// `Deserialize` hands to `deserialize_struct`, spelled as a profile spells
+/// them, `rename_all` applied and skipped fields left out.
+///
+/// What a key pin reads from a rendering covers only the fields a fixture
+/// sets, since an unset optional field renders nothing; this reads them from
+/// the type, so a test can hold the fixture to setting every one.
+///
+/// # Panics
+///
+/// Where `T` does not deserialize as a struct, which names no fields to read.
+#[cfg(all(feature = "serde", feature = "hardening"))]
+pub(crate) fn declared_keys<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
+    use serde::de::{Error as _, Visitor, value::Error};
+
+    /// A deserializer that answers nothing and records the field list a
+    /// struct's `Deserialize` asks for.
+    struct Capture(Option<&'static [&'static str]>);
+
+    impl<'de> serde::Deserializer<'de> for &mut Capture {
+        type Error = Error;
+
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Error> {
+            Err(Error::custom("not a struct"))
+        }
+
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Error> {
+            self.0 = Some(fields);
+            Err(Error::custom("the fields are read"))
+        }
+
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+            bytes byte_buf option unit unit_struct newtype_struct seq tuple
+            tuple_struct map enum identifier ignored_any
+        }
+    }
+
+    let mut capture = Capture(None);
+    let _ = T::deserialize(&mut capture);
+    capture
+        .0
+        .unwrap_or_else(|| panic!("{} deserializes as a struct", std::any::type_name::<T>()))
 }
 
 /// An owned descriptor for `/dev/null`, for the descriptor disposition.

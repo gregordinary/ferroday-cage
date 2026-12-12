@@ -1914,6 +1914,11 @@ consumer upgrading can skip it.
 - The build test of a range map no delegate can establish reports its skip
   through the testkit's `require` where the run holds `CAP_SETUID`, so the
   skip reaches the skip log, where it returned without a word.
+- The test pinning the profile format's keys is held to a fixture that renders
+  every key a profile table declares, read from each table's type, and every
+  resource an `[rlimit]` table names. A field that serializes only when set
+  rendered nothing where the fixture left it unset, so the pin passed over a
+  new one.
 
 ## [0.6.0] - 2026-11-13
 
