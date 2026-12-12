@@ -521,12 +521,14 @@ The server is held to the rules on the flow's port:
   address is the grant.
 
 The stack holds the guest's bytes, not the connection. The host connect starts
-when the guest's does, and a server that speaks first is heard at once. A guest
-that has begun a ClientHello or a request must finish it within ten seconds, or
-the flow is reset. So must one that has begun a line of a request's framing, a
-chunk's size or a trailer. One that sends nothing is held to no deadline. A
-ClientHello not whole within the stream's first 16 KiB, or a request head within
-16 KiB, is refused.
+when the guest's does, and a server that speaks first is heard at once.
+
+A guest that has begun a ClientHello or a request must finish it within ten
+seconds, or the flow is reset. So must one that has begun a line of a request's
+framing, a chunk's size or a trailer. One that sends nothing is held to no
+deadline. Nor do the ten seconds run while bytes the stack let through ahead of
+the unfinished ones wait for the host to take them. A ClientHello not whole
+within the stream's first 16 KiB, or a request head within 16 KiB, is refused.
 
 A refusal of the first bytes is answered in the flow's own protocol, and the
 flow is then closed:

@@ -500,8 +500,10 @@ pub enum FlowRefusal {
     /// did not finish it within ten seconds. A guest that sends nothing is not
     /// held to the deadline, and neither is the body of a request. A line of a
     /// request's framing is: the size of a chunk, the line that ends one, and a
-    /// trailer. A guest that ends its side of the flow first is refused at once,
-    /// as [`ServerNameEnded`](Self::ServerNameEnded).
+    /// trailer. The ten seconds do not run while bytes the stack has let
+    /// through wait ahead of the unfinished ones for the host to take. A guest
+    /// that ends its side of the flow first is refused at once, as
+    /// [`ServerNameEnded`](Self::ServerNameEnded).
     ServerNameUnfinished,
     /// The guest began a TLS ClientHello or an HTTP request on a TCP flow that
     /// the stack does not read a server from: one that names several, one not

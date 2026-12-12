@@ -126,9 +126,16 @@ pub(super) const ESTABLISH_DEADLINE: Duration = Duration::from_secs(30);
 /// The clock starts at the first byte of what is unfinished, not at the
 /// connection: a client that connects and waits for the server to speak first
 /// sends nothing and is held to nothing, and so is one that waits between two
-/// requests. Ten seconds is far past what a client takes to write a ClientHello
-/// or a request head it has begun, and short beside the [`ESTABLISH_DEADLINE`]
-/// a flow that never finishes would otherwise hold its slot for.
+/// requests. Nor does it run while bytes the stack has cleared wait ahead of the
+/// unfinished ones for the host to take: those hold the receive buffer, and the
+/// window the guest sees closes behind them, so what holds the guest up then is
+/// the host. The clock starts once the host has taken the last of them; until
+/// then the flow waits as any flow does on a host slow to take what the guest
+/// sent, its connect held to the [`ESTABLISH_DEADLINE`].
+///
+/// Ten seconds is far past what a client takes to write a ClientHello or a
+/// request head it has begun, and short beside the [`ESTABLISH_DEADLINE`] a
+/// flow that never finishes would otherwise hold its slot for.
 pub(super) const FIRST_BYTES_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Written out as ten seconds in the documentation above, in
@@ -298,8 +305,9 @@ struct Held {
     /// How many bytes at the front of the receive buffer are cleared, and wait
     /// for the host to take them.
     cleared: usize,
-    /// When the guest began what it has not finished, behind the cleared bytes,
-    /// which starts the [`FIRST_BYTES_DEADLINE`].
+    /// When the guest began what it has not finished, or where cleared bytes
+    /// lay ahead of it, when the host took the last of them: what starts the
+    /// [`FIRST_BYTES_DEADLINE`]. `None` while cleared bytes wait for the host.
     began: Option<Instant>,
     /// How many bytes the receive buffer held at the last read, less what has
     /// been forwarded since, so a pass that brought nothing new reads nothing
@@ -483,7 +491,10 @@ impl TcpFlow {
         // to take them, however they lie.
         held.read = (whole || held.cleared == 0).then_some(queued);
         let unfinished = whole && standing == Standing::Unfinished;
-        if cleared > 0 || !unfinished {
+        // Bytes cleared ahead of the unfinished ones wait on the host, and the
+        // guest's window with them, so the clock waits too.
+        let behind_cleared = held.cleared > 0;
+        if behind_cleared || !unfinished {
             held.began = None;
         }
         match standing {
@@ -500,7 +511,7 @@ impl TcpFlow {
                 true
             }
             _ => {
-                if unfinished {
+                if unfinished && !behind_cleared {
                     held.began.get_or_insert(now);
                 }
                 cleared > 0
@@ -977,7 +988,12 @@ impl TcpFlow {
                     progress = true;
                     if let Some(held) = &mut self.held {
                         held.cleared -= sent;
-                        held.read = held.read.map(|read| read - sent);
+                        // Once nothing cleared is left, what follows is read
+                        // again: bytes left unfinished there start their clock.
+                        held.read = match held.cleared {
+                            0 => None,
+                            _ => held.read.map(|read| read - sent),
+                        };
                     }
                 }
                 Ok(Copy::Failed) => {

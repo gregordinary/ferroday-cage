@@ -51,6 +51,15 @@ impl HeldFlow {
     /// Opens the flow, as the engine's admission of a TCP attempt to a
     /// pinned name's address would, with `named.example` the name.
     fn open(engine: &mut Engine, guest: &OwnedFd, hold: Hold) -> HeldFlow {
+        let held = HeldFlow::connecting(engine, guest, hold);
+        held.connected(engine);
+        held
+    }
+
+    /// Opens the flow as [`open`](Self::open) does, its host connect not yet
+    /// concluded, so nothing the guest sends is forwarded until
+    /// [`connected`](Self::connected).
+    fn connecting(engine: &mut Engine, guest: &OwnedFd, hold: Hold) -> HeldFlow {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
         guest_sends(engine, &resolve_gateway());
         let destination = to(PINNED, 443);
@@ -83,10 +92,13 @@ impl HeldFlow {
             stack_next: syn_ack.seq.wrapping_add(1),
         };
         held.guest_sends(engine, TcpControl::None, &[]);
-        // The host connect's conclusion, as poll would report it.
+        held
+    }
+
+    /// Concludes the host connect, as poll would report it.
+    fn connected(&self, engine: &mut Engine) {
         engine.flows[0].events = PollFlags::OUT;
         engine.service();
-        held
     }
 
     /// Sends one segment from the guest, acknowledging everything the
@@ -285,6 +297,50 @@ fn first_bytes_begun_and_left_unfinished_are_reset_at_their_deadline() {
     let sent = held.guest_receives(&mut engine, &guest);
     assert!(sent.iter().any(|segment| segment.rst), "{sent:?}");
     assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Reset));
+    assert_eq!(
+        reported(&reports),
+        [NetStackReport::refused(
+            Transport::Tcp,
+            from_guest(GUEST_PORT),
+            to(PINNED, 443),
+            Some("named.example"),
+            FlowRefusal::ServerNameUnfinished,
+        )]
+    );
+}
+
+#[test]
+fn the_deadline_waits_while_cleared_bytes_wait_for_the_host() {
+    // A request the rules admit is cleared, and waits on the host connect,
+    // and behind it the guest has begun a chunk's size line it cannot see
+    // taken. What holds the line up is the host, so its clock starts only
+    // once the host has taken what is cleared ahead of it.
+    let (tap, guest) = tap_pair();
+    let plan = ruled(&["named.example", "example.com"], &[], None);
+    let (mut engine, reports) = reporting_engine(tap, plan, Vec::new());
+    let mut held = HeldFlow::connecting(&mut engine, &guest, Hold::AllowRules);
+    let head = b"PUT / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n";
+    held.guest_sends(&mut engine, TcpControl::Psh, head);
+    held.guest_sends(&mut engine, TcpControl::Psh, b"4\r\nbody\r\n1");
+    let began = std::time::Instant::now();
+    engine.reap(began + tcp::FIRST_BYTES_DEADLINE + Duration::from_secs(1));
+    assert_eq!(
+        engine.flows.len(),
+        1,
+        "the host holds the line up, not the guest"
+    );
+    assert!(reported(&reports).is_empty());
+
+    held.connected(&mut engine);
+    let taken = std::time::Instant::now();
+    assert_eq!(
+        held.host_receives(),
+        ([&head[..], b"4\r\nbody\r\n"].concat(), PeerEnd::Open)
+    );
+    engine.reap(taken + tcp::FIRST_BYTES_DEADLINE - Duration::from_secs(1));
+    assert_eq!(engine.flows.len(), 1, "the deadline has not fallen due");
+    engine.reap(std::time::Instant::now() + tcp::FIRST_BYTES_DEADLINE);
+    assert!(engine.flows.is_empty(), "the deadline reclaimed the flow");
     assert_eq!(
         reported(&reports),
         [NetStackReport::refused(

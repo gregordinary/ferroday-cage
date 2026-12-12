@@ -798,10 +798,11 @@ consumer upgrading can skip it.
   reported with the new `FlowRefusal::ServerNameNotAllowed`,
   `FlowRefusal::ServerNameDenied`, `FlowRefusal::ServerNameUnfinished`,
   `FlowRefusal::ServerNameUnreadable` or `FlowRefusal::ServerNameEnded`. First
-  bytes not whole within ten seconds of their first byte, or within 16 KiB, are
-  refused, and so are first bytes the guest ends its side of the flow before
-  finishing, at once, and bytes a server could read another server from, two
-  `Host` headers among them. Whether first
+  bytes not whole within ten seconds of their first byte, a clock that waits
+  while what the stack let through ahead of them waits for the host, or within
+  16 KiB, are refused, and so are first bytes the guest ends its side of the
+  flow before finishing, at once, and bytes a server could read another server
+  from, two `Host` headers among them. Whether first
   bytes are an HTTP request is judged as the most lenient server judges it,
   and a request line opened by whitespace, spaced by anything but spaces and
   tabs, holding a control byte, or holding a carriage return that ends no line
