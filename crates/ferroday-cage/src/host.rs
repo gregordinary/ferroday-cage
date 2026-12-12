@@ -1349,7 +1349,7 @@ pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
 /// [`find_on_path`], among the entries of `path`.
 #[cfg(feature = "subid")]
 fn find_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
-    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    use rustix::fs::{Access, CWD, accessat};
 
     for dir in std::env::split_paths(path) {
         if !dir.is_absolute() {
@@ -1358,12 +1358,34 @@ fn find_in(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
         let candidate = dir.join(name);
         if let Ok(meta) = std::fs::metadata(&candidate)
             && meta.is_file()
-            && accessat(CWD, &candidate, Access::EXEC_OK, AtFlags::EACCESS).is_ok()
+            && permitted(|flags| accessat(CWD, &candidate, Access::EXEC_OK, flags))
         {
             return Some(candidate);
         }
     }
     None
+}
+
+/// Whether `ask`, an access check, permits the caller, asked of its effective
+/// ids where the host can be.
+///
+/// The check that takes a flag is `faccessat2`, which arrived in Linux 5.8,
+/// two releases after the kernel this crate runs on. An older kernel answers
+/// it `ENOSYS`, and a seccomp profile written before the call existed answers
+/// `EPERM`, which no access check gives a request to execute. Either way the
+/// question goes to the call that takes no flag, which every kernel has and
+/// such a profile allows. It judges by the real ids, which are the effective
+/// ones in every caller but a set-id program.
+#[cfg(feature = "subid")]
+fn permitted(ask: impl Fn(rustix::fs::AtFlags) -> Result<(), rustix::io::Errno>) -> bool {
+    use rustix::fs::AtFlags;
+    use rustix::io::Errno;
+
+    match ask(AtFlags::EACCESS) {
+        Ok(()) => true,
+        Err(Errno::NOSYS | Errno::PERM) => ask(AtFlags::empty()).is_ok(),
+        Err(_) => false,
+    }
 }
 
 #[cfg(test)]
@@ -1650,6 +1672,31 @@ mod tests {
             .expect("the entries join");
         assert_eq!(find_in(&path, "tool"), Some(dir.join("third/tool")));
         assert_eq!(find_in(&path, "other"), None);
+    }
+
+    #[cfg(feature = "subid")]
+    #[test]
+    fn an_access_check_the_host_cannot_ask_by_effective_id_is_asked_plainly() {
+        use rustix::fs::AtFlags;
+        use rustix::io::Errno;
+
+        // What the flagged call answers, then the plain one, and the verdict.
+        for (flagged, plain, verdict) in [
+            (Ok(()), Err(Errno::ACCESS), true),
+            (Err(Errno::ACCESS), Ok(()), false),
+            (Err(Errno::NOENT), Ok(()), false),
+            // A kernel before the call, and a seccomp profile before it.
+            (Err(Errno::NOSYS), Ok(()), true),
+            (Err(Errno::NOSYS), Err(Errno::ACCESS), false),
+            (Err(Errno::PERM), Ok(()), true),
+            (Err(Errno::PERM), Err(Errno::ACCESS), false),
+        ] {
+            let ask = |flags: AtFlags| match flags.contains(AtFlags::EACCESS) {
+                true => flagged,
+                false => plain,
+            };
+            assert_eq!(permitted(ask), verdict, "{flagged:?} then {plain:?}");
+        }
     }
 
     /// A `security.capability` attribute of the second revision: the magic
