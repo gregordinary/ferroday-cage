@@ -62,6 +62,13 @@ fn fail_with(diagnostic: impl Into<Diagnostic>, code: u8) -> ExitCode {
 /// [`ErrorChain`]: ferroday_cage::ErrorChain
 pub(crate) struct Diagnostic(pub(crate) Fault);
 
+impl From<Fault> for Diagnostic {
+    /// A failure already told apart: what it names is what the event names.
+    fn from(fault: Fault) -> Diagnostic {
+        Diagnostic(fault)
+    }
+}
+
 impl From<String> for Diagnostic {
     fn from(message: String) -> Diagnostic {
         Diagnostic(Fault::plain("fcage", message))

@@ -9,7 +9,9 @@
 
 use std::path::Path;
 
-use ferroday_cage::{CageBuilder, ErrorChain, NetStackBuilder, RestrictedProfile};
+use ferroday_cage::{CageBuilder, NetStackBuilder, RestrictedProfile};
+
+use crate::events::Fault;
 
 /// A profile's parser's error, TOML's or JSON's, rendered as the body of one
 /// `fcage:` diagnostic.
@@ -103,15 +105,26 @@ impl ProfileFormat {
 /// `i64` are refused, as TOML refuses them.
 ///
 /// What is taken of it, with `restricted` or without, [`admit`] decides.
-pub(crate) fn load_profile(path: &Path, restricted: bool) -> Result<Profile, String> {
+///
+/// # Errors
+///
+/// Returns what stopped it as a [`Fault`]: a profile that cannot be read names
+/// the errno beneath it, which one that does not parse or is refused has none
+/// of.
+pub(crate) fn load_profile(path: &Path, restricted: bool) -> Result<Profile, Fault> {
     let text = crate::input::read_document(path).map_err(|err| {
-        format!(
-            "cannot read profile {}: {}",
-            path.display(),
-            ErrorChain::new(&err)
+        Fault::doing(
+            "fcage",
+            format_args!("cannot read profile {}", path.display()),
+            &err,
         )
     })?;
-    let format = ProfileFormat::of(&text);
+    read_profile(path, &text, restricted).map_err(|message| Fault::plain("fcage", message))
+}
+
+/// [`load_profile`], of the profile's `text`, which `path` names in a refusal.
+fn read_profile(path: &Path, text: &str, restricted: bool) -> Result<Profile, String> {
+    let format = ProfileFormat::of(text);
     let parsed = match format {
         ProfileFormat::Toml => text.parse::<toml::Table>().map_err(|err| {
             format!(
@@ -120,7 +133,7 @@ pub(crate) fn load_profile(path: &Path, restricted: bool) -> Result<Profile, Str
                 profile_diagnostic(&err)
             )
         }),
-        ProfileFormat::Json => serde_json::from_str::<toml::Table>(&text).map_err(|err| {
+        ProfileFormat::Json => serde_json::from_str::<toml::Table>(text).map_err(|err| {
             format!(
                 "cannot parse profile {} as JSON: {}",
                 path.display(),
@@ -204,7 +217,7 @@ mod tests {
         ] {
             std::fs::write(&profile, format!("rootfs = \"/tmp\"\n{table}"))
                 .expect("the profile is written");
-            let Err(error) = load_profile(&profile, false) else {
+            let Err(Fault { message: error, .. }) = load_profile(&profile, false) else {
                 panic!("{table:?} loaded");
             };
             assert!(error.contains("in its [netstack] table"), "{error}");
@@ -244,7 +257,7 @@ mod tests {
         ] {
             std::fs::write(&profile, format!("rootfs = \"/tmp\"\n{table}"))
                 .expect("the profile is written");
-            let Err(error) = load_profile(&profile, true) else {
+            let Err(Fault { message: error, .. }) = load_profile(&profile, true) else {
                 panic!("--restricted-profile accepted {table}");
             };
             assert!(error.contains(refused), "{error}");
@@ -266,7 +279,7 @@ mod tests {
             std::fs::write(&profile, format!("rootfs = \"/tmp\"\n{line}\n"))
                 .expect("the profile is written");
             for restricted in [true, false] {
-                let Err(error) = load_profile(&profile, restricted) else {
+                let Err(Fault { message: error, .. }) = load_profile(&profile, restricted) else {
                     panic!("{line:?} parsed");
                 };
                 assert!(error.contains("TOML parse error"), "{error:?}");
@@ -282,7 +295,7 @@ mod tests {
         ] {
             std::fs::write(&profile, document).expect("the profile is written");
             for restricted in [true, false] {
-                let Err(error) = load_profile(&profile, restricted) else {
+                let Err(Fault { message: error, .. }) = load_profile(&profile, restricted) else {
                     panic!("{document:?} loaded");
                 };
                 assert!(!error.contains(['\u{1b}', '\u{7}']), "{error:?}");
@@ -294,7 +307,9 @@ mod tests {
     #[test]
     fn a_profile_without_end_is_refused_at_the_bound_by_its_path() {
         for restricted in [true, false] {
-            let Err(error) = load_profile(Path::new("/dev/zero"), restricted) else {
+            let Err(Fault { message: error, .. }) =
+                load_profile(Path::new("/dev/zero"), restricted)
+            else {
                 panic!("/dev/zero loaded");
             };
             assert!(error.contains("/dev/zero"), "{error}");
@@ -352,9 +367,10 @@ mod tests {
             )
             .expect("the profile is written");
             for restricted in [false, true] {
+                let message = |fault: Fault| fault.message;
                 let (as_toml, as_json) = (
-                    load_profile(&toml_profile, restricted),
-                    load_profile(&json_profile, restricted),
+                    load_profile(&toml_profile, restricted).map_err(message),
+                    load_profile(&json_profile, restricted).map_err(message),
                 );
                 match (as_toml, as_json) {
                     (Ok(as_toml), Ok(as_json)) => {

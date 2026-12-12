@@ -10,6 +10,7 @@ use ferroday_cage::provision::alpine::KeySet as AlpineKeySet;
 
 use super::plan_from;
 use crate::args::{AlpineKeys, Options};
+use crate::events::Fault;
 use crate::exit::{fail, usage_error};
 
 /// Builds the key set `keys` names, for a bootstrap targeting `architecture`.
@@ -22,32 +23,30 @@ fn alpine_key_set(
     flag: &str,
     keys: &AlpineKeys,
     architecture: &str,
-) -> Result<AlpineKeySet, String> {
+) -> Result<AlpineKeySet, Fault> {
     let directory = match keys {
         AlpineKeys::Alpine => {
             return AlpineKeySet::alpine(architecture)
-                .map_err(|err| format!("{flag}: {}", ErrorChain::new(&err)));
+                .map_err(|err| Fault::doing("fcage", flag, &err));
         }
         AlpineKeys::PostmarketOs => return Ok(AlpineKeySet::postmarketos()),
         AlpineKeys::Dir(directory) => directory,
     };
 
+    // A read that fails names the errno beneath it, as the library's do.
+    let reading = |path: &std::path::Path, err: &std::io::Error| {
+        Fault::doing(
+            "fcage",
+            format_args!("{flag}: reading {}", path.display()),
+            err,
+        )
+    };
     let mut entries: Vec<PathBuf> = std::fs::read_dir(directory)
-        .map_err(|err| {
-            format!(
-                "{flag}: reading {}: {}",
-                directory.display(),
-                ErrorChain::new(&err)
-            )
-        })?
+        .map_err(|err| reading(directory, &err))?
         .map(|entry| {
-            entry.map(|entry| entry.path()).map_err(|err| {
-                format!(
-                    "{flag}: reading {}: {}",
-                    directory.display(),
-                    ErrorChain::new(&err)
-                )
-            })
+            entry
+                .map(|entry| entry.path())
+                .map_err(|err| reading(directory, &err))
         })
         .collect::<Result<_, _>>()?;
     entries.sort();
@@ -58,26 +57,26 @@ fn alpine_key_set(
             continue;
         }
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            return Err(format!(
-                "{flag}: {} is not a usable key name; a signature names its key by exactly the \
-                 file name the repository publishes it under",
-                path.display(),
+            return Err(Fault::plain(
+                "fcage",
+                format!(
+                    "{flag}: {} is not a usable key name; a signature names its key by exactly \
+                     the file name the repository publishes it under",
+                    path.display(),
+                ),
             ));
         };
-        let pem = crate::input::read_document(&path).map_err(|err| {
-            format!(
-                "{flag}: reading {}: {}",
-                path.display(),
-                ErrorChain::new(&err)
-            )
-        })?;
+        let pem = crate::input::read_document(&path).map_err(|err| reading(&path, &err))?;
         set.insert(name, &pem)
-            .map_err(|err| format!("{flag}: {}", ErrorChain::new(&err)))?;
+            .map_err(|err| Fault::doing("fcage", flag, &err))?;
     }
     if set.is_empty() {
-        return Err(format!(
-            "{flag}: {} holds no keys, so nothing the repository serves could be verified",
-            directory.display(),
+        return Err(Fault::plain(
+            "fcage",
+            format!(
+                "{flag}: {} holds no keys, so nothing the repository serves could be verified",
+                directory.display(),
+            ),
         ));
     }
     Ok(set)

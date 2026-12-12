@@ -14,7 +14,7 @@ use ferroday_cage::{
 
 use super::start::{route_streams, start, supervise, wait_with_deadline};
 use crate::args::Options;
-use crate::events::Event;
+use crate::events::{Event, Fault};
 use crate::exit::{Failure, finish, settle, settled_code};
 use crate::{forward, netstack, output, streams, terminal};
 
@@ -267,9 +267,10 @@ impl Beside {
             let started =
                 netstack::StackReports::start(taken, shown, reporter.clone()).map_err(|err| {
                     Failure::Fcage(
-                        format!(
-                            "starting the thread that writes the network stack's reports: {}",
-                            ErrorChain::new(&err)
+                        Fault::doing(
+                            "fcage",
+                            "starting the thread that writes the network stack's reports",
+                            &err,
                         )
                         .into(),
                     )
@@ -290,9 +291,10 @@ impl Beside {
         }
         let reports = output::Reports::start().map_err(|err| {
             Failure::Fcage(
-                format!(
-                    "starting the thread that writes the run's reports: {}",
-                    ErrorChain::new(&err)
+                Fault::doing(
+                    "fcage",
+                    "starting the thread that writes the run's reports",
+                    &err,
                 )
                 .into(),
             )

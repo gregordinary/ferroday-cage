@@ -856,7 +856,8 @@ mod tests {
             (r#"{"rootfs": "/tmp",}"#, "trailing comma"),
         ] {
             std::fs::write(&profile, document).expect("the profile is written");
-            let Err(error) = load_profile(&profile, false) else {
+            let Err(crate::events::Fault { message: error, .. }) = load_profile(&profile, false)
+            else {
                 panic!("{document} loaded");
             };
             assert!(error.contains("as JSON"), "{error}");
@@ -869,14 +870,14 @@ mod tests {
             r#"{"rootfs": "/tmp", "netstack": {"gateway": "10.0.2.1"}}"#,
         )
         .expect("the profile is written");
-        let Err(error) = load_profile(&profile, false) else {
+        let Err(crate::events::Fault { message: error, .. }) = load_profile(&profile, false) else {
             panic!("an unknown stack setting loaded");
         };
         assert!(error.contains("in its \"netstack\" member"), "{error}");
         assert!(error.contains("gateway"), "{error}");
         std::fs::write(&profile, r#"{"rootfs": "/tmp", "netstack": {}}"#)
             .expect("the profile is written");
-        let Err(error) = load_profile(&profile, true) else {
+        let Err(crate::events::Fault { message: error, .. }) = load_profile(&profile, true) else {
             panic!("--restricted-profile accepted a stack");
         };
         assert!(error.contains("\"netstack\" member is refused"), "{error}");
