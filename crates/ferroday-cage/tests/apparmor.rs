@@ -1,32 +1,45 @@
-//! Integration tests for a launch under an AppArmor profile that refuses a mount
-//! the launch makes, as a container runtime's default profile refuses every
-//! one.
+//! Integration tests for a launch that AppArmor refuses something, which the
+//! launch's error names.
 //!
-//! The probe is this test binary, run again under the profile through
-//! `aa-exec`. [`PROFILE`] names the profile, which is loaded beforehand:
-//! `tests/fixtures/apparmor/refuses-mounts`, as CI loads it, or any profile in
-//! enforce mode that allows a user namespace and refuses a mount a launch
-//! makes.
+//! - A profile in enforce mode that refuses a mount the launch makes, as a
+//!   container runtime's default profile refuses every one. [`PROFILE`] names
+//!   it, loaded beforehand: `tests/fixtures/apparmor/refuses-mounts`, as CI
+//!   loads it, or any profile in enforce mode that allows a user namespace and
+//!   refuses a mount a launch makes.
+//! - AppArmor's restriction of unprivileged user namespaces, which moves a
+//!   program no profile exempts into a profile that refuses it every
+//!   capability in the user namespace it creates. Its tests run where the
+//!   restriction applies to this test binary, and [`USERNS_PROFILE`] names a
+//!   loaded profile that exempts a program from it:
+//!   `tests/fixtures/apparmor/grants-userns`, as CI loads it.
+//!
+//! A test that needs a profile runs this test binary again under it, through
+//! `aa-exec`, as the probe that reports what the launch did.
 
 mod common;
 
 use std::process::Command;
 use std::time::Duration;
 
-use ferroday_cage::host::Confinement;
+use ferroday_cage::host::{self, Confinement, UsernsBlocker};
 use ferroday_cage::{Error, ErrorChain};
 
-/// Names the loaded profile the probe runs under.
+/// Names the loaded profile that refuses a mount, which the probe runs under.
 const PROFILE: &str = "FERRODAY_CAGE_APPARMOR_PROFILE";
 
-/// Set under the profile to make the probe test probe rather than return.
+/// Names the loaded profile that grants user namespaces, which the probe runs
+/// under.
+const USERNS_PROFILE: &str = "FERRODAY_CAGE_USERNS_PROFILE";
+
+/// Set under a profile to make the probe test probe rather than return.
 const PROBE: &str = "FERRODAY_CAGE_TEST_APPARMOR_PROBE";
 
-/// How long the probe may take: one launch that fails during its setup.
+/// How long the probe may take: one launch.
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Launches a sandbox under the profile and reports what the launch did, on
-/// lines the outer test reads: the refusal's fields, and its message.
+/// lines the outer test reads: the user namespace blocker the host probe names,
+/// then a refusal's fields and the message, or whether the command succeeded.
 #[test]
 fn probe_launch() {
     if std::env::var_os(PROBE).is_none() {
@@ -35,6 +48,7 @@ fn probe_launch() {
     // Under `--nocapture` the harness has printed `test <name> ... ` without
     // ending the line.
     println!();
+    println!("blocker {:?}", host::userns_blocker());
     let outcome = common::host_userland()
         .command("/bin/true")
         .build()
@@ -55,26 +69,18 @@ fn probe_launch() {
             }
             println!("message {}", ErrorChain::new(&err));
         }
-        Ok(status) => println!("ran {status:?}"),
+        Ok(status) => println!("ran {}", status.success()),
     }
     println!("probe done");
 }
 
-/// A launch under a profile that refuses one of its mounts fails naming the
-/// profile and its mode, in place of a bare `EACCES` at the step.
-#[test]
-fn a_mount_the_confining_profile_refuses_names_the_profile() {
-    let Some(profile) = std::env::var(PROFILE).ok().filter(|name| !name.is_empty()) else {
-        common::require::APPARMOR.skip(format!("{PROFILE} names no loaded AppArmor profile"));
-        return;
-    };
-    if !common::require::userns() {
-        return;
-    }
+/// Runs [`probe_launch`] under the loaded profile `profile`, and returns what
+/// it printed once it has printed all of it.
+fn probe_under(profile: &str) -> String {
     let exe = std::env::current_exe().expect("the test binary has a path");
     let mut command = Command::new("aa-exec");
     command
-        .args(["-p", &profile, "--"])
+        .args(["-p", profile, "--"])
         .arg(exe)
         .args(common::rerun_args(&common::test_name!(probe_launch)))
         .env(PROBE, "1")
@@ -82,20 +88,48 @@ fn a_mount_the_confining_profile_refuses_names_the_profile() {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let output = common::run_bounded(&mut command, PATIENCE);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
         stdout.contains("probe done"),
         "the probe did not finish under {profile:?}:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr),
     );
-    let reported = |key: &str| {
-        stdout
-            .lines()
-            .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
-            .unwrap_or_else(|| panic!("the probe reported no {key}:\n{stdout}"))
-            .to_string()
+    stdout
+}
+
+/// What the probe printed after `key`.
+fn reported(stdout: &str, key: &str) -> String {
+    stdout
+        .lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
+        .unwrap_or_else(|| panic!("the probe reported no {key}:\n{stdout}"))
+        .to_string()
+}
+
+/// Whether AppArmor's restriction of unprivileged user namespaces applies to
+/// this test binary, as the host probe answers it.
+fn restricted() -> bool {
+    host::userns_blocker() == Some(UsernsBlocker::ApparmorRestrictsUnprivilegedUserns)
+}
+
+/// A launch under a profile that refuses one of its mounts fails naming the
+/// profile and its mode, in place of a bare `EACCES` at the step.
+///
+/// So it does where AppArmor's restriction of unprivileged user namespaces
+/// applies to this test binary, which the profile the probe runs under, in
+/// enforce mode, takes it out of: the profile's refusal is the one named, not
+/// the restriction.
+#[test]
+fn a_mount_the_confining_profile_refuses_names_the_profile() {
+    let Some(profile) = std::env::var(PROFILE).ok().filter(|name| !name.is_empty()) else {
+        common::require::APPARMOR.skip(format!("{PROFILE} names no loaded AppArmor profile"));
+        return;
     };
-    let refused = reported("refused");
+    if !restricted() && !common::require::userns() {
+        return;
+    }
+    let stdout = probe_under(&profile);
+    let refused = reported(&stdout, "refused");
     let (step, named) = refused
         .split_once(' ')
         .unwrap_or_else(|| panic!("a refusal names its step: {refused}"));
@@ -111,7 +145,7 @@ fn a_mount_the_confining_profile_refuses_names_the_profile() {
         "the refusal names the profile the launch ran under, at {step}: {label}",
     );
     assert_eq!(mode, "enforce", "at {step}");
-    let message = reported("message");
+    let message = reported(&stdout, "message");
     assert!(
         message.contains(&format!("the AppArmor profile {label:?} in enforce mode")),
         "{message}"
@@ -120,4 +154,66 @@ fn a_mount_the_confining_profile_refuses_names_the_profile() {
         message.ends_with("Permission denied (os error 13)"),
         "the kernel's EACCES is the cause: {message}"
     );
+}
+
+/// A launch that AppArmor's restriction of unprivileged user namespaces stops
+/// fails naming the restriction, in place of a bare refusal at its first step
+/// that uses a capability in the user namespace it created.
+#[test]
+fn a_launch_the_user_namespace_restriction_stops_names_it() {
+    if !restricted() {
+        common::require::USERNS_RESTRICTION.skip(
+            "AppArmor's restriction of unprivileged user namespaces does not apply to this test \
+             binary",
+        );
+        return;
+    }
+    let error = common::host_userland()
+        .command("/bin/true")
+        .build()
+        .expect("a valid sandbox configuration")
+        .run()
+        .expect_err("the restriction stops the launch");
+    assert!(
+        matches!(
+            error,
+            Error::UsernsUnavailable {
+                blocker: Some(UsernsBlocker::ApparmorRestrictsUnprivilegedUserns),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    let message = ErrorChain::new(&error).to_string();
+    assert!(
+        message.contains("kernel.apparmor_restrict_unprivileged_userns"),
+        "{message}"
+    );
+}
+
+/// A program whose AppArmor profile grants user namespaces is exempt from the
+/// restriction: under the profile the host probe names no blocker, and a launch
+/// runs its command.
+#[test]
+fn a_profile_granting_user_namespaces_lifts_the_user_namespace_restriction() {
+    let Some(profile) = std::env::var(USERNS_PROFILE)
+        .ok()
+        .filter(|name| !name.is_empty())
+    else {
+        common::require::USERNS_RESTRICTION
+            .skip(format!("{USERNS_PROFILE} names no loaded AppArmor profile"));
+        return;
+    };
+    // Where the restriction does not apply to this test binary, nothing shows
+    // what a profile lifts.
+    if !restricted() {
+        common::require::USERNS_RESTRICTION.skip(
+            "AppArmor's restriction of unprivileged user namespaces does not apply to this test \
+             binary",
+        );
+        return;
+    }
+    let stdout = probe_under(&profile);
+    assert_eq!(reported(&stdout, "blocker"), "None", "{stdout}");
+    assert_eq!(reported(&stdout, "ran"), "true", "{stdout}");
 }

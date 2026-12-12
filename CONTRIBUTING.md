@@ -70,6 +70,7 @@ CI asserts the security-property suites actually ran:
 | `FERRODAY_CAGE_REQUIRE_CGROUP` | The cgroup suite runs outside a delegated cgroup v2 directory of its own that can hold its sandboxes' cgroups, or the kernel lacks a limit file the suite sets, as `memory.swap.max` is absent with swap accounting off |
 | `FERRODAY_CAGE_REQUIRE_FILESYSTEM` | The scratch directory's filesystem holds no named pipe, POSIX access control list, `user.` attribute or hole in a sparse file, or no second filesystem is mounted at `/dev/shm` |
 | `FERRODAY_CAGE_REQUIRE_APPARMOR` | `FERRODAY_CAGE_APPARMOR_PROFILE` names no loaded AppArmor profile for `tests/apparmor.rs` to run a launch under, as below |
+| `FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION` | AppArmor's restriction of unprivileged user namespaces does not apply to `tests/apparmor.rs`, or `FERRODAY_CAGE_USERNS_PROFILE` names no loaded profile that grants user namespaces, as below |
 | `FERRODAY_CAGE_REQUIRE_NETWORK_TEST` | A network suite was not opted into |
 
 A variable governs every test that needs its facility, including the host tools
@@ -136,6 +137,24 @@ serves as well.
 sudo apparmor_parser --replace crates/ferroday-cage/tests/fixtures/apparmor/refuses-mounts
 FERRODAY_CAGE_APPARMOR_PROFILE=ferroday-cage-refuses-mounts \
     cargo test --workspace --all-features --test apparmor
+```
+
+The same suite tests AppArmor's restriction of unprivileged user namespaces. A
+launch the restriction stops must name it, and a profile that grants user
+namespaces must exempt a program from it. A launch under the profile that
+refuses mounts must still name that profile, which the restriction does not
+govern. These tests run only where the restriction applies to the test binary.
+That is the Ubuntu default the full suite needs lifted, so they run on their
+own. `FERRODAY_CAGE_USERNS_PROFILE` names the profile that grants user
+namespaces, and the repository's own grants them and nothing else:
+
+```sh
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+sudo apparmor_parser --replace crates/ferroday-cage/tests/fixtures/apparmor/grants-userns
+FERRODAY_CAGE_USERNS_PROFILE=ferroday-cage-grants-userns \
+FERRODAY_CAGE_APPARMOR_PROFILE=ferroday-cage-refuses-mounts \
+    cargo test --workspace --all-features --test apparmor -- \
+    user_namespace_restriction a_mount_the_confining_profile
 ```
 
 ### The network suites

@@ -1,0 +1,15 @@
+# An AppArmor profile in unconfined mode that grants user namespaces and
+# nothing else, the shape that exempts a program from AppArmor's restriction of
+# unprivileged user namespaces. tests/apparmor.rs runs a launch under it, named
+# by FERRODAY_CAGE_USERNS_PROFILE, where kernel.apparmor_restrict_unprivileged_userns
+# is 1:
+#
+#   sudo apparmor_parser --replace crates/ferroday-cage/tests/fixtures/apparmor/grants-userns
+#   FERRODAY_CAGE_USERNS_PROFILE=ferroday-cage-grants-userns \
+#       cargo test -p ferroday-cage --test apparmor -- user_namespace_restriction
+
+abi <abi/4.0>,
+
+profile ferroday-cage-grants-userns flags=(unconfined) {
+  userns,
+}

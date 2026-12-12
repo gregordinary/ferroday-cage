@@ -147,6 +147,28 @@ jobs:
         env:
           FERRODAY_CAGE_REQUIRE_USERNS: '1'
           FERRODAY_CAGE_REQUIRE_SECCOMP: '1'
+      - name: Test (AppArmor's restriction of unprivileged user namespaces)
+        # The facilities step lifted the restriction for the suites above, and
+        # this, the last step to launch a sandbox, puts it back. It then stops
+        # every launch of the test binary at the first step that uses a
+        # capability in the user namespace the launch created, and
+        # tests/apparmor.rs asserts that the launch names it, that the profile
+        # loaded here, which grants user namespaces, exempts a program, and
+        # that a launch under the profile refusing mounts, which the
+        # restriction does not govern, names that profile rather than the
+        # restriction. aa-exec moves an unconfined process into a profile only
+        # where kernel.apparmor_restrict_unprivileged_unconfined is 0; at 1 the
+        # profile is stacked on the unconfined label instead, so it is set to 0.
+        run: |
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=1
+          sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_unconfined=0
+          sudo apparmor_parser --replace crates/ferroday-cage/tests/fixtures/apparmor/grants-userns
+          cargo test --workspace --all-features --test apparmor -- user_namespace_restriction a_mount_the_confining_profile
+        env:
+          FERRODAY_CAGE_USERNS_PROFILE: ferroday-cage-grants-userns
+          FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION: '1'
+          FERRODAY_CAGE_APPARMOR_PROFILE: ferroday-cage-refuses-mounts
+          FERRODAY_CAGE_REQUIRE_APPARMOR: '1'
       - name: Documentation (warning-clean)
         run: cargo doc --workspace --all-features --no-deps
         env:

@@ -83,6 +83,14 @@ pub const FILESYSTEM: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_FI
 /// `tests/fixtures/apparmor/refuses-mounts` for it.
 pub const APPARMOR: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_APPARMOR");
 
+/// AppArmor's restriction of unprivileged user namespaces in force for the
+/// test binary, `kernel.apparmor_restrict_unprivileged_userns` at `1` with no
+/// profile exempting it, and a loaded profile that grants user namespaces,
+/// named by `FERRODAY_CAGE_USERNS_PROFILE`, with `aa-exec` to run a test under
+/// it. CI loads the library's `tests/fixtures/apparmor/grants-userns` for it.
+pub const USERNS_RESTRICTION: Requirement =
+    Requirement::named("FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION");
+
 /// The network suites, which run only when their own variable opts in; see
 /// [`network_suite`].
 pub const NETWORK_TEST: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_NETWORK_TEST");

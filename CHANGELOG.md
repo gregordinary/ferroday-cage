@@ -1941,6 +1941,10 @@ consumer upgrading can skip it.
   unprivileged user namespaces applies to the calling process, over the probe
   `mechanism::probe_userns`; `host::userns_blocker` and a launch's diagnosis
   of a refused step ask it.
+- `tests/apparmor.rs` runs launches with AppArmor's restriction of
+  unprivileged user namespaces in force, under
+  `FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION`, and CI's checks job puts the
+  restriction back for them once the suites that need it lifted have run.
 - The sandbox facilities CI provisions for the security-property suites, and
   the listing of the tests a run skipped, are a composite action each,
   `.github/actions/sandbox-facilities` and `.github/actions/skipped-tests`,
