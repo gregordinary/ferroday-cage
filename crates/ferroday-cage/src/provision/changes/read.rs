@@ -3,6 +3,7 @@
 //! name.
 
 use std::ffi::{CStr, CString, OsStr};
+use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,7 @@ use super::super::error::ProvisionError;
 use super::super::overlay::{self, misread_record};
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
+use super::entry::{climb, held_to, open_dir};
 use super::{Change, ChangeSet, Differs, UpperEntry, file_type};
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::frame;
@@ -55,7 +57,14 @@ impl ChangeSet {
             .get_lowers()
             .iter()
             .rev()
-            .map(|lower| open_layer(lower).map(|fd| Lower { fd, layer: lower }))
+            .enumerate()
+            .map(|(index, lower)| {
+                open_layer(lower).map(|fd| Lower {
+                    fd,
+                    layer: lower,
+                    index,
+                })
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let mut reader = Reader {
             changes: Vec::new(),
@@ -70,21 +79,28 @@ impl ChangeSet {
     }
 }
 
-/// One lower layer the walk descends: a directory of it, and the layer's path,
-/// which names it in a failure.
+/// One lower layer the walk descends: a directory of it, the layer's path,
+/// which names it in a failure, and the layer's place among the lowers, in the
+/// order the kernel consults them.
 struct Lower<'a> {
     fd: OwnedFd,
     layer: &'a Path,
+    index: usize,
 }
 
 /// One directory of the upper the walk is inside.
 struct Level<'a> {
-    /// The upper's directory.
-    upper: OwnedFd,
-    /// The lowers' directories at the same path, in the order the kernel
-    /// consults them, as the lowers alone show the path: each lower holding a
-    /// directory there that no lower above it hides.
-    lowers: Vec<Lower<'a>>,
+    /// The directories the walk reads the level through, while it is in the
+    /// level itself. The walk lets go of them while it is beneath the level,
+    /// and opens them again on its way back up, so it holds the descriptors of
+    /// one level rather than one a level from the top.
+    held: Option<Dirs<'a>>,
+    /// The upper's directory's device and inode, which the walk holds the
+    /// directory it opens again to.
+    upper_id: (u64, u64),
+    /// Each lower's directory, by its layer's place among the lowers, with its
+    /// device and inode.
+    lower_ids: Vec<(usize, (u64, u64))>,
     /// The path, relative to the top of the overlay.
     path: PathBuf,
     /// Whether the merged view shows nothing of the lowers here: the upper's
@@ -92,6 +108,51 @@ struct Level<'a> {
     opaque: bool,
     /// The names still to visit, sorted.
     items: std::vec::IntoIter<Item>,
+}
+
+/// The directories of one level of the walk.
+struct Dirs<'a> {
+    /// The upper's directory.
+    upper: OwnedFd,
+    /// The lowers' directories at the same path, in the order the kernel
+    /// consults them, as the lowers alone show the path: each lower holding a
+    /// directory there that no lower above it hides.
+    lowers: Vec<Lower<'a>>,
+}
+
+impl<'a> Level<'a> {
+    /// The directories of the level the walk is in.
+    fn dirs(&self) -> &Dirs<'a> {
+        self.held
+            .as_ref()
+            .expect("the walk holds the directories of the level it is in")
+    }
+
+    /// Opens again the directories of this level, which the walk let go of
+    /// while it was beneath it, on its way back up from `below`, the level it
+    /// descended into from here: the upper's by climbing from `below`'s, and
+    /// each lower's from the top of its layer, `tops` holding each layer's,
+    /// since a level below need not hold every layer this one does. Each is
+    /// held to the directory the level first opened.
+    fn reopen(&mut self, below: &Dirs<'a>, tops: &[Lower<'a>]) -> Result<(), ProvisionError> {
+        let upper = climb(below.upper.as_fd(), self.upper_id, OFlags::RDONLY)
+            .map_err(ProvisionError::at("reading", &self.path))?;
+        let mut lowers = Vec::with_capacity(self.lower_ids.len());
+        for &(index, id) in &self.lower_ids {
+            let top = &tops[index];
+            let fd = open_dir(top.fd.as_fd(), &self.path, OFlags::RDONLY)
+                .map_err(io::Error::from)
+                .and_then(|fd| held_to(fd, id))
+                .map_err(ProvisionError::at("reading", top.layer.join(&self.path)))?;
+            lowers.push(Lower {
+                fd,
+                layer: top.layer,
+                index,
+            });
+        }
+        self.held = Some(Dirs { upper, lowers });
+        Ok(())
+    }
 }
 
 /// One name a directory of the walk holds.
@@ -126,23 +187,37 @@ struct Reader {
 
 impl Reader {
     /// Walks the upper from its top, `upper`, against the lowers' tops,
-    /// `lowers`.
+    /// `tops`.
     ///
-    /// The walk carries its own stack rather than recursing, so an arbitrarily
-    /// deep upper costs heap rather than call frames, and a run cannot make
-    /// its changes unreadable by nesting directories deeply.
-    fn walk<'a>(&mut self, upper: OwnedFd, lowers: Vec<Lower<'a>>) -> Result<(), ProvisionError> {
+    /// The walk carries its own stack rather than recursing, and holds the
+    /// directories of the level it is in and not those above it, which it
+    /// climbs back to ([`Level::reopen`]). An arbitrarily deep upper costs
+    /// heap rather than call frames or descriptors, so a run cannot make its
+    /// changes unreadable by nesting directories deeply.
+    fn walk<'a>(&mut self, upper: OwnedFd, tops: Vec<Lower<'a>>) -> Result<(), ProvisionError> {
         let top = Path::new("");
         refuse_records(upper.as_fd(), top, Layer::Upper)?;
-        for lower in &lowers {
-            refuse_records(lower.fd.as_fd(), Path::new(""), Layer::Lower(lower.layer))?;
+        let mut lowers = Vec::with_capacity(tops.len());
+        for lower in &tops {
+            refuse_records(lower.fd.as_fd(), top, Layer::Lower(lower.layer))?;
+            lowers.push(Lower {
+                fd: containment::open_child_dir(&lower.fd, c".", OFlags::RDONLY)
+                    .map_err(ProvisionError::at("reading", lower.layer))?,
+                layer: lower.layer,
+                index: lower.index,
+            });
         }
         let opaque =
             overlay::is_opaque(upper.as_fd()).map_err(ProvisionError::at("reading", top))?;
         let mut stack = vec![open_level(upper, lowers, PathBuf::new(), opaque)?];
         while let Some(at) = stack.len().checked_sub(1) {
             let Some(item) = stack[at].items.next() else {
-                stack.pop();
+                let left = stack
+                    .pop()
+                    .expect("the stack holds the level the walk is in");
+                if let Some(above) = stack.last_mut() {
+                    above.reopen(left.dirs(), &tops)?;
+                }
                 continue;
             };
             let level = &stack[at];
@@ -155,6 +230,7 @@ impl Reader {
                 Item::Upper(name) => (level, name),
             };
             if let Some(next) = self.entry(entry, &name, path)? {
+                stack[at].held = None;
                 stack.push(next);
             }
         }
@@ -170,9 +246,10 @@ impl Reader {
         name: &CStr,
         path: PathBuf,
     ) -> Result<Option<Level<'a>>, ProvisionError> {
-        let stat = fs::statat(&level.upper, name, AtFlags::SYMLINK_NOFOLLOW)
+        let dirs = level.dirs();
+        let stat = fs::statat(&dirs.upper, name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(ProvisionError::at("reading", &path))?;
-        let before = lookup(&level.lowers, name, &path)?;
+        let before = lookup(&dirs.lowers, name, &path)?;
         if overlay::is_whiteout(&stat) {
             if let Some(before) = before {
                 self.removed(path, file_type(&before.stat));
@@ -196,8 +273,8 @@ impl Reader {
         // caller cannot both list and search is not descended into at all,
         // since its entries could be named and not read.
         let dir = match now {
-            FileType::Directory if listable(level.upper.as_fd(), name) => Some(
-                containment::open_child_dir(&level.upper, name, OFlags::RDONLY)
+            FileType::Directory if listable(dirs.upper.as_fd(), name) => Some(
+                containment::open_child_dir(&dirs.upper, name, OFlags::RDONLY)
                     .map_err(ProvisionError::at("reading", &change.path))?,
             ),
             FileType::Directory => {
@@ -207,7 +284,7 @@ impl Reader {
             _ => None,
         };
         let held = Held {
-            dir: level.upper.as_fd(),
+            dir: dirs.upper.as_fd(),
             name,
             stat: &stat,
             opened: dir.as_ref().map(AsFd::as_fd),
@@ -231,7 +308,7 @@ impl Reader {
                     &mut change,
                     &held,
                     attributes.as_ref(),
-                    &level.lowers[before.at],
+                    &dirs.lowers[before.at],
                     before,
                 )?;
             }
@@ -242,7 +319,7 @@ impl Reader {
             Some(dir) => {
                 let lowers = match &before {
                     Some(before) if change.before == change.now => {
-                        descend(&level.lowers, before.at, name, &change.path)?
+                        descend(&dirs.lowers, before.at, name, &change.path)?
                     }
                     _ => Vec::new(),
                 };
@@ -303,9 +380,20 @@ fn open_level<'a>(
     } else {
         items.extend(names.into_iter().map(Item::Upper));
     }
+    let id = |dir: BorrowedFd<'_>, named: &Path| {
+        fs::fstat(dir)
+            .map(|stat| (stat.st_dev, stat.st_ino))
+            .map_err(ProvisionError::at("reading", named))
+    };
+    let upper_id = id(upper.as_fd(), &path)?;
+    let lower_ids = lowers
+        .iter()
+        .map(|lower| Ok((lower.index, id(lower.fd.as_fd(), &lower.layer.join(&path))?)))
+        .collect::<Result<_, ProvisionError>>()?;
     Ok(Level {
-        upper,
-        lowers,
+        held: Some(Dirs { upper, lowers }),
+        upper_id,
+        lower_ids,
         path,
         opaque,
         items: items.into_iter(),
@@ -404,6 +492,7 @@ fn descend<'a>(
         found.push(Lower {
             fd,
             layer: lower.layer,
+            index: lower.index,
         });
         if opaque {
             break;

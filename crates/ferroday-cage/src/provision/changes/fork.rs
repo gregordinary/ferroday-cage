@@ -15,7 +15,7 @@ use super::super::containment;
 use super::super::overlay::{self, misread_record};
 use super::super::walk::{by_path, read_names};
 use super::super::xattr::{self, Holder};
-use super::entry::{carries, copy_data, drop_inherited_lists, resolve, split};
+use super::entry::{carries, climb, copy_data, drop_inherited_lists, open_dir, resolve, split};
 use super::{ChangeSet, UpperEntry};
 use crate::Overlay;
 use crate::mechanism::bounds::LINK_BUF;
@@ -120,18 +120,35 @@ struct Copied {
 
 /// One directory of the source the walk is inside, and its copy.
 struct Level {
-    source: OwnedFd,
-    dest: OwnedFd,
+    /// The source's directory and its copy, while the walk is in the level
+    /// itself. The walk lets go of them while it is beneath the level and
+    /// climbs back to them, as the reader's does.
+    held: Option<(OwnedFd, OwnedFd)>,
+    /// The device and inode of the source's directory and of its copy, which
+    /// the walk holds the two it climbs back to.
+    ids: ((u64, u64), (u64, u64)),
     path: PathBuf,
     names: std::vec::IntoIter<CString>,
+}
+
+impl Level {
+    /// The source's directory and its copy, of the level the walk is in.
+    fn held(&self) -> (BorrowedFd<'_>, BorrowedFd<'_>) {
+        let (source, dest) = self
+            .held
+            .as_ref()
+            .expect("the walk holds the directories of the level it is in");
+        (source.as_fd(), dest.as_fd())
+    }
 }
 
 impl Fork<'_> {
     /// Copies the source's top, `source`, into the copy's top, and every entry
     /// beneath it.
     ///
-    /// The walk carries its own stack, as the reader's does, and holds open
-    /// only the directories from the top to where it is.
+    /// The walk carries its own stack, as the reader's does, and holds open the
+    /// directories of the level it is in and not those above it, so a source
+    /// nested deeper than the descriptor limit is copied whole.
     fn copy(mut self, source: OwnedFd) -> Result<(), ProvisionError> {
         let top = Path::new("");
         let stat = fs::fstat(&source).map_err(|errno| self.io(top, errno))?;
@@ -147,15 +164,26 @@ impl Fork<'_> {
         let mut stack = vec![self.level(source, dest, PathBuf::new())?];
         while let Some(at) = stack.len().checked_sub(1) {
             let Some(name) = stack[at].names.next() else {
-                stack.pop();
+                let left = stack
+                    .pop()
+                    .expect("the stack holds the level the walk is in");
+                if let Some(above) = stack.last_mut() {
+                    let (source, dest) = left.held();
+                    let climbed = |dir, id| {
+                        climb(dir, id, OFlags::RDONLY)
+                            .map_err(ProvisionError::at("forking", self.from.join(&above.path)))
+                    };
+                    let held = (climbed(source, above.ids.0)?, climbed(dest, above.ids.1)?);
+                    above.held = Some(held);
+                }
                 continue;
             };
             let level = &stack[at];
             let path = level.path.join(OsStr::from_bytes(name.to_bytes()));
-            if let Some((source, dest)) =
-                self.entry(level.source.as_fd(), level.dest.as_fd(), &name, &path)?
-            {
+            let (source, dest) = level.held();
+            if let Some((source, dest)) = self.entry(source, dest, &name, &path)? {
                 let next = self.level(source, dest, path)?;
+                stack[at].held = None;
                 stack.push(next);
             }
         }
@@ -165,12 +193,8 @@ impl Fork<'_> {
         for Copied { path, stat, lists } in std::mem::take(&mut self.directories).into_iter().rev()
         {
             let path = path.as_path();
-            let dir = match split(path) {
-                Ok((parent, leaf)) => resolve(self.dest.as_fd(), parent)
-                    .and_then(|parent| containment::open_child_dir(&parent, &leaf, OFlags::RDONLY)),
-                Err(_) => containment::open_child_dir(self.dest, c".", OFlags::RDONLY),
-            }
-            .map_err(|errno| self.io(path, errno))?;
+            let dir = open_dir(self.dest.as_fd(), path, OFlags::RDONLY)
+                .map_err(|errno| self.io(path, errno))?;
             self.set_attributes(Holder::Fd(dir.as_fd()), lists, path)?;
             fs::fchmod(&dir, Mode::from_raw_mode(stat.st_mode & 0o7777))
                 .map_err(|errno| self.io(path, errno))?;
@@ -190,9 +214,14 @@ impl Fork<'_> {
     ) -> Result<Level, ProvisionError> {
         let mut names = read_names(source.as_fd(), &self.from.join(&path))?;
         names.sort();
+        let id = |dir: &OwnedFd| fs::fstat(dir).map(|stat| (stat.st_dev, stat.st_ino));
+        let ids = (
+            id(&source).map_err(|errno| self.io(&path, errno))?,
+            id(&dest).map_err(|errno| self.io(&path, errno))?,
+        );
         Ok(Level {
-            source,
-            dest,
+            held: Some((source, dest)),
+            ids,
             path,
             names: names.into_iter(),
         })

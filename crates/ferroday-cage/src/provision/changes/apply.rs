@@ -20,7 +20,7 @@ use super::super::ProvisionError;
 use super::super::containment;
 use super::super::walk::read_names;
 use super::super::xattr::{self, Holder};
-use super::entry::{carries, copy_data, drop_inherited_lists, resolve, split};
+use super::entry::{carries, climb, copy_data, drop_inherited_lists, open_dir, resolve, split};
 use super::protect::Protected;
 use super::{Change, ChangeKind, ChangeSet, EntryKind, file_type};
 use crate::mechanism::delete_tree;
@@ -613,7 +613,11 @@ const OWNER: u32 = 0o700;
 
 /// One directory beneath one a change removes, as [`Plan::beneath`] walks it.
 struct Beneath {
-    dir: OwnedFd,
+    /// The directory, while the walk is in it and not beneath it.
+    dir: Option<OwnedFd>,
+    /// Its device and inode, which the walk holds the directory it climbs back
+    /// to.
+    id: (u64, u64),
     /// Its path from the target's top.
     path: PathBuf,
     /// The names still to visit.
@@ -792,8 +796,9 @@ impl Plan<'_> {
     /// across a mount. Each file beneath it with another name besides goes in
     /// `linked`.
     ///
-    /// The walk holds open only the directories from the top to where it is, as
-    /// the reader's does, so a directory's width costs no descriptors.
+    /// The walk holds open only the directory it is in, and climbs back to the
+    /// one above, as the reader's does, so neither a directory's width nor its
+    /// depth costs descriptors.
     fn beneath(
         &self,
         dir: BorrowedFd<'_>,
@@ -805,24 +810,41 @@ impl Plan<'_> {
         let io = |errno: Errno| ProvisionError::io("reading", named, errno.into());
         let level = |dir: OwnedFd, path: PathBuf| -> Result<Beneath, ProvisionError> {
             let names = read_names(dir.as_fd(), named)?.into_iter();
-            Ok(Beneath { dir, path, names })
+            let stat = fs::fstat(&dir).map_err(io)?;
+            Ok(Beneath {
+                dir: Some(dir),
+                id: (stat.st_dev, stat.st_ino),
+                path,
+                names,
+            })
         };
         let top = containment::open_child_dir(dir, leaf, OFlags::RDONLY).map_err(io)?;
         let mut stack = vec![level(top, path.to_path_buf())?];
-        while let Some(at) = stack.last_mut() {
-            let Some(name) = at.names.next() else {
-                stack.pop();
+        while let Some(at) = stack.len().checked_sub(1) {
+            let Some(name) = stack[at].names.next() else {
+                let left = stack
+                    .pop()
+                    .expect("the stack holds the directory the walk is in");
+                if let Some(above) = stack.last_mut() {
+                    let below = left.dir.expect("the walk holds the directory it is in");
+                    above.dir = Some(
+                        climb(below.as_fd(), above.id, OFlags::RDONLY)
+                            .map_err(ProvisionError::at("reading", named))?,
+                    );
+                }
                 continue;
             };
+            let at = &mut stack[at];
+            let dir = at
+                .dir
+                .as_ref()
+                .expect("the walk holds the directory it is in");
             let entry = at.path.join(OsStr::from_bytes(name.to_bytes()));
             if let Some(protected) = self.protected.iter().find(|p| p.holds(&entry)) {
                 return Ok(Some(ApplyRefusalReason::Protected(protected.clone())));
             }
-            let stat = fs::statat(&at.dir, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
-            if self
-                .is_elsewhere(at.dir.as_fd(), &name, &stat)
-                .map_err(io)?
-            {
+            let stat = fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+            if self.is_elsewhere(dir.as_fd(), &name, &stat).map_err(io)? {
                 return Ok(Some(ApplyRefusalReason::OtherFilesystem));
             }
             if changed_at(&stat) >= self.fence {
@@ -832,8 +854,8 @@ impl Plan<'_> {
                 linked.push((stat.st_dev, stat.st_ino));
             }
             if file_type(&stat) == FileType::Directory {
-                let child =
-                    containment::open_child_dir(&at.dir, &name, OFlags::RDONLY).map_err(io)?;
+                let child = containment::open_child_dir(dir, &name, OFlags::RDONLY).map_err(io)?;
+                at.dir = None;
                 let next = level(child, entry)?;
                 stack.push(next);
             }
@@ -1019,9 +1041,7 @@ impl Plan<'_> {
     /// The target's directory at `change`'s path, opened for `access` to act
     /// on it.
     fn directory(&self, change: &Change, access: OFlags) -> Result<OwnedFd, io::Error> {
-        let (parent, leaf) = split(change.path())?;
-        let dir = resolve(self.target.as_fd(), parent)?;
-        let dir = containment::open_child_dir(&dir, &leaf, access)?;
+        let dir = open_dir(self.target.as_fd(), change.path(), access)?;
         self.on_target(dir, change)
     }
 
@@ -1219,9 +1239,7 @@ impl Plan<'_> {
             None => fs::fstat(&dir)?.st_mode & 0o7777,
         };
         let give = || -> Result<(), io::Error> {
-            let (parent, leaf) = split(change.path())?;
-            let source = resolve(staged.upper.as_fd(), parent)
-                .and_then(|dir| containment::open_child_dir(&dir, &leaf, OFlags::RDONLY))?;
+            let source = open_dir(staged.upper.as_fd(), change.path(), OFlags::RDONLY)?;
             if !entry.holds(&fs::fstat(&source)?) {
                 return Err(io::Error::other(format!(
                     "the upper's {:?} changed since it was read",

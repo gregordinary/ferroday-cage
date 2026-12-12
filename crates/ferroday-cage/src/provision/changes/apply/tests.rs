@@ -883,6 +883,97 @@ fn a_removed_directory_wider_than_the_descriptor_limit_applies() {
     assert!(names(&lower).is_empty(), "{:?}", names(&lower));
 }
 
+/// Set, in a rerun under a lowered descriptor limit, to the scratch
+/// directory whose trees the rerun reads, forks and applies.
+const DEEP: &str = "FERRODAY_CAGE_TEST_APPLY_DEEP";
+
+/// How deep [`a_tree_deeper_than_the_descriptor_limit_is_read_forked_and_applied`]
+/// nests each tree, well past the descriptor limit its rerun runs under.
+const DEPTH: usize = 300;
+
+/// The path `DEPTH` directories named `d` deep beneath `top`.
+fn deep(top: PathBuf) -> PathBuf {
+    let mut path = top;
+    for _ in 0..DEPTH {
+        path.push("d");
+    }
+    path
+}
+
+/// Trees nested deeper than the caller's descriptor limit are read, forked
+/// and applied whole: an upper the run nested, one whose directories the
+/// lowers hold too, and a directory of the target the changes remove. Each
+/// walk holds the directories of the level it is in, not one a level. The
+/// work runs in a process of its own, so the limit it lowers is its own.
+#[test]
+fn a_tree_deeper_than_the_descriptor_limit_is_read_forked_and_applied() {
+    if let Some(dir) = std::env::var_os(DEEP) {
+        let dir = Path::new(&dir);
+        let limit = rustix::process::Rlimit {
+            current: Some(32),
+            maximum: Some(32),
+        };
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, limit)
+            .expect("the descriptor limit lowers");
+        let (lower, upper) = (dir.join("lower"), dir.join("upper"));
+        let overlay = Overlay::new().lower(&lower).upper(&upper);
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let listed = |changes: &ChangeSet| -> Vec<(PathBuf, ChangeKind)> {
+            changes
+                .changes()
+                .iter()
+                .map(|change| (change.path().to_path_buf(), change.kind()))
+                .collect()
+        };
+        let mut expected = vec![(deep(PathBuf::from("both")).join("g"), ChangeKind::Added)];
+        let mut new = PathBuf::from("new");
+        expected.push((new.clone(), ChangeKind::Added));
+        for _ in 0..DEPTH {
+            new.push("d");
+            expected.push((new.clone(), ChangeKind::Added));
+        }
+        expected.push((new.join("f"), ChangeKind::Added));
+        expected.push((PathBuf::from("removed"), ChangeKind::Removed));
+        assert_eq!(listed(&changes), expected);
+        let forked = changes.fork(dir.join("fork")).unwrap();
+        assert_eq!(listed(&ChangeSet::read(&forked).unwrap()), expected);
+        changes.apply(&lower).since(later()).run().unwrap();
+        return;
+    }
+
+    let (scratch, _overlay, lower, upper) = layers("apply-deep");
+    write(deep(lower.join("both")).join("f"), "lower\n");
+    write(deep(lower.join("removed")).join("f"), "lower\n");
+    write(deep(upper.join("both")).join("g"), "run\n");
+    write(deep(upper.join("new")).join("f"), "run\n");
+    if !overlay::whiteout(&upper.join("removed")) {
+        return;
+    }
+    let child = ferroday_cage_testkit::process::run_bounded(
+        ferroday_cage_testkit::process::rerun(&test_name!(
+            a_tree_deeper_than_the_descriptor_limit_is_read_forked_and_applied
+        ))
+        .env(DEEP, scratch.path()),
+        Duration::from_secs(60),
+    );
+    assert!(
+        child.status.success(),
+        "the work failed in the child: {}\n{}{}",
+        child.status,
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr),
+    );
+    assert!(!lower.join("removed").exists());
+    assert_eq!(
+        std::fs::read_to_string(deep(lower.join("new")).join("f")).unwrap(),
+        "run\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(deep(lower.join("both")).join("g")).unwrap(),
+        "run\n"
+    );
+}
+
 /// Set, in a rerun under `unshare`, to the scratch directory the rerun
 /// lays its trees and its mounts out in.
 const MOUNTS: &str = "FERRODAY_CAGE_TEST_APPLY_MOUNTS";

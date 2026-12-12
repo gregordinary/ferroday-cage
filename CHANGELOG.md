@@ -1855,6 +1855,11 @@ consumer upgrading can skip it.
   before the next name took for the target's own change, and the apply stopped
   with `ApplyIncomplete` part way. A file whose other name the apply took away
   is held there to being the file the plan found.
+- `ChangeSet::read`, `ChangeSet::fork` and an apply's check beneath a directory
+  it removes hold the directories of the level they are in and climb back to
+  the one above, held to be the directory they left. They held one descriptor
+  a level from the top, so a tree nested deeper than the caller's descriptor
+  limit failed with `EMFILE`, and a run could make its changes unreadable.
 
 ### Internal
 

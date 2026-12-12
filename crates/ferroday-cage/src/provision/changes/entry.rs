@@ -1,9 +1,11 @@
 //! What an apply and a fork both do with an entry of an upper: reach the
-//! directory its path names ([`split`], [`resolve`]), copy its data with the
-//! holes kept ([`copy_data`]), and say which of its attributes are carried
-//! ([`carries`]).
+//! directory its path names ([`split`], [`resolve`], [`open_dir`]), copy its
+//! data with the holes kept ([`copy_data`]), and say which of its attributes
+//! are carried ([`carries`]); and what every walk of the change sets does on
+//! its way back up a tree ([`climb`]).
 
 use std::ffi::CString;
+use std::io;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
@@ -141,6 +143,55 @@ pub(super) fn resolve(top: BorrowedFd<'_>, path: &Path) -> Result<OwnedFd, Errno
     Ok(dir)
 }
 
+/// The directory `path`, relative to `top`, opened for `access`, as
+/// [`resolve`] reaches it: `top` itself for an empty path.
+pub(super) fn open_dir(top: BorrowedFd<'_>, path: &Path, access: OFlags) -> Result<OwnedFd, Errno> {
+    match split(path) {
+        Ok((parent, leaf)) => resolve(top, parent)
+            .and_then(|parent| containment::open_child_dir(&parent, &leaf, access)),
+        Err(_) => containment::open_child_dir(top, c".", access),
+    }
+}
+
+/// The directory above `dir`, opened again for `access` on a walk's way back
+/// up, where it is the directory whose device and inode are `above`: the one
+/// the walk descended into `dir` from, and let go of while it was beneath it.
+///
+/// A walk of a tree that holds every directory from its top to where it is
+/// holds a descriptor a level, and a tree nested deeper than the caller's
+/// descriptor limit cannot be walked. The walks of the change sets hold the
+/// level they are in and climb back by `..`. Resolving the path from the top
+/// again instead would cost a lookup a level at each climb, a time that grows
+/// with the square of the depth, and the tree is one a run nests as deeply as
+/// it likes. A removal walks such a tree without climbing at all:
+/// [`delete_tree`](crate::mechanism::delete_tree) renames a
+/// deeper directory up into its start instead, since a removal must finish
+/// where a writer moves a directory it is in, and a walk here may stop.
+///
+/// A `..` leads wherever the directory now is, so the directory it opens is
+/// held to the one the walk left: one that is not, because `dir` was moved
+/// meanwhile, is a failure, and the walk never continues there.
+pub(super) fn climb(
+    dir: BorrowedFd<'_>,
+    above: (u64, u64),
+    access: OFlags,
+) -> Result<OwnedFd, io::Error> {
+    held_to(containment::open_child_dir(dir, c"..", access)?, above)
+}
+
+/// `dir`, a directory a walk opened again by name on its way back up, where it
+/// is still the one whose device and inode are `id`, and a failure where
+/// something moved it meanwhile; see [`climb`].
+pub(super) fn held_to(dir: OwnedFd, id: (u64, u64)) -> Result<OwnedFd, io::Error> {
+    let stat = fs::fstat(&dir)?;
+    if (stat.st_dev, stat.st_ino) != id {
+        return Err(io::Error::other(
+            "a directory the walk was beneath was moved, so the way back up leads elsewhere",
+        ));
+    }
+    Ok(dir)
+}
+
 /// A change's path split into the directory it lies in and its own name.
 /// `EINVAL` for a path naming no entry, which no change the reader lists does.
 pub(super) fn split(path: &Path) -> Result<(&Path, CString), Errno> {
@@ -156,6 +207,27 @@ mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
+
+    /// A climb reaches the directory a walk descended from, and refuses the
+    /// one `..` leads to once the directory it climbs from was moved.
+    #[test]
+    fn a_climb_is_refused_where_the_directory_was_moved() {
+        let scratch = Scratch::new("changes-climb");
+        std::fs::create_dir_all(scratch.join("a/b")).unwrap();
+        std::fs::create_dir(scratch.join("elsewhere")).unwrap();
+        let top = fs::open(&*scratch, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        let a = open_dir(top.as_fd(), Path::new("a"), OFlags::RDONLY).unwrap();
+        let stat = fs::fstat(&a).unwrap();
+        let above = (stat.st_dev, stat.st_ino);
+        let b = open_dir(top.as_fd(), Path::new("a/b"), OFlags::RDONLY).unwrap();
+        let climbed = climb(b.as_fd(), above, OFlags::RDONLY).unwrap();
+        let again = fs::fstat(&climbed).unwrap();
+        assert_eq!((again.st_dev, again.st_ino), above);
+
+        std::fs::rename(scratch.join("a/b"), scratch.join("elsewhere/b")).unwrap();
+        let err = climb(b.as_fd(), above, OFlags::RDONLY).unwrap_err();
+        assert!(err.to_string().contains("was moved"), "{err}");
+    }
 
     /// A file cut short since its size was read is refused, however little of
     /// it is left, rather than copied as a hole to the size it had.

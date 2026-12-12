@@ -1070,7 +1070,9 @@ The list holds only what the merged view shows differently from the lowers. A
 directory the overlay copied up for a change beneath it is not a change. Nor is
 a file rewritten with the bytes it had, or a change of times alone. The upper
 is read by descriptor and never through a symbolic link, since the command
-that wrote it is untrusted.
+that wrote it is untrusted. The reader holds the directories of one level at a
+time. An upper nested deeper than the caller's descriptor limit is still read,
+forked and applied whole.
 
 An overlay this library mounts records a deletion as a whiteout and nothing
 else. A layer holding another record, such as a renamed directory's redirect,
