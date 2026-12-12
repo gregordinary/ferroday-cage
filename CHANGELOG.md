@@ -1911,6 +1911,9 @@ consumer upgrading can skip it.
 - A keyring reports each certificate's horizon as a `CertificateHorizon`,
   which now stands beside `Expiry` in the OpenPGP module, where a
   crate-private copy of its fields was translated into it.
+- The build test of a range map no delegate can establish reports its skip
+  through the testkit's `require` where the run holds `CAP_SETUID`, so the
+  skip reaches the skip log, where it returned without a word.
 
 ## [0.6.0] - 2026-11-13
 

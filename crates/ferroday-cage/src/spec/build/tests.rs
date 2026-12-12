@@ -1531,8 +1531,11 @@ fn an_invalid_range_request_is_rejected_before_any_delegate() {
 fn an_unsatisfiable_range_request_is_a_config_error() {
     // Without a configured delegate, the bundled chain must refuse: the
     // direct mapper requires capabilities an unprivileged test run does
-    // not hold. Skip silently when the test itself runs privileged.
+    // not hold.
     if crate::idmap::effective_capabilities().contains(rustix::thread::CapabilitySet::SETUID) {
+        ferroday_cage_testkit::require::premise_unmet(
+            "a caller holding CAP_SETUID maps any range directly, so nothing refuses it",
+        );
         return;
     }
     let extent = crate::IdRange {
