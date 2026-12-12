@@ -549,13 +549,19 @@ pub struct ResolvedSyscallRefusal {
     /// point to the next where the name does not.
     pub syscall: String,
     /// The value the low 32 bits of the call's first argument hold where the
-    /// call is refused: the address family for `socket`, and the call number
-    /// for `socketcall`.
+    /// call is refused: the address family for `socket` and `socketpair`, and
+    /// the call number for `socketcall`.
     ///
     /// `None` where the refusal does not depend on it.
     pub first_argument: Option<u32>,
+    /// The value the low 32 bits of the call's second argument hold where the
+    /// call is refused: the level for `setsockopt`.
+    ///
+    /// `None` where the refusal does not depend on it.
+    pub second_argument: Option<u32>,
     /// The value the low 32 bits of the call's third argument hold where the
-    /// call is refused: the protocol for `socket`.
+    /// call is refused: the protocol for `socket` and `socketpair`, and the
+    /// option for `setsockopt`.
     ///
     /// `None` where the refusal does not depend on it.
     pub third_argument: Option<u32>,
@@ -990,6 +996,7 @@ fn project_network_filter(plan: &LaunchPlan) -> Option<ResolvedNetworkFilter> {
             .map(|refusal| ResolvedSyscallRefusal {
                 syscall: refusal.syscall.to_string(),
                 first_argument: refusal.first_argument,
+                second_argument: refusal.second_argument,
                 third_argument: refusal.third_argument,
                 errno: refusal.errno,
             })

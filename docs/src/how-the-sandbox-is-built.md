@@ -276,7 +276,10 @@ network and in a [restriction](restriction-fallback.md), holds the command to
 Landlock's network rights. They govern the bind and connect of a TCP socket and
 of no other. A Multipath TCP socket and an SMC socket are not TCP sockets, and
 each falls back to plain TCP with a peer that does not speak it, so either
-reaches every TCP service whatever the grant says.
+reaches every TCP service whatever the grant says. SMC also has a TCP
+upper-layer protocol, which kernels carried from about Linux 5.17 until its
+removal in early 2026. There, a TCP socket turns into an SMC one when
+`setsockopt` names `smc` at `SOL_TCP` with `TCP_ULP`.
 
 The filter refuses what the boundaries a launch has leave open:
 
@@ -285,19 +288,27 @@ The filter refuses what the boundaries a launch has leave open:
 | `socket` with `AF_VSOCK` | vsock reaches the hypervisor's host from a virtual machine guest, and the host's own services where the host runs vsock loopback, whatever the namespace | A namespace | `EAFNOSUPPORT` |
 | `socket` with `AF_SMC` | An SMC socket falls back to TCP | A grant | `EAFNOSUPPORT` |
 | `socket` with `AF_INET` or `AF_INET6` and `IPPROTO_MPTCP` or `IPPROTO_SMC` | A Multipath TCP socket falls back to TCP, and so does an SMC one created this way | A grant | `EPROTONOSUPPORT` |
+| `socketpair`, with any of the families and protocols above | No such pair connects anywhere, but creating one loads its family's module, so the call is held to `socket`'s tests | As for `socket` | As for `socket` |
+| `setsockopt` at `SOL_TCP` with `TCP_ULP` | The call names the upper-layer protocol by pointer, which a filter cannot read, and SMC's turns a TCP socket into an SMC one | A grant | `ENOPROTOOPT` |
 | `io_uring_setup` | A ring creates and connects sockets itself, out of any syscall filter's sight | Either | `ENOSYS` |
 | `socketcall` creating a socket, on x86 | The call passes the address family and the protocol by pointer, which a filter cannot read, and 64-bit code reaches it through `int 0x80` | Either | `EAFNOSUPPORT` |
+| `socketcall` setting a socket's option, on x86 | The call passes the level and the option by pointer as well | A grant | `ENOPROTOOPT` |
 
 Each answer is the one a kernel without the facility gives. A program that
 probes for vsock or io_uring therefore reads it as absent, and one that asks for
 Multipath TCP where it can have it goes on with plain TCP, which the grant
 governs. TCP, UDP and every other family are created as usual, and a grant leaves
-all but TCP as open as the network it runs on. The filter compares only the low
-32 bits of a socket's family and protocol, because the kernel reads each as an
-`int`. A family with high bits set is still `AF_VSOCK`, and is refused. The
-filter checks every entry point the host's kernel presents: the 64-bit ABI, x32,
-and the 32-bit compat layer. A syscall under any other architecture kills the
-process, and no kernel the build runs on makes one.
+all but TCP as open as the network it runs on. Under a grant, attaching any
+upper-layer protocol to a TCP socket is refused, kernel TLS's `tls` with SMC's. A
+TLS library that asks for kernel TLS where the kernel refuses it does TLS itself,
+as OpenSSL and GnuTLS do.
+
+The filter compares only the low 32 bits of a socket's family and protocol, and
+of an option's level and name. The kernel reads each as an `int`. A family with
+high bits set is still `AF_VSOCK`, and is refused. The filter checks every entry
+point the host's kernel presents: the 64-bit ABI, x32, and the 32-bit compat
+layer. A syscall under any other architecture kills the process, and no kernel
+the build runs on makes one.
 
 The `socketcall` refusal has a cost. A 32-bit x86 program built against glibc
 creates every socket through `socketcall`, so under the filter it creates none,

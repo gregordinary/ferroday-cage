@@ -500,6 +500,18 @@ consumer upgrading can skip it.
   restriction, which sees the host's `/dev/kmsg` and reads the same log
   through it wherever `kernel.dmesg_restrict` is off, unless a Landlock domain
   grants no read over it. A sandbox's managed `/dev` holds no `kmsg`.
+- The network filter refuses attaching an upper-layer protocol to a TCP socket
+  wherever a network grant applies, `setsockopt` at `SOL_TCP` with `TCP_ULP`
+  and, on x86, `socketcall`'s `setsockopt` whatever its option, with
+  `ENOPROTOOPT`. A kernel that carries SMC's TCP upper-layer protocol, from
+  about Linux 5.17 until its removal in early 2026, turns a TCP socket into an
+  SMC one that Landlock's network rights do not govern when `smc` is named,
+  and a filter cannot read the name. Kernel TLS is refused with it, and a TLS
+  library that asks for it does TLS itself. `socketpair` is held to the tests
+  `socket` is, so a pair of a refused family or protocol is refused as a
+  socket of it is: creating one loads its family's module. The provenance
+  record's `ResolvedSyscallRefusal` gains `second_argument`, the level a
+  `setsockopt` refusal names.
 
 ### Added
 

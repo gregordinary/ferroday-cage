@@ -240,6 +240,10 @@ pub(crate) const EPERM: u16 = 1;
 /// does not offer in a family. The generic number, as [`ENOSYS`] is.
 pub(crate) const EPROTONOSUPPORT: u16 = 93;
 
+/// `ENOPROTOOPT`, the error `setsockopt` answers for an option the kernel does
+/// not offer at a level. The generic number, as [`ENOSYS`] is.
+pub(crate) const ENOPROTOOPT: u16 = 92;
+
 /// `AF_INET`.
 const AF_INET: u32 = 2;
 /// `AF_INET6`.
@@ -255,21 +259,49 @@ const IPPROTO_SMC: u32 = 256;
 const IPPROTO_MPTCP: u32 = 262;
 /// `SYS_SOCKET`, the call number under which `socketcall` creates a socket.
 const SYS_SOCKET: u32 = 1;
+/// `SYS_SETSOCKOPT`, the call number under which `socketcall` sets a socket's
+/// option.
+const SYS_SETSOCKOPT: u32 = 14;
+/// `SOL_TCP`, the level of a TCP socket's options: `IPPROTO_TCP`.
+const SOL_TCP: u32 = 6;
+/// `TCP_ULP`, the option that attaches an upper-layer protocol to a TCP socket
+/// by its name.
+const TCP_ULP: u32 = 31;
 /// `io_uring_setup`, under the number every architecture shares, as each
 /// syscall added since Linux 5.1 does.
 const IO_URING_SETUP: u32 = 425;
 /// `socket` on x86_64, and through the x32 ABI with [`X32_SYSCALL_BIT`] set.
 const X86_64_SOCKET: u32 = 41;
+/// `socketpair` on x86_64, and through the x32 ABI with [`X32_SYSCALL_BIT`]
+/// set.
+const X86_64_SOCKETPAIR: u32 = 53;
+/// `setsockopt` on x86_64, which the 64-bit ABI alone calls by this number.
+const X86_64_SETSOCKOPT: u32 = 54;
+/// `setsockopt` through the x32 ABI, a number of x32's own, with
+/// [`X32_SYSCALL_BIT`] set.
+const X32_SETSOCKOPT: u32 = X32_SYSCALL_BIT | 541;
 /// `socket` on 32-bit x86: the direct call Linux 4.3 added beside
 /// `socketcall`.
 const I386_SOCKET: u32 = 359;
+/// `socketpair` on 32-bit x86, a direct call of the same release.
+const I386_SOCKETPAIR: u32 = 360;
+/// `setsockopt` on 32-bit x86, a direct call of the same release.
+const I386_SETSOCKOPT: u32 = 366;
 /// `socketcall` on 32-bit x86: one entry point for every socket call, its
 /// arguments passed by pointer.
 const I386_SOCKETCALL: u32 = 102;
 /// `socket` on 32-bit arm, under the EABI.
 const ARM_SOCKET: u32 = 281;
+/// `socketpair` on 32-bit arm, under the EABI.
+const ARM_SOCKETPAIR: u32 = 288;
+/// `setsockopt` on 32-bit arm, under the EABI.
+const ARM_SETSOCKOPT: u32 = 294;
 /// `socket` in the generic syscall table aarch64 and RISC-V share.
 const GENERIC_SOCKET: u32 = 198;
+/// `socketpair` in the generic syscall table.
+const GENERIC_SOCKETPAIR: u32 = 199;
+/// `setsockopt` in the generic syscall table.
+const GENERIC_SETSOCKOPT: u32 = 208;
 
 /// The three key-management calls, by the numbers one syscall table gives
 /// them.
@@ -328,68 +360,96 @@ pub(super) const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
 /// every test any of its forms makes; [`Forms::of`] leaves out the tests a form
 /// does not make.
 ///
+/// `setsockopt` is tested before the x32 bit is masked off, since x32 calls it
+/// by a number of its own, and the 64-bit ABI's number through x32 reaches
+/// nothing.
+///
 /// ```text
 ///   [0]  A = arch
 ///   [1]  x86_64 or x32: to [4]
-///   [2]  32-bit x86: to [9]
+///   [2]  32-bit x86: to [12]
 ///   [3]  any other architecture: kill
 ///   [4]  A = nr
-///   [5]  A &= !__X32_SYSCALL_BIT        an x32 call reads as its 64-bit twin
-///   [6]  socket: to [17]
-///   [7]  io_uring_setup: to [29]
-///   [8]  allow
-///   [9]  A = nr
-///   [10] socket: to [17]
-///   [11] socketcall: to [14]
-///   [12] io_uring_setup: to [29]
-///   [13] allow
-///   [14] A = the low half of args[0]    socketcall's call number
-///   [15] SYS_SOCKET: to [27]
-///   [16] allow
-///   [17] A = the low half of args[0]    socket's address family
-///   [18] AF_VSOCK: to [27]              a namespace's
-///   [19] AF_SMC: to [27]                the network rights'
-///   [20] AF_INET: to [23]               the network rights'
-///   [21] AF_INET6: to [23]              the network rights'
+///   [5]  setsockopt: to [33]            the network rights'
+///   [6]  x32's setsockopt: to [33]      the network rights'
+///   [7]  A &= !__X32_SYSCALL_BIT        an x32 call reads as its 64-bit twin
+///   [8]  socket: to [23]
+///   [9]  socketpair: to [23]
+///   [10] io_uring_setup: to [41]
+///   [11] allow
+///   [12] A = nr
+///   [13] socket: to [23]
+///   [14] socketpair: to [23]
+///   [15] setsockopt: to [33]            the network rights'
+///   [16] socketcall: to [19]
+///   [17] io_uring_setup: to [41]
+///   [18] allow
+///   [19] A = the low half of args[0]    socketcall's call number
+///   [20] SYS_SOCKET: to [38]
+///   [21] SYS_SETSOCKOPT: to [40]        the network rights'
 ///   [22] allow
-///   [23] A = the low half of args[2]    socket's protocol
-///   [24] IPPROTO_MPTCP: to [28]
-///   [25] IPPROTO_SMC: to [28]
-///   [26] allow
-///   [27] return EAFNOSUPPORT
-///   [28] return EPROTONOSUPPORT
-///   [29] return ENOSYS
+///   [23] A = the low half of args[0]    the address family
+///   [24] AF_VSOCK: to [38]              a namespace's
+///   [25] AF_SMC: to [38]                the network rights'
+///   [26] AF_INET: to [29]               the network rights'
+///   [27] AF_INET6: to [29]              the network rights'
+///   [28] allow
+///   [29] A = the low half of args[2]    the protocol
+///   [30] IPPROTO_MPTCP: to [39]
+///   [31] IPPROTO_SMC: to [39]
+///   [32] allow
+///   [33] A = the low half of args[1]    setsockopt's level
+///   [34] SOL_TCP: to [35], else to [37]
+///   [35] A = the low half of args[2]    setsockopt's option
+///   [36] TCP_ULP: to [40]
+///   [37] allow
+///   [38] return EAFNOSUPPORT
+///   [39] return EPROTONOSUPPORT
+///   [40] return ENOPROTOOPT
+///   [41] return ENOSYS
 /// ```
-const X86_NETWORK_FILTER: [SockFilter; 30] = [
+const X86_NETWORK_FILTER: [SockFilter; 42] = [
     stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
     jump(bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_I386, 6, 0),
+    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_I386, 9, 0),
     stmt(bpf::RET_K, RET_KILL_PROCESS),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+    jump(bpf::JMP_JEQ_K, X86_64_SETSOCKOPT, 27, 0),
+    jump(bpf::JMP_JEQ_K, X32_SETSOCKOPT, 26, 0),
     stmt(bpf::ALU_AND_K, !X32_SYSCALL_BIT),
-    jump(bpf::JMP_JEQ_K, X86_64_SOCKET, 10, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 21, 0),
+    jump(bpf::JMP_JEQ_K, X86_64_SOCKET, 14, 0),
+    jump(bpf::JMP_JEQ_K, X86_64_SOCKETPAIR, 13, 0),
+    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 30, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, I386_SOCKET, 6, 0),
+    jump(bpf::JMP_JEQ_K, I386_SOCKET, 9, 0),
+    jump(bpf::JMP_JEQ_K, I386_SOCKETPAIR, 8, 0),
+    jump(bpf::JMP_JEQ_K, I386_SETSOCKOPT, 17, 0),
     jump(bpf::JMP_JEQ_K, I386_SOCKETCALL, 2, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 16, 0),
+    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 23, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, SYS_SOCKET, 11, 0),
+    jump(bpf::JMP_JEQ_K, SYS_SOCKET, 17, 0),
+    jump(bpf::JMP_JEQ_K, SYS_SETSOCKOPT, 18, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, AF_VSOCK, 8, 0),
-    jump(bpf::JMP_JEQ_K, AF_SMC, 7, 0),
+    jump(bpf::JMP_JEQ_K, AF_VSOCK, 13, 0),
+    jump(bpf::JMP_JEQ_K, AF_SMC, 12, 0),
     jump(bpf::JMP_JEQ_K, AF_INET, 2, 0),
     jump(bpf::JMP_JEQ_K, AF_INET6, 1, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 3, 0),
-    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 2, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 8, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 7, 0),
+    stmt(bpf::RET_K, RET_ALLOW),
+    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
+    jump(bpf::JMP_JEQ_K, SOL_TCP, 0, 2),
+    stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
+    jump(bpf::JMP_JEQ_K, TCP_ULP, 3, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::RET_K, ret_errno(EAFNOSUPPORT)),
     stmt(bpf::RET_K, ret_errno(EPROTONOSUPPORT)),
+    stmt(bpf::RET_K, ret_errno(ENOPROTOOPT)),
     stmt(bpf::RET_K, ret_errno(ENOSYS)),
 ];
 
@@ -405,55 +465,75 @@ const X86_NETWORK_FILTER: [SockFilter; 30] = [
 /// ```text
 ///   [0]  A = arch
 ///   [1]  aarch64: to [4]
-///   [2]  32-bit arm: to [8]
+///   [2]  32-bit arm: to [10]
 ///   [3]  any other architecture: kill
 ///   [4]  A = nr
-///   [5]  socket: to [12]
-///   [6]  io_uring_setup: to [24]
-///   [7]  allow
-///   [8]  A = nr
-///   [9]  socket: to [12]
-///   [10] io_uring_setup: to [24]
-///   [11] allow
-///   [12] A = the low half of args[0]    socket's address family
-///   [13] AF_VSOCK: to [22]              a namespace's
-///   [14] AF_SMC: to [22]                the network rights'
-///   [15] AF_INET: to [18]               the network rights'
-///   [16] AF_INET6: to [18]              the network rights'
-///   [17] allow
-///   [18] A = the low half of args[2]    socket's protocol
-///   [19] IPPROTO_MPTCP: to [23]
-///   [20] IPPROTO_SMC: to [23]
+///   [5]  socket: to [16]
+///   [6]  socketpair: to [16]
+///   [7]  setsockopt: to [26]            the network rights'
+///   [8]  io_uring_setup: to [34]
+///   [9]  allow
+///   [10] A = nr
+///   [11] socket: to [16]
+///   [12] socketpair: to [16]
+///   [13] setsockopt: to [26]            the network rights'
+///   [14] io_uring_setup: to [34]
+///   [15] allow
+///   [16] A = the low half of args[0]    the address family
+///   [17] AF_VSOCK: to [31]              a namespace's
+///   [18] AF_SMC: to [31]                the network rights'
+///   [19] AF_INET: to [22]               the network rights'
+///   [20] AF_INET6: to [22]              the network rights'
 ///   [21] allow
-///   [22] return EAFNOSUPPORT
-///   [23] return EPROTONOSUPPORT
-///   [24] return ENOSYS
+///   [22] A = the low half of args[2]    the protocol
+///   [23] IPPROTO_MPTCP: to [32]
+///   [24] IPPROTO_SMC: to [32]
+///   [25] allow
+///   [26] A = the low half of args[1]    setsockopt's level
+///   [27] SOL_TCP: to [28], else to [30]
+///   [28] A = the low half of args[2]    setsockopt's option
+///   [29] TCP_ULP: to [33]
+///   [30] allow
+///   [31] return EAFNOSUPPORT
+///   [32] return EPROTONOSUPPORT
+///   [33] return ENOPROTOOPT
+///   [34] return ENOSYS
 /// ```
-const ARM_NETWORK_FILTER: [SockFilter; 25] = [
+const ARM_NETWORK_FILTER: [SockFilter; 35] = [
     stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
     jump(bpf::JMP_JEQ_K, AUDIT_ARCH_AARCH64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_ARM, 5, 0),
+    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_ARM, 7, 0),
     stmt(bpf::RET_K, RET_KILL_PROCESS),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, GENERIC_SOCKET, 6, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 17, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SOCKET, 10, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SOCKETPAIR, 9, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SETSOCKOPT, 18, 0),
+    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 25, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, ARM_SOCKET, 2, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 13, 0),
+    jump(bpf::JMP_JEQ_K, ARM_SOCKET, 4, 0),
+    jump(bpf::JMP_JEQ_K, ARM_SOCKETPAIR, 3, 0),
+    jump(bpf::JMP_JEQ_K, ARM_SETSOCKOPT, 12, 0),
+    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 19, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, AF_VSOCK, 8, 0),
-    jump(bpf::JMP_JEQ_K, AF_SMC, 7, 0),
+    jump(bpf::JMP_JEQ_K, AF_VSOCK, 13, 0),
+    jump(bpf::JMP_JEQ_K, AF_SMC, 12, 0),
     jump(bpf::JMP_JEQ_K, AF_INET, 2, 0),
     jump(bpf::JMP_JEQ_K, AF_INET6, 1, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 3, 0),
-    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 2, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 8, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 7, 0),
+    stmt(bpf::RET_K, RET_ALLOW),
+    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
+    jump(bpf::JMP_JEQ_K, SOL_TCP, 0, 2),
+    stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
+    jump(bpf::JMP_JEQ_K, TCP_ULP, 3, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::RET_K, ret_errno(EAFNOSUPPORT)),
     stmt(bpf::RET_K, ret_errno(EPROTONOSUPPORT)),
+    stmt(bpf::RET_K, ret_errno(ENOPROTOOPT)),
     stmt(bpf::RET_K, ret_errno(ENOSYS)),
 ];
 
@@ -467,44 +547,60 @@ const ARM_NETWORK_FILTER: [SockFilter; 25] = [
 ///   [2]  32-bit: to [4]
 ///   [3]  any other architecture: kill
 ///   [4]  A = nr
-///   [5]  socket: to [8]
-///   [6]  io_uring_setup: to [20]
-///   [7]  allow
-///   [8]  A = the low half of args[0]    socket's address family
-///   [9]  AF_VSOCK: to [18]              a namespace's
-///   [10] AF_SMC: to [18]                the network rights'
-///   [11] AF_INET: to [14]               the network rights'
-///   [12] AF_INET6: to [14]              the network rights'
-///   [13] allow
-///   [14] A = the low half of args[2]    socket's protocol
-///   [15] IPPROTO_MPTCP: to [19]
-///   [16] IPPROTO_SMC: to [19]
-///   [17] allow
-///   [18] return EAFNOSUPPORT
-///   [19] return EPROTONOSUPPORT
-///   [20] return ENOSYS
+///   [5]  socket: to [10]
+///   [6]  socketpair: to [10]
+///   [7]  setsockopt: to [20]            the network rights'
+///   [8]  io_uring_setup: to [28]
+///   [9]  allow
+///   [10] A = the low half of args[0]    the address family
+///   [11] AF_VSOCK: to [25]              a namespace's
+///   [12] AF_SMC: to [25]                the network rights'
+///   [13] AF_INET: to [16]               the network rights'
+///   [14] AF_INET6: to [16]              the network rights'
+///   [15] allow
+///   [16] A = the low half of args[2]    the protocol
+///   [17] IPPROTO_MPTCP: to [26]
+///   [18] IPPROTO_SMC: to [26]
+///   [19] allow
+///   [20] A = the low half of args[1]    setsockopt's level
+///   [21] SOL_TCP: to [22], else to [24]
+///   [22] A = the low half of args[2]    setsockopt's option
+///   [23] TCP_ULP: to [27]
+///   [24] allow
+///   [25] return EAFNOSUPPORT
+///   [26] return EPROTONOSUPPORT
+///   [27] return ENOPROTOOPT
+///   [28] return ENOSYS
 /// ```
-const RISCV_NETWORK_FILTER: [SockFilter; 21] = [
+const RISCV_NETWORK_FILTER: [SockFilter; 29] = [
     stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
     jump(bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV64, 2, 0),
     jump(bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV32, 1, 0),
     stmt(bpf::RET_K, RET_KILL_PROCESS),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, GENERIC_SOCKET, 2, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 13, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SOCKET, 4, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SOCKETPAIR, 3, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SETSOCKOPT, 12, 0),
+    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 19, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, AF_VSOCK, 8, 0),
-    jump(bpf::JMP_JEQ_K, AF_SMC, 7, 0),
+    jump(bpf::JMP_JEQ_K, AF_VSOCK, 13, 0),
+    jump(bpf::JMP_JEQ_K, AF_SMC, 12, 0),
     jump(bpf::JMP_JEQ_K, AF_INET, 2, 0),
     jump(bpf::JMP_JEQ_K, AF_INET6, 1, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 3, 0),
-    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 2, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 8, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 7, 0),
+    stmt(bpf::RET_K, RET_ALLOW),
+    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
+    jump(bpf::JMP_JEQ_K, SOL_TCP, 0, 2),
+    stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
+    jump(bpf::JMP_JEQ_K, TCP_ULP, 3, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::RET_K, ret_errno(EAFNOSUPPORT)),
     stmt(bpf::RET_K, ret_errno(EPROTONOSUPPORT)),
+    stmt(bpf::RET_K, ret_errno(ENOPROTOOPT)),
     stmt(bpf::RET_K, ret_errno(ENOSYS)),
 ];
 
@@ -558,15 +654,16 @@ const fn without<const N: usize>(mut program: [SockFilter; N], tests: &[usize]) 
     program
 }
 
-/// [`X86_NETWORK_FILTER`]'s forms: the test at 18 is a namespace's, and those
-/// at 19 through 21 the network rights'.
-static X86_NETWORK_FILTERS: Forms<30> = Forms::of(X86_NETWORK_FILTER, &[18], &[19, 20, 21]);
-/// [`ARM_NETWORK_FILTER`]'s forms: the test at 13 is a namespace's, and those
-/// at 14 through 16 the network rights'.
-static ARM_NETWORK_FILTERS: Forms<25> = Forms::of(ARM_NETWORK_FILTER, &[13], &[14, 15, 16]);
-/// [`RISCV_NETWORK_FILTER`]'s forms: the test at 9 is a namespace's, and those
-/// at 10 through 12 the network rights'.
-static RISCV_NETWORK_FILTERS: Forms<21> = Forms::of(RISCV_NETWORK_FILTER, &[9], &[10, 11, 12]);
+/// [`X86_NETWORK_FILTER`]'s forms: the test at 24 is a namespace's, and those
+/// at 5, 6, 15, 21 and 25 through 27 the network rights'.
+static X86_NETWORK_FILTERS: Forms<42> =
+    Forms::of(X86_NETWORK_FILTER, &[24], &[5, 6, 15, 21, 25, 26, 27]);
+/// [`ARM_NETWORK_FILTER`]'s forms: the test at 17 is a namespace's, and those
+/// at 7, 13 and 18 through 20 the network rights'.
+static ARM_NETWORK_FILTERS: Forms<35> = Forms::of(ARM_NETWORK_FILTER, &[17], &[7, 13, 18, 19, 20]);
+/// [`RISCV_NETWORK_FILTER`]'s forms: the test at 11 is a namespace's, and those
+/// at 7 and 12 through 14 the network rights'.
+static RISCV_NETWORK_FILTERS: Forms<29> = Forms::of(RISCV_NETWORK_FILTER, &[11], &[7, 12, 13, 14]);
 
 /// The kernel families a build can run on, each with the syscall entry points
 /// its kernel presents.
@@ -615,7 +712,9 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
 /// loopback. Bluetooth and NFC route through none, and the kernel refuses a
 /// socket of either in any namespace but the initial one, with the answer a
 /// filter would give. Landlock's network rights govern TCP sockets alone. Three routes
-/// pass by one or both:
+/// pass by one or both, and `socketpair` is held to `socket`'s tests in each,
+/// since it takes the same first three arguments: no pair of these families
+/// connects anywhere, but creating one loads its family's module.
 ///
 /// - **vsock**, past a namespace. An `AF_VSOCK` socket reaches the
 ///   hypervisor's host from a virtual machine guest, and the host's own
@@ -631,7 +730,14 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
 ///   MPTCP or an `IPPROTO_SMC` socket is answered `EPROTONOSUPPORT`, as a
 ///   kernel without the protocol answers it, and an `AF_SMC` one
 ///   `EAFNOSUPPORT`, as one without the family does. A program that asks for
-///   MPTCP where it can have it goes on with TCP.
+///   MPTCP where it can have it goes on with TCP. On a kernel that carries
+///   SMC's TCP upper-layer protocol, from about Linux 5.17 until its removal in
+///   early 2026, `setsockopt` at `SOL_TCP` with `TCP_ULP` naming `smc` turns a
+///   TCP socket into an SMC one the rights then do not govern. The name is
+///   passed by pointer, where a filter cannot read it, so attaching any
+///   upper-layer protocol to a TCP socket is answered `ENOPROTOOPT`, as a
+///   kernel without the option answers it. Kernel TLS, the `tls` protocol, is
+///   refused with it, and a TLS library that asks for it does TLS itself.
 /// - **Sockets out of a filter's sight**, past either, since a filter is what
 ///   closes the routes above. A ring creates sockets itself, so
 ///   `io_uring_setup` is answered `ENOSYS`, as a kernel built without io_uring
@@ -641,7 +747,9 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
 ///   `socketcall`, which passes the family and the protocol by pointer, where
 ///   a filter cannot read them, and a 64-bit process reaches the call through
 ///   `int 0x80`. Its socket creation is answered `EAFNOSUPPORT` whatever the
-///   family. That is the answer `socket` gives for a family the kernel does
+///   family, and under the network rights its `setsockopt` `ENOPROTOOPT`
+///   whatever the option, since it passes the level and the option by pointer
+///   too. That is the answer `socket` gives for a family the kernel does
 ///   not offer, which a program probing for an optional facility reads as the
 ///   facility being absent: `useradd` opens the kernel's audit socket this
 ///   way, and on this answer goes on without auditing where another would
@@ -651,9 +759,10 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
 ///   `socketcall` is out of reach, as [`ARM_NETWORK_FILTER`] states, and no
 ///   other architecture has the call.
 ///
-/// Only the low 32 bits of a family or a protocol are compared: `socket` takes
-/// `int`s and the kernel discards the rest, so a family with high bits set is
-/// still `AF_VSOCK` to the kernel, and is refused.
+/// Only the low 32 bits of a family, a protocol, a level or an option are
+/// compared: `socket`, `socketpair` and `setsockopt` take `int`s and the kernel
+/// discards the rest, so a family with high bits set is still `AF_VSOCK` to the
+/// kernel, and is refused.
 ///
 /// Every entry point a kernel of the build's family presents is checked: the
 /// 64-bit ABI, x32 under x86_64's audit architecture, and the 32-bit compat
@@ -665,8 +774,8 @@ pub(crate) enum NetworkFilter {
     /// Under a network namespace of the sandbox's own: vsock, and the sockets
     /// out of a filter's sight.
     Namespace,
-    /// Under Landlock's network rights: MPTCP, SMC, and the sockets out of a
-    /// filter's sight.
+    /// Under Landlock's network rights: MPTCP, SMC, SMC's upper-layer
+    /// protocol, and the sockets out of a filter's sight.
     Rights,
     /// Under both: every route the two forms above close.
     NamespaceAndRights,
@@ -718,8 +827,8 @@ impl NetworkFilter {
 }
 
 /// One syscall a filter of this module refuses: the call, the values its
-/// first and third arguments hold where the refusal depends on them, and the
-/// errno it answers in place of running the call.
+/// first three arguments hold where the refusal depends on them, and the errno
+/// it answers in place of running the call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Refusal {
     /// The syscall's name in the kernel's syscall table, which is the same at
@@ -728,6 +837,9 @@ pub(crate) struct Refusal {
     /// The value the low 32 bits of the first argument hold where the call is
     /// refused, or `None` where the refusal does not depend on it.
     pub(crate) first_argument: Option<u32>,
+    /// The value the low 32 bits of the second argument hold where the call is
+    /// refused, or `None` where the refusal does not depend on it.
+    pub(crate) second_argument: Option<u32>,
     /// The value the low 32 bits of the third argument hold where the call is
     /// refused, or `None` where the refusal does not depend on it.
     pub(crate) third_argument: Option<u32>,
@@ -735,42 +847,66 @@ pub(crate) struct Refusal {
     pub(crate) errno: u16,
 }
 
-/// `socket` creating an `AF_VSOCK` socket.
-const VSOCK_SOCKET: Refusal = Refusal {
-    syscall: "socket",
-    first_argument: Some(AF_VSOCK),
-    third_argument: None,
-    errno: EAFNOSUPPORT,
-};
-/// `socket` creating an `AF_SMC` socket.
-const SMC_SOCKET: Refusal = Refusal {
-    syscall: "socket",
-    first_argument: Some(AF_SMC),
-    third_argument: None,
-    errno: EAFNOSUPPORT,
-};
-/// `socket` creating a socket of `protocol` in `family`, one family a TCP
-/// socket is created in.
-const fn protocol_socket(family: u32, protocol: u32) -> Refusal {
+/// `syscall`, `socket` or `socketpair`, creating a socket of `family`, which
+/// the kernel answers as a family it does not offer.
+const fn family_socket(syscall: &'static str, family: u32) -> Refusal {
     Refusal {
-        syscall: "socket",
+        syscall,
         first_argument: Some(family),
+        second_argument: None,
+        third_argument: None,
+        errno: EAFNOSUPPORT,
+    }
+}
+/// `syscall`, `socket` or `socketpair`, creating a socket of `protocol` in
+/// `family`, one family a TCP socket is created in.
+const fn protocol_socket(syscall: &'static str, family: u32, protocol: u32) -> Refusal {
+    Refusal {
+        syscall,
+        first_argument: Some(family),
+        second_argument: None,
         third_argument: Some(protocol),
         errno: EPROTONOSUPPORT,
     }
 }
+/// `socket` creating an `AF_VSOCK` socket.
+const VSOCK_SOCKET: Refusal = family_socket("socket", AF_VSOCK);
+/// `socketpair` creating `AF_VSOCK` sockets.
+const VSOCK_SOCKETPAIR: Refusal = family_socket("socketpair", AF_VSOCK);
+/// `socket` creating an `AF_SMC` socket.
+const SMC_SOCKET: Refusal = family_socket("socket", AF_SMC);
+/// `socketpair` creating `AF_SMC` sockets.
+const SMC_SOCKETPAIR: Refusal = family_socket("socketpair", AF_SMC);
 /// `socket` creating an MPTCP socket in `AF_INET`.
-const MPTCP_INET_SOCKET: Refusal = protocol_socket(AF_INET, IPPROTO_MPTCP);
+const MPTCP_INET_SOCKET: Refusal = protocol_socket("socket", AF_INET, IPPROTO_MPTCP);
 /// `socket` creating an SMC socket in `AF_INET`.
-const SMC_INET_SOCKET: Refusal = protocol_socket(AF_INET, IPPROTO_SMC);
+const SMC_INET_SOCKET: Refusal = protocol_socket("socket", AF_INET, IPPROTO_SMC);
 /// `socket` creating an MPTCP socket in `AF_INET6`.
-const MPTCP_INET6_SOCKET: Refusal = protocol_socket(AF_INET6, IPPROTO_MPTCP);
+const MPTCP_INET6_SOCKET: Refusal = protocol_socket("socket", AF_INET6, IPPROTO_MPTCP);
 /// `socket` creating an SMC socket in `AF_INET6`.
-const SMC_INET6_SOCKET: Refusal = protocol_socket(AF_INET6, IPPROTO_SMC);
+const SMC_INET6_SOCKET: Refusal = protocol_socket("socket", AF_INET6, IPPROTO_SMC);
+/// `socketpair` creating MPTCP sockets in `AF_INET`.
+const MPTCP_INET_SOCKETPAIR: Refusal = protocol_socket("socketpair", AF_INET, IPPROTO_MPTCP);
+/// `socketpair` creating SMC sockets in `AF_INET`.
+const SMC_INET_SOCKETPAIR: Refusal = protocol_socket("socketpair", AF_INET, IPPROTO_SMC);
+/// `socketpair` creating MPTCP sockets in `AF_INET6`.
+const MPTCP_INET6_SOCKETPAIR: Refusal = protocol_socket("socketpair", AF_INET6, IPPROTO_MPTCP);
+/// `socketpair` creating SMC sockets in `AF_INET6`.
+const SMC_INET6_SOCKETPAIR: Refusal = protocol_socket("socketpair", AF_INET6, IPPROTO_SMC);
+/// `setsockopt` attaching an upper-layer protocol to a TCP socket, which the
+/// kernel answers as an option it does not offer.
+const ULP_SETSOCKOPT: Refusal = Refusal {
+    syscall: "setsockopt",
+    first_argument: None,
+    second_argument: Some(SOL_TCP),
+    third_argument: Some(TCP_ULP),
+    errno: ENOPROTOOPT,
+};
 /// `io_uring_setup`, whatever it is asked.
 const RING_SETUP: Refusal = Refusal {
     syscall: "io_uring_setup",
     first_argument: None,
+    second_argument: None,
     third_argument: None,
     errno: ENOSYS,
 };
@@ -778,54 +914,89 @@ const RING_SETUP: Refusal = Refusal {
 const SOCKETCALL_SOCKET: Refusal = Refusal {
     syscall: "socketcall",
     first_argument: Some(SYS_SOCKET),
+    second_argument: None,
     third_argument: None,
     errno: EAFNOSUPPORT,
 };
+/// `socketcall` setting any option of any socket, the upper-layer protocol
+/// among them.
+const SOCKETCALL_SETSOCKOPT: Refusal = Refusal {
+    syscall: "socketcall",
+    first_argument: Some(SYS_SETSOCKOPT),
+    second_argument: None,
+    third_argument: None,
+    errno: ENOPROTOOPT,
+};
+
+/// The socket creation the network rights' form refuses, `socket`'s and then
+/// `socketpair`'s, each in the order its program tests for it.
+const RIGHTS_SOCKETS: [Refusal; 10] = [
+    SMC_SOCKET,
+    MPTCP_INET_SOCKET,
+    SMC_INET_SOCKET,
+    MPTCP_INET6_SOCKET,
+    SMC_INET6_SOCKET,
+    SMC_SOCKETPAIR,
+    MPTCP_INET_SOCKETPAIR,
+    SMC_INET_SOCKETPAIR,
+    MPTCP_INET6_SOCKETPAIR,
+    SMC_INET6_SOCKETPAIR,
+];
+
+/// `first`, then `second`: two lists of refusals as one, which a static list
+/// is built from.
+const fn joined<const A: usize, const B: usize, const N: usize>(
+    first: [Refusal; A],
+    second: [Refusal; B],
+) -> [Refusal; N] {
+    assert!(A + B == N);
+    let mut joined = [RING_SETUP; N];
+    let mut each = 0;
+    while each < A {
+        joined[each] = first[each];
+        each += 1;
+    }
+    while each < N {
+        joined[each] = second[each - A];
+        each += 1;
+    }
+    joined
+}
 
 /// What `family`'s form of `filter` refuses: the socket creation a form
-/// refuses, in the order its program tests for it, and then the sockets out of
-/// a filter's sight.
+/// refuses, in the order its program tests for it, `socket`'s before
+/// `socketpair`'s, then the upper-layer protocol at each entry point that sets
+/// it, and then the sockets out of a filter's sight.
 fn network_refusals_for(family: Family, filter: NetworkFilter) -> &'static [Refusal] {
     use NetworkFilter::{Namespace, NamespaceAndRights, Rights};
+    /// What the network rights' form refuses on x86 beside the sockets: the
+    /// upper-layer protocol, through `setsockopt` and through `socketcall`,
+    /// and the sockets out of a filter's sight.
+    const X86_RIGHTS_REST: [Refusal; 4] = [
+        ULP_SETSOCKOPT,
+        SOCKETCALL_SETSOCKOPT,
+        RING_SETUP,
+        SOCKETCALL_SOCKET,
+    ];
+    /// What the network rights' form refuses on every other family beside the
+    /// sockets.
+    const RIGHTS_REST: [Refusal; 2] = [ULP_SETSOCKOPT, RING_SETUP];
+    static X86_RIGHTS: [Refusal; 14] = joined(RIGHTS_SOCKETS, X86_RIGHTS_REST);
+    static X86_BOTH: [Refusal; 16] = joined([VSOCK_SOCKET, VSOCK_SOCKETPAIR], X86_RIGHTS);
+    static RIGHTS: [Refusal; 12] = joined(RIGHTS_SOCKETS, RIGHTS_REST);
+    static BOTH: [Refusal; 14] = joined([VSOCK_SOCKET, VSOCK_SOCKETPAIR], RIGHTS);
     match (family, filter) {
-        (Family::X86, Namespace) => &[VSOCK_SOCKET, RING_SETUP, SOCKETCALL_SOCKET],
-        (Family::X86, Rights) => &[
-            SMC_SOCKET,
-            MPTCP_INET_SOCKET,
-            SMC_INET_SOCKET,
-            MPTCP_INET6_SOCKET,
-            SMC_INET6_SOCKET,
+        (Family::X86, Namespace) => &[
+            VSOCK_SOCKET,
+            VSOCK_SOCKETPAIR,
             RING_SETUP,
             SOCKETCALL_SOCKET,
         ],
-        (Family::X86, NamespaceAndRights) => &[
-            VSOCK_SOCKET,
-            SMC_SOCKET,
-            MPTCP_INET_SOCKET,
-            SMC_INET_SOCKET,
-            MPTCP_INET6_SOCKET,
-            SMC_INET6_SOCKET,
-            RING_SETUP,
-            SOCKETCALL_SOCKET,
-        ],
-        (Family::Arm | Family::RiscV, Namespace) => &[VSOCK_SOCKET, RING_SETUP],
-        (Family::Arm | Family::RiscV, Rights) => &[
-            SMC_SOCKET,
-            MPTCP_INET_SOCKET,
-            SMC_INET_SOCKET,
-            MPTCP_INET6_SOCKET,
-            SMC_INET6_SOCKET,
-            RING_SETUP,
-        ],
-        (Family::Arm | Family::RiscV, NamespaceAndRights) => &[
-            VSOCK_SOCKET,
-            SMC_SOCKET,
-            MPTCP_INET_SOCKET,
-            SMC_INET_SOCKET,
-            MPTCP_INET6_SOCKET,
-            SMC_INET6_SOCKET,
-            RING_SETUP,
-        ],
+        (Family::X86, Rights) => &X86_RIGHTS,
+        (Family::X86, NamespaceAndRights) => &X86_BOTH,
+        (Family::Arm | Family::RiscV, Namespace) => &[VSOCK_SOCKET, VSOCK_SOCKETPAIR, RING_SETUP],
+        (Family::Arm | Family::RiscV, Rights) => &RIGHTS,
+        (Family::Arm | Family::RiscV, NamespaceAndRights) => &BOTH,
     }
 }
 
@@ -977,18 +1148,21 @@ const KEYRING_FILTER_REFUSALS: &[Refusal] = &[
     Refusal {
         syscall: "add_key",
         first_argument: None,
+        second_argument: None,
         third_argument: None,
         errno: ENOSYS,
     },
     Refusal {
         syscall: "request_key",
         first_argument: None,
+        second_argument: None,
         third_argument: None,
         errno: ENOSYS,
     },
     Refusal {
         syscall: "keyctl",
         first_argument: None,
+        second_argument: None,
         third_argument: None,
         errno: ENOSYS,
     },
@@ -1539,6 +1713,11 @@ mod tests {
         /// every host.
         fn number(self, name: &str) -> Option<u32> {
             use std::str::FromStr;
+            if self.tag == X32_SYSCALL_BIT
+                && let Some(&(_, own)) = X32_OWN.iter().find(|(call, _)| *call == name)
+            {
+                return Some(own | self.tag);
+            }
             let id = match self.table {
                 Table::X86_64 => syscalls::x86_64::Sysno::from_str(name).map(|call| call.id()),
                 Table::I386 => syscalls::x86::Sysno::from_str(name).map(|call| call.id()),
@@ -1557,6 +1736,12 @@ mod tests {
                 .unwrap_or_else(|| panic!("{self:?} has no {name}"))
         }
     }
+
+    /// The calls the tests name that x32 numbers apart from x86_64, by the
+    /// numbers the kernel's table gives them, which the `syscalls` crate's
+    /// x86_64 table does not hold. The x86_64 number of such a call reaches
+    /// nothing through x32.
+    const X32_OWN: [(&str, u32); 1] = [("setsockopt", 541)];
 
     /// Every entry point each family's kernel presents.
     fn entry_points(family: Family) -> Vec<EntryPoint> {
@@ -1608,14 +1793,16 @@ mod tests {
                     RET_ALLOW
                 };
                 for entry in entry_points(family) {
-                    let socket = entry.call("socket");
-                    for kind in [1, 2, 5] {
-                        let call = Call::new(entry.arch, socket, &[u64::from(AF_VSOCK), kind, 0]);
-                        assert_eq!(
-                            run(program, &call),
-                            expected,
-                            "{filter:?}, {entry:?}, socket {socket:#x}, type {kind}"
-                        );
+                    for socket in ["socket", "socketpair"].map(|name| entry.call(name)) {
+                        for kind in [1, 2, 5] {
+                            let call =
+                                Call::new(entry.arch, socket, &[u64::from(AF_VSOCK), kind, 0]);
+                            assert_eq!(
+                                run(program, &call),
+                                expected,
+                                "{filter:?}, {entry:?}, call {socket:#x}, type {kind}"
+                            );
+                        }
                     }
                 }
             }
@@ -1656,8 +1843,9 @@ mod tests {
                         RET_ALLOW
                     }
                 };
-                for entry in entry_points(family) {
-                    let socket = entry.call("socket");
+                for (entry, socket) in entry_points(family).into_iter().flat_map(|entry| {
+                    ["socket", "socketpair"].map(|name| (entry, entry.call(name)))
+                }) {
                     for kind in kinds {
                         // The kernel reads the family and the protocol as
                         // ints, so high bits hide neither.
@@ -1759,6 +1947,55 @@ mod tests {
     }
 
     #[test]
+    fn every_entry_point_refuses_an_upper_layer_protocol_where_the_network_rights_are() {
+        // `setsockopt(fd, SOL_TCP, TCP_ULP, name, length)`: the name is behind
+        // a pointer, so every upper-layer protocol is refused, `smc` and `tls`
+        // alike, wherever the network rights are, and with high bits set on
+        // the level or the option, which the kernel reads as ints.
+        let (level, option) = (u64::from(SOL_TCP), u64::from(TCP_ULP));
+        for family in FAMILIES {
+            for filter in FILTERS {
+                let program = network_program_for(family, filter);
+                let expected = if closes_mptcp_and_smc(filter) {
+                    ret_errno(ENOPROTOOPT)
+                } else {
+                    RET_ALLOW
+                };
+                for entry in entry_points(family) {
+                    let setsockopt = entry.call("setsockopt");
+                    for (level, option) in [
+                        (level, option),
+                        (1 << 32 | level, option),
+                        (level, u64::MAX << 32 | option),
+                    ] {
+                        let call =
+                            Call::new(entry.arch, setsockopt, &[3, level, option, 0x0804_8000, 4]);
+                        assert_eq!(
+                            run(program, &call),
+                            expected,
+                            "{filter:?}, {entry:?}, level {level:#x}, option {option:#x}"
+                        );
+                    }
+                    // Every other option of a TCP socket, TCP_NODELAY and
+                    // TCP_CONGESTION among them, the option's number at other
+                    // levels, SOL_SOCKET's and IPPROTO_IPV6's, and no option.
+                    for (level, option) in
+                        [(6, 1), (6, 13), (6, 30), (6, 32), (1, 31), (41, 31), (0, 0)]
+                    {
+                        let call =
+                            Call::new(entry.arch, setsockopt, &[3, level, option, 0x0804_8000, 4]);
+                        assert_eq!(
+                            run(program, &call),
+                            RET_ALLOW,
+                            "{filter:?}, {entry:?}, level {level}, option {option}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn socketcall_cannot_create_a_socket() {
         // The family and the protocol are behind the pointer in args[1], so
         // every socket creation is refused, with the answer `socket` gives for
@@ -1782,8 +2019,19 @@ mod tests {
                     }
                     let high = Call::new(arch, socketcall, &[1 << 32 | u64::from(SYS_SOCKET), 0]);
                     assert_eq!(run(program, &high), ret_errno(EAFNOSUPPORT), "{filter:?}");
-                    // SYS_BIND through SYS_SENDMMSG.
-                    for call_number in 2..=20 {
+                    // SYS_SETSOCKOPT hides its level and option as SYS_SOCKET
+                    // hides the family, so under the network rights every
+                    // option it sets is refused.
+                    let setsockopt = Call::new(arch, socketcall, &[14, 0x0804_8000]);
+                    let expected = if closes_mptcp_and_smc(filter) {
+                        ret_errno(ENOPROTOOPT)
+                    } else {
+                        RET_ALLOW
+                    };
+                    assert_eq!(run(program, &setsockopt), expected, "{filter:?}");
+                    // SYS_BIND through SYS_SENDMMSG, SYS_SOCKETPAIR among
+                    // them, but for SYS_SETSOCKOPT.
+                    for call_number in (2..=20).filter(|&number| number != 14) {
                         let call = Call::new(arch, socketcall, &[call_number, 0x0804_8000]);
                         assert_eq!(
                             run(program, &call),
@@ -1802,8 +2050,11 @@ mod tests {
     /// high bits set, is refused where a stated refusal covers it and allowed
     /// everywhere else. Third arguments covering every protocol a refusal
     /// names, and those either side of each, are paired with the families a
-    /// refusal reads one under and their neighbours. A refusal the list omits
-    /// therefore fails as surely as one the program does not make.
+    /// refusal reads one under and their neighbours. Second arguments covering
+    /// the level a refusal names, and those beside it, are paired with third
+    /// arguments covering the option it names and those beside that. A refusal
+    /// the list omits therefore fails as surely as one the program does not
+    /// make.
     fn assert_refuses_exactly(family: Family, program: &[SockFilter], refusals: &[Refusal]) {
         for refusal in refusals {
             assert!(
@@ -1829,34 +2080,42 @@ mod tests {
             u64::MAX,
         ];
         let paired = [1, 2, 3, 9, 10, 11, 43, 1 << 32 | 2, u64::MAX << 32 | 10];
-        let arguments: Vec<(u64, u64)> = firsts
-            .map(|first| (first, 0))
+        let seconds = [0, 1, 5, 6, 7, 41, 1 << 32 | 6, u64::MAX << 32 | 6];
+        let options = [1, 6, 30, 31, 32, 1 << 32 | 31, u64::MAX << 32 | 31];
+        let pointer = 0x0804_8000;
+        let arguments: Vec<[u64; 3]> = firsts
+            .map(|first| [first, pointer, 0])
             .chain(
                 paired
                     .into_iter()
-                    .flat_map(|first| thirds.map(|third| (first, third))),
+                    .flat_map(|first| thirds.map(|third| [first, pointer, third])),
+            )
+            .chain(
+                [3, 1 << 32 | 3]
+                    .into_iter()
+                    .flat_map(|first| seconds.map(|second| (first, second)))
+                    .flat_map(|(first, second)| options.map(|third| [first, second, third])),
             )
             .collect();
         for entry in entry_points(family) {
             for nr in (0..1024).map(|base| base | entry.tag) {
-                for &(first, third) in &arguments {
+                for &[first, second, third] in &arguments {
                     // The low 32 bits, as the filter compares them.
-                    let (low, low_third) = (first as u32, third as u32);
+                    let low = [first as u32, second as u32, third as u32];
                     let expected = refusals
                         .iter()
                         .find(|refusal| {
                             entry.number(refusal.syscall) == Some(nr)
-                                && refusal.first_argument.is_none_or(|value| value == low)
-                                && refusal
-                                    .third_argument
-                                    .is_none_or(|value| value == low_third)
+                                && refusal.first_argument.is_none_or(|value| value == low[0])
+                                && refusal.second_argument.is_none_or(|value| value == low[1])
+                                && refusal.third_argument.is_none_or(|value| value == low[2])
                         })
                         .map_or(RET_ALLOW, |refusal| ret_errno(refusal.errno));
-                    let call = Call::new(entry.arch, nr, &[first, 0x0804_8000, third]);
+                    let call = Call::new(entry.arch, nr, &[first, second, third]);
                     assert_eq!(
                         eval::execute(program, &call),
                         Some(expected),
-                        "{entry:?}, nr {nr:#x}, arguments {first:#x} and {third:#x}"
+                        "{entry:?}, nr {nr:#x}, arguments {first:#x}, {second:#x} and {third:#x}"
                     );
                 }
             }

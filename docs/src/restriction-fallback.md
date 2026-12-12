@@ -64,12 +64,15 @@ grant — filesystem or network — enrolls the command in Landlock, so a
 restriction whose only grant is a network one denies every TCP bind and connect
 it did not name, and the filesystem stays open. It governs TCP sockets alone:
 UDP, raw sockets, and other socket families, `AF_UNIX` among them, are
-untouched. A Multipath TCP or an SMC socket is not a TCP socket, and falls back
-to TCP with a peer that does not speak it, so a restriction with a network grant
+untouched.
+
+A Multipath TCP or an SMC socket is not a TCP socket, and falls back to TCP
+with a peer that does not speak it. A restriction with a network grant therefore
 runs its command under [the network
-filter](how-the-sandbox-is-built.md#the-network-filter), which refuses creating
-either, as a cage's does. The filter is a seccomp filter, so such a restriction
-needs seccomp as well as Landlock.
+filter](how-the-sandbox-is-built.md#the-network-filter), as a sandbox's does. The
+filter refuses creating either, and attaching SMC's upper-layer protocol to a
+TCP socket. It is a seccomp filter, so such a restriction needs seccomp as well
+as Landlock.
 
 Network rights need Landlock ABI 4, where filesystem rights need only ABI 1. A
 sandbox narrows a network grant away on an older kernel, with its network

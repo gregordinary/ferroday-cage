@@ -2,9 +2,9 @@
 //! namespace of its own carries, and a command held to Landlock's network
 //! rights. It refuses the routes out that a network namespace does not cover,
 //! vsock, and the sockets the network rights do not govern that reach a TCP
-//! service, Multipath TCP and SMC, beside the routes that create sockets out
-//! of a filter's sight: io_uring, and on x86 the socket creation `socketcall`
-//! hides.
+//! service, Multipath TCP and SMC, an upper-layer protocol attached to a TCP
+//! socket among them, beside the routes that create sockets out of a filter's
+//! sight: io_uring, and on x86 the socket creation `socketcall` hides.
 //!
 //! The probe is this test binary, run again inside a sandbox on an empty root
 //! holding the host's own userland, bound read-only, or in a restriction, so
@@ -98,6 +98,51 @@ fn stream_socket(domain: libc::c_int, protocol: libc::c_int) -> libc::c_long {
     unsafe { libc::syscall(libc::SYS_socket, domain, stream, protocol) }
 }
 
+/// Creates a pair of stream sockets of `domain` through the build's own
+/// `socketpair`, closing them, failing with the errno it answered.
+fn socket_pair(domain: libc::c_int) -> Outcome {
+    let mut pair = [0; 2];
+    // SAFETY: socketpair writes two descriptors into `pair`, which holds two.
+    let paired = unsafe { libc::socketpair(domain, libc::SOCK_STREAM, 0, pair.as_mut_ptr()) };
+    if paired != 0 {
+        return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+    }
+    for fd in pair {
+        // SAFETY: closing a descriptor the call just made, which nothing else
+        // holds.
+        unsafe { libc::close(fd) };
+    }
+    Ok(())
+}
+
+/// Attaches the upper-layer protocol `name` to a TCP socket in `AF_INET`,
+/// failing with the errno `socket` or `setsockopt` answered.
+fn attach_upper_layer(name: &std::ffi::CStr) -> Outcome {
+    let last = || Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0));
+    // SAFETY: socket takes three integers and touches no memory of ours.
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return last();
+    }
+    let length = libc::socklen_t::try_from(name.to_bytes_with_nul().len())
+        .expect("a protocol's name fits a socklen_t");
+    // SAFETY: setsockopt reads `length` bytes of the name, which it holds.
+    let attached = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_TCP,
+            libc::TCP_ULP,
+            name.as_ptr().cast(),
+            length,
+        )
+    };
+    let outcome = if attached == 0 { Ok(()) } else { last() };
+    // SAFETY: closing the socket this function created, which nothing else
+    // holds.
+    unsafe { libc::close(fd) };
+    outcome
+}
+
 /// Prints the outcome of a route whose call returns no descriptor.
 fn report_outcome(route: &str, outcome: Outcome) {
     match outcome {
@@ -151,6 +196,7 @@ fn probe_native() {
         "vsock-high-bits",
         socket(1 << 32 | libc::c_long::from(libc::AF_VSOCK)),
     );
+    report_outcome("vsock-pair", socket_pair(libc::AF_VSOCK));
     report("unix", socket(libc::AF_UNIX.into()));
     report("inet", socket(libc::AF_INET.into()));
     let mut params = [0u8; 120];
@@ -180,7 +226,8 @@ fn probe_undivided_families() {
 }
 
 /// Reports whether the command can create a socket of each kind a network
-/// grant leaves to the network filter, and connect a TCP socket and a
+/// grant leaves to the network filter, a pair of SMC ones, attach SMC's
+/// upper-layer protocol to a TCP socket, and connect a TCP socket and a
 /// Multipath TCP one to the port [`PORT`] names.
 #[test]
 fn probe_tcp_routes() {
@@ -197,6 +244,8 @@ fn probe_tcp_routes() {
     report("mptcp6", stream_socket(inet6, mptcp));
     report("smc", stream_socket(AF_SMC, 0));
     report("smc-inet", stream_socket(inet, IPPROTO_SMC));
+    report_outcome("smc-pair", socket_pair(AF_SMC));
+    report_outcome("tcp-ulp", attach_upper_layer(c"smc"));
     report_outcome("tcp-connect", connect_loopback(0, port));
     report_outcome("mptcp-connect", connect_loopback(mptcp, port));
     println!("probe done");
@@ -259,13 +308,17 @@ fn probe_alpine_preflight() {
 }
 
 /// A 32-bit x86 syscall from this 64-bit process, through `int 0x80`, which
-/// takes its arguments in `ebx`, `ecx`, and `edx`.
+/// takes up to five arguments in `ebx`, `ecx`, `edx`, `esi` and `edi`; those
+/// `args` leaves out are 0.
 ///
 /// `rbx` cannot be an operand, so the first argument is swapped through it.
 /// The kernel restores no more than the 32-bit ABI promises, so `r8` through
 /// `r15` are given up.
 #[cfg(target_arch = "x86_64")]
-fn int80(nr: u32, a: u32, b: u32, c: u32) -> libc::c_long {
+fn int80(nr: u32, args: &[u32]) -> libc::c_long {
+    let mut all = [0; 5];
+    all[..args.len()].copy_from_slice(args);
+    let [a, b, c, d, e] = all;
     let ret: u64;
     // SAFETY: the instruction makes one syscall whose arguments are the
     // integers given, and pointers into memory this process owns where the
@@ -279,6 +332,8 @@ fn int80(nr: u32, a: u32, b: u32, c: u32) -> libc::c_long {
             inlateout("rax") u64::from(nr) => ret,
             in("rcx") u64::from(b),
             in("rdx") u64::from(c),
+            in("rsi") u64::from(d),
+            in("rdi") u64::from(e),
             out("r8") _,
             out("r9") _,
             out("r10") _,
@@ -308,15 +363,21 @@ fn probe_compat() {
     }
     /// 32-bit x86's `socket`.
     const SOCKET: u32 = 359;
-    /// 32-bit x86's `socketcall`, and its call number for creating a socket.
+    /// 32-bit x86's `setsockopt`.
+    const SETSOCKOPT: u32 = 366;
+    /// 32-bit x86's `socketcall`, and its call numbers for creating a socket
+    /// and for setting one's option.
     const SOCKETCALL: u32 = 102;
     const SYS_SOCKET: u32 = 1;
+    const SYS_SETSOCKOPT: u32 = 14;
     let vsock = libc::AF_VSOCK as u32;
     let unix = libc::AF_UNIX as u32;
+    let inet = libc::AF_INET as u32;
     let stream = libc::SOCK_STREAM as u32;
+    let (level, option) = (libc::SOL_TCP as u32, libc::TCP_ULP as u32);
 
-    report("i386-socket-vsock", int80(SOCKET, vsock, stream, 0));
-    report("i386-socket-unix", int80(SOCKET, unix, stream, 0));
+    report("i386-socket-vsock", int80(SOCKET, &[vsock, stream, 0]));
+    report("i386-socket-unix", int80(SOCKET, &[unix, stream, 0]));
 
     // socketcall reads its arguments through a pointer a 32-bit call can
     // carry, so they live in memory below 4 GiB.
@@ -344,8 +405,41 @@ fn probe_compat() {
             args.add(1).write(stream);
             args.add(2).write(0);
         }
-        report(route, int80(SOCKETCALL, SYS_SOCKET, address, 0));
+        report(route, int80(SOCKETCALL, &[SYS_SOCKET, address]));
     }
+
+    // SMC's upper-layer protocol, its name in the page below 4 GiB too,
+    // attached to a TCP socket of the direct call's directly and through
+    // socketcall. The calls return no descriptor for `report` to close.
+    let name = b"smc\0";
+    let name_at = address + 64;
+    // SAFETY: four bytes written into the page just mapped, past the
+    // arguments above.
+    unsafe { std::ptr::copy_nonoverlapping(name.as_ptr(), low.cast::<u8>().add(64), name.len()) };
+    let length = name.len() as u32;
+    let settled = |result: libc::c_long| match result {
+        0.. => Ok(()),
+        _ => Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0)),
+    };
+    let tcp = int80(SOCKET, &[inet, stream, 0]);
+    let fd = u32::try_from(tcp).expect("the direct call creates a TCP socket");
+    report_outcome(
+        "i386-setsockopt-ulp",
+        settled(int80(SETSOCKOPT, &[fd, level, option, name_at, length])),
+    );
+    // SAFETY: five u32 writes into the page just mapped.
+    unsafe {
+        args.write(fd);
+        args.add(1).write(level);
+        args.add(2).write(option);
+        args.add(3).write(name_at);
+        args.add(4).write(length);
+    }
+    report_outcome(
+        "i386-socketcall-setsockopt",
+        settled(int80(SOCKETCALL, &[SYS_SETSOCKOPT, address])),
+    );
+    report("i386-tcp", tcp);
     println!("probe done");
 }
 
@@ -420,14 +514,13 @@ fn outcome(report: &BTreeMap<String, Outcome>, route: &str) -> Outcome {
         .unwrap_or_else(|| panic!("the probe reported no {route} route: {report:?}"))
 }
 
-/// The errno the record says `syscall` answers with where its first and
-/// third arguments are `first_argument` and `third_argument`, failing the test
-/// where the record states no such refusal.
+/// The errno the record says `syscall` answers with where its first three
+/// arguments are `arguments`, failing the test where the record states no
+/// such refusal.
 fn recorded_errno(
     filter: Option<&ResolvedNetworkFilter>,
     syscall: &str,
-    first_argument: Option<u32>,
-    third_argument: Option<u32>,
+    arguments: [Option<u32>; 3],
 ) -> i32 {
     let filter = filter.expect("a filtered sandbox records its network filter");
     let refusal = filter
@@ -435,8 +528,11 @@ fn recorded_errno(
         .iter()
         .find(|refusal| {
             refusal.syscall == syscall
-                && refusal.first_argument == first_argument
-                && refusal.third_argument == third_argument
+                && [
+                    refusal.first_argument,
+                    refusal.second_argument,
+                    refusal.third_argument,
+                ] == arguments
         })
         .unwrap_or_else(|| panic!("the record states no refusal of {syscall}: {filter:?}"));
     i32::from(refusal.errno)
@@ -465,9 +561,22 @@ fn an_isolated_network_refuses_vsock_and_io_uring() {
             Err(recorded_errno(
                 recorded.as_ref(),
                 "socket",
-                Some(vsock),
-                None
+                [Some(vsock), None, None]
             )),
+            "{network:?}"
+        );
+        assert_eq!(
+            outcome(&filtered, "vsock-pair"),
+            Err(recorded_errno(
+                recorded.as_ref(),
+                "socketpair",
+                [Some(vsock), None, None]
+            )),
+            "{network:?}"
+        );
+        assert_eq!(
+            outcome(&filtered, "vsock-pair"),
+            Err(libc::EAFNOSUPPORT),
             "{network:?}"
         );
         assert_eq!(
@@ -475,8 +584,7 @@ fn an_isolated_network_refuses_vsock_and_io_uring() {
             Err(recorded_errno(
                 recorded.as_ref(),
                 "io_uring_setup",
-                None,
-                None
+                [None, None, None]
             )),
             "{network:?}"
         );
@@ -503,6 +611,12 @@ fn an_isolated_network_refuses_vsock_and_io_uring() {
              cannot tell the filter from the kernel",
             outcome(&host, "vsock")
         ));
+    }
+    if outcome(&host, "vsock-pair") == Err(libc::EAFNOSUPPORT) {
+        common::require::premise_unmet(
+            "this host answers a pair of vsock sockets as the filter does, so the vsock \
+             pair check cannot tell the filter from the kernel",
+        );
     }
     if outcome(&host, "io_uring") == Err(libc::ENOSYS) {
         common::require::premise_unmet(
@@ -575,8 +689,7 @@ fn an_isolated_network_closes_the_32_bit_entry_points() {
             Err(recorded_errno(
                 recorded.as_ref(),
                 "socketcall",
-                Some(1),
-                None
+                [Some(1), None, None]
             )),
             "{network:?}"
         );
@@ -601,6 +714,61 @@ fn an_isolated_network_closes_the_32_bit_entry_points() {
     }
     // The host network carries no filter, and socketcall works there.
     assert_eq!(outcome(&host, "i386-socketcall-unix"), Ok(()));
+}
+
+/// Under the network rights, neither 32-bit entry point attaches an
+/// upper-layer protocol to a TCP socket: the direct `setsockopt` is refused at
+/// its level and option, and `socketcall`'s whatever option it sets.
+#[test]
+#[cfg(all(target_arch = "x86_64", feature = "hardening"))]
+fn a_network_grant_closes_the_32_bit_upper_layer_protocol() {
+    if !host_runs_the_filter() || !common::landlock_net() {
+        return;
+    }
+    let test = common::test_name!(probe_compat);
+    let Some(host) = probe(Network::Host, &test).0 else {
+        common::require::premise_unmet("this host offers no 32-bit x86 entry point");
+        return;
+    };
+    if outcome(&host, "i386-socket-unix").is_err() {
+        common::require::premise_unmet(format!(
+            "this host refuses a 32-bit x86 socket ({:?})",
+            outcome(&host, "i386-socket-unix")
+        ));
+        return;
+    }
+    let (granted, recorded) = probe_with(Network::Host, &test, |builder| {
+        builder.landlock_net(ferroday_cage::NetAccess::CONNECT, 443)
+    });
+    let granted = granted.expect("the filtered probe reports");
+    let word = |value: libc::c_int| u32::try_from(value).expect("a level or an option fits");
+    let (level, option) = (word(libc::SOL_TCP), word(libc::TCP_ULP));
+    for (route, syscall, arguments) in [
+        (
+            "i386-setsockopt-ulp",
+            "setsockopt",
+            [None, Some(level), Some(option)],
+        ),
+        // SYS_SETSOCKOPT, the call number socketcall sets an option under.
+        (
+            "i386-socketcall-setsockopt",
+            "socketcall",
+            [Some(14), None, None],
+        ),
+    ] {
+        assert_eq!(outcome(&granted, route), Err(libc::ENOPROTOOPT), "{route}");
+        assert_eq!(
+            outcome(&granted, route),
+            Err(recorded_errno(recorded.as_ref(), syscall, arguments)),
+            "{route}"
+        );
+        if outcome(&host, route) == Err(libc::ENOPROTOOPT) {
+            common::require::premise_unmet(format!(
+                "this host answers {route} as the filter does, so the check cannot tell the \
+                 filter from the kernel"
+            ));
+        }
+    }
 }
 
 /// Runs the probe test `test` in a sandbox under `policy`, or under no policy
@@ -757,9 +925,31 @@ fn assert_refused_past_the_grant(
         ("mptcp-connect", libc::AF_INET, mptcp, libc::EPROTONOSUPPORT),
     ] {
         assert_eq!(outcome(report, route), Err(errno), "{context}: {route}");
-        let stated = recorded_errno(recorded, "socket", Some(word(family)), protocol.map(word));
+        let stated = recorded_errno(
+            recorded,
+            "socket",
+            [Some(word(family)), None, protocol.map(word)],
+        );
         assert_eq!(outcome(report, route), Err(stated), "{context}: {route}");
     }
+    assert_eq!(
+        outcome(report, "smc-pair"),
+        Err(libc::EAFNOSUPPORT),
+        "{context}"
+    );
+    let stated = recorded_errno(recorded, "socketpair", [Some(word(AF_SMC)), None, None]);
+    assert_eq!(outcome(report, "smc-pair"), Err(stated), "{context}");
+    assert_eq!(
+        outcome(report, "tcp-ulp"),
+        Err(libc::ENOPROTOOPT),
+        "{context}"
+    );
+    let stated = recorded_errno(
+        recorded,
+        "setsockopt",
+        [None, Some(word(libc::SOL_TCP)), Some(word(libc::TCP_ULP))],
+    );
+    assert_eq!(outcome(report, "tcp-ulp"), Err(stated), "{context}");
 }
 
 /// Says so where the host itself refuses what [`assert_refused_past_the_grant`]
@@ -781,6 +971,18 @@ fn report_unmet_premises(open: &BTreeMap<String, Outcome>) {
              filter from the kernel",
             outcome(open, "smc")
         ));
+    }
+    if outcome(open, "smc-pair") == Err(libc::EAFNOSUPPORT) {
+        common::require::premise_unmet(
+            "this host answers a pair of SMC sockets as the filter does, so the SMC pair check \
+             cannot tell the filter from the kernel",
+        );
+    }
+    if outcome(open, "tcp-ulp") == Err(libc::ENOPROTOOPT) {
+        common::require::premise_unmet(
+            "this host has no upper-layer protocols for TCP, so the check of SMC's cannot tell \
+             the filter from the kernel",
+        );
     }
 }
 

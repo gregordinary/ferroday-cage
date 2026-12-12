@@ -16,7 +16,7 @@ use crate::limits::{Limit, Resource};
 use crate::{Cage, CageBuilder, Network, RawMount};
 
 /// The keys the records below render between them, in sorted order.
-const EXPECTED_RECORD_KEYS: [&str; 92] = [
+const EXPECTED_RECORD_KEYS: [&str; 93] = [
     "cgroup",
     "cgroup.kind",
     "cgroup.limits",
@@ -78,6 +78,7 @@ const EXPECTED_RECORD_KEYS: [&str; 92] = [
     "network-filter.refusals",
     "network-filter.refusals[].errno",
     "network-filter.refusals[].first-argument",
+    "network-filter.refusals[].second-argument",
     "network-filter.refusals[].syscall",
     "network-filter.refusals[].third-argument",
     "no-new-privileges",
@@ -187,12 +188,22 @@ fn every_shape() -> Vec<ResolvedInputs> {
         no_new_privileges: true,
         network: Network::Host,
         network_filter: Some(ResolvedNetworkFilter {
-            refusals: vec![ResolvedSyscallRefusal {
-                syscall: "socket".to_string(),
-                first_argument: Some(2),
-                third_argument: Some(262),
-                errno: 93,
-            }],
+            refusals: vec![
+                ResolvedSyscallRefusal {
+                    syscall: "socket".to_string(),
+                    first_argument: Some(2),
+                    second_argument: None,
+                    third_argument: Some(262),
+                    errno: 93,
+                },
+                ResolvedSyscallRefusal {
+                    syscall: "setsockopt".to_string(),
+                    first_argument: None,
+                    second_argument: Some(6),
+                    third_argument: Some(31),
+                    errno: 92,
+                },
+            ],
         }),
         process_filter: Some(ResolvedProcessFilter {
             refusals: vec![ResolvedProcessRefusal {
@@ -479,6 +490,11 @@ fn the_record_renders_as_a_provenance_document() {
              errno = 97\n\
              \n\
              [[network-filter.refusals]]\n\
+             syscall = \"socketpair\"\n\
+             first-argument = 40\n\
+             errno = 97\n\
+             \n\
+             [[network-filter.refusals]]\n\
              syscall = \"io_uring_setup\"\n\
              errno = 38\n\
              \n"
@@ -614,39 +630,52 @@ fn refusal(
     ResolvedSyscallRefusal {
         syscall: syscall.to_string(),
         first_argument: first_argument.map(word),
+        second_argument: None,
         third_argument: third_argument.map(word),
         errno: u16::try_from(errno).expect("an errno fits a u16"),
     }
 }
 
 /// What the network filter refuses past a network namespace, the
-/// sockets out of a filter's sight aside.
+/// sockets out of a filter's sight aside: a vsock socket, and a pair.
 fn past_a_namespace() -> Vec<ResolvedSyscallRefusal> {
-    vec![refusal(
-        "socket",
-        Some(libc::AF_VSOCK),
-        None,
-        libc::EAFNOSUPPORT,
-    )]
+    ["socket", "socketpair"]
+        .map(|syscall| refusal(syscall, Some(libc::AF_VSOCK), None, libc::EAFNOSUPPORT))
+        .to_vec()
 }
 
 /// What the network filter refuses past the network rights, the sockets
 /// out of a filter's sight aside: SMC by its family and by its protocol,
-/// and Multipath TCP.
+/// and Multipath TCP, created by `socket` and by `socketpair`, and an
+/// upper-layer protocol attached to a TCP socket, which `socketcall` sets
+/// out of sight where the host's kernel family has the call.
 #[cfg(feature = "hardening")]
 fn past_the_network_rights() -> Vec<ResolvedSyscallRefusal> {
     const AF_SMC: i32 = 43;
     const IPPROTO_SMC: i32 = 256;
-    let mut refusals = vec![refusal("socket", Some(AF_SMC), None, libc::EAFNOSUPPORT)];
-    for family in [libc::AF_INET, libc::AF_INET6] {
-        for protocol in [libc::IPPROTO_MPTCP, IPPROTO_SMC] {
-            refusals.push(refusal(
-                "socket",
-                Some(family),
-                Some(protocol),
-                libc::EPROTONOSUPPORT,
-            ));
+    const SOL_TCP: u32 = 6;
+    const TCP_ULP: i32 = 31;
+    let mut refusals = Vec::new();
+    for syscall in ["socket", "socketpair"] {
+        refusals.push(refusal(syscall, Some(AF_SMC), None, libc::EAFNOSUPPORT));
+        for family in [libc::AF_INET, libc::AF_INET6] {
+            for protocol in [libc::IPPROTO_MPTCP, IPPROTO_SMC] {
+                refusals.push(refusal(
+                    syscall,
+                    Some(family),
+                    Some(protocol),
+                    libc::EPROTONOSUPPORT,
+                ));
+            }
         }
+    }
+    refusals.push(ResolvedSyscallRefusal {
+        second_argument: Some(SOL_TCP),
+        ..refusal("setsockopt", None, Some(TCP_ULP), libc::ENOPROTOOPT)
+    });
+    if cfg!(any(target_arch = "x86_64", target_arch = "x86")) {
+        // SYS_SETSOCKOPT, the call number socketcall sets an option under.
+        refusals.push(refusal("socketcall", Some(14), None, libc::ENOPROTOOPT));
     }
     refusals
 }
