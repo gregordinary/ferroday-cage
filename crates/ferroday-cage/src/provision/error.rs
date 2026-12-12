@@ -294,6 +294,24 @@ which arises for the same reason.
         /// The tree the run was to work on.
         path: PathBuf,
     },
+    /// A copy of a host tree into a root names a destination that is the tree
+    /// being copied, or lies inside it.
+    ///
+    /// The walk would reach what it writes: a [`CopyIn`] would descend into its
+    /// own copy until the depth it walks to stopped it, and a provisioner's
+    /// pre-configure overlay would copy until the disk filled. Refused before
+    /// anything is written. The two are compared by device and inode, so a
+    /// destination a link or a bind mount presents at another path is
+    /// recognised.
+    ///
+    /// [`CopyIn`]: crate::provision::CopyIn
+    #[non_exhaustive]
+    CopyDestInside {
+        /// The destination as it was given.
+        path: PathBuf,
+        /// The tree being copied, as it was given.
+        tree: PathBuf,
+    },
 }
 
 impl ProvisionError {
@@ -494,6 +512,13 @@ impl fmt::Display for ProvisionError {
                 f,
                 "cannot work on {} under the single-identity map: the calling process is not \
                  dumpable, so the child that enters the map cannot write it",
+                path.display(),
+            ),
+            ProvisionError::CopyDestInside { path, tree } => write!(
+                f,
+                "cannot copy {} into {}: the destination is, or lies inside, the tree being \
+                 copied, so the copy would reach what it writes",
+                tree.display(),
                 path.display(),
             ),
         }

@@ -18,6 +18,7 @@
 //! of whether the build is layered, not of the archive it installs from.
 
 use std::fmt;
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -269,31 +270,46 @@ fn dispose(upper: &Path, identity_map: &IdentityMap, id_mapper: Option<&Arc<dyn 
 /// it when dropped. Asked before anything is created, so a refused call leaves
 /// both as they were.
 ///
-/// The paths compared are the ones the two resolve to: the base as it stands,
-/// and the upper as its deepest directory that exists and the names beneath
-/// it, which the staging creates. Two spellings of one directory compare
-/// equal. A directory a bind mount presents at a second path is not recognised
-/// there.
+/// The two are compared as [`containment::lies_within`] compares directories:
+/// the base as it stands, and the upper as itself where it exists, or as the
+/// deepest directory of its path that does, beneath which the staging creates
+/// the rest. Two names of one directory compare equal, whether a link, a `..`
+/// or a bind mount gives the second.
 ///
 /// # Errors
 ///
 /// Returns [`ProvisionError::Io`] where a path cannot be resolved, and what
 /// `refusal` makes of the reason where the two are not apart, for the layer
 /// to state as its own configuration failure.
+///
+/// [`containment::lies_within`]: crate::provision::containment::lies_within
 pub(crate) fn refuse_overlap(
     base: &Path,
     upper: &Path,
     refusal: impl FnOnce(String) -> ProvisionError,
 ) -> Result<(), ProvisionError> {
-    let resolved_base = std::fs::canonicalize(base)
+    let base_dir = rustix::fs::open(base, DIRECTORY_HELD, rustix::fs::Mode::empty())
         .map_err(ProvisionError::at("resolving the layer's base", base))?;
-    let resolved_upper = resolved_past_missing(upper)
+    let (upper_dir, upper_exists) = deepest_directory(upper)
         .map_err(ProvisionError::at("resolving the overlay upper", upper))?;
-    let relation = if resolved_upper == resolved_base {
-        "is"
-    } else if resolved_upper.starts_with(&resolved_base) {
-        "lies inside"
-    } else if resolved_base.starts_with(&resolved_upper) {
+    let within = |dir: &OwnedFd, tree: &OwnedFd| {
+        crate::provision::containment::lies_within(dir.as_fd(), tree.as_fd()).map_err(
+            ProvisionError::at(
+                "telling whether the overlay upper and the layer's base are apart",
+                upper,
+            ),
+        )
+    };
+    let holds_base = |upper_dir: &OwnedFd| -> Result<bool, ProvisionError> {
+        Ok(upper_exists && within(&base_dir, upper_dir)?)
+    };
+    let relation = if within(&upper_dir, &base_dir)? {
+        if holds_base(&upper_dir)? {
+            "is"
+        } else {
+            "lies inside"
+        }
+    } else if holds_base(&upper_dir)? {
         "holds"
     } else {
         return Ok(());
@@ -306,29 +322,25 @@ pub(crate) fn refuse_overlap(
     )))
 }
 
-/// The path `path` resolves to, where its last directories may not exist yet:
-/// its deepest ancestor that does, resolved, and the names beneath it as they
-/// are written.
-fn resolved_past_missing(path: &Path) -> std::io::Result<PathBuf> {
+/// How [`refuse_overlap`] holds a directory it compares: by a descriptor that
+/// opens nothing, which is all a comparison by device and inode needs.
+const DIRECTORY_HELD: rustix::fs::OFlags = rustix::fs::OFlags::PATH
+    .union(rustix::fs::OFlags::DIRECTORY)
+    .union(rustix::fs::OFlags::CLOEXEC);
+
+/// The deepest directory of `path` that exists, held, and whether it is `path`
+/// itself: where the last directories of `path` are still to be created, the
+/// one they will be created beneath.
+fn deepest_directory(path: &Path) -> std::io::Result<(OwnedFd, bool)> {
     let absolute = std::path::absolute(path)?;
-    let mut missing = Vec::new();
     let mut at = absolute.as_path();
     loop {
-        match std::fs::canonicalize(at) {
-            Ok(resolved) => {
-                return Ok(missing
-                    .iter()
-                    .rev()
-                    .fold(resolved, |path, name| path.join(name)));
+        match rustix::fs::open(at, DIRECTORY_HELD, rustix::fs::Mode::empty()) {
+            Ok(dir) => return Ok((dir, at == absolute)),
+            Err(rustix::io::Errno::NOENT) => {
+                at = at.parent().ok_or(rustix::io::Errno::NOENT)?;
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                let (Some(parent), Some(name)) = (at.parent(), at.file_name()) else {
-                    return Err(err);
-                };
-                missing.push(name);
-                at = parent;
-            }
-            Err(err) => return Err(err),
+            Err(errno) => return Err(errno.into()),
         }
     }
 }

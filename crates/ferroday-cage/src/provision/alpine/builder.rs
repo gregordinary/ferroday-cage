@@ -424,6 +424,11 @@ impl AlpineBuilder {
     /// It is laid under [`extract_only`](Self::extract_only) too. The tree is
     /// still assembled there; what does not happen is the scripts that would
     /// have read it.
+    ///
+    /// A root that is the source, or lies inside it, fails the run with
+    /// [`ProvisionError::CopyDestInside`](crate::provision::ProvisionError::CopyDestInside)
+    /// before the overlay lays anything, since the copy would reach what it
+    /// writes.
     pub fn pre_configure_overlay(mut self, source: impl AsRef<Path>) -> Self {
         self.overlay = Some(source.as_ref().to_path_buf());
         self

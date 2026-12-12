@@ -1344,6 +1344,9 @@ pub ferroday_cage::provision::ProvisionError::Archive::path: std::path::PathBuf
 pub ferroday_cage::provision::ProvisionError::Archive::reason: alloc::string::String
 pub ferroday_cage::provision::ProvisionError::Archive::source: core::option::Option<core::io::error::Error>
 pub ferroday_cage::provision::ProvisionError::Cancelled
+#[non_exhaustive] pub ferroday_cage::provision::ProvisionError::CopyDestInside
+pub ferroday_cage::provision::ProvisionError::CopyDestInside::path: std::path::PathBuf
+pub ferroday_cage::provision::ProvisionError::CopyDestInside::tree: std::path::PathBuf
 #[non_exhaustive] pub ferroday_cage::provision::ProvisionError::CopyUnprivileged
 pub ferroday_cage::provision::ProvisionError::CopyUnprivileged::path: std::path::PathBuf
 pub ferroday_cage::provision::ProvisionError::CopyUnprivileged::reason: alloc::string::String

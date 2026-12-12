@@ -47,6 +47,10 @@ use crate::mechanism::bounds::LINK_BUF;
 /// it, an absolute one included: an overlay's `var/run/` lands in `run/` where
 /// the root links `var/run` to `/run`, and the link stays a link.
 ///
+/// A `root` that is `source`, or lies inside it, is refused with
+/// [`ProvisionError::CopyDestInside`] before anything is laid, since the walk
+/// lists a directory as it goes and would descend into what it wrote.
+///
 /// A directory's mode is applied once the walk has written everything beneath
 /// it, as an extraction applies one, so a source directory its owner cannot
 /// write, `0555` or `0500`, is laid with its contents and then given its mode.
@@ -101,6 +105,7 @@ pub(crate) fn overlay_tree(
     let root_fd = open_root(root)?;
     let lower_fd = over.map(|(lower, _)| open_root(lower)).transpose()?;
     let source_fd = open_root(source)?;
+    super::super::copyin::refuse_dest_inside(source_fd.as_fd(), source, root)?;
     let owed = RefCell::new(Vec::new());
     let ownership = over.map_or_else(Ownership::default, |(_, ownership)| ownership.clone());
     let lists = ListIds::new(
@@ -355,6 +360,27 @@ mod tests {
     use super::*;
     use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::scratch::mode_of;
+
+    #[test]
+    fn an_overlay_onto_a_root_inside_its_source_is_refused_before_anything_is_laid() {
+        // The walk lists a directory as it goes, so a root inside the source is
+        // one it would descend into and copy again, a level deeper each time.
+        let base = Scratch::for_test("overlay", "root-inside");
+        let source = base.join("source");
+        let root = source.join("staging/root");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(source.join("hosts"), b"127.0.0.1 localhost\n").unwrap();
+        for into in [root.clone(), source.clone()] {
+            match overlay_tree(&into, &source, None) {
+                Err(ProvisionError::CopyDestInside { path, tree }) => {
+                    assert_eq!(path, into);
+                    assert_eq!(tree, source);
+                }
+                other => panic!("expected {} refused, got {other:?}", into.display()),
+            }
+        }
+        assert!(!root.join("hosts").exists(), "nothing was laid");
+    }
 
     #[test]
     fn overlay_lays_files_and_dirs_and_preserves_modes() {

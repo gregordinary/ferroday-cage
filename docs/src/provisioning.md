@@ -607,9 +607,14 @@ having only the one inside id. That is what such a sandbox sees, and what it
 could have written itself. A source id no extent covers is refused, naming the
 path that carries it: the tree has no id for it.
 
-The destination must already exist, and entries are added to it. A directory the
-tree already carries is kept as it stands: the copy does not set its owner,
-mode, or modification time. A source staged under a restrictive umask
+The destination must already exist, and entries are added to it. A destination
+that is the source tree, or lies inside it, is refused with
+`ProvisionError::CopyDestInside` before anything is copied. Otherwise the walk
+would reach what it writes. The two are compared by device and inode, so a link
+or a bind mount that presents the destination at another path is recognized.
+
+A directory the tree already carries is kept as it stands: the copy does not set
+its owner, mode, or modification time. A source staged under a restrictive umask
 therefore leaves the tree's `/etc` as it was. Anything else at a directory's
 name is replaced. A file, symlink, or named pipe replaces whatever is at its
 own, an empty directory included. A directory with something in it fails the

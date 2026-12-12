@@ -65,6 +65,50 @@ use rustix::io::Errno;
 #[cfg(feature = "tarball")]
 use crate::mechanism::bounds::LINK_BUF;
 
+/// Whether the directory `dir` holds is the one `tree` holds, or lies beneath
+/// it, as the kernel reaches each rather than as a path spells it.
+///
+/// `dir`, and each directory above it in turn, is compared with `tree` by
+/// device and inode, up to the root of this process's view. A directory above
+/// is reached through `..`, which the kernel answers from where a directory
+/// is rather than from any name, so a link cannot lead the walk astray. A link
+/// in either path, a `..` in it, and a second path a bind mount presents a
+/// directory at all give the one answer, since a bind mount presents the inode
+/// it binds.
+///
+/// Every check that two trees one call names are apart asks this: a copy whose
+/// destination would be a tree it is still reading, an export into the tree it
+/// archives, and a layered build's upper and base.
+pub(crate) fn lies_within(dir: BorrowedFd<'_>, tree: BorrowedFd<'_>) -> Result<bool, Errno> {
+    let tree = rustix::fs::fstat(tree)?;
+    let is_tree = |stat: &Stat| stat.st_dev == tree.st_dev && stat.st_ino == tree.st_ino;
+    let up = |at: BorrowedFd<'_>| {
+        rustix::fs::openat(
+            at,
+            c"..",
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+    };
+    let mut stat = rustix::fs::fstat(dir)?;
+    if is_tree(&stat) {
+        return Ok(true);
+    }
+    let mut at = up(dir)?;
+    loop {
+        let above = rustix::fs::fstat(&at)?;
+        // The root of this process's view is its own `..`.
+        if above.st_dev == stat.st_dev && above.st_ino == stat.st_ino {
+            return Ok(false);
+        }
+        if is_tree(&above) {
+            return Ok(true);
+        }
+        stat = above;
+        at = up(at.as_fd())?;
+    }
+}
+
 /// The mode a directory is created with before its caller states the one it
 /// keeps.
 ///
@@ -550,6 +594,40 @@ mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
+
+    #[test]
+    fn a_directory_lies_within_a_tree_by_what_it_is_and_not_by_its_name() {
+        let root = Scratch::for_test("containment", "lies-within");
+        let tree = root.join("tree");
+        std::fs::create_dir_all(tree.join("a/b")).unwrap();
+        std::fs::create_dir(root.join("apart")).unwrap();
+        symlink("tree/a", root.join("alias")).unwrap();
+        let held = |path: &std::path::Path| {
+            rustix::fs::open(
+                path,
+                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .unwrap()
+        };
+        let within = |dir: &std::path::Path, of: &std::path::Path| {
+            lies_within(held(dir).as_fd(), held(of).as_fd()).unwrap()
+        };
+        // The tree itself, and any depth beneath it, by any name.
+        assert!(within(&tree, &tree));
+        assert!(within(&tree.join("a/b"), &tree));
+        assert!(within(&root.join("alias/b"), &tree));
+        assert!(within(&root.join("alias"), &tree.join("a")));
+        assert!(within(&tree.join("a/b/.."), &tree.join("a")));
+        // Not a directory above it, nor one beside it.
+        assert!(!within(&root, &tree));
+        assert!(!within(&tree, &tree.join("a")));
+        assert!(!within(&root.join("apart"), &tree));
+        // Everything lies within the root of the view, which lies within
+        // nothing else.
+        assert!(within(&tree, std::path::Path::new("/")));
+        assert!(!within(std::path::Path::new("/"), &tree));
+    }
 
     #[test]
     fn a_created_chain_ends_at_the_directory_it_made() {

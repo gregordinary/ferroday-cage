@@ -27,7 +27,7 @@ mod frames;
 
 use std::ffi::CString;
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::os::fd::BorrowedFd;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -416,22 +416,35 @@ impl<'a> Export<'a> {
 /// Refuses a destination that lies inside the tree being exported.
 ///
 /// The comparison is between the tree and the *directory the archive would be
-/// written into*, both canonicalized, so it is about where the kernel would
-/// resolve to rather than about how the two paths were spelled: a symlinked
-/// directory, a relative source, and a `..` in either all reduce to the same
-/// answer. The destination file itself is not canonicalized, since it need not
-/// exist yet; the directory holding it must, because the staging file goes
-/// there.
+/// written into*, by [`containment::lies_within`], so it is about the
+/// directories the kernel reaches rather than about how the two paths were
+/// spelled: a symlinked directory, a relative source, a `..` in either, and a
+/// bind mount presenting either at another path all reduce to the same answer.
+/// The destination file itself is not compared, since it need not exist yet;
+/// the directory holding it must, because the staging file goes there.
 ///
-/// Where either side cannot be canonicalized the check abstains -- a missing
-/// rootfs or a missing parent directory is a failure the export itself reports
-/// a moment later, with the operation that met it named.
+/// Where either side does not open as a directory the check abstains -- a
+/// missing rootfs or a missing parent directory is a failure the export itself
+/// reports a moment later, with the operation that met it named.
+///
+/// [`containment::lies_within`]: crate::provision::containment::lies_within
 fn refuse_dest_inside(rootfs: &Path, dest: &Path, parent: &Path) -> Result<(), ProvisionError> {
-    let (Ok(rootfs_real), Ok(parent_real)) = (fs::canonicalize(rootfs), fs::canonicalize(parent))
-    else {
+    let directory = |path: &Path| {
+        rustix::fs::open(
+            path,
+            rustix::fs::OFlags::PATH | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        )
+    };
+    let (Ok(rootfs_dir), Ok(parent_dir)) = (directory(rootfs), directory(parent)) else {
         return Ok(());
     };
-    if parent_real.starts_with(&rootfs_real) {
+    let inside = crate::provision::containment::lies_within(parent_dir.as_fd(), rootfs_dir.as_fd())
+        .map_err(ProvisionError::at(
+            "telling whether the archive lies inside the tree being exported",
+            dest,
+        ))?;
+    if inside {
         return Err(ProvisionError::ExportDestInside {
             path: dest.to_path_buf(),
             rootfs: rootfs.to_path_buf(),

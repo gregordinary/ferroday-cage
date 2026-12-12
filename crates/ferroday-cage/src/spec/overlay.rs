@@ -330,6 +330,12 @@ fn canonical_once_created(dir: &Path) -> std::io::Result<PathBuf> {
 /// therefore resolved before the comparison, and two spellings of one directory
 /// compare equal. A directory a bind mount presents at a second path is not
 /// recognised there.
+///
+/// This is a second answer to whether one directory lies within another,
+/// beside [`lies_within`](crate::provision::containment::lies_within), which
+/// compares directories it holds. The upper and the work directory are created
+/// after this check, which refuses before the build creates anything, so there
+/// is no directory yet to hold, only the path it will be created at.
 fn check_layers_disjoint(lowers: &[PathBuf], upper: &Path, work: &Path) -> Result<(), ConfigError> {
     let layers: Vec<(OverlayLayer, &Path)> = lowers
         .iter()

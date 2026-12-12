@@ -237,6 +237,8 @@ impl CopyIn {
     ///
     /// # Errors
     ///
+    /// [`ProvisionError::CopyDestInside`] where the rootfs is the source tree,
+    /// or lies inside it, before anything is copied;
     /// [`ProvisionError::CopyUnprivileged`] when the rootfs needs a range map
     /// and no delegate can establish one; [`ProvisionError::EntryRefused`] for a
     /// source entry the copy cannot carry — a tree deeper than the walk
@@ -392,6 +394,7 @@ fn copy_in_inner(
     let rootfs_c = CString::new(rootfs.as_os_str().as_bytes())
         .map_err(ProvisionError::at("copying into", rootfs))?;
     let source_root = open_source(source)?;
+    refuse_dest_inside(source_root.as_fd(), source, rootfs)?;
 
     let map_source =
         compose_child_map(map, mapper).map_err(|reason| ProvisionError::CopyUnprivileged {
@@ -427,6 +430,38 @@ fn copy_in_inner(
     };
     child.finish().map_err(|err| failure(err, rootfs))?;
     Ok(report)
+}
+
+/// Refuses a copy whose destination `rootfs` is the source tree `source_root`
+/// holds, or lies inside it, which the walk would descend into as it wrote it.
+///
+/// Asked of the directories the two are, by [`containment::lies_within`]. A
+/// destination that does not open as a directory is left for the copy process
+/// to report, which opens it to write into and names the step that failed.
+pub(super) fn refuse_dest_inside(
+    source_root: BorrowedFd<'_>,
+    source: &Path,
+    rootfs: &Path,
+) -> Result<(), ProvisionError> {
+    let Ok(dest) = fs::open(
+        rootfs,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        fs::Mode::empty(),
+    ) else {
+        return Ok(());
+    };
+    let inside =
+        containment::lies_within(dest.as_fd(), source_root).map_err(ProvisionError::at(
+            "telling whether the destination lies inside the tree being copied",
+            rootfs,
+        ))?;
+    if inside {
+        return Err(ProvisionError::CopyDestInside {
+            path: rootfs.to_path_buf(),
+            tree: source.to_path_buf(),
+        });
+    }
+    Ok(())
 }
 
 /// Turns a child-side failure into the caller's error.
@@ -1193,6 +1228,31 @@ mod tests {
             .expect("the walk returns");
         drained.join().expect("the frames are read");
         walked
+    }
+
+    #[test]
+    fn a_destination_the_source_holds_is_refused_before_anything_is_copied() {
+        // A copy into a directory of the tree it copies would descend into what
+        // it had just written, however the destination is named.
+        let scratch = Scratch::for_test("copyin", "dest-inside");
+        let source = scratch.join("source");
+        std::fs::create_dir_all(source.join("etc")).unwrap();
+        std::fs::write(source.join("etc/hosts"), b"127.0.0.1 localhost\n").unwrap();
+        std::fs::create_dir(source.join("root")).unwrap();
+        std::os::unix::fs::symlink("source/root", scratch.join("alias")).unwrap();
+        for dest in [source.clone(), source.join("root"), scratch.join("alias")] {
+            match CopyIn::new(&source, &dest).run() {
+                Err(ProvisionError::CopyDestInside { path, tree }) => {
+                    assert_eq!(path, dest);
+                    assert_eq!(tree, source);
+                }
+                other => panic!("expected {} refused, got {other:?}", dest.display()),
+            }
+        }
+        assert!(
+            !source.join("root/etc").exists(),
+            "nothing was copied into the source"
+        );
     }
 
     #[test]

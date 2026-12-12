@@ -238,6 +238,12 @@ cost = "share"
 why = "The package cache's directories, created inside its tree as extraction creates a root's."
 
 [[reach]]
+item = "provision::containment::lies_within"
+code = 1
+cost = "share"
+why = "Whether a layer's upper and base are apart, which a copy and an export ask of the trees they name too."
+
+[[reach]]
 item = "provision::reown::Owed"
 code = 1
 cost = "share"

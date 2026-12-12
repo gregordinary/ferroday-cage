@@ -611,6 +611,11 @@ impl DebianBuilder {
     /// when the increment installs nothing, so the build root does not depend
     /// on whether the base already held what was asked for.
     /// [`extract_only`](Self::extract_only) configures nothing and ignores it.
+    ///
+    /// A root that is the source, or lies inside it, fails the run with
+    /// [`ProvisionError::CopyDestInside`](crate::provision::ProvisionError::CopyDestInside)
+    /// before the overlay lays anything, since the copy would reach what it
+    /// writes.
     pub fn pre_configure_overlay(mut self, source: impl AsRef<Path>) -> Self {
         self.overlay = Some(source.as_ref().to_path_buf());
         self

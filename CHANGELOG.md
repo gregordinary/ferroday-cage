@@ -1818,6 +1818,16 @@ consumer upgrading can skip it.
   publication or the `serving` event has no reader, where the sandbox cannot be
   released, or where its socket cannot listen. It waited for ever there, with
   the signals that end a session blocked.
+- `CopyIn`, and the Debian and Alpine layers' pre-configure overlay, refuse a
+  destination that is the source tree, or lies inside it, with the new
+  `ProvisionError::CopyDestInside`, before anything is copied. A copy descended
+  into what it had just written: `CopyIn` until the depth it walks to stopped
+  it, naming that depth, and the overlay until the copy failed or the disk
+  filled. A copy of a tree onto itself succeeded, replacing every file with
+  itself. The check compares the two by device and inode, and so do an
+  export's refusal of an archive inside its tree and a layered build's of an
+  upper that is not apart from its base, which now recognise a directory a bind
+  mount presents at another path.
 
 ### Internal
 
