@@ -297,25 +297,46 @@ impl Release {
             })
     }
 
-    /// Requires the release's own `Suite:` or `Codename:` to equal the
-    /// requested suite.
+    /// Requires the release to identify as the requested suite: its own
+    /// `Suite:` equal to it, or its `Codename:` equal to it where its `Suite:`
+    /// is not another suite of that series.
     ///
-    /// A single archive key signs the release of every Debian suite, so the
-    /// signature alone does not establish which suite was delivered. Without
-    /// this binding a mirror (or a man-in-the-middle on the default plaintext
-    /// transport) could answer a request for one suite with a genuine,
-    /// validly-signed release for another — a silent cross-suite or downgrade
-    /// substitution. This is the binding `debootstrap` and `apt` enforce.
+    /// A single archive key signs the release of every suite of an archive,
+    /// so the signature alone does not establish which suite was delivered.
+    /// Without this binding a mirror (or a man-in-the-middle on the default
+    /// plaintext transport) could answer a request for one suite with a
+    /// genuine, validly-signed release for another: a silent cross-suite or
+    /// downgrade substitution. apt compares the same fields and only warns on
+    /// a mismatch; this refuses one.
+    ///
+    /// A Codename names one suite on Debian, where `trixie-security` and
+    /// `trixie-updates` carry Codenames of their own, and a whole series on
+    /// Ubuntu, which states `Codename: noble` in `noble-updates`,
+    /// `noble-security`, `noble-backports` and `noble-proposed` alike. So a
+    /// Codename binds the request only where the release's `Suite:`, if it
+    /// states one, is not the request followed by `-` and a pocket's name.
     fn check_suite(&self, requested: &str) -> Result<(), Refusal> {
-        let identifies_as = |field: &Option<String>| field.as_deref() == Some(requested);
-        if identifies_as(&self.suite) || identifies_as(&self.codename) {
-            return Ok(());
-        }
         let stated = |field: &Option<String>| {
             field
                 .as_deref()
                 .map_or_else(|| "absent".to_string(), |value| format!("{value:?}"))
         };
+        if self.suite.as_deref() == Some(requested) {
+            return Ok(());
+        }
+        if self.codename.as_deref() == Some(requested) {
+            let Some(pocket) = self.suite.as_deref().filter(|suite| {
+                suite
+                    .strip_prefix(requested)
+                    .is_some_and(|rest| rest.starts_with('-'))
+            }) else {
+                return Ok(());
+            };
+            return Err(format!(
+                "the release is suite {pocket:?}, another suite of the series {requested}, which \
+                 states the series' Codename"
+            ));
+        }
         Err(format!(
             "the release does not identify as suite {requested} (its Suite is {}, its Codename is {})",
             stated(&self.suite),
@@ -1214,6 +1235,46 @@ Components: main
         release
             .check("bookworm", "amd64", &["main".to_string()], false)
             .unwrap();
+    }
+
+    #[test]
+    fn a_codename_does_not_bind_another_pocket_of_its_series() {
+        // Ubuntu states the series' Codename in every pocket of it, and one
+        // key signs them all, so a pocket's genuine release answering a
+        // request for the series is refused, whichever pocket it is.
+        let wanted = ["main".to_string()];
+        for pocket in ["proposed", "updates", "security", "backports"] {
+            let body = format!("Suite: noble-{pocket}\nCodename: noble\n");
+            let release = Release::parse(&body).unwrap();
+            let err = release.check("noble", "amd64", &wanted, false).unwrap_err();
+            assert!(
+                err.contains(&format!(
+                    r#"the release is suite "noble-{pocket}", another suite of the series noble"#
+                )),
+                "{err}"
+            );
+            // The pocket asked for by its own name binds.
+            release
+                .check(&format!("noble-{pocket}"), "amd64", &wanted, false)
+                .unwrap();
+        }
+        // The series' own release binds by either field.
+        let release = Release::parse("Suite: noble\nCodename: noble\n").unwrap();
+        release.check("noble", "amd64", &wanted, false).unwrap();
+        // Debian names each suite's Codename apart, and a release binds by its
+        // Codename where its Suite is the alias it is known by.
+        let release = Release::parse("Suite: stable\nCodename: trixie\n").unwrap();
+        release.check("trixie", "amd64", &wanted, false).unwrap();
+        release.check("stable", "amd64", &wanted, false).unwrap();
+        let release =
+            Release::parse("Suite: stable-security\nCodename: trixie-security\n").unwrap();
+        release
+            .check("trixie-security", "amd64", &wanted, false)
+            .unwrap();
+        assert!(release.check("trixie", "amd64", &wanted, false).is_err());
+        // A release stating only its Codename binds by it.
+        let release = Release::parse("Codename: noble\n").unwrap();
+        release.check("noble", "amd64", &wanted, false).unwrap();
     }
 
     #[test]

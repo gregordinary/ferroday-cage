@@ -523,6 +523,12 @@ consumer upgrading can skip it.
   caller's, and only `nsdelegate` holds it to the sandbox's cgroup namespace.
   The curated policy and the mount filter answer `clone3` with `ENOSYS`, under
   which such a sandbox builds.
+- The Debian layer refuses a release whose `Codename` is the requested suite
+  where its `Suite` is another suite of that series, the request followed by
+  `-`, with `DebianError::Release`. Ubuntu states the series' Codename in every
+  pocket of it, and one key signs them all, so a request for `noble` accepted
+  the genuine release of `noble-proposed`, or of `noble-updates`, and its
+  indexes.
 
 ### Added
 

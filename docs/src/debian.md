@@ -1676,9 +1676,16 @@ cannot disagree about which URLs name which transport.
 
 The signature alone does not say which suite was delivered, because a single
 archive key signs every suite. So the release is also bound to the request. Its
-`Suite` or `Codename` must equal the requested suite. That stops a mirror from
-answering a request for one suite with a genuine, validly-signed release for
-another.
+`Suite` must equal the requested suite, or its `Codename` must. That stops a
+mirror from answering a request for one suite with a genuine, validly-signed
+release for another. The same comparison in apt only warns on a mismatch.
+
+A `Codename` names one suite on Debian, where `trixie-security` carries a
+Codename of its own. On Ubuntu it names a whole series: `noble-updates`,
+`noble-security`, `noble-backports` and `noble-proposed` all state `Codename:
+noble`. So a `Codename` binds the request only where the release's `Suite` is
+not the request followed by `-` and a pocket's name. A request for `noble` is
+refused the release of `noble-proposed`.
 
 Key validity is enforced beyond the cryptographic check, which on its own
 accepts a signature from any key whose material fits. A signature by a revoked
