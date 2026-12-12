@@ -20,13 +20,15 @@ pub(crate) use super::postfork::protocol::encode_status;
 pub(super) use super::postfork::protocol::{report, report_created, report_held};
 
 use std::os::fd::{AsFd, OwnedFd};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 
 use super::diagnose::wait_syscall_error;
 use super::frame;
 use crate::error::{Error, SetupStep};
+use crate::poll;
 use crate::status::{ExitStatus, ResourceUsage};
 
 /// The wire encoding of the status record: the command exited with a code.
@@ -143,6 +145,10 @@ pub(super) enum Report {
         errno: i32,
         detail: u32,
     },
+    /// The deadline the reader was given passed with nothing settling the
+    /// report: a process of the launch holds a write end open without
+    /// reporting or exiting.
+    Stalled,
 }
 
 /// Reads the report pipe up to the next record that settles it, appending each
@@ -160,13 +166,34 @@ pub(super) enum Report {
 /// writes, or more created targets than the plan has mount ops. Each is an
 /// `EPROTO`, which the caller tears the launch down over rather than trusting
 /// a report it cannot decode, and none is a panic.
+///
+/// A `deadline` bounds every wait for a record or the end of input, and its
+/// passing is [`Report::Stalled`]. Without one the reader waits as long as a
+/// writer holds the pipe open. A record arrives whole, so its body is never
+/// waited for.
 pub(super) fn read_report(
     fd: &OwnedFd,
     created: &mut Vec<CreatedTarget>,
     ops: usize,
+    deadline: Option<Instant>,
 ) -> Result<Report, Error> {
     let fd = fd.as_fd();
     let broken = || wait_syscall_error(Errno::PROTO);
+    // Whether the pipe has something to read, a record or its end, before
+    // the deadline passes; always, without one.
+    let ready = || -> Result<bool, Error> {
+        let Some(deadline) = deadline else {
+            return Ok(true);
+        };
+        loop {
+            let mut fds = [PollFd::from_borrowed_fd(fd, PollFlags::IN)];
+            match rustix::event::poll(&mut fds, Some(&poll::until(deadline))) {
+                Ok(ready) => return Ok(ready > 0),
+                Err(Errno::INTR) => {}
+                Err(errno) => return Err(wait_syscall_error(errno)),
+            }
+        }
+    };
     // Inside a record, end of input is a record cut short.
     let rest = |buf: &mut [u8]| match frame::read_full(fd, buf) {
         Ok(()) => Ok(()),
@@ -177,6 +204,9 @@ pub(super) fn read_report(
     let wide = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().expect("slice length is 8"));
     loop {
         // Between records, end of input is the ending the protocol defines.
+        if !ready()? {
+            return Ok(Report::Stalled);
+        }
         let mut tag = [0u8; REPORT_TAG_LEN];
         match frame::read_full_or_short(fd, &mut tag).map_err(wait_syscall_error)? {
             0 => return Ok(Report::ExecSucceeded),
@@ -202,6 +232,9 @@ pub(super) fn read_report(
                 let step = SetupStep::from_wire(wire).ok_or_else(broken)?;
                 let mut body = [0u8; REPORT_FAILURE_LEN - REPORT_TAG_LEN];
                 rest(&mut body)?;
+                if !ready()? {
+                    return Ok(Report::Stalled);
+                }
                 let mut beyond = [0u8; 1];
                 if frame::read_full_or_short(fd, &mut beyond).map_err(wait_syscall_error)? != 0 {
                     return Err(broken());

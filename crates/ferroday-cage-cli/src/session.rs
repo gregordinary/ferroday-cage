@@ -77,6 +77,12 @@
 //! client that stops reading holds up only what is written to it. An exec whose
 //! seccomp filter reports its refusals has a thread handing them on.
 //!
+//! One call holds the thread up: starting an exec, which returns once the
+//! command is executing. A process of the sandbox can stop the command before
+//! its exec, where the signal scope does not keep it from signaling, and the
+//! library then fails the start after ten seconds. That is the longest a
+//! deadline, a signal that ends the session, or another client waits.
+//!
 //! # Bounds
 //!
 //! A client is bounded in what it can make the session hold, whatever it

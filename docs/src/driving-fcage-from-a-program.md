@@ -363,6 +363,13 @@ program passes the read end of a pipe as `/dev/fd/N` and keeps the write end.
 Once the program exits, however it exits, the pipe reaches its end and the
 session ends with it.
 
+The server acts on each of these between its other work. One wait can hold
+it: starting an exec, which lasts until the command is executing. Without
+`--landlock-scope signal` a command of the sandbox can stop another before its
+exec. The start then fails at the step `join-sandbox` with `ETIMEDOUT` after ten
+seconds, and the server goes on. That is the longest a command can hold the
+server up.
+
 To end, the server takes no further connection and sends `SIGTERM` to every
 process of the sandbox. It kills what is left `--kill-after` seconds later, 10
 by default. Each exec still running is answered with its outcome. The server

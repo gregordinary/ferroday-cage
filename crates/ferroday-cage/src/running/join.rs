@@ -123,7 +123,11 @@ impl<'obs> Running<'obs> {
     /// sandbox can, unless the hardening sets Landlock's signal scope, under
     /// which each command is a domain the others cannot signal. A command can
     /// therefore end or stop another, a further command still being set up
-    /// included, which leaves this call waiting.
+    /// included. One stopped before its exec would hold this call for as long
+    /// as it stayed stopped, so the call is bounded: a further command that has
+    /// not reached its exec ten seconds after its fork is killed, with its
+    /// launch stage, and the call fails. A further command's setup costs about
+    /// a millisecond.
     ///
     /// # Lifetime
     ///
@@ -161,7 +165,9 @@ impl<'obs> Running<'obs> {
     /// launch's composition refuses is a configuration error, as at build. The
     /// join itself fails as [`Error::Setup`] at
     /// [`SetupStep::JoinSandbox`](crate::SetupStep::JoinSandbox), where the
-    /// caller runs under a seccomp policy that refuses `setns`, for one.
+    /// caller runs under a seccomp policy that refuses `setns`, for one, and
+    /// with `ETIMEDOUT` there where the command did not reach its exec within
+    /// the bound above.
     pub fn exec(&self, exec: &Exec) -> Result<Running<'static>, Error> {
         Running::join(self.joinable()?, exec, None, None).map(|(running, _)| running)
     }

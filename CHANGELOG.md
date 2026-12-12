@@ -27,6 +27,15 @@ consumer upgrading can skip it.
 
 ### Security
 
+- A further command's launch, through `Running::exec`, `exec_with` or
+  `exec_terminal`, fails at `SetupStep::JoinSandbox` with `ETIMEDOUT` where the
+  command has not reached its exec ten seconds after its fork, and kills the
+  command and its launch stage. Without Landlock's signal scope another
+  process of the sandbox can signal the command, and one that stopped it
+  before its exec held the call for as long as it stayed stopped. An
+  `fcage --serve` session starts every exec on the thread that serves
+  everything else, so it answered no client, ran no deadline and took no
+  signal that ends it meanwhile; it now waits at most the ten seconds.
 - A launch no longer takes an `ENOSYS` from `mount_setattr` for a kernel
   before Linux 5.12 where the kernel's release says it has the call, as every
   kernel since does. There the answer is a seccomp policy's, as a container

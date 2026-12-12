@@ -197,7 +197,9 @@ wire_enum! {
         /// itself, which the stage checks before installing it.
         HandOverSeccompListener = 71 => "handing the seccomp filter's listener to the caller",
         /// Join a running sandbox's namespaces, for a further command run in
-        /// it; see `Running::exec`.
+        /// it; see `Running::exec`. `ETIMEDOUT` where the further command did
+        /// not reach its exec within the bound that call states, as where
+        /// another process of the sandbox stopped it.
         JoinSandbox = 72 => "joining the running sandbox's namespaces",
         /// Mount an overlay at a path inside the sandbox; see
         /// `CageBuilder::overlay_at`.

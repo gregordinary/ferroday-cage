@@ -1120,6 +1120,36 @@ fn a_signal_ends_the_session() {
 }
 
 #[test]
+fn an_exec_another_command_stops_fails_within_the_bound_and_a_signal_still_ends_the_session() {
+    // Without the signal scope one command can stop another before its exec,
+    // and the session starts every exec on the thread that reads its ending
+    // signals. The start is bounded at ten seconds, after which the session
+    // goes on.
+    let Some(server) = Server::start("fcage-session-stopped-exec", &["--kill-after", "1"]) else {
+        return;
+    };
+    let mut stopper = server.connect();
+    stopper.send(&json!({"id": 1, "method": "exec", "params": {
+        "command": "/bin/sh", "args": ["-c", "while :; do kill -STOP -1; done"],
+    }}));
+    assert_eq!(stopper.next().expect("started")["event"], "started");
+    let began = Instant::now();
+    let mut held = server.connect();
+    held.send(&json!({"id": 1, "method": "exec", "params": {"command": "/bin/true"}}));
+    // Sent while the exec's start holds the session; acted on once it fails.
+    std::thread::sleep(Duration::from_millis(500));
+    server.signal(rustix::process::Signal::TERM);
+    let (_, response) = held.response(1);
+    assert_eq!(response["error"]["step"], "join-sandbox", "{response}");
+    assert_eq!(response["error"]["errno"], "ETIMEDOUT", "{response}");
+    let (status, stderr, events) = server.finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    let last = events.last().expect("an event");
+    assert_eq!(last["reason"], "signal", "{events:?}");
+    assert!(began.elapsed() < PATIENCE, "{:?}", began.elapsed());
+}
+
+#[test]
 fn the_end_of_the_input_it_watches_ends_the_session() {
     // The shell hands fcage its own standard input, a pipe the test holds the
     // writing end of, as descriptor 3, and gives fcage none.

@@ -10,6 +10,7 @@
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
@@ -34,8 +35,9 @@ use super::protocol::{
 use super::sys::PidfdFork;
 use super::{frame, sys};
 use crate::Network;
-use crate::error::Error;
+use crate::error::{Error, SetupStep};
 use crate::observer::Progress;
+use crate::poll;
 use crate::terminal::Terminal;
 
 /// Refuses a launch that would hand the command a directory as a standard
@@ -495,14 +497,15 @@ fn start_launch(
 /// Either way stage A had not forked anything yet, so nothing else of the
 /// launch exists.
 ///
-/// The wait for the ready byte has no deadline, deliberately, like the launch's
-/// other reads of its own stages: [`read_report`] and
+/// The wait for the ready byte has no deadline, deliberately, like a first
+/// launch's other reads of its own stages: [`read_report`] and
 /// [`receive_supervisor`]. The gate's far end belongs to stage A alone, which
 /// sends what is awaited or exits, and its exit closes the end. Only a stage
 /// blocked in the kernel holds it open, a mount against an unresponsive server
 /// for instance, and the launch then waits as long as that mount does. The
 /// control socket's far end has a second holder, the init, which is why
-/// [`receive_supervisor`] watches stage A's exit as well.
+/// [`receive_supervisor`] watches stage A's exit as well. A further command's
+/// launch is bounded besides; see [`JOIN_PATIENCE`].
 fn delegate_identity_map(plan: &LaunchPlan, parent: &ParentSide) -> Result<(), Error> {
     let Some(gate) = &parent.map_gate else {
         return Ok(());
@@ -533,13 +536,14 @@ fn unreleased(failure: Unreleased, report: &OwnedFd, labels: Labels<'_>) -> Erro
         // never on the gate. The pipe holds the step that failed, and no
         // target, since nothing that creates one had been forked.
         Unreleased::EarlyRecord(_) | Unreleased::ChildLost => {
-            match read_report(report, &mut Vec::new(), 0) {
+            match read_report(report, &mut Vec::new(), 0, None) {
                 Ok(Report::SetupFailed {
                     step,
                     errno,
                     detail,
                 }) => setup_error(step, errno, detail, labels),
-                Ok(Report::ExecSucceeded | Report::Held) => Error::SupervisorLost,
+                // Read without a deadline, the report never stalls.
+                Ok(Report::ExecSucceeded | Report::Held | Report::Stalled) => Error::SupervisorLost,
                 Err(err) => err,
             }
         }
@@ -592,8 +596,12 @@ pub(crate) fn spawn(
     progress: &mut dyn FnMut(Progress),
     created: &mut Vec<CreatedTarget>,
 ) -> Result<(Launched, Option<OwnedFd>), Error> {
+    // A further command's launch is bounded from before its fork; see
+    // `JOIN_PATIENCE`. A clock that cannot express the bound leaves it
+    // unbounded, as a first launch is.
+    let deadline = join.and_then(|_| Instant::now().checked_add(JOIN_PATIENCE));
     let mut parent = start_launch(plan, observe, false, terminal, cgroup_procs, join, progress)?;
-    let received = receive_supervisor(&parent.host_sock, &parent.stage);
+    let received = receive_supervisor(&parent.host_sock, &parent.stage, deadline);
     if let Ok(publication) = &received
         && let Some(foreground) = &mut parent.foreground
     {
@@ -602,7 +610,7 @@ pub(crate) fn spawn(
     if let Ok(Publication::Received(..)) = &received {
         progress(Progress::Supervised);
     }
-    let report = read_report(&parent.report_read, created, plan.ops.len());
+    let report = read_report(&parent.report_read, created, plan.ops.len(), deadline);
 
     match (report, received) {
         // The command is running and the supervisor is published. A terminal
@@ -669,6 +677,13 @@ pub(crate) fn spawn(
                 Err(err) => err,
                 Ok(_) => Error::SupervisorUnreceived,
             })
+        }
+        // A further command did not reach its exec within its bound: held up,
+        // as a process of the sandbox that stops it does. The launch is torn
+        // down, the command with it where its pidfd is in hand.
+        (Ok(Report::Stalled), received) => {
+            give_up(&parent.stage, &parent.host_sock, &received, plan, created);
+            Err(join_stalled())
         }
         // An ungated launch holds no command at a gate, so a held record is a
         // broken protocol, as an unreadable report is. Unsupervisable; tear the
@@ -837,7 +852,7 @@ pub(crate) fn spawn_pending(
         .take()
         .expect("a gated launch carries a proceed pipe");
 
-    let (pidfd, pid) = match receive_supervisor(&parent.host_sock, &parent.stage) {
+    let (pidfd, pid) = match receive_supervisor(&parent.host_sock, &parent.stage, None) {
         Ok(Publication::Received(pidfd, pid)) => (pidfd, pid),
         // Not in hand. The record says why where a setup step failed, and the
         // launch is torn down either way. The proceed pipe goes first, so a
@@ -850,7 +865,7 @@ pub(crate) fn spawn_pending(
             {
                 foreground.lent_to(publication.pid());
             }
-            let failed = match read_report(&parent.report_read, created, plan.ops.len()) {
+            let failed = match read_report(&parent.report_read, created, plan.ops.len(), None) {
                 Ok(Report::SetupFailed {
                     step,
                     errno,
@@ -881,7 +896,7 @@ pub(crate) fn spawn_pending(
     }
     progress(Progress::Supervised);
 
-    match read_report(&parent.report_read, created, plan.ops.len()) {
+    match read_report(&parent.report_read, created, plan.ops.len(), None) {
         Ok(Report::Held) => {}
         // With the proceed pipe still open no command has been released, so a
         // failure is a step before the gate, and the supervisor exits on it.
@@ -895,8 +910,9 @@ pub(crate) fn spawn_pending(
             return Err(setup_error(step, errno, detail, Labels::of(plan)));
         }
         // Every process of the launch let go of the report without a word: the
-        // command never reached its gate, and nothing says why.
-        Ok(Report::ExecSucceeded) => {
+        // command never reached its gate, and nothing says why. Read without a
+        // deadline, the report never stalls.
+        Ok(Report::ExecSucceeded | Report::Stalled) => {
             abort_launch(&parent.stage, &pidfd);
             return Err(Error::SupervisorLost);
         }
@@ -968,7 +984,7 @@ impl PendingLaunch {
 
         // Every created target was reported before the command was held, so a
         // record naming one now is a broken protocol.
-        match read_report(&self.report_read, &mut Vec::new(), 0) {
+        match read_report(&self.report_read, &mut Vec::new(), 0, None) {
             Ok(Report::ExecSucceeded) => {
                 progress(Progress::Executing);
                 Ok(Launched {
@@ -1003,7 +1019,8 @@ impl PendingLaunch {
                     },
                 ))
             }
-            Ok(Report::Held) => {
+            // Read without a deadline, the report never stalls.
+            Ok(Report::Held | Report::Stalled) => {
                 abort_launch(&self.stage, &self.pidfd);
                 Err(wait_syscall_error(Errno::PROTO))
             }
@@ -1021,6 +1038,37 @@ impl PendingLaunch {
     /// itself.
     pub(crate) fn abandon(self) {
         abort_launch(&self.stage, &self.pidfd);
+    }
+}
+
+/// How long a further command's launch waits, from before its fork, for the
+/// command to reach its exec.
+///
+/// A further command is forked into a running sandbox, whose processes see it
+/// there and, without Landlock's signal scope, can signal it. One that stops
+/// it before its exec would hold its launch, and the caller with it, for as
+/// long as it stayed stopped: a caller serving several commands from one
+/// thread, as `fcage --serve` does, would serve nothing else meanwhile. A
+/// first launch has nothing in its sandbox yet to do that, and is not bounded.
+/// A further command's setup costs about a millisecond, its exec included, so
+/// a launch that reaches the bound has been held up. The command and its
+/// launch stage are then killed, and the launch fails at
+/// [`SetupStep::JoinSandbox`](crate::SetupStep::JoinSandbox) with `ETIMEDOUT`;
+/// see [`join_stalled`].
+pub(crate) const JOIN_PATIENCE: Duration = Duration::from_secs(10);
+
+/// Written out as ten seconds in `Running::exec`'s documentation, in `fcage`'s
+/// session module, and in the guide's chapter on driving `fcage` from a
+/// program and the changelog.
+const _: () = assert!(JOIN_PATIENCE.as_secs() == 10);
+
+/// The failure of a further command's launch that did not reach its exec
+/// within [`JOIN_PATIENCE`].
+fn join_stalled() -> Error {
+    Error::Setup {
+        step: SetupStep::JoinSandbox,
+        source: std::io::Error::from_raw_os_error(Errno::TIMEDOUT.raw_os_error()),
+        detail: None,
     }
 }
 
@@ -1063,13 +1111,22 @@ impl Publication {
 /// stage's pidfd beside it: the stage's exit with no message on the socket is
 /// [`Error::SupervisorLost`] as well. A message sent before the exit is on the
 /// socket by the time the exit shows, and is received.
-fn receive_supervisor(sock: &OwnedFd, stage: &Forked) -> Result<Publication, Error> {
+///
+/// A `deadline` bounds the wait for a further command's launch; its passing is
+/// the join's failure; see [`JOIN_PATIENCE`].
+fn receive_supervisor(
+    sock: &OwnedFd,
+    stage: &Forked,
+    deadline: Option<Instant>,
+) -> Result<Publication, Error> {
     loop {
         let mut fds = [
             PollFd::from_borrowed_fd(sock.as_fd(), PollFlags::IN),
             PollFd::from_borrowed_fd(stage.pidfd(), PollFlags::IN),
         ];
-        match rustix::event::poll(&mut fds, None) {
+        let timeout = deadline.map(poll::until);
+        match rustix::event::poll(&mut fds, timeout.as_ref()) {
+            Ok(0) => return Err(join_stalled()),
             Ok(_) if !fds[0].revents().is_empty() => break,
             Ok(_) => return Err(Error::SupervisorLost),
             Err(Errno::INTR) => {}
@@ -1137,13 +1194,17 @@ mod tests {
     /// [`receive_supervisor`] on another thread, its answer back within a
     /// patience far above what it takes, so a wait that never ends fails the
     /// test rather than hanging it.
-    fn received_within(host: OwnedFd, stage: Forked) -> Result<Publication, Error> {
+    fn received_within(
+        host: OwnedFd,
+        stage: Forked,
+        deadline: Option<Instant>,
+    ) -> Result<Publication, Error> {
         let (sent, answer) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = sent.send(receive_supervisor(&host, &stage));
+            let _ = sent.send(receive_supervisor(&host, &stage, deadline));
         });
         answer
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(Duration::from_secs(10))
             .expect("the wait ends")
     }
 
@@ -1153,7 +1214,7 @@ mod tests {
         let (host, _init) = a_control_socket();
         let (stage, _) = a_stage(true);
         assert!(matches!(
-            received_within(host, stage),
+            received_within(host, stage, None),
             Err(Error::SupervisorLost)
         ));
     }
@@ -1166,8 +1227,35 @@ mod tests {
         frame::send_with_fd(cage.as_fd(), &7u32.to_le_bytes(), supervisor.pidfd())
             .expect("the publication is sent");
         assert!(matches!(
-            received_within(host, stage),
+            received_within(host, stage, None),
             Ok(Publication::Received(_, 7))
+        ));
+    }
+
+    #[test]
+    fn a_publication_not_made_by_the_deadline_is_a_stalled_join() {
+        let (host, _init) = a_control_socket();
+        let (stage, mut child) = a_stage(false);
+        let deadline = Instant::now().checked_add(Duration::from_millis(50));
+        let received = received_within(host, stage, deadline);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(matches!(
+            received,
+            Err(Error::Setup { step: SetupStep::JoinSandbox, source, .. })
+                if source.raw_os_error() == Some(Errno::TIMEDOUT.raw_os_error())
+        ));
+    }
+
+    #[test]
+    fn a_report_not_settled_by_the_deadline_is_stalled() {
+        // A writer holds the pipe open, as a further command its own sandbox
+        // stopped does, and writes nothing.
+        let (read, _held) = pipe::pipe_with(PipeFlags::CLOEXEC).expect("a pipe is made");
+        let deadline = Instant::now().checked_add(Duration::from_millis(50));
+        assert!(matches!(
+            read_report(&read, &mut Vec::new(), 0, deadline),
+            Ok(Report::Stalled)
         ));
     }
 
