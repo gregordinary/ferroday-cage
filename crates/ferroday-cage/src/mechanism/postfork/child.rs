@@ -77,7 +77,7 @@ mod supervisor;
 mod targets;
 mod userns;
 
-pub(crate) use descriptors::sweep_fds_keeping;
+pub(super) use descriptors::sweep_fds_keeping;
 pub(in crate::mechanism) use launch::stage_a;
 pub(in crate::mechanism) use mount::{
     attach, attach_over_root, empty_tmpfs, fresh_mount, open_frozen,

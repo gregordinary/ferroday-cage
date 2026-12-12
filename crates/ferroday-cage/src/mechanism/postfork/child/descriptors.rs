@@ -107,7 +107,7 @@ pub(super) fn sweep_fds(context: &Context<'_>) -> Result<(), Errno> {
 ///
 /// Post-fork safe: no allocation, no locking, and no syscall but the directory
 /// read and `close`.
-pub(crate) fn sweep_fds_keeping(keep: &[RawFd]) -> Result<(), Errno> {
+pub(in crate::mechanism::postfork) fn sweep_fds_keeping(keep: &[RawFd]) -> Result<(), Errno> {
     let dir = rustix::fs::open(
         c"/proc/self/fd",
         OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
