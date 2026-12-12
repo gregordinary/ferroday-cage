@@ -171,6 +171,10 @@ impl<'obs> Running<'obs> {
     ///
     /// Like [`exec`](Self::exec), with the capture
     /// [`Cage::spawn_with`](crate::Cage::spawn_with) makes for a first command.
+    /// What the command starts inherits the captured streams and, without a
+    /// PID namespace of the command's own, can outlive it; its wait does not
+    /// wait for that process, and delivers what the command wrote: see
+    /// [`wait`](Self::wait).
     pub fn exec_with<'o>(
         &self,
         exec: &Exec,

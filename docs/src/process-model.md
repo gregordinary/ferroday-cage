@@ -191,6 +191,11 @@ CVE-2021-4197 requires under `nsdelegate`. The kill then ends everything the
 command started. Without a cgroup, what it started runs on until the sandbox
 ends.
 
+What a further command started inherits its captured streams, and a wait does
+not wait for it. Once the command's outcome is known, the wait delivers what the
+streams hold and closes them, as [How delivery
+works](streaming.md#how-delivery-works) describes.
+
 The sandbox ends as it always does, with its first command. With a PID
 namespace, every further command ends with it. An exec costs a fork, the join,
 the nested namespace and the hardening: about a millisecond, a fraction of a

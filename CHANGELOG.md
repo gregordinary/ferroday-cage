@@ -1263,6 +1263,15 @@ consumer upgrading can skip it.
 
 ### Fixed
 
+- A wait on a handle that captures output returns once the command's outcome
+  is known and its supervisor has exited, whatever the command left running.
+  It delivers what each stream still holds, up to the pipe's capacity, and
+  closes it. A further command, from `Running::exec_with`, and a command
+  launched without a PID namespace leave their descendants holding the
+  streams, and the wait lasted as long as the last of them, after a `kill`
+  too, which ends the command alone there; in a started sandbox, which never
+  ends on its own, that was for as long as a background process ran. What a
+  process left running writes after the outcome is not delivered.
 - A wait no longer blocks on a launch stage stopped after it reported the
   command's outcome. Without a PID namespace, and for every further command,
   the stage supervises the command from outside as the caller's own user, and

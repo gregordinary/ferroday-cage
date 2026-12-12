@@ -127,7 +127,9 @@ pub struct Running<'obs> {
     control: OwnedFd,
     /// Read end of the status pipe; dropped once the record or EOF arrives.
     status: Option<OwnedFd>,
-    /// Captured stream read ends; each dropped at its EOF.
+    /// Captured stream read ends; each dropped at its EOF, or once the
+    /// outcome is known and the supervisor has exited; see
+    /// [`finish_streams`](Self::finish_streams).
     stdout: Option<OwnedFd>,
     stderr: Option<OwnedFd>,
     /// The observer receiving captured output, when capturing.
@@ -535,15 +537,18 @@ impl<'obs> Running<'obs> {
     /// supervisor has exited, which with a PID namespace is once the kernel
     /// has torn the namespace down. A process of the sandbox the kernel cannot
     /// end at once, one in an uninterruptible sleep on an unresponsive
-    /// filesystem, holds that teardown, and the wait with it. When output is
-    /// captured, both captured streams must also have reached end-of-file.
-    /// Under the default PID namespace, teardown at command exit closes
-    /// the streams promptly. With [`pid_namespace(false)`], a descendant
-    /// that outlives the command holds the streams open, and an unbounded
-    /// wait blocks until the last holder closes them; a caller whose
-    /// command may leave such descendants behind should prefer
-    /// [`wait_deadline`](Self::wait_deadline) or
-    /// [`wait_timeout`](Self::wait_timeout).
+    /// filesystem, holds that teardown, and the wait with it.
+    ///
+    /// When output is captured, the wait delivers what the command wrote.
+    /// Under the default PID namespace the teardown closes the streams. A
+    /// process left running elsewhere can hold them open: what a further
+    /// command, from [`exec_with`](Self::exec_with), started, since it has no
+    /// PID namespace of its own, and what a command launched with
+    /// [`pid_namespace(false)`] started. So once the outcome is known and the
+    /// supervisor has exited, the wait reads what each stream still holds, up
+    /// to the pipe's capacity, which is the most the command can have left
+    /// queued, and closes it. What a process left running writes after that is
+    /// not delivered.
     ///
     /// [`Cage::run`]: crate::Cage::run
     /// [`pid_namespace(false)`]: crate::CageBuilder::pid_namespace
@@ -867,6 +872,9 @@ impl<'obs> Running<'obs> {
             // else it answers `ECHILD`.
             let _ = mechanism::reap_via_pidfd(self.pidfd.as_fd());
         }
+        if self.status.is_none() && !self.awaiting_supervisor() {
+            self.finish_streams()?;
+        }
         self.sync_readiness().map_err(wait_syscall_error)?;
         Ok(match ready[Watch::Wake as usize] {
             true => Pass::Woken,
@@ -910,12 +918,69 @@ impl<'obs> Running<'obs> {
     /// Reads one chunk from a captured stream and delivers it; end-of-file
     /// retires the stream.
     fn drain_stream(&mut self, channel: Channel) -> Result<(), Error> {
+        self.read_chunk(channel).map(drop)
+    }
+
+    /// Delivers what each captured stream still holds once the outcome is
+    /// known and the supervisor has exited, and retires the stream.
+    ///
+    /// Everything the command wrote is in the pipe by then, since a pipe takes
+    /// a write before the write returns. A process the command left running
+    /// can still hold the pipe open, though: a further command's, which has no
+    /// PID namespace whose end would close it, and one launched without a PID
+    /// namespace. The wait would then last as long as that process. So each
+    /// stream is read until it has nothing ready, ends, or has given the
+    /// pipe's capacity, whichever comes first, and is then closed. A write the
+    /// pipe has no room for waits for a reader, so the capacity is the most the
+    /// command can have left queued. It is read from the pipe, since a process
+    /// holding the pipe can raise it. What a process left running writes later
+    /// is not delivered.
+    ///
+    /// The terminal relay's drain answers the same question for the sandbox's
+    /// terminal with a fixed bound, `relay::DRAIN_LIMIT`: the kernel bounds a
+    /// terminal's queue, and no process can raise that bound.
+    fn finish_streams(&mut self) -> Result<(), Error> {
+        for channel in [Channel::Stdout, Channel::Stderr] {
+            let Some(fd) = self.stream(channel) else {
+                continue;
+            };
+            let capacity = rustix::pipe::fcntl_getpipe_size(fd).map_err(wait_syscall_error)?;
+            let readable = |fd: BorrowedFd<'_>| {
+                let mut fds = [PollFd::from_borrowed_fd(fd, PollFlags::IN)];
+                let now = poll::timeout(Duration::ZERO);
+                matches!(rustix::event::poll(&mut fds, Some(&now)), Ok(ready) if ready > 0)
+            };
+            let mut drained = 0;
+            while drained < capacity && self.stream(channel).is_some_and(readable) {
+                drained += self.read_chunk(channel)?;
+            }
+            let (slot, watch) = match channel {
+                Channel::Stdout => (&mut self.stdout, Watch::Stdout),
+                Channel::Stderr => (&mut self.stderr, Watch::Stderr),
+            };
+            self.ready.close(watch, slot)?;
+        }
+        Ok(())
+    }
+
+    /// The captured stream `channel` names, while it is open.
+    fn stream(&self, channel: Channel) -> Option<BorrowedFd<'_>> {
+        match channel {
+            Channel::Stdout => self.stdout.as_ref(),
+            Channel::Stderr => self.stderr.as_ref(),
+        }
+        .map(AsFd::as_fd)
+    }
+
+    /// Reads one chunk from a captured stream and delivers it, and answers how
+    /// many bytes it delivered; end-of-file retires the stream.
+    fn read_chunk(&mut self, channel: Channel) -> Result<usize, Error> {
         let (slot, watch) = match channel {
             Channel::Stdout => (&mut self.stdout, Watch::Stdout),
             Channel::Stderr => (&mut self.stderr, Watch::Stderr),
         };
         let Some(fd) = slot else {
-            return Ok(());
+            return Ok(0);
         };
         // The observer is checked before the read, not after it. The read buffer
         // is sized only when capturing, so a captured stream arriving without an
@@ -929,18 +994,18 @@ impl<'obs> Running<'obs> {
             return Err(wait_syscall_error(Errno::PROTO));
         };
         match rustix::io::read(&*fd, &mut self.buf) {
-            Ok(0) => return self.ready.close(watch, slot),
+            Ok(0) => self.ready.close(watch, slot).map(|()| 0),
             Ok(n) => {
                 let chunk = &self.buf[..n];
                 match channel {
                     Channel::Stdout => observer.stdout(chunk),
                     Channel::Stderr => observer.stderr(chunk),
                 }
+                Ok(n)
             }
-            Err(Errno::INTR) => {}
-            Err(errno) => return Err(wait_syscall_error(errno)),
+            Err(Errno::INTR) => Ok(0),
+            Err(errno) => Err(wait_syscall_error(errno)),
         }
-        Ok(())
     }
 
     /// Accumulates the status record; the full record or end-of-file

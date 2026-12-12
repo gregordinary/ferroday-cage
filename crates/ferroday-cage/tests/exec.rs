@@ -529,6 +529,63 @@ fn a_started_sandbox_collects_what_further_commands_leave() {
     sandbox.wait().expect("the outcome is collected");
 }
 
+/// How long a wait for a further command's outcome may take where a process it
+/// left behind still holds its captured output: well under the sleep it holds
+/// the output for.
+const PROMPTLY: Duration = Duration::from_secs(5);
+
+#[test]
+fn a_further_commands_outcome_does_not_wait_for_what_it_left_holding_its_output() {
+    // A further command has no PID namespace whose end would close what it
+    // left behind, so the sleep holds the captured streams open after the shell
+    // has exited.
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let mut sandbox = session(rootfs).start().expect("the sandbox starts");
+    let mut collected = Collect::default();
+    let status = {
+        let mut running = sandbox
+            .exec_with(
+                &Exec::new("/bin/sh").args(["-c", "sleep 30 & echo hi; exit 3"]),
+                &mut collected,
+            )
+            .expect("the further command launches");
+        running.wait_timeout(PROMPTLY).expect("the wait runs")
+    };
+    assert_eq!(status.and_then(|status| status.code()), Some(3));
+    assert_eq!(String::from_utf8_lossy(&collected.stdout), "hi\n");
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+}
+
+#[test]
+fn a_killed_further_commands_outcome_does_not_wait_for_what_it_left_holding_its_output() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let mut sandbox = session(rootfs).start().expect("the sandbox starts");
+    let mut collected = Collect::default();
+    let status = {
+        let mut running = sandbox
+            .exec_with(
+                &Exec::new("/bin/sh").args(["-c", "sleep 30 & echo hi; exec sleep 31"]),
+                &mut collected,
+            )
+            .expect("the further command launches");
+        // The command is running, and what it wrote before the kill is read
+        // either here or after it.
+        let waited = running.wait_timeout(Duration::from_millis(300));
+        assert_eq!(waited.expect("the wait runs"), None);
+        running.kill().expect("the kill is delivered");
+        running.wait_timeout(PROMPTLY).expect("the wait runs")
+    };
+    assert_eq!(status.and_then(|status| status.signal()), Some(9));
+    assert_eq!(String::from_utf8_lossy(&collected.stdout), "hi\n");
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+}
+
 #[test]
 fn terminating_a_started_sandbox_ends_it_once_nothing_is_left() {
     let Some(rootfs) = common::fixture_rootfs() else {

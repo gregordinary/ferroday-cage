@@ -181,15 +181,17 @@ streams, so their output arrives interleaved with the command's own, as it
 would in a terminal.
 
 That inheritance also sets capture's endpoint. A wait completes once the
-command's outcome is known and both captured streams have reached
-end-of-file. Under the default PID namespace, the teardown at command exit
-closes every remaining copy of the streams promptly. With
-`pid_namespace(false)` there is no teardown: a descendant the command
-leaves behind holds the streams open, and an unbounded wait — `run_with`,
-or the handle's `wait` — blocks until the last holder closes them. A
-caller combining `pid_namespace(false)` with capture should prefer
-`wait_deadline` or `wait_timeout` when the command may leave such
-descendants behind.
+command's outcome is known and its supervisor has exited, and it delivers
+what the command wrote. Under the default PID namespace, the teardown at
+command exit closes every remaining copy of the streams, and the streams end
+with it.
+
+A process left running elsewhere can keep them open, such as any descendant
+under `pid_namespace(false)`. So can a further command's descendant, since a
+further command has no PID namespace of its own. Once the outcome is known,
+the wait therefore reads what each stream still holds and closes it. It reads
+up to the pipe's capacity, which is the most the command can have left queued.
+What a process left running writes after that is not delivered.
 
 ## Stream dispositions
 
