@@ -496,7 +496,7 @@ impl TcpFlow {
                 true
             }
             _ if unfinished && finished => {
-                self.refuse(socket, None, FlowRefusal::ServerNameUnfinished, now);
+                self.refuse(socket, None, FlowRefusal::ServerNameEnded, now);
                 true
             }
             _ => {

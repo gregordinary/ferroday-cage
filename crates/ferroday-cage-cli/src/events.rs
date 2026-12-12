@@ -928,6 +928,7 @@ impl Network {
                 self.reason = Some(*reason);
                 "server-name-unreadable"
             }
+            FlowRefusal::ServerNameEnded => "server-name-ended",
             _ => "other",
         });
     }

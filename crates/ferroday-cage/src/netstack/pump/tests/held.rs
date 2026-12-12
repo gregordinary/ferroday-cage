@@ -313,7 +313,7 @@ fn first_bytes_the_guest_ends_unfinished_are_reset_at_once() {
     assert!(matches!(
         reported(&reports)[..],
         [NetStackReport::FlowRefused {
-            refusal: FlowRefusal::ServerNameUnfinished,
+            refusal: FlowRefusal::ServerNameEnded,
             ..
         }]
     ));
@@ -661,12 +661,11 @@ fn a_later_head_left_unfinished_is_reset() {
                 engine.reap(began + tcp::FIRST_BYTES_DEADLINE);
             }
         }
-        held.assert_reset(
-            &mut engine,
-            &guest,
-            &reports,
-            FlowRefusal::ServerNameUnfinished,
-        );
+        let refusal = match ends {
+            true => FlowRefusal::ServerNameEnded,
+            false => FlowRefusal::ServerNameUnfinished,
+        };
+        held.assert_reset(&mut engine, &guest, &reports, refusal);
     }
 }
 

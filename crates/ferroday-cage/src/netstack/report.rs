@@ -496,10 +496,11 @@ pub enum FlowRefusal {
         rule: DestinationRule,
     },
     /// The guest began a TLS ClientHello or an HTTP request on a TCP flow and
-    /// did not finish it within ten seconds, or ended its side of the flow
-    /// first. A guest that sends nothing is not held to the deadline, and
-    /// neither is the body of a request. A line of a request's framing is: the
-    /// size of a chunk, the line that ends one, and a trailer.
+    /// did not finish it within ten seconds. A guest that sends nothing is not
+    /// held to the deadline, and neither is the body of a request. A line of a
+    /// request's framing is: the size of a chunk, the line that ends one, and a
+    /// trailer. A guest that ends its side of the flow first is refused at once,
+    /// as [`ServerNameEnded`](Self::ServerNameEnded).
     ServerNameUnfinished,
     /// The guest began a TLS ClientHello or an HTTP request on a TCP flow that
     /// the stack does not read a server from: one that names several, one not
@@ -514,6 +515,11 @@ pub enum FlowRefusal {
         /// What the stack does not read, as a clause.
         reason: &'static str,
     },
+    /// The guest began a TLS ClientHello, an HTTP request, or a line of a
+    /// request's framing on a TCP flow, and ended its side of the flow before
+    /// finishing it, which is refused at once rather than at the deadline
+    /// [`ServerNameUnfinished`](Self::ServerNameUnfinished) names.
+    ServerNameEnded,
 }
 
 impl fmt::Display for FlowRefusal {
@@ -570,6 +576,10 @@ impl fmt::Display for FlowRefusal {
             FlowRefusal::ServerNameUnreadable { reason } => write!(
                 f,
                 "it began a TLS handshake or an HTTP request the stack does not read: {reason}"
+            ),
+            FlowRefusal::ServerNameEnded => f.write_str(
+                "it began a TLS handshake or an HTTP request and ended its side of the flow \
+                 before finishing it",
             ),
         }
     }
@@ -733,6 +743,7 @@ mod tests {
             FlowRefusal::ServerNameUnreadable {
                 reason: "it carries more than one Host header",
             },
+            FlowRefusal::ServerNameEnded,
         ];
         let clauses = admissions
             .iter()
