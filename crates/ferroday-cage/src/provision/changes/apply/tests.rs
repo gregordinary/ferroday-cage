@@ -1049,6 +1049,7 @@ fn a_directory_the_run_opened_takes_what_the_run_wrote_in_it() {
         "wide/inner/old",
         "kept/old",
         "narrow/old",
+        "blind/old",
     ] {
         write(lower.join(path), "lower\n");
         write(upper.join(path), "run\n");
@@ -1063,6 +1064,7 @@ fn a_directory_the_run_opened_takes_what_the_run_wrote_in_it() {
         ("wide", 0o555, 0o755),
         ("kept", 0o555, 0o555),
         ("narrow", 0o755, 0o500),
+        ("blind", 0o755, 0o750),
     ] {
         if attributes {
             let upper = upper.join(path);
@@ -1077,6 +1079,9 @@ fn a_directory_the_run_opened_takes_what_the_run_wrote_in_it() {
     }
 
     let changes = ChangeSet::read(&overlay).unwrap();
+    // A mode that denies its owner read as well, which the target was given
+    // once the changes were read: such a directory opens for nothing.
+    set_mode(lower.join("blind"), 0o300);
     // Without an attribute, `kept` is no change of its own, and refuses
     // what the run wrote beneath it.
     let applied = changes
@@ -1084,18 +1089,18 @@ fn a_directory_the_run_opened_takes_what_the_run_wrote_in_it() {
         .since(later())
         .filter(|change| attributes || !change.path().starts_with("kept"))
         .run();
-    let modes: Vec<u32> = ["wide", "wide/inner", "kept", "narrow"]
+    let modes: Vec<u32> = ["wide", "wide/inner", "kept", "narrow", "blind"]
         .map(|path| mode_of(lower.join(path)))
         .to_vec();
-    for path in ["wide", "wide/inner", "kept", "narrow"] {
+    for path in ["wide", "wide/inner", "kept", "narrow", "blind"] {
         set_mode(lower.join(path), 0o755);
         set_mode(upper.join(path), 0o755);
     }
     applied.unwrap();
-    assert_eq!(modes, [0o755, 0o750, 0o555, 0o500]);
+    assert_eq!(modes, [0o755, 0o750, 0o555, 0o500, 0o750]);
     assert_eq!(names(&lower.join("wide")), ["inner", "old"]);
     assert_eq!(names(&lower.join("wide/inner")), ["new", "old"]);
-    for path in ["wide/old", "wide/inner/old", "narrow/old"] {
+    for path in ["wide/old", "wide/inner/old", "narrow/old", "blind/old"] {
         assert_eq!(std::fs::read(lower.join(path)).unwrap(), b"run\n", "{path}");
     }
     if attributes {

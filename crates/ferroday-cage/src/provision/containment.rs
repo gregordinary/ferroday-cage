@@ -429,14 +429,24 @@ pub(super) fn as_owner<T>(
 ) -> Result<T, Errno> {
     let path = held_path(held);
     let mode = Mode::from_raw_mode(rustix::fs::fstat(held)?.st_mode & 0o7777);
-    // The one link on the path is the kernel's own, and what it leads to is the
-    // entry the caller holds.
-    #[expect(clippy::disallowed_methods)]
-    let give = |mode| rustix::fs::chmod(&path, mode);
-    give(mode | permission)?;
+    chmod_held(held, mode | permission)?;
     let acted = act(&path);
-    give(mode)?;
+    chmod_held(held, mode)?;
     acted
+}
+
+/// Sets the mode of the entry `held` is a descriptor of, whatever the entry's
+/// own mode allows of it.
+///
+/// `held` is an `O_PATH` descriptor, which an entry is opened for whatever its
+/// mode, where `fchmod` wants one opened for reading or writing: a directory
+/// that denies its owner read, or a socket, opens for neither. The mode is set
+/// by the kernel's link to what the descriptor holds ([`held_path`]).
+pub(super) fn chmod_held(held: BorrowedFd<'_>, mode: Mode) -> Result<(), Errno> {
+    // The call `clippy.toml` refuses a path of the caller's, which follows every
+    // link on it. This one's one link is the kernel's own, to the entry held.
+    #[expect(clippy::disallowed_methods)]
+    rustix::fs::chmod(held_path(held), mode)
 }
 
 /// Sets the mode of the socket `name` the caller just created in `dir`: one
@@ -460,10 +470,7 @@ pub(super) fn chmod_created_socket(
     if FileType::from_raw_mode(rustix::fs::fstat(&held)?.st_mode) != FileType::Socket {
         return Err(Errno::EXIST);
     }
-    // The call `clippy.toml` refuses a path of the caller's, which follows every
-    // link on it. This one's one link is the kernel's own, to the socket held.
-    #[expect(clippy::disallowed_methods)]
-    rustix::fs::chmod(held_path(held.as_fd()), mode)
+    chmod_held(held.as_fd(), mode)
 }
 
 /// A stand-in for a filesystem that refuses `RENAME_NOREPLACE`, such as NFS,

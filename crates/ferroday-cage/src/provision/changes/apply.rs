@@ -870,19 +870,24 @@ impl Plan<'_> {
             if stat.st_uid != caller || mode & OWNER == OWNER {
                 continue;
             }
-            let dir = self.directory(change).map_err(|err| failed(change, err))?;
-            fs::fchmod(&dir, Mode::from_raw_mode(mode | OWNER))
+            // Held rather than opened: a mode that denies its owner read
+            // opens for nothing a mode could be set through.
+            let held = self
+                .directory(change, OFlags::PATH)
+                .map_err(|err| failed(change, err))?;
+            containment::chmod_held(held.as_fd(), Mode::from_raw_mode(mode | OWNER))
                 .map_err(|errno| failed(change, errno.into()))?;
             directories.opened.insert(index, mode);
         }
         Ok(())
     }
 
-    /// The target's directory at `change`'s path, opened to act on it.
-    fn directory(&self, change: &Change) -> Result<OwnedFd, io::Error> {
+    /// The target's directory at `change`'s path, opened for `access` to act
+    /// on it.
+    fn directory(&self, change: &Change, access: OFlags) -> Result<OwnedFd, io::Error> {
         let (parent, leaf) = split(change.path())?;
         let dir = resolve(self.target.as_fd(), parent)?;
-        let dir = containment::open_child_dir(&dir, &leaf, OFlags::RDONLY)?;
+        let dir = containment::open_child_dir(&dir, &leaf, access)?;
         self.on_target(dir, change)
     }
 
@@ -1025,7 +1030,7 @@ impl Plan<'_> {
                     outcome = outcome.and(Err(failed(change, err)));
                 }
             } else if let Some(mode) = had
-                && let Ok(dir) = self.directory(change)
+                && let Ok(dir) = self.directory(change, OFlags::RDONLY)
             {
                 let _ = fs::fchmod(&dir, Mode::from_raw_mode(mode));
             }
@@ -1044,7 +1049,7 @@ impl Plan<'_> {
         had: Option<u32>,
     ) -> Result<(), io::Error> {
         let entry = change.upper.expect("a directory the view holds was read");
-        let dir = self.directory(change)?;
+        let dir = self.directory(change, OFlags::RDONLY)?;
         let had = match had {
             Some(mode) => mode,
             None => fs::fstat(&dir)?.st_mode & 0o7777,
