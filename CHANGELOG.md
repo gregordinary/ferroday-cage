@@ -456,6 +456,11 @@ consumer upgrading can skip it.
   grants nothing, such as a revoked one, which reported the user id the
   certificate gave itself. The library reads certificates only from the
   keyrings it embeds and the files its caller names.
+- **`fcage`.** `--debian-repository` refuses `trust-unsigned` and
+  `allow-stale-release` written with `=` and an empty value, as it refuses
+  them with any other value. `allow-stale-release=`, which a variable that is
+  not set leaves, turned the release's freshness check off, and
+  `trust-unsigned=` read as the field being present.
 
 ### Added
 

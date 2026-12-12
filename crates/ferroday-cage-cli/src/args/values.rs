@@ -221,10 +221,28 @@ pub(super) fn parse_mtu(value: &str) -> Result<u16, String> {
 /// The shape `--seccomp-allow-rule` already uses, shared by `--raw-mount`,
 /// `--debian-repository`, and the range form of `--identity-map`. A bare word
 /// with no `=` is a flag, reported with an empty value.
-fn spec_pairs<'a>(flag: &str, spec: &'a str) -> Result<Vec<(&'a str, &'a str)>, String> {
+///
+/// The keys in `bare` are fields whose presence is the whole of their
+/// meaning, and each is accepted only as a bare word: one written with `=` is
+/// refused, an empty value included. A value cannot be honoured by a field
+/// that has no off state, and reading `trust-unsigned=false` as the field
+/// being present turns archive signature verification off, the opposite of
+/// what it says; `allow-stale-release=$UNSET` would turn the freshness check
+/// off the same way. A caller who wants the setting off leaves the field out.
+fn spec_pairs<'a>(
+    flag: &str,
+    spec: &'a str,
+    bare: &[&str],
+) -> Result<Vec<(&'a str, &'a str)>, String> {
     let mut pairs = Vec::new();
     for field in spec.split_whitespace() {
         match field.split_once('=') {
+            Some((key, _)) if bare.contains(&key) => {
+                return Err(format!(
+                    "{flag}: {key} takes no value, and {field} does not turn it off; write {key} \
+                     on its own, or leave it out"
+                ));
+            }
             Some((key, value)) if !key.is_empty() => pairs.push((key, value)),
             Some(_) => return Err(format!("{flag}: {field:?} has an empty key")),
             None => pairs.push((field, "")),
@@ -236,25 +254,6 @@ fn spec_pairs<'a>(flag: &str, spec: &'a str) -> Result<Vec<(&'a str, &'a str)>, 
     Ok(pairs)
 }
 
-/// Reads a field whose presence is the whole of its meaning, refusing one
-/// written with a value.
-///
-/// A value cannot be honoured by a field that has no off state, and reading
-/// `trust-unsigned=false` as the field being present turns archive signature
-/// verification off — the opposite of what it says. Refused rather than
-/// interpreted: `trust-unsigned` and `allow-stale-release` are spelled bare,
-/// and a caller who wants the setting off leaves the field out.
-fn bare_field(flag: &str, key: &str, value: &str) -> Result<bool, String> {
-    if value.is_empty() {
-        Ok(true)
-    } else {
-        Err(format!(
-            "{flag}: {key} takes no value, and {key}={value} does not turn it off; write {key} on \
-             its own, or leave it out"
-        ))
-    }
-}
-
 /// Parses a `--raw-mount` specification:
 /// `target=/sys fstype=sysfs flags=0xE [source=...] [data=...]`.
 pub(super) fn parse_raw_mount(spec: &str) -> Result<RawMount, String> {
@@ -263,7 +262,7 @@ pub(super) fn parse_raw_mount(spec: &str) -> Result<RawMount, String> {
     let mut fstype = None;
     let mut data = None;
     let mut flags = 0u64;
-    for (key, value) in spec_pairs("--raw-mount", spec)? {
+    for (key, value) in spec_pairs("--raw-mount", spec, &[])? {
         match key {
             "target" => target = Some(PathBuf::from(value)),
             "source" => source = Some(PathBuf::from(value)),
@@ -302,7 +301,7 @@ pub(super) fn parse_identity_map(flag: &str, spec: &str) -> Result<IdentityMap, 
     }
     let mut uid = Vec::new();
     let mut gid = Vec::new();
-    for (key, value) in spec_pairs(flag, spec)? {
+    for (key, value) in spec_pairs(flag, spec, &[])? {
         let target = match key {
             "uid" => &mut uid,
             "gid" => &mut gid,
@@ -505,7 +504,8 @@ pub(super) fn parse_repository(spec: &str) -> Result<Repository, String> {
     let mut name = None;
     let mut trust_unsigned = false;
     let mut allow_stale = false;
-    for (key, value) in spec_pairs("--debian-repository", spec)? {
+    let bare = ["trust-unsigned", "allow-stale-release"];
+    for (key, value) in spec_pairs("--debian-repository", spec, &bare)? {
         match key {
             "suite" => suite = Some(value.to_string()),
             "mirror" => mirrors.primary("--debian-repository", value)?,
@@ -516,8 +516,8 @@ pub(super) fn parse_repository(spec: &str) -> Result<Repository, String> {
             "components" => extend_comma(&mut components, value),
             "keyring" => keyring = Some(PathBuf::from(value)),
             "name" => name = Some(value.to_string()),
-            "trust-unsigned" => trust_unsigned = bare_field("--debian-repository", key, value)?,
-            "allow-stale-release" => allow_stale = bare_field("--debian-repository", key, value)?,
+            "trust-unsigned" => trust_unsigned = true,
+            "allow-stale-release" => allow_stale = true,
             other => {
                 return Err(format!(
                     "--debian-repository: unknown field {other:?}; expected suite, mirror, \
@@ -624,7 +624,7 @@ pub(super) fn parse_alpine_repository(spec: &str) -> Result<AlpineRepositorySpec
     let mut mirrors = MirrorSpec::default();
     let mut components: Vec<String> = Vec::new();
     let mut keys = None;
-    for (key, value) in spec_pairs("--alpine-repository", spec)? {
+    for (key, value) in spec_pairs("--alpine-repository", spec, &[])? {
         match key {
             "release" => release = Some(value.to_string()),
             "mirror" => mirrors.primary("--alpine-repository", value)?,
@@ -915,10 +915,13 @@ mod tests {
     fn a_field_that_takes_no_value_refuses_one() {
         // `trust-unsigned=false` reads as the field being present, so a value
         // meaning the opposite turned archive signature verification off. A
-        // field with no off state cannot honour one, so it is a usage error.
+        // field with no off state cannot honour one, so it is a usage error,
+        // and so is an empty value, which a variable that is not set makes.
         for spec in [
             "suite=trixie mirror=file:///srv/pool trust-unsigned=false",
             "suite=trixie mirror=file:///srv/pool allow-stale-release=no",
+            "suite=trixie mirror=file:///srv/pool trust-unsigned=",
+            "suite=trixie mirror=file:///srv/pool allow-stale-release=",
         ] {
             let error = parse_repository(spec).expect_err("a value on a bare field is refused");
             assert!(error.contains("takes no value"), "{error}");
