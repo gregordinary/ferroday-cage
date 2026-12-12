@@ -144,11 +144,13 @@ consumer upgrading can skip it.
   The host's own root also hides the host's `/proc`, `/dev` or `/tmp` wherever
   the managed profile mounts none of its own there, and `reveal` takes such a
   hide back.
-- `fcage --restricted-profile` keeps the sandbox tied to `fcage` whatever the
-  profile states, unless the command line turns the tie off. A restricted
-  profile's `stop-with-caller = false` let the command it confines outlive
-  `fcage`, so a `timeout 60 fcage --restricted-profile ...` or a `^C` bounded
-  nothing.
+- **Breaking.** `RestrictedProfile` refuses `stop-with-caller`, either way: how
+  long the sandbox outlives its caller is the caller's to decide. A restricted
+  profile's `stop-with-caller = false` untied a started sandbox, which ran on
+  once the consumer dropped its handle with nothing left to stop it, and let
+  the command `fcage --restricted-profile` confines outlive `fcage`, so a
+  `timeout 60 fcage --restricted-profile ...` or a `^C` bounded nothing. The
+  sandbox stays tied to `fcage` unless the command line turns the tie off.
 - `RestrictedProfile` refuses `required = false` in `[cgroup]`, which waived
   the consumer's own cgroup limits as well as the profile's wherever no parent
   was named, and a `cpu-weight` above the kernel's default of 100, which took

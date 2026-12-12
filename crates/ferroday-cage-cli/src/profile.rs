@@ -60,9 +60,6 @@ pub(crate) struct Profile {
     /// What it was written in, which decides what a diagnostic calls that
     /// table.
     pub(crate) format: ProfileFormat,
-    /// Whether the sandbox stops with `fcage`, where the profile states it and
-    /// `fcage` takes that from it, which [`admit`] decides.
-    pub(crate) tie: Option<bool>,
 }
 
 /// The text format a profile is written in.
@@ -151,16 +148,15 @@ fn read_profile(path: &Path, text: &str, restricted: bool) -> Result<Profile, St
 ///
 /// A trusted profile (`--profile`) is code-equivalent configuration, and every
 /// setting it states is taken. A restricted one (`--restricted-profile`) is
-/// held to three rules, all of them here:
+/// held to two rules, both of them here:
 ///
 /// - it is read under the library's [`RestrictedProfile`] policy, which refuses
 ///   the operations that map host resources into the sandbox or share a host
-///   namespace;
+///   namespace, and whether the sandbox stops with its caller, which is
+///   `fcage`'s to decide: a `timeout 60 fcage --restricted-profile` bounds the
+///   command it confines;
 /// - its network stack's settings are refused, since a stack's settings reach
-///   the host's loopback and its listeners;
-/// - whether the sandbox stops with `fcage` is not taken from it: how long the
-///   command it confines may outlive `fcage` is the caller's to decide, and a
-///   `timeout 60 fcage --restricted-profile` would otherwise bound nothing.
+///   the host's loopback and its listeners.
 fn admit(
     mut table: toml::Table,
     restricted: bool,
@@ -186,16 +182,10 @@ fn admit(
     } else {
         table.try_into().map_err(|err| profile_diagnostic(&err))?
     };
-    let tie = if restricted {
-        None
-    } else {
-        builder.get_stop_with_caller()
-    };
     Ok(Profile {
         builder,
         stack,
         format,
-        tie,
     })
 }
 

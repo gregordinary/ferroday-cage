@@ -76,6 +76,14 @@ use crate::error::ConfigError;
 ///   the parent the consumer names, so one above the kernel's default takes
 ///   their processor time.
 ///
+/// How long the sandbox runs past its caller, which is the caller's to decide:
+///
+/// - the tie to the caller's lifetime (`stop-with-caller`), either way. A
+///   profile that unties a [started](super::Cage::start) sandbox from its
+///   caller leaves it running once the consumer drops the handle, with nothing
+///   left to stop it, and one that ties a spawned command decides for the
+///   consumer how long it may run.
+///
 /// The hardening that a consumer's own trusted calls add to rather than
 /// replace, since the profile's part would then widen the consumer's
 /// confinement:
@@ -93,11 +101,11 @@ use crate::error::ConfigError;
 /// sandbox: the rootfs (never the host root, which [`CageBuilder::build`]
 /// rejects for every profile), an empty root, a hidden path or one made
 /// read-only, the command, its arguments, environment, and working directory,
-/// path lookup, the hostname, the stream dispositions, the tie to the caller's
-/// lifetime, the resource limits and the cgroup limits that only narrow, the identity map, the
-/// run-as and presented identities, the base environment, and the managed
-/// `resolv.conf` turned off. So is the hardening that only removes: a seccomp policy, a
-/// full capability drop (`drop-caps`), the Landlock scopes, and the unix-socket
+/// path lookup, the hostname, the stream dispositions, the resource limits and
+/// the cgroup limits that only narrow, the identity map, the run-as and
+/// presented identities, the base environment, and the managed `resolv.conf`
+/// turned off. So is the hardening that only removes: a seccomp policy, a full
+/// capability drop (`drop-caps`), the Landlock scopes, and the unix-socket
 /// restriction turned on, each of which a consumer's own call replaces.
 ///
 /// # What the restricted policy does not constrain
@@ -252,7 +260,8 @@ impl CageBuilder {
             // Opting out of the base environment removes variables, which
             // reaches no host resource the profile could not already reach.
             base_env: _,
-            stop_with_caller: _,
+            // Examined below: how long the sandbox outlives its caller.
+            stop_with_caller,
             path_lookup: _,
             identity_map: _,
             run_as: _,
@@ -380,6 +389,14 @@ impl CageBuilder {
         {
             return Err(ConfigError::ProfileOperationForbidden {
                 operation: "a processor weight above the default (cpu-weight above 100)",
+            });
+        }
+        // Untied, a started sandbox runs on once the consumer drops its handle,
+        // with nothing left to stop it; tied, a spawned command is held to a
+        // lifetime the consumer did not choose. Either is the caller's to say.
+        if stop_with_caller.is_some() {
+            return Err(ConfigError::ProfileOperationForbidden {
+                operation: "the tie to the caller's lifetime (stop-with-caller)",
             });
         }
         // The hardening request holds two parts a consumer's own calls add to
@@ -550,6 +567,14 @@ mod tests {
             "[cgroup]\ncpu-weight = 101\n",
             "a processor weight above the default (cpu-weight above 100)",
         ),
+        (
+            "stop-with-caller = false\n",
+            "the tie to the caller's lifetime (stop-with-caller)",
+        ),
+        (
+            "stop-with-caller = true\n",
+            "the tie to the caller's lifetime (stop-with-caller)",
+        ),
         #[cfg(feature = "hardening")]
         (
             "[[hardening.landlock-fs]]\npath = \"/\"\naccess = \"rwx\"\n",
@@ -611,7 +636,6 @@ mount-dev = true
 mount-tmp = true
 resolv-conf = false
 base-env = false
-stop-with-caller = true
 path-lookup = true
 present-as = "1000:1000"
 run-as = { uid = 1000, gid = 1000, groups = [10, 20] }

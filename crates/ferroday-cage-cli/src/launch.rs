@@ -45,10 +45,8 @@ use start::{Launcher, judge_streams, run_on_a_terminal, run_plainly, start};
 /// answers. Seeding the option with it would make every run state the tie, and
 /// a profile's `stop-with-caller = false` would be overridden by a value its
 /// author never wrote, leaving a documented profile key unreachable through
-/// `fcage`.
-///
-/// A restricted profile is not among what answers: the tie it states is not
-/// taken ([`Profile::tie`]), and the caller passes `None` for it.
+/// `fcage`. A restricted profile states none, since the library's restricted
+/// policy refuses the key.
 fn stop_with_caller(flag: Option<bool>, profile: Option<bool>) -> bool {
     flag.or(profile).unwrap_or(true)
 }
@@ -242,16 +240,15 @@ impl Launch<CageBuilder> {
             mut builder,
             stack: profile_stack,
             format: profile_format,
-            tie: stated,
         } = match &options.profile {
             Some(path) => load_profile(path, options.profile_restricted).map_err(fail)?,
             None => Profile {
                 builder: Cage::builder(),
                 stack: None,
                 format: ProfileFormat::Toml,
-                tie: None,
             },
         };
+        let stated = builder.get_stop_with_caller();
 
         // The stack is built before the sandbox is, so a configuration it
         // refuses -- a prefix outside its range, an MTU below the floor IPv6
@@ -359,7 +356,7 @@ impl Launch<CageBuilder> {
             builder = builder.overlay(overlay);
         }
         // What the flags say of the process, which a restriction takes too,
-        // over the tie the profile states where `fcage` takes it.
+        // over the tie the profile states.
         builder = apply_process(
             builder,
             options.process,
@@ -683,28 +680,34 @@ mod tests {
     fn a_restricted_profile_cannot_untie_the_sandbox_from_fcage() {
         // How long the command a restricted profile confines may outlive fcage
         // is the caller's to decide: `timeout 60 fcage --restricted-profile`
-        // must bound the command, whatever the profile states.
+        // must bound the command, so the library's restricted policy refuses a
+        // profile that states the tie, and the caller states it instead.
         let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-restricted-tie");
-        let profile = dir.join("untied.toml");
+        let untied = dir.join("untied.toml");
         std::fs::write(
-            &profile,
+            &untied,
             "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\nstop-with-caller = false\n",
         )
         .expect("the profile is written");
-        let profile = profile.to_str().expect("a UTF-8 scratch path");
+        let untied = untied.to_str().expect("a UTF-8 scratch path");
+        assert!(Launch::prepare(*run_options(&["--restricted-profile", untied])).is_err());
+        let silent = dir.join("silent.toml");
+        std::fs::write(&silent, "rootfs = \"/tmp\"\ncommand = \"/bin/true\"\n")
+            .expect("the profile is written");
+        let silent = silent.to_str().expect("a UTF-8 scratch path");
         let tie = |args: &[&str]| {
             Launch::prepare(*run_options(args))
                 .unwrap_or_else(|_| panic!("{args:?} composes"))
                 .builder
                 .get_stop_with_caller()
         };
-        assert_eq!(tie(&["--restricted-profile", profile]), Some(true));
+        assert_eq!(tie(&["--restricted-profile", silent]), Some(true));
         // The caller can untie it, and a trusted profile can.
         assert_eq!(
-            tie(&["--restricted-profile", profile, "--no-stop-with-caller"]),
+            tie(&["--restricted-profile", silent, "--no-stop-with-caller"]),
             Some(false)
         );
-        assert_eq!(tie(&["--profile", profile]), Some(false));
+        assert_eq!(tie(&["--profile", untied]), Some(false));
     }
 
     #[test]

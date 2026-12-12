@@ -503,10 +503,12 @@ The restricted policy refuses what would let a profile reach past the sandbox,
 or past what the consumer configures after loading: the operations that map
 host resources into the sandbox, write to the host outside it, or share a host
 namespace, and the parts of `[hardening]` a consumer's own calls add to rather
-than replace. [`RestrictedProfile`] lists each, with the key that spells it and
-the reason it is refused. Turning a managed mount off is among them: on the
-host's own root, which a consumer can choose after loading, the managed
-`/proc`, `/dev` and `/tmp` are what keep the host's out of view. Everything
+than replace. It refuses `stop-with-caller` as well, since how long the sandbox
+outlives its caller is the caller's to decide. [`RestrictedProfile`] lists each,
+with the key that spells it and the reason it is refused. Turning a managed
+mount off is among them: on the host's own root, which a consumer can choose
+after loading, the managed `/proc`, `/dev` and `/tmp` are what keep the host's
+out of view. Everything
 else is admitted, so a restricted profile still names its root filesystem,
 command, environment, hidden paths, limits, identity, and the hardening that
 only removes.
@@ -549,9 +551,10 @@ it:
   outlived the process is never what a shell or a supervisor meant, and the tie
   is on unless something says otherwise. A profile stating the key is that
   something, so `stop-with-caller = false` holds — the flag still overrides
-  either way. A profile loaded with `--restricted-profile` is not: how long the
-  command it confines may outlive `fcage` is the caller's to decide, so the tie
-  is on unless the command line turns it off.
+  either way. A profile loaded with `--restricted-profile` cannot state the
+  key, which the restricted policy refuses. How long the command it confines
+  outlives `fcage` is the caller's to decide, so the tie is on unless the
+  command line turns it off.
 - Hardening flags compose with a profile's `[hardening]` table. `--landlock-ro`,
   `--landlock-rw`, `--landlock-unix`, `--landlock-bind`, and `--landlock-connect`
   add grants to it. `--landlock-scope`, `--landlock-resolve-unix` and
