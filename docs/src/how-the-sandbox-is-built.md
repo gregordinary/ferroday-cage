@@ -389,6 +389,13 @@ command's to change](hardening.md#what-this-boundary-does-not-cover). Nor does o
 in a read-only bind or the host's own root, whose names the command cannot change,
 or in a filesystem of the sandbox's own, which nothing outside reads.
 
+Which tree a mount is in is read from the paths the profile names and, where one
+crosses a symbolic link the root holds, from the root's own tree: `/lib/app/key`
+in a root whose `lib` leads to `usr/lib` is inside a directory bound at
+`/usr/lib/app`. The root is read as it stands when the sandbox is built. A path
+through a link that cannot be followed there is taken to lie in a writable tree
+wherever the profile brings one.
+
 The filter refuses every way out of the mount namespace:
 
 | Call | Runs | Answer otherwise |

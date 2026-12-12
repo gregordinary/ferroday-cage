@@ -126,8 +126,7 @@ pub(crate) fn open_dir<C: AsRef<[u8]>>(
 /// How many symbolic links a walk that resolves links itself follows before it
 /// gives a path up: the kernel's own bound, so the walk ends exactly where the
 /// resolution it stands in for would.
-#[cfg(feature = "tarball")]
-pub(super) const MAX_FOLLOWS: u32 = 40;
+pub(crate) const MAX_FOLLOWS: u32 = 40;
 
 /// The names from `root` down to the directory `components` reaches there, with
 /// no link among them.

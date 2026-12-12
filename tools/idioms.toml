@@ -138,6 +138,14 @@ A symbolic link's target, which `copy_up`, through an overlay's merged view, and
 has no business holding them and a link's target routinely does."""
 
 [[idiom.site]]
+path = "crates/ferroday-cage/src/spec/landing.rs"
+count = 1
+why = """\
+A mount target and each link's target on the way to it, which the build walks \
+through the root's tree the way the kernel resolves them at launch: `..` climbs \
+and a leading `/` restarts at the root, where `tree_components` refuses both."""
+
+[[idiom.site]]
 path = "crates/ferroday-cage/src/provision/changes/apply.rs"
 count = 1
 why = """A symbolic link's target, which an apply judges by where it leads: each `..` \

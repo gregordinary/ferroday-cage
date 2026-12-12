@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use rustix::fs::{Mode, OFlags, RawMode};
 use rustix::mount::{MountAttrFlags, MountFlags};
 
+use super::landing::Landings;
 use super::mount::{Bind, Hide, Mount, OverlayMount, RawMount, ReadOnly, Symlink};
 use super::overlay::{ResolvedOverlay, resolve_overlay};
 use super::target::{covers, join_target, rel_cstring, sandbox_path_components, sandbox_target};
@@ -645,14 +646,23 @@ pub(super) fn require_found_hides(ops: &mut [MountOp]) {
 ///   as it shows the command another. Not one in the root itself, whose contents
 ///   are the command's to change.
 ///
-/// Read from the paths as the profile names them, so a path through a link of
-/// the caller's, which leads where this does not follow, is taken to lie in a
-/// tree the command can write wherever the profile brings one.
+/// A mount beneath an earlier one by the paths the profile names is in that
+/// mount, where the launch resolves it from. Any other is looked up from the
+/// root, through the links the root's own tree holds, so where the profile
+/// brings a tree the command can write, [`Landings`] follows them to the tree
+/// the mount comes to rest in: `/lib/app/key` hidden in a root whose `lib`
+/// leads to `usr/lib` stands in a tree bound at `/usr/lib/app`. A path through
+/// a link the profile makes, or one the root cannot be read far enough to
+/// place, is taken to lie in a tree the command can write wherever the profile
+/// brings one.
 pub(super) fn rests_on_a_name(ops: &[MountOp], root: &RootPlan) -> bool {
     let root_writable = match root {
         RootPlan::Bind(_) | RootPlan::Overlay { .. } => true,
         RootPlan::Empty | RootPlan::HostReadOnly | RootPlan::Host => false,
     };
+    // Read once, and only for a profile that brings a tree the command can
+    // write: it is the root's tree read a name at a time.
+    let landings = std::cell::OnceCell::new();
     ops.iter().enumerate().any(|(at, op)| {
         let (target, hidden) = match &op.action {
             MountAction::ReadOnly { .. } => return true,
@@ -686,7 +696,15 @@ pub(super) fn rests_on_a_name(ops: &[MountOp], root: &RootPlan) -> bool {
         });
         match within {
             Some(cover) => brings_writable(cover.op),
-            None => root_writable && hidden,
+            None => {
+                (root_writable && hidden)
+                    || (earlier.iter().any(brings_writable)
+                        && landings.get_or_init(|| Landings::read(ops, root)).in_tree(
+                            ops,
+                            at,
+                            brings_writable,
+                        ))
+            }
         }
     })
 }

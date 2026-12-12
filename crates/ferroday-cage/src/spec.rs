@@ -7,6 +7,7 @@ pub(crate) mod fuzzing;
 #[cfg(feature = "hardening")]
 mod hardening;
 mod host_root;
+mod landing;
 mod lowering;
 mod mount;
 mod nested;

@@ -804,6 +804,53 @@ fn a_mount_through_a_link_rests_on_a_name_wherever_a_tree_is_writable() {
 }
 
 #[test]
+fn a_mount_named_through_a_link_of_the_root_rests_where_the_link_leads() {
+    // A root whose `lib` leads to `usr/lib`, as a merged-usr root's does.
+    let root = Scratch::new("mount-filter-root-link");
+    std::fs::create_dir_all(root.join("usr/lib/app")).unwrap();
+    std::os::unix::fs::symlink("usr/lib", root.join("lib")).unwrap();
+    let upper = Scratch::new("mount-filter-root-link-upper");
+    let tree = mounted_tree("mount-filter-root-link-bound");
+    let file = tree.join("f");
+    for rooted in [
+        Cage::builder().rootfs(&*root),
+        Cage::builder().overlay_rootfs(&*root, &*upper),
+    ] {
+        // A target named through the link stands in the tree bound where the
+        // link leads, and one named plainly in a tree bound through the link.
+        let bound = || rooted.clone().bind(&*tree, "/usr/lib/app");
+        assert!(!mount_filter(bound()));
+        assert!(mount_filter(bound().bind_ro(&file, "/lib/app/f")));
+        let through = || rooted.clone().bind(&*tree, "/lib/app");
+        assert!(!mount_filter(through()));
+        assert!(mount_filter(through().bind_ro(&file, "/usr/lib/app/f")));
+        // The latest mount above it is the tree it is in: a filesystem of the
+        // sandbox's own over the bound tree has no name to lose.
+        let over = RawMount::new("/usr/lib/app").fstype("tmpfs");
+        assert!(!mount_filter(
+            bound().raw_mount(over).bind_ro(&file, "/lib/app/f")
+        ));
+        // A tree bound read-only has no name to lose, and a writable one
+        // elsewhere is not the one the target is in.
+        let read_only = || rooted.clone().bind_ro(&*tree, "/usr/lib/app");
+        assert!(!mount_filter(read_only().bind_ro(&file, "/lib/app/f")));
+        let elsewhere = || rooted.clone().bind(&*tree, "/work");
+        assert!(!mount_filter(elsewhere().bind_ro(&file, "/lib/app/f")));
+    }
+    // A link the root cannot be followed through is taken to lead into
+    // whatever tree the profile brings writable.
+    std::os::unix::fs::symlink("loop", root.join("loop")).unwrap();
+    let looped = || Cage::builder().rootfs(&*root).bind(&*tree, "/work");
+    assert!(mount_filter(looped().bind_ro(&file, "/loop/f")));
+    assert!(!mount_filter(
+        Cage::builder()
+            .rootfs(&*root)
+            .bind_ro(&*tree, "/work")
+            .bind_ro(&file, "/loop/f")
+    ));
+}
+
+#[test]
 fn a_mount_rests_on_a_name_in_a_raw_mount_that_stands_elsewhere() {
     let tree = mounted_tree("mount-filter-raw");
     let file = tree.join("f");

@@ -65,6 +65,7 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, Stat};
 use rustix::io::Errno;
 
+use crate::mechanism::bounds::LINK_BUF;
 use crate::path::{self, LeadingSlash};
 
 use super::identity::Ownership;
@@ -596,6 +597,29 @@ impl Rooted {
         match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Ok(Some(stat)),
             Err(Errno::NOENT | Errno::NOTDIR) => Ok(None),
+            Err(errno) => Err(errno.into()),
+        }
+    }
+
+    /// The target of the symbolic link at `relative`, or `None` where no link
+    /// is there: nothing is, or an entry of another kind.
+    ///
+    /// For a caller that follows a tree's links itself, a step at a time, as
+    /// the build does to find where a mount target comes to rest. The target
+    /// is read through [`containment::read_link`], and one too long to read
+    /// whole is `ENAMETOOLONG`.
+    pub(crate) fn link_target(&self, relative: impl AsRef<Path>) -> io::Result<Option<Vec<u8>>> {
+        let (parent, leaf) = match self.parent_of(relative.as_ref(), Parents::Require) {
+            Ok(found) => found,
+            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
+            Err(errno) => return Err(errno.into()),
+        };
+        let mut buffer = [0u8; LINK_BUF];
+        match containment::read_link(parent.as_fd(), &leaf, &mut buffer) {
+            Ok(Some(target)) => Ok(Some(target.to_vec())),
+            Ok(None) => Err(Errno::NAMETOOLONG.into()),
+            // `EINVAL` is an entry that is no link.
+            Err(Errno::INVAL | Errno::NOENT | Errno::NOTDIR) => Ok(None),
             Err(errno) => Err(errno.into()),
         }
     }

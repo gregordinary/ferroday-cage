@@ -698,6 +698,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Read a raw mount's flags as `mount(2)` acts on them | `mechanism::raw_mount_flags` |
 | Is this path at or under a mount target the launch froze, and where beneath it? | `spec::covers`, and `spec::beneath` for the part of the path beneath the target |
 | Which earlier mount op does a path lie in, as the launch resolves it? | `mechanism::latest_cover`, the latest op whose mount covers the path of those a caller admits, before the fork and after |
+| Where does a mount come to rest once the links the root's own tree holds are followed? | `spec::landing::Landings`, for a target no earlier mount covers by name, read through `Rooted::link_target`. It walks a root's layers, takes a name the root does not hold as the launch's to create, and stops reading where an earlier mount stands, none of which `provision::containment::real_path` does |
 | Freeze a sandbox path as a mount target, or name a frozen target as the sandbox path it is | `spec::target::sandbox_target`, and `spec::sandbox_path` back |
 | Is the managed `resolv.conf` wanted, or has a mount of the caller's claimed it, or the file its link leads to? | `CageBuilder::get_resolv_conf`, over `spec::lowering::claims_resolv_conf` and `lowering::claims_target` |
 | Give a sandbox a `resolv.conf` naming chosen nameservers, where it reads one | `CageBuilder::nameservers`, lowered by `Lowering::push_nameservers` |
