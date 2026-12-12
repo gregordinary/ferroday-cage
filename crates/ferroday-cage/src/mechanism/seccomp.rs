@@ -1315,7 +1315,14 @@ const fn process_program_for(family: Family) -> &'static [SockFilter] {
 /// the command names no process outside it, and nothing is installed. A
 /// restriction, and a sandbox under `pid_namespace(false)`, share the PID
 /// namespace of the calling user's other processes, and there the filter
-/// completes what the scope promises.
+/// refuses the calls the scope does not govern.
+///
+/// The kernel also lets a process of the same user write another's
+/// `/proc/<pid>/oom_score_adj`, `oom_adj` and `autogroup` without a ptrace
+/// check, raising its out-of-memory priority and demoting its share of the
+/// processor. Those are file writes, which no filter refuses by path: a
+/// Landlock domain that governs writing files, and grants none beneath
+/// `/proc`, refuses them.
 ///
 /// Each call runs where it names the caller, with an id of 0, and is answered
 /// `EPERM`, what the kernel answers for a process the caller may not change,

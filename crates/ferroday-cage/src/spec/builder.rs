@@ -492,7 +492,10 @@ impl CageBuilder {
     /// allows against any process of the same user and no Landlock scope
     /// governs: lowering the caller's `RLIMIT_CPU` ends it. Under the signal
     /// scope the launch also installs the process filter, which refuses each
-    /// where it names a process other than the command's own. With one, a
+    /// where it names a process other than the command's own. It can write
+    /// their `/proc/<pid>/oom_score_adj`, `oom_adj` and `autogroup` as well,
+    /// which no scope or filter governs, and which a Landlock domain governing
+    /// file writes refuses where it grants no write beneath `/proc`. With one, a
     /// sandbox that keeps the caller's session runs in a process group of its
     /// own, and the caller's processes are out of its sight.
     ///

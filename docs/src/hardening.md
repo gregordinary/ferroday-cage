@@ -175,6 +175,14 @@ filter](how-the-sandbox-is-built.md#the-process-filter), which refuses each of
 those calls where it names a process other than the command's own. Behind a PID
 namespace there is no such process to name, and no filter.
 
+Neither a scope nor the process filter covers the files of `/proc/<pid>` that a
+process of the same user writes without a ptrace check.
+`oom_score_adj` and `oom_adj` make a process the out-of-memory killer's first
+choice, and `autogroup` demotes its share of the processor. A Landlock domain that
+governs writing files refuses those writes wherever it grants no write beneath
+`/proc`, which any filesystem grant brings. A command that shares the host's PID
+space with no filesystem grant, or with a write grant over `/proc`, keeps them.
+
 Scopes need Landlock ABI 6 (Linux 6.12). Where a namespace also bounds its
 reach, a scope is additive, and an older kernel that offers Landlock narrows it
 away best-effort. Where nothing else bounds the reach, the scope is the

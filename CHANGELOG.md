@@ -485,6 +485,16 @@ consumer upgrading can skip it.
   `UNSHARE_EMPTY_MNTNS`, which creates a mount namespace that begins empty and
   which a command under the roster alone could leave its mount namespace with,
   and any bit above the low 32.
+- The restriction chapter, `restrict`'s documentation and the process filter's
+  name a reach the signal scope does not bound: a command that shares the
+  calling user's PID space can write another process's
+  `/proc/<pid>/oom_score_adj`, `oom_adj` and `autogroup`, which the kernel
+  allows without a ptrace check, and so make it the out-of-memory killer's
+  first choice or demote its share of the processor. A Landlock domain that
+  governs writing files refuses those writes where it grants none beneath
+  `/proc`; the domain the scopes alone create does not. The chapter no longer
+  says a restriction on Landlock ABI 6 closes other processes' limits and
+  scheduling without that condition.
 
 ### Added
 

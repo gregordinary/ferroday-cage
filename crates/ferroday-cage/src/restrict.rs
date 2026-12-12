@@ -64,6 +64,14 @@
 //!   own, a thread of its own included; see
 //!   [`LandlockScope::Signal`](crate::LandlockScope::Signal). Without the
 //!   scope the reach stays open.
+//! - **Other processes' out-of-memory priority and autogroup.** The command can
+//!   write the `/proc/<pid>/oom_score_adj`, `oom_adj` and `autogroup` of every
+//!   process the calling user owns, which the kernel allows without a ptrace
+//!   check: a raised `oom_score_adj` makes a process the out-of-memory killer's
+//!   first choice. Neither a scope nor the process filter governs a file write.
+//!   A Landlock domain that governs writing files, which any filesystem grant
+//!   gives, refuses them wherever it grants no write beneath `/proc`; the
+//!   domain the scopes alone create governs no file.
 //! - **The user's keyrings.** The fresh session keyring every launch joins
 //!   ends possession of the caller's session keys, but the user keyring, the
 //!   user session keyring, and the persistent keyring belong to the user rather
@@ -86,7 +94,9 @@
 //!
 //! On a kernel with Landlock ABI 6 (Linux 6.12) or later, a restriction closes
 //! signals, other processes' limits and scheduling, abstract-socket services,
-//! and same-user `/proc` and `ptrace`. Its default
+//! and same-user `/proc` reading and `ptrace`. Other processes' out-of-memory
+//! priority and autogroup it closes only under a filesystem grant that grants
+//! no write beneath `/proc`. Its default
 //! [`landlock_scope`](RestrictionBuilder::landlock_scope) confines signals and
 //! abstract-socket connections to the processes the command started, the
 //! signal scope brings the process filter with it, and the scopes give every

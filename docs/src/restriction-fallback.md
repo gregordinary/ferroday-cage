@@ -125,10 +125,21 @@ isolation, some host-reaching surfaces remain:
   filter](how-the-sandbox-is-built.md#the-process-filter), which refuses each
   where it names a process other than the command's own. It stays open without
   the scope.
+- **Other processes' out-of-memory priority and autogroup.** It can write the
+  `/proc/<pid>/oom_score_adj`, `oom_adj` and `autogroup` of every process that
+  user owns, which the kernel allows without a ptrace check. Raising a
+  process's `oom_score_adj` makes it the out-of-memory killer's first choice,
+  and `autogroup` demotes its share of the processor. No scope and no filter
+  governs a file write. A Landlock domain that governs writing files, which any
+  filesystem grant gives a restriction, refuses them wherever it grants no
+  write beneath `/proc`. The domain the scopes alone create governs no file, so
+  without a filesystem grant they stay open.
 
 On a kernel with Landlock ABI 6 (Linux 6.12) or later, a restriction closes
 signals, other processes' limits and scheduling, abstract sockets, and other
-processes' memory and environment. Its default [`landlock_scope`] confines
+processes' memory and environment. Other processes' out-of-memory priority and
+autogroup it closes only under a filesystem grant that grants no write beneath
+`/proc`. Its default [`landlock_scope`] confines
 signals and abstract-socket connections to the processes the command started,
 and the signal scope brings the process filter with it. The scopes also give
 every restriction a Landlock domain, and any domain refuses ptrace access to the
