@@ -27,6 +27,8 @@ pub(crate) use super::postfork::seccomp::eval;
 pub(crate) use super::postfork::seccomp::install;
 #[cfg(feature = "hardening")]
 pub(crate) use super::postfork::seccomp::{hands_over, install_listening};
+#[cfg(feature = "hardening")]
+pub(crate) use mount::UNSHARE_NO_NAMESPACE;
 pub(crate) use mount::{MOUNT_FILTER, MOUNT_FILTER_REFUSALS, installs_mount_filter};
 #[cfg(feature = "hardening")]
 pub(crate) use prologue::{errno_prologue, x32_deny_prologue};

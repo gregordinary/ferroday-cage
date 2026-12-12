@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::{SeccompArg, SyscallRule};
-use crate::mechanism::seccomp::ENOSYS;
+use crate::mechanism::seccomp::{ENOSYS, UNSHARE_NO_NAMESPACE};
 
 /// The curated denylist: dangerous or rarely-legitimate syscalls, denied with
 /// `EPERM`. Named through the `syscalls` crate so the numbers are correct for
@@ -132,7 +132,8 @@ const TIOCSTI: u64 = 0x5412;
 const TIOCLINUX: u64 = 0x541C;
 
 /// Every rule of the curated roster's: the syscalls it refuses outright, and
-/// the `ioctl` requests and namespace flags it refuses by argument. Its errno
+/// the `ioctl` requests and the flags of `clone` and `unshare` it refuses by
+/// argument. Its errno
 /// answers are [`curated_errnos`].
 pub(super) fn curated_rules() -> impl Iterator<Item = SyscallRule> {
     curated_denylist()
@@ -176,8 +177,9 @@ fn curated_ioctl_rules() -> Vec<SyscallRule> {
         .collect()
 }
 
-/// The curated denylist's namespace entries: `clone` and `unshare` whenever
-/// their flags create a namespace of any kind.
+/// The curated denylist's namespace entries: `clone` whenever its flags create
+/// a namespace of any kind, and `unshare` whenever its flags are not all among
+/// those that create none.
 ///
 /// `setns` is denied outright, and these close the other way in. A command
 /// that creates a user namespace holds every capability inside it, and with a
@@ -185,12 +187,19 @@ fn curated_ioctl_rules() -> Vec<SyscallRule> {
 /// configuration a capability gates. Denied by flag rather than by syscall,
 /// because `clone` is how every process and thread starts.
 ///
-/// One rule per flag, since a masked comparison tests its mask's bits against
-/// a single value, and "any of these bits" is the union of the one-bit tests.
-/// The comparison is on the low 32 bits: every flag here sits in them, and
-/// `clone` reads no more of its flags than that. `CLONE_NEWTIME` is
-/// `unshare`'s alone, because in `clone`'s flags its bit falls in the low
-/// byte, which carries the exit signal.
+/// `unshare` runs only with the flags [`UNSHARE_NO_NAMESPACE`] names, as the
+/// mount filter lets it run only with those it names, since a kernel gives the
+/// call a new way to create a namespace by giving it a new flag, as
+/// `UNSHARE_EMPTY_MNTNS` creates a mount namespace that begins empty. `clone`
+/// is refused by the namespace flags themselves: its 32 flag bits are all
+/// spent, the low byte carrying the exit signal, so a flag added since reaches
+/// `clone3` alone. `CLONE_NEWTIME` is therefore `unshare`'s alone, its bit
+/// falling in `clone`'s low byte.
+///
+/// One rule per refused bit of the low 32, since a masked comparison tests its
+/// mask's bits against a single value, and "any of these bits" is the union of
+/// the one-bit tests. `clone` reads no more of its flags than the low 32 bits,
+/// and `unshare` is refused any bit above them besides.
 ///
 /// `clone3` takes its flags in a structure a filter cannot read, which is why
 /// [`curated_errnos`] answers it `ENOSYS`: the C library then falls back to
@@ -206,19 +215,26 @@ fn curated_namespace_rules() -> Vec<SyscallRule> {
         | UnshareFlags::NEWUSER
         | UnshareFlags::NEWPID
         | UnshareFlags::NEWNET;
-    let each_flag = |syscall: Sysno, flags: UnshareFlags| {
-        flags.iter().map(move |flag| SyscallRule {
-            syscall: syscall.id() as i64,
-            conditions: vec![SeccompArg::masked_eq_dword(
-                0,
-                u64::from(flag.bits()),
-                u64::from(flag.bits()),
-            )],
-        })
+    let one_bit = |syscall: Sysno, bit: u32| SyscallRule {
+        syscall: syscall.id() as i64,
+        conditions: vec![SeccompArg::masked_eq_dword(
+            0,
+            u64::from(bit),
+            u64::from(bit),
+        )],
     };
-    each_flag(Sysno::clone, created)
-        .chain(each_flag(Sysno::unshare, created | UnshareFlags::NEWTIME))
-        .collect()
+    let clone = created
+        .iter()
+        .map(move |flag| one_bit(Sysno::clone, flag.bits()));
+    let unshare = (0..u32::BITS)
+        .map(|shift| 1u32 << shift)
+        .filter(|bit| bit & UNSHARE_NO_NAMESPACE == 0)
+        .map(move |bit| one_bit(Sysno::unshare, bit))
+        .chain(std::iter::once(SyscallRule {
+            syscall: Sysno::unshare.id() as i64,
+            conditions: vec![SeccompArg::ge_qword(0, 1 << 32)],
+        }));
+    clone.chain(unshare).collect()
 }
 
 /// The syscalls the curated policy answers with an errno of their own: `clone3`

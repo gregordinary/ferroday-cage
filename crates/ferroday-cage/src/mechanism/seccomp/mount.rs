@@ -85,15 +85,20 @@ const CLONE_NEWNS: u32 = 0x0002_0000;
 const OTHER_NAMESPACES: u32 =
     0x80 | 0x0200_0000 | 0x0400_0000 | 0x0800_0000 | 0x1000_0000 | 0x2000_0000 | 0x4000_0000;
 
-/// The flags `unshare` runs with: [`OTHER_NAMESPACES`], and what it unshares
-/// that is no namespace, `CLONE_VM`, `CLONE_FS`, `CLONE_FILES`,
-/// `CLONE_SIGHAND`, `CLONE_THREAD` and `CLONE_SYSVSEM`.
+/// What `unshare` unshares that is no namespace: `CLONE_VM`, `CLONE_FS`,
+/// `CLONE_FILES`, `CLONE_SIGHAND`, `CLONE_THREAD` and `CLONE_SYSVSEM`.
+///
+/// The flags the curated seccomp roster lets `unshare` run with, as
+/// [`UNSHARE_PERMITTED`] is the mount filter's, and for the same reason.
+pub(crate) const UNSHARE_NO_NAMESPACE: u32 = 0x100 | 0x200 | 0x400 | 0x800 | 0x1_0000 | 0x4_0000;
+
+/// The flags `unshare` runs with: [`OTHER_NAMESPACES`] and
+/// [`UNSHARE_NO_NAMESPACE`].
 ///
 /// These rather than the ones it is refused with, since a kernel gives the call
 /// a new way to create a mount namespace by giving it a new flag, as it did with
 /// `UNSHARE_EMPTY_MNTNS`.
-const UNSHARE_PERMITTED: u32 =
-    OTHER_NAMESPACES | 0x100 | 0x200 | 0x400 | 0x800 | 0x1_0000 | 0x4_0000;
+const UNSHARE_PERMITTED: u32 = OTHER_NAMESPACES | UNSHARE_NO_NAMESPACE;
 
 /// One conditional jump standing at `at`: to `holds` when the test holds, and to
 /// `fails` when it does not, each the position of an instruction further on.

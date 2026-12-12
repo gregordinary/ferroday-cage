@@ -419,7 +419,8 @@ Landlock closes part of the same way. A process under any of its filesystem righ
 changes no mount of its namespace. It can still create a namespace that begins
 with none, on a kernel that has the calls, so the filter is installed beside
 Landlock as without it. The curated seccomp roster refuses the same calls and
-more, and a command under it sees the roster's answers.
+more, `unshare` with any flag that creates a namespace among them. A command
+under it sees the roster's answers.
 
 The filter reads the low 32 bits of `clone`'s flags and `setns`'s type, which is all
 the kernel reads, and refuses `unshare` any bit above them. It checks every entry

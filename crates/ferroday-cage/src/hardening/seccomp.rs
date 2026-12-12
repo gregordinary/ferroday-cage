@@ -522,11 +522,12 @@ impl SeccompRules {
     /// log, and similar administrative surfaces. Some entries are conditioned on an argument
     /// rather than naming a whole syscall. `ioctl` is denied for the `TIOCSTI`
     /// and `TIOCLINUX` requests, which write to a terminal's input queue, and
-    /// allowed for everything else. `unshare` and `clone` are denied whenever
-    /// their flags create a namespace, and allowed otherwise, so processes and
-    /// threads start as usual. `clone3` takes its flags in memory a filter
-    /// cannot read, so it is answered `ENOSYS`, and the C library falls back to
-    /// `clone`.
+    /// allowed for everything else. `clone` is denied whenever its flags
+    /// create a namespace, and `unshare` unless every flag it is given is one
+    /// that creates none, so a flag a newer kernel adds to create a namespace,
+    /// such as `UNSHARE_EMPTY_MNTNS`, is refused too. Processes and threads
+    /// start as usual. `clone3` takes its flags in memory a filter cannot read,
+    /// so it is answered `ENOSYS`, and the C library falls back to `clone`.
     ///
     /// Denying namespace creation means a command that builds a sandbox of its
     /// own, such as a browser or a container runtime, does not run under this

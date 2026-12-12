@@ -264,9 +264,11 @@ rarely-legitimate syscalls, answering each with `EPERM` and allowing the rest.
 It covers mounting, creating or entering a namespace, kernel modules, the
 keyring, tracing, time-setting, reading the kernel's log, and similar. Some entries name an argument
 rather than a whole syscall. `ioctl` is denied for the `TIOCSTI` and
-`TIOCLINUX` requests, which write to a terminal's input queue. `clone` and
-`unshare` are denied when their flags create a namespace, so processes and
-threads still start. `clone3` is answered `ENOSYS`, for the reason [Argument
+`TIOCLINUX` requests, which write to a terminal's input queue. `clone` is
+denied when its flags create a namespace, and `unshare` unless every flag it is
+given creates none, so a flag a newer kernel adds for a namespace, such as
+`UNSHARE_EMPTY_MNTNS`, is denied as well. Processes and threads still start.
+`clone3` is answered `ENOSYS`, for the reason [Argument
 conditions](#argument-conditions) gives. A command that builds a sandbox of its
 own, such as a browser, needs a policy of its own. The roster grows as new
 syscalls warrant denial. It is a convenience posture, not a boundary claim.

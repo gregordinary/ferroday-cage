@@ -629,10 +629,20 @@ mod tests {
         }
         let new_time = host_call(libc::SYS_unshare, &[libc::CLONE_NEWTIME as u64]);
         assert_eq!(eval::run(&program, &new_time), eperm);
-        // Bits above the low 32 hide nothing: `clone` never reads them, and
-        // `unshare` refuses them itself.
-        let high = host_call(libc::SYS_unshare, &[1 << 32 | libc::CLONE_NEWUSER as u64]);
-        assert_eq!(eval::run(&program, &high), eperm);
+        // `unshare` runs only with the flags that create no namespace, so a
+        // flag a kernel adds for one is refused: `UNSHARE_EMPTY_MNTNS`, and any
+        // bit above the low 32, which `clone` never reads.
+        const UNSHARE_EMPTY_MNTNS: u64 = 0x0010_0000;
+        for flags in [
+            UNSHARE_EMPTY_MNTNS,
+            UNSHARE_EMPTY_MNTNS | libc::CLONE_FILES as u64,
+            1 << 32,
+            1 << 63,
+            1 << 32 | libc::CLONE_NEWUSER as u64,
+        ] {
+            let unshare = host_call(libc::SYS_unshare, &[flags]);
+            assert_eq!(eval::run(&program, &unshare), eperm, "unshare {flags:#x}");
+        }
 
         // A process or a thread starts as usual. glibc's thread flags, its
         // fork's, and a vfork-style spawn are all flags without a namespace.
@@ -654,8 +664,19 @@ mod tests {
         // Unsharing what is not a namespace stays allowed. The exit signal's
         // byte is `clone`'s, so a signal number sharing `CLONE_NEWTIME`'s bit
         // is not mistaken for it.
-        let files = host_call(libc::SYS_unshare, &[libc::CLONE_FILES as u64]);
-        assert_eq!(eval::run(&program, &files), allow);
+        for flags in [
+            0,
+            libc::CLONE_FILES as u64,
+            (libc::CLONE_FS
+                | libc::CLONE_FILES
+                | libc::CLONE_SYSVSEM
+                | libc::CLONE_VM
+                | libc::CLONE_SIGHAND
+                | libc::CLONE_THREAD) as u64,
+        ] {
+            let unshare = host_call(libc::SYS_unshare, &[flags]);
+            assert_eq!(eval::run(&program, &unshare), allow, "unshare {flags:#x}");
+        }
         let signal = host_call(libc::SYS_clone, &[libc::CLONE_NEWTIME as u64 | sigchld]);
         assert_eq!(eval::run(&program, &signal), allow);
 

@@ -479,6 +479,12 @@ consumer upgrading can skip it.
   services, under any rules and under NAT64's prefix. The one serves the
   credentials of an instance's role, and the other the VM agent's goal state
   and certificates; both were carried to the host's own instance.
+- The curated seccomp roster lets `unshare` run only with the flags that create
+  no namespace, as the mount filter does, where it refused a list of namespace
+  flags. A flag a kernel adds to create a namespace is refused with the rest:
+  `UNSHARE_EMPTY_MNTNS`, which creates a mount namespace that begins empty and
+  which a command under the roster alone could leave its mount namespace with,
+  and any bit above the low 32.
 
 ### Added
 

@@ -81,7 +81,7 @@ type Route = fn() -> Result<(), i32>;
 
 /// Every route. A kernel without the calls of one answers it with an errno of
 /// its own where the filter does not.
-const ROUTES: [(&str, Route); 17] = [
+const ROUTES: [(&str, Route); 18] = [
     ("pivot", || {
         mount_tmpfs()?;
         pivot()
@@ -113,6 +113,9 @@ const ROUTES: [(&str, Route); 17] = [
         unshare(NEW_USER)?;
         unshare(UNSHARE_EMPTY_MNTNS)
     }),
+    // The command is root in a user namespace of its own already, which
+    // creating a mount namespace needs and nothing more.
+    ("empty", || unshare(UNSHARE_EMPTY_MNTNS)),
     ("clone3-empty", || {
         unshare(NEW_USER)?;
         child_of_clone3(CLONE_EMPTY_MNTNS)
@@ -565,6 +568,28 @@ fn a_sandbox_whose_mounts_rest_on_no_name_carries_no_filter() {
         let report = run_probe(&cage);
         assert_eq!(report[route], Ok(()), "{route}: {report:?}");
     }
+}
+
+#[test]
+#[cfg(feature = "hardening")]
+fn the_curated_seccomp_roster_refuses_a_mount_namespace_that_begins_empty() {
+    use ferroday_cage::{SeccompPolicy, SeccompRules};
+
+    if !host_runs_the_filter() {
+        return;
+    }
+    // The roster refuses `unshare` every flag that creates a namespace,
+    // `UNSHARE_EMPTY_MNTNS` among them, with no mount filter beside it.
+    let tree = tree("mount-filter-curated");
+    let cage = probing_bound(&tree)
+        .env(PROBE, "empty")
+        .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+        .build()
+        .expect("a valid sandbox configuration");
+    assert_eq!(cage.resolved_inputs().mount_filter, None);
+    let report = run_probe(&cage);
+    assert_eq!(report["empty"], Err(libc::EPERM), "{report:?}");
+    assert!(untouched(&tree));
 }
 
 #[test]
