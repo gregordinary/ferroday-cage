@@ -294,6 +294,31 @@ setup step that fails before the terminal exists is reported there rather than
 from `proceed`. Nothing writes to the terminal while the launch is held, so the
 caller attaches its stack and proceeds with the primary already in hand.
 
+## A further command
+
+[`Running::exec_terminal`] runs a [further
+command](process-model.md#further-commands) in a running sandbox, on a terminal
+of the command's own. It is `Running::exec` with the terminal a first command
+gets. The command allocates it from the sandbox's `/dev/ptmx`, so its replica
+is a node the command can name. It is the controlling terminal of a session
+the command leads. The `Exec` names no stream of its own, since all three are
+the terminal.
+
+```rust,no_run
+# use ferroday_cage::{Cage, Exec, Terminal};
+# fn main() -> Result<(), Box<dyn std::error::Error>> {
+let sandbox = Cage::builder().host_rootfs().build()?.start()?;
+let (mut shell, mut pty) = sandbox.exec_terminal(&Exec::new("/bin/sh"), &Terminal::new())?;
+// ... relay `pty`, as for a first command ...
+# let _ = (&mut pty, shell.wait()?);
+# Ok(())
+# }
+```
+
+The handle is the further command's, and the `Pty` is the caller's end, as a
+terminal launch returns them. Everything this chapter says of a `Pty` holds
+for it, the relay included.
+
 ## The restriction fallback
 
 `Restriction::spawn_terminal` gives the [restriction
@@ -544,6 +569,101 @@ echoes text the program set. Modern emulators disable that report by default for
 this reason. The relay filters nothing, as `ssh` filters nothing, so a caller
 that runs an untrusted command keeps such reports off.
 
+### A command another process holds
+
+The process with the caller's terminal is not always the one that runs the
+command. One process can hold a sandbox and run commands in it for others. It
+passes each terminal's primary across a unix socket to the process whose own
+terminal the session is relayed to.
+
+The receiving process makes a `Pty` of the descriptor with `Pty::try_from`.
+The conversion asks the descriptor for the number of its replica, which only a
+pseudoterminal's primary answers. A replica, a pipe and the caller's own
+terminal are refused with `Error::Terminal`.
+
+[`Relay::run_remote`] then relays that `Pty`. The loop is `run`'s own. Raw
+mode and its restoration, the window size, and a stop and a continue belong to
+the relaying process. Its terminal is therefore restored whatever becomes of
+the process that holds the command.
+
+`run` asks its `Running` two things: whether the command has ended, and where
+a signal that asks it to end goes. `run_remote` asks a [`Remote`] instead,
+which the caller implements over its connection to the holder:
+
+- `as_fd` names the descriptor the holder reports on. The relay polls it
+  beside the terminal and reads nothing from it.
+- `ready` reads what the holder sent, without waiting, and breaks once the
+  command has ended or the holder has gone.
+- `interrupt` passes on a `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` sent to
+  the relaying process.
+
+```rust,no_run
+use std::ops::ControlFlow;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::net::UnixStream;
+
+use ferroday_cage::Pty;
+use ferroday_cage::relay::{Relay, RelayError, Remote, Signals};
+
+/// The connection to the process that runs the command.
+struct Holder {
+    connection: UnixStream,
+    ended: bool,
+}
+
+impl AsFd for Holder {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.connection.as_fd()
+    }
+}
+
+impl Remote for Holder {
+    fn ready(&mut self) -> ControlFlow<()> {
+        // Read the connection without waiting, in the protocol the two
+        // processes speak, and note the message that reports the command's end.
+        # self.ended = true;
+        match self.ended {
+            true => ControlFlow::Break(()),
+            false => ControlFlow::Continue(()),
+        }
+    }
+
+    fn interrupt(&mut self, signal: i32) {
+        // Ask the holder to deliver the signal to the command.
+        # let _ = signal;
+    }
+}
+
+/// Relays the terminal whose `primary` arrived over `connection`.
+fn relay(connection: UnixStream, primary: OwnedFd) -> Result<(), RelayError> {
+    // First, before anything that starts a thread.
+    let signals = Signals::install()?;
+    let pty = Pty::try_from(primary)?;
+    let mut holder = Holder { connection, ended: false };
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    Relay::new(stdin.as_fd(), stdout.as_fd())
+        .raw(true)
+        .run_remote(&mut holder, &pty, &signals)
+}
+# fn main() {
+#     let _ = relay;
+# }
+```
+
+The relay calls `ready` once before it first waits, and then each time the
+descriptor has input, a hangup or an error. The caller has often read from the
+connection already, to receive the terminal, and the command's end can arrive
+in the same read. A descriptor that has been read is not ready again, so the
+first call is what finds an end that came early.
+
+`run_remote` returns once `ready` breaks, having delivered what the terminal
+held at that moment. It also returns at end-of-file on the primary, which says
+only that no replica is open. It reports failures of its own and no outcome.
+Whether the command has ended, and how, is the `Remote`'s to say. The deadline
+is the holder's to keep, so the relay consults no `Escalation`. It counts no
+interrupt either: whether a second one kills the command is the holder's rule.
+
 ### The worked consumer
 
 `fcage --terminal` is this, configured: it reads whether its standard input is a
@@ -552,4 +672,11 @@ the relay descriptors 0 and 1. Everything else it does with a session is a
 library call. [`crates/ferroday-cage-cli/src/terminal.rs`][fcage-relay] is the
 whole of what is left.
 
+`fcage --exec --terminal` is the consumer of `run_remote`. Its `Remote` is its
+connection to the session. `ready` reads the session's messages, and
+`interrupt` sends a `signal` request.
+
 [fcage-relay]: https://github.com/gregordinary/ferroday-cage/blob/main/crates/ferroday-cage-cli/src/terminal.rs
+[`Running::exec_terminal`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.exec_terminal
+[`Relay::run_remote`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/relay/struct.Relay.html#method.run_remote
+[`Remote`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/relay/trait.Remote.html

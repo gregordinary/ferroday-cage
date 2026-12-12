@@ -208,6 +208,9 @@ let status = sandbox
 # }
 ```
 
+[`Running::exec_terminal`] runs a further command on [a terminal of its
+own](terminal.md#a-further-command).
+
 ### A sandbox with no command of its own
 
 [`Cage::start`] starts a sandbox and returns its handle without running a
@@ -368,5 +371,6 @@ peak below the caller's own is therefore not one the field can show.
 [`LandlockScope::Signal`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.LandlockScope.html#variant.Signal
 [`Running::exec`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.exec
 [`Exec`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Exec.html
+[`Running::exec_terminal`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Running.html#method.exec_terminal
 [`Cage::start`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Cage.html#method.start
 [`Cage::start_pending`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Cage.html#method.start_pending

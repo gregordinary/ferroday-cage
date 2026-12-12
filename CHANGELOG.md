@@ -454,6 +454,9 @@ consumer upgrading can skip it.
 
 ### Added
 
+- The guide's terminal chapter gains "A further command", for
+  `Running::exec_terminal`, and "A command another process holds", for
+  `Relay::run_remote`.
 - `fcage --exec SOCKET --terminal -- COMMAND` runs the command on a
   pseudoterminal of its own in the session's sandbox and relays the client's
   terminal to it, as a launch with `--terminal` relays one. Raw mode and its
