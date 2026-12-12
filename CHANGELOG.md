@@ -27,6 +27,15 @@ consumer upgrading can skip it.
 
 ### Security
 
+- A launch no longer takes an `ENOSYS` from `mount_setattr` for a kernel
+  before Linux 5.12 where the kernel's release says it has the call, as every
+  kernel since does. There the answer is a seccomp policy's, as a container
+  runtime's default gives for a call it does not list, and the fallback, a
+  remount of the top mount alone, left every mount beneath a `bind_ro` source
+  and beneath a `read_only` path writable, and the root's carried mounts
+  without `nosuid`, with nothing reported. The launch fails at
+  `SetupStep::RemountReadOnly` or `SetupStep::NosuidRootfs` instead, as a
+  read-only host root already failed without the call.
 - **Breaking.** A command is kept in the mount namespace it was given where the
   sandbox's mounts rest on a name in a tree it can write: a path made read-only,
   a hidden path in a writable tree, the root included, and any other mount inside

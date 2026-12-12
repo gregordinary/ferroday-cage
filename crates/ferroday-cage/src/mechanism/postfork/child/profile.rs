@@ -21,7 +21,7 @@ use rustix::mount;
 
 use super::super::resolve;
 use super::mount::{
-    attach, bind, clone_tree, links_to, mount_fresh, mount_overlay_at, open_in_root,
+    Setattr, attach, bind, clone_tree, links_to, mount_fresh, mount_overlay_at, open_in_root,
     read_only_in_place,
 };
 use super::stack::fd_path;
@@ -71,6 +71,9 @@ pub(super) struct Profile<'a> {
     /// The op whose procfs the command's nested identity map is written
     /// through, by a delegate inside the sandbox, which the setup keeps.
     pub(super) procfs: Option<usize>,
+    /// What an `ENOSYS` from `mount_setattr` means for the ops that make a
+    /// mount read-only.
+    pub(super) setattr: Setattr,
 }
 
 /// What the setup keeps of one op of the mount profile, in a slot the caller
@@ -488,7 +491,7 @@ pub(super) fn execute_op(
         let rest = profile
             .beneath(anchor, path)
             .ok_or((SetupStep::OpenMountTarget, Errno::INVAL))?;
-        perform(profile.root, &op.action, at, rest)
+        perform(profile.root, profile.setattr, &op.action, at, rest)
     })?;
 
     // The mount this one came to rest on the root of, if the setup holds it.
@@ -539,9 +542,10 @@ pub(super) fn execute_op(
 /// returns where it brought a mount to rest, with that mount where it holds a
 /// descriptor of it: every action but a raw mount, which `mount(2)` makes by
 /// path. `root` is the new root, which a file of the launch's own is made
-/// beside.
+/// beside, and `setattr` what an `ENOSYS` from `mount_setattr` means.
 fn perform(
     root: BorrowedFd<'_>,
+    setattr: Setattr,
     action: &MountAction,
     at: BorrowedFd<'_>,
     rest: &CStr,
@@ -549,18 +553,18 @@ fn perform(
     let open =
         |oflags| open_target(at, rest, oflags).map_err(|errno| (SetupStep::OpenMountTarget, errno));
     let (target, mount) = match action {
-        MountAction::Hide { required, .. } => match hide(root, at, rest, *required)? {
+        MountAction::Hide { required, .. } => match hide(root, at, rest, *required, setattr)? {
             Some((target, mount)) => (target, mount),
             None => return Ok((Place::Nowhere, None)),
         },
         MountAction::File { contents, .. } => {
             let target = open(OFlags::PATH)?;
-            let mount = place_file(root, target.as_fd(), contents)?;
+            let mount = place_file(root, target.as_fd(), contents, setattr)?;
             (target, mount)
         }
         MountAction::ReadOnly { .. } => {
             let target = open(OFlags::PATH)?;
-            let mount = read_only_in_place(target.as_fd())?;
+            let mount = read_only_in_place(target.as_fd(), setattr)?;
             (target, mount)
         }
         // A procfs is made from inside the new PID namespace, so the instance
@@ -585,7 +589,7 @@ fn perform(
             source, read_only, ..
         } => {
             let target = open(OFlags::PATH)?;
-            let mount = bind(source, target.as_fd(), *read_only)?;
+            let mount = bind(source, target.as_fd(), *read_only, setattr)?;
             (target, mount)
         }
         MountAction::Overlay { overlay, .. } => {
@@ -837,6 +841,7 @@ mod tests {
             ops: &ops,
             slots: &slots,
             procfs: None,
+            setattr: Setattr::Offered,
         };
         let anchored = |before, path: &CStr| {
             let anchor = profile.anchor(before, path);
@@ -894,6 +899,7 @@ mod tests {
             ops: &ops,
             slots: &slots,
             procfs: None,
+            setattr: Setattr::Offered,
         };
         let anchor = profile.anchor(2, c"run/x").expect("the hide covers it");
         // Beneath the first hide's target, from the second's mount.
@@ -958,6 +964,7 @@ mod tests {
                     ops,
                     slots: &slots,
                     procfs,
+                    setattr: Setattr::of_running_kernel(),
                 };
                 if execute_op(&profile, 0, null.as_fd()).is_err() {
                     sys::exit_group(102)

@@ -350,7 +350,10 @@ impl CageBuilder {
     /// made read-only along with it, so a read-only bind of a tree that
     /// carries nested mounts does not leave those nested mounts writable. On a
     /// kernel that predates `mount_setattr` (before Linux 5.12) only the top
-    /// mount is made read-only and any submounts keep their own flags.
+    /// mount is made read-only and any submounts keep their own flags. A later
+    /// kernel always has the call, so an `ENOSYS` from it there, a seccomp
+    /// policy's answer, fails the launch at
+    /// [`SetupStep::RemountReadOnly`](crate::SetupStep::RemountReadOnly).
     ///
     /// # What read-only means here
     ///
@@ -756,7 +759,9 @@ impl CageBuilder {
     /// included, so a path inside a writable bind is protected without naming
     /// the host path the bind came from. On a kernel that predates
     /// `mount_setattr` (before Linux 5.12) only the top mount is made
-    /// read-only, and a mount beneath the path keeps its own flags. The
+    /// read-only, and a mount beneath the path keeps its own flags; on a later
+    /// one an `ENOSYS` from the call fails the launch, as for
+    /// [`bind_ro`](Self::bind_ro). The
     /// directories above it, up to the nearest mount, are held in place, so
     /// the name stays the path's. See [`ReadOnly`]. The path must exist when
     /// the sequence reaches it.

@@ -326,6 +326,7 @@ fn fork_launch(
         take_foreground: foreground.is_some(),
         mounts: &mounts,
         cgroup_procs_fd: cgroup_procs,
+        setattr: child::Setattr::of_running_kernel(),
         join,
     };
 

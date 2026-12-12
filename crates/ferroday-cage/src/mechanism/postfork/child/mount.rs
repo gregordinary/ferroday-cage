@@ -41,9 +41,12 @@ pub(super) fn mount_fresh(
 
 /// Makes the tree at `target` read-only where it stands: a clone of it, every
 /// mount beneath it included, read-only, bound onto it. Returns the clone.
-pub(super) fn read_only_in_place(target: BorrowedFd<'_>) -> Result<OwnedFd, (SetupStep, Errno)> {
+pub(super) fn read_only_in_place(
+    target: BorrowedFd<'_>,
+    setattr: Setattr,
+) -> Result<OwnedFd, (SetupStep, Errno)> {
     let tree = clone_tree(target).map_err(|errno| (SetupStep::ReadOnlyPath, errno))?;
-    attach_tree(tree, target, true, SetupStep::ReadOnlyPath)
+    attach_read_only(tree, target, SetupStep::ReadOnlyPath, setattr)
 }
 
 /// Clones the tree `at` names, every mount beneath it included, detached.
@@ -130,16 +133,21 @@ pub(super) fn links_to(dir: BorrowedFd<'_>, leaf: &CStr, content: &CStr) -> bool
 /// after the attach instead, as a remount of the mount the tree's descriptor
 /// names, which by then is the bind. No path is resolved again, but the bind
 /// is writable for that moment, and only the bind itself is covered: its
-/// submounts keep their own flags.
+/// submounts keep their own flags. A later kernel's `ENOSYS` fails the bind
+/// instead; see [`Setattr`].
 pub(super) fn bind(
     source: &CStr,
     target: BorrowedFd<'_>,
     read_only: bool,
+    setattr: Setattr,
 ) -> Result<OwnedFd, (SetupStep, Errno)> {
     let failed = |errno| (SetupStep::BindMount, errno);
     let source = open_frozen(source, OFlags::empty()).map_err(failed)?;
     let tree = clone_tree(source.as_fd()).map_err(failed)?;
-    attach_tree(tree, target, read_only, SetupStep::BindMount)
+    match read_only {
+        true => attach_read_only(tree, target, SetupStep::BindMount, setattr),
+        false => attach_tree(tree, target, SetupStep::BindMount),
+    }
 }
 
 /// Mounts the overlay `overlay` onto the mount target `target` names, its
@@ -163,31 +171,108 @@ pub(super) fn mount_overlay_at(
         work: &overlay.work,
     };
     let mount = mount_overlay(&layers).map_err(failed)?;
-    attach_tree(mount, target, false, SetupStep::MountOverlay)
+    attach_tree(mount, target, SetupStep::MountOverlay)
 }
 
 /// Attaches a detached clone, `tree`, onto the mount target `target` names,
-/// read-only throughout when `read_only` asks, with the restriction made
-/// before the attach as [`bind`] sets out, and returns it, attached. A failure
-/// of the attach is reported as `step`, the operation the clone serves.
-pub(super) fn attach_tree(
+/// and returns it, attached. A failure of the attach is reported as `step`,
+/// the operation the clone serves.
+fn attach_tree(
     tree: OwnedFd,
     target: BorrowedFd<'_>,
-    read_only: bool,
     step: SetupStep,
 ) -> Result<OwnedFd, (SetupStep, Errno)> {
-    let remount_after = read_only
-        && match mount_setattr(tree.as_fd(), MOUNT_ATTR_RDONLY, true) {
-            Ok(()) => false,
-            Err(Errno::NOSYS) => true,
-            Err(errno) => return Err((SetupStep::RemountReadOnly, errno)),
-        };
     attach(tree.as_fd(), target).map_err(|errno| (step, errno))?;
-    if remount_after {
+    Ok(tree)
+}
+
+/// [`attach_tree`], with the clone made read-only throughout before the
+/// attach, as [`bind`] sets out. Where the kernel predates `mount_setattr`, as
+/// `setattr` says, the clone's top mount is remounted read-only once attached
+/// instead; see [`Setattr`].
+pub(super) fn attach_read_only(
+    tree: OwnedFd,
+    target: BorrowedFd<'_>,
+    step: SetupStep,
+    setattr: Setattr,
+) -> Result<OwnedFd, (SetupStep, Errno)> {
+    let set = set_attributes(tree.as_fd(), MOUNT_ATTR_RDONLY, true, setattr)
+        .map_err(|errno| (SetupStep::RemountReadOnly, errno))?;
+    let tree = attach_tree(tree, target, step)?;
+    if !set {
         remount_top(tree.as_fd(), MountFlags::RDONLY)
             .map_err(|errno| (SetupStep::RemountReadOnly, errno))?;
     }
     Ok(tree)
+}
+
+/// Whether the running kernel offers `mount_setattr`, which Linux 5.12 added,
+/// as its release says: what an `ENOSYS` from the call means, settled in the
+/// caller before the fork.
+///
+/// Before 5.12 the call does not exist, and a remount by path is how a mount is
+/// made read-only or `nosuid` there. A remount reaches the mount it names and
+/// none beneath it, which is all that kernel allows. From 5.12 on every kernel
+/// has the call, so an `ENOSYS` from it is a seccomp policy's answer, as a
+/// container runtime's default policy gives for a call it does not list.
+/// Taken there for an old kernel, the fallback would leave every mount beneath
+/// a read-only bind or path writable, and the nested user namespace would lock
+/// it so. The launch fails at the step instead, as a read-only host root
+/// fails without the call at all.
+///
+/// A release that does not read as `MAJOR.MINOR` is taken for a kernel that
+/// has the call, so that an unreadable release fails a launch rather than
+/// weakens one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::mechanism) enum Setattr {
+    /// The kernel predates the call: its `ENOSYS` is the kernel's own, and a
+    /// remount by path stands in for it.
+    Predated,
+    /// The kernel has the call: an `ENOSYS` from it fails the step.
+    Offered,
+}
+
+impl Setattr {
+    /// The running kernel's answer, from its release.
+    pub(in crate::mechanism) fn of_running_kernel() -> Setattr {
+        Setattr::of_release(rustix::system::uname().release().to_bytes())
+    }
+
+    /// The answer for a kernel whose release is `release`, as `uname` gives
+    /// it: `5.11.0-49-generic`, say, which predates the call.
+    fn of_release(release: &[u8]) -> Setattr {
+        let mut parts = release.split(|&byte| byte == b'.');
+        let major = parts.next().and_then(crate::number::digits::<u32>);
+        let minor = parts.next().and_then(|minor| {
+            let end = minor
+                .iter()
+                .position(|byte| !byte.is_ascii_digit())
+                .unwrap_or(minor.len());
+            minor.get(..end).and_then(crate::number::digits::<u32>)
+        });
+        match (major, minor) {
+            (Some(major), Some(minor)) if (major, minor) < (5, 12) => Setattr::Predated,
+            _ => Setattr::Offered,
+        }
+    }
+}
+
+/// Sets `attributes` on the mount `target` names, and on every mount beneath
+/// it where `recursive` asks, through `mount_setattr`. Answers `false` where
+/// the kernel predates the call, as `setattr` says, for the caller to remount
+/// by path instead; an `ENOSYS` from a kernel that has the call is an error
+/// like any other.
+fn set_attributes(
+    target: BorrowedFd<'_>,
+    attributes: u64,
+    recursive: bool,
+    setattr: Setattr,
+) -> Result<bool, Errno> {
+    match mount_setattr(target, attributes, recursive) {
+        Ok(()) => Ok(true),
+        Err(Errno::NOSYS) if setattr == Setattr::Predated => Ok(false),
+        Err(errno) => Err(errno),
+    }
 }
 
 /// Marks the sandbox's root mount, and every mount the rootfs bind carried
@@ -210,12 +295,12 @@ pub(super) fn attach_tree(
 /// root mount alone: a mount the rootfs bind carried along beneath it keeps its
 /// source's flags there. No-new-privileges, which every non-root command runs
 /// with, is what still disarms a set-user-ID binary on one; see
-/// `switch_identity`.
-pub(super) fn nosuid_root(root: BorrowedFd<'_>) -> Result<(), Errno> {
-    match mount_setattr(root, MOUNT_ATTR_NOSUID, true) {
-        Ok(()) => Ok(()),
-        Err(Errno::NOSYS) => remount_top(root, MountFlags::NOSUID),
-        Err(errno) => Err(errno),
+/// `switch_identity`. A kernel that has the call takes no fallback; see
+/// [`Setattr`].
+pub(super) fn nosuid_root(root: BorrowedFd<'_>, setattr: Setattr) -> Result<(), Errno> {
+    match set_attributes(root, MOUNT_ATTR_NOSUID, true, setattr)? {
+        true => Ok(()),
+        false => remount_top(root, MountFlags::NOSUID),
     }
 }
 
@@ -320,12 +405,12 @@ pub(in crate::mechanism) fn attach_over_root(root: BorrowedFd<'_>) -> Result<(),
 /// Makes the mount `target` names read-only, and only it: every mount made
 /// beneath it keeps its own flags. That is an empty root once the profile is
 /// in place, where a writable bind and the managed `/tmp` stay writable, and a
-/// hidden directory, where a working tree bound back in stays writable.
-pub(super) fn read_only_mount(target: BorrowedFd<'_>) -> Result<(), Errno> {
-    match mount_setattr(target, MOUNT_ATTR_RDONLY, false) {
-        Ok(()) => Ok(()),
-        Err(Errno::NOSYS) => remount_top(target, MountFlags::RDONLY),
-        Err(errno) => Err(errno),
+/// hidden directory, where a working tree bound back in stays writable. Where
+/// the kernel predates `mount_setattr`, a remount by path does the same.
+pub(super) fn read_only_mount(target: BorrowedFd<'_>, setattr: Setattr) -> Result<(), Errno> {
+    match set_attributes(target, MOUNT_ATTR_RDONLY, false, setattr)? {
+        true => Ok(()),
+        false => remount_top(target, MountFlags::RDONLY),
     }
 }
 
@@ -472,6 +557,46 @@ pub(super) fn open_in_root_with(
 mod tests {
     use super::*;
     use crate::mechanism::postfork::child::fixture::open_root;
+
+    #[test]
+    fn a_release_before_5_12_predates_the_call_and_any_later_one_offers_it() {
+        for release in [&b"5.11.0-49-generic"[..], b"5.6.19", b"4.19.0", b"5.11"] {
+            assert_eq!(
+                Setattr::of_release(release),
+                Setattr::Predated,
+                "{}",
+                String::from_utf8_lossy(release)
+            );
+        }
+        for release in [
+            &b"5.12.0"[..],
+            b"5.15.0-91-generic",
+            b"6.1.0-rc3",
+            b"7.2.15-76070215-generic",
+            b"10.0",
+        ] {
+            assert_eq!(
+                Setattr::of_release(release),
+                Setattr::Offered,
+                "{}",
+                String::from_utf8_lossy(release)
+            );
+        }
+    }
+
+    #[test]
+    fn a_release_that_does_not_read_as_major_and_minor_offers_the_call() {
+        // Taken for a kernel with the call, so an ENOSYS fails the launch
+        // rather than weakening it.
+        for release in [&b""[..], b"5", b"linux-5.4", b"5.x", b".11", b"+5.11"] {
+            assert_eq!(
+                Setattr::of_release(release),
+                Setattr::Offered,
+                "{}",
+                String::from_utf8_lossy(release)
+            );
+        }
+    }
 
     #[test]
     fn a_remount_carries_the_locked_flags_forward() {

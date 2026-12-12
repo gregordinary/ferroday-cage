@@ -18,7 +18,9 @@ use rustix::mount::{self, UnmountFlags};
 use rustix::thread;
 
 use super::super::frame;
-use super::mount::{attach, attach_tree, empty_tmpfs, open_in_root, open_in_root_with};
+use super::mount::{
+    Setattr, attach, attach_read_only, empty_tmpfs, open_in_root, open_in_root_with,
+};
 use super::profile::{Target, is_directory, open_target};
 use super::stack::fd_path;
 use crate::error::SetupStep;
@@ -242,6 +244,7 @@ pub(super) fn hide<'a>(
     at: BorrowedFd<'a>,
     rest: &CStr,
     required: bool,
+    setattr: Setattr,
 ) -> Result<Option<(Target<'a>, OwnedFd)>, (SetupStep, Errno)> {
     let target = match open_target(at, rest, OFlags::PATH) {
         Ok(target) => target,
@@ -255,7 +258,7 @@ pub(super) fn hide<'a>(
         return Ok(Some((target, tmpfs)));
     }
     let file = own_file(root, &[]).map_err(failed)?;
-    let file = attach_tree(file, target.as_fd(), true, SetupStep::HidePath)?;
+    let file = attach_read_only(file, target.as_fd(), SetupStep::HidePath, setattr)?;
     Ok(Some((target, file)))
 }
 
@@ -267,9 +270,10 @@ pub(super) fn place_file(
     root: BorrowedFd<'_>,
     target: BorrowedFd<'_>,
     contents: &[u8],
+    setattr: Setattr,
 ) -> Result<OwnedFd, (SetupStep, Errno)> {
     let file = own_file(root, contents).map_err(|errno| (SetupStep::PlaceFile, errno))?;
-    attach_tree(file, target, true, SetupStep::PlaceFile)
+    attach_read_only(file, target, SetupStep::PlaceFile, setattr)
 }
 
 /// A regular file holding `contents`, as a detached mount of its own ready to

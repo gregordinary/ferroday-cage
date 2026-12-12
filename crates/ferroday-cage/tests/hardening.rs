@@ -1144,30 +1144,13 @@ fn a_caller_already_under_a_listener_cannot_have_reports() {
     // intercepts syscalls installs one: a filter binds only the thread that
     // installs it, and this one ends with the thread.
     std::thread::spawn(move || {
-        let allow = libc::sock_filter {
-            code: 0x06,
+        let allow = [libc::sock_filter {
+            code: BPF_RET,
             jt: 0,
             jf: 0,
             k: libc::SECCOMP_RET_ALLOW,
-        };
-        let program = libc::sock_fprog {
-            len: 1,
-            filter: (&raw const allow).cast_mut(),
-        };
-        // SAFETY: a flag on the calling thread, which ends with the test.
-        let no_new_privs = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
-        assert_eq!(no_new_privs, 0);
-        // SAFETY: the kernel copies the one-instruction program, which outlives
-        // the call, and answers with a listener this thread owns.
-        let listener = unsafe {
-            libc::syscall(
-                libc::SYS_seccomp,
-                libc::SECCOMP_SET_MODE_FILTER,
-                libc::SECCOMP_FILTER_FLAG_NEW_LISTENER,
-                &raw const program,
-            )
-        };
-        assert!(listener >= 0, "{}", std::io::Error::last_os_error());
+        }];
+        let listener = install_thread_filter(&allow, libc::SECCOMP_FILTER_FLAG_NEW_LISTENER);
         // The host's probe says so before a launch does.
         assert!(!ferroday_cage::host::seccomp_listener_available());
         let held = cage(true).spawn();
@@ -1183,4 +1166,113 @@ fn a_caller_already_under_a_listener_cannot_have_reports() {
     })
     .join()
     .expect("the thread's assertions hold");
+}
+
+/// `BPF_RET | BPF_K`: return the constant.
+const BPF_RET: u16 = 0x06;
+/// `BPF_LD | BPF_W | BPF_ABS`: load the word at the constant's offset.
+const BPF_LD_W_ABS: u16 = 0x20;
+/// `BPF_JMP | BPF_JEQ | BPF_K`: jump on equality with the constant.
+const BPF_JEQ: u16 = 0x15;
+
+/// Installs `program` as a seccomp filter on the calling thread, with
+/// `flags`, and returns what the kernel answers: a listener's descriptor
+/// where the flags ask for one. The thread takes no-new-privileges first, as
+/// an unprivileged filter needs. A filter binds the thread that installs it
+/// and every process it forks, and ends with the thread, so a test runs
+/// under one on a thread of its own.
+#[allow(unsafe_code)]
+fn install_thread_filter(program: &[libc::sock_filter], flags: libc::c_ulong) -> libc::c_long {
+    let program = libc::sock_fprog {
+        len: u16::try_from(program.len()).expect("a short program"),
+        filter: program.as_ptr().cast_mut(),
+    };
+    // SAFETY: a flag on the calling thread, which ends with the test.
+    let no_new_privs = unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+    assert_eq!(no_new_privs, 0);
+    // SAFETY: the kernel copies the program, which outlives the call, and a
+    // listener it answers with is this thread's.
+    let installed = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            libc::SECCOMP_SET_MODE_FILTER,
+            flags,
+            &raw const program,
+        )
+    };
+    assert!(installed >= 0, "{}", std::io::Error::last_os_error());
+    installed
+}
+
+#[test]
+fn a_launch_fails_where_mount_setattr_answers_enosys_on_a_kernel_that_has_it() {
+    // Linux 5.12 added mount_setattr, and every kernel since has it, so an
+    // ENOSYS from it here is the caller's seccomp policy speaking, as a
+    // container runtime's default answers a call it does not list. A remount
+    // by path, which is all an older kernel offers, would make the read-only
+    // path's top mount read-only and leave the bind beneath it writable.
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::seccomp() {
+        return;
+    }
+    let work = common::scratch_dir("mount-setattr-enosys");
+    std::fs::create_dir_all(work.join("a/b/c")).expect("the tree is made");
+    let probe = work.join("a/b/c/probe");
+    let cage = Cage::builder()
+        .empty_rootfs()
+        .bind(rootfs.join("bin"), "/bin")
+        .bind(rootfs.join("lib"), "/lib")
+        .bind(&work, "/work")
+        .bind(work.join("a/b/c"), "/work/a/b/c")
+        .read_only("/work/a")
+        .command("/bin/touch")
+        .args(["/work/a/b/c/probe"])
+        .build()
+        .expect("a valid sandbox configuration");
+    std::thread::spawn(move || {
+        let setattr = u32::try_from(libc::SYS_mount_setattr).expect("a syscall number");
+        let enosys = libc::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOSYS).expect("an errno");
+        let answer_enosys = [
+            libc::sock_filter {
+                code: BPF_LD_W_ABS,
+                jt: 0,
+                jf: 0,
+                k: 0, // seccomp_data.nr
+            },
+            libc::sock_filter {
+                code: BPF_JEQ,
+                jt: 0,
+                jf: 1,
+                k: setattr,
+            },
+            libc::sock_filter {
+                code: BPF_RET,
+                jt: 0,
+                jf: 0,
+                k: enosys,
+            },
+            libc::sock_filter {
+                code: BPF_RET,
+                jt: 0,
+                jf: 0,
+                k: libc::SECCOMP_RET_ALLOW,
+            },
+        ];
+        install_thread_filter(&answer_enosys, 0);
+        match cage.run() {
+            Err(Error::Setup { step, source, .. }) => {
+                assert_eq!(step, ferroday_cage::SetupStep::RemountReadOnly);
+                assert_eq!(source.raw_os_error(), Some(libc::ENOSYS));
+            }
+            other => panic!("the launch went on: {other:?}"),
+        }
+    })
+    .join()
+    .expect("the thread's assertions hold");
+    assert!(
+        !probe.exists(),
+        "the bind beneath the read-only path was written"
+    );
 }

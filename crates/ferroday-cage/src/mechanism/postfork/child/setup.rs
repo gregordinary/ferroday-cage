@@ -90,7 +90,8 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
             let rootfs = open_frozen(rootfs, OFlags::DIRECTORY).map_err(failed)?;
             let newroot = clone_tree(rootfs.as_fd()).map_err(failed)?;
             attach(newroot.as_fd(), rootfs.as_fd()).map_err(failed)?;
-            nosuid_root(newroot.as_fd()).map_err(|errno| (SetupStep::NosuidRootfs, errno, 0))?;
+            nosuid_root(newroot.as_fd(), context.setattr)
+                .map_err(|errno| (SetupStep::NosuidRootfs, errno, 0))?;
             newroot
         }
         RootPlan::Overlay { base, overlay } => {
@@ -129,6 +130,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
         ops: &plan.ops,
         slots: context.mounts,
         procfs: procfs_op,
+        setattr: context.setattr,
     };
     for index in 0..plan.ops.len() {
         execute_op(&profile, index, context.report_fd)
@@ -162,7 +164,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
         if let (MountAction::Hide { .. }, Some(hidden)) = (&op.action, slot.mount.take()) {
             let made = is_directory(hidden.as_fd())
                 .and_then(|directory| match directory {
-                    true => read_only_mount(hidden.as_fd()),
+                    true => read_only_mount(hidden.as_fd(), context.setattr),
                     false => Ok(()),
                 })
                 .map_err(|errno| (SetupStep::HidePath, errno, detail(index)));
@@ -171,7 +173,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
         }
     }
     if matches!(plan.root, RootPlan::Empty) {
-        read_only_mount(newroot.as_fd())
+        read_only_mount(newroot.as_fd(), context.setattr)
             .map_err(|errno| (SetupStep::ReadOnlyEmptyRoot, errno, 0))?;
     }
 

@@ -80,7 +80,7 @@ mod userns;
 pub(super) use descriptors::sweep_fds_keeping;
 pub(in crate::mechanism) use launch::stage_a;
 pub(in crate::mechanism) use mount::{
-    attach, attach_over_root, empty_tmpfs, fresh_mount, open_frozen,
+    Setattr, attach, attach_over_root, empty_tmpfs, fresh_mount, open_frozen,
 };
 pub(in crate::mechanism) use profile::MountSlot;
 pub(in crate::mechanism) use signals::reset_signals;
@@ -173,6 +173,9 @@ pub(in crate::mechanism) struct Context<'a> {
     /// The `cgroup.procs` of the sandbox's leaf cgroup, when the launch has a
     /// cgroup: the launch stage writes itself into it before anything else.
     pub(in crate::mechanism) cgroup_procs_fd: Option<BorrowedFd<'a>>,
+    /// What an `ENOSYS` from `mount_setattr` means, read from the kernel's
+    /// release before the fork.
+    pub(in crate::mechanism) setattr: Setattr,
     /// The process that holds a running sandbox's namespaces, when this
     /// launch is a further command joining that sandbox rather than a sandbox
     /// of its own: its init, or without a PID namespace the launch stage that

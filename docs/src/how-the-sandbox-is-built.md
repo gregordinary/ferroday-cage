@@ -155,7 +155,11 @@ model](process-model.md) describes.
     first and its top mount then remounted read-only through the clone's
     descriptor (carrying along the flags the user namespace holds locked): it
     is writable for that moment, and any submounts of the source keep their
-    own flags. The restriction becomes a boundary at step 15, where the
+    own flags. The kernel's release, read before the launch forks, says
+    which kernel it is. Every kernel from 5.12 on has the call, so an
+    `ENOSYS` from one is a seccomp policy's answer. The launch then fails at
+    `SetupStep::RemountReadOnly` rather than leave the submounts writable.
+    The restriction becomes a boundary at step 15, where the
     command enters a nested user namespace and the kernel locks it — see [A
     read-only bind is a boundary](#a-read-only-bind-is-a-boundary). An empty
     root is made read-only once the profile is in place.
@@ -589,9 +593,9 @@ binds the tree at a path onto itself, read-only, mounts beneath it included. It
 protects a path inside a writable bind, such as a working tree's `.git`,
 without naming the host path the bind came from. Before Linux 5.12, which
 lacks `mount_setattr`, only the top mount of that tree is made read-only, as
-with a read-only bind. Its path must exist when the
-sequence reaches it: a path left writable because it was missing is one the
-command could create.
+with a read-only bind. From 5.12 on an `ENOSYS` from the call fails the launch,
+as there. Its path must exist when the sequence reaches it: a path left writable
+because it was missing is one the command could create.
 
 [`overlay_at`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.overlay_at)
 mounts an overlay at a path, in a root of any kind. The command sees the lowers
@@ -702,6 +706,8 @@ binds a host tree in order to run what is in it is entitled to a different
 answer than the rootfs gets. Below Linux 5.12, which lacks `mount_setattr`, only
 the root mount itself takes the flag, and a mount the root bind carried keeps
 its own. No-new-privileges, which every non-root command runs with, covers both.
+From 5.12 on, an `ENOSYS` from the call is a seccomp policy's, and the launch
+fails at `SetupStep::NosuidRootfs`.
 
 ### An empty root
 
