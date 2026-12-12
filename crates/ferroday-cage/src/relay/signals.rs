@@ -111,11 +111,11 @@ pub(super) const RELAYED: [Signal; 8] = [
 ///
 /// # What it costs
 ///
-/// Nothing the standard library depends on. It installs handlers only for
-/// `SIGPIPE` and the stack-overflow `SIGSEGV`, neither of which is in the set. A
-/// program that has signal handling of its own for one of the eight should not
-/// install this, because the block is process-wide and the descriptor is where
-/// those signals go instead.
+/// Nothing the standard library depends on. A Rust program's runtime ignores
+/// `SIGPIPE`, and handles `SIGSEGV` and `SIGBUS` to report a stack overflow,
+/// and none of the three is in the set. A program that has signal handling of
+/// its own for one of the eight should not install this, because the block is
+/// process-wide and the descriptor is where those signals go instead.
 ///
 /// # Without a relay
 ///
@@ -182,8 +182,8 @@ impl Signals {
         let blocked = SigSet::of(&RELAYED);
         // SAFETY: `blocked` is a live local of exactly the type the call takes.
         // Blocking the relayed set interferes with nothing in the process: the
-        // standard library installs handlers only for SIGPIPE and the
-        // stack-overflow SIGSEGV, neither of which is in it.
+        // standard library's runtime ignores SIGPIPE, and handles SIGSEGV and
+        // SIGBUS to report a stack overflow, and none of the three is in it.
         let previous = unsafe { sys::sigprocmask(How::Block, Some(&blocked)) }
             .map_err(RelayError::at("blocking the relayed signals"))?;
 
