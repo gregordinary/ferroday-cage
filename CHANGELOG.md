@@ -291,6 +291,9 @@ consumer upgrading can skip it.
   A line some server reads as a request line is refused, and bytes that open
   with a word and a space are held until a line ends. Git's own protocol, which
   opens so and sends a NUL and no line feed, is recognized and carried at once.
+  A method and an absolute target followed by a word that names no HTTP
+  version is such a line, where it was carried as another protocol's, so RTSP
+  and ICAP are refused on a flow the stack reads.
 - **Breaking.** Under name rules the network stack reads every request of a
   plain HTTP/1 connection it holds, and not only the first. A guest could name
   any other site at the same address in a second request, or in an HTTP/2

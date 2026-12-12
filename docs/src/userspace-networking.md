@@ -543,6 +543,10 @@ from than the stack would:
 - A request line opened by whitespace, spaced by anything but spaces and tabs,
   holding a control byte, or with more words than a method, a target and a
   version.
+- A line of a method and an absolute target whose third word names no HTTP
+  version. A lenient server reads it as a request for the host the target
+  names. RTSP's and ICAP's request lines are of this shape, so neither protocol
+  is carried on a flow the stack reads.
 - A header folded onto a further line, or a carriage return that ends no line.
 - A head with lines that end in a line feed alone, and others in a carriage
   return and a line feed.

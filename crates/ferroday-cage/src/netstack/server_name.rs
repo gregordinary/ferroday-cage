@@ -1893,6 +1893,12 @@ mod tests {
                 b"GET http://b.example/ x\r\n",
                 "its request line is not a method, a target and a version",
             ),
+            // Another protocol's line of the same shape is one a lenient
+            // server reads the same way, for the host it names.
+            (
+                b"OPTIONS rtsp://b.example/stream RTSP/1.0\r\nCSeq: 1\r\n\r\n",
+                "its request line is not a method, a target and a version",
+            ),
             (
                 b"GET key\r\nHost: b.example\r\n\r\n",
                 "its request target is neither a path, an absolute URI nor `*`",
