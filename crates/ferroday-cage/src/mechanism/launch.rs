@@ -11,6 +11,7 @@
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 
+use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
 use rustix::pipe::{self, PipeFlags};
@@ -495,11 +496,13 @@ fn start_launch(
 /// launch exists.
 ///
 /// The wait for the ready byte has no deadline, deliberately, like the launch's
-/// other reads of its own stages: [`read_report`] and [`receive_supervisor`].
-/// Every end they wait on belongs to a process this launch created, which sends
-/// what is awaited or exits, and its exit closes the end. Only a stage blocked
-/// in the kernel holds one open, a mount against an unresponsive server for
-/// instance, and the launch then waits as long as that mount does.
+/// other reads of its own stages: [`read_report`] and
+/// [`receive_supervisor`]. The gate's far end belongs to stage A alone, which
+/// sends what is awaited or exits, and its exit closes the end. Only a stage
+/// blocked in the kernel holds it open, a mount against an unresponsive server
+/// for instance, and the launch then waits as long as that mount does. The
+/// control socket's far end has a second holder, the init, which is why
+/// [`receive_supervisor`] watches stage A's exit as well.
 fn delegate_identity_map(plan: &LaunchPlan, parent: &ParentSide) -> Result<(), Error> {
     let Some(gate) = &parent.map_gate else {
         return Ok(());
@@ -590,7 +593,7 @@ pub(crate) fn spawn(
     created: &mut Vec<CreatedTarget>,
 ) -> Result<(Launched, Option<OwnedFd>), Error> {
     let mut parent = start_launch(plan, observe, false, terminal, cgroup_procs, join, progress)?;
-    let received = receive_supervisor(&parent.host_sock);
+    let received = receive_supervisor(&parent.host_sock, &parent.stage);
     if let Ok(publication) = &received
         && let Some(foreground) = &mut parent.foreground
     {
@@ -685,8 +688,11 @@ pub(crate) fn spawn(
 /// what is free once it is gone.
 ///
 /// With the supervisor's pidfd in hand, [`abort_launch`] ends the whole launch.
-/// With only the control socket, [`end_unreceived`] does. With neither, only
-/// the launch stage can be reached, and a process it forked may run on.
+/// With only the control socket, [`end_unreceived`] does. With neither, the
+/// launch stage is killed, and the control socket still asks a supervisor it
+/// forked and did not publish to end the sandbox: an init, which holds the
+/// socket for as long as it supervises. Without a PID namespace the stage is
+/// the supervisor, and a command it forked may run on.
 ///
 /// A gated launch's caller drops its proceed pipe first, so that a command held
 /// at the gate is released into failing rather than left waiting there.
@@ -701,11 +707,24 @@ fn give_up(
         Ok(Publication::Received(pidfd, _)) => abort_launch(stage, pidfd),
         Ok(Publication::Unreceived(_)) => end_unreceived(stage, control, plan, created),
         Err(_) => {
+            ask_to_end(control);
             stage.kill();
             let _ = stage.reap();
             created.clear();
         }
     }
+}
+
+/// Asks the supervisor at the far end of the control socket `control`, if
+/// one holds it, to end the sandbox, with [`CONTROL_END`]. A supervisor
+/// already gone answers `EPIPE`, which ends nothing more, and one still busy
+/// with the launch acts on the request once it supervises.
+fn ask_to_end(control: &OwnedFd) {
+    let _ = frame::retry_on_intr!(rustix::net::send(
+        control,
+        &[CONTROL_END],
+        SendFlags::NOSIGNAL
+    ));
 }
 
 /// Ends a launch whose supervisor was published but whose pidfd this process
@@ -733,12 +752,7 @@ fn end_unreceived(
     plan: &LaunchPlan,
     created: &mut Vec<CreatedTarget>,
 ) {
-    // A supervisor already gone answers `EPIPE`, which ends nothing more.
-    let _ = frame::retry_on_intr!(rustix::net::send(
-        control,
-        &[CONTROL_END],
-        SendFlags::NOSIGNAL
-    ));
+    ask_to_end(control);
     let _ = stage.reap();
     if plan.pid_namespace {
         created.clear();
@@ -823,7 +837,7 @@ pub(crate) fn spawn_pending(
         .take()
         .expect("a gated launch carries a proceed pipe");
 
-    let (pidfd, pid) = match receive_supervisor(&parent.host_sock) {
+    let (pidfd, pid) = match receive_supervisor(&parent.host_sock, &parent.stage) {
         Ok(Publication::Received(pidfd, pid)) => (pidfd, pid),
         // Not in hand. The record says why where a setup step failed, and the
         // launch is torn down either way. The proceed pipe goes first, so a
@@ -1034,7 +1048,7 @@ impl Publication {
     }
 }
 
-/// Receives the supervisor's pidfd and host pid from the launch stage.
+/// Receives the supervisor's pidfd and host pid from the launch stage `stage`.
 ///
 /// The stage sends one seqpacket message: the pid as four little-endian
 /// bytes, with the pidfd attached as `SCM_RIGHTS` ancillary data. A closed
@@ -1042,7 +1056,26 @@ impl Publication {
 /// is [`Error::SupervisorLost`]. A whole message without the pidfd means the
 /// stage published it and this process could not receive it, which is
 /// [`Publication::Unreceived`].
-fn receive_supervisor(sock: &OwnedFd) -> Result<Publication, Error> {
+///
+/// The socket need not close with the stage, though. Its far end is the
+/// control socket, which a sandbox's init holds for as long as it supervises,
+/// to read the caller's requests, and never sends on. So the wait watches the
+/// stage's pidfd beside it: the stage's exit with no message on the socket is
+/// [`Error::SupervisorLost`] as well. A message sent before the exit is on the
+/// socket by the time the exit shows, and is received.
+fn receive_supervisor(sock: &OwnedFd, stage: &Forked) -> Result<Publication, Error> {
+    loop {
+        let mut fds = [
+            PollFd::from_borrowed_fd(sock.as_fd(), PollFlags::IN),
+            PollFd::from_borrowed_fd(stage.pidfd(), PollFlags::IN),
+        ];
+        match rustix::event::poll(&mut fds, None) {
+            Ok(_) if !fds[0].revents().is_empty() => break,
+            Ok(_) => return Err(Error::SupervisorLost),
+            Err(Errno::INTR) => {}
+            Err(errno) => return Err(wait_syscall_error(errno)),
+        }
+    }
     let mut payload = [0u8; 4];
     let (bytes, pidfd) =
         frame::recv_with_fd(sock.as_fd(), &mut payload).map_err(wait_syscall_error)?;
@@ -1067,8 +1100,76 @@ fn receive_supervisor(sock: &OwnedFd) -> Result<Publication, Error> {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::mpsc;
+
+    use rustix::process::{Pid, PidfdFlags};
 
     use super::*;
+
+    /// A process of this test's own, as a launch holds its stage: `sleep 30`,
+    /// or one that has exited and been reaped where `exited` asks.
+    fn a_stage(exited: bool) -> (Forked, std::process::Child) {
+        let program = if exited { "true" } else { "sleep" };
+        let mut child = std::process::Command::new(program)
+            .arg("30")
+            .spawn()
+            .expect("the process starts");
+        let pid = Pid::from_raw(i32::try_from(child.id()).expect("a pid")).expect("a pid");
+        let pidfd = process::pidfd_open(pid, PidfdFlags::empty()).expect("its pidfd opens");
+        if exited {
+            child.wait().expect("the process exits");
+        }
+        (Forked::new(pid, pidfd), child)
+    }
+
+    /// The control socket, as the launch makes it: the caller's end, and the
+    /// sandbox's, which the test holds as an init would.
+    fn a_control_socket() -> (OwnedFd, OwnedFd) {
+        rustix::net::socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .expect("the pair is made")
+    }
+
+    /// [`receive_supervisor`] on another thread, its answer back within a
+    /// patience far above what it takes, so a wait that never ends fails the
+    /// test rather than hanging it.
+    fn received_within(host: OwnedFd, stage: Forked) -> Result<Publication, Error> {
+        let (sent, answer) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sent.send(receive_supervisor(&host, &stage));
+        });
+        answer
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the wait ends")
+    }
+
+    #[test]
+    fn a_stage_gone_without_publishing_is_a_lost_supervisor_while_an_init_holds_the_socket() {
+        // The sandbox's end stays open, as the init the stage forked holds it.
+        let (host, _init) = a_control_socket();
+        let (stage, _) = a_stage(true);
+        assert!(matches!(
+            received_within(host, stage),
+            Err(Error::SupervisorLost)
+        ));
+    }
+
+    #[test]
+    fn a_publication_sent_before_the_stage_exits_is_received() {
+        let (host, cage) = a_control_socket();
+        let (stage, _) = a_stage(true);
+        let (supervisor, _) = a_stage(true);
+        frame::send_with_fd(cage.as_fd(), &7u32.to_le_bytes(), supervisor.pidfd())
+            .expect("the publication is sent");
+        assert!(matches!(
+            received_within(host, stage),
+            Ok(Publication::Received(_, 7))
+        ));
+    }
 
     /// A launch whose map gate did not release stage A fails with the step
     /// stage A reported on the report pipe, where it left before reaching the

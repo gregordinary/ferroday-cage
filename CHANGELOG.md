@@ -1263,6 +1263,12 @@ consumer upgrading can skip it.
 
 ### Fixed
 
+- A launch whose launch stage exits before publishing the supervisor fails
+  with `Error::SupervisorLost` and asks the init the stage forked to end the
+  sandbox. It waited for the publication for as long as the sandbox ran, with
+  the command running and no handle to it: the init holds the socket the
+  publication travels on, to read the caller's requests, so the socket did not
+  close with the stage. The launch watches the stage's exit beside it.
 - A wait on a handle that captures output returns once the command's outcome
   is known and its supervisor has exited, whatever the command left running.
   It delivers what each stream still holds, up to the pipe's capacity, and
