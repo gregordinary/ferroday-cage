@@ -1921,7 +1921,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "runs commands in it, one at a time per connection,",
             "each confined as a launch's command; a process outside",
             "fcage's own user namespace, as a sandbox's is, is",
-            "refused, and so is a connection past the 96 served at",
+            "refused, and so is a connection past the 69 served at",
             "once. Takes no command. Ends on a stop request or",
             "SIGINT, SIGTERM, SIGHUP or SIGQUIT, terminating the",
             "sandbox and killing it --kill-after seconds later",

@@ -850,7 +850,7 @@ fn a_client_that_breaks_the_protocol_and_does_not_read_is_not_waited_on() {
 
 #[test]
 fn a_connection_past_the_bound_is_told_so_and_one_that_ends_gives_its_place_back() {
-    const BOUND: usize = 96;
+    const BOUND: usize = 69;
     let Some(mut server) = Server::start("fcage-session-bound", &[]) else {
         return;
     };
@@ -881,12 +881,12 @@ fn a_connection_past_the_bound_is_told_so_and_one_that_ends_gives_its_place_back
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(125), "{stderr}");
-    assert!(stderr.contains("96 connections at once"), "{stderr}");
+    assert!(stderr.contains("69 connections at once"), "{stderr}");
     let warning = server.wait_for("warning");
     assert!(
         warning["text"]
             .as_str()
-            .is_some_and(|text| text.contains("96 served at once")),
+            .is_some_and(|text| text.contains("69 served at once")),
         "{warning}"
     );
 

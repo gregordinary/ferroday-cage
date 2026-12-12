@@ -145,15 +145,18 @@ const LAST_WORDS: Duration = Duration::from_secs(2);
 /// it runs at once, counting a connection whose client has gone until the exec
 /// it was running has ended.
 ///
-/// What bounds it is descriptors. A connection holds its socket, and the exec
-/// it runs holds seven more, its seccomp reports' included. Eight for each of
-/// these is three quarters of the 1024 a process may usually open, which leaves
-/// a quarter for the rest of what `fcage` holds: the sandbox's own, the
-/// forwards' connections, and the network stack's flows.
-const MAX_CONNECTIONS: usize = 96;
+/// What bounds it is descriptors. A connection holds its socket, the exec it
+/// runs holds seven more, its seccomp reports' included, and a message whose
+/// first byte has arrived holds the three descriptors that byte carried until
+/// the rest of it does. Eleven for each of these stays within three quarters of
+/// the 1024 a process may usually open, which leaves a quarter for the rest of
+/// what `fcage` holds: the sandbox's own, the forwards' connections, and the
+/// network stack's flows.
+const MAX_CONNECTIONS: usize = 69;
 
-/// Written out as 96 in `--serve`'s help and in the crate's README.
-const _: () = assert!(MAX_CONNECTIONS == 96);
+/// Written out as 69 in `--serve`'s help, in the crate's README and in the
+/// guide's chapter on driving `fcage` from a program.
+const _: () = assert!(MAX_CONNECTIONS == 69);
 
 /// The most connections taken, and the most requests of one connection's
 /// served, on one wakeup, so the others, and the deadlines, are served between

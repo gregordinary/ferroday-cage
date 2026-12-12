@@ -585,7 +585,7 @@ an `invalid-request` error whose request had no usable `id`.
 
 A client is bounded in what it makes a session hold:
 
-- A session serves at most 96 connections at once, and so runs at most 96
+- A session serves at most 69 connections at once, and so runs at most 69
   commands at once.
 - A message is at most 8 MiB long, and carries at most three descriptors.
 - The server never waits on a client that does not read. Past what the

@@ -90,7 +90,7 @@ millisecond each, for the programs that connect to a unix socket at `SOCKET`. A 
 a line of JSON, and an `exec` passes the command's standard streams as descriptors, or
 asks for a terminal of the command's own and is handed its primary. A process outside
 `fcage`'s own user namespace, as every sandbox's is, is refused. So is a connection past
-the 96 a session serves at once. A connection whose client does not read what it is sent
+the 69 a session serves at once. A connection whose client does not read what it is sent
 is closed, which ends the command it is running:
 
 ```sh

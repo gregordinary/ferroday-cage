@@ -368,7 +368,7 @@ consumer upgrading can skip it.
   exec it is running. Ending a connection, for any reason, gives back all the
   session held for it at once, whatever its client does. A line is written at
   once where the socket takes it, so a client that reads is never taken for one
-  that does not. The session serves at most 96 connections at once and answers
+  that does not. The session serves at most 69 connections at once and answers
   one past that with the error `too-many-connections`; a connection has one
   `stop` waiting and is refused another as `busy`; a request's `id` is at most
   256 bytes long, and the text of a refusal at most 8 KiB. `fcage --exec` says
