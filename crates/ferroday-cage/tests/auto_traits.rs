@@ -357,6 +357,10 @@ const _: () = assert_send_sync::<ferroday_cage::RestrictedProfile>();
 // Deliberately neither `Send` nor `Sync`.
 // ---------------------------------------------------------------------------
 //
+// Each entry opens with the types it records, which `tests/stability.rs` reads
+// as the ones no assertion is owed for. A type the prose names after that is
+// not recorded by it.
+//
 // - `Running<'obs>` and `Pending<'obs>` borrow a `&mut dyn Observer`, which
 //   carries no thread bounds: the library delivers output on the caller's own
 //   thread from inside the blocking wait, so the handle stays where it was

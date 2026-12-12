@@ -261,7 +261,8 @@ fn defined_types(snapshot: &str) -> BTreeSet<&str> {
 }
 
 /// Every type `auto_traits.rs` asserts an auto trait of, by its full path, and
-/// every name its list of types that deliberately have neither records.
+/// every name its list of types that deliberately have neither records: those
+/// each entry of the list opens with ([`recorded_types`]).
 ///
 /// The file names a type through the `use` declarations of the module the
 /// assertion sits in: `use ferroday_cage::provision::debian;` makes
@@ -311,12 +312,37 @@ fn pinned_types(source: &str) -> (BTreeSet<String>, BTreeSet<&str>) {
     let recorded = source
         .split_once("Deliberately neither")
         .map_or("", |(_, section)| section)
-        .split('`')
-        .skip(1)
-        .step_by(2)
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix("// - "))
+        .flat_map(recorded_types)
         .map(bare_path)
         .collect();
     (asserted, recorded)
+}
+
+/// The types one entry of the list records: the names it opens with, each
+/// between backticks, with `and` or a comma between them.
+///
+/// Only those. The prose of an entry names other types too, one it contrasts
+/// with or a trait a type borrows, and a type named there that the file asserts
+/// would otherwise read as recorded, so its assertion could go unnoticed.
+fn recorded_types(entry: &str) -> Vec<&str> {
+    let mut types = Vec::new();
+    let mut rest = entry;
+    while let Some((name, after)) = rest
+        .strip_prefix('`')
+        .and_then(|named| named.split_once('`'))
+    {
+        types.push(name);
+        let Some(next) = [", and ", " and ", ", "]
+            .iter()
+            .find_map(|joint| after.strip_prefix(joint))
+        else {
+            break;
+        };
+        rest = next;
+    }
+    types
 }
 
 /// Adds the names one `use` declaration of the crate binds to `names`.
@@ -404,7 +430,11 @@ mod aliased {
 
 // Deliberately neither `Send` nor `Sync`.
 //
-// - `Borrowing<'a>` borrows what carries no thread bounds.
+// - `Borrowing<'a>` and `Lending<'a>`, and `module::Held` borrow what carries
+//   no thread bounds. `Contrasted` is the piece that crosses threads, and is
+//   asserted above.
+//
+// A consumer moves the inputs instead; `Closing`, asserted above, is why.
 ";
     let snapshot = "\
 impl core::marker::Send for ferroday_cage::Root
@@ -413,8 +443,21 @@ impl core::marker::Send for ferroday_cage::module::Second
 impl<'a> core::marker::Send for ferroday_cage::module::Third<'a>
 impl core::marker::Send for ferroday_cage::AtRoot
 impl<'a> !core::marker::Send for ferroday_cage::module::Borrowing<'a>
+impl<'a> !core::marker::Send for ferroday_cage::module::Lending<'a>
+impl !core::marker::Send for ferroday_cage::module::Held
+impl core::marker::Send for ferroday_cage::Contrasted
+impl core::marker::Send for ferroday_cage::Closing
 impl<T> core::marker::Send for ferroday_cage::Missing<T> where T: core::marker::Send
 pub struct ferroday_cage::Reexported
 ";
-    assert_eq!(unpinned(source, snapshot), ["ferroday_cage::Missing"]);
+    // A type the list's prose names beside the ones it records is not
+    // recorded by that: its assertion is what pins it, and neither is here.
+    assert_eq!(
+        unpinned(source, snapshot),
+        [
+            "ferroday_cage::Closing",
+            "ferroday_cage::Contrasted",
+            "ferroday_cage::Missing",
+        ]
+    );
 }
