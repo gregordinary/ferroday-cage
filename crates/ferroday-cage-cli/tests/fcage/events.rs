@@ -105,6 +105,62 @@ fn a_pipe_named_as_a_descriptor_carries_the_events() {
     assert_eq!(kinds(&events), ["hello", "started", "exited"], "{events:?}");
 }
 
+/// A run that provisions and exits reports as a launch does: its stream
+/// opens with `hello`, carries what the provisioner says, and ends with
+/// neither `exited` nor `failed` where it succeeds.
+#[test]
+fn a_run_that_only_provisions_writes_its_events() {
+    let scratch = common::scratch_dir("fcage-events-provision-only");
+    let path = scratch.join("events.jsonl");
+    let tarball = scratch.join("root.tar");
+    std::fs::write(
+        &tarball,
+        common::Tar::new()
+            .dir("etc", 0o755)
+            .file("etc/hostname", 0o644, b"root\n")
+            .finish(),
+    )
+    .expect("the tarball is written");
+    let root = scratch.join("root");
+    let provision = [
+        "--rootfs",
+        root.to_str().expect("a UTF-8 scratch path"),
+        "--provision-tar",
+        tarball.to_str().expect("a UTF-8 scratch path"),
+        "--tar-list-disagreement",
+        "refuse",
+    ];
+    let output = run(&provision, &path);
+    assert!(output.status.success(), "{:?}", output);
+    assert!(output.stderr.is_empty(), "{:?}", output);
+    assert_eq!(
+        std::fs::read(root.join("etc/hostname")).expect("the root is provisioned"),
+        b"root\n",
+    );
+    let events = events_in(&path);
+    assert_eq!(kinds(&events).first(), Some(&"hello"), "{events:?}");
+    assert!(
+        !kinds(&events)
+            .iter()
+            .any(|kind| ["exited", "failed"].contains(kind)),
+        "{events:?}"
+    );
+
+    // The root is there now, which the second run says in an event of its own
+    // rather than on standard error.
+    std::fs::remove_file(&path).expect("the first run's events are removed");
+    let output = run(&provision, &path);
+    assert!(output.status.success(), "{:?}", output);
+    assert!(output.stderr.is_empty(), "{:?}", output);
+    let events = events_in(&path);
+    assert!(
+        events.iter().any(|event| event["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("already exists"))),
+        "{events:?}"
+    );
+}
+
 /// A failure `fcage` meets on its own account names the errno beneath it, as
 /// the library's failures do: here a plan document that is not there.
 #[test]

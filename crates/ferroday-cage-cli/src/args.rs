@@ -732,8 +732,8 @@ fn launch_invocation(
     {
         return Err(format!("{only} requires --rootfs to name the destination"));
     }
-    if options.provision_tar.is_none() && options.tar_list_disagreement.is_some() {
-        return Err("--tar-list-disagreement requires --provision-tar".to_string());
+    if options.provision_tar.is_none() && family_given(&applied, TAR_FLAGS) {
+        return Err("the --tar-* options require --provision-tar".to_string());
     }
     if options.provision_debian.is_none() && family_given(&applied, DEBIAN_FLAGS) {
         return Err("the --debian-* options require --provision-debian".to_string());
@@ -835,11 +835,14 @@ fn plan_alone(plan: &str, given: bool, shaping: &[(bool, &str)]) -> Result<(), S
     }
 }
 
-/// Whether `flag` configures the provisioning rather than the launch.
+/// Whether `flag` has something to say to a run that provisions and exits,
+/// rather than to a launch.
 ///
 /// The provisioning vocabulary is short enough to name: the destination, the
-/// four provisioners, and each provisioner's family of modifiers. Everything
-/// else shapes a sandbox, which a provision-and-exit run never builds.
+/// four provisioners, and each provisioner's family of modifiers. `--events`
+/// is beside it, since such a run reports its progress and its failure as any
+/// other does. Everything else shapes a sandbox, which a provision-and-exit
+/// run never builds.
 fn provisions(flag: &str) -> bool {
     matches!(
         flag,
@@ -848,16 +851,19 @@ fn provisions(flag: &str) -> bool {
             | "--provision-debian"
             | "--provision-alpine"
             | "--provision-gentoo"
-    ) || [DEBIAN_FLAGS, ALPINE_FLAGS, GENTOO_FLAGS]
+            | "--events"
+    ) || [TAR_FLAGS, DEBIAN_FLAGS, ALPINE_FLAGS, GENTOO_FLAGS]
         .iter()
         .any(|family| flag.starts_with(family))
 }
 
-/// The name prefix of the Debian bootstrap's modifier flags.
+/// The name prefix of the tarball provisioner's modifier flags.
 ///
 /// A family of modifiers is its prefix, here as in [`provisions`], so a flag
 /// added to one counts as given, and as a provisioning flag, without a list
 /// learning of it.
+const TAR_FLAGS: &str = "--tar-";
+/// The name prefix of the Debian bootstrap's modifier flags.
 const DEBIAN_FLAGS: &str = "--debian-";
 /// The name prefix of the Alpine bootstrap's modifier flags.
 const ALPINE_FLAGS: &str = "--alpine-";

@@ -195,6 +195,24 @@ fn a_provision_and_exit_run_refuses_a_launch_flag() {
         ])
         .is_ok()
     );
+    // A provisioner's modifier is part of it, whichever provisioner it is,
+    // and so is where the run reports, which it does as a launch does.
+    let provisioned = run_options(&[
+        "--rootfs",
+        "/roots/r",
+        "--provision-tar",
+        "/a.tar",
+        "--tar-list-disagreement",
+        "list-wins",
+        "--events",
+        "/dev/fd/3",
+    ]);
+    assert!(provisioned.process.command_line.is_empty());
+    assert_eq!(
+        provisioned.tar_list_disagreement,
+        Some(ferroday_cage::provision::ListDisagreement::ListWins),
+    );
+    assert_eq!(provisioned.events.as_deref(), Some(Path::new("/dev/fd/3")));
     assert!(
         parse_args(&[
             "--rootfs",
@@ -2926,7 +2944,10 @@ fn a_tarball_takes_its_answer_to_a_member_whose_mode_and_list_disagree() {
         "--",
         "/bin/true",
     ]);
-    assert!(error.contains("requires --provision-tar"), "{error}");
+    assert!(
+        error.contains("the --tar-* options require --provision-tar"),
+        "{error}"
+    );
 }
 
 #[test]

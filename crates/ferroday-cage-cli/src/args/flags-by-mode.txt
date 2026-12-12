@@ -104,7 +104,7 @@ accepted as Run
 refused: "--rootfs and {flag} are alternatives"
     --empty-rootfs
     --host-rootfs
-refused: "{flag} requires --provision-tar"
+refused: "the --tar-* options require --provision-tar"
     --tar-list-disagreement
 refused: "the --debian-* options require --provision-debian"
     --debian-arch
@@ -242,7 +242,7 @@ refused: "--rootfs and {flag} are alternatives"
     --host-rootfs
 refused: "{flag} and --provision-debian are mutually exclusive"
     --provision-tar
-refused: "{flag} requires --provision-tar"
+refused: "the --tar-* options require --provision-tar"
     --tar-list-disagreement
 refused: "--provision-debian and {flag} are mutually exclusive"
     --provision-alpine
@@ -362,7 +362,7 @@ refused: "--rootfs and {flag} are alternatives"
 refused: "{flag} and --provision-alpine are mutually exclusive"
     --provision-tar
     --provision-debian
-refused: "{flag} requires --provision-tar"
+refused: "the --tar-* options require --provision-tar"
     --tar-list-disagreement
 refused: "the --debian-* options require --provision-debian"
     --debian-arch
@@ -486,7 +486,7 @@ refused: "{flag} and --provision-gentoo are mutually exclusive"
     --provision-tar
     --provision-debian
     --provision-alpine
-refused: "{flag} requires --provision-tar"
+refused: "the --tar-* options require --provision-tar"
     --tar-list-disagreement
 refused: "the --debian-* options require --provision-debian"
     --debian-arch
@@ -609,7 +609,7 @@ accepted as Run
 refused: "--rootfs and {flag} are alternatives"
     --empty-rootfs
     --host-rootfs
-refused: "{flag} requires --provision-tar"
+refused: "the --tar-* options require --provision-tar"
     --tar-list-disagreement
 refused: "the --debian-* options require --provision-debian"
     --debian-arch
