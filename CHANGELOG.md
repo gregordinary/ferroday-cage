@@ -1104,8 +1104,9 @@ consumer upgrading can skip it.
   (`new`, refusing with `NetStackError::PrefixInvalid` as `build` did) or read
   (`FromStr`, refusing with the new `ParseGuestSubnetError`), and writes its
   `ADDRESS/LENGTH` text through `Display`. A profile's `ipv4-cidr` and
-  `ipv6-cidr` are refused as they are read where `build` refused them, and a
-  prefix length with a leading `+` is refused. `fcage --netstack-cidr` and
+  `ipv6-cidr` are refused as they are read where `build` refused them, one
+  stated for a protocol that is turned off included, and a prefix length with a
+  leading `+` is refused. `fcage --netstack-cidr` and
   `--netstack-cidr6` refuse a subnet the stack cannot take as a usage error,
   exit 2, where a prefix the family's width allowed failed at build, exit 125.
 - **Breaking.** A Gentoo run reports its progress in the events the other
@@ -1123,10 +1124,16 @@ consumer upgrading can skip it.
   `Alpine::resolve_layer(base)` and `Gentoo::stage_layer(base, upper)`, and
   their `Observed` counterparts. `DebianBuilder::base_layer`,
   `AlpineBuilder::base_layer` and `GentooBuilder::base_layer` are gone, so a
-  provisioner serves a whole root and the layers over it alike, where one built
-  with a base was refused by `provision::ensure` and `resolve` and one built
-  without by the layered calls. `Debian::stage_layer` refuses a provisioner
-  built `extract_only`, which `DebianBuilder::build` refused beside a base.
+  provisioner serves a whole root and the layers over it alike. One built
+  without a base was refused by the layered calls, and a Debian or Gentoo one
+  built with a base was taken by `provision::ensure` and `resolve` all the
+  same. A Debian bootstrap installed a plan set beside the base, which is the
+  increment, alone into an empty root, and `resolve` reported it as the whole
+  root; without a plan, both bootstrapped and resolved a whole root that
+  ignored the base. A Gentoo bootstrap laid a stage3 down and ignored the base,
+  and `resolve` named a stage3 a layered build never downloads.
+  `Debian::stage_layer` refuses a provisioner built `extract_only`, which
+  `DebianBuilder::build` refused beside a base.
   Each `stage_layer` refuses an upper that is the base, lies inside it or
   holds it, with the layer's `Config` error and before anything is made, and
   `Gentoo::stage_layer` refuses a base that holds no installed package: the
@@ -1540,15 +1547,6 @@ consumer upgrading can skip it.
   `/etc/resolv.conf` names where the file holds bytes that are not UTF-8, as a
   comment or a search domain can. The file was read as text, so such a file
   named none, and the stack forwarded to `127.0.0.1` instead.
-- `Debian::resolve` and `Gentoo::resolve`, and a bootstrap through
-  `provision::ensure` into a destination that does not exist, refuse a
-  provisioner configured with a `base_layer`, with `DebianError::Config` and
-  `GentooError::Config`, as the Alpine layer's do. A Debian bootstrap installed
-  a plan set beside the base, which is the increment, alone into an empty
-  root, and `resolve` reported it as the whole root; without a plan, both
-  bootstrapped and resolved a whole root that ignored the base. A Gentoo
-  bootstrap laid a stage3 down and ignored the base, and `resolve` named a
-  stage3 a layered build never downloads.
 - Applying the removal of a directory with more subdirectories than the caller's
   descriptor limit failed with `EMFILE`.
 - A change set lists a named pipe, a socket or a device that became another of

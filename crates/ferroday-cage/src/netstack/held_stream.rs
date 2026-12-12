@@ -66,9 +66,10 @@ const MAX_CHUNK_DIGITS: usize = 8;
 const MAX_CHUNK: u32 = i32::MAX as u32;
 
 /// Why a request that asks to leave HTTP is refused where the stack could not
-/// find the host's answer to it.
-const ANSWER_UNREAD: &str = "it is a CONNECT or a WebSocket upgrade behind another request, whose \
-                             answer the stack does not read";
+/// find the host's answer to it: behind a request whose answer it does not
+/// read, or on a connection whose host spoke where no answer was due.
+const ANSWER_UNREAD: &str = "it is a CONNECT or a WebSocket upgrade whose answer the stack cannot \
+                             tell from what the host sent before it";
 
 /// How a held stream stands once the bytes that had arrived are read.
 #[derive(Debug, PartialEq, Eq)]

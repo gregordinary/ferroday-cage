@@ -93,7 +93,7 @@ pub(super) enum Unreleased {
 /// Every child that takes a delegated map is driven through this: the launch
 /// stage, and the export, the copy-in, and the removal. The child's side of the
 /// same handshake is `child::userns::establish_map`, which is why the two byte
-/// constants above are shared rather than restated.
+/// constants are `protocol`'s, shared rather than restated.
 ///
 /// A child the gate does not release is ended here, whatever the reason. One
 /// that reported a failure before ready has exited or is about to. One whose

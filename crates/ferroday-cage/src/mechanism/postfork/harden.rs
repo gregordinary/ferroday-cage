@@ -19,8 +19,9 @@
 //! wiped with the rest — the bounding set is refilled from the full set, and
 //! the inheritable and ambient sets are cleared. Hardening applied before the
 //! entry would therefore not merely fail to help; it would be silently undone,
-//! and a capability dropped from the bounding set would come back. The entry is
-//! the last thing `exec_command` does before calling into this module, and
+//! and a capability dropped from the bounding set would come back.
+//! `exec_command` makes the entry before it calls into this module, with only
+//! the launch's own filters and the signal state settled between the two, and
 //! moving it after any of the calls below would quietly disable them.
 //!
 //! The hardening applies in two halves around the identity switch, and the

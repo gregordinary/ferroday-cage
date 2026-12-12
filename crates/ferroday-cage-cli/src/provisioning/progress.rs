@@ -131,14 +131,13 @@ fn fetching(url: &str) -> Step<'static> {
     Step::Line(format!("fcage: fetching {url}"))
 }
 
-/// The line the Debian and Alpine layers report as they resolve the package
-/// set.
+/// The line a layer reports as it resolves the package set.
 fn resolving() -> Step<'static> {
     Step::Line("fcage: resolving the package set".to_string())
 }
 
-/// The line the Debian and Alpine layers report for each package they
-/// download: its name, and its place among the packages downloaded.
+/// The line a layer reports for each package it downloads: its name, and its
+/// place among the packages downloaded.
 fn downloading(package: &str, index: usize, total: usize) -> Step<'static> {
     Step::Line(format!("fcage: downloading {package} ({index}/{total})"))
 }

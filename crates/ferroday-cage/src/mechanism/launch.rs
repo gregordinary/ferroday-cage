@@ -158,8 +158,9 @@ struct ParentSide {
 /// Marshals the launch data, creates the launch channels, and forks the
 /// launch stage.
 ///
-/// In the child this never returns: it constructs the [`child::Context`] and
-/// runs [`child::stage_a`], which ends in `execve` or `exit_group`. In the
+/// In the child this never returns: it runs [`child::stage_a`] over the
+/// [`child::Context`] assembled before the fork, and nothing else of this
+/// module. The stage ends in `execve` or `exit_group`. In the
 /// parent it returns the caller's ends of the channels. A `gated` launch
 /// additionally carries a proceed pipe, whose read end the command stage
 /// blocks on before `execve`; a `terminal` launch additionally carries the

@@ -250,7 +250,8 @@ pub enum GentooEvent<'a> {
         /// Its position among the packages being downloaded, from 1.
         index: usize,
         /// How many packages are being downloaded, which is the plan's total
-        /// less whatever the cache already held.
+        /// less the packages the cache holds an entry for. An entry that then
+        /// fails its check is fetched again, and is not counted.
         total: usize,
     },
 }

@@ -28,7 +28,7 @@ allow = [
 
 # The RUSTSEC advisory gate: `cargo deny check advisories` fails the build if a
 # dependency carries a known security advisory, so a vulnerable version cannot
-# enter the graph unnoticed. Two advisories are analyzed and deliberately ignored.
+# enter the graph unnoticed. Three advisories are analyzed and deliberately ignored.
 [advisories]
 ignore = [
     # Marvin Attack: a timing sidechannel in the `rsa` crate. It enters the

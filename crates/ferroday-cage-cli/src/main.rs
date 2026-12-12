@@ -13,9 +13,10 @@
 //! Not every flag configures a launch. The `--provision-*` family publishes a
 //! rootfs before the command runs, and given without a command provisions and
 //! exits. `--remove-rootfs` deletes a provisioned rootfs and `--export-rootfs`
-//! writes one to a tar archive, each a mode of its own that accepts no other
-//! option. All three carry the library's `provision` calls to a shell prompt,
-//! which is the whole lifecycle of a rootfs: make it, ship it, delete it.
+//! writes one to a tar archive, each a mode of its own that takes its own
+//! options and no other. All three carry the library's `provision` calls to a
+//! shell prompt, which is the whole lifecycle of a rootfs: make it, ship it,
+//! delete it.
 //!
 //! The binary is built with every library feature enabled, so any profile the
 //! library accepts loads here, and every capability of the launch builder --
@@ -39,9 +40,10 @@
 //! that make an install reproducible, but a *layered* build has none. A
 //! provisioner given a base layer produces an increment in a disposable overlay
 //! upper rather than a published rootfs, which is a mode `fcage` does not have;
-//! and only Gentoo has read-only inspection modes, because only its archive
-//! publishes the enumerations they print. `tools/parity.toml` records the whole
-//! comparison, setting by setting, and a check holds it to the code.
+//! and the read-only inspection modes are few: Gentoo's listings, since only its
+//! archive publishes the enumerations they print, and the two keyring
+//! horizons. `tools/parity.toml` records the whole comparison, setting by
+//! setting, and a check holds it to the code.
 
 mod args;
 mod client;

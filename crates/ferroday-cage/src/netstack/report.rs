@@ -498,7 +498,8 @@ pub enum FlowRefusal {
     /// The guest began a TLS ClientHello or an HTTP request on a TCP flow and
     /// did not finish it within ten seconds, or ended its side of the flow
     /// first. A guest that sends nothing is not held to the deadline, and
-    /// neither is the body of a request.
+    /// neither is the body of a request. A line of a request's framing is: the
+    /// size of a chunk, the line that ends one, and a trailer.
     ServerNameUnfinished,
     /// The guest began a TLS ClientHello or an HTTP request on a TCP flow that
     /// the stack does not read a server from: one that names several, one not
