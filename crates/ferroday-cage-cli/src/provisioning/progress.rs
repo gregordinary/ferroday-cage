@@ -241,6 +241,24 @@ fn alpine<'e>(event: &'e ferroday_cage::provision::alpine::AlpineEvent<'_>) -> O
     })
 }
 
+/// The line a Gentoo bootstrap reports where a merge replaced `paths` the root
+/// already held something other than a directory at.
+///
+/// Each path is named as the package's image names it, which nothing holds to
+/// an alphabet, so each is quoted with `{:?}`: a control character in one is
+/// escaped rather than written to the terminal.
+fn replaced(package: &str, version: &str, paths: &[String]) -> Step<'static> {
+    let named: Vec<String> = paths.iter().map(|path| format!("{path:?}")).collect();
+    Step::Line(format!(
+        "fcage: {package}-{version} replaced {} the root already held: {}",
+        match paths.len() {
+            1 => "a path".to_string(),
+            count => format!("{count} paths"),
+        },
+        named.join(", "),
+    ))
+}
+
 /// The step a Gentoo bootstrap's event reports, as the other layers' do.
 fn gentoo<'e>(event: &'e ferroday_cage::provision::gentoo::GentooEvent<'_>) -> Option<Step<'e>> {
     use ferroday_cage::provision::gentoo::GentooEvent;
@@ -308,14 +326,7 @@ fn gentoo<'e>(event: &'e ferroday_cage::provision::gentoo::GentooEvent<'_>) -> O
             version,
             paths,
             ..
-        } => Step::Line(format!(
-            "fcage: {package}-{version} replaced {} the root already held: {}",
-            match paths.len() {
-                1 => "a path".to_string(),
-                count => format!("{count} paths"),
-            },
-            paths.join(", "),
-        )),
+        } => replaced(package, version, paths),
         GentooEvent::DependencyCycle { packages, .. } => Step::Line(format!(
             "fcage: a runtime dependency cycle among {} was broken to order the merge",
             packages.join(", "),
@@ -392,6 +403,31 @@ mod tests {
              fcage: downloading busybox (2/17)\n\
              fcage: extracting busybox\n\
              fcage: extracting /cache/stage3.tar.xz\n",
+        );
+    }
+
+    #[test]
+    fn a_replaced_path_is_quoted_and_its_control_characters_escaped() {
+        let mut progress = Progress::new(Vec::new());
+        progress.report(Some(replaced(
+            "sys-apps/example",
+            "1.0-r1",
+            &["usr/bin/tool".to_string()],
+        )));
+        progress.report(Some(replaced(
+            "sys-apps/example",
+            "1.0-r1",
+            &[
+                "etc/\u{1b}]0;title\u{7}motd".to_string(),
+                "etc/two\nlines".to_string(),
+            ],
+        )));
+        assert_eq!(
+            String::from_utf8(progress.out).expect("text"),
+            "fcage: sys-apps/example-1.0-r1 replaced a path the root already held: \
+             \"usr/bin/tool\"\n\
+             fcage: sys-apps/example-1.0-r1 replaced 2 paths the root already held: \
+             \"etc/\\u{1b}]0;title\\u{7}motd\", \"etc/two\\nlines\"\n",
         );
     }
 

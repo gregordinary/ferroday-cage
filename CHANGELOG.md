@@ -1845,6 +1845,10 @@ consumer upgrading can skip it.
   it, and so did one after a removal that failed part-way. What a failed
   removal leaves under that name, the next removal or publication of the
   destination deletes.
+- `fcage` quotes each path its line about a Gentoo merge that replaced what the
+  root held names, and escapes a control character in one. A path is named as
+  the package's image names it, and a control character in one reached the
+  terminal.
 
 ### Internal
 
