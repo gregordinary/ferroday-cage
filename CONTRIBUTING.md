@@ -380,6 +380,11 @@ above. A block that no longer builds fails there. A new chapter is added to that
 module as well as to `docs/src/SUMMARY.md`. A test beside it holds the list to
 what the guide publishes.
 
+The guide's one Python listing is the session client in
+`docs/src/driving-fcage-from-a-program.md`. `fcage`'s session tests run it as
+the chapter prints it, so a change to the listing or to the protocol fails
+there. They need a `python3` of 3.9 or later on the host.
+
 ## Releasing
 
 1. Settle `CHANGELOG.md`. The release's section carries its entries, and its

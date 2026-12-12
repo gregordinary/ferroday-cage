@@ -346,6 +346,18 @@ both flags. From a script, where `fcage`'s own input is not a terminal, it
 degrades to a plain byte relay around a sandbox that still has a real terminal
 of its own, at 80x24.
 
+`fcage --exec SOCKET --terminal` gives a command in a
+[session's](driving-fcage-from-a-program.md#a-session) sandbox a terminal the
+same way:
+
+```sh
+fcage --exec "$XDG_RUNTIME_DIR/build.sock" --terminal -- /bin/sh
+```
+
+The session's server allocates the terminal, and the client relays this one to
+it. [A command another process holds](#a-command-another-process-holds) is the
+relay it runs.
+
 ## The relay
 
 `ferroday_cage::relay` is the caller's side of an interactive session: one poll

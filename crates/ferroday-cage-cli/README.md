@@ -114,6 +114,11 @@ interactive:
 fcage --exec "$XDG_RUNTIME_DIR/build.sock" --terminal -- /bin/sh
 ```
 
+The guide's chapter [Driving fcage from a
+program](https://gregordinary.github.io/ferroday-cage/driving-fcage-from-a-program.html)
+lists every event and its members, and sets out the session's protocol with a
+client in Python.
+
 ## Confining the command
 
 The default profile is a rootless convenience for code you trust. Untrusted code calls for

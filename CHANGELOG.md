@@ -454,6 +454,11 @@ consumer upgrading can skip it.
 
 ### Added
 
+- The guide gains a chapter, "Driving fcage from a program". It lists the
+  event stream's kinds and their members, covers JSON profiles and listings,
+  and sets out a session's socket, who can use it, its protocol, its errors
+  and its bounds. Its client in Python is run by `fcage`'s tests as the
+  chapter prints it. The agent chapter gains "A session over a socket".
 - The guide's terminal chapter gains "A further command", for
   `Running::exec_terminal`, and "A command another process holds", for
   `Relay::run_remote`.

@@ -17,6 +17,7 @@
 - [Hardening](hardening.md)
 - [The restriction fallback](restriction-fallback.md)
 - [Userspace networking](userspace-networking.md)
+- [Driving fcage from a program](driving-fcage-from-a-program.md)
 - [Confining an agent's tool commands](agent-tools.md)
 - [Provisioning a rootfs](provisioning.md)
 - [An ebuild development sandbox](ebuild-sandbox.md)

@@ -16,7 +16,9 @@ the launch builder has a flag. Two seams stay in the library alone, being the
 ones no argument could carry — handing the command an open descriptor as its
 standard input, and supplying an identity-map delegate as code. The
 [feature guide](features.md#in-the-command-line-tool) states what the tool
-covers of the other builders.
+covers of the other builders. A program in another language drives the tool in
+place of the library, as [Driving fcage from a
+program](driving-fcage-from-a-program.md) sets out.
 
 A bare dependency gives the sandbox itself. Provisioning, hardening, profiles,
 and the network stack are opt-in, each named by the chapter that covers it and

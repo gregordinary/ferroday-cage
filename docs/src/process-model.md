@@ -209,7 +209,9 @@ let status = sandbox
 ```
 
 [`Running::exec_terminal`] runs a further command on [a terminal of its
-own](terminal.md#a-further-command).
+own](terminal.md#a-further-command). `fcage --serve` keeps a sandbox for the
+further commands that programs ask for over a socket, which [Driving fcage
+from a program](driving-fcage-from-a-program.md#a-session) sets out.
 
 ### A sandbox with no command of its own
 

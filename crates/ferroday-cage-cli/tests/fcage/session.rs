@@ -9,9 +9,11 @@
 //! unprivileged user namespaces. Every wait is bounded, so a server that never
 //! answers fails its test rather than hanging the suite.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead as _, BufReader, IoSlice, IoSliceMut, Read as _, Write as _};
 use std::os::fd::{AsFd, AsRawFd as _, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -94,6 +96,21 @@ impl Server {
     /// host cannot make a sandbox, the skip said.
     fn start(test: &str, args: &[&str]) -> Option<Server> {
         Server::start_with(test, args, spawn)
+    }
+
+    /// [`start`](Self::start), on the root at `rootfs` in place of the host's:
+    /// the fixture's, for a test that needs its tools.
+    fn start_on(test: &str, rootfs: &str, args: &[&str]) -> Option<Server> {
+        let mut all = vec!["--rootfs", rootfs];
+        all.extend(args);
+        Server::start_with(test, &all, |args| {
+            let args: Vec<&str> = args
+                .iter()
+                .copied()
+                .filter(|arg| *arg != "--host-rootfs")
+                .collect();
+            spawn(&args)
+        })
     }
 
     /// [`start`](Self::start), with `fcage` started by `run`, which is handed
@@ -1800,7 +1817,7 @@ fn a_session_attaches_what_a_launch_attaches() {
         line
     });
     let tun = common::require::tun();
-    let mut args = vec!["--rootfs", rootfs, "--forward-loopback", "4100", &target];
+    let mut args = vec!["--forward-loopback", "4100", &target];
     if tun {
         args.extend([
             "--netstack",
@@ -1810,14 +1827,7 @@ fn a_session_attaches_what_a_launch_attaches() {
             "8080",
         ]);
     }
-    let Some(server) = Server::start_with("fcage-session-beside", &args, |args| {
-        let args: Vec<&str> = args
-            .iter()
-            .copied()
-            .filter(|arg| *arg != "--host-rootfs")
-            .collect();
-        spawn(&args)
-    }) else {
+    let Some(server) = Server::start_on("fcage-session-beside", rootfs, &args) else {
         return;
     };
 
@@ -1973,6 +1983,124 @@ fn a_client_passes_nothing_to_another_users_server() {
     let user = rustix::process::geteuid().as_raw();
     assert!(
         stderr.contains("serves there") && stderr.contains(&format!("is uid {user}")),
+        "{stderr}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// The guide's client
+// ---------------------------------------------------------------------------
+
+/// The guide's chapter for a program that drives `fcage`, which prints a
+/// client of the protocol in Python.
+const CHAPTER: &str = include_str!("../../../../docs/src/driving-fcage-from-a-program.md");
+
+/// The client as the chapter prints it: its one Python listing.
+fn guide_client() -> &'static str {
+    let mut listings = CHAPTER.split("\n```python\n").skip(1);
+    let listing = listings
+        .next()
+        .expect("the chapter prints a client in Python");
+    assert!(
+        listings.next().is_none(),
+        "the chapter prints one Python listing, its client"
+    );
+    let (client, _) = listing
+        .split_once("\n```\n")
+        .expect("the listing has an end");
+    client
+}
+
+/// Whether the host has a `python3` that runs the client, which attaches its
+/// descriptors with `socket.send_fds`, Python 3.9's.
+fn python_runs_the_client() -> bool {
+    Command::new("python3")
+        .args([
+            "-c",
+            "import socket, sys; sys.exit(not hasattr(socket, 'send_fds'))",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// The client the guide prints, run as it is printed: a command on the
+/// client's own streams and its exit code, an argument that is not UTF-8, a
+/// refusal's code and exit status, and a report of the session's on standard
+/// error. The root is the fixture's, for a `mount` the seccomp roster refuses.
+#[test]
+fn the_guides_python_client_runs_commands_in_a_session() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::seccomp() {
+        return;
+    }
+    // The client is a host tool the test drives, so the variable that says a
+    // sandbox test must run says this one must.
+    if !common::require::USERNS.holds(
+        python_runs_the_client(),
+        "the host has no python3 with socket.send_fds, Python 3.9's, to run the guide's client",
+    ) {
+        return;
+    }
+    let rootfs = rootfs.to_str().expect("a UTF-8 fixture path");
+    let Some(server) = Server::start_on(
+        "fcage-session-guide-client",
+        rootfs,
+        &["--seccomp", "curated", "--seccomp-reports"],
+    ) else {
+        return;
+    };
+    let directory = server.socket.parent().expect("a directory");
+    std::fs::write(directory.join("client.py"), guide_client()).expect("the client is written");
+    // Run in the socket's directory, naming the socket alone: the scratch path
+    // can be longer than a socket's address holds.
+    let run = |command: &[&OsStr]| {
+        common::run_bounded(
+            Command::new("python3")
+                .args(["client.py", "s.sock"])
+                .args(command)
+                .current_dir(directory)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            PATIENCE,
+        )
+    };
+    let text = |words: &[&'static str]| -> Vec<&'static OsStr> {
+        words.iter().map(|word| OsStr::new(*word)).collect()
+    };
+
+    let output = run(&text(&["/bin/sh", "-c", "echo out; echo err >&2; exit 7"]));
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert_eq!(output.stdout, b"out\n");
+    assert_eq!(output.stderr, b"err\n", "the command's alone");
+
+    // An argument that is not UTF-8 reaches the command as it was given.
+    let mut command = text(&["/bin/sh", "-c", "printf %s \"$1\"", "sh"]);
+    command.push(OsStr::from_bytes(b"caf\xe9"));
+    let output = run(&command);
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(output.stdout, b"caf\xe9");
+
+    // A refused exec is said by its code, and exits as a launch of it does.
+    let output = run(&text(&["/nonexistent"]));
+    assert_eq!(output.status.code(), Some(127), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("setup: "), "{stderr}");
+
+    // A report of the exec's is said in its own words.
+    let output = run(&text(&[
+        "/bin/sh",
+        "-c",
+        "mkdir -p /mnt; mount -t tmpfs none /mnt",
+    ]));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("fcage: the seccomp filter denied mount"),
         "{stderr}"
     );
 }

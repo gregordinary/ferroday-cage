@@ -38,6 +38,7 @@ chapters! {
     "building-an-orchestrator.md" => building_an_orchestrator,
     "cross-architecture.md" => cross_architecture,
     "debian.md" => debian,
+    "driving-fcage-from-a-program.md" => driving_fcage_from_a_program,
     "ebuild-sandbox.md" => ebuild_sandbox,
     "embedding.md" => embedding,
     "features.md" => features,

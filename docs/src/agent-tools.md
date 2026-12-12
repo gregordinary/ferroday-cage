@@ -282,7 +282,9 @@ against. Such a runtime keeps one sandbox for the session.
 It starts the sandbox with no command of its own. Each command then runs in it as a further command,
 confined as a first command is. [Further
 commands](process-model.md#further-commands) sets out what such commands share
-and what each keeps to itself. The `session-sandbox` example runs one.
+and what each keeps to itself. The `session-sandbox` example runs one. A
+runtime that drives `fcage` keeps one through [a session over a
+socket](#a-session-over-a-socket).
 
 ## The service
 
@@ -619,6 +621,55 @@ it outright, and a kernel below Landlock ABI 9 then refuses the launch. The
 example's tests hold the profile, composed with the flags above, to the sandbox
 the example builds. They hold its `[netstack]` table to the stack
 `--registries` attaches.
+
+### A session over a socket
+
+A runtime in any language keeps [one sandbox for a
+session](#one-sandbox-for-a-session) through `fcage`. `fcage --serve` holds the
+sandbox, and the runtime asks for each tool command over the session's socket:
+
+```sh
+fcage --serve "$XDG_RUNTIME_DIR/agent.sock" \
+    --events /dev/fd/3 --serve-until-closed /dev/fd/4 \
+    --profile crates/ferroday-cage/examples/agent-tools.toml --netstack \
+    --bind "$PWD" "$PWD" --chdir "$PWD" --read-only "$PWD/.git" \
+    --hide "$PWD/.env"
+```
+
+The runtime starts `fcage` with two pipes. It reads the session's events from
+the first, and holds the write end of the second, so the session ends with the
+runtime. [Driving fcage from a program](driving-fcage-from-a-program.md#a-session)
+sets out the protocol, and each step of a task has a place in it:
+
+| The runtime's step | In the session |
+| --- | --- |
+| Start a task's sandbox | Start `fcage --serve`, and wait for `serving` on its event stream |
+| Run a tool command | Send an `exec` request that passes a pipe for the command's output |
+| Bound a command | State the request's `timeout` |
+| Cancel a command | Send a `signal` request, or close the connection |
+| Learn why a command failed | Read the exec's `seccomp` events and the session's `network` events |
+| End the task | Send a `stop` request |
+
+The command writes straight into the pipe the request passed. The runtime
+reads the pipe while it waits for the response, since a command blocks once its
+pipe is full. The response says that the command has ended. The pipe's end does
+not, because a process the command left running holds the pipe open.
+
+Such a process is what a session is for: a server one command starts is there
+for the next. Where the filter reports its refusals, the session waits 2
+seconds for the last of them after a command that left a process behind. It
+then sends a `warning` event before the response, and writes no more of that
+process's refusals.
+
+A refusal of the seccomp filter's belongs to one command, and arrives on that
+command's connection. A refusal of the network stack's belongs to the sandbox,
+and arrives on the session's own event stream, whichever command caused it.
+
+A tool command cannot use the session it runs in. The session refuses every
+connection from a sandbox, and the host's root hides `$XDG_RUNTIME_DIR`, which
+holds its socket.
+[Who can use a session](driving-fcage-from-a-program.md#who-can-use-a-session)
+sets out both defenses.
 
 ## Running the example
 
