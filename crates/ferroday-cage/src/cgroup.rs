@@ -18,9 +18,15 @@
 //! `cgroup.procs`, wherever it can reach the cgroup's files. In the leaf it
 //! can reach neither from its cgroup namespace:
 //! the namespace's root is the leaf, which holds no limit and whose parent is
-//! outside the namespace. A restriction shares the host's cgroup namespace,
-//! where what keeps its command from the files is the confinement its build
-//! requires of a restriction with a cgroup; see [`CgroupReach`].
+//! outside the namespace. A view of the host's own mount of the hierarchy
+//! reaches past the namespace, and through it `clone3` can start a process in
+//! another cgroup, which only a hierarchy mounted `nsdelegate` holds to the
+//! namespace; a sandbox's build refuses such a view otherwise, unless its
+//! seccomp policy refuses `clone3`, as
+//! [`ConfigError::CgroupHierarchyInView`](crate::ConfigError::CgroupHierarchyInView)
+//! says. A restriction shares the host's cgroup namespace, where what keeps its
+//! command from the files is the confinement its build requires of a
+//! restriction with a cgroup; see [`CgroupReach`].
 //!
 //! The leaf enables no controller for children of its own, so a process in it,
 //! or in a cgroup the sandbox creates beneath it, is charged to the limits'
@@ -394,6 +400,30 @@ impl fmt::Display for CgroupReach {
             ),
         }
     }
+}
+
+/// The first of `mounts`, mount points of the cgroup v2 hierarchy, that `path`
+/// lies at, above or beneath: a host path whose tree holds some of the
+/// hierarchy, or one that lies in it. `None` where `path` and the hierarchy are
+/// apart.
+///
+/// What a restriction's filesystem grant and what a sandbox's view of the host
+/// are both judged by: either reaches the hierarchy's files where it reaches a
+/// mount of it.
+pub(crate) fn hierarchy_reached<'m>(path: &Path, mounts: &'m [PathBuf]) -> Option<&'m PathBuf> {
+    mounts
+        .iter()
+        .find(|mount| path.starts_with(mount) || mount.starts_with(path))
+}
+
+/// Whether `policy` lets no call of `clone3` run, which closes the route into
+/// any cgroup a command can name a directory of: `CLONE_INTO_CGROUP` takes the
+/// cgroup as a descriptor, which an `O_PATH` open gives, and a filter cannot
+/// read the flags `clone3` takes, so only the whole call can be refused.
+#[cfg(feature = "hardening")]
+pub(crate) fn clone3_never_runs(policy: Option<&crate::hardening::SeccompPolicy>) -> bool {
+    let clone3 = i64::from(syscalls::Sysno::clone3.id());
+    policy.is_some_and(|policy| policy.never_runs(clone3))
 }
 
 /// A step of giving a launch its cgroup whose failure can be a refusal: what

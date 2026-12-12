@@ -100,6 +100,13 @@ impl CageBuilder {
         let (root, managed_placeholders) =
             self.plan_root(canonical.as_deref(), root_overlay, &lowering.ops)?;
         let mount_filter = self.get_mount_filter() && rests_on_a_name(&lowering.ops, &root);
+        if cgroup.is_some() {
+            ensure_cgroup_kept(
+                &host_views(&root, &lowering.ops),
+                mount_filter || self.clone3_never_runs(),
+                crate::host::mount_table().as_deref(),
+            )?;
+        }
         created.keep();
 
         Ok(Cage {
@@ -478,6 +485,16 @@ impl CageBuilder {
         )
     }
 
+    /// Whether the sandbox's seccomp policy lets no call of `clone3` run. A
+    /// build without the `hardening` feature has no policy, which lets every
+    /// call run.
+    fn clone3_never_runs(&self) -> bool {
+        #[cfg(feature = "hardening")]
+        return crate::cgroup::clone3_never_runs(self.hardening.seccomp());
+        #[cfg(not(feature = "hardening"))]
+        return false;
+    }
+
     /// Resolves the root's overlay, holds every overlay the sandbox mounts
     /// apart from the others, and creates the upper and work directory of
     /// each, returning the root's overlay and what was created.
@@ -689,6 +706,76 @@ fn validate_hostname(name: &OsStr) -> Result<CString, Error> {
         return Err(invalid());
     }
     CString::new(name.as_bytes()).map_err(|_| invalid())
+}
+
+/// The host paths whose trees a sandbox of `root` and `ops` shows its command:
+/// the host's own root, a rootfs bound onto itself, and the source of every
+/// bind, a raw mount's that binds among them. Every bind brings the mounts
+/// beneath its source, and a raw one may. An overlay's layers bring none,
+/// since the kernel reads a layer as a directory and not as the mounts beneath
+/// it.
+fn host_views(root: &RootPlan, ops: &[MountOp]) -> Vec<PathBuf> {
+    use crate::mechanism::MountAction;
+
+    let path = |bytes: &std::ffi::CStr| PathBuf::from(OsStr::from_bytes(bytes.to_bytes()));
+    let root = match root {
+        RootPlan::HostReadOnly => Some(PathBuf::from("/")),
+        RootPlan::Bind(rootfs) => Some(path(rootfs)),
+        RootPlan::Host | RootPlan::Overlay { .. } | RootPlan::Empty => None,
+    };
+    let binds = ops.iter().filter_map(|op| match &op.action {
+        MountAction::Bind { source, .. } => Some(path(source)),
+        MountAction::Raw { source, flags, .. }
+            if flags.contains(rustix::mount::MountFlags::BIND) =>
+        {
+            Some(path(source))
+        }
+        _ => None,
+    });
+    root.into_iter().chain(binds).collect()
+}
+
+/// Refuses a sandbox with a cgroup whose command could leave the cgroup
+/// through `views`, the host paths whose trees it shows: one that reaches a
+/// mount of the cgroup v2 hierarchy in `mountinfo`, a `/proc/self/mountinfo`
+/// table, where the hierarchy is not mounted `nsdelegate`, unless
+/// `clone3_refused`, which a seccomp policy that lets no call of `clone3` run
+/// makes so. [`ConfigError::CgroupHierarchyInView`] says why each condition is
+/// the one that matters.
+///
+/// A table that cannot be read leaves every view in doubt, and the first one
+/// is named.
+fn ensure_cgroup_kept(
+    views: &[PathBuf],
+    clone3_refused: bool,
+    mountinfo: Option<&[u8]>,
+) -> Result<(), ConfigError> {
+    if clone3_refused {
+        return Ok(());
+    }
+    let Some(mountinfo) = mountinfo else {
+        return match views.first() {
+            Some(view) => Err(ConfigError::CgroupHierarchyInView {
+                view: view.clone(),
+                mount: None,
+            }),
+            None => Ok(()),
+        };
+    };
+    let mounts: Vec<_> = crate::host::cgroup2_mounts(mountinfo).collect();
+    if mounts.iter().any(|mount| mount.has_option(b"nsdelegate")) {
+        return Ok(());
+    }
+    let points: Vec<PathBuf> = mounts.into_iter().map(|mount| mount.mount_point).collect();
+    for view in views {
+        if let Some(mount) = crate::cgroup::hierarchy_reached(view, &points) {
+            return Err(ConfigError::CgroupHierarchyInView {
+                view: view.clone(),
+                mount: Some(mount.clone()),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Resolves a configured rootfs to the canonical directory a launch roots on,

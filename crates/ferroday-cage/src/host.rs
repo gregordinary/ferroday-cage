@@ -651,6 +651,9 @@ pub(crate) struct MountEntry {
     /// Its filesystem type, as the table writes it: a FUSE filesystem's
     /// subtype is its server's to name.
     fstype: Vec<u8>,
+    /// Its filesystem's options, the superblock's, comma-separated, which a
+    /// mount of a filesystem shares with every other mount of it.
+    super_options: Vec<u8>,
 }
 
 impl MountEntry {
@@ -668,14 +671,27 @@ impl MountEntry {
         let _device = fields.next()?;
         let root = unescape_mount_path(fields.next()?)?;
         let mount_point = unescape_mount_path(fields.next()?)?;
-        let fstype = fields.skip_while(|field| *field != b"-").nth(1)?.to_vec();
+        let mut filesystem = fields.skip_while(|field| *field != b"-").skip(1);
+        let fstype = filesystem.next()?.to_vec();
+        let _source = filesystem.next();
+        let super_options = filesystem.next().unwrap_or_default().to_vec();
         Some(MountEntry {
             id,
             parent,
             root,
             mount_point,
             fstype,
+            super_options,
         })
+    }
+
+    /// Whether the mount's filesystem carries the option `name`: `nsdelegate`
+    /// on a mount of the cgroup v2 hierarchy, for one, which the kernel sets
+    /// for the whole hierarchy and shows on each of its mounts.
+    pub(crate) fn has_option(&self, name: &[u8]) -> bool {
+        self.super_options
+            .split(|&byte| byte == b',')
+            .any(|option| option == name)
     }
 }
 

@@ -916,6 +916,14 @@ impl CageBuilder {
     /// was given. [`host::cgroup_blocker`](crate::host::cgroup_blocker) gives
     /// the same answer before a launch.
     ///
+    /// [`build`](Self::build) refuses a sandbox with a cgroup that shows its
+    /// command the host's cgroup v2 hierarchy, through the
+    /// [host's own root](Self::host_rootfs) or a bind at, above or beneath a
+    /// mount of it, where the host does not mount the hierarchy `nsdelegate`
+    /// and the seccomp policy lets `clone3` run, with
+    /// [`ConfigError::CgroupHierarchyInView`](crate::ConfigError::CgroupHierarchyInView),
+    /// which says why.
+    ///
     /// ```no_run
     /// use ferroday_cage::{Cage, CgroupLimit};
     ///

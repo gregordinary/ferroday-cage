@@ -1983,6 +1983,9 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::CgroupRefusal
 #[non_exhaustive] pub ferroday_cage::ConfigError::BindSourceUnusable
 pub ferroday_cage::ConfigError::BindSourceUnusable::path: std::path::PathBuf
 pub ferroday_cage::ConfigError::BindSourceUnusable::source: core::io::error::Error
+#[non_exhaustive] pub ferroday_cage::ConfigError::CgroupHierarchyInView
+pub ferroday_cage::ConfigError::CgroupHierarchyInView::mount: core::option::Option<std::path::PathBuf>
+pub ferroday_cage::ConfigError::CgroupHierarchyInView::view: std::path::PathBuf
 #[non_exhaustive] pub ferroday_cage::ConfigError::CgroupLimitInvalid
 pub ferroday_cage::ConfigError::CgroupLimitInvalid::reason: alloc::string::String
 pub ferroday_cage::ConfigError::CommandMissing

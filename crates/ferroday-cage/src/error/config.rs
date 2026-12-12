@@ -785,6 +785,32 @@ rendered as text.
     /// sandbox is its PID namespace's, so without one there is nothing to hold
     /// it.
     StartWithoutPidNamespace,
+    /// A sandbox with a cgroup was to show its command the host's cgroup v2
+    /// hierarchy where the command could leave the cgroup through it.
+    ///
+    /// The cgroup namespace a sandbox creates is rooted at its cgroup's leaf,
+    /// so a cgroup filesystem the command mounts shows it nothing above. A host
+    /// path the sandbox shows can bring the host's mount of the hierarchy with
+    /// it: the host's own root does, and so does a bind of a directory at,
+    /// above or beneath a mount of it. Through that view the command names the
+    /// cgroups above its own, and `clone3` with `CLONE_INTO_CGROUP` starts a
+    /// process in a cgroup named by a descriptor of its directory, which a
+    /// read-only mount does not refuse, since the kernel judges the cgroup's
+    /// files, and they are the caller's. A hierarchy mounted `nsdelegate`, as
+    /// systemd mounts it, holds the move to the sandbox's cgroup namespace.
+    /// Without that, only a seccomp policy that lets no call of `clone3` run
+    /// does, as the curated policy and the mount filter answer it with
+    /// `ENOSYS`. A launch with a cgroup builds only where one of them holds.
+    #[non_exhaustive]
+    CgroupHierarchyInView {
+        /// The host path the sandbox shows: the source of a bind, the rootfs,
+        /// or `/` for the host's own root.
+        view: PathBuf,
+        /// The mount of the hierarchy it reaches, or `None` where this
+        /// process's mount table cannot be read, so that neither where the
+        /// hierarchy is mounted nor whether `nsdelegate` holds can be told.
+        mount: Option<PathBuf>,
+    },
 }
 
 impl fmt::Display for ConfigError {
@@ -1165,6 +1191,26 @@ impl fmt::Display for ConfigError {
             }
             ConfigError::CgroupLimitInvalid { reason } => {
                 write!(f, "the cgroup settings cannot be carried out: {reason}")
+            }
+            ConfigError::CgroupHierarchyInView { view, mount } => {
+                f.write_str("the sandbox's command could leave its cgroup: ")?;
+                match mount {
+                    Some(mount) => write!(
+                        f,
+                        "{view:?} brings the cgroup v2 hierarchy mounted at {mount:?} into its \
+                         view, the hierarchy is not mounted nsdelegate",
+                    )?,
+                    None => write!(
+                        f,
+                        "this process's mount table cannot be read, so {view:?} may bring an \
+                         undelegated cgroup v2 hierarchy into its view",
+                    )?,
+                }
+                f.write_str(
+                    ", and nothing refuses clone3, which starts a process in any cgroup the \
+                     command can name there; the curated seccomp policy answers clone3 with \
+                     ENOSYS",
+                )
             }
             ConfigError::RestrictionCgroupReachable { reach } => write!(
                 f,

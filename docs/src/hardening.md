@@ -703,11 +703,27 @@ leaf is what keeps the limits out of its reach. A sandboxed command that
 mounts the cgroup filesystem in a namespace of its own sees the leaf as the
 hierarchy's root, with no limit in it, and nothing above it: neither the
 limits nor the parent's `cgroup.procs`, through which it could move itself out
-of the tree. That holds whatever the host mounts its cgroup filesystem with. A
-bind of the host's cgroup filesystem into the sandbox, writable, puts both back
-in reach. A [restriction](restriction-fallback.md#cgroups) shares the host's
-cgroup namespace, and builds with a cgroup only where its Landlock grants and
-its seccomp policy keep both out of reach.
+of the tree. A bind of the host's cgroup filesystem into the sandbox, writable,
+puts both back in reach. A [restriction](restriction-fallback.md#cgroups) shares
+the host's cgroup namespace, and builds with a cgroup only where its Landlock
+grants and its seccomp policy keep both out of reach.
+
+A read-only view of the host's cgroup filesystem keeps the files out of reach,
+and not the cgroups. The [host's own
+root](how-the-sandbox-is-built.md#the-hosts-own-root) shows the host's cgroup
+filesystem read-only. So does a bind of a directory at, above or beneath a mount
+of it. `clone3` with `CLONE_INTO_CGROUP` starts a process in a cgroup named by a
+descriptor of its directory, which an `O_PATH` open of the read-only view gives.
+The kernel judges the move by the cgroup's own files, which are the caller's,
+and not by the mount.
+
+A hierarchy mounted `nsdelegate`, as systemd mounts it, holds such a move to the
+sandbox's cgroup namespace, below the limits. Without `nsdelegate` nothing in
+the kernel does. A sandbox with a cgroup and such a view then builds only under
+a seccomp policy that lets no call of `clone3` run. The curated policy and the
+mount filter answer it with `ENOSYS`. Any other such build fails with
+`ConfigError::CgroupHierarchyInView`, which names the view and the mount it
+reaches.
 
 The leaf itself is the sandbox's: its root can create cgroups beneath it, and a
 further command's cgroup is created there too. `fcage-<unique>` holds them to

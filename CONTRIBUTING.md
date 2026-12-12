@@ -685,6 +685,8 @@ subjects, so search all of them before concluding that a question is not asked.
 | Which cgroup limit does `NAME=VALUE` spell? | `CgroupLimit`'s `FromStr`, whose names are the keys of a profile's `[cgroup]` table |
 | Where does a mount table mount the cgroup v2 hierarchy? | `host::cgroup2_mounts`, over `host::MountEntry::parse` |
 | Can a restriction's command write its cgroup's files or start a process in another cgroup? | `restrict::ensure_cgroup_held`, which names the `CgroupReach` left open |
+| Does a host path reach the cgroup v2 hierarchy, at, above or beneath a mount of it? | `cgroup::hierarchy_reached`, which judges a restriction's filesystem grant and a sandbox's view of the host alike |
+| Can a sandbox's command start a process in a cgroup outside its own? | `spec::build::ensure_cgroup_kept`, over the views `spec::build::host_views` lists, whether the hierarchy is mounted with the nsdelegate option, by `host::MountEntry::has_option`, and `cgroup::clone3_never_runs`, which a restriction's check asks too |
 
 #### Launches, commands and mounts
 

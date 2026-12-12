@@ -748,9 +748,14 @@ so the host's `/run` is shown only with both taken back.
 
 Two parts of the host stay in view, and are disclosed rather than hidden. `/sys`
 is the host's sysfs, read-only: it describes the host's devices and kernel
-settings, and bubblewrap-based tools leave it in place too. A socket anywhere
-outside the hidden paths stays in view through the read-only tree. With the
-`hardening` feature, Landlock's [unix-socket
+settings, and bubblewrap-based tools leave it in place too. It holds the host's
+cgroup filesystem. On a host that does not mount it `nsdelegate`, that lets a
+sandbox with a cgroup start a process outside it. Such a sandbox is refused
+unless its seccomp policy refuses `clone3`, as [Limits on the whole
+tree](hardening.md#limits-on-the-whole-tree) describes.
+
+A socket anywhere outside the hidden paths stays in view through the read-only
+tree. With the `hardening` feature, Landlock's [unix-socket
 restriction](hardening.md#landlock-and-unix-sockets) is on by default for this
 root and refuses a connection to it. On a kernel below Landlock ABI 9 the
 default is dropped, and such a socket stays connectable.

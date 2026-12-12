@@ -3664,3 +3664,93 @@ fn a_configuration_with_several_faults_reports_the_one_build_checks_first() {
         Err(err) => panic!("the sound configuration builds: {err}"),
     }
 }
+
+/// A cgroup v2 hierarchy mounted at `/sys/fs/cgroup` and bound again at
+/// `/run/cg`, with the filesystem options `options`, beside a root and a
+/// procfs.
+fn cgroup_table(options: &str) -> Vec<u8> {
+    format!(
+        "28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/root rw\n\
+         22 28 0:21 / /proc rw,nosuid,nodev,noexec,relatime shared:12 - proc proc rw\n\
+         31 28 0:27 / /sys/fs/cgroup rw,nosuid shared:9 - cgroup2 cgroup2 {options}\n\
+         40 28 0:27 /user.slice /run/cg rw,nosuid shared:9 - cgroup2 cgroup2 {options}\n"
+    )
+    .into_bytes()
+}
+
+#[test]
+fn a_view_of_an_undelegated_cgroup_hierarchy_is_refused_unless_clone3_is() {
+    let undelegated = cgroup_table("rw,memory_recursiveprot");
+    let delegated = cgroup_table("rw,nsdelegate,memory_recursiveprot");
+    let kept = |view: &str, clone3_refused: bool, table: &[u8]| {
+        ensure_cgroup_kept(&[PathBuf::from(view)], clone3_refused, Some(table))
+    };
+    let mount_of = |result: Result<(), ConfigError>| match result {
+        Err(ConfigError::CgroupHierarchyInView { mount, .. }) => mount,
+        other => panic!("the view is refused: {other:?}"),
+    };
+    // The host's own root, a directory above a mount, a directory inside one,
+    // and a mount point itself, each a view of the hierarchy.
+    for (view, mount) in [
+        ("/", "/sys/fs/cgroup"),
+        ("/sys", "/sys/fs/cgroup"),
+        ("/sys/fs/cgroup/user.slice", "/sys/fs/cgroup"),
+        ("/run", "/run/cg"),
+        ("/run/cg", "/run/cg"),
+    ] {
+        assert_eq!(
+            mount_of(kept(view, false, &undelegated)),
+            Some(PathBuf::from(mount)),
+            "{view}"
+        );
+        // nsdelegate holds the move to the sandbox's cgroup namespace, and a
+        // policy that lets no clone3 run refuses it.
+        assert!(kept(view, false, &delegated).is_ok(), "{view}");
+        assert!(kept(view, true, &undelegated).is_ok(), "{view}");
+    }
+    // Paths apart from every mount of it, a name that only begins like one
+    // among them.
+    for view in ["/srv/root", "/sys/fs/cgroupx", "/run/cgroup"] {
+        assert!(kept(view, false, &undelegated).is_ok(), "{view}");
+    }
+    // A table that cannot be read leaves the first view in doubt, and no view
+    // leaves nothing to doubt.
+    let unread = ensure_cgroup_kept(&[PathBuf::from("/srv/root")], false, None);
+    assert!(
+        matches!(&unread, Err(ConfigError::CgroupHierarchyInView { view, mount: None })
+            if view == Path::new("/srv/root")),
+        "{unread:?}"
+    );
+    assert!(ensure_cgroup_kept(&[], false, None).is_ok());
+}
+
+#[test]
+fn a_sandbox_s_views_of_the_host_are_its_root_and_what_it_binds() {
+    let views = |builder: CageBuilder| {
+        let cage = builder.build().expect("a valid sandbox configuration");
+        host_views(&cage.plan.root, &cage.plan.ops)
+    };
+    let etc = std::fs::canonicalize("/etc").expect("the host has /etc");
+    let plain = views(
+        sh_in("/tmp")
+            .bind_ro("/etc", "/srv/etc")
+            .raw_mount(RawMount::new("/srv/dev").source("/dev").flags(0x1000))
+            .raw_mount(RawMount::new("/srv/tmp").fstype("tmpfs")),
+    );
+    // The root first, then the managed `/dev`'s binds of the host's device
+    // nodes, which are views like any other, and last the caller's binds, a
+    // raw one among them, in the order declared. A raw tmpfs binds nothing.
+    assert_eq!(
+        plain.first(),
+        Some(&std::fs::canonicalize("/tmp").expect("the host has /tmp"))
+    );
+    assert!(plain.ends_with(&[etc, PathBuf::from("/dev")]), "{plain:?}");
+    let devices = |views: &[PathBuf]| views.iter().all(|view| view.starts_with("/dev"));
+    assert!(devices(&plain[1..plain.len() - 2]), "{plain:?}");
+    let host = views(Cage::builder().host_rootfs().command("/bin/sh"));
+    assert_eq!(host.first(), Some(&PathBuf::from("/")));
+    assert!(devices(&host[1..]), "{host:?}");
+    // An empty root shows nothing of the host but what is bound into it.
+    let empty = views(Cage::builder().empty_rootfs().command("/bin/sh"));
+    assert!(devices(&empty), "{empty:?}");
+}

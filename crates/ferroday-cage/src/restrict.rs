@@ -1149,16 +1149,14 @@ fn ensure_cgroup_held(
             continue;
         }
         let grant = Path::new(OsStr::from_bytes(rule.path.to_bytes()));
-        let reaches = |mount: &Path| grant.starts_with(mount) || mount.starts_with(grant);
-        if let Some(mount) = mounts.iter().find(|mount| reaches(mount)) {
+        if let Some(mount) = crate::cgroup::hierarchy_reached(grant, mounts) {
             return refused(CgroupReach::WriteGranted {
                 grant: grant.to_path_buf(),
                 mount: mount.clone(),
             });
         }
     }
-    let clone3 = i64::from(syscalls::Sysno::clone3.id());
-    if !seccomp.is_some_and(|policy| policy.never_runs(clone3)) {
+    if !crate::cgroup::clone3_never_runs(seccomp) {
         return refused(CgroupReach::Clone3Allowed);
     }
     if hardening.landlock_handled & RESOLVE_UNIX == 0 {

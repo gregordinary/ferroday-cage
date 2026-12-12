@@ -512,6 +512,17 @@ consumer upgrading can skip it.
   socket of it is: creating one loads its family's module. The provenance
   record's `ResolvedSyscallRefusal` gains `second_argument`, the level a
   `setsockopt` refusal names.
+- **Breaking.** A sandbox with a cgroup that shows its command the host's
+  cgroup v2 hierarchy, through the host's own root or a bind at, above or
+  beneath a mount of it, is refused at build with the new
+  `ConfigError::CgroupHierarchyInView` where the host does not mount the
+  hierarchy `nsdelegate` and the seccomp policy lets `clone3` run. Through such
+  a view, read-only included, `clone3` with `CLONE_INTO_CGROUP` started a
+  process in a cgroup above the sandbox's, outside its limits and its kill,
+  since the kernel judges the move by the cgroup's files, which are the
+  caller's, and only `nsdelegate` holds it to the sandbox's cgroup namespace.
+  The curated policy and the mount filter answer `clone3` with `ENOSYS`, under
+  which such a sandbox builds.
 
 ### Added
 
