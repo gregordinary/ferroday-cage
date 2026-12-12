@@ -60,11 +60,21 @@ pub(super) fn setup_error(step: SetupStep, errno: i32, detail: u32, labels: Labe
     // A denied unshare is almost always a host that disables unprivileged
     // user namespaces; report it as such, with the blocking configuration
     // when the probe can identify it.
-    if step == SetupStep::Unshare
-        && (errno == Errno::PERM.raw_os_error() || errno == Errno::ACCESS.raw_os_error())
-    {
+    let refusal = errno == Errno::PERM.raw_os_error() || errno == Errno::ACCESS.raw_os_error();
+    if step == SetupStep::Unshare && refusal {
         return Error::UsernsUnavailable {
             blocker: host::userns_blocker(),
+            source: std::io::Error::from_raw_os_error(errno),
+        };
+    }
+    // AppArmor's restriction of unprivileged user namespaces lets the
+    // namespace be created and refuses the capabilities its creator would hold
+    // in it, so a launch it applies to fails past the unshare, at its first
+    // step that uses one. Whether it applies to this process only a namespace
+    // created to ask can say, so the probe runs here, once a refusal is known.
+    if refusal && uses_a_namespace_capability(step) && host::apparmor_restricts_userns() {
+        return Error::UsernsUnavailable {
+            blocker: Some(host::UsernsBlocker::ApparmorRestrictsUnprivilegedUserns),
             source: std::io::Error::from_raw_os_error(errno),
         };
     }
@@ -160,6 +170,26 @@ pub(super) fn setup_error(step: SetupStep, errno: i32, detail: u32, labels: Labe
     }
 }
 
+/// Whether `step` uses a capability the launch stage holds over the namespaces
+/// it created, at which AppArmor's restriction of unprivileged user namespaces
+/// stops a launch: writing the user namespace's identity map in process, and
+/// setting the hostname, bringing up the loopback interface and mounting, the
+/// last through the paths [`refused_only_by_a_security_module`] lists, so that
+/// a refusal there has no other source.
+///
+/// A restriction creates no namespace, and a further command joins its
+/// sandbox's rather than creating them, so neither takes these steps.
+fn uses_a_namespace_capability(step: SetupStep) -> bool {
+    matches!(
+        step,
+        SetupStep::DenySetgroups
+            | SetupStep::WriteGidMap
+            | SetupStep::WriteUidMap
+            | SetupStep::SetHostname
+            | SetupStep::ConfigureLoopback
+    ) || refused_only_by_a_security_module(step)
+}
+
 /// Whether `EACCES` from `step` can only be a security module's answer.
 ///
 /// These steps mount, remount, unmount or pivot through descriptors the launch
@@ -228,10 +258,14 @@ mod tests {
     /// opens a path the caller named stays the step's failure either way.
     ///
     /// Which of the first two outcomes a run sees is this process's
-    /// confinement; `tests/apparmor.rs` runs a launch under a profile.
+    /// confinement; `tests/apparmor.rs` runs a launch under a profile. Where
+    /// AppArmor's restriction of unprivileged user namespaces applies to this
+    /// process, every one of those steps is where it stops a launch, and the
+    /// restriction is named instead.
     #[test]
     fn eacces_names_the_confining_profile_only_where_nothing_else_answers_it() {
         let confinement = host::confinement();
+        let restricted = host::apparmor_restricts_userns();
         for step in [
             SetupStep::PrivatizeMounts,
             SetupStep::MountTmpfs,
@@ -249,6 +283,13 @@ mod tests {
                 ),
                 &confinement,
             ) {
+                (
+                    Error::UsernsUnavailable {
+                        blocker: Some(host::UsernsBlocker::ApparmorRestrictsUnprivilegedUserns),
+                        ..
+                    },
+                    _,
+                ) if restricted => {}
                 (
                     Error::MountRefused {
                         step: named,
@@ -291,6 +332,84 @@ mod tests {
             ),
             Error::Setup {
                 step: SetupStep::PivotRoot,
+                ..
+            }
+        ));
+    }
+
+    /// AppArmor's restriction of unprivileged user namespaces is named for a
+    /// refusal at a step that uses a capability over the launch's own
+    /// namespaces, where it applies to this process, and never at a step that
+    /// uses none. Which of the two outcomes a refusal sees is this host's;
+    /// `tests/apparmor.rs` runs a launch the restriction stops.
+    #[test]
+    fn the_user_namespace_restriction_is_named_only_where_it_stops_a_launch() {
+        for step in [
+            SetupStep::DenySetgroups,
+            SetupStep::WriteGidMap,
+            SetupStep::WriteUidMap,
+            SetupStep::SetHostname,
+            SetupStep::ConfigureLoopback,
+            SetupStep::PrivatizeMounts,
+            SetupStep::PivotRoot,
+        ] {
+            assert!(uses_a_namespace_capability(step), "{step:?}");
+        }
+        // The unshare has a rule of its own; a bind's source and the command
+        // are the caller's to make searchable; a further command's nested
+        // namespace is entered from inside the sandbox, which the restriction
+        // never reached; and the rest use no capability over a namespace.
+        for step in [
+            SetupStep::Unshare,
+            SetupStep::BindRootfs,
+            SetupStep::BindMount,
+            SetupStep::Exec,
+            SetupStep::NestedDenySetgroups,
+            SetupStep::JoinSandbox,
+            SetupStep::ReplaceSessionKeyring,
+            SetupStep::SetRlimit,
+        ] {
+            assert!(!uses_a_namespace_capability(step), "{step:?}");
+        }
+
+        let restricted = host::apparmor_restricts_userns();
+        for errno in [Errno::PERM, Errno::ACCESS] {
+            match (
+                setup_error(
+                    SetupStep::DenySetgroups,
+                    errno.raw_os_error(),
+                    0,
+                    labels_with_rules(&[]),
+                ),
+                restricted,
+            ) {
+                (
+                    Error::UsernsUnavailable {
+                        blocker: Some(host::UsernsBlocker::ApparmorRestrictsUnprivilegedUserns),
+                        source,
+                    },
+                    true,
+                ) => assert_eq!(source.raw_os_error(), Some(errno.raw_os_error())),
+                (
+                    Error::Setup {
+                        step: SetupStep::DenySetgroups,
+                        ..
+                    },
+                    false,
+                ) => {}
+                (other, _) => panic!("{errno:?}, restricted {restricted}: {other:?}"),
+            }
+        }
+        // An errno that is not a refusal stays the step's failure either way.
+        assert!(matches!(
+            setup_error(
+                SetupStep::DenySetgroups,
+                Errno::INVAL.raw_os_error(),
+                0,
+                labels_with_rules(&[])
+            ),
+            Error::Setup {
+                step: SetupStep::DenySetgroups,
                 ..
             }
         ));

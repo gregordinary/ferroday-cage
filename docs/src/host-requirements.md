@@ -67,7 +67,7 @@ common configurations disable it:
 | `kernel.unprivileged_userns_clone = 0` | Denies creation outright. An out-of-tree sysctl found on Debian-derived kernels. |
 | `user.max_user_namespaces = 0` | Denies creation outright by setting the namespace limit to zero. |
 | `user.max_user_namespaces = 1` | Admits the sandbox's own user namespace and refuses the nested one its command enters. Every launch holds two; see [The nested user namespace](how-the-sandbox-is-built.md#the-nested-user-namespace). |
-| `kernel.apparmor_restrict_unprivileged_userns = 1` | Restricts creation to programs granted the capability by an AppArmor profile. The default on Ubuntu 23.10 and later. |
+| `kernel.apparmor_restrict_unprivileged_userns = 1` | Restricts user namespaces to programs an AppArmor profile exempts. Any other program still creates one, and is moved into a profile that refuses it every capability there, so the launch fails at its first step that uses one. The default on Ubuntu 23.10 and later. |
 | Container seccomp profiles | Container runtimes commonly deny `unshare` with `EPERM` in their default seccomp profiles, so sandboxes nested inside such containers fail unless the profile permits it. [Running inside a container](running-in-a-container.md) gives the profile's additions. |
 
 ## How a blocked host surfaces
@@ -75,11 +75,16 @@ common configurations disable it:
 A launch on a host that denies user namespaces fails with
 `Error::UsernsUnavailable`. The library probes the configurations above and
 names the one responsible, together with the remedy, rather than surfacing a
-raw `EPERM`.
+raw `EPERM`. AppArmor's restriction is named the same way, although its
+refusal comes once the namespace exists, at the launch's first step that uses
+a capability in it.
 
 The probe is also available directly as `host::userns_blocker`, which returns
 the first blocking configuration it identifies. Test suites use it to skip
-sandbox tests explicitly on hosts that cannot run them. The probe is
+sandbox tests explicitly on hosts that cannot run them. Where AppArmor's
+restriction is enabled, the probe creates a user namespace in a forked child
+and uses a capability in it, because a program whose AppArmor profile exempts
+it is not blocked and nothing but a namespace says so. The probe is
 best-effort: a clear result does not guarantee creation succeeds, since a
 seccomp filter or LSM policy can deny it invisibly.
 

@@ -99,7 +99,10 @@ pub enum Error {
     Config(ConfigError),
     /// The host cannot create unprivileged user namespaces.
     ///
-    /// Produced when namespace creation is denied by the kernel. When the
+    /// Produced when the kernel refuses to create the sandbox's user
+    /// namespace, and when it creates one and refuses the capabilities the
+    /// launch holds in it, as AppArmor's restriction of unprivileged user
+    /// namespaces does at the launch's first step that uses one. When the
     /// probe in [`crate::host`] identifies the mechanism responsible, it is
     /// carried in `blocker`.
     #[non_exhaustive]
@@ -107,7 +110,8 @@ pub enum Error {
         /// The host configuration identified as blocking user namespaces,
         /// when one could be determined.
         blocker: Option<UsernsBlocker>,
-        /// The error the kernel returned for namespace creation.
+        /// The error the kernel returned: for the namespace's creation, or for
+        /// the first step that used a capability in it.
         source: io::Error,
     },
     /// The kernel refused to create a namespace because a namespace limit is

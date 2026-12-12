@@ -130,6 +130,7 @@ mod procfs;
 mod protocol;
 mod remove;
 pub(crate) mod seccomp;
+mod userns;
 pub(crate) use cgroup::{JoinProbe, probe_cgroup_join};
 pub(crate) use copyin::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_OWN, COPY_SYMLINK,
@@ -176,3 +177,4 @@ pub(crate) use protocol::{
 #[cfg(test)]
 pub(crate) use protocol::{STATUS_EXITED, encode_status};
 pub(crate) use remove::{RemoveFailure, delete_tree, remove_tree_mapped};
+pub(crate) use userns::{UsernsProbe, probe_userns};

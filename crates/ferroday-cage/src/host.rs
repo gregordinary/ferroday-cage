@@ -47,10 +47,17 @@ pub enum UsernsBlocker {
     /// the same way, and only the launch can know that. It surfaces there as
     /// [`Error::NamespaceLimitReached`](crate::Error::NamespaceLimitReached).
     MaxUserNamespacesBelowNesting,
-    /// The `kernel.apparmor_restrict_unprivileged_userns` sysctl is `1`.
+    /// The `kernel.apparmor_restrict_unprivileged_userns` sysctl is `1`, and
+    /// the restriction it enables applies to this process.
     ///
-    /// On Ubuntu-derived systems this restricts user namespace creation to
-    /// programs granted the capability by an AppArmor profile.
+    /// On Ubuntu-derived systems AppArmor then refuses a user namespace to a
+    /// program no profile exempts. It lets such a program create one and moves
+    /// it, as it does, into a profile that refuses it every capability there,
+    /// so a launch fails at its first step that uses one: writing the
+    /// namespace's identity map. A program whose own AppArmor profile allows
+    /// `userns` is exempt, and so is a privileged one. A program a profile
+    /// confines in a mode that refuses answers to that profile instead, which
+    /// [`confinement`] names.
     ApparmorRestrictsUnprivilegedUserns,
 }
 
@@ -71,9 +78,10 @@ impl fmt::Display for UsernsBlocker {
                  lock the sandbox's mount flags. Raise the sysctl to at least 2"
             }
             UsernsBlocker::ApparmorRestrictsUnprivilegedUserns => {
-                "the kernel.apparmor_restrict_unprivileged_userns sysctl is 1; set it to 0, \
-                 or grant this program an AppArmor profile that permits user namespace \
-                 creation"
+                "the kernel.apparmor_restrict_unprivileged_userns sysctl is 1, and AppArmor \
+                 refuses this program the use of a user namespace of its own; give the \
+                 program an AppArmor profile that permits user namespaces, or set the sysctl \
+                 to 0, which lifts the restriction for every program on the host"
             }
         })
     }
@@ -82,11 +90,15 @@ impl fmt::Display for UsernsBlocker {
 /// Probes the host for configurations that block unprivileged user namespace
 /// creation, returning the first one identified.
 ///
-/// The probe is best-effort and read-only: it inspects sysctl values and
-/// creates no namespaces. `None` means no known blocker was found, not a
-/// guarantee that namespace creation succeeds — a seccomp filter or an LSM
-/// policy can still deny it. The blockers describe creation by unprivileged
-/// processes; a privileged process may be exempt from some of them.
+/// The probe is best-effort. It reads sysctl values, and where AppArmor's
+/// restriction of unprivileged user namespaces is enabled it also forks a
+/// short-lived child that creates a user namespace and uses a capability in
+/// it, since whether the restriction applies to this program no file says. It
+/// changes nothing in the calling process. `None` means no known blocker was
+/// found, not a guarantee that namespace creation succeeds — a seccomp filter
+/// or an LSM policy can still deny it. The blockers describe creation by
+/// unprivileged processes; a privileged process may be exempt from some of
+/// them.
 pub fn userns_blocker() -> Option<UsernsBlocker> {
     if sysctl_value("/proc/sys/kernel/unprivileged_userns_clone") == Some(0) {
         return Some(UsernsBlocker::UnprivilegedUsernsCloneDisabled);
@@ -100,10 +112,33 @@ pub fn userns_blocker() -> Option<UsernsBlocker> {
         Some(1) => return Some(UsernsBlocker::MaxUserNamespacesBelowNesting),
         _ => {}
     }
-    if sysctl_value("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == Some(1) {
+    if apparmor_restricts_userns() {
         return Some(UsernsBlocker::ApparmorRestrictsUnprivilegedUserns);
     }
     None
+}
+
+/// Whether AppArmor's restriction of unprivileged user namespaces applies to
+/// this process: the `kernel.apparmor_restrict_unprivileged_userns` sysctl is
+/// `1`, no profile confines this process in a mode that refuses, and a user
+/// namespace this process creates, in a forked child, cannot be used.
+///
+/// The sysctl alone does not answer it. A program whose AppArmor profile
+/// allows `userns` is exempt, and so is a privileged one, and neither shows in
+/// a file. Only a namespace found usable clears what the sysctl says, so a
+/// probe that could not run leaves the restriction standing.
+///
+/// The restriction governs a process no profile confines. One that a profile
+/// confines in a mode that refuses, as a container runtime's does, answers to
+/// that profile instead, and the probe's namespace can be refused by it: a
+/// mount, for one. A launch names that profile where it refuses a mount, as
+/// [`Error::MountRefused`](crate::Error::MountRefused), so the restriction is
+/// not weighed for such a process, and nothing is forked. Nor is it where the
+/// sysctl is not `1`.
+pub(crate) fn apparmor_restricts_userns() -> bool {
+    sysctl_value("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == Some(1)
+        && confinement().is_none()
+        && crate::mechanism::probe_userns() != crate::mechanism::UsernsProbe::Usable
 }
 
 /// The supported Landlock ABI version, or `None` when the running kernel
@@ -396,7 +431,11 @@ impl fmt::Display for Confinement {
 /// `None` where AppArmor is not active, where no profile, or one that refuses
 /// nothing, confines this process, and below Linux 5.8, which has no such
 /// file. A launch's setup stage runs under the profile this process does, since
-/// nothing between the fork and a mount executes a program.
+/// nothing between the fork and a mount executes a program. The exception is
+/// AppArmor's restriction of unprivileged user namespaces, which moves the
+/// stage into a profile of its own as it creates its user namespace, and which
+/// a launch reports as [`Error::UsernsUnavailable`](crate::Error::UsernsUnavailable)
+/// instead; see [`UsernsBlocker::ApparmorRestrictsUnprivilegedUserns`].
 pub fn confinement() -> Option<Confinement> {
     let label = std::fs::read_to_string("/proc/self/attr/apparmor/current").ok()?;
     Confinement::of_apparmor_label(&label)

@@ -1272,6 +1272,19 @@ consumer upgrading can skip it.
 
 ### Fixed
 
+- A launch that AppArmor's restriction of unprivileged user namespaces stops,
+  on Ubuntu 23.10 and later with `kernel.apparmor_restrict_unprivileged_userns`
+  at `1`, fails with `Error::UsernsUnavailable` naming the restriction. The
+  restriction lets the namespace be created and refuses the capabilities its
+  creator would hold there, so the launch failed past the `unshare`, at its
+  first step that uses one, with a bare `EPERM` or `EACCES`.
+  `host::userns_blocker` reports the restriction only where it applies to the
+  calling program, which a forked child that creates a user namespace and
+  uses a capability in it measures. A program whose AppArmor profile allows
+  `userns`, and a privileged one, are not blocked, and were reported as
+  blocked wherever the sysctl was `1`. The remedy the blocker states names
+  that profile first and the sysctl, which lifts the restriction for every
+  program, last.
 - A launch whose launch stage exits before publishing the supervisor fails
   with `Error::SupervisorLost` and asks the init the stage forked to end the
   sandbox. It waited for the publication for as long as the sandbox ran, with
@@ -1924,6 +1937,10 @@ consumer upgrading can skip it.
 
 ### Internal
 
+- `host::apparmor_restricts_userns` answers whether AppArmor's restriction of
+  unprivileged user namespaces applies to the calling process, over the probe
+  `mechanism::probe_userns`; `host::userns_blocker` and a launch's diagnosis
+  of a refused step ask it.
 - The sandbox facilities CI provisions for the security-property suites, and
   the listing of the tests a run skipped, are a composite action each,
   `.github/actions/sandbox-facilities` and `.github/actions/skipped-tests`,
