@@ -1254,6 +1254,16 @@ consumer upgrading can skip it.
 
 ### Fixed
 
+- A wait no longer blocks on a launch stage stopped after it reported the
+  command's outcome. Without a PID namespace, and for every further command,
+  the stage supervises the command from outside as the caller's own user, and
+  a process the command left behind could stop it between its report and its
+  exit, which held the reap that collects it, in `try_wait` and
+  `wait_deadline` as much as in `wait`. The stage is killed before it is
+  reaped. The bounded-stop recipe states its condition: without a PID
+  namespace a kill ends a command's descendants only through a cgroup, and any
+  of them can stop the stage again unless Landlock's signal scope keeps them
+  from it.
 - The `agent-tools` example takes a command's commits where the sandbox that
   serves them ends after git has closed its requests. The relay between the
   two ended with the status of stopping a copy that had already ended, git

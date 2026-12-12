@@ -124,6 +124,13 @@ let status = match running.wait_timeout(Duration::from_secs(60))? {
 # }
 ```
 
+The last wait is bounded where the kill ends every process of the sandbox.
+That holds under a PID namespace, the default, or with a cgroup of the
+sandbox's own. Without either, a process the command left behind survives the
+kill. It runs as the caller's user, as the launch stage that collects the
+outcome from outside does. It can stop that stage for as long as it runs,
+unless Landlock's signal scope keeps the sandbox's processes from signaling it.
+
 Waits are fused: once the outcome is known, every further wait returns it.
 Killing or terminating an already-exited sandbox is not an error. A wait
 returns once the supervisor has exited, which with a PID namespace follows the

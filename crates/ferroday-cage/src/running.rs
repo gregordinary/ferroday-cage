@@ -106,6 +106,14 @@ const PUMP_BUF: usize = 8192;
 /// # }
 /// ```
 ///
+/// The last wait is bounded where the kill ends every process of the sandbox:
+/// under a PID namespace, the default, or with a cgroup of its own, from
+/// [`cgroup_parent`]. Without either, a process the command left behind
+/// survives the kill. It runs as the caller's user, as the launch stage that
+/// collects the command's outcome from outside does, and can stop that stage
+/// for as long as it runs, unless Landlock's signal scope keeps the command's
+/// processes from signaling outside the sandbox.
+///
 /// [`Cage::spawn`]: crate::Cage::spawn
 /// [`Cage::spawn_with`]: crate::Cage::spawn_with
 /// [`stop_with_caller`]: crate::CageBuilder::stop_with_caller
@@ -718,13 +726,21 @@ impl<'obs> Running<'obs> {
             foreground.hand_back();
         }
         if let Some(stage) = self.reap.take() {
-            // Reap the launch stage through its pidfd, so the wait targets
+            // The launch stage has written its status record, or closed the
+            // pipe without one, so nothing it does from here is reported: it
+            // exits right after the write. It is killed before it is reaped
+            // all the same. Outside a PID namespace the command's processes
+            // run as the stage's own user, and one the command left behind
+            // can stop it between the write and its exit, which would hold
+            // the reap, and every wait with it, the non-blocking ones
+            // included; a kill ends a stopped process too, so the reap is
+            // prompt either way. Reaped through its pidfd, so the wait targets
             // exactly that process and cannot alias a pid a concurrent reaper
-            // freed and the OS recycled. Best-effort: the launch stage exits
-            // right after the status write, and an application-wide child
-            // reaper may even have collected it first. Reaped before the
+            // freed and the OS recycled. Best-effort: an application-wide
+            // child reaper may have collected it first. Reaped before the
             // cgroup below is removed, since the stage joined the cgroup, and
             // the kernel removes none that still holds a process.
+            stage.kill();
             let _ = stage.reap();
         }
         // The cgroup's own account of the tree, read once the outcome is known

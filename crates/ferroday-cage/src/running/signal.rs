@@ -72,7 +72,10 @@ impl<'obs> Running<'obs> {
     /// the kill and then reports the outcome. Without a PID namespace the
     /// launch stage collects that outcome from outside the command, which runs
     /// as the stage's own user and can stop it, so a kill, and a
-    /// [`terminate`](Self::terminate), continue the stage as well.
+    /// [`terminate`](Self::terminate), continue the stage as well. A
+    /// descendant the kill leaves running can stop the stage again, so there
+    /// the wait after a kill is bounded only with a cgroup, whose kill ends
+    /// the descendants, or under Landlock's signal scope.
     ///
     /// The killed outcome is reported as `signaled(SIGKILL)` once the signal
     /// is delivered. A signal that failed reports nothing, and nor does one
@@ -230,10 +233,13 @@ fn send_kill(
 /// Without a PID namespace the command runs as the stage's own user, so it can
 /// stop the stage, as `kill -STOP $PPID` does. A stopped stage forwards no
 /// termination and reports no outcome, and a wait after a kill would never
-/// end. `SIGCONT` is enough: the kill or the termination it accompanies ends
-/// the command, which is what could stop the stage again, while the stage
-/// still reports what the command used. A stage already gone is no matter,
-/// and nor is a failure: the kill's own delivery is what is reported.
+/// end. A `SIGCONT` continues it, and the stage still reports what the command
+/// used. It is not a bound: the command's descendants survive the kill unless
+/// the sandbox's cgroup ends them, and any of them can stop the stage again.
+/// Only the cgroup's kill, which ends the stage too, or Landlock's signal
+/// scope, which keeps the sandbox's processes from signaling it, bounds the
+/// wait that follows. A stage already gone is no matter, and nor is a failure:
+/// the kill's own delivery is what is reported.
 fn resume_stage(stage: Option<BorrowedFd<'_>>) {
     if let Some(stage) = stage {
         let _ = process::pidfd_send_signal(stage, Signal::CONT);
