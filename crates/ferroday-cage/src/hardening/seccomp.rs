@@ -519,7 +519,10 @@ impl SeccompRules {
     ///
     /// The roster covers mounting, creating or entering a namespace, kernel
     /// modules, the keyring, tracing, setting the time, reading the kernel's
-    /// log, and similar administrative surfaces. Some entries are conditioned on an argument
+    /// log, and similar administrative surfaces. `/dev/kmsg` reads the same log
+    /// as `syslog`: a sandbox's managed `/dev` holds none, and a restriction,
+    /// which sees the host's, needs a Landlock domain that grants no read over
+    /// it as well. Some entries are conditioned on an argument
     /// rather than naming a whole syscall. `ioctl` is denied for the `TIOCSTI`
     /// and `TIOCLINUX` requests, which write to a terminal's input queue, and
     /// allowed for everything else. `clone` is denied whenever its flags

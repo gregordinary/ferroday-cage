@@ -495,6 +495,11 @@ consumer upgrading can skip it.
   `/proc`; the domain the scopes alone create does not. The chapter no longer
   says a restriction on Landlock ABI 6 closes other processes' limits and
   scheduling without that condition.
+- The curated seccomp roster's documentation and the hardening chapter say
+  that its refusal of `syslog` does not close the kernel's log to a
+  restriction, which sees the host's `/dev/kmsg` and reads the same log
+  through it wherever `kernel.dmesg_restrict` is off, unless a Landlock domain
+  grants no read over it. A sandbox's managed `/dev` holds no `kmsg`.
 
 ### Added
 

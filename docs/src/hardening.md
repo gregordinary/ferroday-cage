@@ -270,16 +270,23 @@ of two:
 [`SeccompRules::curated`] is the built-in deny-list of dangerous and
 rarely-legitimate syscalls, answering each with `EPERM` and allowing the rest.
 It covers mounting, creating or entering a namespace, kernel modules, the
-keyring, tracing, time-setting, reading the kernel's log, and similar. Some entries name an argument
-rather than a whole syscall. `ioctl` is denied for the `TIOCSTI` and
-`TIOCLINUX` requests, which write to a terminal's input queue. `clone` is
-denied when its flags create a namespace, and `unshare` unless every flag it is
-given creates none, so a flag a newer kernel adds for a namespace, such as
-`UNSHARE_EMPTY_MNTNS`, is denied as well. Processes and threads still start.
-`clone3` is answered `ENOSYS`, for the reason [Argument
-conditions](#argument-conditions) gives. A command that builds a sandbox of its
-own, such as a browser, needs a policy of its own. The roster grows as new
-syscalls warrant denial. It is a convenience posture, not a boundary claim.
+keyring, tracing, time-setting, reading the kernel's log, and similar. The
+kernel's log has a second door, `/dev/kmsg`, which a sandbox's managed `/dev`
+does not hold. A [restriction](restriction-fallback.md) sees the host's, and
+reads the log through it wherever `kernel.dmesg_restrict` is off, unless a
+Landlock domain grants no read over it.
+
+Some entries name an argument rather than a whole syscall. `ioctl` is denied for
+the `TIOCSTI` and `TIOCLINUX` requests, which write to a terminal's input queue.
+`clone` is denied when its flags create a namespace, and processes and threads
+still start. `unshare` is denied unless every flag it is given creates none. A
+flag a newer kernel adds for a namespace, such as `UNSHARE_EMPTY_MNTNS`, is
+therefore denied as well. `clone3` is answered `ENOSYS`, for the reason
+[Argument conditions](#argument-conditions) gives.
+
+A command that builds a sandbox of its own, such as a browser, needs a policy of
+its own. The roster grows as new syscalls warrant denial. It is a convenience
+posture, not a boundary claim.
 
 The curated roster is a deny-list like any other, so a caller's rules extend
 it. An errno the caller gives for a syscall the roster lists answers that

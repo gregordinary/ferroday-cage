@@ -105,7 +105,9 @@ fn curated_denylist() -> Vec<i64> {
         // The kernel's log, which no namespace partitions: where
         // `kernel.dmesg_restrict` is off, any process reads every message the
         // host's kernel logged, its addresses and other users' devices among
-        // them.
+        // them. `/dev/kmsg` gives the same log through `open` and `read`. A
+        // sandbox's managed `/dev` holds no `kmsg`, but a restriction sees the
+        // host's, which only a Landlock domain granting no read over it closes.
         Sysno::syslog,
     ];
 
