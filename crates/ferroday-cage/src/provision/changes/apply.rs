@@ -160,7 +160,11 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// target as it was. Then, deepest first, what the changes remove is removed;
 /// then, in path order, each directory is created and each staged entry is
 /// renamed to its name; then each directory's mode and attributes are set,
-/// deepest first. Each name is checked again just before it is given. A
+/// deepest first. Each name is checked again just before it is given, as the
+/// plan checked it. Taking a name away moves the change time of the file it
+/// named, so a file whose other name this apply removed or replaced is held to
+/// being the file the plan found, and, where the apply read its change time
+/// just after, to that time. A
 /// directory of the caller's that a change modifies, and whose mode denies its
 /// owner, is opened to its owner alone until it is given its own, so the changes
 /// in it are written whichever of the two modes allows it; one no chosen change
@@ -330,6 +334,8 @@ impl<'a> Apply<'a> {
             fence: fence(since),
             chosen,
             refusals: Vec::new(),
+            planned: Vec::new(),
+            linked_beneath: HashMap::new(),
             protected: &self.protected,
             links_leading_out: self.links_leading_out,
         };
@@ -481,9 +487,105 @@ struct Plan<'p> {
     fence: i128,
     chosen: Vec<&'p Change>,
     refusals: Vec<ApplyRefusal>,
+    /// The file the target held at each chosen change's path when the plan
+    /// judged it, by its device and inode and by the change's index among the
+    /// chosen, where the change takes it away or rewrites it.
+    planned: Vec<Option<(u64, u64)>>,
+    /// The files beneath a directory a chosen change removes, by that change's
+    /// index, that another chosen change takes away or rewrites under another
+    /// name: removing the directory moves their change time.
+    linked_beneath: HashMap<usize, Vec<(u64, u64)>>,
     protected: &'p [Protected],
     /// Whether a symbolic link that leads out of the target is written.
     links_leading_out: bool,
+}
+
+/// What the plan found of one chosen change in the target.
+#[derive(Default)]
+struct Judged {
+    /// Why the change is refused, or `None`.
+    refusal: Option<ApplyRefusalReason>,
+    /// The file the target holds at the change's path, where the change takes
+    /// it away or rewrites it.
+    held: Option<(u64, u64)>,
+    /// Each file beneath a directory the change removes that has another name
+    /// besides.
+    linked_beneath: Vec<(u64, u64)>,
+}
+
+impl Judged {
+    fn refused(reason: ApplyRefusalReason) -> Judged {
+        Judged {
+            refusal: Some(reason),
+            ..Judged::default()
+        }
+    }
+}
+
+/// The files of the target a commit has taken a name of away, or replaced one
+/// of, each with its change time just after, where the commit read it.
+///
+/// Taking a name away moves the change time of the file it named, which still
+/// has its other names, so a later change at another of them finds a time at
+/// or after the reference that is the apply's own doing. A file whose names
+/// went with a directory the commit removed has no time read: nothing the
+/// commit holds names it once the directory is gone.
+#[derive(Default)]
+struct Touched(HashMap<(u64, u64), Option<(i64, i64)>>);
+
+impl Touched {
+    /// Whether the change time of the entry `stat` describes, which the plan
+    /// judged as `planned`, is this commit's doing: it is still the file the
+    /// plan judged, the commit took one of its other names, and no one changed
+    /// it since, where the commit read its time then.
+    fn explains(&self, stat: &Stat, planned: Option<(u64, u64)>) -> bool {
+        planned == Some((stat.st_dev, stat.st_ino))
+            && self
+                .0
+                .get(&(stat.st_dev, stat.st_ino))
+                .is_some_and(|after| {
+                    after.is_none_or(|after| after == (stat.st_ctime, stat.st_ctime_nsec as i64))
+                })
+    }
+
+    /// Takes away or replaces the name `leaf` of `dir`, whose entry `stat`
+    /// describes, with `op`, recording the change time the file has after it
+    /// where the file keeps another name. The file is held across `op`, so the
+    /// time read is that of the file the name held.
+    fn record(
+        &mut self,
+        dir: BorrowedFd<'_>,
+        leaf: &CStr,
+        stat: &Stat,
+        op: impl FnOnce() -> Result<(), Errno>,
+    ) -> Result<(), io::Error> {
+        if file_type(stat) == FileType::Directory || stat.st_nlink < 2 {
+            return Ok(op()?);
+        }
+        let held = fs::openat(
+            dir,
+            leaf,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        op()?;
+        let after = fs::fstat(&held)?;
+        if (after.st_dev, after.st_ino) == (stat.st_dev, stat.st_ino) {
+            self.0.insert(
+                (stat.st_dev, stat.st_ino),
+                Some((after.st_ctime, after.st_ctime_nsec as i64)),
+            );
+        }
+        Ok(())
+    }
+
+    /// Records the files in `inodes`, whose names went with a directory the
+    /// commit removed, with no time read.
+    fn removed_with_directory(&mut self, inodes: &[(u64, u64)]) {
+        for inode in inodes {
+            self.0.insert(*inode, None);
+        }
+    }
 }
 
 /// What staging wrote: the staging directory's name at the target's top, its
@@ -530,42 +632,56 @@ impl Plan<'_> {
             .map(|change| change.path())
             .collect();
         let mut refusals = Vec::new();
-        for change in &self.chosen {
-            if let Some(reason) = self.refusal(change, &created)? {
+        let mut planned = Vec::with_capacity(self.chosen.len());
+        let mut linked_beneath = HashMap::new();
+        for (index, change) in self.chosen.iter().enumerate() {
+            let judged = self.judge(change, &created)?;
+            if let Some(reason) = judged.refusal {
                 refusals.push(ApplyRefusal {
                     path: change.path().to_path_buf(),
                     reason,
                 });
             }
+            planned.push(judged.held);
+            if !judged.linked_beneath.is_empty() {
+                linked_beneath.insert(index, judged.linked_beneath);
+            }
         }
+        // Only a file another chosen change names is held to its time again.
+        let named: HashSet<(u64, u64)> = planned.iter().flatten().copied().collect();
+        linked_beneath.retain(|_, inodes: &mut Vec<(u64, u64)>| {
+            inodes.retain(|inode| named.contains(inode));
+            !inodes.is_empty()
+        });
         self.refusals = refusals;
+        self.planned = planned;
+        self.linked_beneath = linked_beneath;
         Ok(())
     }
 
-    /// Why `change` is refused, or `None`.
-    fn refusal(
-        &self,
-        change: &Change,
-        created: &HashSet<&Path>,
-    ) -> Result<Option<ApplyRefusalReason>, ProvisionError> {
+    /// What the plan finds of `change` in the target: why it is refused, if it
+    /// is, and the files it takes away or rewrites.
+    fn judge(&self, change: &Change, created: &HashSet<&Path>) -> Result<Judged, ProvisionError> {
         let kind = change.kind();
         if !change.is_readable() {
-            return Ok(Some(ApplyRefusalReason::Unreadable));
+            return Ok(Judged::refused(ApplyRefusalReason::Unreadable));
         }
         if let Some(protected) = self
             .protected
             .iter()
             .find(|protected| protected.touched_by(change))
         {
-            return Ok(Some(ApplyRefusalReason::Protected(protected.clone())));
+            return Ok(Judged::refused(ApplyRefusalReason::Protected(
+                protected.clone(),
+            )));
         }
         if !self.links_leading_out
             && let Some(target) = change.link()
             && leads_out(change.path(), target)
         {
-            return Ok(Some(ApplyRefusalReason::LinkLeadsOut(PathBuf::from(
-                OsStr::from_bytes(target),
-            ))));
+            return Ok(Judged::refused(ApplyRefusalReason::LinkLeadsOut(
+                PathBuf::from(OsStr::from_bytes(target)),
+            )));
         }
         let (parent, leaf) = split(change.path()).map_err(ProvisionError::at(
             "reading",
@@ -577,19 +693,21 @@ impl Plan<'_> {
             .ancestors()
             .any(|ancestor| created.contains(ancestor))
         {
-            return Ok(None);
+            return Ok(Judged::default());
         }
         let named = self.target_path.join(change.path());
         let io = |errno: Errno| ProvisionError::io("reading", &named, errno.into());
         let dir = match resolve(self.target.as_fd(), parent) {
             Ok(dir) => dir,
-            Err(Errno::NOENT) => return Ok(Some(ApplyRefusalReason::ParentMissing)),
-            Err(Errno::NOTDIR | Errno::LOOP) => return Ok(Some(ApplyRefusalReason::Link)),
+            Err(Errno::NOENT) => return Ok(Judged::refused(ApplyRefusalReason::ParentMissing)),
+            Err(Errno::NOTDIR | Errno::LOOP) => {
+                return Ok(Judged::refused(ApplyRefusalReason::Link));
+            }
             Err(errno) => return Err(io(errno)),
         };
         let stat = fs::fstat(&dir).map_err(io)?;
         if self.is_elsewhere(dir.as_fd(), c"", &stat).map_err(io)? {
-            return Ok(Some(ApplyRefusalReason::OtherFilesystem));
+            return Ok(Judged::refused(ApplyRefusalReason::OtherFilesystem));
         }
         let held = match fs::statat(&dir, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => Some(stat),
@@ -600,9 +718,16 @@ impl Plan<'_> {
             && let Some(stat) = &held
             && self.is_elsewhere(dir.as_fd(), &leaf, stat).map_err(io)?
         {
-            return Ok(Some(ApplyRefusalReason::OtherFilesystem));
+            return Ok(Judged::refused(ApplyRefusalReason::OtherFilesystem));
         }
-        let reason = match (kind, held) {
+        let mut judged = Judged {
+            held: held
+                .as_ref()
+                .filter(|_| kind != ChangeKind::Added)
+                .map(|stat| (stat.st_dev, stat.st_ino)),
+            ..Judged::default()
+        };
+        judged.refusal = match (kind, held) {
             (ChangeKind::Added, None) => None,
             (ChangeKind::Added, Some(_)) => Some(ApplyRefusalReason::Occupied),
             (_, None) => Some(ApplyRefusalReason::Missing),
@@ -610,12 +735,17 @@ impl Plan<'_> {
                 Some(ApplyRefusalReason::Missing)
             }
             (_, Some(stat)) if changed_at(&stat) >= self.fence => Some(ApplyRefusalReason::Changed),
-            (kind, Some(stat)) if removes(kind) && file_type(&stat) == FileType::Directory => {
-                self.beneath(dir.as_fd(), &leaf, change.path(), &named)?
-            }
+            (kind, Some(stat)) if removes(kind) && file_type(&stat) == FileType::Directory => self
+                .beneath(
+                    dir.as_fd(),
+                    &leaf,
+                    change.path(),
+                    &named,
+                    &mut judged.linked_beneath,
+                )?,
             _ => None,
         };
-        Ok(reason)
+        Ok(judged)
     }
 
     /// Whether the entry `name` of `dir`, which `stat` describes, lies on
@@ -659,7 +789,8 @@ impl Plan<'_> {
     /// Why removing the directory `leaf` of `dir`, at `path`, is refused for
     /// what the target holds beneath it, or `None`: an entry changed after the
     /// run began, one a protected path covers, or one on another filesystem or
-    /// across a mount.
+    /// across a mount. Each file beneath it with another name besides goes in
+    /// `linked`.
     ///
     /// The walk holds open only the directories from the top to where it is, as
     /// the reader's does, so a directory's width costs no descriptors.
@@ -669,6 +800,7 @@ impl Plan<'_> {
         leaf: &CStr,
         path: &Path,
         named: &Path,
+        linked: &mut Vec<(u64, u64)>,
     ) -> Result<Option<ApplyRefusalReason>, ProvisionError> {
         let io = |errno: Errno| ProvisionError::io("reading", named, errno.into());
         let level = |dir: OwnedFd, path: PathBuf| -> Result<Beneath, ProvisionError> {
@@ -695,6 +827,9 @@ impl Plan<'_> {
             }
             if changed_at(&stat) >= self.fence {
                 return Ok(Some(ApplyRefusalReason::Changed));
+            }
+            if file_type(&stat) != FileType::Directory && stat.st_nlink > 1 {
+                linked.push((stat.st_dev, stat.st_ino));
             }
             if file_type(&stat) == FileType::Directory {
                 let child =
@@ -862,10 +997,9 @@ impl Plan<'_> {
             let dir = self
                 .opened(parent, change)
                 .map_err(|err| failed(change, err))?;
-            self.recheck(dir.as_fd(), &leaf, change, false)
+            let stat = self
+                .recheck(dir.as_fd(), &leaf, change, None)
                 .map_err(|err| failed(change, err))?;
-            let stat = fs::statat(&dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
-                .map_err(|errno| failed(change, errno.into()))?;
             let mode = stat.st_mode & 0o7777;
             if stat.st_uid != caller || mode & OWNER == OWNER {
                 continue;
@@ -900,29 +1034,41 @@ impl Plan<'_> {
         directories: &mut Directories,
         report: &mut ApplyReport,
     ) -> Result<(), (PathBuf, io::Error)> {
-        self.remove_taken(report)?;
-        self.place_entries(staged, directories, report)
+        let mut touched = Touched::default();
+        self.remove_taken(&mut touched, report)?;
+        self.place_entries(staged, directories, &mut touched, report)
     }
 
     /// Removes what the changes take away, reporting each removal.
-    fn remove_taken(&self, report: &mut ApplyReport) -> Result<(), (PathBuf, io::Error)> {
+    fn remove_taken(
+        &self,
+        touched: &mut Touched,
+        report: &mut ApplyReport,
+    ) -> Result<(), (PathBuf, io::Error)> {
         // What the changes take away, deepest first, so nothing is removed
         // from beneath a directory already gone. What is replaced by an entry
         // that is not written stays.
-        for change in self
-            .chosen
-            .iter()
-            .rev()
-            .filter(|change| removes(change.kind()) && change.now() != Some(EntryKind::Other))
+        for (index, change) in
+            self.chosen.iter().enumerate().rev().filter(|(_, change)| {
+                removes(change.kind()) && change.now() != Some(EntryKind::Other)
+            })
         {
             let (parent, leaf) =
                 split(change.path()).map_err(|errno| failed(change, errno.into()))?;
             let dir = self
                 .opened(parent, change)
                 .map_err(|err| failed(change, err))?;
-            self.recheck(dir.as_fd(), &leaf, change, true)
+            let stat = self
+                .recheck(dir.as_fd(), &leaf, change, Some((index, touched)))
                 .map_err(|err| failed(change, err))?;
-            delete_tree(dir.as_fd(), &leaf).map_err(|errno| failed(change, errno.into()))?;
+            touched
+                .record(dir.as_fd(), &leaf, &stat, || {
+                    delete_tree(dir.as_fd(), &leaf)
+                })
+                .map_err(|err| failed(change, err))?;
+            if let Some(inodes) = self.linked_beneath.get(&index) {
+                touched.removed_with_directory(inodes);
+            }
             if change.kind() == ChangeKind::Removed {
                 report.applied.push(change.path().to_path_buf());
             }
@@ -935,6 +1081,7 @@ impl Plan<'_> {
         &self,
         staged: &Staged,
         directories: &mut Directories,
+        touched: &mut Touched,
         report: &mut ApplyReport,
     ) -> Result<(), (PathBuf, io::Error)> {
         // The rest in path order, so a directory exists before what is put in
@@ -954,15 +1101,19 @@ impl Plan<'_> {
             let dir = self
                 .opened(parent, change)
                 .map_err(|err| failed(change, err))?;
-            if change.kind() == ChangeKind::Modified {
+            // What the name holds now, which a modified file or link replaces.
+            let replaced = if change.kind() == ChangeKind::Modified {
                 // A directory's change time moves with every entry written or
                 // removed in it, this apply's own among them, so it is held to
                 // its type alone here; the plan checked its time.
-                self.recheck(dir.as_fd(), &leaf, change, now != EntryKind::Directory)
-                    .map_err(|err| failed(change, err))?;
+                let time = (now != EntryKind::Directory).then_some((index, &*touched));
+                Some(
+                    self.recheck(dir.as_fd(), &leaf, change, time)
+                        .map_err(|err| failed(change, err))?,
+                )
             } else {
                 match fs::statat(&dir, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
-                    Err(Errno::NOENT) => {}
+                    Err(Errno::NOENT) => None,
                     Ok(_) => {
                         return Err(failed(
                             change,
@@ -971,7 +1122,13 @@ impl Plan<'_> {
                     }
                     Err(errno) => return Err(failed(change, errno.into())),
                 }
-            }
+            };
+            // Takes the name for the new entry with `op`, recording the file it
+            // held where that keeps another name.
+            let mut take = |op: &mut dyn FnMut() -> Result<(), Errno>| match &replaced {
+                Some(stat) => touched.record(dir.as_fd(), &leaf, stat, op),
+                None => Ok(op()?),
+            };
             match now {
                 EntryKind::Directory => {
                     if change.kind() != ChangeKind::Modified {
@@ -989,13 +1146,20 @@ impl Plan<'_> {
                     let first_dir = self
                         .opened(first_parent, first)
                         .map_err(|err| failed(change, err))?;
-                    containment::link_replacing(first_dir.as_fd(), &first_leaf, dir.as_fd(), &leaf)
-                        .map_err(|errno| failed(change, errno.into()))?;
+                    take(&mut || {
+                        containment::link_replacing(
+                            first_dir.as_fd(),
+                            &first_leaf,
+                            dir.as_fd(),
+                            &leaf,
+                        )
+                    })
+                    .map_err(|err| failed(change, err))?;
                 }
                 EntryKind::File | EntryKind::Symlink => {
                     let staged_name = &staged.entries[&index];
-                    fs::renameat(&staged.dir, staged_name, &dir, &leaf)
-                        .map_err(|errno| failed(change, errno.into()))?;
+                    take(&mut || fs::renameat(&staged.dir, staged_name, &dir, &leaf))
+                        .map_err(|err| failed(change, err))?;
                     if now == EntryKind::File && entry.nlink > 1 {
                         first_of.insert((entry.dev, entry.ino), change);
                     }
@@ -1082,14 +1246,20 @@ impl Plan<'_> {
 
     /// Checks again, just before it is changed, that the target's entry
     /// `leaf` in `dir` is still what the lowers held, on the target's own
-    /// mount, and where `time` asks, unchanged since the run began.
+    /// mount, and where `time` asks, unchanged since the run began, and
+    /// returns what it holds.
+    ///
+    /// `time` is the change's index among the chosen and the files the commit
+    /// has touched so far. A change time at or after the reference is refused
+    /// unless the commit's own removal of another name of the file the plan
+    /// judged there explains it, as [`Touched::explains`] says.
     fn recheck(
         &self,
         dir: BorrowedFd<'_>,
         leaf: &CStr,
         change: &Change,
-        time: bool,
-    ) -> Result<(), io::Error> {
+        time: Option<(usize, &Touched)>,
+    ) -> Result<Stat, io::Error> {
         let missing = || io::Error::other(refusal(change, ApplyRefusalReason::Missing));
         let stat = match fs::statat(dir, leaf, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,
@@ -1105,13 +1275,16 @@ impl Plan<'_> {
                 ApplyRefusalReason::OtherFilesystem,
             )));
         }
-        if time && changed_at(&stat) >= self.fence {
+        if let Some((index, touched)) = time
+            && changed_at(&stat) >= self.fence
+            && !touched.explains(&stat, self.planned[index])
+        {
             return Err(io::Error::other(refusal(
                 change,
                 ApplyRefusalReason::Changed,
             )));
         }
-        Ok(())
+        Ok(stat)
     }
 }
 

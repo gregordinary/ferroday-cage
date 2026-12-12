@@ -1849,6 +1849,12 @@ consumer upgrading can skip it.
   root held names, and escapes a control character in one. A path is named as
   the package's image names it, and a control character in one reached the
   terminal.
+- An apply writes the changes at several names of one file of the target, two
+  hard links both removed, or one rewritten beside the removal of another. The
+  removal of one name moved the file's change time, which the check just
+  before the next name took for the target's own change, and the apply stopped
+  with `ApplyIncomplete` part way. A file whose other name the apply took away
+  is held there to being the file the plan found.
 
 ### Internal
 

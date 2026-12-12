@@ -282,6 +282,67 @@ fn a_name_taken_after_the_plan_is_refused_at_the_commit() {
     );
 }
 
+/// Names of one file in the target that the changes each take away or
+/// rewrite apply whole: a removal of one name moves the file's change time,
+/// which is the apply's own doing and no change of the target's.
+#[test]
+fn names_of_one_file_the_changes_each_touch_apply_whole() {
+    // Both names removed; one rewritten beside a removed other; one rewritten
+    // beside a removed directory holding the other.
+    for case in ["both-removed", "rewritten", "beneath-removed"] {
+        let (_scratch, overlay, lower, upper) = layers(&format!("apply-links-{case}"));
+        let (first, second) = match case {
+            "beneath-removed" => ("dir/f", "g"),
+            _ => ("hl/a", "hl/b"),
+        };
+        write(lower.join(first), "lower\n");
+        std::fs::hard_link(lower.join(first), lower.join(second)).unwrap();
+        let since = after_a_tick();
+        match case {
+            "both-removed" => {
+                std::fs::create_dir(upper.join("hl")).unwrap();
+                if !overlay::whiteout(&upper.join(first)) {
+                    return;
+                }
+                assert!(overlay::whiteout(&upper.join(second)));
+            }
+            "rewritten" => {
+                write(upper.join(first), "run\n");
+                if !overlay::whiteout(&upper.join(second)) {
+                    return;
+                }
+            }
+            _ => {
+                if !overlay::whiteout(&upper.join("dir")) {
+                    return;
+                }
+                write(upper.join(second), "run\n");
+            }
+        }
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let report = changes
+            .apply(&lower)
+            .since(since)
+            .run()
+            .unwrap_or_else(|err| panic!("{case}: {}", crate::failure::ErrorChain::new(&err)));
+        assert_eq!(report.applied().len(), 2, "{case}: {:?}", report.applied());
+        match case {
+            "both-removed" => assert!(names(&lower.join("hl")).is_empty(), "{case}"),
+            "rewritten" => {
+                assert_eq!(std::fs::read_to_string(lower.join(first)).unwrap(), "run\n");
+                assert!(!lower.join(second).exists(), "{case}");
+            }
+            _ => {
+                assert!(!lower.join("dir").exists(), "{case}");
+                assert_eq!(
+                    std::fs::read_to_string(lower.join(second)).unwrap(),
+                    "run\n"
+                );
+            }
+        }
+    }
+}
+
 /// The default protected paths refuse a change at, beneath or above them,
 /// a link standing in for a protected directory included, and an empty
 /// set protects nothing.

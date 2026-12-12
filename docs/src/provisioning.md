@@ -1116,12 +1116,16 @@ from the run. Say the user edits a file the run has already copied up. The run
 never sees the edit, and a plain copy would overwrite it.
 
 An apply stages every file and link in a directory at the target's top, then
-gives each its name. A failure while staging leaves the target as it was. A
-failure while naming stops there, and `ProvisionError::ApplyIncomplete` lists
-what was applied. A directory the changes modify can deny its owner, such as one
-of mode `555` the run widened to write in. The apply opens it to its owner alone
-until it gives the directory the mode the run left. Apply to a tree no sandbox
-has mounted as a lower.
+gives each its name. Each name is checked again just before it is given. A
+failure while staging leaves the target as it was. A failure while naming
+stops there, and `ProvisionError::ApplyIncomplete` lists what was applied.
+Apply to a tree no sandbox has mounted as a lower.
+
+Removing one name of a file moves the change time of its other names. A file
+whose other name the apply itself took away is held to being the file the check
+found, not to its time. A directory the changes modify can deny its owner, such
+as one of mode `555` the run widened to write in. The apply opens it to its
+owner alone until it gives the directory the mode the run left.
 
 A file keeps its holes, and names that share an inode stay one file. The
 permission bits are carried without the set-id bits, and so are `user.`
