@@ -256,18 +256,20 @@ impl NetStackBuilder {
     /// an allow rule says.
     ///
     /// A name rule, `example.com` or `*.example.com`, works through the stack's
-    /// [nameserver](Self::nameserver). Once any allow rule is given, the
-    /// nameserver answers a question for a name no allow name rule admits with
-    /// NXDOMAIN, and relays nothing; an address rule admits no name. Each
-    /// address the upstream's answers give an admitted name is pinned to that
-    /// name for the attachment's life, past the record's own, and the rule
-    /// admits a TCP flow to it. The aliases an answer passes through on the way
-    /// to an address are held to the [`deny`](Self::deny) rules, and no allow
+    /// [nameserver](Self::nameserver). Once any allow rule is given, the nameserver
+    /// answers a question for a name no allow name rule admits with NXDOMAIN, and
+    /// relays nothing; an address rule admits no name. Each address the upstream's
+    /// answers give an admitted name is pinned to that name, past the record's own
+    /// life, and the rule admits a TCP flow to it. The stack holds 4,096 pins and
+    /// evicts the one taken or renewed longest ago past that, and an address whose
+    /// pins are all evicted is one the nameserver resolved no name to until the
+    /// guest resolves the name again. The aliases an answer passes through on the
+    /// way to an address are held to the [`deny`](Self::deny) rules, and no allow
     /// rule is asked of one. A name rule admits no UDP flow, no address in a
     /// private range, and no address the guest learned other than through the
-    /// nameserver: an address rule admits those. Under any name rule the
-    /// nameserver answers a question for a name's HTTPS or SVCB records with
-    /// none, and so a question for its records of every type, or for a zone's.
+    /// nameserver: an address rule admits those. Under any name rule the nameserver
+    /// answers a question for a name's HTTPS or SVCB records with none, and so a
+    /// question for its records of every type, or for a zone's.
     ///
     /// Many sites share an address on a content network, and the name a client
     /// sends picks the site. So a TCP flow an allow name rule admits forwards

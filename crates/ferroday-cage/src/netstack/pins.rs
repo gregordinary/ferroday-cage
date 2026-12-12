@@ -4,10 +4,10 @@
 //! Each address an answer gives for a question is pinned to the name the guest
 //! asked about ([`dns::read_answer`](super::dns::read_answer)), and a flow to
 //! that address is then a flow to that name as far as the destination rules and
-//! the reports go. A pin lasts for the attachment rather than for the record's
-//! time to live. A program commonly holds an address well past it, and a content
-//! network's records commonly live less than a minute, so a pin that expired
-//! with its record would refuse connections the guest made in good faith.
+//! the reports go. A pin outlasts the record's time to live, and only the
+//! table's bound ends one. A program commonly holds an address well past it, and
+//! a content network's records commonly live less than a minute, so a pin that
+//! expired with its record would refuse connections the guest made in good faith.
 //!
 //! A pin also keeps the aliases its answer passed through that a deny rule
 //! matches, which the deny rules alone hold a flow to

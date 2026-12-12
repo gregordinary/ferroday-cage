@@ -405,10 +405,16 @@ the answer carries Extended DNS Error 15, "Blocked", with the reason, which
 `dig` shows.
 
 The nameserver reads each answer it relays. Every address the answer gives the
-asked name, through any aliases on the way, is pinned to that name for the
-sandbox's life. A record's time to live does not end a pin. Programs hold an
-address past it, and a content network's records often live under a minute.
-A record in the answer for some other name pins nothing.
+asked name, through any aliases on the way, is pinned to that name. A record's
+time to live does not end a pin. Programs hold an address past it, and a content
+network's records often live under a minute. A record in the answer for some
+other name pins nothing.
+
+The stack holds 4,096 pins, a pin being one name at one address. An answer that
+pins a name again renews its pin. Past the bound, each new pin evicts the one
+taken or renewed longest ago. An address whose pins are all evicted is then one
+the stack resolved no name to, as a literal is. That lasts until the guest
+resolves the name again.
 
 The aliases themselves, the names an answer's CNAME records lead to, are held to
 the deny name rules. A deny rule therefore holds a name under whatever other name
