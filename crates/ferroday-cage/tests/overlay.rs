@@ -581,3 +581,119 @@ fn a_further_command_writes_into_the_same_upper() {
     );
     assert!(!tree.join("from-exec").exists());
 }
+
+/// Set inside the handoff test's sandbox to make the probe test launch its
+/// overlay rather than return: the name of the upper to write through.
+#[cfg(feature = "hardening")]
+const HANDOFF_PROBE: &str = "FERRODAY_CAGE_TEST_OVERLAY_HANDOFF_PROBE";
+
+/// Where the test binary is bound inside the handoff test's sandbox.
+#[cfg(feature = "hardening")]
+const PROBE_PATH: &str = "/probe";
+
+/// Where the fixture root is bound inside it, as the overlay's lower.
+#[cfg(feature = "hardening")]
+const LOWER: &str = "/lower";
+
+/// Where the scratch directory is bound inside it, writable, to hold the
+/// overlay's upper on the filesystem the test found able to carry one.
+#[cfg(feature = "hardening")]
+const SCRATCH: &str = "/scratch";
+
+/// `FSCONFIG_SET_FD`, the `fsconfig` command that hands the kernel a
+/// descriptor: an overlay's layer, here.
+#[cfg(feature = "hardening")]
+const FSCONFIG_SET_FD: u64 = 5;
+
+#[cfg(feature = "hardening")]
+#[test]
+fn an_overlay_mounts_by_path_where_the_kernel_takes_no_layer_as_a_descriptor() {
+    // A kernel that takes no layer as a descriptor answers the first one with
+    // EINVAL, or, as Ubuntu 24.04's 6.8 kernel does, with EBADF. A filter that
+    // answers the handoff so stands in for such a kernel on any host: the
+    // overlay launched under it names each layer by its /proc/self/fd path
+    // instead. Any other answer is the mount's own failure, which the launch
+    // reports rather than retries.
+    let Some(lower) = common::fixture_rootfs() else {
+        return;
+    };
+    let dir = common::scratch_dir("overlay-handoff");
+    if !common::require::overlay(&dir) || !common::require::seccomp() {
+        return;
+    }
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let fsconfig = ferroday_cage::SeccompRules::syscall("fsconfig").expect("the host has fsconfig");
+    for (errno, mounts) in [
+        (libc::EINVAL, true),
+        (libc::EBADF, true),
+        (libc::EPERM, false),
+    ] {
+        let rules = ferroday_cage::SeccompRules::denying([])
+            .rule(
+                fsconfig,
+                [ferroday_cage::SeccompArg::eq_dword(1, FSCONFIG_SET_FD)],
+            )
+            .listed_action(ferroday_cage::SeccompAction::Errno(
+                u16::try_from(errno).expect("an errno fits"),
+            ));
+        let output = common::host_userland()
+            .bind_ro(&exe, PROBE_PATH)
+            .bind_ro(lower, LOWER)
+            .bind(&dir, SCRATCH)
+            .mount_filter(false)
+            .seccomp(ferroday_cage::SeccompPolicy::Rules(rules))
+            .command(PROBE_PATH)
+            .args(common::rerun_args(&common::test_name!(
+                probe_an_overlay_launch
+            )))
+            .env(HANDOFF_PROBE, format!("upper-{errno}"))
+            .build()
+            .expect("a valid sandbox configuration")
+            .output()
+            .expect("the sandbox launches");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains("probe done"),
+            "errno {errno}: the probe did not finish:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert_eq!(
+            stdout.contains("probe mounted"),
+            mounts,
+            "errno {errno}:\n{stdout}"
+        );
+    }
+}
+
+/// The handoff test's inner run: an overlay-rooted launch over [`LOWER`],
+/// saying whether the write it made landed in the upper.
+#[cfg(feature = "hardening")]
+#[test]
+fn probe_an_overlay_launch() {
+    let Some(name) = std::env::var_os(HANDOFF_PROBE) else {
+        return;
+    };
+    let upper = Path::new(SCRATCH).join(name);
+    let launched = Cage::builder()
+        .overlay_rootfs(LOWER, &upper)
+        .command("/bin/sh")
+        .args(["-c", "echo landed > /marker"])
+        .build()
+        .map_err(|err| ferroday_cage::ErrorChain::new(&err).to_string())
+        .and_then(|cage| {
+            cage.run()
+                .map_err(|err| ferroday_cage::ErrorChain::new(&err).to_string())
+        });
+    match launched {
+        Ok(status)
+            if status.success()
+                && std::fs::read_to_string(upper.join("marker"))
+                    .is_ok_and(|text| text == "landed\n") =>
+        {
+            println!("probe mounted");
+        }
+        Ok(status) => println!("probe ran: {status:?}"),
+        Err(err) => println!("probe refused: {err}"),
+    }
+    println!("probe done");
+}

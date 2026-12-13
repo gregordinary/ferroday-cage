@@ -128,7 +128,8 @@ const OPTIONS_FIXED: usize = "lowerdir=,upperdir=,workdir=,userxattr".len();
 /// as a descriptor through `fsconfig`, which is how it is mounted where the
 /// kernel can. An earlier kernel refuses a descriptor for a layer with
 /// `EINVAL`, whether its overlay predates the mount API, knows no `lowerdir+`
-/// (before 6.8), or takes one only as a string. There the layers
+/// (before 6.8), or takes one only as a string; Ubuntu 24.04's 6.8 kernel
+/// answers `EBADF` instead. There the layers
 /// are named instead by the `/proc/self/fd` path of each descriptor, a magic
 /// link the overlay's own lookup follows to the directory the descriptor holds
 /// open, whatever has been renamed or replaced at its path since.
@@ -154,10 +155,12 @@ enum Handoff {
 /// Mounts the overlay through `fsconfig`, each layer as a descriptor.
 ///
 /// The first layer handed over decides whether the kernel takes descriptors at
-/// all: its `EINVAL` is [`Handoff::Unsupported`]. A later refusal is the
-/// mount's own failure. A kernel that takes descriptors and refuses the first
-/// layer itself with `EINVAL` refuses it again through the fallback, so the
-/// launch fails either way.
+/// all: its `EINVAL` or `EBADF` is [`Handoff::Unsupported`]. `EBADF` cannot
+/// mean the descriptor itself, which this process holds open, so it is the
+/// kernel declining the form. A later refusal is the mount's own failure. A
+/// kernel that takes descriptors and refuses the first layer itself with
+/// `EINVAL` refuses it again through the fallback, so the launch fails either
+/// way.
 fn mount_by_descriptor(layers: &OverlayLayers<'_>) -> Result<OwnedFd, Handoff> {
     let context =
         mount::fsopen(c"overlay", mount::FsOpenFlags::FSOPEN_CLOEXEC).map_err(Handoff::Failed)?;
@@ -165,7 +168,7 @@ fn mount_by_descriptor(layers: &OverlayLayers<'_>) -> Result<OwnedFd, Handoff> {
     let mut hand = |key: &CStr, layer: BorrowedFd<'_>| {
         let handed = mount::fsconfig_set_fd(&context, key, layer);
         match handed {
-            Err(Errno::INVAL) if first => Err(Handoff::Unsupported),
+            Err(Errno::INVAL | Errno::BADF) if first => Err(Handoff::Unsupported),
             handed => {
                 first = false;
                 handed.map_err(Handoff::Failed)

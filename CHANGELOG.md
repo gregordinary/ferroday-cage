@@ -1272,6 +1272,12 @@ consumer upgrading can skip it.
 
 ### Fixed
 
+- An overlay-rooted launch mounts on a kernel that answers a layer handed to
+  the overlay as a descriptor with `EBADF`, as Ubuntu 24.04's 6.8 kernel does.
+  The launch fell back to naming the layers by path only on `EINVAL`, so on
+  such a kernel every overlay launch failed with
+  `ConfigError::OverlayUnavailable`, whose message blames a kernel older than
+  Linux 5.11.
 - A launch that AppArmor's restriction of unprivileged user namespaces stops,
   on Ubuntu 23.10 and later with `kernel.apparmor_restrict_unprivileged_userns`
   at `1`, fails with `Error::UsernsUnavailable` naming the restriction. The
