@@ -443,6 +443,9 @@ fn an_increment_is_staged_into_a_directory_apart_from_its_base() {
     // The base given as its own upper, or an upper inside it, is refused
     // before anything is made or fetched: the increment would be written over
     // the base, and the layer the call returns removes its upper when dropped.
+    // The host's own architecture, so a full bootstrap meets no
+    // foreign-architecture preflight on a host other than amd64.
+    let arch = ferroday_cage::provision::debian::host_architecture();
     let dir = common::scratch_dir("debian-layer-apart");
     let base = dir.join("base");
     let dpkg = base.join("var/lib/dpkg");
@@ -455,7 +458,7 @@ fn an_increment_is_staged_into_a_directory_apart_from_its_base() {
         (base.join("upper"), " lies inside the base "),
     ] {
         let mut debian = Debian::builder("trixie")
-            .architecture("amd64")
+            .architecture(&arch)
             .mirror("https://mirror.invalid/debian")
             .trust_unsigned(true)
             .build()
