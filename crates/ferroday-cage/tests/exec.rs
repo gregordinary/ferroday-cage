@@ -587,36 +587,6 @@ fn a_killed_further_commands_outcome_does_not_wait_for_what_it_left_holding_its_
 }
 
 #[test]
-fn a_further_command_another_stops_before_its_exec_fails_within_the_bound() {
-    // Without the signal scope one command can signal another, a further
-    // command still being set up included: this one stops every process it
-    // can, the init and itself excepted, over and over.
-    let Some(rootfs) = common::fixture_rootfs() else {
-        return;
-    };
-    let mut sandbox = session(rootfs).start().expect("the sandbox starts");
-    let mut stopper = sandbox
-        .exec(&Exec::new("/bin/sh").args(["-c", "while :; do kill -STOP -1; done"]))
-        .expect("the stopping command launches");
-    let started = std::time::Instant::now();
-    let held = sandbox.exec(&Exec::new("/bin/true").stdout(Stdio::Null));
-    let waited = started.elapsed();
-    stopper.kill().expect("the kill is delivered");
-    let _ = stopper.wait_timeout(PATIENCE);
-    sandbox.kill().expect("the kill is delivered");
-    let _ = sandbox.wait_timeout(PATIENCE);
-    match held {
-        Err(Error::Setup { step, source, .. }) => {
-            assert_eq!(step, ferroday_cage::SetupStep::JoinSandbox);
-            assert_eq!(source.raw_os_error(), Some(libc::ETIMEDOUT));
-        }
-        other => panic!("the held command was not refused: {:?}", other.map(|_| ())),
-    }
-    // The bound is ten seconds; the wait ends there, not when the stopper does.
-    assert!(waited < Duration::from_secs(20), "{waited:?}");
-}
-
-#[test]
 fn terminating_a_started_sandbox_ends_it_once_nothing_is_left() {
     let Some(rootfs) = common::fixture_rootfs() else {
         return;

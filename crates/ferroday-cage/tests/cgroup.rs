@@ -575,6 +575,51 @@ fn a_further_command_runs_in_a_cgroup_of_its_own_beneath_the_sandboxs() {
 }
 
 #[test]
+fn a_further_command_held_before_its_exec_fails_within_the_bound() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    // Another command can stop a further command before its exec, which would
+    // hold the call that launches it for as long as it stayed stopped, so the
+    // call is bounded. A frozen cgroup holds the further command there with no
+    // race to win: it moves into a cgroup beneath the sandbox's before its
+    // exec, a cgroup beneath a frozen one is frozen, and its stage, which keeps
+    // the bound, is outside.
+    let own = own_parent(parent, "exec-held");
+    let mut sandbox = sh_in(&own, "exec sleep 60")
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    let (cgroup, _) = sole_sandbox_cgroup(&own);
+    std::fs::write(cgroup.join("cgroup.freeze"), "1").expect("the sandbox's cgroup freezes");
+    let started = Instant::now();
+    let held = sandbox.exec(&Exec::new("/bin/true").stdout(Stdio::Null));
+    let waited = started.elapsed();
+    std::fs::write(cgroup.join("cgroup.freeze"), "0").expect("the sandbox's cgroup thaws");
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+    drop(sandbox);
+    match held {
+        Err(Error::Setup { step, source, .. }) => {
+            assert_eq!(step, ferroday_cage::SetupStep::JoinSandbox);
+            assert_eq!(source.raw_os_error(), Some(libc::ETIMEDOUT));
+        }
+        other => panic!("the held command was not refused: {:?}", other.map(|_| ())),
+    }
+    // The bound is ten seconds from the further command's fork.
+    assert!(
+        (Duration::from_secs(10)..Duration::from_secs(20)).contains(&waited),
+        "{waited:?}"
+    );
+    remove_once_empty(&own, Duration::from_secs(10));
+}
+
+#[test]
 fn a_further_commands_kill_ends_what_it_started_and_nothing_else() {
     if !common::require::userns() {
         return;
