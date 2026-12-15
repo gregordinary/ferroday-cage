@@ -714,7 +714,9 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
 /// filter would give. Landlock's network rights govern TCP sockets alone. Three routes
 /// pass by one or both, and `socketpair` is held to `socket`'s tests in each,
 /// since it takes the same first three arguments: no pair of these families
-/// connects anywhere, but creating one loads its family's module.
+/// connects anywhere, but creating one loads its family's module. The one
+/// `socketpair` the filter lets by untested is 32-bit x86's through
+/// `socketcall`, as stated below.
 ///
 /// - **vsock**, past a namespace. An `AF_VSOCK` socket reaches the
 ///   hypervisor's host from a virtual machine guest, and the host's own
@@ -755,7 +757,13 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
 ///   way, and on this answer goes on without auditing where another would
 ///   abort it. A 32-bit glibc program creates every socket through
 ///   `socketcall`, so it creates none under the filter. musl tries the direct
-///   call first and is unaffected, as is every 64-bit program. 32-bit arm's
+///   call first and is unaffected, as is every 64-bit program. Its
+///   `SYS_SOCKETPAIR` is not refused, though it hides the family in the same
+///   way: 32-bit glibc makes every pair through it, so refusing it would take
+///   the `AF_UNIX` pairs programs talk to their own children over. A pair
+///   connects to nothing outside the process that made it, and of the families
+///   the filter closes none makes one, so what stays open is the loading of
+///   such a family's module. 32-bit arm's
 ///   `socketcall` is out of reach, as [`ARM_NETWORK_FILTER`] states, and no
 ///   other architecture has the call.
 ///
@@ -2029,8 +2037,9 @@ mod tests {
                         RET_ALLOW
                     };
                     assert_eq!(run(program, &setsockopt), expected, "{filter:?}");
-                    // SYS_BIND through SYS_SENDMMSG, SYS_SOCKETPAIR among
-                    // them, but for SYS_SETSOCKOPT.
+                    // SYS_BIND through SYS_SENDMMSG, but for
+                    // SYS_SETSOCKOPT. SYS_SOCKETPAIR is among them, since
+                    // 32-bit glibc makes every pair through it.
                     for call_number in (2..=20).filter(|&number| number != 14) {
                         let call = Call::new(arch, socketcall, &[call_number, 0x0804_8000]);
                         assert_eq!(

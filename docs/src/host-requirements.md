@@ -275,9 +275,10 @@ matching `qemu-user` binfmt handler must be registered for them.
 An i386 userland runs on an amd64 host as it would on its own, with two
 exceptions:
 
-- **Sockets under the network filter.** Under a network posture with a
-  namespace of its own, or a Landlock network grant, a 32-bit program built
-  against glibc creates no socket.
+- **Sockets under the network filter.** The filter applies under a network
+  posture with a namespace of its own, and under a Landlock network grant. There
+  a 32-bit program built against glibc creates no socket but the pairs
+  `socketpair` makes.
   That C library creates every socket through `socketcall`, which [the network
   filter](how-the-sandbox-is-built.md#the-network-filter) refuses with
   `EAFNOSUPPORT`, the answer for an address family the kernel does not offer. A

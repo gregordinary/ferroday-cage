@@ -327,6 +327,13 @@ carries on without it. The shadow suite's account tools open the kernel's audit
 socket that way. A 32-bit Debian bootstrap therefore still creates the system
 accounts its packages' scripts ask for.
 
+A pair made through `socketcall` is not refused. 32-bit glibc makes every
+`socketpair` that way, and the filter cannot tell one family from another there.
+A refusal would take the Unix-domain pairs a program talks to its children over.
+A pair connects to nothing outside the process that made it, and no family the
+filter closes makes one. What stays open is that asking for one loads the
+family's kernel module, where the host has it and has not loaded it.
+
 `Cage::resolved_inputs` reports the filter's refusals in `network_filter`, so a
 provenance record shows which calls a command under it cannot make.
 

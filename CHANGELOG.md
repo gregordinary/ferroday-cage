@@ -540,7 +540,8 @@ consumer upgrading can skip it.
   and a filter cannot read the name. Kernel TLS is refused with it, and a TLS
   library that asks for it does TLS itself. `socketpair` is held to the tests
   `socket` is, so a pair of a refused family or protocol is refused as a
-  socket of it is: creating one loads its family's module. The provenance
+  socket of it is: creating one loads its family's module. A pair made through
+  x86's `socketcall`, as 32-bit glibc makes every one, is not. The provenance
   record's `ResolvedSyscallRefusal` gains `second_argument`, the level a
   `setsockopt` refusal names.
 - **Breaking.** A sandbox with a cgroup that shows its command the host's
