@@ -52,6 +52,7 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags};
@@ -60,6 +61,7 @@ use rustix::io::Errno;
 
 use crate::error::Error;
 use crate::mechanism::frame::retry_on_intr;
+use crate::provision::containment::open_child_dir;
 
 /// A limit a sandbox's cgroup holds its whole process tree to.
 ///
@@ -877,6 +879,12 @@ const EMPTYING_BOUND: Duration = Duration::from_secs(5);
 /// parent. Where the launch ties the sandbox to its handles, the drop of the
 /// last owner is the end of the tie, and it kills the tree itself first.
 ///
+/// A further command's cgroup owns the sandbox's as well, which the kernel
+/// removes only once no cgroup is beneath its leaf. The sandbox's is therefore
+/// removed after the last of them, whichever handle of either drops last. One
+/// whose handles drop while its command runs stays, and the sandbox's takes it
+/// once it is empty; see [`left`](Self::left).
+///
 /// Its descriptors are the launch's, and are kept off the standard streams'
 /// numbers as every descriptor of the launch's is; see
 /// [`mechanism::above_stdio`](crate::mechanism::above_stdio). The launch stage
@@ -909,6 +917,14 @@ pub(crate) struct Cgroup {
     /// Whether [`remove_if_empty`](Self::remove_if_empty) has removed the
     /// cgroup, so that the drop has nothing to do.
     removed: AtomicBool,
+    /// The sandbox's cgroup, where this is a further command's beneath it.
+    sandbox: Option<Arc<Cgroup>>,
+    /// The names beneath the [`LEAF`] of the further commands' cgroups whose
+    /// handles dropped while something was still in them, for
+    /// [`remove`](Self::remove) to take once nothing is. Only names the library
+    /// made are here, so a cgroup the sandbox created keeps the leaf, whatever
+    /// its name.
+    left: Mutex<Vec<CString>>,
 }
 
 impl Cgroup {
@@ -952,6 +968,8 @@ impl Cgroup {
             killed: AtomicBool::new(false),
             tied,
             removed: AtomicBool::new(false),
+            sandbox: None,
+            left: Mutex::default(),
         })
     }
 
@@ -971,28 +989,24 @@ impl Cgroup {
     ///
     /// The sandbox's leaf cannot be removed while one of these is beneath it,
     /// so each is removed by its own command's handles, which share it as a
-    /// sandbox's share its own; `tied` is the further command's tie to them.
+    /// sandbox's share its own, and holds the sandbox's until then; `tied` is
+    /// the further command's tie to them.
     ///
     /// # Errors
     ///
     /// [`Error::Cgroup`] where a step fails: the sandbox's cgroup exists and
     /// is the caller's, so nothing here is a refusal of the parent's.
-    pub(crate) fn beneath(&self, tied: bool) -> Result<Cgroup, Error> {
+    pub(crate) fn beneath(self: &Arc<Cgroup>, tied: bool) -> Result<Cgroup, Error> {
         let leaf_path = self
             .parent_path
             .join(OsStr::from_bytes(self.name.as_bytes()))
             .join(LEAF);
-        let leaf = rustix::fs::openat(
-            &self.dir,
-            LEAF,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .and_then(kept)
-        .map_err(host_failure(
-            "opening the sandbox's leaf cgroup",
-            &leaf_path,
-        ))?;
+        let leaf = open_child_dir(&self.dir, LEAF, OFlags::RDONLY)
+            .and_then(kept)
+            .map_err(host_failure(
+                "opening the sandbox's leaf cgroup",
+                &leaf_path,
+            ))?;
         let name = unique_name("exec");
         let (dir, (procs, kill)) = make_child(
             &leaf,
@@ -1026,6 +1040,8 @@ impl Cgroup {
             killed: AtomicBool::new(false),
             tied,
             removed: AtomicBool::new(false),
+            sandbox: Some(Arc::clone(self)),
+            left: Mutex::default(),
         })
     }
 
@@ -1070,12 +1086,32 @@ impl Cgroup {
     /// The kernel removes neither while it holds a process, nor the cgroup
     /// while the leaf is still there. A cgroup the sandbox created beneath the
     /// leaf keeps both, and one a further command created beneath its own
-    /// keeps that, whatever its name.
+    /// keeps that, whatever its name. A further command's that was
+    /// [left](Self::left) goes first, where nothing is in it any more.
     fn remove(&self) -> bool {
         if self.leaf {
+            let mut left = self.left();
+            if !left.is_empty()
+                && let Ok(leaf) = open_child_dir(&self.dir, LEAF, OFlags::RDONLY)
+            {
+                left.retain(|name| {
+                    !matches!(
+                        rustix::fs::unlinkat(&leaf, name.as_c_str(), AtFlags::REMOVEDIR),
+                        Ok(()) | Err(Errno::NOENT)
+                    )
+                });
+            }
             let _ = rustix::fs::unlinkat(&self.dir, LEAF, AtFlags::REMOVEDIR);
         }
         rustix::fs::unlinkat(&self.parent, self.name.as_c_str(), AtFlags::REMOVEDIR).is_ok()
+    }
+
+    /// The further commands' cgroups left beneath the leaf. A thread that
+    /// panicked holding them left them whole.
+    fn left(&self) -> MutexGuard<'_, Vec<CString>> {
+        self.left
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Waits until no process is left in the tree, or `deadline` passes;
@@ -1156,6 +1192,9 @@ impl Drop for Cgroup {
     /// The supervisor's own teardown on that hangup is asynchronous, and
     /// without a PID namespace it ends only the command, so the drop does not
     /// rely on it.
+    ///
+    /// A further command's that stays is the sandbox's to remove, which this
+    /// releases next.
     fn drop(&mut self) {
         if *self.removed.get_mut() {
             return;
@@ -1166,7 +1205,11 @@ impl Drop for Cgroup {
         if *self.killed.get_mut() {
             self.await_empty(Instant::now().checked_add(EMPTYING_BOUND));
         }
-        self.remove();
+        if !self.remove()
+            && let Some(sandbox) = &self.sandbox
+        {
+            sandbox.left().push(std::mem::take(&mut self.name));
+        }
     }
 }
 

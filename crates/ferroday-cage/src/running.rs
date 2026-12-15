@@ -62,7 +62,10 @@ const PUMP_BUF: usize = 8192;
 /// drop of the last of them ends the tree through the cgroup as a kill does,
 /// and removes the cgroup the same way. Otherwise, without a kill, a cgroup
 /// still occupied when the last of them drops stays beneath the parent, for
-/// the caller to remove once what is in it has ended.
+/// the caller to remove once what is in it has ended. A further command's
+/// cgroup is beneath the sandbox's, so its handle and kill handles are among
+/// those the sandbox's waits for, and one left running when they drop goes with
+/// the sandbox's.
 ///
 /// Where the launch gave the sandbox the foreground of the caller's terminal
 /// (see [`Stdio`](crate::Stdio)), the wait that observes the outcome gives it

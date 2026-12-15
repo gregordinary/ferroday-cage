@@ -274,7 +274,7 @@ impl<'obs> Running<'obs> {
         // handle does the sandbox's.
         let cgroup = joinable
             .cgroup
-            .as_deref()
+            .as_ref()
             .map(|sandbox| sandbox.beneath(plan.stop_with_caller))
             .transpose()?;
         let spawned = mechanism::spawn(

@@ -709,6 +709,76 @@ fn a_cgroup_beneath_a_further_commands_is_the_commands_to_keep() {
 }
 
 #[test]
+fn a_further_command_left_running_goes_with_the_sandboxs_cgroup() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    let own = own_parent(parent, "exec-left");
+    let mut sandbox = sh_in(&own, "exec sleep 30")
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    // Dropped while its command runs, so its cgroup is occupied then and no
+    // handle of its own is left to remove it.
+    drop(
+        sandbox
+            .exec(
+                &Exec::new("/bin/sleep")
+                    .arg("30")
+                    .stop_with_caller(false)
+                    .stdout(Stdio::Null),
+            )
+            .expect("the further command launches"),
+    );
+    let (cgroup, _) = sole_sandbox_cgroup(&own);
+    assert_eq!(further_cgroups(&cgroup).len(), 1, "the command runs on");
+    // The PID namespace ends the further command with the sandbox.
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+    drop(sandbox);
+    assert_eq!(sandbox_cgroups(&own), Vec::<String>::new());
+    remove_once_empty(&own, Duration::from_secs(10));
+}
+
+#[test]
+fn a_further_command_s_kill_handle_holds_the_sandboxs_cgroup_until_it_drops() {
+    if !common::require::userns() {
+        return;
+    }
+    let Some(parent) = delegated() else {
+        return;
+    };
+    let own = own_parent(parent, "exec-kill-handle");
+    let mut sandbox = sh_in(&own, "exec sleep 30")
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    let further = sandbox
+        .exec(
+            &Exec::new("/bin/sleep")
+                .arg("30")
+                .stop_with_caller(false)
+                .stdout(Stdio::Null),
+        )
+        .expect("the further command launches");
+    let handle = further.kill_handle().expect("a kill handle");
+    drop(further);
+    sandbox.kill().expect("the kill is delivered");
+    sandbox.wait().expect("the outcome is collected");
+    drop(sandbox);
+    drop(handle);
+    assert_eq!(sandbox_cgroups(&own), Vec::<String>::new());
+    remove_once_empty(&own, Duration::from_secs(10));
+}
+
+#[test]
 fn a_further_command_is_held_to_the_sandboxs_limits_and_accounted() {
     if !common::require::userns() {
         return;
