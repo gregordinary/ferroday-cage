@@ -4,6 +4,8 @@
 //! `--changes`' and `--apply-changes`' documents are tested in the `changes`
 //! module, beside their text.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt as _;
 use std::process::{Command, Output, Stdio};
 
 use crate::common::{self, FCAGE, PATIENCE, fcage};
@@ -77,6 +79,51 @@ fn the_resolved_inputs_in_json_are_their_toml_document() {
     let text = printed(&fcage(&args), false);
     let json = printed(&fcage(&[&["--json"][..], &args].concat()), true);
     assert_eq!(text, json);
+}
+
+#[test]
+fn a_byte_string_is_resolved_in_json_and_refused_in_toml() {
+    let dir = common::scratch_dir("fcage-resolved-bytes");
+    let bound = dir.join(OsStr::from_bytes(b"d\xff"));
+    std::fs::create_dir(&bound).expect("a directory whose name is not UTF-8");
+    let path = bound.as_os_str();
+    let args = [
+        OsStr::new("--print-resolved"),
+        OsStr::new("--host-rootfs"),
+        OsStr::new("--bind"),
+        path,
+        path,
+        OsStr::new("--setenv"),
+        OsStr::new("A"),
+        OsStr::from_bytes(b"\xff\xfe"),
+        OsStr::new("--setenv"),
+        OsStr::new("B"),
+        OsStr::new("text"),
+        OsStr::new("/bin/true"),
+    ];
+    let json = printed(&fcage(&[&[OsStr::new("--json")][..], &args].concat()), true);
+    assert_eq!(json["env"]["A"]["base64"], "//4=", "{json}");
+    assert_eq!(json["env"]["B"], "text", "{json}");
+    let bind = json["mounts"]
+        .as_array()
+        .expect("the mounts")
+        .iter()
+        .find(|mount| mount["target"].is_object())
+        .expect("the bind's target is a byte string");
+    assert_eq!(bind["kind"], "bind", "{json}");
+    assert_eq!(bind["source"], bind["target"], "{json}");
+    assert!(bind["source"]["base64"].is_string(), "{json}");
+
+    // TOML has no form for one, so the document is refused rather than
+    // printed with another path in its place.
+    let output = fcage(&args);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(125), "{stderr}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        stderr.contains("is not; --json writes it in base64"),
+        "{stderr}"
+    );
 }
 
 #[test]

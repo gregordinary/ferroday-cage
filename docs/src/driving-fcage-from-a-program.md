@@ -274,7 +274,10 @@ standard output:
 
 A listing follows the stream's rules for unknown members and for byte strings.
 It carries no `protocol` member, since it versions with the rest of what
-`fcage` prints.
+`fcage` prints. `--print-resolved` keys its environment by each variable's
+name, so a name that is not UTF-8 is a failure there. Without `--json` it
+prints TOML, which holds no byte string, and fails on any path or value that
+is not UTF-8.
 
 An entry of `changes` has these members. [What a change set
 lists](provisioning.md#what-a-change-set-lists) says what each kind means.
