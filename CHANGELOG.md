@@ -2033,6 +2033,10 @@ consumer upgrading can skip it.
   the single-identity map. There, a staging tree holding a directory its mode
   denied its owner, such as a `/usr/bin` at `0555`, failed every later
   publication of the destination with `ProvisionError::RemoveUnprivileged`.
+- A publication waiting for another run to release the destination's lock stops
+  when its observer cancels, as `ProvisionError::Cancelled`. It waited for the
+  other run to finish first, so a `^C` did nothing to an `fcage --provision-*`
+  that was waiting its turn.
 
 ### Internal
 

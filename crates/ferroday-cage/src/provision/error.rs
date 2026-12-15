@@ -115,7 +115,8 @@ pub enum ProvisionError {
     /// The run was cancelled through the observer.
     ///
     /// Reported by a provisioner whose [`ProvisionRequest::cancelled`] check
-    /// answered `true`. [`ensure`] removes the staging tree, so the
+    /// answered `true`, and by a publication cancelled while it waited for the
+    /// destination's lock. [`ensure`] removes the staging tree, so the
     /// destination is left absent, as it is for any other failed run.
     ///
     /// [`ProvisionRequest::cancelled`]: crate::provision::ProvisionRequest::cancelled

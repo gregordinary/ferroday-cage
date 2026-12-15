@@ -164,10 +164,64 @@ const LOCK_ATTEMPTS: u32 = 16;
 ///   caller can see. It takes the lock again on the file now at the path.
 ///
 /// The wait for the lock is unbounded, which is what a caller that meets
-/// contention wants: the work behind the lock rather than an error.
+/// contention wants: the work behind the lock rather than an error. A caller
+/// that can be asked to stop meanwhile waits through
+/// [`lock_exclusive_unless`].
 ///
 /// [`ensure`]: crate::provision::ensure
 pub(crate) fn lock_exclusive(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
+    take_lock(path, |lock| {
+        // The call `clippy.toml` sends every other site here for: this is
+        // that answer.
+        #[expect(clippy::disallowed_methods)]
+        let locked = frame::retry_on_intr!(rustix::fs::flock(lock, FlockOperation::LockExclusive));
+        locked.map(|()| true)
+    })?
+    .ok_or_else(|| Errno::AGAIN.into())
+}
+
+/// How often a wait that can be called off asks whether it was, and tries for
+/// the lock again.
+///
+/// Short beside a person's patience, and long beside the two calls a round
+/// costs. A `flock` cannot be waited for beside anything else, and a signal
+/// ends a blocked one only where the process has not blocked the signal, as an
+/// [`Interrupt`](crate::provision::Interrupt) blocks `SIGINT`.
+const LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// [`lock_exclusive`], waiting only until `cancelled` answers `true`: `None`
+/// where it did before the lock was granted.
+///
+/// `cancelled` is asked only while another process holds the lock.
+pub(crate) fn lock_exclusive_unless(
+    path: &Path,
+    mut cancelled: impl FnMut() -> bool,
+) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    take_lock(path, |lock| {
+        loop {
+            // As in `lock_exclusive`, which this is the cancellable form of.
+            #[expect(clippy::disallowed_methods)]
+            let tried = frame::retry_on_intr!(rustix::fs::flock(
+                lock,
+                FlockOperation::NonBlockingLockExclusive
+            ));
+            match tried {
+                Ok(()) => return Ok(true),
+                Err(Errno::WOULDBLOCK) if cancelled() => return Ok(false),
+                Err(Errno::WOULDBLOCK) => std::thread::sleep(LOCK_POLL),
+                Err(errno) => return Err(errno),
+            }
+        }
+    })
+}
+
+/// Opens the lock file at `path` and takes its lock through `lock`, which
+/// answers whether it was granted; `None` where it was not. The body of
+/// [`lock_exclusive`], whose documentation says what each step is for.
+fn take_lock(
+    path: &Path,
+    mut lock_file: impl FnMut(&std::os::fd::OwnedFd) -> Result<bool, Errno>,
+) -> io::Result<Option<std::os::fd::OwnedFd>> {
     for _ in 0..LOCK_ATTEMPTS {
         let lock = rustix::fs::open(
             path,
@@ -186,14 +240,12 @@ pub(crate) fn lock_exclusive(path: &Path) -> io::Result<std::os::fd::OwnedFd> {
                 "the lock file is not a regular file",
             ));
         }
-        // The call `clippy.toml` sends every other site here for: this is
-        // that answer.
-        #[expect(clippy::disallowed_methods)]
-        let locked = frame::retry_on_intr!(rustix::fs::flock(&lock, FlockOperation::LockExclusive));
-        locked?;
+        if !lock_file(&lock)? {
+            return Ok(None);
+        }
         match rustix::fs::lstat(path) {
             Ok(named) if named.st_dev == held.st_dev && named.st_ino == held.st_ino => {
-                return Ok(lock);
+                return Ok(Some(lock));
             }
             // Removed, or removed and created again, while this waited.
             Ok(_) | Err(Errno::NOENT) => continue,

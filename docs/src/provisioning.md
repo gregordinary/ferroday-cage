@@ -42,7 +42,8 @@ holds a complete root filesystem, never a partial one:
   finish deleting.
 - Concurrent calls, including from other processes, serialize on a
   `<name>.lock` file beside the destination: exactly one provisions, the
-  rest observe the published result. Locking uses `flock`, so the
+  rest observe the published result. An observer that cancels ends the wait
+  for the lock as it ends the run. Locking uses `flock`, so the
   destination belongs on a local filesystem.
 
 The return value says which happened: `Provisioned::Created` or

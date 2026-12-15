@@ -609,7 +609,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Walk a host tree to lay it into a root, one directory at a time | `provision::walk::SourceLevel`, on a stack of the walk's own, which a `CopyIn` and the pre-configure overlay both walk by |
 | Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
 | Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |
-| Take a lock file | `provision::lock_exclusive` |
+| Take a lock file | `provision::lock_exclusive`, or `provision::staging::lock_exclusive_unless` where the wait for it can be called off |
 | What hidden name does a directory kept beside a path take? | `path::hidden_sibling_name`, `.<name>.<role>`: a publication's `provision::staging::staging_path`, a removal's `staging::removing_path`, and an overlay's `mechanism::overlay_work_name` |
 | Write a file beside its destination and publish it by rename | `provision::Staged`, or `provision::write_atomically` for bytes in hand |
 | Hold what an untrusted producer writes to a ceiling | `provision::LimitedWriter` |

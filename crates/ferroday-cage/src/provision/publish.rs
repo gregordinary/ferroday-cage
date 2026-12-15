@@ -13,8 +13,8 @@ use super::containment;
 use super::error::ProvisionError;
 use super::removal::remove_tree;
 use super::staging::{
-    create_private_dirs, lock_exclusive, lock_path, publication_leftovers, removing_path,
-    staging_path,
+    create_private_dirs, lock_exclusive, lock_exclusive_unless, lock_path, publication_leftovers,
+    removing_path, staging_path,
 };
 use super::{
     Delegate, ObserverCell, ProvisionObserver, ProvisionRequest, Provisioned, Provisioner,
@@ -186,7 +186,7 @@ pub fn ensure(
 fn ensure_inner(
     dest: &Path,
     provisioner: &mut dyn Provisioner,
-    observer: Option<&mut dyn ProvisionObserver>,
+    mut observer: Option<&mut dyn ProvisionObserver>,
 ) -> Result<Provisioned, ProvisionError> {
     // Fast path: a published rootfs needs no lock.
     match fs::symlink_metadata(dest) {
@@ -211,8 +211,16 @@ fn ensure_inner(
     let parent = crate::path::parent_of(dest);
     create_private_dirs(parent).map_err(ProvisionError::at("creating", parent))?;
 
-    // Held until this function returns, on the failure paths as on success.
-    let _lock = lock_exclusive(&lock_path).map_err(ProvisionError::at("locking", &lock_path))?;
+    // Held until this function returns, on the failure paths as on success. An
+    // observer can call off the wait for it, which lasts as long as another
+    // caller's whole run.
+    let locked = match &mut observer {
+        Some(observer) => lock_exclusive_unless(&lock_path, || observer.cancelled()),
+        None => lock_exclusive(&lock_path).map(Some),
+    };
+    let _lock = locked
+        .map_err(ProvisionError::at("locking", &lock_path))?
+        .ok_or(ProvisionError::Cancelled)?;
 
     // Re-check under the lock: another caller may have finished the work
     // while this one waited.
@@ -570,6 +578,45 @@ mod tests {
         crate::provision::remove(&dest).expect("the rootfs is removed");
         assert!(!dest.exists());
         assert!(!dir.join(".rootfs.removing").exists());
+    }
+
+    /// An observer that stops the run the given time it is asked, so a wait is
+    /// called off only once it has begun.
+    struct StopAfter(u32);
+
+    impl ProvisionObserver for StopAfter {
+        fn cancelled(&mut self) -> bool {
+            self.0 = self.0.saturating_sub(1);
+            self.0 == 0
+        }
+    }
+
+    #[test]
+    fn a_wait_for_the_lock_is_called_off_by_the_observer() {
+        let dir = Scratch::for_test("provision", "lock-cancelled");
+        let dest = dir.join("rootfs");
+        let held = lock_exclusive(&dir.join("rootfs.lock")).expect("the lock is taken");
+        let err = Provision::new(&dest)
+            .observe(&mut StopAfter(3))
+            .run(&mut Touch)
+            .expect_err("the run is cancelled while another holds the lock");
+        assert!(matches!(err, ProvisionError::Cancelled), "{err}");
+        assert!(!dest.exists());
+        assert!(!dir.join(".rootfs.staging").exists());
+
+        // An observer that never cancels waits its turn.
+        let waiter = std::thread::spawn({
+            let dest = dest.clone();
+            move || {
+                Provision::new(&dest)
+                    .observe(&mut |_: crate::provision::ProvisionEvent<'_>| {})
+                    .run(&mut Touch)
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!dest.exists(), "the run went ahead of the lock's holder");
+        drop(held);
+        assert_eq!(waiter.join().unwrap().unwrap(), Provisioned::Created);
     }
 
     #[test]

@@ -283,8 +283,9 @@ pub trait ProvisionObserver {
     ///
     /// Consulted by a provisioner at the points where stopping is clean — an
     /// archive entry boundary, every few mebibytes of an entry's data, a read of
-    /// an archive's source, a package boundary. Returning `true` aborts the
-    /// run with [`ProvisionError::Cancelled`]; [`ensure`] then removes the
+    /// an archive's source, a package boundary — and by the publication itself
+    /// while another run holds the destination's lock. Returning `true` aborts
+    /// the run with [`ProvisionError::Cancelled`]; [`ensure`] then removes the
     /// staging tree, so a cancelled run leaves no destination behind, exactly
     /// as a failed one does.
     ///
