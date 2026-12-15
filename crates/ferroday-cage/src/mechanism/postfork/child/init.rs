@@ -1,8 +1,9 @@
 //! The sandbox's init: PID 1 of its PID namespace.
 //!
 //! [`stage_init`] leaves the caller's session or process group, performs the
-//! sandbox setup, forks the command as PID 2 once the launch stage is gone, and
-//! supervises it from inside. [`hold_sandbox`] is the init of a sandbox started
+//! sandbox setup, forks the command as PID 2, and supervises it from inside.
+//! Where it took a process group of its own, it forks the command only once the
+//! launch stage is gone. [`hold_sandbox`] is the init of a sandbox started
 //! with no command of its own, which supervises the sandbox until it is ended.
 
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
@@ -21,11 +22,12 @@ use crate::error::SetupStep;
 use crate::mechanism::protocol::report_held;
 
 /// Stage init: PID 1 of the new PID namespace. Leaves the caller's session or
-/// process group, sets the sandbox up, forks the command as PID 2 once the
-/// launch stage is gone, and supervises it from inside.
+/// process group, sets the sandbox up, forks the command as PID 2, and
+/// supervises it from inside.
 ///
 /// `launch_stage` is a pidfd of the launch stage, present where the init takes
-/// a process group of its own; see [`await_launch_stage`].
+/// a process group of its own. The command is then forked only once that stage
+/// is gone; see [`await_launch_stage`].
 ///
 /// Entered with every signal blocked, as the fork left it. The mask is
 /// replaced only once [`take_process_group`] is behind it, and with the

@@ -13,11 +13,14 @@
 //! init — PID 1 inside the namespace. It leaves the caller's session or
 //! process group, performs the sandbox setup (identity maps, hostname,
 //! loopback, the mount profile over a fresh procfs, the pivot), forks the
-//! command as PID 2 once stage A is gone, and then supervises: collecting
+//! command as PID 2, and then supervises: collecting
 //! orphaned descendants, forwarding termination requests, watching the
 //! control socket for caller exit, and reporting the command's wait status
 //! over the status pipe before exiting. Its exit tears the namespace down, so
-//! processes the command left running are terminated by the kernel.
+//! processes the command left running are terminated by the kernel. An init that
+//! took a process group of its own in the caller's session forks the command
+//! only once stage A is gone; see
+//! [`await_launch_stage`](session::await_launch_stage).
 //!
 //! Without a PID namespace there is no init, and the command process is itself
 //! the supervisor the caller's handle anchors on. Stage A forks that one
