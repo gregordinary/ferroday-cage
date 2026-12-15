@@ -327,8 +327,7 @@ impl Pool {
         let Some(suite) = self.suite.as_deref() else {
             return Err(DebianError::config("no suite was given for the pool"));
         };
-        coordinate::check("the pool's suite", suite, Nesting::Nested)
-            .map_err(DebianError::config)?;
+        check_directory("the pool's suite", suite)?;
         Ok(suite)
     }
 
@@ -419,8 +418,9 @@ impl Pool {
     /// as written (such as `%`, `?`, `#`, or one outside ASCII), or one that
     /// would resolve outside the pool through a leading `/`, a `..` segment, or
     /// an empty or `.` segment. The suite and the component may otherwise
-    /// contain slashes, since both may name a subtree; the architecture may
-    /// not.
+    /// contain slashes, since both may name a subtree, though none of their
+    /// segments may begin with `binary-`, as an index's directory does; the
+    /// architecture may not.
     ///
     /// [`origin`](Self::origin), [`label`](Self::label), and
     /// [`description`](Self::description) are free text and take a space, but
@@ -452,8 +452,7 @@ impl Pool {
             Some(architecture) => architecture,
             None => arch::host_architecture(),
         };
-        coordinate::check("the pool's component", &self.component, Nesting::Nested)
-            .map_err(DebianError::config)?;
+        check_directory("the pool's component", &self.component)?;
         coordinate::check("the pool's architecture", &architecture, Nesting::Single)
             .map_err(DebianError::config)?;
         for (label, value) in [
@@ -517,6 +516,21 @@ fn checked_identity(label: &str, value: &str) -> Result<(), DebianError> {
         return Err(DebianError::config(format!(
             "the pool's {label} {value:?} contains a control character, which would end \
                  the release field it is written into",
+        )));
+    }
+    Ok(())
+}
+
+/// Refuses a suite or a component, which `what` names, that the pool's tree
+/// cannot hold: one no archive path can, and one with a segment beginning
+/// `binary-`, which [`index_directories`] reads as an index directory, so
+/// nothing beneath it would be found again.
+fn check_directory(what: &str, value: &str) -> Result<(), DebianError> {
+    coordinate::check(what, value, Nesting::Nested).map_err(DebianError::config)?;
+    if value.starts_with("binary-") || value.contains("/binary-") {
+        return Err(DebianError::config(format!(
+            "{what} {value:?} has a segment beginning `binary-`, which names a directory of \
+             indexes"
         )));
     }
     Ok(())
@@ -1254,6 +1268,7 @@ impl OtherIndexes<'_> {
             let mut found = index_directories(
                 pool_dir,
                 Path::new("dists"),
+                Suites::Within,
                 "scanning the pool for its other indexes",
             )?;
             found.sort_by(|left, right| left.rel.cmp(&right.rel));
@@ -1406,7 +1421,8 @@ struct Section {
 /// wrote.
 ///
 /// The index directories are those [`index_directories`] finds beneath the
-/// suite, where the path above each is its component.
+/// suite, another suite beneath it left out, where the path above each is its
+/// component.
 ///
 /// `suite_rel` is the suite's path within the pool, which `tree` holds.
 fn scan_sections(
@@ -1415,7 +1431,12 @@ fn scan_sections(
     suite_rel: &Path,
 ) -> Result<Vec<Section>, DebianError> {
     let mut sections = Vec::new();
-    let found = index_directories(pool_dir, suite_rel, "scanning the suite for its indexes")?;
+    let found = index_directories(
+        pool_dir,
+        suite_rel,
+        Suites::Apart,
+        "scanning the suite for its indexes",
+    )?;
     for index_dir in &found {
         read_indexes(tree, index_dir, &mut sections)?;
     }
@@ -1440,6 +1461,17 @@ struct IndexDir {
     architecture: String,
 }
 
+/// What a walk for index directories makes of a suite beneath where it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Suites {
+    /// Leaves it out. A suite may be a path, so the directory of one can hold
+    /// another, as `dists/buster` holds `buster/updates`, and the inner one's
+    /// components are no components of the outer's.
+    Apart,
+    /// Walks it like any directory, for a walk of everything the pool indexes.
+    Within,
+}
+
 /// Finds every `binary-<architecture>` directory beneath `root_rel`, a path
 /// within the pool, naming a failure to list one as `op`.
 ///
@@ -1458,9 +1490,13 @@ struct IndexDir {
 /// A `binary-*` directory sitting directly in the root is skipped. Beneath a
 /// suite, that is the flat-repository layout, which has no component, and a
 /// release has no way to name a section that belongs to none.
+///
+/// `suites` says what is made of another suite beneath the root, which is a
+/// directory holding a `Release` of its own.
 fn index_directories(
     pool_dir: &Path,
     root_rel: &Path,
+    suites: Suites,
     op: &'static str,
 ) -> Result<Vec<IndexDir>, DebianError> {
     let mut found = Vec::new();
@@ -1468,6 +1504,17 @@ fn index_directories(
     // The root itself stands for no path, hence the empty string.
     let mut pending = vec![(pool_dir.join(root_rel), String::new())];
     while let Some((dir, prefix)) = pending.pop() {
+        if suites == Suites::Apart && !prefix.is_empty() {
+            let release = dir.join("Release");
+            let held = match std::fs::symlink_metadata(&release) {
+                Ok(_) => true,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+                Err(err) => return Err(DebianError::at(op, &release)(err)),
+            };
+            if held {
+                continue;
+            }
+        }
         let entries = std::fs::read_dir(&dir).map_err(DebianError::at(op, &dir))?;
         for entry in entries {
             let entry = entry.map_err(DebianError::at(op, &dir))?;

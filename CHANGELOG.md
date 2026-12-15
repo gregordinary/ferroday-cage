@@ -2268,6 +2268,10 @@ consumer upgrading can skip it.
 - A `Pool::publish` that refuses a package leaves the pool's `InRelease` and
   `Release.gpg` in place. It removed them before it read any package, so a refused
   publish left a pool that had been signed unsigned.
+- A pool that publishes a suite beneath another, `buster/updates` and then
+  `buster`, no longer lists the inner suite's components in the outer one's
+  release. `Pool::publish` refuses a suite or a component with a segment beginning
+  `binary-`, which it published with no index listed.
 
 ### Internal
 

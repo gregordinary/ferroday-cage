@@ -1291,3 +1291,56 @@ fn a_deb_cannot_write_its_own_index_entry() {
         "the index does not record the path the pool chose: {index}",
     );
 }
+
+#[test]
+fn a_suite_beneath_another_is_no_component_of_it() {
+    // A suite may be a path, so one suite's directory can hold another's. The
+    // outer one's release lists what was published into it.
+    let dir = common::scratch_dir("debian-pool-nested-suite");
+    let pool = dir.join("pool");
+    let publish = |suite: &str, component: &str, name: &str| {
+        Pool::at(&pool)
+            .suite(suite)
+            .component(component)
+            .architecture("amd64")
+            .publish([built(&dir, name)])
+            .unwrap_or_else(|err| panic!("publishing into {suite}: {err}"));
+    };
+    publish("buster/updates", "main", "fix");
+    publish("buster", "main", "tool");
+    publish("buster", "main/debian-installer", "udeb");
+    let release = |suite: &str| {
+        std::fs::read_to_string(pool.join("dists").join(suite).join("Release")).unwrap()
+    };
+    let outer = release("buster");
+    assert!(
+        outer.contains("Components: main main/debian-installer\n") && !outer.contains("updates"),
+        "{outer}",
+    );
+    assert!(release("buster/updates").contains("Components: main\n"));
+}
+
+#[test]
+fn a_component_named_as_an_index_directory_is_refused() {
+    let dir = common::scratch_dir("debian-pool-index-component");
+    let package = built(&dir, "tool");
+    let pool = |suite: &str, component: &str| {
+        Pool::at(dir.join("pool"))
+            .suite(suite)
+            .component(component)
+            .architecture("amd64")
+            .publish([&package])
+    };
+    for (suite, component) in [
+        ("trixie", "binary-x"),
+        ("trixie", "main/binary-x"),
+        ("binary-x", "main"),
+    ] {
+        let err = pool(suite, component).expect_err("nothing would find the index again");
+        assert!(
+            matches!(&err, DebianError::Config { .. }) && err.to_string().contains("binary-x"),
+            "{err}",
+        );
+    }
+    assert!(!dir.join("pool").exists(), "nothing was written");
+}
