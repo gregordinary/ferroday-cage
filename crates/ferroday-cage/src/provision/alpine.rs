@@ -83,7 +83,7 @@ use crate::{IdMapper, IdentityMap};
 #[cfg(any(test, fuzzing))]
 use archive::MAX_CONTROL_SEGMENT;
 use archive::read_index;
-use base::Base;
+use base::{Base, refuse_staged};
 use index::Index;
 use install::{Resolved, bootstrap_release, install, preflight, refuse_carried};
 use pin::Pins;
@@ -424,8 +424,11 @@ impl Alpine {
     /// and its work directory are disposed of exactly as dropping the returned
     /// layer would dispose of them, since a failure hands the caller no handle
     /// to drop. An `upper` that already existed is the caller's, and a failure
-    /// leaves it in place, holding whatever the call wrote into it. The package
-    /// cache goes with the call either way, unless the builder named a
+    /// leaves it in place, holding whatever the call wrote into it. One an
+    /// increment was staged into already is refused: what the merged root
+    /// records is the base's records and this increment's, so the earlier one's
+    /// files would stay with nothing that records them. The package cache goes
+    /// with the call either way, unless the builder named a
     /// [`cache_dir`](AlpineBuilder::cache_dir), which is the caller's and
     /// survives.
     ///
@@ -470,7 +473,8 @@ impl Alpine {
     /// [`ProvisionError::Other`] for a fetch, resolution, or script failure, an
     /// unmet host precondition, or a base that is not a provisioned Alpine root,
     /// and [`AlpineError::Config`] for an `upper` that is the base, lies inside
-    /// it or holds it, refused before anything is made.
+    /// it or holds it, or that an increment was staged into already, refused
+    /// before anything is made.
     pub fn stage_layer(
         &mut self,
         base: impl AsRef<Path>,
@@ -500,6 +504,7 @@ impl Alpine {
             refuse_overlap(base, upper, |reason| AlpineError::config(reason).into())?;
             read
         };
+        refuse_staged(upper).map_err(ProvisionError::from)?;
 
         // The guard is taken as the upper is created, not on the way out, so a
         // failure below disposes of a partly-installed increment instead of

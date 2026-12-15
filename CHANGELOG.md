@@ -1331,6 +1331,11 @@ consumer upgrading can skip it.
   `Restriction` names each environment variable and leaves its value out, so a
   token handed to a command does not reach a log with the rendering. The profile
   a builder serializes to and `ResolvedInputs` carry the values as before.
+- **Breaking.** `Alpine::stage_layer` refuses an `upper` that already holds an
+  increment's apk database, with `AlpineError::Config`. The second increment's
+  database recorded the base and itself, so the first one's files stayed in the
+  upper with nothing recording them. Stage each increment into an upper of its
+  own, with every package it is to hold.
 
 ### Fixed
 

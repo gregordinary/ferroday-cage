@@ -110,6 +110,28 @@ pub(super) struct Base {
     path: PathBuf,
 }
 
+/// Refuses an `upper` that holds an installed database, which an increment
+/// staged into it earlier wrote.
+///
+/// Asked of the upper alone, whose own links lead where the database was
+/// written: a merged-usr base's `lib` was carried up as the link it is.
+pub(super) fn refuse_staged(upper: &Path) -> Result<(), AlpineError> {
+    let database = format!("{DB_DIR}/{INSTALLED}");
+    let held = match Rooted::open(upper) {
+        Ok(tree) => tree.exists(&database),
+        // Nothing is there yet, or something staging refuses to open.
+        Err(_) => Ok(false),
+    };
+    match held.map_err(AlpineError::at("inspecting the overlay upper", upper))? {
+        true => Err(AlpineError::config(format!(
+            "the overlay upper {} already holds an increment's apk database; a layer is staged \
+             into an upper of its own",
+            upper.display(),
+        ))),
+        false => Ok(()),
+    }
+}
+
 impl Base {
     /// Reads a base layer's state, refusing a tree that is not a registered apk
     /// root.

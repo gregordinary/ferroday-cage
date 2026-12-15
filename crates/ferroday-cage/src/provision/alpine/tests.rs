@@ -1065,6 +1065,50 @@ fn an_increment_that_would_remove_a_base_package_is_refused() {
 }
 
 #[test]
+fn an_increment_is_staged_once_into_an_upper() {
+    // A second increment is resolved over the base and records the base's
+    // packages and its own. Staged into the upper the first one is in, it would
+    // leave the first one's files there with nothing recording them.
+    let scratch = Scratch::new("alpine-stage-twice");
+    let mirror = published(
+        &scratch,
+        &[
+            ("musl-1.2.5-r23.apk", fixtures::MUSL),
+            ("alpine-keys-2.6-r0.apk", fixtures::ALPINE_KEYS),
+            (
+                "alpine-baselayout-3.7.2-r0.apk",
+                fixtures::ALPINE_BASELAYOUT,
+            ),
+        ],
+    );
+    let base = provisioned_base(&mirror, &scratch.join("base"), &["alpine-keys"]);
+    let upper = scratch.join("upper");
+    let staging = |name: &str| {
+        Alpine::builder("v3.23")
+            .architecture("x86_64")
+            .mirror(&mirror)
+            .include([name])
+            .extract_only(true)
+            .build()
+            .expect("the bootstrap configures")
+            .stage_layer(&base, &upper)
+    };
+    let layer = staging("musl").expect("the first increment stages");
+    let held = std::fs::read(upper.join("lib/apk/db/installed")).expect("the database is written");
+    let Err(err) = staging("alpine-baselayout") else {
+        panic!("the upper holds an increment already");
+    };
+    let told = ErrorChain::new(&err).to_string();
+    assert!(told.contains("already holds an increment"), "{told}");
+    assert_eq!(
+        std::fs::read(upper.join("lib/apk/db/installed")).expect("the database is there"),
+        held,
+        "the first increment is as it was",
+    );
+    drop(layer);
+}
+
+#[test]
 fn an_increment_stages_into_the_upper_and_records_the_merged_root() {
     // The layered write half, entirely offline. The base is provisioned
     // first, then an increment is staged over it: the increment's files land
