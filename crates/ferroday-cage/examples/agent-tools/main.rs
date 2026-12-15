@@ -813,10 +813,11 @@ mod tests {
         if !ferroday_cage_testkit::require::userns() {
             return;
         }
-        let tree = std::fs::canonicalize(ferroday_cage_testkit::scratch::scratch_dir(
-            "agent-tools-git-plain",
-        ))
-        .unwrap();
+        // In the system temporary directory rather than beside the other
+        // tests' trees, which lie in the checkout's repository wherever the
+        // build directory is inside the checkout, as it is in CI.
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("agent-tools-git-plain");
+        let tree = std::fs::canonicalize(&*scratch).unwrap();
         std::fs::create_dir(tree.join("clone")).unwrap();
         host_git_in(&tree.join("clone"), &["init", "--quiet"]);
         let script = "if git init --quiet . 2>/dev/null; then exit 3; fi
