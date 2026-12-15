@@ -137,6 +137,35 @@ pub fn grant_system_trees(
     builder
 }
 
+/// A script that tries to lift the read-only bind at `/mnt` and to write its
+/// `marker`, for [`assert_locked`] to read. It mounts a tmpfs first, which says
+/// the command may mount, so a refusal of the remount is the bind's lock and
+/// not a command without the capability, the call or the tool.
+pub const REMOUNTS_A_READ_ONLY_BIND: &str = "\
+    /bin/busybox mount -t tmpfs none /media && echo the command mounts; \
+    /bin/busybox mount -o remount,bind,rw /mnt 2>&1 && echo the bind is writable; \
+    { echo scribbled > /mnt/marker; } 2>&1 && echo the marker is written; \
+    true";
+
+/// Holds `output`, what [`REMOUNTS_A_READ_ONLY_BIND`] printed, to a bind the
+/// sandbox's own root cannot lift: `EPERM` for the remount, and `EROFS` for the
+/// write.
+#[track_caller]
+pub fn assert_locked(output: &ferroday_cage::Output) {
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{said}");
+    let lines: Vec<&str> = said.lines().collect();
+    assert!(
+        matches!(
+            lines[..],
+            ["the command mounts", remount, write]
+                if remount.contains("permission denied")
+                    && write.contains("Read-only file system")
+        ),
+        "{said}"
+    );
+}
+
 /// Whether the kernel offers Landlock. The probe is the hardening layer's,
 /// and the skip goes through [`require`].
 #[cfg(feature = "hardening")]

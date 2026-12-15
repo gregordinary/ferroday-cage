@@ -478,23 +478,16 @@ fn a_read_only_bind_cannot_be_remounted_read_write() {
     // still-read-only mount answers EROFS.
     let host_dir = common::scratch_dir("ro-bind-locked");
     std::fs::write(host_dir.join("marker"), "present\n").unwrap();
-    let status = Cage::builder()
+    let output = Cage::builder()
         .rootfs(rootfs)
         .bind_ro(&host_dir, "/mnt")
         .command("/bin/sh")
-        .args([
-            "-c",
-            "! /bin/busybox mount -o remount,bind,rw /mnt 2>/dev/null && \
-             ! echo scribbled > /mnt/marker 2>/dev/null",
-        ])
+        .args(["-c", common::REMOUNTS_A_READ_ONLY_BIND])
         .build()
         .expect("a valid sandbox configuration")
-        .run()
+        .output()
         .expect("the sandbox launches");
-    assert!(
-        status.success(),
-        "expected the read-only bind to be locked against the sandbox's own root",
-    );
+    common::assert_locked(&output);
     assert_eq!(
         std::fs::read_to_string(host_dir.join("marker")).unwrap(),
         "present\n",
@@ -513,10 +506,13 @@ fn the_root_mount_is_nosuid_and_locked() {
     // makes them inert — and the nested user namespace is what makes `nosuid`
     // worth setting, since without the lock the command could clear it as
     // readily as it could clear a read-only bind.
+    // The command may mount, so the refusal it meets is the lock's.
     let script = "\
         grep -q ' / .*[ ,]nosuid[ ,]' /proc/self/mountinfo || exit 1; \
-        ! /bin/busybox mount -o remount,bind,suid / 2>/dev/null || exit 2; \
-        grep -q ' / .*[ ,]nosuid[ ,]' /proc/self/mountinfo || exit 3";
+        /bin/busybox mount -t tmpfs none /media || exit 2; \
+        /bin/busybox mount -o remount,bind,suid / 2>&1 \
+            | grep -q 'permission denied' || exit 3; \
+        grep -q ' / .*[ ,]nosuid[ ,]' /proc/self/mountinfo || exit 4";
     let status = run_sh(rootfs, script);
     assert!(
         status.success(),
@@ -712,14 +708,14 @@ fn a_hide_inside_a_bind_that_finds_nothing_the_build_found_fails_the_launch() {
 
 #[test]
 fn a_raw_mount_reaches_the_kernel_verbatim() {
-    let Some(rootfs) = common::fixture_rootfs() else {
+    let Some(rootfs) = common::scratch_rootfs("raw-mount-target") else {
         return;
     };
     // A tmpfs expressed through the escape hatch: MS_NOSUID | MS_NODEV,
     // with a data string. The mount must appear with its options and be
-    // usable, at an auto-created target.
+    // usable, at a target the launch creates, so the root is the test's own.
     let status = Cage::builder()
-        .rootfs(rootfs)
+        .rootfs(&rootfs)
         .raw_mount(
             RawMount::new("/raw/scratch")
                 .fstype("tmpfs")
@@ -834,11 +830,12 @@ fn the_nested_namespace_costs_the_command_its_network_capabilities() {
     // ICMP (CAP_NET_RAW) and binding a port below 1024 (CAP_NET_BIND_SERVICE)
     // are both refused inside, where before the nested entry they were not.
     // Ordinary sockets are unaffected, which the loopback tests above assert.
+    // A bind that succeeded would listen, so it is given ten seconds.
     let script = "\
         busybox ping -c 1 -W 1 127.0.0.1 >/dev/null 2>&1; \
         [ $? -ne 0 ] || exit 1; \
-        busybox nc -l -p 80 -e /bin/true >/dev/null 2>&1; \
-        [ $? -ne 0 ] || exit 2; \
+        busybox timeout 10 nc -l -p 80 -e /bin/true >/dev/null 2>/tmp/said; \
+        grep -q 'bind.*ermission denied' /tmp/said || exit 2; \
         exit 0";
     let status = run_sh(rootfs, script);
     assert!(

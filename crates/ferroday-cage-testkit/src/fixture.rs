@@ -40,6 +40,11 @@ pub fn fixture_rootfs<T, E: Error + 'static>(
 /// The fixture script downloads and verifies the pinned minirootfs tarball.
 /// The fixture is shared by every test in the workspace and must be treated as
 /// read-only.
+///
+/// A launch creates a mount point its root lacks and leaves it there, so this
+/// root gains one for each place a test mounts at that the tarball does not
+/// ship, `/work` say, and a later run finds it in place. A test whose subject is
+/// creating one takes a root of its own from [`scratch_rootfs`].
 fn fixture<T, E: Error + 'static>(
     provision: impl FnOnce(&Path, &Path) -> Result<T, E>,
 ) -> &'static Path {

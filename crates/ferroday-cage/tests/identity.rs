@@ -522,16 +522,12 @@ fn a_delegated_nested_map_locks_a_read_only_bind() {
         .rootfs(rootfs)
         .bind_ro(&host_dir, "/mnt")
         .command("/bin/sh")
-        .args([
-            "-c",
-            "! /bin/busybox mount -o remount,bind,rw /mnt 2>/dev/null && \
-             ! echo scribbled > /mnt/marker 2>/dev/null",
-        ])
+        .args(["-c", common::REMOUNTS_A_READ_ONLY_BIND])
         .identity_map(IdentityMap::Subordinate)
         .build()
         .expect("the sandbox should build");
     let output = run_script(&cage);
-    assert!(output.status.success(), "{}", stdout_of(&output));
+    common::assert_locked(&output);
     assert_eq!(
         std::fs::read_to_string(host_dir.join("marker")).unwrap(),
         "present\n",

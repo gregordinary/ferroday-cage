@@ -847,11 +847,15 @@ fn keeping_a_capability_retains_only_it() {
         .expect("the sandbox launches");
     assert!(output.status.success());
     let text = String::from_utf8_lossy(&output.stdout);
-    let effective =
-        common::status_field(&text, "CapEff").expect("the status reports an effective set");
-    // CAP_NET_BIND_SERVICE is bit 10, so the effective set is exactly 1 << 10.
-    let bits = u64::from_str_radix(effective, 16).expect("a hex capability mask");
-    assert_eq!(bits, 1 << 10, "only the kept capability remains");
+    // CAP_NET_BIND_SERVICE is bit 10. Every set holds it and no other: the
+    // ambient one, so it outlasts an exec, and the bounding one, so nothing the
+    // command execs gains another.
+    for set in ["CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"] {
+        let held =
+            common::status_field(&text, set).unwrap_or_else(|| panic!("the status reports {set}"));
+        let bits = u64::from_str_radix(held, 16).expect("a hex capability mask");
+        assert_eq!(bits, 1 << 10, "only the kept capability remains in {set}");
+    }
 }
 
 // ---------------------------------------------------------------------------

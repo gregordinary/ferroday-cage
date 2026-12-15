@@ -86,7 +86,8 @@ fn a_copy_preserves_modes_and_structure() {
 }
 
 /// A symlink in the source pointing out of the tree is recreated as a symlink
-/// and never traversed, so nothing is written outside the destination.
+/// and never traversed, and a copy over one in the destination writes nothing
+/// where it points.
 #[test]
 fn a_copy_recreates_an_escaping_symlink_without_following_it() {
     if !common::require::userns() {
@@ -95,11 +96,18 @@ fn a_copy_recreates_an_escaping_symlink_without_following_it() {
     let dir = scratch("copyin-escape");
     let outside = dir.join("outside");
     std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("theirs"), b"not the copy's\n").unwrap();
     let source = dir.join("source");
     std::fs::create_dir_all(&source).unwrap();
-    // Both shapes: a relative escape and an absolute one.
-    std::os::unix::fs::symlink("../../outside", source.join("relative")).unwrap();
-    std::os::unix::fs::symlink(&outside, source.join("absolute")).unwrap();
+    // Both shapes: a relative escape, from the source and from the root alike,
+    // and an absolute one.
+    let links = [
+        ("relative", Path::new("../outside")),
+        ("absolute", outside.as_path()),
+    ];
+    for (name, target) in links {
+        std::os::unix::fs::symlink(target, source.join(name)).unwrap();
+    }
     let rootfs = dir.join("rootfs");
     std::fs::create_dir_all(&rootfs).unwrap();
 
@@ -107,17 +115,27 @@ fn a_copy_recreates_an_escaping_symlink_without_following_it() {
         .run()
         .expect("the copy succeeds");
 
-    // The links exist inside the destination, as links.
-    for name in ["relative", "absolute"] {
-        let meta = std::fs::symlink_metadata(rootfs.join(name)).unwrap();
-        assert!(meta.file_type().is_symlink(), "{name} is not a symlink");
+    // The links exist inside the destination, as links to what they named.
+    for (name, target) in links {
+        assert_eq!(std::fs::read_link(rootfs.join(name)).unwrap(), target);
     }
-    // And nothing was written through them.
-    assert_eq!(
-        std::fs::read_dir(&outside).unwrap().count(),
-        0,
-        "the copy wrote outside the destination",
-    );
+
+    // A second copy, whose source holds a directory at each name and a file in
+    // it, meets the links on its way. Followed, they would lead it outside.
+    for (name, _) in links {
+        let second = dir.join("second").join(name);
+        std::fs::create_dir_all(second.join(name)).unwrap();
+        std::fs::write(second.join(name).join("planted"), b"the copy's\n").unwrap();
+        provision::CopyIn::new(&second, &rootfs)
+            .run()
+            .expect("the directory takes the link's place");
+        assert_eq!(common::entries(&rootfs.join(name)), ["planted"], "{name}");
+        assert_eq!(
+            common::entries(&outside),
+            ["theirs"],
+            "{name}: the copy wrote outside the destination",
+        );
+    }
     let _ = provision::remove(&dir);
 }
 
