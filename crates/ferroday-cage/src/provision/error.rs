@@ -299,11 +299,13 @@ which arises for the same reason.
     ///
     /// The walk would reach what it writes: a [`CopyIn`] would descend into its
     /// own copy until the depth it walks to stopped it, and a provisioner's
-    /// pre-configure overlay would copy until the disk filled. Refused before
+    /// pre-configure overlay, or a [`ChangeSet::fork`] of an upper, would copy
+    /// until the disk filled. Refused before
     /// anything is written. The two are compared by device and inode, so a
     /// destination a link or a bind mount presents at another path is
     /// recognised.
     ///
+    /// [`ChangeSet::fork`]: crate::provision::ChangeSet::fork
     /// [`CopyIn`]: crate::provision::CopyIn
     #[non_exhaustive]
     CopyDestInside {

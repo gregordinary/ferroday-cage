@@ -35,10 +35,11 @@ impl ChangeSet {
     /// behind, for the kernel to write afresh. A named pipe and a socket are made
     /// again; a device other than a whiteout cannot be, and is refused.
     ///
-    /// `to` must not exist, and its parent must. Copy an upper no sandbox is
-    /// writing: a copy of a tree in motion is of no one moment of it. The
-    /// returned overlay names no work directory, so a sandbox mounting it gets
-    /// one of its own beside `to`.
+    /// `to` must not exist, its parent must, and it must lie outside the upper,
+    /// which the copy would otherwise read as it wrote it. Copy an upper no
+    /// sandbox is writing: a copy of a tree in motion is of no one moment of
+    /// it. The returned overlay names no work directory, so a sandbox mounting
+    /// it gets one of its own beside `to`.
     ///
     /// # The reference time
     ///
@@ -64,6 +65,7 @@ impl ChangeSet {
     ///
     /// [`ProvisionError::Io`] where `to` exists, its parent does not, an entry
     /// cannot be read or made, or the reference time cannot be recorded,
+    /// [`ProvisionError::CopyDestInside`] where `to` lies inside the upper,
     /// [`ProvisionError::EntryRefused`] for a record the reader refuses or a
     /// device, and [`ProvisionError::SourceChanged`] for a file written to while it
     /// was copied. In each case, what the fork made is removed.
@@ -83,6 +85,12 @@ impl ChangeSet {
             Mode::empty(),
         )
         .map_err(ProvisionError::at("reading", &self.upper))?;
+        if containment::lies_within(parent_fd.as_fd(), source.as_fd()).map_err(made)? {
+            return Err(ProvisionError::CopyDestInside {
+                path: to.to_path_buf(),
+                tree: self.upper.clone(),
+            });
+        }
         fs::mkdirat(&parent_fd, &name, Mode::from_raw_mode(0o700)).map_err(made)?;
         let copied = containment::open_child_dir(&parent_fd, &name, OFlags::RDONLY)
             .map_err(made)
@@ -545,6 +553,32 @@ mod tests {
         bool,
         bool,
     );
+
+    /// A fork into the upper it copies, however the directory there is named, is
+    /// refused before anything is made: the walk would copy what it writes.
+    #[test]
+    fn a_fork_into_its_own_upper_is_refused() {
+        let scratch = Scratch::new("fork-inside");
+        let (lower, upper) = (scratch.join("lower"), scratch.join("upper"));
+        std::fs::create_dir(&lower).unwrap();
+        write(upper.join("dir/file"), "run\n");
+        std::os::unix::fs::symlink(upper.join("dir"), scratch.join("alias")).unwrap();
+        let changes = ChangeSet::read(&Overlay::new().lower(&lower).upper(&upper)).unwrap();
+        for to in [
+            upper.join("fork"),
+            upper.join("dir/fork"),
+            scratch.join("alias/fork"),
+        ] {
+            match changes.fork(&to) {
+                Err(ProvisionError::CopyDestInside { path, tree }) => {
+                    assert_eq!((path, tree), (to.clone(), upper.clone()));
+                }
+                other => panic!("{}: {other:?}", to.display()),
+            }
+            assert!(!to.exists());
+        }
+        changes.fork(scratch.join("beside")).unwrap();
+    }
 
     #[test]
     fn a_fork_keeps_what_an_upper_records() {

@@ -1173,7 +1173,8 @@ holds there stays.
 `ChangeSet::fork` copies an upper to a new directory and returns the overlay of
 the same lowers over it. Two sessions then continue from one point. The copy
 keeps whiteouts, opaque markers, holes, shared inodes, modes, access control
-lists and times. Copy an upper no sandbox is writing.
+lists and times. Copy an upper no sandbox is writing, to a directory outside
+it.
 
 The copy is created when it is forked, but its changes date from when the run
 began. The fork records that time on the copy's top, as an attribute in the
