@@ -64,6 +64,7 @@ use std::process::ExitCode;
 
 use ferroday_cage::provision::alpine::{Alpine, AlpineEvent};
 use ferroday_cage::provision::{self, Provisioned};
+use std::os::unix::fs::FileExt;
 use ferroday_cage::{Cage, ConfigError, Error, ErrorChain, Network};
 
 mod common;
@@ -389,11 +390,19 @@ fn print_progress(event: AlpineEvent<'_>) {
     }
 }
 
-/// Lists what the build left in the output directory, and whether each artifact
-/// is statically linked.
+/// Lists the files the build left in the output directory, and whether each is
+/// statically linked.
+///
+/// The build could write anything there, so an entry's type is read without
+/// following it, and only a regular file is opened: a link would be read
+/// wherever it leads on the host, and a named pipe would be waited for.
 fn report_artifacts(output: &Path) {
     let mut built: Vec<PathBuf> = match std::fs::read_dir(output) {
-        Ok(entries) => entries.flatten().map(|entry| entry.path()).collect(),
+        Ok(entries) => entries
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+            .map(|entry| entry.path())
+            .collect(),
         Err(_) => return,
     };
     built.sort();
@@ -403,7 +412,9 @@ fn report_artifacts(output: &Path) {
         };
         let linkage = match interpreter(&path) {
             Ok(None) => "static".to_string(),
-            Ok(Some(interpreter)) => format!("dynamic, needs {interpreter}"),
+            Ok(Some(interpreter)) => {
+                format!("dynamic, needs {}", interpreter.escape_debug())
+            }
             // Not an ELF file at all, or unreadable: report it as built and say
             // nothing about linkage rather than guessing.
             Err(_) => "not an ELF executable".to_string(),
@@ -427,45 +438,63 @@ fn report_artifacts(output: &Path) {
 /// # Errors
 ///
 /// Returns the reason where `path` cannot be read or is not a 64-bit
-/// little-endian ELF file, which is every artifact this example is asked about
-/// on the architectures Alpine builds for.
+/// little-endian ELF file, as an artifact for most of the architectures Alpine
+/// builds for is.
+///
+/// The build wrote the file, so what it says of itself bounds nothing here: only
+/// the headers and the segment are read, wherever the file says they are, and a
+/// position or a length past its end is a reason like any other.
 fn interpreter(path: &Path) -> Result<Option<String>, String> {
     /// The ELF header field offsets this reads, all from the 64-bit layout.
-    const E_PHOFF: usize = 0x20;
-    const E_PHENTSIZE: usize = 0x36;
-    const E_PHNUM: usize = 0x38;
+    const E_PHOFF: u64 = 0x20;
+    const E_PHENTSIZE: u64 = 0x36;
+    const E_PHNUM: u64 = 0x38;
     /// The segment type that names an interpreter.
     const PT_INTERP: u32 = 3;
+    /// The most an interpreter's path holds: the kernel's `PATH_MAX`, past which
+    /// it refuses to run the file.
+    const PATH_MAX: u64 = 4096;
 
-    let elf = std::fs::read(path).map_err(|err| ErrorChain::new(&err).to_string())?;
-    let at = |offset: usize, width: usize| -> Result<u64, String> {
-        let bytes = elf
-            .get(offset..offset + width)
-            .ok_or("the file ends inside its ELF header")?;
+    let elf = std::fs::File::open(path).map_err(|err| ErrorChain::new(&err).to_string())?;
+    let read = |offset: u64, bytes: &mut [u8]| -> Result<(), String> {
+        elf.read_exact_at(bytes, offset)
+            .map_err(|_| "the file ends before what its header names".to_string())
+    };
+    let at = |offset: u64, width: usize| -> Result<u64, String> {
         let mut value = [0u8; 8];
-        value[..width].copy_from_slice(bytes);
+        read(offset, &mut value[..width])?;
         Ok(u64::from_le_bytes(value))
     };
+    let past_the_end = || "the file places a header past any file's end".to_string();
 
-    if elf.get(..5) != Some(&[0x7f, b'E', b'L', b'F', 2]) || elf.get(5) != Some(&1) {
+    let mut ident = [0u8; 6];
+    read(0, &mut ident)?;
+    if ident != [0x7f, b'E', b'L', b'F', 2, 1] {
         return Err("not a 64-bit little-endian ELF file".to_string());
     }
-    let table = at(E_PHOFF, 8)? as usize;
-    let entry_size = at(E_PHENTSIZE, 2)? as usize;
-    let entries = at(E_PHNUM, 2)? as usize;
+    let table = at(E_PHOFF, 8)?;
+    let entry_size = at(E_PHENTSIZE, 2)?;
+    let entries = at(E_PHNUM, 2)?;
     for entry in 0..entries {
-        let header = table + entry * entry_size;
-        if at(header, 4)? != u64::from(PT_INTERP) {
+        // The two products are of 16-bit fields; the table's place is not.
+        let field = |within: u64| {
+            table
+                .checked_add(entry * entry_size + within)
+                .ok_or_else(past_the_end)
+        };
+        if at(field(0)?, 4)? != u64::from(PT_INTERP) {
             continue;
         }
         // p_offset and p_filesz, the segment's extent in the file. The
         // interpreter is a NUL-terminated path stored there.
-        let offset = at(header + 0x08, 8)? as usize;
-        let size = at(header + 0x20, 8)? as usize;
-        let segment = elf
-            .get(offset..offset + size)
-            .ok_or("the file ends inside its interpreter segment")?;
-        let name = segment.split(|byte| *byte == 0).next().unwrap_or(segment);
+        let offset = at(field(0x08)?, 8)?;
+        let size = at(field(0x20)?, 8)?;
+        if size > PATH_MAX {
+            return Err("its interpreter's path is longer than any the kernel takes".to_string());
+        }
+        let mut segment = vec![0u8; size as usize];
+        read(offset, &mut segment)?;
+        let name = segment.split(|byte| *byte == 0).next().unwrap_or(&segment);
         return Ok(Some(String::from_utf8_lossy(name).into_owned()));
     }
     Ok(None)
@@ -523,6 +552,59 @@ mod tests {
             "--output",
             "./out",
         ]);
+    /// An ELF file of `entries` program headers at `table`, each what `header`
+    /// answers for its number: the segment's type, offset and size.
+    fn elf(table: u64, entries: u16, header: impl Fn(u16) -> (u32, u64, u64)) -> Vec<u8> {
+        let mut file = vec![0u8; 0x40];
+        file[..6].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1]);
+        file[0x20..0x28].copy_from_slice(&table.to_le_bytes());
+        file[0x36..0x38].copy_from_slice(&0x38u16.to_le_bytes());
+        file[0x38..0x3a].copy_from_slice(&entries.to_le_bytes());
+        for entry in 0..entries {
+            let (kind, offset, size) = header(entry);
+            let mut bytes = [0u8; 0x38];
+            bytes[..4].copy_from_slice(&kind.to_le_bytes());
+            bytes[0x08..0x10].copy_from_slice(&offset.to_le_bytes());
+            bytes[0x20..0x28].copy_from_slice(&size.to_le_bytes());
+            file.extend_from_slice(&bytes);
+        }
+        file.extend_from_slice(b"/lib/ld-musl.so.1\0");
+        file
+    }
+
+    /// An artifact's interpreter is read from where its headers say, and a file
+    /// whose headers say anything else of it is answered for, whatever they
+    /// say, rather than followed past its end.
+    #[test]
+    fn an_artifact_s_own_headers_bound_nothing() {
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("musl-elf");
+        let judged = |name: &str, bytes: &[u8]| {
+            let path = scratch.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            interpreter(&path)
+        };
+        let path = 0x40 + 2 * 0x38;
+        let dynamic = elf(0x40, 2, |entry| match entry {
+            0 => (1, 0, 0),
+            _ => (3, path, 18),
+        });
+        assert_eq!(
+            judged("dynamic", &dynamic),
+            Ok(Some("/lib/ld-musl.so.1".to_string()))
+        );
+        assert_eq!(judged("static", &elf(0x40, 1, |_| (1, 0, 0))), Ok(None));
+        for (name, bytes) in [
+            ("far-table", elf(u64::MAX - 4, 2, |_| (3, 0, 0))),
+            ("far-segment", elf(0x40, 1, |_| (3, u64::MAX, 8))),
+            ("long-segment", elf(0x40, 1, |_| (3, 0, u64::MAX))),
+            ("cut", dynamic[..0x60].to_vec()),
+            ("text", b"#!/bin/sh\n".to_vec()),
+            ("empty", Vec::new()),
+        ] {
+            assert!(judged(name, &bytes).is_err(), "{name}");
+        }
+    }
+
         assert_eq!(config.release, DEFAULT_RELEASE);
         assert_eq!(config.rootfs, Path::new("./alpine-build"));
         assert_eq!(config.cache.as_deref(), Some(Path::new("./apk-cache")));
