@@ -2043,6 +2043,10 @@ consumer upgrading can skip it.
 - An archive whose `./` entry denies its owner read can be published, and so can
   one into a directory its owner can write but not list. The sync before and
   after the rename opened both.
+- A layered build refuses an upper that is a symbolic link, and makes one that
+  is not there at mode `0755` whatever the caller's umask. An increment staged
+  through a link went into the directory the link names, and dropping its
+  `BuildLayer` removed the link and left it there.
 
 ### Internal
 

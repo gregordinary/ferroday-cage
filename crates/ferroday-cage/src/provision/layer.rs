@@ -380,7 +380,10 @@ impl Staging {
     /// # Errors
     ///
     /// Returns [`ProvisionError::Io`] where `upper` or a parent cannot be
-    /// created, or where `upper` names something other than a directory.
+    /// created, or where `upper` names something other than a directory. A
+    /// symbolic link is something other, wherever it leads: a launch refuses to
+    /// mount a layer through one, and the layer's disposal would remove the
+    /// link and leave the increment.
     pub(crate) fn begin(
         upper: &Path,
         identity_map: IdentityMap,
@@ -391,9 +394,14 @@ impl Staging {
         // Created here or found there, decided by the one call that would
         // create it: a name another process takes between a check and a
         // creation is then the other process's, and is left alone.
-        let created = match std::fs::create_dir(upper) {
+        let created = match super::staging::create_tree_top(upper) {
             Ok(()) => true,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && upper.is_dir() => false,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if !is_own_directory(upper).map_err(creating)? {
+                    return Err(creating(rustix::io::Errno::NOTDIR.into()));
+                }
+                false
+            }
             Err(err) => return Err(creating(err)),
         };
         Ok(Staging {
@@ -415,6 +423,17 @@ impl Staging {
             self.id_mapper.clone(),
         )
     }
+}
+
+/// Whether the name `upper` ends in holds a directory itself, rather than a
+/// link to one, however `upper` spells it: a trailing slash makes a path name
+/// what a link leads to.
+fn is_own_directory(upper: &Path) -> std::io::Result<bool> {
+    let named = match upper.file_name() {
+        Some(name) => crate::path::parent_of(upper).join(name),
+        None => upper.to_path_buf(),
+    };
+    Ok(std::fs::symlink_metadata(named)?.is_dir())
 }
 
 impl Drop for Staging {
@@ -669,6 +688,29 @@ mod tests {
         std::fs::write(&upper, b"a file").unwrap();
         assert!(Staging::begin(&upper, IdentityMap::Single, None).is_err());
         assert_eq!(std::fs::read(&upper).unwrap(), b"a file", "left alone");
+    }
+
+    #[test]
+    fn a_staging_refuses_an_upper_that_is_a_link_to_a_directory() {
+        // The disposal removes what holds the name, so a layer staged through a
+        // link would leave its increment in the directory the link names.
+        let dir = Scratch::for_test("layer", "staging-link");
+        let target = dir.join("target");
+        std::fs::create_dir(&target).unwrap();
+        let upper = dir.join("upper");
+        std::os::unix::fs::symlink("target", &upper).unwrap();
+        for spelled in [upper.clone(), dir.join("upper/"), dir.join("upper/.")] {
+            let err = Staging::begin(&spelled, IdentityMap::Single, None)
+                .err()
+                .expect("a link is refused");
+            assert!(
+                matches!(&err, ProvisionError::Io { source, .. }
+                    if source.kind() == std::io::ErrorKind::NotADirectory),
+                "{}: {err:?}",
+                spelled.display(),
+            );
+        }
+        assert!(target.is_dir() && upper.is_symlink(), "both left alone");
     }
 
     #[test]

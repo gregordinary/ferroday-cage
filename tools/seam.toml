@@ -92,7 +92,7 @@ why = "The one rule for a name that becomes a single path component: a signing k
 
 [[reach]]
 item = "path::parent_of"
-code = 5
+code = 6
 tests = 1
 cost = "copy"
 why = "The directory a cache entry and a layer's upper are named in."
@@ -266,6 +266,12 @@ item = "provision::reown::reown"
 code = 1
 cost = "share"
 why = "As above: the re-owning pass itself."
+
+[[reach]]
+item = "provision::staging::create_tree_top"
+code = 1
+cost = "share"
+why = "A layered build's upper, made at the mode `ensure` makes a staging directory at."
 
 [[reach]]
 item = "provision::staging::create_private_dirs"

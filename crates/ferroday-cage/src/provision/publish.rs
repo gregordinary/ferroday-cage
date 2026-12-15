@@ -14,8 +14,8 @@ use super::containment;
 use super::error::ProvisionError;
 use super::removal::remove_tree;
 use super::staging::{
-    create_private_dirs, lock_exclusive, lock_exclusive_unless, lock_path, publication_leftovers,
-    removing_path, staging_path,
+    create_private_dirs, create_tree_top, lock_exclusive, lock_exclusive_unless, lock_path,
+    publication_leftovers, removing_path, staging_path,
 };
 use super::{
     Delegate, ObserverCell, ProvisionObserver, ProvisionRequest, Provisioned, Provisioner,
@@ -246,7 +246,7 @@ fn ensure_inner(
     for left in publication_leftovers(dest).iter().chain([&removing]) {
         clear_leftover(left)?;
     }
-    create_staging(&staging).map_err(ProvisionError::at("creating", &staging))?;
+    create_tree_top(&staging).map_err(ProvisionError::at("creating", &staging))?;
 
     // The observer is wrapped in a cell local to this frame, so its lifetime
     // and the staging path's unify — which `RefCell`'s invariance needs.
@@ -267,20 +267,6 @@ fn ensure_inner(
     sync_rename(parent, &lock).map_err(ProvisionError::at("syncing", parent))?;
 
     Ok(Provisioned::Created)
-}
-
-/// The mode a staging directory is created at, and so the rootfs's own where
-/// its provisioner sets none.
-const STAGING_MODE: u32 = 0o755;
-
-/// Creates the staging directory at [`STAGING_MODE`], stated rather than left
-/// to the umask: a sandbox's other ids search the root through this directory,
-/// and no id but its owner writes it.
-fn create_staging(staging: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-
-    fs::create_dir(staging)?;
-    fs::set_permissions(staging, fs::Permissions::from_mode(STAGING_MODE))
 }
 
 /// Makes the rename that published a rootfs in `parent` durable.
@@ -369,7 +355,7 @@ mod tests {
 
     use super::fixture::{Fail, Touch};
     use super::*;
-    use crate::provision::staging::PRIVATE_DIR_MODE;
+    use crate::provision::staging::{PRIVATE_DIR_MODE, TREE_TOP_MODE};
 
     #[test]
     fn ensure_creates_then_reuses() {
@@ -622,7 +608,7 @@ mod tests {
             let dest = dir.join("rootfs");
             assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
             let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o7777;
-            assert_eq!(mode, STAGING_MODE, "under umask {umask:o}");
+            assert_eq!(mode, TREE_TOP_MODE, "under umask {umask:o}");
             return;
         }
         for umask in ["077", "002"] {

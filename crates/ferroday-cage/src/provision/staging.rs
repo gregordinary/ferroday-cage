@@ -130,6 +130,23 @@ pub(crate) fn create_private_dirs(dir: &Path) -> io::Result<()> {
         .create(dir)
 }
 
+/// The mode the top directory of a tree being built is created at, and so the
+/// root's own where nothing the tree is built from sets one.
+pub(super) const TREE_TOP_MODE: u32 = 0o755;
+
+/// Creates `dir`, the top directory of a root or of an increment about to be
+/// built there, at [`TREE_TOP_MODE`], stated rather than left to the umask: a
+/// sandbox's other ids search the whole root through this directory, and no id
+/// but its owner writes it.
+///
+/// Fails as `mkdir` does where something holds the name.
+pub(super) fn create_tree_top(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fs::create_dir(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(TREE_TOP_MODE))
+}
+
 /// How many times [`lock_exclusive`] takes its lock again after the file it
 /// locked was removed from the path while it waited.
 ///
