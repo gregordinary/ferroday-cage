@@ -2239,6 +2239,10 @@ consumer upgrading can skip it.
 - The Gentoo layer takes two spellings of one version, `1.0` and `1.0-r0`, for one
   version wherever it compares two builds. The builds under each are ranked
   together, and `Catalogue::versions` lists the version once.
+- A suite that is a path, such as `buster/updates`, binds to a release that names
+  the series alone, where the release lists its components under the path's last
+  segment, as Debian's security archive published them. Every such suite was
+  refused as another suite's release.
 
 ### Internal
 

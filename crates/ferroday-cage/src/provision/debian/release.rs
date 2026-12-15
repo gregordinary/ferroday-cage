@@ -315,7 +315,34 @@ impl Release {
     /// `noble-security`, `noble-backports` and `noble-proposed` alike. So a
     /// Codename binds the request only where the release's `Suite:`, if it
     /// states one, is not the request followed by `-` and a pocket's name.
+    ///
+    /// A suite may be a path, as Debian's security archive named its own through
+    /// buster: `buster/updates`, whose release states the series alone,
+    /// `Suite: oldstable` and `Codename: buster`. Such a request is bound by the
+    /// path above its last segment, where the release lists that segment as the
+    /// path its components are under, `updates/main`. apt drops the segment
+    /// without asking for the second, which is what tells the release of
+    /// `buster/updates` from that of `buster` here.
     fn check_suite(&self, requested: &str) -> Result<(), Refusal> {
+        let nested = requested.rsplit_once('/').filter(|(_, area)| {
+            self.components.iter().any(|component| {
+                component
+                    .strip_prefix(*area)
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+        });
+        match nested {
+            Some((series, _)) if self.check_identity(requested).is_err() => {
+                self.check_identity(series)
+            }
+            _ => self.check_identity(requested),
+        }
+    }
+
+    /// Requires the release to state `requested` as its `Suite:`, or as its
+    /// `Codename:` where that names the suite rather than its series; see
+    /// [`check_suite`](Self::check_suite).
+    fn check_identity(&self, requested: &str) -> Result<(), Refusal> {
         let stated = |field: &Option<String>| {
             field
                 .as_deref()
@@ -1275,6 +1302,35 @@ Components: main
         // A release stating only its Codename binds by it.
         let release = Release::parse("Codename: noble\n").unwrap();
         release.check("noble", "amd64", &wanted, false).unwrap();
+    }
+
+    #[test]
+    fn a_suite_that_is_a_path_binds_by_the_series_above_its_last_segment() {
+        // As Debian's security archive published buster's: the release states
+        // the series, by either of its names, and lists the segment as the path
+        // its components are under.
+        let wanted = ["main".to_string()];
+        let body = "Suite: oldstable\nCodename: buster\nComponents: updates/main updates/contrib\n";
+        let release = Release::parse(body).unwrap();
+        for suite in ["buster/updates", "oldstable/updates"] {
+            release.check(suite, "amd64", &wanted, false).unwrap();
+        }
+        // Another series' is refused, and so is a path the components are not
+        // under: the series' own release, which the same key signs.
+        let err = release
+            .check("bullseye/updates", "amd64", &wanted, false)
+            .unwrap_err();
+        assert!(err.contains("bullseye"), "{err}");
+        let own = Release::parse("Suite: oldstable\nCodename: buster\nComponents: main\n").unwrap();
+        let err = own
+            .check("buster/updates", "amd64", &wanted, false)
+            .unwrap_err();
+        assert!(err.contains("suite buster/updates"), "{err}");
+        // A release that states the whole path binds as any suite does.
+        let whole = Release::parse("Suite: buster/updates\nComponents: main\n").unwrap();
+        whole
+            .check("buster/updates", "amd64", &wanted, false)
+            .unwrap();
     }
 
     #[test]
