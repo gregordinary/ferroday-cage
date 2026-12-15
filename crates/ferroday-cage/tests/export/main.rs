@@ -91,11 +91,16 @@ fn exports_a_single_mapped_tree() {
     std::fs::write(root.join("data/a"), b"shared").unwrap();
     std::fs::hard_link(root.join("data/a"), root.join("data/b")).unwrap();
 
-    // A FIFO, best-effort: if it cannot be created the skip assertion is simply
-    // not made.
-    let fifo = make_fifo(&root.join("gate"));
-    // A user xattr, best-effort: the filesystem may not support it.
-    let xattr_set = xattr::set(&root.join("etc/hostname"), "user.test", b"present");
+    // What each says of the archive is not asserted where the filesystem holds
+    // none, which is reported as a skip, and the rest of the test goes on.
+    let fifo = common::require::FILESYSTEM.holds(
+        make_fifo(&root.join("gate")),
+        "this filesystem holds no named pipe",
+    );
+    let xattr_set = common::require::FILESYSTEM.holds(
+        xattr::set(&root.join("etc/hostname"), "user.test", b"present"),
+        "this filesystem holds no user extended attributes",
+    );
 
     let mut out = Vec::new();
     provision::export_tar(&root, &mut out, IdentityMap::Single).expect("export should succeed");
@@ -905,12 +910,12 @@ fn a_launch_leaves_only_its_mount_points_in_the_exported_tree() {
 
     // Host networking is the only posture that binds resolv.conf, so it is the
     // one that creates a target to mount onto — and the one whose cleanup this
-    // asserts. The command resolves a name, so the bind is exercised rather
-    // than merely established.
+    // asserts. The command reads the file, so the bind is exercised rather than
+    // merely established.
     let cage = ferroday_cage::Cage::builder()
         .rootfs(&root)
         .command("/bin/busybox")
-        .args(["nslookup", "example.com"])
+        .args(["cat", "/etc/resolv.conf"])
         .network(ferroday_cage::Network::Host)
         .bind_ro(&bound_file, "/etc/caller-bound")
         .bind_ro(&bound_dir, "/mnt/caller-bound")
@@ -921,12 +926,11 @@ fn a_launch_leaves_only_its_mount_points_in_the_exported_tree() {
         .mounts
         .iter()
         .any(|mount| mount.get_target() == Path::new("/etc/resolv.conf"));
-    let status = cage.run().expect("the cage runs");
+    let output = cage.output().expect("the cage runs");
     if bound {
-        assert!(
-            status.success(),
-            "DNS must work in the sandbox when the host's resolv.conf is bound: {status:?}"
-        );
+        let host = std::fs::read("/etc/resolv.conf").expect("the host's file is readable");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, host, "the host's resolver is the sandbox's");
     }
 
     let mut out = Vec::new();
@@ -1217,6 +1221,24 @@ fn gnu_tar_applies_an_exported_access_control_list() {
         common::require::FILESYSTEM.skip("this filesystem holds no POSIX access control lists");
         return;
     }
+    // Whether this host's tar is GNU's, which alone takes `--show-defaults`, and
+    // was built to read lists: one that was not says their support is missing,
+    // and goes on. Past both, an archive it does not extract is the export's
+    // fault.
+    let tar = |args: &[&str]| {
+        std::process::Command::new("tar")
+            .env("LC_ALL", "C")
+            .args(args)
+            .output()
+            .is_ok_and(|output| {
+                let said = [output.stdout, output.stderr].concat();
+                output.status.success() && !String::from_utf8_lossy(&said).contains("support")
+            })
+    };
+    if !(tar(&["--show-defaults"]) && tar(&["--acls", "-cf", "/dev/null", "-T", "/dev/null"])) {
+        common::require::premise_unmet("no GNU tar with access control lists on this host");
+        return;
+    }
     let mut out = Vec::new();
     provision::export_tar(&root, &mut out, IdentityMap::Single).expect("the export succeeds");
     let archive = dir.join("export.tar");
@@ -1233,13 +1255,11 @@ fn gnu_tar_applies_an_exported_access_control_list() {
             .arg(&dest),
         std::time::Duration::from_secs(60),
     );
-    if !extracted.status.success() {
-        common::require::premise_unmet(format!(
-            "GNU tar with --acls did not extract the archive: {}",
-            String::from_utf8_lossy(&extracted.stderr),
-        ));
-        return;
-    }
+    assert!(
+        extracted.status.success(),
+        "GNU tar did not extract the archive: {}",
+        String::from_utf8_lossy(&extracted.stderr),
+    );
     assert_eq!(
         xattr::get(&dest.join("shared"), xattr::ACCESS_ACL),
         Some(list(0))

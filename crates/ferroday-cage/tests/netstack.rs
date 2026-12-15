@@ -1737,6 +1737,8 @@ fn a_name_the_rules_refuse_does_not_resolve_and_fails_at_once() {
     let mut libraries = vec![("musl", Cage::builder().rootfs(rootfs))];
     if Path::new("/usr/bin/getent").exists() {
         libraries.push(("glibc", Cage::builder().host_rootfs()));
+    } else {
+        common::require::premise_unmet("no getent on the host's root to resolve with glibc's");
     }
     for (library, cage) in libraries {
         for (allow, deny) in [

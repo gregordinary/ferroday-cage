@@ -568,10 +568,14 @@ fn an_archive_a_real_tar_wrote_as_v7_extracts() {
         .arg(&source)
         .arg(".")
         .status();
-    match made {
-        Ok(status) if status.success() => {}
-        _ => return,
-    }
+    let made = match made {
+        Ok(status) => status,
+        Err(err) => {
+            common::require::premise_unmet(format!("no tar to write a v7 archive with: {err}"));
+            return;
+        }
+    };
+    assert!(made.success(), "tar did not write a v7 archive: {made}");
 
     let dest = dir.join("rootfs");
     assert_eq!(
@@ -1109,7 +1113,17 @@ fn hardlinks_resolved_through_links_to_host_paths_stay_in_the_root() {
     // nothing there to link to.
     let mut tar = archive();
     tar.symlink("esc", "/etc").hardlink("grab", "esc/passwd");
-    provision_err("attack-hardlink-symlink", &tar.finish());
+    let err = provision_err("attack-hardlink-symlink", &tar.finish());
+    // Absence is the root's answer. The host's `/etc/passwd` is there, and a
+    // link to it would fail otherwise, with `EPERM` where the kernel protects
+    // another user's file from one.
+    assert!(
+        matches!(
+            &err,
+            ProvisionError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound
+        ),
+        "{err:?}"
+    );
 
     let mut tar = archive();
     tar.dir("etc", 0o755)
