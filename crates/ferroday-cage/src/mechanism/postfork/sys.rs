@@ -475,18 +475,18 @@ impl SigSet {
         )
     }
 
-    /// Adds `signal`.
-    #[cfg(test)]
-    pub(crate) fn insert(&mut self, signal: Signal) {
-        let (word, bit) = SigSet::position(signal);
-        self.0[word] |= bit;
+    /// This set and `signal`.
+    pub(crate) const fn with(mut self, signal: Signal) -> SigSet {
+        if let Some((word, bit)) = self.word(signal) {
+            *word |= bit;
+        }
+        self
     }
 
     /// Whether `signal` is in the set.
-    #[cfg(test)]
     pub(crate) fn contains(&self, signal: Signal) -> bool {
         let (word, bit) = SigSet::position(signal);
-        self.0[word] & bit != 0
+        self.0.get(word).is_some_and(|held| held & bit != 0)
     }
 }
 
@@ -498,7 +498,6 @@ pub(crate) enum How {
     /// Adds the set to the mask.
     Block = 0,
     /// Removes the set from the mask.
-    #[cfg(test)]
     Unblock = 1,
     /// Replaces the mask with the set.
     SetMask = 2,
@@ -872,7 +871,7 @@ mod tests {
         // The kernel's convention, which a set built here and read by the
         // kernel has to share: signal 1 is bit 0 of word 0.
         let mut set = SigSet::empty();
-        set.insert(Signal::HUP);
+        set = set.with(Signal::HUP);
         let mut expected = [0 as c_ulong; SIGSET_WORDS];
         expected[0] = 1;
         assert_eq!(set.0, expected);
@@ -882,7 +881,7 @@ mod tests {
         let mut high = SigSet::empty();
         // SAFETY: 64 is a signal number the kernel defines on every admitted
         // architecture.
-        high.insert(unsafe { Signal::from_raw_unchecked(64) });
+        high = high.with(unsafe { Signal::from_raw_unchecked(64) });
         assert_eq!(high.0[SIGSET_WORDS - 1], 1 << (c_ulong::BITS - 1));
         assert!(!high.contains(Signal::HUP));
     }
@@ -907,8 +906,8 @@ mod tests {
         // runner's threads keep their masks.
         std::thread::spawn(|| {
             let mut set = SigSet::empty();
-            set.insert(Signal::USR1);
-            set.insert(Signal::WINCH);
+            set = set.with(Signal::USR1);
+            set = set.with(Signal::WINCH);
             // SAFETY: blocking signals runs nothing.
             let before = unsafe { sigprocmask(How::Block, Some(&set)) }.expect("the mask blocks");
             assert!(!before.contains(Signal::USR1));
@@ -920,7 +919,7 @@ mod tests {
             // delivered, and the thread is this one.
             unsafe { tkill(rustix::thread::gettid(), Signal::USR1) }.expect("the signal is sent");
             let mut winch = SigSet::empty();
-            winch.insert(Signal::WINCH);
+            winch = winch.with(Signal::WINCH);
             // SAFETY: SIGWINCH's default action is to ignore it, and the test
             // installs no handler, so unblocking it runs nothing.
             unsafe { sigprocmask(How::Unblock, Some(&winch)) }.expect("the mask unblocks");
@@ -987,7 +986,7 @@ mod tests {
         // process's restoration is told from an emptied mask.
         std::thread::spawn(|| {
             let mut usr1 = SigSet::empty();
-            usr1.insert(Signal::USR1);
+            usr1 = usr1.with(Signal::USR1);
             // SAFETY: blocking signals runs nothing.
             let before = unsafe { sigprocmask(How::Block, Some(&usr1)) }.expect("the mask blocks");
             // SAFETY: the child process reads its mask and calls `exit_group`,

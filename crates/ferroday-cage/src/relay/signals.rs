@@ -140,10 +140,10 @@ pub(super) const RELAYED: [Signal; 8] = [
 pub struct Signals {
     /// The `signalfd`. Non-blocking, so draining it never stalls the loop.
     fd: OwnedFd,
-    /// The signal mask the installing thread ran under before, which
-    /// [`release`](Self::release) restores.
-    previous: SigSet,
-    /// The installing thread, the only one whose mask `previous` is.
+    /// The relayed signals the installing thread did not block before, which
+    /// [`release`](Self::release) unblocks.
+    blocked: SigSet,
+    /// The installing thread, the only one whose mask the install changed.
     installer: ThreadId,
 }
 
@@ -153,7 +153,9 @@ impl Signals {
     /// Idempotent in effect but not in resources: a second call blocks an
     /// already-blocked set and opens a second descriptor, and two descriptors in
     /// one process race for a process-directed signal — whichever reads first
-    /// consumes it. One per process is the shape to build.
+    /// consumes it. One per process is the shape to build. Of two that a thread
+    /// installed, the first is the one whose [`release`](Self::release) gives
+    /// the signals back.
     ///
     /// # Errors
     ///
@@ -205,22 +207,26 @@ impl Signals {
             let _ = unsafe { sys::sigprocmask(How::SetMask, Some(&previous)) };
             RelayError::io("opening the signal descriptor", io::Error::from(errno))
         })?;
+        let blocked = RELAYED
+            .into_iter()
+            .filter(|signal| !previous.contains(*signal))
+            .fold(SigSet::empty(), SigSet::with);
         Ok(Signals {
             fd,
-            previous,
+            blocked,
             installer: std::thread::current().id(),
         })
     }
 
     /// Gives the relayed signals back to the process: discards those that
-    /// arrived since the relay last read them, restores the mask the
-    /// installing thread had before [`install`](Self::install), and closes the
-    /// descriptor.
+    /// arrived since the relay last read them, unblocks the ones
+    /// [`install`](Self::install) blocked in the installing thread, and closes
+    /// the descriptor. One that thread had blocked already stays blocked.
     ///
     /// For a program done relaying. From here a signal takes the action it took
     /// before the install, so a `^C` or a `SIGTERM` while the program winds
     /// down ends it rather than being ignored. Call it on the thread that
-    /// installed, whose mask it restores: a handle used on another thread
+    /// installed, whose mask it changes: a handle used on another thread
     /// comes back to the first for this. A thread started since keeps the
     /// blocked mask it inherited, so a process-directed signal is delivered to
     /// the installing thread.
@@ -231,22 +237,31 @@ impl Signals {
     ///
     /// # Errors
     ///
-    /// [`RelayError::Io`] where the mask cannot be restored, or where another
+    /// [`RelayError::Io`] where the mask cannot be changed, or where another
     /// thread than the one that installed calls this. No thread's mask is then
     /// changed, and the signals stay blocked, as they would were the handle
-    /// dropped.
+    /// dropped. A descriptor that cannot be read is an error too, and the
+    /// signals are given back all the same: one that was to be discarded then
+    /// takes its action.
     pub fn release(self) -> Result<(), RelayError> {
         let restoring = "restoring the signal mask";
         if std::thread::current().id() != self.installer {
             let another = io::Error::other("another thread installed the signals");
             return Err(RelayError::io(restoring, another));
         }
-        while self.next()?.is_some() {}
-        // SAFETY: `previous` is a field of exactly the type the call takes,
-        // live for the call, and is the mask the installing thread ran under.
-        unsafe { sys::sigprocmask(How::SetMask, Some(&self.previous)) }
-            .map(drop)
-            .map_err(RelayError::at(restoring))
+        let drained = loop {
+            match self.next() {
+                Ok(Some(_)) => {}
+                Ok(None) => break Ok(()),
+                Err(error) => break Err(error),
+            }
+        };
+        // SAFETY: `blocked` is a field of exactly the type the call takes, live
+        // for the call. It holds what this same thread ran without blocking
+        // before the install, so unblocking it runs only what could run then.
+        unsafe { sys::sigprocmask(How::Unblock, Some(&self.blocked)) }
+            .map_err(RelayError::at(restoring))?;
+        drained
     }
 
     /// Reads one signal of the set that has arrived, by its number, or `None`
@@ -426,7 +441,7 @@ impl Interrupt {
         // SAFETY: `interrupt` is a live local of exactly the type the call
         // takes, and blocking a signal runs nothing.
         let previous = unsafe { sys::sigprocmask(How::Block, Some(&interrupt)) }?;
-        let was_blocked = previous.without(&[Signal::INT]) != previous;
+        let was_blocked = previous.contains(Signal::INT);
         match Interrupt::watch(&interrupt, was_blocked) {
             Ok(held) => Ok(Interrupt { held: Some(held) }),
             Err(error) => {
@@ -628,7 +643,7 @@ mod tests {
         // rather than unblocking the relayed set is what this pins -- a signal
         // the caller had blocked for its own reasons stays blocked.
         let mut mine = SigSet::empty();
-        mine.insert(Signal::INT);
+        mine = mine.with(Signal::INT);
         set_mask_here(How::Block, &mine);
         assert!(!mask_here().contains(Signal::TERM), "the test's premise");
 
@@ -661,7 +676,7 @@ mod tests {
         // A program done relaying takes its signals back, so a ^C while it
         // winds down ends it; a signal it had blocked itself stays blocked.
         let mut mine = SigSet::empty();
-        mine.insert(Signal::INT);
+        mine = mine.with(Signal::INT);
         set_mask_here(How::Block, &mine);
         let signals = Signals::install().expect("the signal descriptor opens");
         assert!(
@@ -686,6 +701,45 @@ mod tests {
     }
 
     #[test]
+    fn two_installs_released_in_either_order_leave_nothing_blocked() {
+        let before = mask_here();
+        for first_out in [0, 1] {
+            let mut installed = vec![
+                Signals::install().expect("the signal descriptor opens"),
+                Signals::install().expect("the signal descriptor opens"),
+            ];
+            installed
+                .remove(first_out)
+                .release()
+                .expect("the mask is changed");
+            installed.remove(0).release().expect("the mask is changed");
+            assert_eq!(mask_here(), before, "handle {first_out} released first");
+        }
+    }
+
+    #[test]
+    fn a_release_that_cannot_read_the_descriptor_gives_the_signals_back() {
+        // A descriptor no signal is read from: a read of it fails.
+        let signals = Signals::install_with(|_| {
+            rustix::fs::open(
+                c"/",
+                rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC,
+                rustix::fs::Mode::empty(),
+            )
+        })
+        .expect("a directory opens");
+        let released = signals.release();
+        assert!(
+            matches!(released, Err(RelayError::Io { .. })),
+            "{released:?}"
+        );
+        let after = mask_here();
+        for signal in RELAYED {
+            assert!(!after.contains(signal), "{signal:?} is still blocked");
+        }
+    }
+
+    #[test]
     fn a_release_on_another_thread_changes_no_thread_s_mask() {
         // A signal mask is a thread's own. Restored on another thread, the
         // installing thread's would replace that thread's, and the installing
@@ -695,7 +749,7 @@ mod tests {
         let blocked = mask_here();
         let (released, theirs, after) = std::thread::spawn(move || {
             let mut own = SigSet::empty();
-            own.insert(Signal::ALARM);
+            own = own.with(Signal::ALARM);
             set_mask_here(How::Block, &own);
             let theirs = mask_here();
             (signals.release(), theirs, mask_here())
@@ -719,7 +773,7 @@ mod tests {
             rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("the pipe is made");
         let signals = Signals {
             fd,
-            previous: mask_here(),
+            blocked: SigSet::empty(),
             installer: std::thread::current().id(),
         };
         let mut record = [0u8; sys::SIGINFO_LEN];

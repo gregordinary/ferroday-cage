@@ -971,7 +971,7 @@ consumer upgrading can skip it.
   Without `--netstack` the table is unused, and `fcage` says so.
   `--restricted-profile` refuses the table.
 - `relay::Signals::release` gives a program done relaying its signals back:
-  it restores the signal mask the install found and closes the descriptor.
+  it unblocks the signals the install blocked and closes the descriptor.
   `fcage` releases them as soon as its terminal session ends, or fails to
   start, where it left them blocked with nothing reading them, so a `^C` or a
   `SIGTERM` while it wound down did nothing.
