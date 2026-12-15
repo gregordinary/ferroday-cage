@@ -1337,57 +1337,25 @@ mod tests {
         );
     }
 
-    /// `error_kind` names every variant of the library's `Error`, each in kebab
-    /// case. `Error` is non-exhaustive, so the match needs a wildcard and
-    /// cannot say so itself, and a variant the library adds would read as
-    /// `other` until this crate named it. The library's API snapshot, beside
-    /// this crate, lists the variants.
+    /// Every function that names what the library enumerates names every variant
+    /// of it, each in kebab case. The enums are non-exhaustive, so each match
+    /// needs a wildcard and cannot say so itself, and a variant the library adds
+    /// would read as `other` until this crate named it. The library's API
+    /// snapshot, beside this crate, lists the variants.
     #[test]
-    fn error_kind_names_every_variant_the_library_has() {
+    fn every_variant_the_library_has_is_named() {
         use std::collections::{BTreeMap, BTreeSet};
 
-        let snapshot = std::fs::read_to_string(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../ferroday-cage/public-api.txt"),
-        )
-        .expect("the library's API snapshot is readable");
-        /// The identifier `text` begins with, and where it ends.
-        fn identifier(text: &str) -> (usize, &str) {
-            let end = text
-                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .unwrap_or(text.len());
-            (end, &text[..end])
+        /// The identifier `text` begins with, and what follows it.
+        fn identifier(text: &str) -> (&str, &str) {
+            text.split_at(
+                text.find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap_or(text.len()),
+            )
         }
-        // A variant's own line, not a line of one of its fields.
-        let variants: BTreeSet<&str> = snapshot
-            .lines()
-            .filter_map(|line| line.split_once("pub ferroday_cage::Error::"))
-            .filter_map(|(_, rest)| {
-                let (end, name) = identifier(rest);
-                (end > 0 && !rest[end..].starts_with("::")).then_some(name)
-            })
-            .collect();
-        let source = include_str!("events.rs");
-        let body = source
-            .split_once("pub fn error_kind(")
-            .and_then(|(_, rest)| rest.split_once("\n}\n"))
-            .map(|(body, _)| body)
-            .expect("error_kind is defined");
-        let arms: BTreeMap<&str, &str> = body
-            .lines()
-            .filter_map(|line| {
-                let name = identifier(line.split_once("Error::")?.1).1;
-                let kind = line.split_once("=> \"")?.1.split_once('"')?.0;
-                Some((name, kind))
-            })
-            .collect();
-        assert_eq!(
-            arms.keys().copied().collect::<BTreeSet<_>>(),
-            variants,
-            "error_kind's arms, then the library's variants"
-        );
-        for (name, kind) in arms {
-            // In kebab case, as `step_name` spells a step from its `Debug`.
+        /// `name`, a variant's, in kebab case, as [`step_name`] spells a step
+        /// from its `Debug`.
+        fn kebab(name: &str) -> String {
             let mut kebab = String::new();
             for (at, letter) in name.chars().enumerate() {
                 if letter.is_ascii_uppercase() && at > 0 {
@@ -1395,7 +1363,60 @@ mod tests {
                 }
                 kebab.push(letter.to_ascii_lowercase());
             }
-            assert_eq!(kind, kebab, "Error::{name}");
+            kebab
+        }
+        let snapshot = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../ferroday-cage/public-api.txt"),
+        )
+        .expect("the library's API snapshot is readable");
+        let source = include_str!("events.rs");
+        for (path, function) in [
+            ("ferroday_cage::Error", "error_kind"),
+            ("ferroday_cage::NetStackReport", "network"),
+            ("ferroday_cage::Transport", "flow"),
+            ("ferroday_cage::FlowAdmission", "admitted"),
+            ("ferroday_cage::FlowRefusal", "refused"),
+            ("ferroday_cage::SeccompReport", "seccomp"),
+            ("ferroday_cage::provision::Stream", "command_output"),
+        ] {
+            // A variant's own line, not a line of one of its fields.
+            let variants: BTreeSet<&str> = snapshot
+                .lines()
+                .filter_map(|line| line.split_once(&format!("pub {path}::")))
+                .map(|(_, rest)| identifier(rest))
+                .filter(|(name, rest)| !name.is_empty() && !rest.starts_with("::"))
+                .map(|(name, _)| name)
+                .collect();
+            assert!(!variants.is_empty(), "the snapshot lists {path}");
+            // The function's text, to the brace that closes it at its own
+            // indent, and in it what follows each variant up to the next.
+            let (before, rest) = source
+                .split_once(&format!("fn {function}("))
+                .unwrap_or_else(|| panic!("{function} is defined"));
+            let line = before.rsplit('\n').next().unwrap_or_default();
+            let indent = line.len() - line.trim_start().len();
+            let body = rest
+                .split_once(&format!("\n{}}}\n", " ".repeat(indent)))
+                .map(|(body, _)| body)
+                .unwrap_or_else(|| panic!("{function} ends"));
+            let name = path.rsplit("::").next().expect("a name");
+            let arms: BTreeMap<&str, &str> = body
+                .split(&format!("{name}::"))
+                .skip(1)
+                .map(identifier)
+                .collect();
+            assert_eq!(
+                arms.keys().copied().collect::<BTreeSet<_>>(),
+                variants,
+                "{function}'s arms, then {path}'s variants"
+            );
+            for (variant, arm) in arms {
+                assert!(
+                    arm.contains(&format!("\"{}\"", kebab(variant))),
+                    "{function} names {name}::{variant} otherwise: {arm}"
+                );
+            }
         }
     }
 }
