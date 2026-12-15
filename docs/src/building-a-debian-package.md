@@ -104,9 +104,10 @@ every file as `root:root` directly.
 This is the contrast with the ebuild sandbox. A Gentoo `emerge` fails under the
 same map because portage chowns its own state directories to a dedicated
 `portage` uid, which a single-identity map cannot represent; the ebuild sandbox
-works around it by running portage wholly as root. A Debian build needs no such
-accommodation. Where a package does still require root during its packaging step
-— the historical default — `dpkg-buildpackage` fakes it in userspace with
+runs under the [subordinate map](ebuild-sandbox.md#portage-and-the-identity-map)
+instead, where that uid is real and portage drops to it. A Debian build needs no
+such accommodation. Where a package does still require root during its packaging
+step — the historical default — `dpkg-buildpackage` fakes it in userspace with
 `fakeroot`, one of the baked-in tools, so even then no real ownership change
 reaches the kernel.
 
