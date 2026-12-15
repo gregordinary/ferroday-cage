@@ -22,7 +22,7 @@ fn a_refusal_by_each_mode_exits_with_the_usage_status() {
         (
             &["--keep-lock", "--", "true"],
             "unrecognized option --keep-lock\n\
-             --keep-lock is an option of --remove-rootfs, which is a mode of its own.",
+             \x20 --keep-lock is an option of --remove-rootfs, which is a mode of its own.",
         ),
         (
             &[

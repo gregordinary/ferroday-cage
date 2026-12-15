@@ -60,6 +60,7 @@ use ferroday_cage::{ErrorChain, ExitStatus};
 use rustix::fs::{Mode, OFlags};
 
 use crate::events::Event;
+use crate::line::Line;
 
 /// The exit code of a writer whose reader went away: what a process `SIGPIPE`
 /// killed exits with, which is what a shell expects of a pipeline's early end.
@@ -79,7 +80,7 @@ pub struct ReaderGone;
 /// The caller stops that work on [`ReaderGone`] and exits with
 /// [`broken_pipe`].
 pub fn say(line: fmt::Arguments<'_>) -> Result<(), ReaderGone> {
-    say_event(&Event::warning(line.to_string()))
+    say_event(&Event::warning(line))
 }
 
 /// Writes one line of `fcage`'s own, reporting how the invocation ended, as
@@ -97,7 +98,7 @@ pub fn say_event(event: &Event) -> Result<(), ReaderGone> {
     match EVENTS.get() {
         Some(stream) => stream.write(event),
         None => match event.text() {
-            Some(text) => say_to(&mut io::stderr().lock(), format_args!("{text}")),
+            Some(line) => say_to(&mut io::stderr().lock(), line),
             None => Ok(()),
         },
     }
@@ -126,7 +127,7 @@ pub fn say_received(event: &serde_json::Map<String, serde_json::Value>) -> Resul
             stream.write_line(&line)
         }
         None => match event.get("text").and_then(serde_json::Value::as_str) {
-            Some(text) => say_to(&mut io::stderr().lock(), format_args!("{text}")),
+            Some(text) => say_to(&mut io::stderr().lock(), &Line::of(text)),
             None => Ok(()),
         },
     }
@@ -226,19 +227,23 @@ pub fn events() -> Option<Arc<EventStream>> {
 /// Writes `line` and a newline to `out`, answering [`ReaderGone`] where the
 /// reader has gone and dropping any other failure.
 ///
+/// The line and its newline are one write, so what the command writes to the
+/// same standard error lands before the line or after it, never inside it.
+///
 /// Every such line goes to standard error. While an interactive `--terminal`
 /// run holds the caller's terminal in raw mode, and standard error is a
-/// terminal, the newline is a carriage return and a line feed: raw mode turns
+/// terminal, each newline is a carriage return and a line feed: raw mode turns
 /// off the output processing that adds the return, and a bare line feed would
 /// start the next line where this one ended.
-pub fn say_to(out: &mut dyn Write, line: fmt::Arguments<'_>) -> Result<(), ReaderGone> {
-    let end: &[u8] = if RAW_TERMINAL.load(Ordering::Relaxed) {
-        b"\r\n"
+pub fn say_to(out: &mut dyn Write, line: &Line) -> Result<(), ReaderGone> {
+    let end = if RAW_TERMINAL.load(Ordering::Relaxed) {
+        "\r\n"
     } else {
-        b"\n"
+        "\n"
     };
-    let written = out.write_fmt(line).and_then(|()| out.write_all(end));
-    gone_or_dropped(written.and_then(|()| out.flush()))
+    let mut text = line.as_str().replace('\n', end);
+    text.push_str(end);
+    gone_or_dropped(out.write_all(text.as_bytes()).and_then(|()| out.flush()))
 }
 
 /// Whether standard error is the caller's terminal, held in raw mode by a
@@ -394,8 +399,8 @@ impl Destination {
     fn write(&mut self, event: &Event) {
         match self {
             Destination::Lines(out) => {
-                if let Some(text) = event.text() {
-                    let _ = say_to(out, format_args!("{text}"));
+                if let Some(line) = event.text() {
+                    let _ = say_to(out, line);
                 }
             }
             Destination::Events(stream) => {
@@ -455,7 +460,7 @@ impl Reports {
 impl Reporter {
     /// Hands `line` to the writer as a `warning`; see [`offer`](Self::offer).
     pub fn report(&self, line: fmt::Arguments<'_>) {
-        self.offer(Event::warning(line.to_string()));
+        self.offer(Event::warning(line));
     }
 
     /// Hands `event` to the writer, or drops and counts it where the writer
@@ -539,6 +544,28 @@ pub(crate) mod tests {
         }
     }
 
+    #[test]
+    fn a_line_and_its_newline_are_one_write() {
+        /// Every write made, as it was made.
+        #[derive(Default)]
+        struct Writes(Vec<Vec<u8>>);
+
+        impl Write for Writes {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut out = Writes::default();
+        assert_eq!(say_to(&mut out, &Line::of("fcage: a\nb")), Ok(()));
+        assert_eq!(out.0, [b"fcage: a\n  b\n"]);
+    }
+
     /// Set in the child [`a_line_ends_for_a_terminal_in_raw_mode`] starts: the
     /// ending is process-wide, so the child changes its own.
     const RAW_CHILD: &str = "FCAGE_TEST_RAW_LINES";
@@ -547,11 +574,11 @@ pub(crate) mod tests {
     fn a_line_ends_for_a_terminal_in_raw_mode() {
         if std::env::var_os(RAW_CHILD).is_some() {
             let kept = Kept::default();
-            let _ = say_to(&mut kept.clone(), format_args!("before"));
+            let _ = say_to(&mut kept.clone(), &Line::of("before"));
             let held = RawLines::hold(true);
-            let _ = say_to(&mut kept.clone(), format_args!("raw"));
+            let _ = say_to(&mut kept.clone(), &Line::of("raw\nfurther"));
             drop(held);
-            let _ = say_to(&mut kept.clone(), format_args!("after"));
+            let _ = say_to(&mut kept.clone(), &Line::of("after"));
             print!("{}", kept.text().escape_debug());
             return;
         }
@@ -564,7 +591,10 @@ pub(crate) mod tests {
         );
         let printed = String::from_utf8_lossy(&child.stdout);
         assert!(child.status.success(), "{printed}");
-        assert!(printed.contains("before\\nraw\\r\\nafter\\n"), "{printed}");
+        assert!(
+            printed.contains("before\\nraw\\r\\n  further\\r\\nafter\\n"),
+            "{printed}"
+        );
     }
 
     /// A [`Kept`] that holds its first write until the test lets it go.

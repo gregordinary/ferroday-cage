@@ -7,6 +7,7 @@ use std::sync::Arc;
 use ferroday_cage::provision::Interrupt;
 
 use crate::events::Event;
+use crate::line::Line;
 use crate::output;
 
 /// What a provisioning run reports as it goes: each userland's progress, and
@@ -43,7 +44,7 @@ impl<W: std::io::Write> Progress<W> {
     fn line(&mut self, line: String) -> Result<(), output::ReaderGone> {
         match &self.events {
             Some(events) => events.write(&Event::progress(line)),
-            None => output::say_to(&mut self.out, format_args!("{line}")),
+            None => output::say_to(&mut self.out, &Line::of(line)),
         }
     }
 

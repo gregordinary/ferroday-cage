@@ -14,9 +14,9 @@
 //!   protocol version, events gain members and kinds and lose none. A change
 //!   that would break a reader is a kind or a member under a new name.
 //! - **An event that has a line for a person carries it as `text`**, as
-//!   standard error would have had it. A report the library adds that this
-//!   vocabulary does not name yet is still an event: its `report` is `other`,
-//!   and its `text` says what it is.
+//!   standard error would have had it, a [`Line`]. A report the library adds
+//!   that this vocabulary does not name yet is still an event: its `report` is
+//!   `other`, and its `text` says what it is.
 //! - **Bytes that are not UTF-8** are written as `{"base64": "..."}`, and any
 //!   other byte string as a JSON string; see [`Bytes`]. A session's requests
 //!   spell a byte string either way.
@@ -45,6 +45,8 @@ use ferroday_cage::{
 use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::ser::{SerializeMap as _, Serializer};
 use serde::{Deserialize, Serialize};
+
+use crate::line::Line;
 
 /// The version of the vocabulary, which every stream's `hello` carries.
 pub const PROTOCOL: u32 = 1;
@@ -109,7 +111,7 @@ pub struct Published {
     /// The line standard error carries: only where the kernel chose the port,
     /// since the caller named any other.
     #[serde(skip)]
-    line: Option<String>,
+    line: Option<Line>,
 }
 
 /// `network`: a report of the network stack's.
@@ -153,7 +155,7 @@ pub struct Network {
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'static str>,
     /// The line standard error carries.
-    text: String,
+    text: Line,
 }
 
 /// `seccomp`: a report of the seccomp filter's.
@@ -185,7 +187,7 @@ pub struct Seccomp {
     #[serde(skip_serializing_if = "Option::is_none")]
     errno: Option<String>,
     /// The line standard error carries.
-    text: String,
+    text: Line,
 }
 
 /// `dropped`: reports were dropped where nothing took them in time.
@@ -198,7 +200,7 @@ pub struct Dropped {
     /// How many.
     count: u64,
     /// The line standard error carries.
-    text: String,
+    text: Line,
 }
 
 /// `count` reports, in words: "1 report", "3 reports".
@@ -215,7 +217,7 @@ pub struct Provision {
     report: &'static str,
     /// A progress line, as standard error carries it.
     #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
+    text: Option<Line>,
     /// Which of the command's streams the output came from: `stdout` or
     /// `stderr`.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -230,7 +232,7 @@ pub struct Provision {
 #[serde(rename_all = "kebab-case")]
 pub struct Warning {
     /// The line standard error carries.
-    text: String,
+    text: Line,
 }
 
 /// `exited`: the command ended, or its timeout expired.
@@ -307,7 +309,7 @@ pub struct Failed {
     /// `fcage`'s exit status.
     shell_code: u8,
     /// The line standard error carries.
-    text: String,
+    text: Line,
 }
 
 /// `serving`: a session's server listens on its socket, its sandbox started.
@@ -319,7 +321,7 @@ pub struct Serving {
     /// The host's process id of the sandbox's init.
     pid: u32,
     /// The line standard error carries.
-    text: String,
+    text: Line,
 }
 
 /// `ended`: a session's server is done, its sandbox ended and its socket
@@ -343,7 +345,7 @@ pub struct SessionEnded {
     /// The line standard error carries: only for `sandbox-ended`, since every
     /// other end is one the caller asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<String>,
+    text: Option<Line>,
 }
 
 /// Why a session ended, as [`Event::ended`] names it.
@@ -612,8 +614,11 @@ impl Event {
         Event::Published(Published {
             guest_port,
             address: address.to_string(),
-            line: chosen
-                .then(|| format!("fcage: publishing the sandbox's port {guest_port} on {address}")),
+            line: chosen.then(|| {
+                Line::of(format_args!(
+                    "fcage: publishing the sandbox's port {guest_port} on {address}"
+                ))
+            }),
         })
     }
 
@@ -649,15 +654,15 @@ impl Event {
         Event::Dropped(Dropped {
             source,
             count,
-            text,
+            text: Line::of(text),
         })
     }
 
     /// `provision`: one line of a provisioning run's progress.
-    pub fn progress(text: String) -> Event {
+    pub fn progress(text: impl std::fmt::Display) -> Event {
         Event::Provision(Provision {
             report: "progress",
-            text: Some(text),
+            text: Some(Line::of(text)),
             stream: None,
             output: None,
         })
@@ -678,8 +683,10 @@ impl Event {
     }
 
     /// `warning`: `text`, a line of `fcage`'s own.
-    pub fn warning(text: String) -> Event {
-        Event::Warning(Warning { text })
+    pub fn warning(text: impl std::fmt::Display) -> Event {
+        Event::Warning(Warning {
+            text: Line::of(text),
+        })
     }
 
     /// `exited`: the command ended with `status`, or with `None` its timeout
@@ -699,7 +706,7 @@ impl Event {
             step: failure.step,
             errno: failure.errno,
             shell_code,
-            text: format!("fcage: {}", failure.message),
+            text: Line::of(format_args!("fcage: {}", failure.message)),
         })
     }
 
@@ -710,7 +717,7 @@ impl Event {
         Event::Serving(Serving {
             socket: Bytes(socket.as_os_str().as_bytes().to_vec()),
             pid,
-            text: format!("fcage: serving on {}", socket.display()),
+            text: Line::of(format_args!("fcage: serving on {}", socket.display())),
         })
     }
 
@@ -725,9 +732,9 @@ impl Event {
                 "sandbox-ended",
                 status.signal(),
                 status.code(),
-                Some(format!(
+                Some(Line::of(format_args!(
                     "fcage: the sandbox ended ({status}), and the session with it"
-                )),
+                ))),
             ),
         };
         Event::Ended(SessionEnded {
@@ -740,18 +747,18 @@ impl Event {
     }
 
     /// The line standard error carries for the event, where it carries one.
-    pub fn text(&self) -> Option<&str> {
+    pub fn text(&self) -> Option<&Line> {
         match self {
             Event::Hello(_) | Event::Started(_) | Event::Exited(_) => None,
-            Event::Published(published) => published.line.as_deref(),
+            Event::Published(published) => published.line.as_ref(),
             Event::Network(network) => Some(&network.text),
             Event::Seccomp(seccomp) => Some(&seccomp.text),
             Event::Dropped(dropped) => Some(&dropped.text),
-            Event::Provision(provision) => provision.text.as_deref(),
+            Event::Provision(provision) => provision.text.as_ref(),
             Event::Warning(warning) => Some(&warning.text),
             Event::Failed(failed) => Some(&failed.text),
             Event::Serving(serving) => Some(&serving.text),
-            Event::Ended(ended) => ended.text.as_deref(),
+            Event::Ended(ended) => ended.text.as_ref(),
         }
     }
 
@@ -780,7 +787,7 @@ pub fn network(report: &NetStackReport) -> Event {
         cloud: None,
         server_name: None,
         reason: None,
-        text: format!("fcage: the network stack {report}"),
+        text: Line::of(format_args!("fcage: the network stack {report}")),
     };
     match report {
         NetStackReport::FlowAdmitted {
@@ -945,7 +952,7 @@ pub fn seccomp(report: &SeccompReport) -> Event {
         command: None,
         arguments: None,
         errno: None,
-        text: format!("fcage: the seccomp filter {report}"),
+        text: Line::of(format_args!("fcage: the seccomp filter {report}")),
     };
     if let SeccompReport::Denied {
         syscall,
@@ -1115,14 +1122,14 @@ mod tests {
                 &["count", "event", "source", "text"],
             ),
             (
-                Event::progress("fcage: fetching".into()),
+                Event::progress("fcage: fetching"),
                 &["event", "report", "text"],
             ),
             (
                 Event::command_output(Stream::Stderr, b"dpkg says\n"),
                 &["event", "output", "report", "stream"],
             ),
-            (Event::warning("fcage: careful".into()), &["event", "text"]),
+            (Event::warning("fcage: careful"), &["event", "text"]),
             (
                 Event::exited(Some(ExitStatus::exited(3)), None, 3),
                 &["code", "core-dumped", "event", "shell-code", "timed-out"],
@@ -1224,7 +1231,7 @@ mod tests {
         let serving = Event::serving(std::path::Path::new("/run/user/1000/s.sock"), 4321);
         assert_eq!(members(&serving), ["event", "pid", "socket", "text"]);
         assert_eq!(
-            serving.text(),
+            serving.text().map(Line::as_str),
             Some("fcage: serving on /run/user/1000/s.sock")
         );
 
@@ -1242,7 +1249,7 @@ mod tests {
             ["event", "reason", "shell-code", "signal", "text"]
         );
         assert_eq!(
-            ended.text(),
+            ended.text().map(Line::as_str),
             Some("fcage: the sandbox ended (terminated by signal 9), and the session with it")
         );
     }
@@ -1267,14 +1274,16 @@ mod tests {
     #[test]
     fn a_failure_writes_its_line_as_text() {
         let event = Event::failed(Fault::plain("fcage", "it broke".into()), 125);
-        assert_eq!(event.text(), Some("fcage: it broke"));
+        assert_eq!(event.text().map(Line::as_str), Some("fcage: it broke"));
     }
 
     #[test]
     fn only_a_port_the_kernel_chose_is_said() {
         let address: SocketAddr = "127.0.0.1:41234".parse().expect("an address");
         assert_eq!(
-            Event::published(8080, address, true).text(),
+            Event::published(8080, address, true)
+                .text()
+                .map(Line::as_str),
             Some("fcage: publishing the sandbox's port 8080 on 127.0.0.1:41234")
         );
         assert_eq!(Event::published(8080, address, false).text(), None);
@@ -1288,7 +1297,7 @@ mod tests {
             (
                 value["source"].as_str().expect("a source").to_string(),
                 value["count"].as_u64().expect("a count"),
-                event.text().expect("a line").to_string(),
+                event.text().expect("a line").as_str().to_string(),
             )
         };
         assert_eq!(

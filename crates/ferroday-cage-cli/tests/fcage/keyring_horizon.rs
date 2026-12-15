@@ -78,3 +78,43 @@ fn a_named_debian_keyring_is_read_and_refused_where_it_is_none() {
         "{stderr}"
     );
 }
+
+/// A keyring of one throwaway certificate, as hexadecimal. Its user id holds an
+/// escape sequence that sets a terminal's clipboard, a line break followed by a
+/// summary line of its own, and a tab: `A keyring ESC ]52;c;aGk= BEL LF 9
+/// certificates, 9 can sign TAB forged`.
+const HOSTILE: &str = "\
+    c626046b204b0a1bbc8dc10b1f16ebdb6adf3c401bcbe6e8ad89ff2a78111c136277d4152860\
+    e6a7cd3841206b657972696e67201b5d35323b633b61476b3d070a3920636572746966696361\
+    7465732c20392063616e207369676e09666f72676564c28204131b08002e05026b204b0a1621\
+    04da25917199eea34aa5e562d5d03eb774ed80c449021b03021e01010b011501160127021901\
+    000a0910d03eb774ed80c44973554c23c3ad22fbd70af087f2fad5c9f55488a4721c74817c43\
+    0768334cf49b7a96ae553ef56774973edb3e5efd997671c4a2d9b671a15392f9fdf5a8a68908\
+    7c06";
+
+/// A certificate's user id is its maker's, and this listing is how a keyring one
+/// was handed is looked at: it is printed with its control characters escaped,
+/// on its certificate's own line.
+#[test]
+fn a_user_id_neither_drives_the_terminal_nor_forges_a_line() {
+    let scratch = common::scratch_dir("fcage-debian-keyring-hostile");
+    let named = scratch.join("hostile.gpg");
+    let bytes: Vec<u8> = (0..HOSTILE.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&HOSTILE[at..at + 2], 16).expect("hexadecimal"))
+        .collect();
+    std::fs::write(&named, bytes).expect("the keyring is writable");
+    let output = fcage(&[
+        "--debian-keyring-horizon",
+        "--debian-keyring",
+        named.to_str().expect("a UTF-8 scratch path"),
+    ]);
+    assert_eq!(listed(&output), 1);
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        text.contains(
+            "\tA keyring \\u{1b}]52;c;aGk=\\u{7}\\n9 certificates, 9 can sign\\tforged\n"
+        ),
+        "{text:?}"
+    );
+}

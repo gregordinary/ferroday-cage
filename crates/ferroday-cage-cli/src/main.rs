@@ -52,6 +52,7 @@ mod exit;
 mod forward;
 mod input;
 mod launch;
+mod line;
 mod listing;
 mod modes;
 mod netstack;

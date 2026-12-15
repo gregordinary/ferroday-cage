@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use crate::args::{Invocation, Options};
 use crate::exit::fail;
+use crate::line::escaped;
 use crate::output;
 
 /// Prints what each Gentoo release certificate the vendored keyring trusts can
@@ -92,7 +93,9 @@ fn print_horizon(horizon: &[ferroday_cage::provision::gentoo::CertificateHorizon
                     // is not one.
                     _ => "unknown".to_string(),
                 },
-                held.user_id.as_deref().unwrap_or(""),
+                // A certificate's own words, and the mode reads a keyring the
+                // caller was handed.
+                escaped(held.user_id.as_deref().unwrap_or("")),
             )?;
         }
         // The spread, and deliberately not a single date to act on. Every

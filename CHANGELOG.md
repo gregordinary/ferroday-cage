@@ -563,6 +563,13 @@ consumer upgrading can skip it.
   and in each directory a `core.hooksPath` names, each where it lies in the
   target. `Protected::defaults` adds git's user configuration at the top,
   `.gitconfig` and `.config/git`.
+- `fcage` escapes every control character in what it says of its own, on
+  standard error and in an event's `text`, and indents every line of a message
+  after its first. A profile's key holding a line break, as a TOML or JSON
+  escape spells one, was quoted as it was in the refusal of the profile, so a
+  `--restricted-profile` could write lines that read as `fcage`'s. A
+  certificate's user id is escaped in `--debian-keyring-horizon` and
+  `--gentoo-keyring-horizon` as well (`ferroday-cage-cli`).
 
 ### Added
 
@@ -1942,6 +1949,9 @@ consumer upgrading can skip it.
   reference time of the change set it copies on the new upper's top, in the
   overlay's own `user.overlay.` namespace, which a sandbox the copy is mounted
   for cannot write, and `ChangeSet::read` takes it from there.
+- A line `fcage` writes of its own on standard error is one write with its
+  newline, so what the command writes to the same standard error no longer
+  lands between the two (`ferroday-cage-cli`).
 
 ### Internal
 

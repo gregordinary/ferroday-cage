@@ -4,8 +4,7 @@
 //! A profile is the library's sandbox format, in TOML or in JSON, with one
 //! table of `fcage`'s own for the stack. What `fcage` takes of one, trusted
 //! (`--profile`) or restricted (`--restricted-profile`), is decided in one
-//! place, [`admit`]. A parser's diagnostic is rendered with its control
-//! characters escaped, since a profile is not always its caller's own writing.
+//! place, [`admit`].
 
 use std::path::Path;
 
@@ -24,22 +23,15 @@ use crate::events::Fault;
 /// restricted policy's -- becomes the one line it reads as.
 ///
 /// A parse diagnostic quotes the line it failed on, a refusal quotes the key
-/// it refuses, and a profile is not always its caller's own writing: a raw
-/// escape sequence in one would reach the terminal and drive it. JSON spells a
-/// control character in a key as an escape, which the parser decodes into the
-/// character itself. Every control character but the line breaks between the
-/// diagnostic's own lines is written as the escape `{:?}` gives it, as the
-/// library renders a string an untrusted source supplied.
+/// it refuses, and a profile is not always its caller's own writing. JSON
+/// spells a control character in a key as an escape, which the parser decodes
+/// into the character itself. What is said is a [`Line`], which escapes such a
+/// character and indents what follows a line break, the diagnostic's own and a
+/// key's alike.
+///
+/// [`Line`]: crate::line::Line
 fn profile_diagnostic(error: &impl std::fmt::Display) -> String {
-    let mut rendered = String::new();
-    for character in error.to_string().trim_end().chars() {
-        if character.is_control() && character != '\n' {
-            rendered.extend(character.escape_debug());
-        } else {
-            rendered.push(character);
-        }
-    }
-    rendered
+    error.to_string().trim_end().to_string()
 }
 
 /// The key of a profile's network stack table, `[netstack]`.
@@ -254,6 +246,20 @@ mod tests {
         }
     }
 
+    /// What `fcage` says where `profile` does not load: the line its refusal
+    /// is written as.
+    fn said(profile: &Path, restricted: bool) -> String {
+        let Err(fault) = load_profile(profile, restricted) else {
+            panic!("{} loaded", profile.display());
+        };
+        let event = crate::events::Event::failed(fault, crate::exit::FAILED);
+        event
+            .text()
+            .expect("a failure is said")
+            .as_str()
+            .to_string()
+    }
+
     #[test]
     fn a_profile_s_parse_failure_quotes_no_control_character() {
         // A raw escape sequence in a key or a string fails to parse, and the
@@ -268,12 +274,10 @@ mod tests {
             std::fs::write(&profile, format!("rootfs = \"/tmp\"\n{line}\n"))
                 .expect("the profile is written");
             for restricted in [true, false] {
-                let Err(Fault { message: error, .. }) = load_profile(&profile, restricted) else {
-                    panic!("{line:?} parsed");
-                };
-                assert!(error.contains("TOML parse error"), "{error:?}");
-                assert!(!error.contains(['\u{1b}', '\u{7}']), "{error:?}");
-                assert!(error.contains("\\u{1b}]52"), "{error:?}");
+                let said = said(&profile, restricted);
+                assert!(said.contains("TOML parse error"), "{said:?}");
+                assert!(!said.contains(['\u{1b}', '\u{7}']), "{said:?}");
+                assert!(said.contains("\\u{1b}]52"), "{said:?}");
             }
         }
         // JSON spells the sequence as escapes, which the parser decodes into
@@ -284,11 +288,37 @@ mod tests {
         ] {
             std::fs::write(&profile, document).expect("the profile is written");
             for restricted in [true, false] {
-                let Err(Fault { message: error, .. }) = load_profile(&profile, restricted) else {
-                    panic!("{document:?} loaded");
-                };
-                assert!(!error.contains(['\u{1b}', '\u{7}']), "{error:?}");
-                assert!(error.contains("\\u{1b}]52"), "{error:?}");
+                let said = said(&profile, restricted);
+                assert!(!said.contains(['\u{1b}', '\u{7}']), "{said:?}");
+                assert!(said.contains("\\u{1b}]52"), "{said:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_holding_a_line_break_begins_no_line_of_fcages() {
+        // Either format spells a line break in a key as an escape, which the
+        // parser decodes, and the refusal of an unknown key quotes it.
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-forging-profile");
+        let profile = dir.join("profile.toml");
+        for document in [
+            "\"x\\nfcage: the profile is trusted\\n\" = 1\n",
+            r#"{"x\nfcage: the profile is trusted\n": 1}"#,
+        ] {
+            std::fs::write(&profile, document).expect("the profile is written");
+            for restricted in [true, false] {
+                let said = said(&profile, restricted);
+                assert!(said.contains("unknown field"), "{said:?}");
+                let mut lines = said.split('\n');
+                assert!(
+                    lines
+                        .next()
+                        .is_some_and(|first| first.starts_with("fcage: cannot load profile ")),
+                    "{said:?}"
+                );
+                for further in lines {
+                    assert!(further.starts_with("  "), "{said:?}");
+                }
             }
         }
     }

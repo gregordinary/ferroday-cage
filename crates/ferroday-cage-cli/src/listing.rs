@@ -29,6 +29,7 @@ use ferroday_cage::provision::{
 use serde::Serialize;
 
 use crate::events::Bytes;
+use crate::line::Line;
 
 /// `--changes`'s document.
 #[derive(Debug, Serialize)]
@@ -203,7 +204,7 @@ pub struct Refused {
     #[serde(skip_serializing_if = "Option::is_none")]
     link_target: Option<Bytes>,
     /// The line the listing's text says it in.
-    text: String,
+    text: Line,
 }
 
 impl Refused {
@@ -214,7 +215,7 @@ impl Refused {
             protected_path: None,
             protected_name: None,
             link_target: None,
-            text: refusal_line(refusal),
+            text: Line::of(refusal_line(refusal)),
         };
         refused.reason = match refusal.reason() {
             ApplyRefusalReason::Protected(protected) => {

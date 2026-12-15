@@ -43,6 +43,10 @@ These rules hold for every stream, a launch's, a session's server's and `fcage
 - An event that has a line for a person carries it as `text`, the line
   standard error carries where a run has no stream. A reader that does not
   model a kind still has its words.
+- A `text` holds no control character but a line break. Any other that `fcage`
+  quotes, from a profile's key or a package's name, is written as an escape.
+  Each line of a `text` after its first is indented, so a line that begins with
+  `fcage: ` is one `fcage` began.
 - A launch's last event is `exited` or `failed`, and its `shell-code` is the
   exit status of `fcage`.
 
