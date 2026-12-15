@@ -468,6 +468,40 @@ pub(crate) fn ensure_rlimits_hold(
     }
 }
 
+/// The most descriptors a command stage holds when it installs a seccomp filter
+/// whose refusals are reported, each from its [`Context`]: the three standard
+/// streams, and the channels, pipes and files the launch runs over. The install
+/// takes the lowest number free, which is no higher.
+///
+/// [`Context`]: crate::mechanism
+#[cfg(feature = "hardening")]
+const STAGE_DESCRIPTORS: u64 = 24;
+
+/// Refuses a limit on open files that leaves no room for the listener of a
+/// seccomp policy whose refusals are reported. `held` is how many descriptors
+/// the command stage keeps for the sandbox's mounts: one for each file a bind
+/// covers where the stage sets the sandbox up itself, without a PID namespace.
+///
+/// Every other descriptor a launch opens for itself comes before the limit. The
+/// listener comes with the filter, under which the stage cannot count on the
+/// call that sets one.
+#[cfg(feature = "hardening")]
+pub(crate) fn ensure_listener_fits(
+    rlimits: &BTreeMap<Resource, (Limit, Limit)>,
+    held: usize,
+) -> Result<(), ConfigError> {
+    let needed = STAGE_DESCRIPTORS.saturating_add(u64::try_from(held).unwrap_or(u64::MAX));
+    match rlimits.get(&Resource::OpenFiles) {
+        Some((soft, _)) if soft.amount().is_some_and(|soft| soft < needed) => {
+            Err(ConfigError::SeccompReportsDescriptorLimit {
+                limit: *soft,
+                needed,
+            })
+        }
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

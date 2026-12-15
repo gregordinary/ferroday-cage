@@ -2174,6 +2174,13 @@ consumer upgrading can skip it.
   without the nameservers it named. The file is placed before the path is made
   read-only, and is read-only with it. `CageBuilder::get_resolv_conf` answers
   `true` for such a sandbox.
+- A small limit on open files no longer fails the launch. The command's limits
+  were set before the launch opened its nested namespace's map files and a
+  Landlock grant's paths, so `--rlimit open-files=3:3` failed while denying
+  `setgroups`, with `EMFILE`. The limit on open files is set last, once the
+  launch opens nothing more. A policy whose refusals are reported makes its
+  listener after that, so a limit with no room for it is refused at build with
+  `ConfigError::SeccompReportsDescriptorLimit`.
 
 ### Internal
 

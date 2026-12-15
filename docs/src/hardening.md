@@ -602,8 +602,14 @@ let status = Cage::builder()
 Each call names a [`Resource`] and its soft and hard values in that resource's
 own unit; `Limit::UNLIMITED` is the kernel's `RLIM_INFINITY`, and a soft limit
 above its hard limit is rejected at build time. Repeating a resource replaces
-the earlier setting. The limits are applied to the command process before the
-hardening layer, so a seccomp filter cannot deny the call that sets them.
+the earlier setting. The limits are applied to the command process before a
+seccomp policy is installed, so its filter cannot deny the call that sets them.
+
+The limit on open files is applied after the rest, once the launch has opened its
+own descriptors. A policy whose [refusals are
+reported](#reporting-the-filters-refusals) makes one more as it is installed, the
+reports' listener. `build` refuses an open-files limit that leaves no room for
+it.
 
 The resources, with the kernel limit each sets and the unit it counts in. The
 name in the first column is what a profile's `[rlimit]` table and the

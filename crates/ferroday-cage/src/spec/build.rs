@@ -104,6 +104,16 @@ impl CageBuilder {
         let nested = build_nested_plan(&identity, present_as, &lowering.ops, self.pid_namespace)?;
         #[cfg(feature = "hardening")]
         let hardening = self.settle_hardening(present_as)?;
+        #[cfg(feature = "hardening")]
+        if hardening.reported.is_some() {
+            let targets = lowering.ops.iter().filter(|op| op.create_file.is_some());
+            let held = if self.pid_namespace {
+                0
+            } else {
+                targets.count()
+            };
+            crate::command::ensure_listener_fits(&self.rlimits, held)?;
+        }
 
         // What the build creates on the host, once everything else has been
         // accepted, and kept only once nothing is left to refuse.

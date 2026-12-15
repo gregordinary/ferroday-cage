@@ -21,6 +21,7 @@ use super::signals::withhold_image;
 use super::userns::enter_nested_namespace;
 use super::{Context, Failure, detail, fail};
 use crate::error::SetupStep;
+use crate::limits::Resource;
 use crate::mechanism::protocol::report_held;
 use crate::mechanism::{StdioPlan, seccomp};
 
@@ -103,8 +104,10 @@ pub(super) fn exec_command(
     // anywhere up to its hard limit, and a hard limit may only come down:
     // raising one needs CAP_SYS_RESOURCE in the initial user namespace, which
     // no sandbox holds. Each limit is inherited across `execve` and by every
-    // process the command starts.
-    apply_rlimits(context).unwrap_or_else(|failure| fail(context, failure));
+    // process the command starts. The limit on open files waits: it holds the
+    // descriptors the steps below open as it holds the command's.
+    apply_rlimits(context, |resource| resource != Resource::OpenFiles)
+        .unwrap_or_else(|failure| fail(context, failure));
 
     // The nested user namespace, entered before anything below it and after
     // everything above it. Entering one has the kernel copy the mount tree and
@@ -180,6 +183,14 @@ pub(super) fn exec_command(
 
     switch_identity(context).unwrap_or_else(|failure| fail(context, failure));
 
+    // The limit on open files, once this process opens nothing more: the nested
+    // namespace's map files and Landlock's grants are behind it. The one
+    // descriptor still to come is a reporting filter's listener, which the build
+    // holds the limit to have room for, since the filter could refuse the call
+    // after it.
+    apply_rlimits(context, |resource| resource == Resource::OpenFiles)
+        .unwrap_or_else(|failure| fail(context, failure));
+
     #[cfg(feature = "hardening")]
     crate::mechanism::postfork::harden::apply_post_switch(
         &context.plan.hardening,
@@ -242,14 +253,18 @@ fn exec_search(context: &Context<'_>) -> Errno {
     if denied { Errno::ACCESS } else { last }
 }
 
-/// Applies the plan's frozen resource limits to this process, in order.
+/// Applies the plan's frozen resource limits `takes` admits to this process, in
+/// order.
 ///
 /// `prlimit64` against pid 0 is one raw syscall over values marshaled at build
 /// time, so this respects the no-allocation discipline of the post-fork
 /// stages. A failure names the 1-based index of the limit that failed, which
 /// the caller resolves to the limit's label.
-fn apply_rlimits(context: &Context<'_>) -> Result<(), Failure> {
+fn apply_rlimits(context: &Context<'_>, takes: impl Fn(Resource) -> bool) -> Result<(), Failure> {
     for (index, entry) in context.plan.rlimits.iter().enumerate() {
+        if !takes(entry.resource) {
+            continue;
+        }
         process::setrlimit(entry.kernel, entry.limit)
             .map_err(|errno| (SetupStep::SetRlimit, errno, detail(index)))?;
     }

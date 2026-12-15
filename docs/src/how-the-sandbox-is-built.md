@@ -171,20 +171,19 @@ model](process-model.md) describes.
     The command wires its standard
     streams per the configuration, applies the configured [resource
     limits](hardening.md#resource-limits), and enters a nested user namespace
-    (below). With that map written, it makes itself not dumpable and unblocks
-    its signals, as step 1 says. It then installs the [network
-    filter](#the-network-filter) where the sandbox has its own network
-    namespace or a Landlock network grant applies, applies any hardening, and
-    calls
-    `execve`, resolved inside the new root. The hardening layer applies in two halves around the switch to the
-    configured [run-as
-    identity](identity-maps.md#running-as-a-non-root-identity), when one is
-    set: securebits, no-new-privileges, and Landlock before it, the
-    capability drop and the seccomp filter after. The command receives the
-    composed environment: the deterministic base (`PATH`, and `HOME` where
-    the command runs as root inside) plus the caller's variables, nothing
-    from the host. The init remains as the
-    namespace's supervisor.
+    (below). The limit on open files waits until the launch has opened its own.
+    With that map written, it makes itself not dumpable and unblocks its
+    signals, as step 1 says. It then installs the [network
+    filter](#the-network-filter) where the sandbox has its own network namespace
+    or a Landlock network grant applies, applies any hardening, and calls
+    `execve`, resolved inside the new root. The hardening layer applies in two
+    halves around the switch to the configured [run-as
+    identity](identity-maps.md#running-as-a-non-root-identity), when one is set:
+    securebits, no-new-privileges, and Landlock before it, the capability drop
+    and the seccomp filter after. The command receives the composed environment:
+    the deterministic base (`PATH`, and `HOME` where the command runs as root
+    inside) plus the caller's variables, nothing from the host. The init remains
+    as the namespace's supervisor.
 
 ## Where a mount target leads
 

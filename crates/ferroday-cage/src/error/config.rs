@@ -842,6 +842,22 @@ rendered as text.
         /// The path in this process's entry that it resolves to.
         resolved: PathBuf,
     },
+    /// A seccomp policy's refusals were to be reported under a limit on open
+    /// files that leaves no room for the reports' listener.
+    ///
+    /// The command stage sets the limit on open files once it has opened
+    /// everything else a launch needs. The listener is the exception: installing
+    /// the policy's filter makes it, and the filter can refuse the call that
+    /// would set the limit after. The soft limit therefore has to hold the
+    /// descriptors the stage has at that point and the listener. Without
+    /// reports a launch sets any limit.
+    #[non_exhaustive]
+    SeccompReportsDescriptorLimit {
+        /// The soft limit configured.
+        limit: crate::Limit,
+        /// The least soft limit the launch builds with.
+        needed: u64,
+    },
 }
 
 /// Names the overlay mounted at `target` in the sandbox, or an overlay root.
@@ -1242,6 +1258,12 @@ impl fmt::Display for ConfigError {
             ConfigError::CgroupLimitInvalid { reason } => {
                 write!(f, "the cgroup settings cannot be carried out: {reason}")
             }
+            ConfigError::SeccompReportsDescriptorLimit { limit, needed } => write!(
+                f,
+                "the open-files soft limit {limit} leaves no room for the listener a seccomp \
+                 policy's reports arrive on, which the launch opens under it; raise it to \
+                 {needed} or more, or leave the reports off",
+            ),
             ConfigError::CgroupHierarchyInView { view, mount } => {
                 f.write_str("the sandbox's command could leave its cgroup: ")?;
                 match mount {

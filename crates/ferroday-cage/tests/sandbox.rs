@@ -52,6 +52,41 @@ fn exit_codes_round_trip() {
 }
 
 #[test]
+fn a_limit_on_open_files_holds_the_command_and_not_its_launch() {
+    // Three descriptors are the standard streams, and the launch opens more
+    // than that after it forks the command: the nested namespace's map files,
+    // and a Landlock grant's.
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let limited = || {
+        Cage::builder()
+            .rootfs(rootfs)
+            .rlimit(ferroday_cage::Resource::OpenFiles, 3, 3)
+            .command("/bin/sh")
+            .args([
+                "-c",
+                "ulimit -n; ulimit -Hn; true < /etc/passwd || echo none left",
+            ])
+    };
+    let launches = [
+        limited(),
+        limited().pid_namespace(false),
+        #[cfg(feature = "hardening")]
+        limited().landlock_fs(
+            ferroday_cage::FsAccess::READ | ferroday_cage::FsAccess::EXECUTE,
+            "/",
+        ),
+    ];
+    for builder in launches {
+        let cage = builder.build().expect("a valid sandbox configuration");
+        let output = cage.output().expect("the sandbox launches");
+        let printed = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(printed, "3\n3\nnone left\n", "{output:?}");
+    }
+}
+
+#[test]
 fn fatal_signals_round_trip() {
     let Some(rootfs) = common::fixture_rootfs() else {
         return;

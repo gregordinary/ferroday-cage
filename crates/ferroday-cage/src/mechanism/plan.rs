@@ -276,8 +276,8 @@ pub(crate) struct RlimitPlan {
     /// Carried beside the kernel's own, rather than recovered from it, so that
     /// [`ResolvedInputs`](crate::ResolvedInputs) reports the resource a
     /// provenance record is asked about instead of searching for one that
-    /// translates to the same kernel number. It joins `op_labels`, `exec_label`
-    /// and `rlimit_labels` as caller-side data the sandbox stages never read.
+    /// translates to the same kernel number. The command stage reads it too, to
+    /// tell the limit on open files, which it sets after the others.
     pub(crate) resource: crate::Resource,
     /// The kernel resource the limit is applied against.
     pub(crate) kernel: rustix::process::Resource,

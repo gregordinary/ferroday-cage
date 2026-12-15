@@ -2111,6 +2111,9 @@ pub ferroday_cage::ConfigError::SeccompInvalid::reason: alloc::string::String
 #[non_exhaustive] pub ferroday_cage::ConfigError::SeccompProgramTooLong
 pub ferroday_cage::ConfigError::SeccompProgramTooLong::len: usize
 pub ferroday_cage::ConfigError::SeccompProgramTooLong::max: usize
+#[non_exhaustive] pub ferroday_cage::ConfigError::SeccompReportsDescriptorLimit
+pub ferroday_cage::ConfigError::SeccompReportsDescriptorLimit::limit: ferroday_cage::limits::Limit
+pub ferroday_cage::ConfigError::SeccompReportsDescriptorLimit::needed: u64
 pub ferroday_cage::ConfigError::SeccompReportsUndelivered
 pub ferroday_cage::ConfigError::SeccompReportsUnfiltered
 pub ferroday_cage::ConfigError::SeccompReportsUnrewritable

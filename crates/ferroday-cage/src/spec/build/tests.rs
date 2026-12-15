@@ -3859,6 +3859,34 @@ fn a_configuration_with_several_faults_reports_the_one_build_checks_first() {
     }
 }
 
+#[cfg(feature = "hardening")]
+#[test]
+fn a_descriptor_limit_with_no_room_for_the_reports_listener_is_refused() {
+    use crate::hardening::{SeccompPolicy, SeccompRules};
+    let limited = |soft: u64| sh_in("/tmp").rlimit(Resource::OpenFiles, soft, 4096);
+    let reported = |builder: CageBuilder| {
+        builder
+            .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+            .seccomp_reports(true)
+    };
+    let needed = |builder: CageBuilder| match builder.build() {
+        Err(Error::Config(ConfigError::SeccompReportsDescriptorLimit { needed, .. })) => needed,
+        other => panic!("the limit is refused: {other:?}"),
+    };
+    let least = needed(reported(limited(3)));
+    reported(limited(least)).build().expect("room for it");
+    assert_eq!(needed(reported(limited(least - 1))), least);
+    // Without a PID namespace the command stage keeps a descriptor for each file
+    // the sandbox's mounts cover, the managed devices among them.
+    let shared = || reported(limited(3)).pid_namespace(false);
+    let files = needed(shared()) - least;
+    assert!(files >= 6, "{files}");
+    let bound = shared().bind_ro("/etc/hosts", "/etc/hosts");
+    assert_eq!(needed(bound), least + files + 1);
+    // A launch that reports nothing sets any limit.
+    limited(0).build().expect("nothing is opened under it");
+}
+
 /// A cgroup v2 hierarchy mounted at `/sys/fs/cgroup` and bound again at
 /// `/run/cg`, with the filesystem options `options`, beside a root and a
 /// procfs.

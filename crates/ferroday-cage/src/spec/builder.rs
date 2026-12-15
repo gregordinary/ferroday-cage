@@ -824,11 +824,16 @@ impl CageBuilder {
     /// for what each [`Resource`] governs and the two whose kernel semantics
     /// need care inside a sandbox.
     ///
-    /// The limit is applied to the command process before the hardening layer,
-    /// so the command and every process it starts inherit it. Repeating a
-    /// resource replaces the earlier setting; the limits are then applied in a
-    /// fixed order that does not depend on the order they were configured.
-    /// `soft` must not exceed `hard`, which [`build`](Self::build) checks.
+    /// The limit is applied to the command process before a seccomp policy is
+    /// installed, so the command and every process it starts inherit it. The one
+    /// on open files is applied last, once the launch has opened its own. Where
+    /// a policy's refusals are reported, the launch opens one more descriptor
+    /// after it, and `build` refuses a limit with no room for that one, with
+    /// [`ConfigError::SeccompReportsDescriptorLimit`](crate::ConfigError::SeccompReportsDescriptorLimit).
+    /// Repeating a resource replaces the earlier setting; the limits are then
+    /// applied in a fixed order that does not depend on the order they were
+    /// configured. `soft` must not exceed `hard`, which [`build`](Self::build)
+    /// checks.
     ///
     /// ```no_run
     /// use ferroday_cage::{Cage, Limit, Resource};

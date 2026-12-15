@@ -981,6 +981,9 @@ impl RestrictionBuilder {
             |path| std::fs::canonicalize(path),
             std::fs::canonicalize("/proc/self").ok().as_deref(),
         )?;
+        if hardening.reported.is_some() {
+            command::ensure_listener_fits(&self.rlimits, 0)?;
+        }
         if self.cgroup.parent.is_some() || !self.cgroup.limits().is_empty() {
             let mounts = crate::host::mount_table().map(|table| {
                 crate::host::cgroup2_mounts(&table)
