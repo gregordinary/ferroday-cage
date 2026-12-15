@@ -164,16 +164,31 @@ pub(super) fn alpine_provisioner(
     use ferroday_cage::provision::alpine::{Alpine, Plan, Repository};
 
     let usage = |message: String| usage_error(format_args!("{message}"));
-    // The architecture the key sets are chosen by: the one named, or the host's,
-    // which is what the builder would default to.
+    let plan = match &options.alpine_plan {
+        Some(path) => Some(plan_from(path, Plan::parse_document)?),
+        None => None,
+    };
+    let pin = match &options.alpine_pin {
+        Some(path) => Some(plan_from(path, Plan::parse_document)?),
+        None => None,
+    };
+    // The architecture the key sets are chosen by, which is the one the builder
+    // settles on: the one named, or the one a plan or a pin states, or the
+    // host's. The builder is told only of one that was named, so it settles the
+    // rest, and refuses a plan for another than the one named.
     let architecture = options
         .alpine_arch
         .clone()
+        .or_else(|| {
+            let stated = plan.as_ref().or(pin.as_ref());
+            stated.map(|plan| plan.architecture.clone())
+        })
         .unwrap_or_else(ferroday_cage::provision::alpine::host_architecture);
 
-    let mut builder = Alpine::builder(release)
-        .architecture(&architecture)
-        .extract_only(options.alpine_extract_only);
+    let mut builder = Alpine::builder(release).extract_only(options.alpine_extract_only);
+    if let Some(named) = &options.alpine_arch {
+        builder = builder.architecture(named);
+    }
     if let Some(mirror) = &options.alpine_mirror {
         builder = builder.mirror(mirror);
     }
@@ -189,11 +204,11 @@ pub(super) fn alpine_provisioner(
     if !options.alpine_exclude.is_empty() {
         builder = builder.exclude(options.alpine_exclude.clone());
     }
-    if let Some(path) = &options.alpine_plan {
-        builder = builder.plan(plan_from(path, Plan::parse_document)?);
+    if let Some(plan) = plan {
+        builder = builder.plan(plan);
     }
-    if let Some(path) = &options.alpine_pin {
-        builder = builder.pin(plan_from(path, Plan::parse_document)?);
+    if let Some(pin) = pin {
+        builder = builder.pin(pin);
     }
     if let Some(cache) = &options.alpine_cache {
         builder = builder.cache_dir(cache);
@@ -311,4 +326,58 @@ pub(crate) fn gentoo_archive(
 /// A count of days as a duration.
 fn days(count: u64) -> std::time::Duration {
     std::time::Duration::from_secs(count.saturating_mul(24 * 60 * 60))
+}
+
+#[cfg(test)]
+mod tests {
+    use ferroday_cage::provision::alpine::host_architecture;
+
+    use super::*;
+    use crate::args::fixture::run_options;
+
+    /// Alpine's name for an architecture this host is not.
+    fn foreign() -> &'static str {
+        match host_architecture().as_str() {
+            "aarch64" => "x86_64",
+            _ => "aarch64",
+        }
+    }
+
+    #[test]
+    fn an_alpine_plan_for_another_architecture_needs_no_flag_to_repeat_it() {
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-alpine-foreign-plan");
+        let document = dir.join("plan");
+        std::fs::write(
+            &document,
+            format!(
+                "Format: ferroday-cage-alpine-plan 2\nKind: whole-root\nRelease: v3.23\n\
+                 Architecture: {}\n",
+                foreign()
+            ),
+        )
+        .expect("the plan is written");
+        let document = document.to_str().expect("a UTF-8 scratch path");
+        let built = |further: &[&str]| {
+            let mut args = vec!["--rootfs", "/roots/alpine", "--provision-alpine", "v3.23"];
+            args.extend(further);
+            alpine_provisioner("v3.23", &run_options(&args)).is_ok()
+        };
+        for flag in ["--alpine-plan", "--alpine-pin"] {
+            assert!(built(&[flag, document]), "{flag}");
+            // The key sets are chosen for the plan's architecture too, and one
+            // named beside it is held to it.
+            assert!(
+                built(&[flag, document, "--alpine-keys", "alpine"]),
+                "{flag} with a key set"
+            );
+            assert!(
+                built(&[flag, document, "--alpine-arch", foreign()]),
+                "{flag} with its own architecture"
+            );
+            assert!(
+                !built(&[flag, document, "--alpine-arch", &host_architecture()]),
+                "{flag} with another architecture"
+            );
+        }
+    }
 }

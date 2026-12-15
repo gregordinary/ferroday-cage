@@ -1952,6 +1952,10 @@ consumer upgrading can skip it.
 - A line `fcage` writes of its own on standard error is one write with its
   newline, so what the command writes to the same standard error no longer
   lands between the two (`ferroday-cage-cli`).
+- `fcage --alpine-plan` and `--alpine-pin` take a document resolved for
+  another architecture without `--alpine-arch` repeating it, as the
+  `--debian-*` pair do. `fcage` named the host's architecture to the builder,
+  which refused the document (`ferroday-cage-cli`).
 
 ### Internal
 

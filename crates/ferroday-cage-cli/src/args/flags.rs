@@ -366,7 +366,7 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "ARCH",
         help: &[
             "Target architecture for --provision-debian (default:",
-            "the host architecture)",
+            "the one a plan or a pin states, or the host's)",
         ],
         take: Take::One(|options, flag, value| {
             options.debian_arch = Some(into_string(flag, value)?);
@@ -656,7 +656,7 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "ARCH",
         help: &[
             "Target architecture for --provision-alpine (default:",
-            "the host architecture)",
+            "the one a plan or a pin states, or the host's)",
         ],
         take: Take::One(|options, flag, value| {
             options.alpine_arch = Some(into_string(flag, value)?);
