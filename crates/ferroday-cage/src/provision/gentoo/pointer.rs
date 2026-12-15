@@ -162,7 +162,9 @@ fn entry_at(path: &str, size: u64) -> Option<Entry> {
         .strip_suffix(TARBALL_SUFFIX)?
         .strip_suffix(build_id)?
         .strip_suffix('-')?;
-    if variant.is_empty() {
+    // One segment, as the file name it is part of is: a `/` in it would put the
+    // tarball in a directory beneath the build's.
+    if variant.is_empty() || variant.contains('/') {
         return None;
     }
     Some(Entry {
@@ -246,6 +248,7 @@ mod tests {
              /etc/stage3-evil-x.tar.xz 1\n\
              20260810T204554Z/../stage3-evil-20260810T204554Z.tar.xz 1\n\
              20260810T204554Z/sub/stage3-evil-20260810T204554Z.tar.xz 1\n\
+             20260810T204554Z/stage3-evil/sub-20260810T204554Z.tar.xz 1\n\
              20260810T204554Z/stage3-evil-20260899T999999Z.tar.xz 1\n\
              20260810T204554Z/stage3-20260810T204554Z.tar.xz 1\n\
              20260810T204554Z/evil-20260810T204554Z.tar.xz 1\n\
