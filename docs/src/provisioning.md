@@ -222,6 +222,11 @@ therefore removed like any other. Neither crosses a mount. A mount point in the
 tree, or at the path itself, is refused as busy, and nothing it shows is
 removed.
 
+A command can create a btrfs subvolume where its root filesystem is on btrfs.
+The walk removes one that holds files and empty directories. It fails with
+`EXDEV` on one that nests deeper, since no directory can be renamed out of a
+subvolume. `btrfs subvolume delete` removes such a subvolume first.
+
 `remove` escalates through the bundled delegate chain, which covers a tree
 written under the subordinate map or a bundled-delegate range map. Some trees
 need more. Where a site-specific delegate established the ownership, the tree is

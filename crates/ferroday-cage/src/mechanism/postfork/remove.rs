@@ -93,6 +93,10 @@ pub(in crate::mechanism) fn removal_child(
 /// `EBUSY`, and nothing the mount shows is removed. What is in the tree beside
 /// one may be gone by then.
 ///
+/// A btrfs subvolume in the tree is no mount, and is removed as a directory is
+/// where nothing in it has to be renamed up: the kernel answers a rename out of
+/// a subvolume with `EXDEV`, and that is the walk's failure.
+///
 /// A symbolic link is never followed: one at `leaf` is removed as a link, and
 /// one inside the tree is unlinked like any other entry. An entry that is
 /// already gone — `leaf` itself, or a name another process removed while a
