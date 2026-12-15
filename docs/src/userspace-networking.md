@@ -246,6 +246,18 @@ A server that refuses an upload commonly answers and closes with the rest of the
 upload unread, which resets the connection. The guest reads the answer and then
 the reset, as a client on the host does.
 
+The buffers behind those flows bound what an attachment holds in memory:
+
+- A TCP flow has 64 KiB each way, so 256 of them hold 32 MiB.
+- Each UDP destination port in use has room for eight datagrams of the MTU each
+  way, 24 KB at the default MTU. Where 256 flows go to as many ports, they hold
+  about 6 MiB. The room grows with the [MTU](#one-datagram-one-packet). At the
+  largest, 65,521 bytes, a port has 1 MiB and 256 of them 256 MiB.
+- The names the stack resolved take a few hundred kilobytes at
+  [their bound](#names), and more only where they are long. At worst, where a
+  deny rule with ports matches the longest aliases each name can have, they take
+  65 MiB.
+
 Those caps are per attachment, not per process. The pump and every host socket
 run in the caller's own process. Several attachments in one process therefore
 share one descriptor table and one heap, which the per-guest caps do not

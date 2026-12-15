@@ -179,7 +179,9 @@ pub(super) struct UdpTables {
     /// sized to [`PACKET_SLOTS`] datagrams of one MTU. Fragmentation is not
     /// compiled in, so a datagram never exceeds the MTU; sizing to it rather
     /// than to the `u16` datagram ceiling keeps a 1500-byte MTU's port near
-    /// 24 KB instead of the 128 KB a fixed 64 KB ring per direction cost.
+    /// 24 KB instead of the 128 KB a fixed 64 KB ring per direction cost. At the
+    /// largest MTU a port's rings are 1 MiB, which the guide's resource model
+    /// states.
     payload_bytes: usize,
     /// The scratch buffer both directions copy a datagram through, allocated
     /// once and reused. Each direction runs up to `SERVICE_ROUNDS` times per

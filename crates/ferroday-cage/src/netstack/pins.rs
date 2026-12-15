@@ -30,7 +30,10 @@ use super::dns::MAX_ALIASES;
 ///
 /// A pin costs its address and a share of its name's text. A full table of
 /// ordinary names holds a few hundred kilobytes, and one of names as long as a
-/// question can hold a few megabytes. The bound is far above the names one
+/// question can hold, each a kilobyte of text where every byte is escaped, a few
+/// megabytes. A pin also keeps up to [`MAX_ALIASES`] aliases, where a deny rule
+/// with ports matches them, and a full table of pins that each keep that many of
+/// the longest holds about 65 MiB. The bound is far above the names one
 /// sandbox resolves in practice, and a guest that resolves more evicts its own
 /// oldest pins and nothing else.
 pub(super) const MAX_PINS: usize = 4096;
