@@ -218,6 +218,10 @@ An `error` that is the library's is its [`Error`] variant in kebab case, as
   failures.
 - `fcage` is any other failure of `fcage`'s own.
 
+On the stream of [`fcage --exec`](#fcage---exec), an exec that the session
+refuses is named by the refusal's [code](#errors), such as `ending` or
+`stream-refused`.
+
 A `step` is the [`SetupStep`] variant in kebab case, as `mount-overlay` names
 `SetupStep::MountOverlay`. An `errno` is the kernel's name for it, as `EACCES`
 is, or its number in decimal where the kernel names none. A name the library
@@ -754,7 +758,7 @@ connection](#exec) does.
 | --- | --- |
 | The command's own, or 128 plus a signal's number | The command ran and ended |
 | 124 | `--timeout` expired |
-| 125 | The client failed: no session serves at the path, the server is not one it passes streams to, or the connection ended before the answer |
+| 125 | The session refused the exec, or the client failed: no session serves at the path, the server is not one it passes streams to, or the connection ended before the answer |
 | 126, 127 | The command exists and was not executable, or does not exist |
 | 141 | A reader of the client's own output went away, which also ends the command |
 

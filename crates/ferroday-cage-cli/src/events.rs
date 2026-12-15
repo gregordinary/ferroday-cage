@@ -374,6 +374,9 @@ pub enum EndReason {
 /// - `netstack` and `provision`, for the network stack's and a provisioner's
 ///   own failures;
 /// - `fcage`, for any other failure of `fcage`'s own.
+///
+/// `fcage --exec` writes a `failed` of its session's as well, whose `error` is
+/// the code of the session's refusal; see [`client`](crate::client).
 #[derive(Debug, Clone)]
 pub struct Fault {
     /// What failed.

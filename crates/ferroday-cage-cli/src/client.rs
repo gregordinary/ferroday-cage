@@ -36,15 +36,17 @@
 //!
 //! The client exits as the command did, with 124 where its timeout expired,
 //! and with 125 for a failure of its own: a session it cannot reach, a server
-//! it passes nothing to, an exec the session refuses, or a connection that ends
-//! before the answer. Its death
-//! closes the connection, and the session then ends the command: `SIGTERM`,
-//! and a kill past the grace.
+//! it passes nothing to, or a connection that ends before the answer. An exec
+//! the session could not start exits as a launch failing so would, with 127 for
+//! a command that does not exist, and one it refuses exits 125. The client's
+//! death closes the connection, and the session then ends the command:
+//! `SIGTERM`, and a kill past the grace.
 //!
 //! What it says is what a launch says: the exec's events as they arrive,
 //! `started` and the seccomp filter's reports among them, and then `exited` or
 //! `failed`, on `--events`' stream, and otherwise each one's line on standard
-//! error.
+//! error. A `failed` for an exec the session refused names the refusal by the
+//! protocol's code for it, such as `ending`, beside the names a launch's takes.
 
 use std::io;
 use std::ops::ControlFlow;
@@ -626,6 +628,18 @@ mod tests {
             Ok(_) => panic!("the message was taken"),
             Err(_) => panic!("the message failed another way"),
         }
+    }
+
+    #[test]
+    fn a_refused_exec_exits_as_the_refusal_says_and_125_where_it_does_not() {
+        let refused = |error: Value| match error {
+            Value::Object(error) => conclude(Ok(Answer::Refused(error))),
+            other => panic!("{other} is no error"),
+        };
+        let absent = json!({"code": "setup", "text": "no such command", "shell-code": 127});
+        assert_eq!(refused(absent), ExitCode::from(127));
+        let ending = json!({"code": "ending", "text": "the session is ending"});
+        assert_eq!(refused(ending), ExitCode::from(FAILED));
     }
 
     #[test]
