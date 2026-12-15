@@ -394,8 +394,9 @@ Some of the stack's behaviour sits outside the rules:
 - A connection to the [nameserver](#dns) is the stack's own too. The rules
   decide the questions it relays instead, as [names](#names) describes.
 - An IPv4 rule covers the address's NAT64 spelling, `64:ff9b::a.b.c.d`, too,
-  since a translator carries a flow there to the IPv4 address. A deny rule
-  cannot be passed by way of the translator.
+  since a translator carries a flow there to the IPv4 address. So does a name
+  rule, for a name resolved to the IPv4 address. A deny rule cannot be passed by
+  way of the translator.
 
 #### Names
 

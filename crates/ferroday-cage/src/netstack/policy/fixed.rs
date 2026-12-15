@@ -51,7 +51,9 @@ use super::rule::Transport;
 /// what a deny rule matches, and what no allow rule admits where there are
 /// allow rules. A name rule matches the names `pins` holds at the destination's
 /// address, the ones the stack's nameserver resolved to it, and a deny name
-/// rule the aliases it resolved them through as well; `None` holds neither.
+/// rule the aliases it resolved them through as well; `None` holds neither. An
+/// address under NAT64's well-known prefix has the pins of the IPv4 address it
+/// embeds as well as its own, as it has that address's rules.
 /// Without rules the refusals above are the whole policy.
 ///
 /// The answer names the destination by the name a name rule matched where one
@@ -90,8 +92,12 @@ pub(in crate::netstack) fn host_target(
     pins: Option<&Pins>,
 ) -> Result<Carried, Refused> {
     let address = IpAddr::from(dst.addr);
-    let names = pins.into_iter().flat_map(move |pins| pins.names(address));
-    let aliases = pins.into_iter().flat_map(move |pins| pins.aliases(address));
+    let spellings = std::iter::once(address).chain(prefix::translated(address));
+    let at_each = pins
+        .into_iter()
+        .flat_map(move |pins| spellings.clone().map(move |address| (pins, address)));
+    let names = at_each.clone().flat_map(|(pins, at)| pins.names(at));
+    let aliases = at_each.flat_map(|(pins, at)| pins.aliases(at));
     let latest = names.clone().next();
     let refused = |refusal| Refused {
         refusal,
@@ -444,6 +450,47 @@ mod tests {
                 "{dst}",
             );
         }
+    }
+
+    /// A name resolved to an IPv4 address holds a flow to that address by way of
+    /// a translator, as an IPv4 address rule does: a deny rule of either kind
+    /// refuses it, and an allow rule of either kind admits it.
+    #[test]
+    fn a_name_holds_its_addresses_nat64_spelling_too() {
+        let mut pins = Pins::default();
+        let address: IpAddr = "203.0.113.9".parse().unwrap();
+        pins.pin(
+            address,
+            &Arc::from("name.example"),
+            &[Arc::from("alias.example")],
+        );
+        pins.pin("10.1.2.3".parse().unwrap(), &Arc::from("name.example"), &[]);
+        let decided = |allow: &[&str], deny: &[&str], dst: &str| {
+            let plan = ruled(allow, deny, None);
+            host_target(Transport::Tcp, v6(dst, 443), &plan, Some(&pins))
+                .map(|carried| carried.name.as_deref().map(str::to_owned))
+                .map_err(|refused| refused.refusal)
+        };
+        let translated = "64:ff9b::203.0.113.9";
+        let named = Some("name.example".to_owned());
+        assert_eq!(decided(&["name.example"], &[], translated), Ok(named));
+        for rule in ["name.example:443", "alias.example:443"] {
+            let refused = decided(&[], &[rule], translated);
+            assert!(
+                matches!(&refused, Err(FlowRefusal::Denied { rule: by }) if by.to_string() == rule),
+                "{rule}: {refused:?}"
+            );
+        }
+        // A name's private address is no more reached by way of a translator
+        // than directly, and an address outside the prefix embeds none.
+        assert!(matches!(
+            decided(&["name.example"], &[], "64:ff9b::10.1.2.3"),
+            Err(FlowRefusal::PrivateBehindName { .. })
+        ));
+        assert_eq!(
+            decided(&["name.example"], &[], "64:ff9b:1::cb00:7109"),
+            Err(FlowRefusal::NotResolved)
+        );
     }
 
     #[test]

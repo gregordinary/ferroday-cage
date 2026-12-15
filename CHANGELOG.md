@@ -874,7 +874,8 @@ consumer upgrading can skip it.
   destination no allow rule admits is refused. The stack's fixed refusals
   stand under every rule, and the gateway's loopback mapping and the published
   ports are outside the rules. An IPv4 rule covers the address's NAT64
-  spelling too. A rule parses from text and writes back with `Display`, and a
+  spelling too, and so does a name rule for a name resolved to that address. A
+  rule parses from text and writes back with `Display`, and a
   malformed one is refused with the new `ParseDestinationRuleError`. `build`
   refuses an allow rule over every name or every name under one label, and an
   allow name rule where the nameserver is turned off, with the new
