@@ -2,12 +2,13 @@
 //! sees it ([`validate_request`]), and the map a delegate resolved it to
 //! ([`validate_resolved`]).
 
-use super::{IdRange, IdentityMap, MAX_EXTENTS, ResolvedMap, maps_inside_id};
+use super::{IdRange, IdentityMap, MAX_EXTENTS, ResolvedMap, excess_text, maps_inside_id};
 use crate::error::ConfigError;
 
 /// Validates one extent list: non-empty, positive counts, no arithmetic
-/// wrap, inside-id 0 present, at most [`MAX_EXTENTS`] extents, and no
-/// overlap on either side of the mapping.
+/// wrap, inside-id 0 present, at most [`MAX_EXTENTS`] extents, no overlap on
+/// either side of the mapping, and a text the map file takes
+/// ([`excess_text`]).
 ///
 /// `which` names the list (`"uid"` or `"gid"`) in the reason.
 fn validate_ranges(which: &str, ranges: &[IdRange]) -> Result<(), String> {
@@ -47,7 +48,16 @@ fn validate_ranges(which: &str, ranges: &[IdRange]) -> Result<(), String> {
         ));
     }
     check_overlap(which, "inside", ranges, |range| range.inside)?;
-    check_overlap(which, "outside", ranges, |range| range.outside)
+    check_overlap(which, "outside", ranges, |range| range.outside)?;
+    if let Some(len) = excess_text(ranges) {
+        return Err(format!(
+            "the {which} map's {} extents take {len} bytes as a map file spells them, and the \
+             kernel takes less than a page, {} bytes",
+            ranges.len(),
+            rustix::param::page_size(),
+        ));
+    }
+    Ok(())
 }
 
 /// Rejects overlapping extents on one side of a mapping, `key` selecting
@@ -244,6 +254,40 @@ mod tests {
         assert!(matches!(
             err,
             ConfigError::IdentityMapInvalid { reason } if reason.contains("340")
+        ));
+    }
+
+    #[test]
+    fn a_map_longer_than_its_file_takes_is_rejected() {
+        // Within the extent ceiling and over the kernel's page, where a page is
+        // 4 KiB: fifteen bytes or so to a line.
+        let many = |count: u32| {
+            let mut uid = vec![range(0, 1000, 1)];
+            uid.extend((1..count).map(|i| range(i * 2, 100_000 + i * 2, 1)));
+            uid
+        };
+        let longest = many(MAX_EXTENTS as u32);
+        let text = crate::idmap::format_map(&longest).len();
+        let request = |uid| validate_request(&ranges_map(uid, vec![range(0, 1000, 1)]));
+        if text < rustix::param::page_size() {
+            request(longest).expect("a map the kernel takes is accepted");
+            return;
+        }
+        assert!(matches!(
+            request(longest),
+            Err(ConfigError::IdentityMapInvalid { reason }) if reason.contains("bytes")
+        ));
+        request(many(200)).expect("a shorter map is accepted");
+
+        // Short as the sandbox's own map and long as the command's, which names
+        // the inside ids twice.
+        let inside = |i: u32| 4_000_000_000 + i * 2;
+        let mut nested = vec![range(0, 1000, 1)];
+        nested.extend((1..180).map(|i| range(inside(i), 2000 + i * 2, 1)));
+        assert!(crate::idmap::format_map(&nested).len() < 4096);
+        assert!(matches!(
+            request(nested),
+            Err(ConfigError::IdentityMapInvalid { reason }) if reason.contains("bytes")
         ));
     }
 

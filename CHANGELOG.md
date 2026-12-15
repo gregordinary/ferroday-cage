@@ -2102,6 +2102,11 @@ consumer upgrading can skip it.
   `SIGPIPE`, which ended a caller that takes the signal at its default action,
   and a caller that ignores it was handed a `Running` for a command that never
   ran.
+- An identity map whose text is a page or longer is refused at build, as the
+  kernel refuses to take it. A host with 4 KiB pages reaches that before the 340
+  extents a map may hold, so such a map passed `build` and failed the launch. The
+  map a subordinate allocation composes to is cut to what a map file takes by the
+  same rule.
 
 ### Internal
 

@@ -49,7 +49,9 @@ pub use presented::{ParsePresentedIdentityError, PresentedIdentity};
 pub use subid::SubidMapper;
 #[cfg(feature = "subid")]
 pub(crate) use subid::{AllocationUnusable, probe_allocation};
-pub(crate) use text::{format_map, reflect_inside, single_identity_extents, single_identity_lines};
+pub(crate) use text::{
+    excess_text, format_map, reflect_inside, single_identity_extents, single_identity_lines,
+};
 
 use std::fmt;
 use std::io;

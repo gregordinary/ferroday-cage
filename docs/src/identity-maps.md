@@ -198,7 +198,9 @@ let cage = Cage::builder()
 
 Both lists must map inside-id 0 — the sandbox is built as root inside — and
 stay within the kernel's limits, which `build` checks: no overlaps, no zero
-or wrapping extents, at most 340 extents per map.
+or wrapping extents, at most 340 extents per map. The map's text, a line for each
+extent, must also be shorter than a page. A host with 4 KiB pages can reach that
+limit first, at about 270 extents of six-digit ids.
 
 ## Host requirements
 

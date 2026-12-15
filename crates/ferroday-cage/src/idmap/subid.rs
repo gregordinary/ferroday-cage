@@ -511,6 +511,11 @@ fn compose_subordinate(own: u32, allocation: &[(u32, u32)]) -> Vec<IdRange> {
             inside += count;
         }
     }
+    // A map file carries less than a page of text too, which a host with 4 KiB
+    // pages can reach first.
+    while super::excess_text(&ranges).is_some() {
+        ranges.pop();
+    }
     ranges
 }
 
@@ -637,7 +642,15 @@ mod tests {
             .map(|i| (100_000 + (i as u32) * 10, 5))
             .collect();
         let map = compose_subordinate(1000, &allocation);
-        assert_eq!(map.len(), super::super::MAX_EXTENTS);
+        assert!(map.len() > 1 && map.len() <= super::super::MAX_EXTENTS);
+        // As much of it as a map file takes: one more extent would be past the
+        // ceiling on their count or past the length of the text.
+        let mut more = map.clone();
+        let last = map[map.len() - 1];
+        more.push(range(last.inside + last.count, last.outside + 10, 5));
+        assert!(
+            map.len() == super::super::MAX_EXTENTS || super::super::excess_text(&more).is_some()
+        );
         // Still a map the kernel accepts, with the caller's own id at
         // inside id 0 where every map this library builds has it.
         let resolved = ResolvedMap::new(map.clone(), map);

@@ -1,5 +1,6 @@
-//! Identity maps as the kernel's map files spell them ([`format_map`]), and the
-//! two the library composes itself: the single-identity map
+//! Identity maps as the kernel's map files spell them ([`format_map`], within
+//! what one write of such a file may carry, [`excess_text`]), and the two the
+//! library composes itself: the single-identity map
 //! ([`single_identity_extents`], and [`single_identity_lines`] as its text),
 //! and the map of a namespace nested inside another ([`reflect_inside`]).
 
@@ -45,6 +46,22 @@ pub(crate) fn format_map(ranges: &[IdRange]) -> Vec<u8> {
     text.into_bytes()
 }
 
+/// The length of these extents' map-file text where it is more than the kernel
+/// takes, and `None` where it fits.
+///
+/// A map file is written once, and the kernel refuses a write of a page or
+/// more. On a host with 4 KiB pages that is reached before
+/// [`MAX_EXTENTS`](crate::idmap::MAX_EXTENTS) lines are, since a line of large
+/// ids is longer than the twelve bytes that many leave each. Every launch
+/// writes the map twice, the second time as the command's nested namespace
+/// carries it ([`reflect_inside`]), and that text can be the longer, so the
+/// length is the greater of the two.
+pub(crate) fn excess_text(ranges: &[IdRange]) -> Option<usize> {
+    let nested = format_map(&reflect_inside(ranges)).len();
+    let len = format_map(ranges).len().max(nested);
+    (len >= rustix::param::page_size()).then_some(len)
+}
+
 /// The map a namespace nested inside one these extents describe must carry to
 /// leave the inside view unchanged: each extent reproduced as an identity
 /// mapping of its own inside ids.
@@ -56,7 +73,8 @@ pub(crate) fn format_map(ranges: &[IdRange]) -> Vec<u8> {
 /// change at all.
 ///
 /// The extent count is preserved, so a map within the kernel's
-/// [`MAX_EXTENTS`] ceiling reflects to one that is too.
+/// [`MAX_EXTENTS`] ceiling reflects to one that is too. The length of its text
+/// is not, which [`excess_text`] weighs.
 ///
 /// [`MAX_EXTENTS`]: crate::idmap::MAX_EXTENTS
 pub(crate) fn reflect_inside(ranges: &[IdRange]) -> Vec<IdRange> {

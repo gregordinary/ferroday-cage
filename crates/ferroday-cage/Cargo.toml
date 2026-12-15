@@ -28,7 +28,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 # `rand` is the kernel's getrandom: the host probes name their scratch entries
 # from it, and the native network stack seeds its TCP sequence numbers from it.
-rustix = { version = "1.1.4", features = ["mount", "process", "fs", "pipe", "thread", "net", "system", "event", "stdio", "rand", "pty", "termios"] }
+rustix = { version = "1.1.4", features = ["mount", "process", "fs", "pipe", "thread", "net", "system", "event", "stdio", "rand", "pty", "termios", "param"] }
 # A no_std, libc-free inline-assembly conduit for the syscalls rustix does not
 # wrap for a program like this one: the launch's fork, exec, exit, and signal
 # calls (core), mount_setattr, for recursively read-only bind mounts (core), and
