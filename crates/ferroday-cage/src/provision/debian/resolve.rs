@@ -494,8 +494,9 @@ impl Closure<'_> {
     }
 
     /// Drops what only an unselected package needed, as apt drops what it
-    /// marked for a package it later unmarked, and the refusals of groups no
-    /// package the root holds declares any more.
+    /// marked for a package it later unmarked, and what was refused on its
+    /// account: the refusals of groups no package the root holds declares any
+    /// more, and the clashes of packages it no longer holds.
     ///
     /// A package stays where the seeds reach it: through any group of a
     /// package already reached, by any alternative the selection answers it
@@ -539,7 +540,9 @@ impl Closure<'_> {
             let by = refusal.required_by();
             by == THE_INSTALL_LIST || selected.contains_key(by) || installed.package(by).is_some()
         });
+        self.refusals.conflicts = root_conflicts(&self.candidates, &self.selected);
     }
+
     /// One pass of the merged set's check, as [`resolve_seeded`] describes it.
     ///
     /// Returns whether the pass selected anything, which leaves the walk to

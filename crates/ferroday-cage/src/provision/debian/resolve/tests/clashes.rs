@@ -415,3 +415,26 @@ fn a_base_already_holding_a_clash_is_refused() {
         ],
     );
 }
+
+#[test]
+fn a_clash_of_a_package_dropped_with_an_unselected_one_refuses_nothing() {
+    // bb answers mm before xx, which conflicts with it, is selected, so dd is
+    // selected for bb, and dd conflicts with ee, which the install list names.
+    // apt 2.8.4 unmarks bb for cc and drops dd with it, and installs the rest.
+    let index = index(
+        &[
+            stanza("aa", "mm, xx", ""),
+            stanza("mm", "bb | cc", ""),
+            stanza("xx", "", "Conflicts: bb"),
+            stanza("bb", "dd", ""),
+            stanza("cc", "", ""),
+            stanza("dd", "", "Conflicts: ee"),
+            stanza("ee", "", ""),
+        ]
+        .concat(),
+    );
+    for includes in [["aa", "ee"], ["ee", "aa"]] {
+        let packages = install(&index, &includes).expecting("what is left does not clash");
+        assert_eq!(names(&packages), ["aa", "cc", "ee", "mm", "xx"]);
+    }
+}

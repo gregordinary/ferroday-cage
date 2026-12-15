@@ -600,11 +600,11 @@ consumer upgrading can skip it.
   is refused. The records were held as they came, up to a mebibyte for each
   directory, so an archive of a few kilobytes could take hundreds of megabytes.
 - A Debian run whose cache records the newest release a mirror served for a suite
-  refuses one that states another `Codename`, with `DebianError::Release`. A suite
-  such as `stable` names one series and then the next, and the archive's key signs
-  each, so nothing held a later run to the series an earlier one met. Removing the
-  record the refusal names accepts the change, as apt asks for a change of
-  `Codename` to be accepted.
+  refuses one that states another `Codename`, with `DebianError::Release`. A
+  suite such as `stable` names one series and then the next, and the archive's
+  key signs each, so nothing held a later run to the series an earlier one met.
+  Removing the record the refusal names accepts the change, as apt asks for a
+  change of `Codename` to be accepted.
 
 ### Added
 
@@ -1344,8 +1344,8 @@ consumer upgrading can skip it.
   own, with every package it is to hold.
 - `GentooBuilder::build` refuses an `install` list with no `binhost`, and a
   `prefer_use` with no `install` list, with `GentooError::Config`. A bootstrap
-  refused the first only once the stage3 was downloaded and extracted, and ignored
-  the second.
+  refused the first only once the stage3 was downloaded and extracted, and
+  ignored the second.
 
 ### Fixed
 
@@ -2229,9 +2229,9 @@ consumer upgrading can skip it.
   spelled with.
 - A layered Alpine build keeps a file or a link beneath the base's `/etc` that no
   package of the base owns, as `apk add` does, where the increment's package
-  ships that path. The package's is written beside it as `<path>.apk-new`, or left
-  out where the two hold the same. It replaced the base's in the merged root, so
-  a setting written by hand was lost from view.
+  ships that path. The package's is written beside it as `<path>.apk-new`, or
+  left out where the two hold the same. It replaced the base's in the merged
+  root, so a setting written by hand was lost from view.
 - An Alpine root's database records a hard link whose archive entry states no
   digest with its target's, as `apk` records it. It recorded none.
 - A layered Alpine build accepts a base that records a package of a name no
@@ -2239,11 +2239,11 @@ consumer upgrading can skip it.
   `apk add --virtual .build-deps` installs. It was refused with
   `AlpineError::Config`.
 - Reading the merged package database of a layered Gentoo build takes time in
-  proportion to its entries. It went through every package once for each entry the
-  upper holds, so an upper a sandbox had filled with small entries took minutes of
-  processor time before anything was fetched.
-- The Gentoo layer takes two spellings of one version, `1.0` and `1.0-r0`, for one
-  version wherever it compares two builds. The builds under each are ranked
+  proportion to its entries. It went through every package once for each entry
+  the upper holds, so an upper a sandbox had filled with small entries took
+  minutes of processor time before anything was fetched.
+- The Gentoo layer takes two spellings of one version, `1.0` and `1.0-r0`, for
+  one version wherever it compares two builds. The builds under each are ranked
   together, and `Catalogue::versions` lists the version once.
 - A suite that is a path, such as `buster/updates`, binds to a release that names
   the series alone, where the release lists its components under the path's last
@@ -2257,24 +2257,28 @@ consumer upgrading can skip it.
   `No-Support-for-Architecture-all: Packages`, as apt does. A package of
   `Architecture: all` a repository publishes there alone was not found, and a
   repository of such packages alone was refused as not offering the architecture.
-- A Debian index that the release's own mirror does not serve, and another mirror
-  serves from a different state of the archive, is asked for of the next mirror.
-  The digest mismatch ended the run, with a mirror that held the right index never
-  asked. Where none has it, the run fails naming the first mirror whose index
-  differed, by its digest or by running past the length the release states.
-  asked. Where none has it, the run fails with the mismatch.
-- A Debian version whose epoch is written with a sign, `+2:1.0`, is ranked at that
-  epoch, as dpkg ranks it. It was read as having none.
+- A Debian index that the release's own mirror does not serve, and that another
+  mirror serves from a different state of the archive, is asked of the next
+  mirror. The digest mismatch ended the run, and a mirror that held the right
+  index was never asked. Where none has it, the run fails naming the first
+  mirror whose index differed, by its digest or by running past the length the
+  release states.
+- A Debian version whose epoch is written with a sign, `+2:1.0`, is ranked at
+  that epoch, as dpkg ranks it. It was read as having none.
 - A `Pool::publish` that refuses a package leaves the pool's `InRelease` and
-  `Release.gpg` in place. It removed them before it read any package, so a refused
-  publish left a pool that had been signed unsigned.
+  `Release.gpg` in place. It removed them before it read any package, so a
+  refused publish left a pool that had been signed unsigned.
 - A pool that publishes a suite beneath another, `buster/updates` and then
   `buster`, no longer lists the inner suite's components in the outer one's
-  release. `Pool::publish` refuses a suite or a component with a segment beginning
-  `binary-`, which it published with no index listed.
+  release. `Pool::publish` refuses a suite or a component with a segment
+  beginning `binary-`, which it published with no index listed.
 - A layered Debian build that upgrades a package of its base keeps a conffile of
   the package's that was changed in the base, as dpkg does. The increment's own
   copy was laid over it before dpkg looked.
+- A Debian resolution is no longer refused over a conflict of a package it does
+  not install. A package taken for a dependency and dropped again for a clash
+  also drops what it alone needed, and a clash one of those had stated stayed
+  among the refusals. apt installs the same request.
 
 ### Internal
 
