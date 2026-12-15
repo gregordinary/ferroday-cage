@@ -30,7 +30,9 @@
 //! - **Interchangeable URLs.** `--snapshot` adds a backstop URL to the *primary*
 //!   repository, tried when the live mirror reports a resource missing — a
 //!   version that has rotated off the live pool. It is the same source reached a
-//!   second way, not a second source.
+//!   second way, not a second source. A snapshot's release is past its
+//!   `Valid-Until`, which is accepted from the snapshot and from no other
+//!   mirror.
 //!
 //! # The local repository is a trusted file:// source
 //!
@@ -46,9 +48,9 @@
 //! A `--local-repo` writes no source into the finished rootfs. Its `file://` URL
 //! names a directory on the host, which a cage rooted at the tree does not see,
 //! and an unreachable source would fail every `apt-get update` there. The
-//! primary mirror's source is written, so an in-cage `apt` reads the archive the
-//! bootstrap resolved against; with `--snapshot` it carries
-//! `check-valid-until=no`, the posture the bootstrap verified the release under.
+//! primary mirror's source is written, so an in-cage `apt` reads the live
+//! archive and holds its release to its freshness, `--snapshot` or not: a
+//! backstop is the bootstrap's alone.
 //!
 //! # Usage
 //!
@@ -100,7 +102,8 @@ Sources:
   --mirror URL          The primary archive mirror (default: the Debian CDN)
   --snapshot URL        A snapshot.debian.org backstop for the primary mirror,
                         tried when the live mirror reports a resource missing;
-                        implies accepting the snapshot's expired release
+                        its expired release is accepted, the live mirror's is
+                        not
   --local-repo DIR      A dists/-structured local repository, trusted without a
                         signature and merged into the resolution (repeatable)
 
@@ -295,10 +298,10 @@ fn compose(config: &Config) -> Result<Debian, ComposeError> {
         builder = builder.mirror(mirror);
     }
     if let Some(snapshot) = &config.snapshot {
-        // A snapshot's release is expired by design; accepting it is a
-        // repository-wide posture, and the primary repository is where the
-        // backstop lives.
-        builder = builder.mirror_fallback(snapshot).allow_stale_release(true);
+        // A snapshot's release is expired by design, and `snapshot_fallback`
+        // accepts it from the snapshot alone. The live mirror's is still held to
+        // its freshness.
+        builder = builder.snapshot_fallback(snapshot);
     }
     if let Some(cache) = &config.cache {
         builder = builder.cache_dir(cache);
@@ -511,6 +514,22 @@ mod tests {
             config.command, None,
             "with no command it provisions and exits"
         );
+    }
+
+    #[test]
+    fn a_snapshot_backstop_leaves_the_live_mirror_held_to_its_freshness() {
+        // `allow_stale` is the repository's own waiver, which would cover the
+        // live mirror, and which the finished root's apt source would carry.
+        let config = parse_run(&[
+            "--rootfs",
+            "./trixie",
+            "--snapshot",
+            "http://snapshot.debian.org/archive/debian/20260101T000000Z",
+        ]);
+        let debian = compose(&config).expect("the bootstrap configures");
+        let primary = format!("{:?}", debian.repositories()[0]);
+        assert!(primary.contains("20260101T000000Z"), "{primary}");
+        assert!(primary.contains("allow_stale: false"), "{primary}");
     }
 
     #[test]

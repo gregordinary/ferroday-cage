@@ -436,7 +436,8 @@ it. Adding a repository therefore trusts its signer with the whole tree, as
 adding a source to apt does.
 
 The `deb-multirepo` example provisions a root from the archive mirror plus a
-local trusted pool, auditing the repository builder end to end.
+local trusted pool. Its `--snapshot` adds a snapshot backstop, whose expired
+release is accepted while the live mirror's is still held to its freshness.
 
 ### Releases ranked below the rest
 
