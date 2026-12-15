@@ -380,10 +380,22 @@ jobs:
         # deny.toml pins the permitted license set, the RUSTSEC advisory
         # policy, and the registries a dependency may come from; this fails the
         # build if a dependency enters the tree under an unlisted license, from
-        # anywhere but crates.io, or carrying a known, unignored advisory.
+        # anywhere but crates.io, yanked, or carrying a known, unignored
+        # advisory.
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
           command: check licenses advisories sources
+      - name: Check the fuzzing harness's dependencies
+        # The harness is a workspace of its own, which the check above does not
+        # reach, and what it builds runs here weekly. Some of the licenses and
+        # advisories deny.toml names are the main graph's alone, so one that is
+        # not met is no finding.
+        uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          manifest-path: fuzz/Cargo.toml
+          arguments: --all-features --config deny.toml
+          command: check licenses advisories sources
+          command-arguments: -A license-not-encountered -A advisory-not-detected
 
   fuzz:
     name: Fuzz targets build

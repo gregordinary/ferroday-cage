@@ -11,6 +11,9 @@
 # (the dalek crypto crates on BSD-3-Clause, syscalls on BSD-2-Clause,
 # smoltcp/managed on 0BSD, zlib-rs on Zlib) or requires in addition
 # (unicode-ident, which is `(MIT OR Apache-2.0) AND Unicode-3.0`).
+#
+# CI holds the fuzzing harness's graph to the same file. The harness is a
+# workspace of its own, with a lockfile of its own, and never ships.
 
 [licenses]
 # Reject a crate whose license text cannot be matched with high confidence,
@@ -25,11 +28,17 @@ allow = [
     "Zlib",
     "Unicode-3.0",
 ]
+# libFuzzer itself is LLVM's, and its crate says so: `(MIT OR Apache-2.0) AND
+# NCSA`. It enters the fuzzing harness's graph alone.
+exceptions = [{ allow = ["NCSA"], crate = "libfuzzer-sys" }]
 
 # The RUSTSEC advisory gate: `cargo deny check advisories` fails the build if a
 # dependency carries a known security advisory, so a vulnerable version cannot
-# enter the graph unnoticed. Three advisories are analyzed and deliberately ignored.
+# enter the graph unnoticed, or if the lockfile pins a version its registry marks
+# yanked, which is how an author withdraws a release that should not be built.
+# Three advisories are analyzed and deliberately ignored.
 [advisories]
+yanked = "deny"
 ignore = [
     # Marvin Attack: a timing sidechannel in the `rsa` crate. It enters the
     # graph only under the tests: through `pgp`, which they sign throwaway
@@ -39,7 +48,7 @@ ignore = [
     # decryption), and the tests' RSA keys are generated for one run and guard
     # nothing. So the sidechannel reaches nothing secret. No fixed `rsa` release
     # exists yet; this is revisited when one does.
-    { id = "RUSTSEC-2023-0071", reason = "verification-only; no RSA private key is ever used" },
+    { id = "RUSTSEC-2023-0071", reason = "tests only; the RSA keys they sign with are made for one run and guard nothing" },
     # Timing variability in `crypto-bigint` operations meant to be constant
     # time. Version 0.5 enters the graph only through `pgp`, which the tests
     # sign throwaway documents with, by way of `elliptic-curve` and `cx448`. The
@@ -48,7 +57,7 @@ ignore = [
     # nothing. The fix exists only in the 0.7 line, which arrives with the
     # RustCrypto generation `pgp` has not yet moved to; this is revisited when
     # it does.
-    { id = "RUSTSEC-2026-0387", reason = "verification-only; no secret integer is ever operated on" },
+    { id = "RUSTSEC-2026-0387", reason = "tests only; the keys they sign with are made for one run and guard nothing" },
     # A scalar multiplication that can come out wrong in `curve25519-dalek`'s
     # AVX-512 backend, for a point an attacker chooses. Version 4.1.3 enters
     # the graph only through `pgp`, which the tests sign throwaway documents
