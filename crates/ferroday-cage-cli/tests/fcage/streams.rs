@@ -327,7 +327,7 @@ fn an_input_the_relay_cannot_read_fails_the_run_after_the_commands_output() {
     let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
-    let dir = common::scratch_dir("fcage-stdin-unreadable");
+    let dir = common::scratch_dir("fcage-run-stdin-unreadable");
     std::fs::write(dir.join("input"), "unread\n").expect("the input is writable");
     let log = dir.join("log");
 

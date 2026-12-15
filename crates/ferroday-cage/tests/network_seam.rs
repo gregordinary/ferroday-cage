@@ -5,7 +5,7 @@
 
 mod common;
 
-use common::{Collect, process_exists, sleeper, wait_gone};
+use common::{Collect, process_exists, readable_by, sleeper, wait_gone};
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -255,27 +255,8 @@ fn a_landlock_rule_that_fails_after_release_names_its_grant() {
 /// Accepts one connection on `listener`, or gives up at `within`: a command
 /// that never connects fails the test rather than hanging it.
 fn accept_within(listener: &TcpListener, within: Duration) -> Option<TcpStream> {
-    listener
-        .set_nonblocking(true)
-        .expect("the listener turns non-blocking");
     let deadline = Instant::now().checked_add(within)?;
-    loop {
-        match listener.accept() {
-            Ok((connection, _)) => {
-                connection
-                    .set_nonblocking(false)
-                    .expect("the connection turns blocking");
-                return Some(connection);
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                if Instant::now() >= deadline {
-                    return None;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(err) => panic!("the accept fails: {err}"),
-        }
-    }
+    readable_by(listener, deadline).then(|| listener.accept().expect("the accept completes").0)
 }
 
 /// Runs `builder`'s sandbox with a listener at `address` on its loopback,

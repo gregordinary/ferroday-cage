@@ -16,7 +16,6 @@ use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal};
 
@@ -166,8 +165,8 @@ impl Run {
 /// Opens `pipe` for writing once a reader has opened it, failing the test
 /// past [`PATIENCE`] rather than waiting on a run that never opens it.
 fn open_when_read(pipe: &Path) -> File {
-    let deadline = Instant::now() + PATIENCE;
-    loop {
+    let mut opened = None;
+    common::wait::until(PATIENCE, "the run never opened its archive", || {
         // Without a reader, a non-blocking open of a pipe for writing fails
         // with `ENXIO` rather than waiting for one.
         match std::fs::OpenOptions::new()
@@ -175,17 +174,13 @@ fn open_when_read(pipe: &Path) -> File {
             .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
             .open(pipe)
         {
-            Ok(file) => return file,
-            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::NXIO.raw_os_error()) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "the run never opened its archive"
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
+            Ok(file) => opened = Some(file),
+            Err(error) if error.raw_os_error() == Some(rustix::io::Errno::NXIO.raw_os_error()) => {}
             Err(error) => panic!("the pipe opens for writing: {error}"),
         }
-    }
+        opened.is_some()
+    });
+    opened.expect("the pipe the wait opened")
 }
 
 #[test]
@@ -220,15 +215,16 @@ fn a_second_interrupt_ends_a_run_that_has_not_reached_a_clean_point() {
     run.await_first_entry();
     run.interrupt();
     run.interrupt();
-    let deadline = Instant::now() + PATIENCE;
     // The first is read before the second arrives, by a thread that watches
     // for it, so the second has the signal's own effect. Until the first is
     // read both are held, and the run is sent another until it ends.
-    while !ended(&run.fcage) {
-        assert!(Instant::now() < deadline, "the run outlived two interrupts");
-        std::thread::sleep(Duration::from_millis(50));
-        run.interrupt();
-    }
+    common::wait::until(PATIENCE, "the run outlived two interrupts", || {
+        let ended = ended(&run.fcage);
+        if !ended {
+            run.interrupt();
+        }
+        ended
+    });
     let (output, _, _) = run.finish();
     assert_eq!(output.status.signal(), Some(Signal::INT.as_raw()));
 }

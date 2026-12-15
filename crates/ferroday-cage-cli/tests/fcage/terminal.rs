@@ -27,7 +27,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::pty;
+use common::{pty, wait};
 use rustix::termios::{self, Winsize};
 
 use crate::common::{self, FCAGE};
@@ -458,31 +458,25 @@ fn helper_shell_with_a_background_session() {
 
     // The user types a line at the shell. In canonical mode a line counts as
     // queued once it is whole.
-    let typed_by = Instant::now() + PATIENCE;
-    while rustix::io::ioctl_fionread(terminal).expect("the terminal reports its queue") == 0 {
-        assert!(Instant::now() < typed_by, "nothing was typed at the shell");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    wait::until(PATIENCE, "nothing was typed at the shell", || {
+        rustix::io::ioctl_fionread(terminal).expect("the terminal reports its queue") > 0
+    });
 
     // The line waits in the terminal while the session is in the background. A
     // session that read it would stop on SIGTTIN. Asked of `waitpid` directly,
     // since the handle cannot report a stop, and a stop report reaps nothing.
-    let mut stopped = false;
-    let window = Instant::now() + Duration::from_millis(1500);
-    while Instant::now() < window {
-        if let Some((_, status)) =
+    let stopped = wait::within(Duration::from_millis(1500), || {
+        let reported =
             rustix::process::waitpid(Some(pid), WaitOptions::UNTRACED | WaitOptions::NOHANG)
-                .expect("the job can be waited for")
-        {
+                .expect("the job can be waited for");
+        if let Some((_, status)) = reported {
             assert!(
                 status.stopped(),
                 "the session ended in the background: {status:?}"
             );
-            stopped = true;
-            break;
         }
-        std::thread::sleep(Duration::from_millis(20));
-    }
+        reported.is_some()
+    });
 
     // The shell reads its line, then `fg`: the foreground moves to the job's
     // group, then the continue.
@@ -490,21 +484,17 @@ fn helper_shell_with_a_background_session() {
     let read = rustix::io::read(terminal, &mut line).expect("the shell reads its line");
     termios::tcsetpgrp(terminal, pid).expect("the job's group takes the foreground");
     rustix::process::kill_process(pid, Signal::CONT).expect("the job is continued");
-    let raw_by = Instant::now() + Duration::from_secs(5);
-    let mut raw = false;
-    while !raw && Instant::now() < raw_by {
-        raw = termios::tcgetattr(terminal).is_ok_and(|settings| pty::is_raw(&settings));
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    let raw = wait::within(Duration::from_secs(5), || {
+        termios::tcgetattr(terminal).is_ok_and(|settings| pty::is_raw(&settings))
+    });
 
     // An interrupt from outside ends the session.
     rustix::process::kill_process(pid, Signal::TERM).expect("the job is signalled");
-    let end_by = Instant::now() + Duration::from_secs(10);
-    let mut ended = job.try_wait().expect("the job can be waited for");
-    while ended.is_none() && Instant::now() < end_by {
-        std::thread::sleep(Duration::from_millis(20));
+    let mut ended = None;
+    wait::within(Duration::from_secs(10), || {
         ended = job.try_wait().expect("the job can be waited for");
-    }
+        ended.is_some()
+    });
     if ended.is_none() {
         let _ = job.kill();
         let _ = job.wait();
@@ -690,20 +680,19 @@ impl Session {
     /// Keeps draining while it waits, so a session that fills the
     /// pseudoterminal's buffer is not blocked by this test's failure to read it.
     pub(crate) fn finish(&mut self) -> std::process::ExitStatus {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            if let Some(status) = self.child.try_wait().expect("the child is waitable") {
-                return status;
+        let mut ended = None;
+        wait::within(PATIENCE, || {
+            ended = self.child.try_wait().expect("the child is waitable");
+            if ended.is_none() {
+                self.drain(Instant::now() + Duration::from_millis(50));
             }
-            if Instant::now() >= deadline {
-                let _ = self.child.kill();
-                let _ = self.child.wait();
-                panic!("the session did not end within {PATIENCE:?}");
-            }
-            if !self.drain(Instant::now() + Duration::from_millis(50)) {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
+            ended.is_some()
+        });
+        ended.unwrap_or_else(|| {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            panic!("the session did not end within {PATIENCE:?}");
+        })
     }
 }
 

@@ -274,21 +274,18 @@ impl Session {
     /// `before`, failing the test past [`PATIENCE`]; or, with `or_exit`, until
     /// it has exited.
     fn await_new_sockets(&self, before: &BTreeSet<String>, wanted: usize, or_exit: bool) {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
+        let mut new = 0;
+        let opened = common::wait::within(PATIENCE, || {
             if or_exit && self.exited() {
-                return;
+                return true;
             }
-            let new = self.sockets().difference(before).count();
-            if new >= wanted {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "fcage opened {new} sockets, not {wanted}, in {PATIENCE:?}"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            new = self.sockets().difference(before).count();
+            new >= wanted
+        });
+        assert!(
+            opened,
+            "fcage opened {new} sockets, not {wanted}, in {PATIENCE:?}"
+        );
     }
 
     /// Closes the command's input, waits for the run to end within

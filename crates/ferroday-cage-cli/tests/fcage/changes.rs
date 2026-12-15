@@ -215,10 +215,7 @@ fn a_path_that_is_not_utf_8_is_listed_as_its_bytes() {
 fn a_change_the_reader_cannot_read_is_marked_in_both_forms() {
     use std::os::unix::fs::PermissionsExt as _;
 
-    if rustix::process::geteuid().is_root() {
-        common::require::premise_unmet(
-            "root reads a file of mode 000, so nothing is unreadable to it",
-        );
+    if !common::require::not_root("root reads a file of mode 000, so nothing is unreadable to it") {
         return;
     }
     let dir = common::scratch_dir("fcage-changes-unreadable");

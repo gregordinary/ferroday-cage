@@ -22,14 +22,7 @@ pub fn process_exists(pid: u32) -> bool {
 /// Polled rather than slept for a fixed time, so a test waits only as long as
 /// the process takes.
 pub fn wait_gone(pid: u32, within: Duration) -> bool {
-    let deadline = Instant::now().checked_add(within);
-    while process_exists(pid) {
-        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    true
+    crate::wait::within(within, || !process_exists(pid))
 }
 
 /// The processor time the process `pid` has used, in clock ticks, or `None`

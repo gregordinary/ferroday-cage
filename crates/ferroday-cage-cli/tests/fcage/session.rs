@@ -215,18 +215,15 @@ impl Server {
     /// Waits until the server holds what `base` says, and no more, failing the
     /// test past [`PATIENCE`].
     fn settles_to(&self, base: (usize, usize), what: &str) {
-        let deadline = Instant::now() + PATIENCE;
-        loop {
-            let holds = self.holds();
-            if holds == base {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{what}: the server holds {holds:?} threads and descriptors, not {base:?}"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let mut holds = (0, 0);
+        let settled = common::wait::within(PATIENCE, || {
+            holds = self.holds();
+            holds == base
+        });
+        assert!(
+            settled,
+            "{what}: the server holds {holds:?} threads and descriptors, not {base:?}"
+        );
     }
 }
 
@@ -892,18 +889,17 @@ fn a_connection_past_the_bound_is_told_so_and_one_that_ends_gives_its_place_back
 
     // A client that leaves gives its place to the next.
     drop(held.pop());
-    let deadline = Instant::now() + PATIENCE;
-    let mut taken = loop {
+    let mut taken = None;
+    common::wait::until(PATIENCE, "no place was given back", || {
         let mut client = server.connect();
         let _ = client
             .stream
             .write_all(b"{\"id\":1,\"method\":\"hello\"}\n");
         let answer = client.next().expect("an answer");
-        if answer["result"]["protocol"] == 1 {
-            break client;
-        }
-        assert!(Instant::now() < deadline, "no place was given back");
-    };
+        taken = (answer["result"]["protocol"] == 1).then_some(client);
+        taken.is_some()
+    });
+    let mut taken = taken.expect("the client that was served");
     taken.call(&json!({"id": 2, "method": "hello"}));
 
     server.signal(rustix::process::Signal::TERM);

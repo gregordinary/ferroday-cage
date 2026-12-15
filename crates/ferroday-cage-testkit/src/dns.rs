@@ -87,7 +87,8 @@ fn one_port() -> (UdpSocket, TcpListener) {
 /// by the protocol would not, and what becomes of an answer a sandbox cannot
 /// take in one packet is the stack's to show.
 ///
-/// Its threads serve until the test process exits, or a minute passes with no
+/// Bytes that hold no whole question are passed over, and not counted. Its
+/// threads serve until the test process exits, or a minute passes with no
 /// datagram.
 pub struct Resolver {
     address: SocketAddr,
@@ -128,8 +129,10 @@ impl Resolver {
         std::thread::spawn(move || {
             let mut buf = [0u8; 512];
             while let Ok((len, peer)) = udp_socket.recv_from(&mut buf) {
+                let Some(answer) = answer(&buf[..len], &served, ttl, &by_name) else {
+                    continue;
+                };
                 counted.fetch_add(1, Ordering::SeqCst);
-                let answer = answer(&buf[..len], &served, ttl, &by_name);
                 let _ = udp_socket.send_to(&answer, peer);
             }
         });
@@ -137,7 +140,6 @@ impl Resolver {
         let by_name = Arc::clone(&names);
         std::thread::spawn(move || {
             for mut stream in listener.incoming().flatten() {
-                counted.fetch_add(1, Ordering::SeqCst);
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
                 let mut prefix = [0u8; 2];
                 if stream.read_exact(&mut prefix).is_err() {
@@ -147,7 +149,10 @@ impl Resolver {
                 if stream.read_exact(&mut query).is_err() {
                     continue;
                 }
-                let answer = answer(&query, &zone, ttl, &by_name);
+                let Some(answer) = answer(&query, &zone, ttl, &by_name) else {
+                    continue;
+                };
+                counted.fetch_add(1, Ordering::SeqCst);
                 let length = u16::try_from(answer.len()).expect("an answer a prefix states");
                 let _ = stream.write_all(&[&length.to_be_bytes()[..], &answer].concat());
             }
@@ -205,15 +210,28 @@ fn wire(name: &str) -> Vec<u8> {
 
 /// A [`Resolver`]'s answer to `query`, which a sandbox's C library or a test
 /// wrote: one question, its name uncompressed. Counts the question in `names`.
-fn answer(query: &[u8], zone: &Zone, ttl: u32, names: &Mutex<HashMap<String, usize>>) -> Vec<u8> {
+///
+/// `None` for bytes that end before their question does. A resolver's port is
+/// one anything on the host can send to, and its thread outlives what it cannot
+/// read.
+fn answer(
+    query: &[u8],
+    zone: &Zone,
+    ttl: u32,
+    names: &Mutex<HashMap<String, usize>>,
+) -> Option<Vec<u8>> {
     let mut labels = Vec::new();
     let mut at = 12;
-    while query[at] != 0 {
-        let len = usize::from(query[at]);
-        labels.push(String::from_utf8_lossy(&query[at + 1..at + 1 + len]).into_owned());
+    loop {
+        let len = usize::from(*query.get(at)?);
+        if len == 0 {
+            break;
+        }
+        labels.push(String::from_utf8_lossy(query.get(at + 1..at + 1 + len)?).into_owned());
         at += 1 + len;
     }
     let question_end = at + 5;
+    let question = query.get(12..question_end)?;
     let qtype = u16::from_be_bytes([query[at + 1], query[at + 2]]);
     let asked = labels.join(".").to_ascii_lowercase();
     *names
@@ -242,7 +260,7 @@ fn answer(query: &[u8], zone: &Zone, ttl: u32, names: &Mutex<HashMap<String, usi
             .to_be_bytes(),
     );
     answer.extend_from_slice(&[0, 0, 0, 0]);
-    answer.extend_from_slice(&query[12..question_end]);
+    answer.extend_from_slice(question);
     for (owner, record) in records {
         // The asked name is a pointer to the question's, as a resolver writes
         // it; any other is written out.
@@ -262,5 +280,33 @@ fn answer(query: &[u8], zone: &Zone, ttl: u32, names: &Mutex<HashMap<String, usi
         );
         answer.extend_from_slice(&data);
     }
-    answer
+    Some(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_query_cut_short_is_passed_over_and_the_next_answered() {
+        let resolver = Resolver::new(1);
+        let socket = UdpSocket::bind("127.0.0.1:0").expect("a socket binds");
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .expect("the read timeout is set");
+        let whole = query(7, KNOWN_NAME, 1);
+        for length in [0, 5, 12, 20, whole.len() - 1, whole.len()] {
+            socket
+                .send_to(&whole[..length], resolver.address())
+                .expect("the query is sent");
+        }
+        let mut buf = [0u8; 512];
+        let read = socket.recv(&mut buf).expect("the whole query is answered");
+        assert_eq!(buf[..2], whole[..2]);
+        assert!(read > whole.len());
+        assert_eq!(resolver.asked(), (1, 0));
+        assert_eq!(resolver.asked_for(KNOWN_NAME), 1);
+    }
 }

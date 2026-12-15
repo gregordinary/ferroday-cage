@@ -1272,24 +1272,19 @@ fn probe_unreceived_supervisor() {
 
     // Every process of the launch is this probe's child or reparented to it,
     // so its end is no child left.
-    let deadline = Instant::now() + PATIENCE;
-    loop {
-        match rustix::process::waitid(
-            rustix::process::WaitId::All,
-            rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOHANG,
-        ) {
-            Err(rustix::io::Errno::CHILD) => break,
-            Ok(Some(_)) => continue,
-            Ok(None) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "a process of the launch is still running"
-                );
-                std::thread::sleep(Duration::from_millis(20));
+    common::wait::until(PATIENCE, "a process of the launch is still running", || {
+        loop {
+            match rustix::process::waitid(
+                rustix::process::WaitId::All,
+                rustix::process::WaitIdOptions::EXITED | rustix::process::WaitIdOptions::NOHANG,
+            ) {
+                Err(rustix::io::Errno::CHILD) => return true,
+                Ok(Some(_)) => {}
+                Ok(None) => return false,
+                Err(errno) => panic!("the wait failed: {errno}"),
             }
-            Err(errno) => panic!("the wait failed: {errno}"),
         }
-    }
+    });
     println!("probe done");
 }
 

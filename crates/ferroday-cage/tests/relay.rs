@@ -1333,20 +1333,13 @@ impl Far {
     /// Waits for the session's terminal to report `size`, as the command
     /// reads it.
     fn expect_size(&self, size: (u16, u16)) {
-        let deadline = Instant::now() + PROMPTLY;
-        loop {
+        let mut held = None;
+        let resized = common::wait::within(PROMPTLY, || {
             let now = termios::tcgetwinsize(self.replica()).expect("the size is readable");
-            if (now.ws_row, now.ws_col) == size {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the session's terminal stayed at {}x{}",
-                now.ws_row,
-                now.ws_col,
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            held = Some((now.ws_row, now.ws_col));
+            held == Some(size)
+        });
+        assert!(resized, "the session's terminal stayed at {held:?}");
     }
 
     /// Reports `line` to the relaying side, as the holder.
