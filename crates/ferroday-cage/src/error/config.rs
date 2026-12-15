@@ -813,6 +813,20 @@ rendered as text.
         /// hierarchy is mounted nor whether `nsdelegate` holds can be told.
         mount: Option<PathBuf>,
     },
+    /// A restriction's Landlock grant resolves into the building process's own
+    /// entry of `/proc`, as one of `/proc/self` does.
+    ///
+    /// A restriction freezes each grant's canonical path at build. `/proc/self`
+    /// leads each process to its own directory, so what the build froze is the
+    /// caller's, and the command would be granted that rather than its own. A
+    /// grant of `/proc` covers the command's.
+    #[non_exhaustive]
+    LandlockGrantOwnProcess {
+        /// The grant's path as it was given to the builder.
+        path: PathBuf,
+        /// The path in this process's entry that it resolves to.
+        resolved: PathBuf,
+    },
 }
 
 impl fmt::Display for ConfigError {
@@ -876,6 +890,11 @@ impl fmt::Display for ConfigError {
             ConfigError::LandlockGrantUnresolved { path, .. } => {
                 write!(f, "cannot resolve the Landlock grant path {path:?}")
             }
+            ConfigError::LandlockGrantOwnProcess { path, resolved } => write!(
+                f,
+                "the Landlock grant path {path:?} resolves to {resolved:?}, this process's own \
+                 entry of /proc and not the command's; grant /proc, which holds the command's",
+            ),
             ConfigError::RlimitRootExempt { resource } => write!(
                 f,
                 "the command would run as the host's root user, whom the kernel exempts from \

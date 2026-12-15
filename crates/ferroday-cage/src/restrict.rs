@@ -693,6 +693,14 @@ impl RestrictionBuilder {
     /// to whatever it names. A path that does not resolve at build is refused
     /// with [`ConfigError::LandlockGrantUnresolved`](crate::ConfigError::LandlockGrantUnresolved).
     ///
+    /// Nor may a path resolve into the building process's own entry of `/proc`,
+    /// as `/proc/self` and `/proc/net` do. The command's entry is another, so
+    /// the grant would cover the caller's files there and not the command's
+    /// own, and it is refused with
+    /// [`ConfigError::LandlockGrantOwnProcess`](crate::ConfigError::LandlockGrantOwnProcess).
+    /// A link that only starts there, such as `/proc/self/fd/3`, grants the
+    /// file it leads to.
+    ///
     /// Landlock does not govern a file's metadata, as
     /// [`CageBuilder::landlock_fs`](crate::CageBuilder::landlock_fs) states:
     /// `chmod`, `chown`, extended attributes, timestamps, `stat`, and `chdir`
@@ -968,7 +976,11 @@ impl RestrictionBuilder {
             self.hardening.resolve_unix() == Some(true),
             abi,
         )?;
-        freeze_grants(&mut hardening, |path| std::fs::canonicalize(path))?;
+        freeze_grants(
+            &mut hardening,
+            |path| std::fs::canonicalize(path),
+            std::fs::canonicalize("/proc/self").ok().as_deref(),
+        )?;
         if self.cgroup.parent.is_some() || !self.cgroup.limits().is_empty() {
             let mounts = crate::host::mount_table().map(|table| {
                 crate::host::cgroup2_mounts(&table)
@@ -1094,9 +1106,15 @@ fn settle_landlock(
 /// could make its next run's write grant reach its own cgroup, or the caller's
 /// home directory. A path that does not resolve has nothing to freeze, and is
 /// refused.
+///
+/// `own` is this process's own directory of `/proc`, or `None` where there is
+/// none to read. A path that resolves into it was frozen to a process that is
+/// not the command, and is refused: `/proc/self` names a different directory to
+/// each.
 fn freeze_grants(
     hardening: &mut HardeningPlan,
     resolve: impl Fn(&Path) -> std::io::Result<std::path::PathBuf>,
+    own: Option<&Path>,
 ) -> Result<(), ConfigError> {
     use std::os::unix::ffi::OsStrExt;
 
@@ -1106,6 +1124,12 @@ fn freeze_grants(
             path: path.to_path_buf(),
             source,
         })?;
+        if own.is_some_and(|own| canonical.starts_with(own)) {
+            return Err(ConfigError::LandlockGrantOwnProcess {
+                path: path.to_path_buf(),
+                resolved: canonical,
+            });
+        }
         rule.path = command::cstring(canonical.as_os_str())?;
     }
     Ok(())
@@ -1568,6 +1592,51 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_into_this_process_s_own_proc_entry_is_refused() {
+        // Each resolves to a directory or a file of the building process's,
+        // where the command would look in its own.
+        let own = std::fs::canonicalize("/proc/self").unwrap();
+        for named in [
+            "/proc/self",
+            "/proc/self/status",
+            "/proc/thread-self",
+            "/proc/net",
+        ] {
+            match restricted_true()
+                .landlock_fs(FsAccess::READ | FsAccess::WRITE, named)
+                .build()
+            {
+                Err(Error::Config(ConfigError::LandlockGrantOwnProcess {
+                    path, resolved, ..
+                })) => {
+                    assert_eq!(path, Path::new(named));
+                    assert!(resolved.starts_with(&own), "{resolved:?}");
+                }
+                other => panic!("{named}: {other:?}"),
+            }
+        }
+        // All of /proc is no process's, and a descriptor's link leads to the
+        // file it holds.
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("grant-by-descriptor");
+        let held = std::fs::File::open(scratch.path()).unwrap();
+        let link = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&held));
+        let frozen = |named: &str| {
+            let restriction = restricted_true()
+                .landlock_fs(FsAccess::READ, named)
+                .build()
+                .unwrap();
+            restriction.plan.hardening.landlock[0].path.clone()
+        };
+        assert_eq!(frozen("/proc").as_c_str(), c"/proc");
+        assert_eq!(
+            frozen(&link).as_bytes(),
+            std::os::unix::ffi::OsStrExt::as_bytes(
+                std::fs::canonicalize(scratch.path()).unwrap().as_os_str()
+            )
+        );
+    }
+
+    #[test]
     fn a_relative_landlock_path_is_rejected() {
         let err = Restriction::builder()
             .command("/bin/true")
@@ -1702,7 +1771,7 @@ mod tests {
         seccomp: Option<&SeccompPolicy>,
         resolve: impl Fn(&Path) -> std::path::PathBuf,
     ) -> Option<CgroupReach> {
-        freeze_grants(hardening, |path| Ok(resolve(path))).expect("every grant resolves");
+        freeze_grants(hardening, |path| Ok(resolve(path)), None).expect("every grant resolves");
         let mounts = [std::path::PathBuf::from("/sys/fs/cgroup")];
         match ensure_cgroup_held(hardening, seccomp, Some(&mounts)) {
             Ok(()) => None,

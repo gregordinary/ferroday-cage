@@ -204,7 +204,10 @@ consumer upgrading can skip it.
   its cgroup check had judged unreachable, or the caller's home directory. A
   link met at launch now fails it at the grant, and a grant on a path that
   does not resolve is refused at build with the new
-  `ConfigError::LandlockGrantUnresolved`.
+  `ConfigError::LandlockGrantUnresolved`. One that resolves into the building
+  process's own entry of `/proc`, as `/proc/self` and `/proc/net` do, is refused
+  with the new `ConfigError::LandlockGrantOwnProcess`, since the command's
+  entry is another.
 - The network stack refuses, as a server name it cannot read, a TLS
   handshake whose first record carries a major version other than 3 below
   `0x10`. It carried such bytes unread, while Go's `crypto/tls` reads a first

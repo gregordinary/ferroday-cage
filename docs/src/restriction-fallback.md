@@ -37,6 +37,13 @@ whatever it names. A grant on a path that does not resolve is refused at build.
 A sandbox refuses a link on a grant's path at every launch, because its root
 may not be trusted.
 
+`/proc/self` and `/proc/net` resolve into the entry of the process that names
+them, and the build is the caller's. A grant on either would reach the caller's
+entry and not the command's, so it is refused with
+[`ConfigError::LandlockGrantOwnProcess`]. A command that needs its own entry is
+granted `/proc`. A link of the caller's that leads elsewhere, as
+`/proc/self/fd/3` does, is followed as any other is.
+
 ```rust,no_run
 # use ferroday_cage::{FsAccess, Restriction};
 # fn main() -> ferroday_cage::Result<()> {
@@ -355,6 +362,7 @@ a root caller, whose build refuses one.
 [`Restriction`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Restriction.html
 [`landlock_fs`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.RestrictionBuilder.html#method.landlock_fs
 [`landlock_net`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.RestrictionBuilder.html#method.landlock_net
+[`ConfigError::LandlockGrantOwnProcess`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.ConfigError.html
 [`ConfigError::RestrictionLandlockUnenforceable`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.ConfigError.html
 [`ConfigError::LandlockScopeUnenforceable`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.ConfigError.html
 [`landlock_scope`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.RestrictionBuilder.html#method.landlock_scope
