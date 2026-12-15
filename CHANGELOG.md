@@ -362,7 +362,7 @@ consumer upgrading can skip it.
   alias. No allow rule is asked of an alias, so what one admits is unchanged.
   An answer the stack cannot read whole, with more than sixteen aliases, or a
   record or an alias that does not read, is answered SERVFAIL under a deny name
-  rule.
+  rule, or sent to TCP where the resolver cut it to fit a datagram.
 - Under name rules, the network stack's nameserver answers a question for a
   name's records of every type (`ANY`), or for a zone (`AXFR`, `IXFR`), with no
   records, as it answers one for HTTPS or SVCB records. Their answers held those

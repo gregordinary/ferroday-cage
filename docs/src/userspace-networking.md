@@ -433,13 +433,14 @@ the guest asks for:
 - A deny name rule without ports refuses an answer that passes through an alias
   it matches. The question is answered NXDOMAIN, as one for the alias itself is,
   with the alias in the reason. That holds for an answer of any type and any
-  response code, with addresses or without, so a name's IPv4 and IPv6 lookups
-  are refused alike.
+  response code, with addresses or without. A name's IPv4 and IPv6 lookups are
+  therefore refused alike.
 - A deny name rule with ports leaves the answer, and refuses the flows on those
   ports to its addresses.
 - An answer the stack cannot read whole may pass through a name no rule was
-  shown. Its aliases run past sixteen, or it holds a record or an alias that does
-  not read. Under a deny name rule its question is answered SERVFAIL.
+  shown. Its aliases run past sixteen, or a record or an alias in it does not
+  read. Under a deny name rule its question is answered SERVFAIL, or sent to TCP
+  where the resolver cut the answer to fit a datagram.
 
 No allow rule is asked of an alias. A name's aliases are its zone's to choose,
 and an allow rule's grant is of the names the guest asks for.

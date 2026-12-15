@@ -658,6 +658,14 @@ fn own_reply(query: &Query<'_>, rcode: Rcode, blocked: Option<&str>) -> Vec<u8> 
         options.extend_from_slice(&EDE_BLOCKED.to_be_bytes());
         options.extend_from_slice(text);
     }
+    push_opt(&mut reply, &options);
+    reply
+}
+
+/// Appends an OPT record holding `options` to `reply`, a header and question
+/// alone, as a reply to a query that carries one must (RFC 6891, section 7). It
+/// states [`OWN_REPLY`] as the payload size.
+fn push_opt(reply: &mut Vec<u8>, options: &[u8]) {
     reply[10..12].copy_from_slice(&1u16.to_be_bytes());
     // The root name, the type, the payload size where a class would be, and an
     // extended response code, version and flags of zero.
@@ -666,8 +674,7 @@ fn own_reply(query: &Query<'_>, rcode: Rcode, blocked: Option<&str>) -> Vec<u8> 
     reply.extend_from_slice(&length_of(OWN_REPLY));
     reply.extend_from_slice(&[0, 0, 0, 0]);
     reply.extend_from_slice(&length_of(options.len()));
-    reply.extend_from_slice(&options);
-    reply
+    reply.extend_from_slice(options);
 }
 
 /// A length the nameserver writes, at most [`OWN_REPLY`], as the two bytes a
@@ -678,9 +685,11 @@ fn length_of(length: usize) -> [u8; 2] {
         .to_be_bytes()
 }
 
-/// The reply that stands in for `answer` where it is too long for the datagram
-/// it would go back in: `query`'s header and question, with `answer`'s flags and
-/// response code and the TC bit set, and no records.
+/// The reply that stands in for `answer` where the guest is to ask again over
+/// TCP, as where it is too long for the datagram it would go back in: `query`'s
+/// header and question, with `answer`'s flags and response code and the TC bit
+/// set, no records, and an OPT record of the nameserver's own where the query
+/// carries one.
 ///
 /// A resolver that receives it asks again over TCP (RFC 1035, section 4.2.1;
 /// RFC 7766). The question is the query's, which is what the guest's resolver
@@ -690,7 +699,16 @@ pub(super) fn truncated(query: &Query<'_>, answer: &[u8]) -> Vec<u8> {
     reply[2] = answer[2] | QR | TC;
     reply[3] = answer[3];
     set_counts(&mut reply);
+    if query.has_opt() {
+        push_opt(&mut reply, &[]);
+    }
     reply
+}
+
+/// Whether `answer`, a response [`answers`] took, says it was truncated to fit
+/// the datagram it came in.
+pub(super) fn is_truncated(answer: &[u8]) -> bool {
+    answer.get(2).is_some_and(|flags| flags & TC != 0)
 }
 
 /// Sets a reply's counts to its one question and no records.
@@ -747,9 +765,9 @@ pub(super) fn exercise(message: &[u8]) {
             }
             // The message as an answer to itself, whatever its flags say.
             let reply = truncated(&query, message);
-            assert_eq!(reply.len(), query.question_end);
-            assert!(answers(&reply, query.id()));
-            assert_eq!(reply[2] & TC, TC);
+            assert!(reply.len() <= OWN_REPLY);
+            assert_eq!(reply.len() > query.question_end, opt);
+            assert!(answers(&reply, query.id()) && is_truncated(&reply));
             exercise_answer(&query, message);
         }
         Err(Refusal::Unanswerable) => {
@@ -1631,6 +1649,16 @@ mod tests {
         assert_eq!(reply[2], QR | 0x04 | TC | RD);
         assert_eq!(reply[3], RA | 0x20 | 3);
         assert_eq!(reply[4..HEADER], [0, 1, 0, 0, 0, 0, 0, 0]);
+
+        // A query that carries an OPT record has one in every reply.
+        let message = with_opt(message);
+        let read = read_query(&message).unwrap();
+        let reply = truncated(&read, &answer);
+        assert_eq!(reply[4..HEADER], [0, 1, 0, 0, 0, 0, 0, 1]);
+        assert_eq!(
+            reply[read.question_end..],
+            [0, 0, 41, 0x02, 0x00, 0, 0, 0, 0, 0, 0]
+        );
     }
 
     #[test]

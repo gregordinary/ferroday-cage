@@ -768,11 +768,18 @@ impl Nameserver {
             let read = dns::read_answer(&query, &answer);
             // An answer that passes through more than was read may pass
             // through a name a deny rule matches, which no rule was shown. It
-            // is no answer to give under one, and the guest is told the
-            // resolution failed, as it is where the upstream gave none.
+            // is no answer to give under one. The guest is told the resolution
+            // failed, as it is where the upstream gave none, or sent to TCP
+            // where the upstream cut the answer to fit its datagram, which is
+            // what left a record of it unread.
             if read.cut_short && policy.denies_names() {
-                let failure = dns::failure(&query, Rcode::ServerFailure);
-                self.deliver(origin, failure);
+                let cut_to_fit =
+                    matches!(origin, Origin::Datagram { .. }) && dns::is_truncated(&answer);
+                let reply = match cut_to_fit {
+                    true => dns::truncated(&query, &answer),
+                    false => dns::failure(&query, Rcode::ServerFailure),
+                };
+                self.deliver(origin, reply);
                 continue;
             }
             let message = match policy.decide_aliases(&read.aliases) {
@@ -1827,6 +1834,21 @@ mod tests {
             assert_eq!(message[3] & 0x0f, Rcode::NoError as u8);
             assert_eq!(message, cut_short());
             assert_eq!(names, ["example.com"]);
+        }
+        // Where the upstream says it cut the answer to fit its datagram, the
+        // guest asks again over TCP. Over TCP nothing is cut to fit.
+        for stream in [false, true] {
+            let mut answer = cut_short();
+            answer[2] |= 0x02;
+            let (message, _, names, _) = answered("*.blocked.example", stream, answer);
+            assert_eq!(message[6..8], [0, 0], "no records");
+            assert_eq!(dns::is_truncated(&message), !stream);
+            let rcode = match stream {
+                true => Rcode::ServerFailure,
+                false => Rcode::NoError,
+            };
+            assert_eq!(message[3] & 0x0f, rcode as u8);
+            assert!(names.is_empty(), "nothing is pinned");
         }
     }
 
