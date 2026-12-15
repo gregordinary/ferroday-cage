@@ -449,7 +449,10 @@ impl Alpine {
     /// fails a bootstrap.
     ///
     /// A directory the base holds keeps the base's owner and mode, as `apk add`
-    /// leaves a directory a root already holds.
+    /// leaves a directory a root already holds. So does anything else beneath
+    /// `/etc` that no package of the base owns, such as a setting written there
+    /// by hand: the increment's entry is written beside it under apk's
+    /// `.apk-new` suffix, or not at all where the two hold the same.
     ///
     /// # Preconditions
     ///

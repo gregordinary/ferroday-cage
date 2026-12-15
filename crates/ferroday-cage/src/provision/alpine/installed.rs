@@ -285,6 +285,18 @@ impl Record {
         }
     }
 
+    /// The digest this record holds for the file or link at `path`, where it
+    /// holds one.
+    pub(super) fn digest(&self, path: &[u8]) -> Option<[u8; 20]> {
+        let (directory, name) = split_leaf(path);
+        let directory = &self.directories[*self.at.get(directory)?];
+        directory
+            .files
+            .iter()
+            .find(|file| file.name == name)?
+            .digest
+    }
+
     /// Records `uid` and `gid` as the owner of the entry at `path`, a directory
     /// or a file this record already holds, keeping its mode.
     ///

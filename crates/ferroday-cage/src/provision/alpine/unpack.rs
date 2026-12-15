@@ -11,6 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use ferrotape::{Entry, EntryKind};
+use rustix::fs::{FileType, Stat};
 
 use super::super::error::ProvisionError;
 use super::super::extract::{Cancelled, Extraction, Placement};
@@ -27,7 +28,8 @@ use super::event::{AlpineEvent, AlpineObserver};
 #[cfg(test)]
 use super::fixtures;
 use super::installed::{Carried, Claim, Database, Shape};
-use super::{apk, installed};
+use super::{apk, installed, sign};
+use crate::path::{LeadingSlash, tree_components};
 
 /// The mode a bootstrapped rootfs's own root directory takes.
 ///
@@ -100,9 +102,9 @@ pub(super) fn lay_down(
     // The directories a package states an owner for and another describes.
     let mut unapplied: Vec<Declared> = Vec::new();
     let tree = Rooted::open(staging).map_err(ProvisionError::at("opening", staging))?;
-    let mut held_below = |path: &[u8]| match &below {
-        Some(below) => holds_directory(&tree, below, path),
-        None => Ok(false),
+    let beneath = Beneath {
+        upper: &tree,
+        base: below.as_ref(),
     };
 
     for at in order {
@@ -145,10 +147,10 @@ pub(super) fn lay_down(
             &mut database,
             at,
             &mut archive,
-            &mut held_below,
+            beneath,
             &mut |entry, path, placement| {
                 let declared = stated_owner(at, entry, &path);
-                if placement == Placement::Skip {
+                if placement != Placement::Write {
                     unapplied.extend(declared);
                     return;
                 }
@@ -211,22 +213,111 @@ pub(super) fn lay_down(
     Ok((database, subjects))
 }
 
-/// Whether the base `below` holds a directory at `path` that the merged view of
-/// it and the upper `tree` shows, on its own or beneath one the upper holds: a
-/// directory carried up, to hold what an earlier entry wrote in it, is the
-/// base's all the same.
-fn holds_directory(tree: &Rooted, below: &Rooted, path: &[u8]) -> Result<bool, ProvisionError> {
-    let relative = Path::new(OsStr::from_bytes(path));
-    let inspecting = |err| ProvisionError::io("inspecting", below.path(relative), err);
-    // A base's link at an ancestor is one its own tree resolves, so the question
-    // passes down through the copy of it the upper holds.
-    let shown =
-        merged_lookup(&[tree, below], relative, AncestorLink::PassesDown).map_err(inspecting)?;
-    let Merged::Entry { .. } = shown else {
-        return Ok(false);
-    };
-    let stat = below.stat(relative).map_err(inspecting)?;
-    Ok(stat.is_some_and(|stat| rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir()))
+/// The directory whose contents apk protects: a package's file never replaces
+/// one there that no package owns, such as a setting an administrator wrote.
+///
+/// It is the default apk 3.0.11 was measured to have. A root can name others,
+/// and except some of these, in `/etc/apk/protected_paths.d`, which is not read
+/// here.
+const PROTECTED: &[u8] = b"etc";
+
+/// What apk adds to the name of a package's entry it writes beside the one it
+/// keeps.
+const APK_NEW: &[u8] = b".apk-new";
+
+/// A layered build's base, as the packages of an increment find it. A whole
+/// root has none, and finds nothing.
+#[derive(Clone, Copy)]
+struct Beneath<'a> {
+    /// The upper the packages are laid into, which decides what of the base the
+    /// merged view shows.
+    upper: &'a Rooted,
+    /// The base.
+    base: Option<&'a Rooted>,
+}
+
+impl Beneath<'_> {
+    /// What the base holds at `path` that the merged view of it and the upper
+    /// shows.
+    fn shown(&self, path: &[u8]) -> Result<Option<(&Rooted, Stat)>, ProvisionError> {
+        let Some(base) = self.base else {
+            return Ok(None);
+        };
+        let relative = Path::new(OsStr::from_bytes(path));
+        let inspecting = ProvisionError::at("inspecting", base.path(relative));
+        let layers = [self.upper, base];
+        let held =
+            merged_lookup(&layers, relative, AncestorLink::PassesDown).and_then(
+                |shown| match shown {
+                    Merged::Entry { .. } => base.stat(relative),
+                    _ => Ok(None),
+                },
+            );
+        Ok(held.map_err(inspecting)?.map(|stat| (base, stat)))
+    }
+
+    /// Whether the base holds a directory at `path` that the merged view shows,
+    /// on its own or beneath one the upper holds: a directory carried up, to
+    /// hold what an earlier entry wrote in it, is the base's all the same.
+    fn holds_directory(&self, path: &[u8]) -> Result<bool, ProvisionError> {
+        Ok(self
+            .shown(path)?
+            .is_some_and(|(_, stat)| file_type(&stat).is_dir()))
+    }
+
+    /// Where `entry` goes, which no package holds the `path` of, where the base
+    /// holds something there all the same.
+    ///
+    /// Beneath [`PROTECTED`] what the base holds stays. The entry is written
+    /// beside it under apk's `.apk-new` suffix, or not at all where the two are
+    /// one file's content or one link's target, whatever the mode of either.
+    /// Anywhere else the entry replaces it. `digest` is the SHA-1 the package
+    /// states for the entry.
+    fn placement(
+        &self,
+        entry: &Entry,
+        path: &[u8],
+        digest: Option<[u8; 20]>,
+    ) -> Result<Placement, ProvisionError> {
+        let protected = path
+            .strip_prefix(PROTECTED)
+            .is_some_and(|rest| rest.starts_with(b"/"));
+        if !protected {
+            return Ok(Placement::Write);
+        }
+        let Some((base, stat)) = self.shown(path)? else {
+            return Ok(Placement::Write);
+        };
+        let relative = Path::new(OsStr::from_bytes(path));
+        // Read only where the sizes agree, so what is held is what the package's
+        // own file takes.
+        let held = match (entry.kind(), file_type(&stat)) {
+            (EntryKind::File, FileType::RegularFile)
+                if u64::try_from(stat.st_size) == Ok(entry.size()) =>
+            {
+                base.read(relative, entry.size()).map(Some)
+            }
+            (EntryKind::Symlink, FileType::Symlink) => base.link_target(relative),
+            _ => Ok(None),
+        };
+        let held = match held {
+            Ok(held) => held,
+            // Another id's file, which a range-mapped base can hold and only
+            // that id may read: not known to be the same.
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => None,
+            Err(err) => return Err(ProvisionError::at("reading", base.path(relative))(err)),
+        };
+        let same = held.is_some_and(|held| digest == Some(sign::sha1(&held)));
+        Ok(match same {
+            true => Placement::Skip,
+            false => Placement::Beside(APK_NEW),
+        })
+    }
+}
+
+/// The type of the entry `stat` is of.
+fn file_type(stat: &Stat) -> FileType {
+    FileType::from_raw_mode(stat.st_mode)
 }
 
 /// The owner `entry` states, where it is anyone but root, as a [`Declared`]
@@ -245,9 +336,9 @@ fn stated_owner(at: usize, entry: &Entry, path: &[u8]) -> Option<Declared> {
 /// recording each entry against the package numbered `at`.
 ///
 /// `laid` hears each entry the record of it took, with its root-relative path
-/// and whether the extraction writes it: a directory the record holds and
-/// another package describes, or the base holds, is left as it is. `held_below`
-/// answers whether the base holds a directory at a path. `cancelled` is asked
+/// and where the extraction writes it. A directory the record holds and another
+/// package describes, or the base holds, is left as it is. Anything else no
+/// package holds goes where [`Beneath::placement`] says. `cancelled` is asked
 /// as [`Extraction::extract`] asks it.
 ///
 /// A directory laid where an earlier package's link is
@@ -269,7 +360,7 @@ fn lay_package<R: std::io::Read>(
     database: &mut Database,
     at: usize,
     archive: &mut TarReader<R>,
-    held_below: &mut HeldBelow<'_>,
+    beneath: Beneath<'_>,
     laid: &mut dyn FnMut(&Entry, Vec<u8>, Placement),
     cancelled: &mut Cancelled<'_>,
 ) -> Result<(), ProvisionError> {
@@ -282,10 +373,14 @@ fn lay_package<R: std::io::Read>(
             let placement = match recorded {
                 Recorded::Kept => return Ok(Placement::Skip),
                 Recorded::Shared => Placement::Skip,
-                Recorded::Taken if entry.kind() == EntryKind::Directory && held_below(&path)? => {
-                    Placement::Skip
+                Recorded::Replaced => Placement::Write,
+                Recorded::Taken { .. } if entry.kind() == EntryKind::Directory => {
+                    match beneath.holds_directory(&path)? {
+                        true => Placement::Skip,
+                        false => Placement::Write,
+                    }
                 }
-                Recorded::Taken => Placement::Write,
+                Recorded::Taken { digest } => beneath.placement(entry, &path, digest)?,
             };
             laid(entry, path, placement);
             Ok(placement)
@@ -297,7 +392,7 @@ fn lay_package<R: std::io::Read>(
         let stat = tree
             .stat(relative)
             .map_err(ProvisionError::at("inspecting", tree.path(relative)))?;
-        if stat.is_some_and(|stat| rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir()) {
+        if stat.is_some_and(|stat| file_type(&stat).is_dir()) {
             let claimant = database.record(at).name.clone();
             return Err(ProvisionError::from(AlpineError::Collision {
                 owner,
@@ -310,14 +405,17 @@ fn lay_package<R: std::io::Read>(
     Ok(())
 }
 
-/// Whether a layered build's base holds a directory at a root-relative path.
-type HeldBelow<'a> = dyn FnMut(&[u8]) -> Result<bool, ProvisionError> + 'a;
-
 /// What became of an entry the collision policy was asked about.
 #[derive(Debug, PartialEq, Eq)]
 enum Recorded {
-    /// The record took it: lay it down.
-    Taken,
+    /// The record took it, and no package held it: lay it down, unless the base
+    /// holds something there that no package does.
+    Taken {
+        /// The SHA-1 recorded for it, where one was.
+        digest: Option<[u8; 20]>,
+    },
+    /// The record took it from a package that held it: lay it down.
+    Replaced,
     /// The record took a directory that another package describes.
     Shared,
     /// The earlier package keeps the path, and the record does not hold it.
@@ -364,7 +462,16 @@ fn record_entry(
     // Read on every entry, whatever its kind, though only a file's and a
     // link's is recorded: a package whose record is garbled anywhere is one
     // apk wrote no such record into.
-    let checksum = stated_checksum(entry)?;
+    let mut checksum = stated_checksum(entry)?;
+    // A hard link's content is its target's, and apk records the target's digest
+    // for it, whether or not the archive states one for the link.
+    // A target the extraction will refuse is no file of the record's.
+    if checksum.is_none()
+        && entry.kind() == EntryKind::HardLink
+        && let Ok(target) = tree_components(entry.link_target(), LeadingSlash::Refused)
+    {
+        checksum = database.record(at).digest(&target.join(&b'/'));
+    }
     // Root, which is what the extraction leaves every entry owned by. An entry
     // whose package states another owner is given it, and the record told so,
     // in the configure wave.
@@ -383,9 +490,10 @@ fn record_entry(
         })
     };
 
-    let mut recorded = Recorded::Taken;
+    let mut recorded = Recorded::Taken { digest: checksum };
     match database.claim(at, &path, shape) {
-        Claim::Free | Claim::Replaces => {}
+        Claim::Free => {}
+        Claim::Replaces => recorded = Recorded::Replaced,
         Claim::Shared => recorded = Recorded::Shared,
         Claim::Kept => return Ok(Recorded::Kept),
         Claim::Through { owner } => through.push((path.clone(), owner)),

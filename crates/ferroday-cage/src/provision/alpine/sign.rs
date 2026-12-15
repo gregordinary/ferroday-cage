@@ -84,7 +84,13 @@ const IDENTITY_HEX_PREFIX: &str = "X1";
 /// that named it. `payload` is the segment's *raw compressed bytes*, as they
 /// lie in the file — the same payload the signature covers.
 pub(super) fn control_identity(payload: &[u8]) -> String {
-    identity(&Sha1::digest(payload))
+    identity(&sha1(payload))
+}
+
+/// The SHA-1 of `bytes`, which is how apk identifies a file's content as well as
+/// a control segment.
+pub(super) fn sha1(bytes: &[u8]) -> IdentityDigest {
+    Sha1::digest(bytes)
 }
 
 /// The same spelling over a SHA-1 that is already in hand: `Q1` and its base64.

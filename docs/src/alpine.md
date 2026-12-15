@@ -556,16 +556,26 @@ one.
 
 A path the increment ships and a package of the base holds is settled as [Two
 packages, one path](#two-packages-one-path) describes, by what the base's
-database records of that package. An increment staged over a base therefore
-comes to the files and the records `apk add` comes to in that root. Where the
-increment's package takes the path, its file shadows the base's, and the base's
-record in the upper gives the path up. Where the base's package keeps it, the
-merged view shows the base's file. Two packages that disagree fail the staging
-with `AlpineError::Collision`.
+database records of that package. Where the increment's package takes the path,
+its file shadows the base's, and the base's record in the upper gives the path
+up. Where the base's package keeps it, the merged view shows the base's file. Two
+packages that disagree fail the staging with `AlpineError::Collision`.
 
 A directory the base holds keeps the base's owner and mode, whichever package
 put it there and whatever the increment's package states, as `apk add` leaves a
 directory a root already holds.
+
+A file beneath `/etc` that no package of the base owns stays too, as `apk add`
+keeps a setting an administrator wrote. The increment's file goes beside it as
+`<path>.apk-new`, or is left out where the two hold the same, and the database
+records the package's. A symbolic link is settled the same way. Outside `/etc`
+the increment's file takes the place of one no package owns. `apk` can be told of
+other paths to protect in `/etc/apk/protected_paths.d`, which a layered build
+does not read.
+
+An increment staged over a base so comes to the files and the records `apk add`
+comes to in that root. An upper holds one increment: staging into one that holds
+an apk database already is refused with `AlpineError::Config`.
 
 Files land where the merged view puts them. Where the base links a directory
 elsewhere, as `/var/run` to `../run`, the increment's files land at the link's

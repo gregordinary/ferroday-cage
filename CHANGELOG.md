@@ -2212,6 +2212,13 @@ consumer upgrading can skip it.
   the next character as itself, and a set may name a class, as `[[:digit:]]`. The
   first was matched as a backslash, and the second as the characters it is
   spelled with.
+- A layered Alpine build keeps a file or a link beneath the base's `/etc` that no
+  package of the base owns, as `apk add` does, where the increment's package
+  ships that path. The package's is written beside it as `<path>.apk-new`, or left
+  out where the two hold the same. It replaced the base's in the merged root, so
+  a setting written by hand was lost from view.
+- An Alpine root's database records a hard link whose archive entry states no
+  digest with its target's, as `apk` records it. It recorded none.
 
 ### Internal
 

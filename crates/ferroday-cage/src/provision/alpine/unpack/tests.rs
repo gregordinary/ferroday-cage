@@ -343,7 +343,10 @@ fn lay(packages: &[(&str, &str, Vec<u8>)]) -> (Scratch, Result<Database, Provisi
             &mut database,
             at,
             &mut reader,
-            &mut |_| Ok(false),
+            Beneath {
+                upper: &tree,
+                base: None,
+            },
             &mut |_, _, _| {},
             &mut || false,
         ) {
@@ -422,28 +425,28 @@ enum Ships {
     Dir(u32),
     /// A file at a mode, and its contents, with the checksum record apk writes.
     File(u32, &'static [u8]),
-    /// A symbolic link to a target.
+    /// A symbolic link to a target, with the checksum record apk writes.
     Link(&'static str),
+    /// A hard link to a file the package ships before it, with no record.
+    Hard(&'static str),
 }
 
 /// The container of a package `name`, stating `extra` in its `.PKGINFO` and
 /// shipping `entries`.
 fn package_of(name: &str, extra: &str, entries: &[(&str, Ships)]) -> Vec<u8> {
     let mut tree = ferroday_cage_testkit::tar::Tar::new();
+    let record = |contents: &[u8]| {
+        ferroday_cage_testkit::tar::pax_record(
+            b"APK-TOOLS.checksum.SHA1",
+            digest::hex(&sign::sha1(contents)),
+        )
+    };
     for (path, ships) in entries {
         match ships {
             Ships::Dir(mode) => tree.dir(path, *mode),
-            Ships::Link(target) => tree.symlink(path, target),
-            Ships::File(mode, contents) => {
-                // Any forty digits that differ with the contents: the record is
-                // the package's word, carried into the database as it is.
-                let digest = crate::provision::digest::Algorithm::Sha256.hex_of(contents);
-                let record = ferroday_cage_testkit::tar::pax_record(
-                    b"APK-TOOLS.checksum.SHA1",
-                    &digest.as_bytes()[..40],
-                );
-                tree.pax(&record).file(path, *mode, contents)
-            }
+            Ships::Link(target) => tree.pax(&record(target.as_bytes())).symlink(path, target),
+            Ships::Hard(target) => tree.hardlink(path, target),
+            Ships::File(mode, contents) => tree.pax(&record(contents)).file(path, *mode, contents),
         };
     }
     container_of(
@@ -569,12 +572,7 @@ fn an_increment_s_claims_are_settled_against_its_base_s_packages() {
         )
     };
     let second = |extra: &str| package_of("bb", extra, &only(b"of bb", Vec::new()));
-    let digest = |contents: &[u8]| {
-        let hex = crate::provision::digest::Algorithm::Sha256.hex_of(contents);
-        let bytes: [u8; 20] =
-            crate::provision::digest::unhex(&hex.as_bytes()[..40]).expect("forty digits");
-        sign::identity(&bytes)
-    };
+    let digest = |contents: &[u8]| sign::identity(&sign::sha1(contents));
     // Each file's lines in a record: what it lists, and what describes it.
     let lines = |name: &str, mode: &str, contents: &[u8]| {
         format!("R:{name}\na:0:0:{mode}\nZ:{}\n", digest(contents))
@@ -1167,4 +1165,147 @@ fn a_replacing_claim_leaves_one_owner_whichever_way_the_names_sort() {
             .expect("some record holds it");
         assert!(owner.contains(&format!("P:{later}")), "{owner}");
     }
+}
+
+#[test]
+fn an_increment_keeps_what_no_package_of_the_base_owns_beneath_etc() {
+    // What apk 3.0.11 left of the same root and the same package: beneath
+    // `/etc` an entry no package owns stays, whatever its kind, and the
+    // package's goes beside it as `.apk-new`, or nowhere where the two hold the
+    // same. Anywhere else the package's entry replaces it. The package's record
+    // names the entry it ships and its digest in each case.
+    let scratch = Scratch::new("alpine-protected-paths");
+    let base = scratch.join("base");
+    lay_root(
+        &scratch,
+        &base,
+        None,
+        &[package_of(
+            "old",
+            "",
+            &[
+                ("etc", Ships::Dir(0o755)),
+                (
+                    "etc/owned.conf",
+                    Ships::File(0o644, b"the base's package's"),
+                ),
+            ],
+        )],
+    )
+    .expect("the base lays down");
+    let made = |path: &str, contents: &[u8]| {
+        let path = base.join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("creatable");
+        std::fs::write(path, contents).expect("writable");
+    };
+    for path in [
+        "etc/tool.conf",
+        "etc/sub/deep.conf",
+        "etc/to-link.conf",
+        "usr/lib/tool.txt",
+    ] {
+        made(path, b"admin");
+    }
+    made("etc/same.conf", b"same");
+    std::fs::create_dir_all(base.join("etc/directory.conf/inner")).expect("creatable");
+    for (target, path) in [
+        ("admin.conf", "etc/link.conf"),
+        ("tool.conf", "etc/same-link.conf"),
+        ("nowhere", "etc/from-link.conf"),
+    ] {
+        std::os::unix::fs::symlink(target, base.join(path)).expect("linkable");
+    }
+
+    let upper = scratch.join("upper");
+    let file = || Ships::File(0o644, b"package");
+    let installed = lay_root(
+        &scratch,
+        &upper,
+        Some(&base),
+        &[package_of(
+            "tool",
+            "replaces = old\n",
+            &[
+                ("etc", Ships::Dir(0o755)),
+                ("etc/tool.conf", file()),
+                ("etc/same.conf", Ships::File(0o600, b"same")),
+                ("etc/to-link.conf", Ships::Link("tool.conf")),
+                ("etc/link.conf", Ships::Link("tool.conf")),
+                ("etc/same-link.conf", Ships::Link("tool.conf")),
+                ("etc/from-link.conf", file()),
+                ("etc/directory.conf", file()),
+                ("etc/owned.conf", file()),
+                ("etc/new.conf", file()),
+                ("etc/sub", Ships::Dir(0o755)),
+                ("etc/sub/deep.conf", file()),
+                ("usr", Ships::Dir(0o755)),
+                ("usr/lib", Ships::Dir(0o755)),
+                ("usr/lib/tool.txt", file()),
+            ],
+        )],
+    )
+    .expect("the increment lays down");
+
+    assert_eq!(
+        ferroday_cage_testkit::scratch::entries(&upper.join("etc")),
+        [
+            "directory.conf.apk-new",
+            "from-link.conf.apk-new",
+            "link.conf.apk-new",
+            "new.conf",
+            "owned.conf",
+            "sub",
+            "to-link.conf.apk-new",
+            "tool.conf.apk-new",
+        ],
+    );
+    let read = |path: &str| std::fs::read(upper.join(path)).expect("the file reads");
+    assert_eq!(read("etc/tool.conf.apk-new"), b"package");
+    assert_eq!(read("etc/sub/deep.conf.apk-new"), b"package");
+    assert_eq!(
+        read("etc/owned.conf"),
+        b"package",
+        "the base's package gave it up",
+    );
+    assert_eq!(read("usr/lib/tool.txt"), b"package");
+    assert_eq!(
+        std::fs::read_link(upper.join("etc/link.conf.apk-new")).expect("a link"),
+        Path::new("tool.conf"),
+    );
+    let digest = sign::identity(&sign::sha1(b"package"));
+    assert!(
+        installed.contains(&format!("R:tool.conf\nZ:{digest}\n"))
+            && installed.contains("R:same.conf\na:0:0:600\n")
+            && !installed.contains("apk-new"),
+        "{installed}",
+    );
+}
+
+#[test]
+fn a_hard_link_is_recorded_with_its_target_s_digest() {
+    // As apk 3.0.11 records one whose archive entry states no digest.
+    let scratch = Scratch::new("alpine-hard-link-digest");
+    let installed = lay_root(
+        &scratch,
+        &scratch.join("root"),
+        None,
+        &[package_of(
+            "hard",
+            "",
+            &[
+                ("usr", Ships::Dir(0o755)),
+                ("usr/a", Ships::File(0o644, b"hard")),
+                ("usr/b", Ships::Hard("usr/a")),
+                ("usr/c", Ships::Hard("./usr/a")),
+            ],
+        )],
+    )
+    .expect("the package lays down");
+    let digest = sign::identity(&sign::sha1(b"hard"));
+    assert!(
+        installed.contains(&format!(
+            "R:a\nZ:{digest}\nR:b\nZ:{digest}\nR:c\nZ:{digest}\n"
+        )),
+        "{installed}",
+    );
 }

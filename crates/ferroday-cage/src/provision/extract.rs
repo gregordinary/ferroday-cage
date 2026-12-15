@@ -113,6 +113,11 @@ pub(crate) enum Placement {
     /// it either way, so the entries after it are unaffected.
     #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
     Skip,
+    /// Write the entry beside the name it states, under that name with this
+    /// suffix, for a hook that found something at the name the entry is not to
+    /// replace.
+    #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
+    Beside(&'static [u8]),
 }
 
 /// The tree entries are written into: the extraction root, and the base it is
@@ -363,7 +368,7 @@ impl Extraction {
                     None => continue,
                 },
             };
-            let components = validate_path(path, entry.path(), "path")?;
+            let mut components = validate_path(path, entry.path(), "path")?;
             // The wrapper's own entry, however it is spelled: `image`,
             // `image/`, `image/.` and `image/./` all name the directory below
             // which the path is empty, which the `./` arm below reads as the
@@ -406,11 +411,16 @@ impl Extraction {
                 return Err(entry_refused(entry.path(), "the entry path is empty"));
             }
 
-            if on_entry(&entry, &components)? == Placement::Skip {
+            match on_entry(&entry, &components)? {
+                Placement::Write => {}
                 // Nothing is created and nothing is resolved: the entry's data
                 // is drained by the next `next_entry`, so a skip costs the read
                 // and no more.
-                continue;
+                Placement::Skip => continue,
+                Placement::Beside(suffix) => {
+                    let leaf = components.last_mut().expect("the path names an entry");
+                    leaf.extend_from_slice(suffix);
+                }
             }
 
             match entry.kind() {
