@@ -875,7 +875,8 @@ larger datagrams from such a resolver, or configure the resolver for a smaller
 EDNS buffer.
 
 TCP is unaffected: the stack terminates the guest's connections, so each side
-segments to its own path.
+segments to its own path. The stack sends on what it has at once. Small writes
+are held back only where the sender's own program leaves Nagle's algorithm on.
 
 ### DNS
 

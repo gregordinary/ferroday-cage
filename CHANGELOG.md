@@ -1987,6 +1987,12 @@ consumer upgrading can skip it.
 - `NetStackBuilder::build` refuses an MTU above 65,521, the most a tap interface
   takes, with `NetStackError::MtuInvalid`, whose new `maximum` field states it.
   Such an MTU built, and the attach then failed with a bare `EINVAL`.
+- The netstack forwards small TCP writes at once, in both directions. Each side
+  of a flow ran Nagle's algorithm over again, so the second of two small writes
+  waited for the first to be acknowledged, whatever the guest's program or the
+  host peer had set `TCP_NODELAY` to. A request and an answer of two small
+  writes each took milliseconds over the loopback, and take some tens of
+  microseconds.
 
 ### Internal
 

@@ -212,8 +212,9 @@ const _: () = assert!(KEEP_ALIVE_INTERVAL.as_secs() < IDLE_TIMEOUT.as_secs());
 /// tolerance across the module.
 pub(super) const DRAIN_DEADLINE: Duration = IDLE_TIMEOUT;
 
-/// A guest-facing socket for a flow: [`BUFFER_SIZE`] buffers each way, and the
-/// liveness watch every flow's guest side carries.
+/// A guest-facing socket for a flow: [`BUFFER_SIZE`] buffers each way, the
+/// liveness watch every flow's guest side carries, and no delay of small
+/// segments.
 ///
 /// The socket probes an idle guest every [`KEEP_ALIVE_INTERVAL`] and aborts the
 /// flow at [`IDLE_TIMEOUT`] if the guest stops answering: a guest that
@@ -221,6 +222,12 @@ pub(super) const DRAIN_DEADLINE: Duration = IDLE_TIMEOUT;
 /// pin its slot and buffers until the sandbox ends. A live but idle guest
 /// answers the keep-alive and is left alone. smoltcp folds these timers into
 /// its poll delay, so the pump wakes to enforce them.
+///
+/// Each side of a flow forwards what it has at once, and so does its [host
+/// socket](tune_host). Nagle's algorithm is the sender's, the guest's kernel or
+/// the host peer's, which has run it already where its program left it on. Run
+/// again here, it would hold the second of two small writes until the first is
+/// acknowledged, and the receiver delays that acknowledgement.
 pub(super) fn guest_facing_socket() -> tcp::Socket<'static> {
     let mut socket = tcp::Socket::new(
         tcp::SocketBuffer::new(vec![0; BUFFER_SIZE]),
@@ -228,6 +235,7 @@ pub(super) fn guest_facing_socket() -> tcp::Socket<'static> {
     );
     socket.set_keep_alive(Some(KEEP_ALIVE_INTERVAL.into()));
     socket.set_timeout(Some(IDLE_TIMEOUT.into()));
+    socket.set_nagle_enabled(false);
     socket
 }
 
@@ -424,7 +432,7 @@ impl TcpFlow {
     }
 
     /// A flow at its start, either kind: the guest endpoint and the stack's
-    /// end of the guest connection, a host side whose keep-alive this tunes,
+    /// end of the guest connection, a host side this [tunes](tune_host),
     /// whether that side is connected yet, and whether the flow arrived
     /// through a published port.
     fn new(
@@ -435,7 +443,7 @@ impl TcpFlow {
         published: bool,
         now: Instant,
     ) -> TcpFlow {
-        tune_keep_alive(&host);
+        tune_host(&host);
         TcpFlow {
             handle,
             guest,
@@ -1264,8 +1272,9 @@ pub(super) fn reset_on_close(host: &OwnedFd) {
     let _ = sockopt::set_socket_linger(host, Some(Duration::ZERO));
 }
 
-/// Enables keep-alive on a flow's host socket, tuned to the cadence of the
-/// guest-facing side.
+/// Has a flow's host socket send what it is given at once, as
+/// [`guest_facing_socket`] says, and enables keep-alive on it, tuned to the
+/// cadence of the guest-facing side.
 ///
 /// A host peer that dies without a FIN or RST on an otherwise idle flow is then
 /// probed by the kernel and surfaced as a poll error, which reclaims the flow
@@ -1279,7 +1288,8 @@ pub(super) fn reset_on_close(host: &OwnedFd) {
 /// bounded only by its budget. Neither is reachable through the kernel, since
 /// every value here is a constant inside the range it accepts, and neither is a
 /// reason to refuse to forward the guest's traffic.
-fn tune_keep_alive(host: &OwnedFd) {
+fn tune_host(host: &OwnedFd) {
+    let _ = sockopt::set_tcp_nodelay(host, true);
     let _ = sockopt::set_socket_keepalive(host, true);
     let _ = sockopt::set_tcp_keepidle(host, KEEP_ALIVE_INTERVAL);
     let _ = sockopt::set_tcp_keepintvl(host, KEEP_ALIVE_INTERVAL);
@@ -1578,6 +1588,19 @@ mod tests {
         assert_eq!(flow.deadline_in(socket, expired), None);
         flow.enforce_deadline(socket, expired);
         assert!(!flow.dead, "an established flow outlives the deadline");
+    }
+
+    #[test]
+    fn neither_side_of_a_flow_delays_small_segments() {
+        assert!(!guest_facing_socket().nagle_enabled());
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a listener binds");
+        let (_sockets, handle) = guest_socket();
+        let endpoint = IpEndpoint::new(IpAddress::v4(10, 0, 2, 15), 40_000);
+        let target = listener.local_addr().expect("an address");
+        let flow = TcpFlow::connect(handle, endpoint, endpoint, target, Instant::now())
+            .expect("the connect starts");
+        let host = flow.host().expect("a host side");
+        assert_eq!(sockopt::tcp_nodelay(host), Ok(true));
     }
 
     #[test]
