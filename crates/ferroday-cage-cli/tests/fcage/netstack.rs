@@ -9,7 +9,7 @@
 
 use std::process::{Command, Stdio};
 
-use crate::common::{self, FCAGE, PATIENCE};
+use crate::common::{self, PATIENCE, fcage_path};
 
 /// A Landlock network grant is the only bound on the ports a sandbox reaches
 /// through an attached stack, so `--netstack` refuses one the kernel does not
@@ -20,7 +20,8 @@ use crate::common::{self, FCAGE, PATIENCE};
 /// `landlock_create_ruleset` with `ENOSYS`, which is how a kernel without the
 /// LSM answers. The outer restriction's unix-socket restriction is turned off:
 /// it is a filesystem right, under which the kernel refuses the inner launch
-/// its mounts.
+/// its mounts. The outer `fcage` is the built one, whichever the suite tests,
+/// so that no profile of its own refuses the inner one its user namespace.
 #[test]
 fn a_network_grant_the_kernel_cannot_enforce_refuses_the_stack() {
     let Some(rootfs) = common::fixture_rootfs() else {
@@ -29,7 +30,7 @@ fn a_network_grant_the_kernel_cannot_enforce_refuses_the_stack() {
     if !common::require::tun() || !common::require::seccomp() {
         return;
     }
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(common::BUILT);
     command
         .args([
             "--restrict",
@@ -37,7 +38,7 @@ fn a_network_grant_the_kernel_cannot_enforce_refuses_the_stack() {
             "--seccomp-errno",
             "landlock_create_ruleset=ENOSYS",
         ])
-        .args(["--", FCAGE])
+        .args(["--", fcage_path()])
         .args(["--rootfs", rootfs.to_str().expect("a UTF-8 fixture path")])
         .args([
             "--netstack",
@@ -71,7 +72,7 @@ fn a_network_grant_the_kernel_cannot_enforce_refuses_the_stack() {
 fn resolve_known_name(args: &[&str], getent: &str) -> (bool, String, String) {
     let resolver = common::dns::Resolver::new(1);
     let upstream = resolver.address().to_string();
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .args(args)
         .args(["--netstack", "--netstack-upstream", &upstream])
@@ -129,7 +130,7 @@ fn netstack_resolves_through_the_stack_s_nameserver_under_the_host_root() {
 /// Runs `fcage --rootfs ROOTFS --netstack` with `args`, then `/bin/sh -c
 /// script`, and returns what it said on stderr.
 fn stderr_of(rootfs: &str, args: &[&str], script: &str) -> String {
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .args(["--rootfs", rootfs, "--netstack"])
         .args(args)

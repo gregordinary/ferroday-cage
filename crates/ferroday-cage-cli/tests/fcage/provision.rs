@@ -19,7 +19,7 @@ use std::process::{Child, Command, Output, Stdio};
 
 use rustix::process::{Pid, Signal};
 
-use crate::common::{self, FCAGE, PATIENCE};
+use crate::common::{self, PATIENCE, fcage_path};
 
 /// The tar block, the unit a header and an entry's data are written in.
 const BLOCK: usize = 512;
@@ -65,10 +65,10 @@ impl Run {
         let mut command = match shell {
             Some(script) => {
                 let mut command = Command::new("/bin/sh");
-                command.args(["-c", script, FCAGE]);
+                command.args(["-c", script, fcage_path()]);
                 command
             }
-            None => Command::new(FCAGE),
+            None => Command::new(fcage_path()),
         };
         command
             .arg("--rootfs")

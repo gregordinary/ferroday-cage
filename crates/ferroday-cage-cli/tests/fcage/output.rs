@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use ferroday_cage_testkit::fd::readerless_by;
 
-use crate::common::{self, FCAGE, PATIENCE};
+use crate::common::{self, PATIENCE, fcage_path};
 
 /// What a process `SIGPIPE` killed exits with, as a shell reports it.
 const READER_GONE: i32 = 141;
@@ -36,7 +36,7 @@ fn closed_pipe() -> Stdio {
 /// `stderr`.
 fn fcage(args: &[&str], stdout: Stdio, stderr: Stdio) -> Output {
     common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(args)
             .stdin(Stdio::null())
             .stdout(stdout)

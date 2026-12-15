@@ -28,7 +28,7 @@ use rustix::net::{
 };
 use serde_json::{Value, json};
 
-use crate::common::{self, FCAGE, events_in, kinds, pty};
+use crate::common::{self, events_in, fcage_path, kinds, pty};
 use crate::terminal;
 
 /// How long a test waits for any one thing the server does.
@@ -64,7 +64,7 @@ fn socket_directory(test: &str) -> PathBuf {
 /// error kept, started as the leader of a process group of its own.
 fn spawn(args: &[&str]) -> Child {
     common::spawn_grouped(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(["--events", "/dev/stdout"])
             .args(args)
             .stdin(Stdio::null())
@@ -1169,7 +1169,7 @@ fn the_end_of_the_input_it_watches_ends_the_session() {
         "fcage-session-until-closed",
         &["--serve-until-closed", "/dev/fd/3"],
         |args| {
-            let mut script = format!("exec {FCAGE} --events /dev/stdout");
+            let mut script = format!("exec {fcage} --events /dev/stdout", fcage = fcage_path());
             for arg in args {
                 script.push(' ');
                 script.push_str(arg);
@@ -1382,7 +1382,7 @@ fn an_unsafe_directory_and_an_existing_path_are_refused() {
         .expect("the directory is opened to everyone");
     let socket = directory.join("s.sock");
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(["--host-rootfs", "--serve"])
             .arg(&socket)
             .stdin(Stdio::null())
@@ -1402,7 +1402,7 @@ fn an_unsafe_directory_and_an_existing_path_are_refused() {
         .expect("the directory is the owner's again");
     std::fs::write(&socket, b"").expect("something holds the path");
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(["--host-rootfs", "--serve"])
             .arg(&socket)
             .stdin(Stdio::null())
@@ -1432,7 +1432,7 @@ fn a_profile_that_states_what_a_session_does_not_take_is_a_usage_error() {
         std::fs::write(&profile, format!("host-rootfs = true\n{stated}\n"))
             .expect("the profile is written");
         let output = common::run_bounded(
-            Command::new(FCAGE)
+            Command::new(fcage_path())
                 .arg("--serve")
                 .arg(&socket)
                 .arg("--profile")
@@ -1517,7 +1517,7 @@ fn a_peer_inside_a_sandbox_is_refused() {
     let exe = std::env::current_exe().expect("the test binary has a path");
     let directory = server.socket.parent().expect("a directory").to_path_buf();
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(["--host-rootfs", "--no-landlock-resolve-unix", "--bind"])
             .arg(&directory)
             .arg("/tmp/s")
@@ -1561,7 +1561,7 @@ fn a_peer_inside_a_sandbox_is_refused() {
 
 /// `fcage --exec` on `server`'s socket with `args`, the command among them.
 fn client(server: &Server, args: &[&str]) -> Command {
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command.arg("--exec").arg(&server.socket).args(args);
     command
 }
@@ -2027,7 +2027,7 @@ fn a_client_says_what_a_launch_says() {
 
     // And a session it cannot reach is a failure of its own.
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(["--exec"])
             .arg(directory.join("absent.sock"))
             .arg("/bin/true")
@@ -2156,7 +2156,7 @@ fn probe_session_impostor() {
 fn exec_at_an_impostor(directory: &Path, args: &[&str]) -> (Option<i32>, String) {
     let exe = std::env::current_exe().expect("the test binary has a path");
     let mut impostor = common::spawn_grouped(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .arg("--host-rootfs")
             .args(args)
             .arg("--bind")
@@ -2186,7 +2186,7 @@ fn exec_at_an_impostor(directory: &Path, args: &[&str]) -> (Option<i32>, String)
         }
     }
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .arg("--exec")
             .arg(directory.join("s.sock"))
             .arg("/bin/true")

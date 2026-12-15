@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
-use crate::common::{self, FCAGE, PATIENCE};
+use crate::common::{self, PATIENCE, fcage_path};
 
 /// Writes a package database entry with a slot into `root`.
 fn entry(root: &Path, category: &str, pf: &str) {
@@ -18,7 +18,7 @@ fn entry(root: &Path, category: &str, pf: &str) {
 
 /// Runs `fcage --gentoo-installed root` to completion, within [`PATIENCE`].
 fn installed(root: &Path) -> Output {
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .arg("--gentoo-installed")
         .arg(root)

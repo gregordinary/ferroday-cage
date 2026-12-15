@@ -11,13 +11,13 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use crate::common::{self, FCAGE, PATIENCE, events_in, events_of, kinds};
+use crate::common::{self, PATIENCE, events_in, events_of, fcage_path, kinds};
 
 /// Runs `fcage` with `args`, its events written to `events`, standard input
 /// empty, and both outputs kept.
 fn run(args: &[&str], events: &Path) -> Output {
     common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .arg("--events")
             .arg(events)
             .args(args)
@@ -85,8 +85,10 @@ fn a_pipe_named_as_a_descriptor_carries_the_events() {
     let rootfs = rootfs.to_str().expect("a UTF-8 fixture path");
     // The shell hands fcage its own standard output, a pipe, as descriptor 3,
     // and fcage's standard output goes nowhere: what arrives is the events.
-    let script =
-        format!("exec {FCAGE} --events /dev/fd/3 --rootfs {rootfs} -- /bin/true 3>&1 >/dev/null");
+    let script = format!(
+        "exec {fcage} --events /dev/fd/3 --rootfs {rootfs} -- /bin/true 3>&1 >/dev/null",
+        fcage = fcage_path(),
+    );
     let output = common::run_bounded(
         Command::new("/bin/sh")
             .args(["-c", &script])
@@ -545,7 +547,7 @@ fn a_relay_that_fails_after_the_command_ended_is_the_last_event() {
         .open(dir.join("input"))
         .expect("the input opens");
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .arg("--events")
             .arg(&path)
             .args(["--rootfs", rootfs, "--", "/bin/sh", "-c", "cat; exit 0"])

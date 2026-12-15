@@ -9,6 +9,7 @@
 use std::ffi::OsStr;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -25,8 +26,35 @@ pub use ferroday_cage_testkit::tar::Tar;
 pub use ferroday_cage_testkit::test_name;
 pub use ferroday_cage_testkit::wait;
 
-/// The built binary under test.
-pub const FCAGE: &str = env!("CARGO_BIN_EXE_fcage");
+/// Names an `fcage` for the suite to run in place of the one built with it.
+///
+/// An AppArmor profile attaches to a program by its path, so an `fcage` under
+/// the profile it ships is an installed one, which the build cannot produce.
+/// The variable gives the suite that binary: every test then runs it, and
+/// whatever it launches, as a host that installed it does. It has to be built
+/// from the tree the suite is, since the tests hold it to that tree's answers.
+pub const INSTALLED: &str = "FERRODAY_CAGE_FCAGE";
+
+/// The `fcage` built with the suite, which no AppArmor profile attaches to.
+///
+/// A test names it where it runs `fcage` as a tool around the one under test,
+/// as the command of which the one under test has to build a sandbox: the
+/// profile an installed `fcage` ships refuses a command a user namespace, the
+/// `fcage` it runs among them.
+pub const BUILT: &str = env!("CARGO_BIN_EXE_fcage");
+
+/// The `fcage` under test: the one [`INSTALLED`] names, or else [`BUILT`].
+pub fn fcage_path() -> &'static str {
+    static PATH: OnceLock<String> = OnceLock::new();
+    PATH.get_or_init(
+        || match std::env::var_os(INSTALLED).filter(|path| !path.is_empty()) {
+            Some(path) => path.into_string().unwrap_or_else(|path| {
+                panic!("{INSTALLED} names a path that is not UTF-8: {path:?}")
+            }),
+            None => BUILT.to_string(),
+        },
+    )
+}
 
 /// How long one run of `fcage` may take before its test fails. Far beyond what
 /// any run needs; it exists so a run that never finishes is a failure.
@@ -36,7 +64,7 @@ pub const PATIENCE: Duration = Duration::from_secs(60);
 /// null and the other two captured.
 pub fn fcage(args: &[impl AsRef<OsStr>]) -> Output {
     run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

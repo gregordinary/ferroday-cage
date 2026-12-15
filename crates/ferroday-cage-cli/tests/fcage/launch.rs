@@ -18,7 +18,7 @@
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use crate::common::{self, FCAGE, PATIENCE};
+use crate::common::{self, PATIENCE, fcage_path};
 
 /// Limits with no `--cgroup-parent` to apply them beneath, which a launch runs
 /// without because they are not required.
@@ -30,7 +30,7 @@ const NOTICE: &str = "the cgroup limits are not applied";
 /// Runs `fcage` with `args` and the limits above, then `-- /bin/true`, and
 /// checks the run succeeded and said once that the limits are not applied.
 fn assert_notice(case: &str, args: &[&str]) {
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .args(args)
         .args(UNAPPLIED)
@@ -95,7 +95,7 @@ fn the_resolved_inputs_name_what_fcage_adds_around_the_sandbox() {
     // The library's resolved inputs record the sandbox; the stack, a forward,
     // the timeout and the relays are fcage's, printed as a table of its own.
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args([
                 "--print-resolved",
                 "--host-rootfs",
@@ -142,7 +142,7 @@ fn the_resolved_inputs_name_what_fcage_adds_around_the_sandbox() {
 /// `-- /bin/true`, with standard input null and the other two piped.
 fn around(args: &[&str]) -> toml::Table {
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .arg("--print-resolved")
             .args(args)
             .args(["--", "/bin/true"])
@@ -234,7 +234,7 @@ fn a_sandbox_on_a_terminal_judges_its_streams_only_where_it_is_held() {
 fn run_timed(args: &[&str], command: &[&str]) -> (std::process::Output, Duration) {
     let started = std::time::Instant::now();
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(args)
             .arg("--")
             .args(command)
@@ -311,7 +311,7 @@ const DENIED: &str = "fcage: the seccomp filter denied";
 /// Runs `fcage` with `flags`, the curated roster with its refusals reported,
 /// and then `command`, and checks the run wrote a refusal of `syscall`.
 fn assert_refusal_written(case: &str, flags: &[&str], command: &[&str], syscall: &str) {
-    let mut invocation = Command::new(FCAGE);
+    let mut invocation = Command::new(fcage_path());
     invocation
         .args(flags)
         .args(["--seccomp", "curated", "--seccomp-reports", "--"])
@@ -404,7 +404,7 @@ fn a_launch_composes_its_term_by_one_rule_on_either_path() {
     // The composed environment `--print-resolved` reports for `args`, with
     // the caller's TERM `host`, as its TERM and everything else.
     let composed = |host: Option<&str>, args: &[String]| {
-        let mut command = Command::new(FCAGE);
+        let mut command = Command::new(fcage_path());
         command
             .arg("--print-resolved")
             .args(args)
@@ -512,7 +512,7 @@ fn a_document_without_end_is_refused_by_its_path_and_the_bound() {
     ];
     for args in cases {
         let output = common::run_bounded(
-            Command::new(FCAGE)
+            Command::new(fcage_path())
                 .args(args)
                 .args(["--", "/bin/true"])
                 .stdin(Stdio::null())
@@ -554,7 +554,7 @@ fn a_bind_of_the_host_root_is_refused_as_the_host_root() {
             .arg("mount --rbind / \"$1\" && exec \"$2\" --rootfs \"$1\" -- /bin/true")
             .arg("sh")
             .arg(&alias)
-            .arg(FCAGE)
+            .arg(fcage_path())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped()),

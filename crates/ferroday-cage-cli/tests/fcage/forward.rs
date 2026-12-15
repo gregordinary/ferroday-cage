@@ -18,7 +18,7 @@ use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
-use crate::common::{self, FCAGE, PATIENCE};
+use crate::common::{self, PATIENCE, fcage_path};
 
 /// How long a run may take to end once its command has, while its forward
 /// holds a connection the target never takes.
@@ -74,7 +74,7 @@ fn short_socket_path(dir: &std::path::Path, leaf: &str) -> (std::fs::File, Strin
 /// Runs `fcage` with one forward from the sandbox's loopback port 4100 to
 /// `target`, where the command sends a line with `nc` and prints the reply.
 fn run_forward(rootfs: &std::path::Path, target: &str) -> std::process::Output {
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .args(["--rootfs", rootfs.to_str().expect("a UTF-8 fixture path")])
         .args(["--forward-loopback", "4100", target])
@@ -197,7 +197,7 @@ impl Session {
         script: &str,
         stderr: Stdio,
     ) -> Session {
-        let mut command = Command::new(FCAGE);
+        let mut command = Command::new(fcage_path());
         command
             .args(["--rootfs", rootfs.to_str().expect("a UTF-8 fixture path")])
             .args(flags)
@@ -423,7 +423,7 @@ fn a_target_that_keeps_refusing_is_reported_once() {
     // connections is refused, and only the first refusal is reported.
     let dir = common::scratch_dir("fcage-forward-refused-again");
     let (_dir, socket) = short_socket_path(&dir, "nobody.sock");
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .args(["--rootfs", rootfs.to_str().expect("a UTF-8 fixture path")])
         .args(["--forward-loopback", "4100", &socket])
@@ -480,7 +480,7 @@ fn a_target_that_resets_resets_the_command_s_connection() {
             .expect("the target's close can be a reset");
     });
 
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .args(["--rootfs", rootfs.to_str().expect("a UTF-8 fixture path")])
         .args(["--forward-loopback", "4100", &target])
@@ -530,7 +530,7 @@ fn a_forward_carries_a_megabyte_each_way_and_passes_each_end_on() {
         received.len()
     });
 
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .args(["--rootfs", rootfs.to_str().expect("a UTF-8 fixture path")])
         .args(["--forward-loopback", "4100", &target])

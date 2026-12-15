@@ -18,7 +18,7 @@ use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use crate::common::{self, FCAGE, PATIENCE};
+use crate::common::{self, PATIENCE, fcage_path};
 
 /// Runs `command` to its end, with its streams as configured, and returns what
 /// it wrote to those that are piped. Fails the test if the run outlasts
@@ -29,7 +29,7 @@ fn run_bounded(mut command: Command) -> Output {
 
 /// `fcage --rootfs <fixture> [extra] -- /bin/sh -c <script>`.
 fn cage_sh(rootfs: &Path, extra: &[&str], script: &str) -> Command {
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .args(["--rootfs", rootfs.to_str().expect("a UTF-8 fixture path")])
         .args(extra)
@@ -43,7 +43,7 @@ fn restricted_sh(script: &str) -> Option<Command> {
     if !common::require::seccomp() {
         return None;
     }
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .args(["--restrict", "--seccomp", "curated"])
         .args(["--", "/bin/sh", "-c", script]);
@@ -283,7 +283,7 @@ fn input_a_command_did_not_read_is_left_for_the_next_reader() {
         let mut command = Command::new("/bin/sh");
         command
             .args(["-c", script])
-            .env("FCAGE", FCAGE)
+            .env("FCAGE", fcage_path())
             .env("ROOTFS", rootfs)
             .env("INPUT", &input)
             .stdin(Stdio::null())
@@ -420,7 +420,7 @@ fn a_refused_stream_ends_the_run_before_its_root_is_provisioned() {
     )
     .expect("the tarball is written");
     let rootfs = dir.join("root");
-    let mut command = Command::new(FCAGE);
+    let mut command = Command::new(fcage_path());
     command
         .args(["--rootfs", rootfs.to_str().expect("a UTF-8 scratch path")])
         .args([

@@ -8,7 +8,7 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
 use std::process::{Command, Output, Stdio};
 
-use crate::common::{self, FCAGE, PATIENCE, fcage};
+use crate::common::{self, PATIENCE, fcage, fcage_path};
 
 /// What a run that succeeded printed: the TOML document it printed as JSON's
 /// data, or the JSON document it printed, which is a line of its own.
@@ -155,7 +155,8 @@ fn a_json_profile_through_a_descriptor_resolves_as_its_toml_twin_does() {
         "hostname": "twin", "env": {"GREETING": "hello"},
         "netstack": {"allow": ["example.com:443"]}}"#;
     let script = format!(
-        "exec {FCAGE} --profile /dev/fd/3 --netstack --print-resolved --json 3<&0 </dev/null"
+        "exec {fcage} --profile /dev/fd/3 --netstack --print-resolved --json 3<&0 </dev/null",
+        fcage = fcage_path(),
     );
     let mut child = common::spawn_grouped(
         Command::new("/bin/sh")

@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use common::{pty, wait};
 use rustix::termios::{self, Winsize};
 
-use crate::common::{self, FCAGE};
+use crate::common::{self, fcage_path};
 
 /// How long a driven session may take before the test gives up on it. Generous:
 /// the assertion that matters is what the session did, not how fast.
@@ -55,7 +55,7 @@ fn a_retired_standard_input_does_not_spin() {
         return;
     };
     let mut child = common::spawn_grouped(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(["--rootfs", rootfs.to_str().unwrap(), "--terminal"])
             .args(["--", "/bin/sleep", "3"])
             .stdin(Stdio::piped())
@@ -116,7 +116,7 @@ fn an_expired_timeout_exits_124() {
     };
     let started = Instant::now();
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(["--rootfs", rootfs.to_str().unwrap(), "--terminal"])
             .args(["--timeout", "1", "--kill-after", "1"])
             .args(["--", "/bin/sleep", "60"])
@@ -147,7 +147,7 @@ fn an_expired_timeout_exits_124_against_a_command_that_never_stops_printing() {
     };
     let started = Instant::now();
     let output = common::run_bounded(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(["--rootfs", rootfs.to_str().unwrap(), "--terminal"])
             .args(["--timeout", "2", "--kill-after", "1"])
             // Three writers, so the relay is refilled while it drains.
@@ -566,7 +566,7 @@ fn start_job() -> (std::process::Child, rustix::process::Pid) {
 
     let rootfs =
         common::fixture_rootfs().expect("the parent runs the helper only where sandboxes launch");
-    let job = Command::new(FCAGE)
+    let job = Command::new(fcage_path())
         .args(["--rootfs", rootfs.to_str().unwrap(), "--terminal", "--"])
         .args([
             "/bin/sh",
@@ -606,7 +606,7 @@ fn end_job(job: &mut std::process::Child, pid: rustix::process::Pid) -> bool {
 /// relay that never finishes is exactly the failure these tests exist to catch.
 fn run_with_input(rootfs: &Path, command: &[&str], input: &str) -> std::process::Output {
     let mut child = common::spawn_grouped(
-        Command::new(FCAGE)
+        Command::new(fcage_path())
             .args(["--rootfs", rootfs.to_str().unwrap(), "--terminal", "--"])
             .args(command)
             .stdin(Stdio::piped())
@@ -643,7 +643,7 @@ impl Session {
     /// Starts `fcage --terminal` on a fresh pseudoterminal sized `size`, in a
     /// session of its own with the replica as its controlling terminal.
     fn start(rootfs: &Path, command: &[&str], size: Winsize) -> Session {
-        let mut command_line = Command::new(FCAGE);
+        let mut command_line = Command::new(fcage_path());
         command_line
             .args(["--rootfs", rootfs.to_str().unwrap(), "--terminal", "--"])
             .args(command);
