@@ -188,10 +188,15 @@ pub(super) fn finish_profile(profile: &Profile<'_>, empty_root: bool) -> Result<
     // Last of all, once nothing more is made in them: every hidden
     // directory, and an empty root.
     for (index, op) in profile.ops.iter().enumerate() {
+        // The slot of any other op keeps its mount: a path made read-only has
+        // its name held from the mount it lies in, below.
+        if !matches!(op.action, MountAction::Hide { .. }) {
+            continue;
+        }
         let Some(slot) = profile.slots.get(index) else {
             continue;
         };
-        if let (MountAction::Hide { .. }, Some(hidden)) = (&op.action, slot.mount.take()) {
+        if let Some(hidden) = slot.mount.take() {
             let made = is_directory(hidden.as_fd())
                 .and_then(|directory| match directory {
                     true => read_only_mount(hidden.as_fd(), profile.setattr),

@@ -851,6 +851,7 @@ mod tests {
     use crate::mechanism::postfork::child::fixture::{
         c_path, contents, op, open_root, run_profile,
     };
+    use crate::mechanism::postfork::child::setup::finish_profile;
 
     /// A slot holding a descriptor, as one whose op mounted something.
     fn held_slot() -> MountSlot {
@@ -1113,6 +1114,62 @@ mod tests {
             "1: what the climbing link leads to was not hidden in the mount, or the decoy \
              was; 2: what the absolute link leads to was not; 100 and up: the child could \
              not set up",
+        );
+    }
+
+    #[test]
+    fn a_rename_cannot_move_the_names_held_out_of_the_mount_above_them() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        // The names of a path made read-only are held once the profile is in
+        // place. By then the other process has put a tree of its own at the
+        // bind's name, and the directories held are those in the bind.
+        let dir = Scratch::new("anchored-hold-rename");
+        let base = std::fs::canonicalize(dir.path()).expect("the scratch directory resolves");
+        let (root, project) = (base.join("root"), base.join("project"));
+        std::fs::create_dir_all(root.join("work")).unwrap();
+        std::fs::create_dir_all(project.join("sub/.git")).unwrap();
+        let ops = [
+            op(MountAction::Bind {
+                source: c_path(&project),
+                target: c"work".into(),
+                read_only: false,
+            }),
+            op(MountAction::ReadOnly {
+                target: c"work/sub/.git".into(),
+            }),
+        ];
+        let path = |path: &str| c_path(&root.join(path));
+        let (held, gone) = (path("moved/sub"), path("moved/gone"));
+        let (decoy, free) = (path("work/sub"), path("work/free"));
+        let code = run_profile(
+            &c_path(&root),
+            &ops,
+            None,
+            || {
+                std::fs::rename(root.join("work"), root.join("moved")).unwrap();
+                std::fs::create_dir_all(root.join("work/sub/.git")).unwrap();
+            },
+            |profile| {
+                if finish_profile(profile, false).is_err() {
+                    return 1;
+                }
+                if fs::renameat(fs::CWD, &held, fs::CWD, &gone) != Err(Errno::BUSY) {
+                    return 2;
+                }
+                match fs::renameat(fs::CWD, &decoy, fs::CWD, &free) {
+                    Ok(()) => 0,
+                    Err(_) => 3,
+                }
+            },
+        );
+        assert_eq!(
+            code,
+            Some(0),
+            "1: the profile was not finished; 2: the bound directory was left free to \
+             rename; 3: the other process's was held; 100 and up: the child could not set \
+             up",
         );
     }
 
