@@ -155,9 +155,18 @@ impl SockaddrIn {
     }
 }
 
+/// The size of an `unsigned long` or a pointer, which the route requests align
+/// to.
+const WORD: usize = size_of::<usize>();
+
 /// `struct rtentry` for `SIOCADDRT`: the IPv4 route request. The `unsigned
 /// long` and pointer members are held as `usize`, which matches their size
 /// on both 32- and 64-bit Linux ABIs; a size assertion pins each layout.
+///
+/// The bytes the C layout leaves between its members and after the last are
+/// fields here, named with an underscore. The kernel copies the whole struct,
+/// and padding the compiler placed would hold whatever was on the stack: a move
+/// need not carry its bytes, so zeroing the struct first would not define them.
 #[repr(C)]
 struct Rtentry {
     pad1: usize,
@@ -166,13 +175,16 @@ struct Rtentry {
     genmask: SockaddrIn,
     flags: u16,
     pad2: i16,
+    _to_pad3: [u8; WORD - 4],
     pad3: usize,
     pad4: usize,
     metric: i16,
+    _to_dev: [u8; WORD - 2],
     dev: usize,
     mtu: usize,
     window: usize,
     irtt: u16,
+    _to_end: [u8; WORD - 2],
 }
 
 // The compiler evaluates the check, so it cannot panic after a fork.
@@ -198,7 +210,7 @@ const _: () = assert!(size_of::<In6Ifreq>() == 24);
 
 /// `struct in6_rtmsg` for `SIOCADDRT` on an `AF_INET6` socket. A zero
 /// `type_` reads as unspecified, which the kernel treats as a unicast
-/// route.
+/// route. Its one gap is a field, as [`Rtentry`]'s are.
 #[repr(C)]
 struct In6Rtmsg {
     dst: [u8; 16],
@@ -208,6 +220,7 @@ struct In6Rtmsg {
     dst_len: u16,
     src_len: u16,
     metric: u32,
+    _to_info: [u8; WORD - 4],
     info: usize,
     flags: u32,
     ifindex: i32,
@@ -399,17 +412,24 @@ fn set_v4_netmask(inet: &OwnedFd, name: [u8; 16], mask: Ipv4Addr) -> Result<(), 
 /// Runs after the interface is up: the gateway must resolve on the
 /// connected subnet the address assignment created.
 fn add_v4_default_route(inet: &OwnedFd, v4: &PlanV4) -> Result<(), Errno> {
-    // Start from a fully zeroed struct so the implicit alignment padding
-    // between fields is defined before the ioctl copies the struct into the
-    // kernel, matching the zeroed-pad convention the ifreq views use. All
-    // fields are integers or `sockaddr_in` views, for which all-zero is valid.
-    // SAFETY: `Rtentry` is composed entirely of integer and `#[repr(C)]`
-    // integer-and-array fields, so the all-zero bit pattern is a valid value.
-    let mut request: Rtentry = unsafe { std::mem::zeroed() };
-    request.dst = SockaddrIn::new(Ipv4Addr::UNSPECIFIED);
-    request.gateway = SockaddrIn::new(v4.gateway);
-    request.genmask = SockaddrIn::new(Ipv4Addr::UNSPECIFIED);
-    request.flags = RTF_UP | RTF_GATEWAY;
+    let request = Rtentry {
+        pad1: 0,
+        dst: SockaddrIn::new(Ipv4Addr::UNSPECIFIED),
+        gateway: SockaddrIn::new(v4.gateway),
+        genmask: SockaddrIn::new(Ipv4Addr::UNSPECIFIED),
+        flags: RTF_UP | RTF_GATEWAY,
+        pad2: 0,
+        _to_pad3: [0; WORD - 4],
+        pad3: 0,
+        pad4: 0,
+        metric: 0,
+        _to_dev: [0; WORD - 2],
+        dev: 0,
+        mtu: 0,
+        window: 0,
+        irtt: 0,
+        _to_end: [0; WORD - 2],
+    };
     // SAFETY: SIOCADDRT on an AF_INET socket reads a `struct rtentry`;
     // `Rtentry` lays out its fields — `sockaddr_in` views in the three
     // `sockaddr` slots, `usize` for the word-sized members, a null `rt_dev`
@@ -454,14 +474,19 @@ fn set_v6_address(inet6: &OwnedFd, index: i32, v6: &PlanV6) -> Result<(), Errno>
 /// Runs after the IPv6 address assignment, whose prefix route makes the
 /// gateway resolvable; the interface index pins the lookup to the tap.
 fn add_v6_default_route(inet6: &OwnedFd, index: i32, v6: &PlanV6) -> Result<(), Errno> {
-    // Zero the whole struct first so the implicit alignment padding is defined
-    // before the ioctl copies it into the kernel, as with the IPv4 route.
-    // SAFETY: `In6Rtmsg` is composed entirely of integer and byte-array fields,
-    // so the all-zero bit pattern is a valid value.
-    let mut request: In6Rtmsg = unsafe { std::mem::zeroed() };
-    request.gateway = v6.gateway.octets();
-    request.flags = u32::from(RTF_UP | RTF_GATEWAY);
-    request.ifindex = index;
+    let request = In6Rtmsg {
+        dst: [0; 16],
+        src: [0; 16],
+        gateway: v6.gateway.octets(),
+        type_: 0,
+        dst_len: 0,
+        src_len: 0,
+        metric: 0,
+        _to_info: [0; WORD - 4],
+        info: 0,
+        flags: u32::from(RTF_UP | RTF_GATEWAY),
+        ifindex: index,
+    };
     // SAFETY: SIOCADDRT on an AF_INET6 socket reads a `struct in6_rtmsg`;
     // `In6Rtmsg` lays out its fields — the `unsigned long` member as
     // `usize` — at the kernel's offsets, with the size asserted above.
