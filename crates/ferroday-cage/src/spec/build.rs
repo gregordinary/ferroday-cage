@@ -46,8 +46,20 @@ impl CageBuilder {
     /// process: the rootfs and bind sources are resolved, the mount profile
     /// is lowered into a frozen op list, and the command line and
     /// environment are marshaled into their final form. After `build`
-    /// succeeds, launching performs no work that can fail for configuration
-    /// reasons.
+    /// succeeds, what is left to refuse is how the cage is launched: a launch
+    /// that runs its command where none was configured
+    /// ([`ConfigError::CommandMissing`]), one that starts it without a command
+    /// and without a PID namespace ([`ConfigError::StartWithoutPidNamespace`]),
+    /// and one that attaches to a stream the configuration wires elsewhere
+    /// ([`ConfigError::StreamAttachmentConflict`]).
+    ///
+    /// What the host holds is read as it stands now, and a cage launched later,
+    /// or repeatedly, is launched on that reading. The host's
+    /// `/etc/resolv.conf` is resolved here to the file it leads to, for one, so
+    /// a host that points it elsewhere afterwards, as it can when it changes
+    /// networks, has the sandbox reading the file it led to, or the launch
+    /// failing where that file is gone. Build a long-lived cage anew to read
+    /// the host again.
     ///
     /// An overlay root's upper and work directories are the one thing `build`
     /// creates on the host. It creates them once the rest of the configuration

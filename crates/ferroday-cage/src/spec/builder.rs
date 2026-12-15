@@ -201,8 +201,9 @@ impl CageBuilder {
     /// missing. The upper's filesystem must record `user.*` extended attributes,
     /// so an on-disk filesystem (ext4, xfs, btrfs) works on Linux 5.11 and later,
     /// while a tmpfs upper needs Linux 6.6. Setting an overlay root supersedes a
-    /// plain [`rootfs`](Self::rootfs) or an [`empty_rootfs`](Self::empty_rootfs),
-    /// and the reverse; the last call wins.
+    /// plain [`rootfs`](Self::rootfs), an [`empty_rootfs`](Self::empty_rootfs)
+    /// or the [host's own root](Self::host_rootfs), and the reverse; the last
+    /// call wins.
     ///
     /// The shorthand for [`overlay`](Self::overlay), carrying the one lower and
     /// one upper an overlay always needs. Reach for the value form to stack
@@ -218,9 +219,9 @@ impl CageBuilder {
     /// caller-named work directory is expressible, and further axes arrive as
     /// methods on [`Overlay`].
     ///
-    /// Setting an overlay root supersedes a plain [`rootfs`](Self::rootfs) or an
-    /// [`empty_rootfs`](Self::empty_rootfs), and the reverse; the last call
-    /// wins.
+    /// Setting an overlay root supersedes a plain [`rootfs`](Self::rootfs), an
+    /// [`empty_rootfs`](Self::empty_rootfs) or the [host's own
+    /// root](Self::host_rootfs), and the reverse; the last call wins.
     ///
     /// This is an unprivileged overlay mounted from inside the sandbox's user
     /// namespace, which the host must support: [`build`](Self::build) refuses a

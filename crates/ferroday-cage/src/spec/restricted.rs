@@ -34,7 +34,8 @@ use crate::error::ConfigError;
 /// is refused, and the refusal names the entry in the words it has here.
 ///
 /// The operations that map host resources into the sandbox, write to the host
-/// outside it, or share a host namespace:
+/// outside it, or share a host namespace, and the settings that turn off a
+/// protection of the sandbox's or of the consumer's own mounts and limits:
 ///
 /// - a root filesystem (`rootfs`). A rootfs is bound onto itself read-write and
 ///   pivoted to `/`, and the launch makes the mount points of the managed

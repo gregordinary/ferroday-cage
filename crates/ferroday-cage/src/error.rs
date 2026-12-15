@@ -46,20 +46,21 @@ use std::path::PathBuf;
 use crate::cgroup::CgroupRefusal;
 use crate::host::{Confinement, ProcfsBlocker, UsernsBlocker};
 
-/// Which directory of an overlay root a failure names.
+/// Which directory of an overlay a failure names.
 ///
 /// Every layer is the caller's to place, and each must exist and be resolvable
-/// before the mount, so a failure preparing one has to say which it was. The
-/// rootfs is the overlay's first lower and keeps its own
+/// before the mount, so a failure preparing one has to say which it was. An
+/// overlay root's rootfs is its first lower and keeps its own
 /// [`RootfsUnusable`](ConfigError::RootfsUnusable) reporting; `Lower` names the
-/// stacked layers beneath it, except in an
+/// layers stacked over it, except in an
 /// [`OverlayLayersOverlap`](ConfigError::OverlayLayersOverlap), where it names
-/// any lower, the rootfs included.
+/// any lower, the rootfs included. An overlay mounted at a path has no rootfs,
+/// and `Lower` names any of its lowers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum OverlayLayer {
-    /// A lower layer stacked beneath the rootfs: read-only, contributing files
-    /// the merge shows through.
+    /// A lower layer: read-only, stacked over an overlay root's rootfs,
+    /// contributing files the merge shows.
     Lower,
     /// The upper layer: where the sandbox's writes land.
     Upper,

@@ -455,6 +455,21 @@ fn the_mount_order_a_profile_declares_is_preserved() {
     assert!(matches!(reloaded.mounts[1], Mount::Bind(_)));
 }
 
+/// A number keeps its value through a profile whatever its size, past the
+/// integers TOML asks every reader to hold.
+#[test]
+fn a_number_past_tomls_signed_integers_reads_back() {
+    let past = u64::try_from(i64::MAX).unwrap() + 1;
+    let builder = Cage::builder()
+        .rootfs("/r")
+        .rlimit(crate::Resource::FileSize, past, past)
+        .raw_mount(crate::RawMount::new("/x").flags(past));
+    let text = toml::to_string(&builder).unwrap();
+    let read: CageBuilder = toml::from_str(&text).unwrap_or_else(|err| panic!("{err}: {text}"));
+    assert_eq!(toml::to_string(&read).unwrap(), text);
+    assert!(text.contains("9223372036854775808"), "{text}");
+}
+
 /// A profile is text, so a value that is not UTF-8 fails to serialize,
 /// through whichever adapter carries it, naming what it is.
 #[test]

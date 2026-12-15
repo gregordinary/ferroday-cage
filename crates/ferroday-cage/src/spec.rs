@@ -471,8 +471,9 @@ the consumer extends with its own trusted calls.
 /// names nothing a profile could carry; a value that is not UTF-8, since a
 /// profile is text; and a seccomp policy the profile's table cannot state,
 /// which is a precompiled program, a rule set whose actions are not a plain
-/// allow-list's or deny-list's, or one that names no syscall. Everything else
-/// round-trips.
+/// allow-list's or deny-list's, one that names no syscall, one that relaxes the
+/// curated roster without starting from it, or one with a syscall or an errno
+/// this library has no name for. Everything else round-trips.
 // Scalar fields precede the env table and the bind and raw-mount table
 // arrays so the serialized form is valid TOML in field order.
 #[derive(Debug, Clone)]
