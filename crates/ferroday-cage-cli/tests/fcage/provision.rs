@@ -252,6 +252,33 @@ fn a_run_that_ignores_interrupts_is_not_stopped_by_one() {
 }
 
 #[test]
+fn a_root_still_to_be_provisioned_is_not_resolved_over() {
+    let dir = common::scratch_dir("fcage-provision-resolved");
+    let root = dir.join("root");
+    let resolve = || {
+        common::fcage(&[
+            OsStr::new("--rootfs"),
+            root.as_os_str(),
+            OsStr::new("--provision-tar"),
+            OsStr::new("/nonexistent.tar"),
+            OsStr::new("--print-resolved"),
+            OsStr::new("/bin/true"),
+        ])
+    };
+    let output = resolve();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(125), "{stderr}");
+    assert!(stderr.contains("is not provisioned yet"), "{stderr}");
+    assert!(!root.exists(), "resolving provisioned the root");
+
+    // A root that is there is resolved over, whatever would provision it.
+    std::fs::create_dir(&root).expect("the root is made");
+    let output = resolve();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+}
+
+#[test]
 fn a_signal_that_ends_a_session_while_it_provisions_leaves_no_socket() {
     for signal in [Signal::INT, Signal::TERM, Signal::HUP] {
         let name = format!("fcage-provision-session-{}", signal.as_raw());

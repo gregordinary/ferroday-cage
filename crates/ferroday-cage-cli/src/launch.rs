@@ -113,6 +113,18 @@ pub(crate) fn run(options: Options) -> ExitCode {
         Err(code) => return code,
     };
     if print_resolved {
+        // A build resolves over its root, so one still to be provisioned
+        // leaves nothing to resolve over.
+        if provisioner.is_some()
+            && let Some(rootfs) = &rootfs
+            && matches!(rootfs.try_exists(), Ok(false))
+        {
+            return fail(format_args!(
+                "--print-resolved resolves the launch over its root filesystem, and {} is not \
+                 provisioned yet; provision it first, with a run that names no command",
+                rootfs.display(),
+            ));
+        }
         return launch.print_resolved(json);
     }
     // A session's input is opened, and its socket's path checked, before
