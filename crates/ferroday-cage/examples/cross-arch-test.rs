@@ -62,6 +62,10 @@
 //! With a command after `--` it runs that instead, in the same foreign root.
 //! The command path is interpreted inside the sandbox and must be absolute.
 //!
+//! Either runs over the root in an overlay. What it writes into the root, the
+//! probe included, lands in a directory of the run's own beside `--rootfs` and
+//! is removed when the run ends, so the root stays as it was provisioned.
+//!
 //! # Requirements
 //!
 //! A registered `qemu-user` binfmt handler for the target architecture, with
@@ -79,7 +83,7 @@ use ferroday_cage::{Cage, ConfigError, Error, ErrorChain, Network, SeccompPolicy
 
 mod common;
 
-use common::{failure, flag_value, into_string, string_value, usage_error, value_for};
+use common::{RunUpper, failure, flag_value, into_string, string_value, usage_error, value_for};
 
 /// The suite bootstrapped when `--suite` is not given.
 const DEFAULT_SUITE: &str = "trixie";
@@ -194,7 +198,8 @@ Running:
 
 With no trailing command the sandbox compiles the built-in probe with the
 foreign toolchain and runs it; with a command after --, it runs that instead.
-The command's exit code is the sandbox's exit code, or 128 plus the signal
+What either writes into the root is discarded with the sandbox. The command's
+exit code is the sandbox's exit code, or 128 plus the signal
 number when it is terminated by a signal; 125 announces a sandbox that could
 not be provisioned, built, or launched, 126 a command that cannot be executed,
 127 a command that does not exist, and 2 a usage error.
@@ -309,8 +314,15 @@ fn run(config: Config) -> ExitCode {
         return code;
     }
 
+    // What the run writes into the root lands in an upper of its own, so the
+    // root stays as it was provisioned.
+    let upper = match RunUpper::beside(&config.rootfs, "cross-arch-test") {
+        Ok(upper) => upper,
+        Err(message) => return failure("cross-arch-test", &message),
+    };
+
     let mut builder = Cage::builder()
-        .rootfs(&config.rootfs)
+        .overlay_rootfs(&config.rootfs, upper.path())
         .network(if config.network {
             Network::Host
         } else {
@@ -417,7 +429,7 @@ fn probe_script(architecture: &str) -> String {
         64
     };
     format!(
-        r#"mkdir -p /build
+        r#"mkdir /build
 cd /build
 echo "uname -m inside the cage: $(uname -m)"
 cat > probe.c <<'PROBE_EOF'

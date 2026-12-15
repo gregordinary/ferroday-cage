@@ -68,6 +68,11 @@
 //! packages into `--output`. With a command after `--` it runs that instead, in
 //! the same posture — a shell, say, for interactive packaging work. The command
 //! path is interpreted inside the sandbox and must be absolute.
+//!
+//! Either runs over the root in an overlay. What it writes into the root, the
+//! build tree included, lands in a directory of the run's own beside `--rootfs`
+//! and is removed when the run ends, so the root stays as it was provisioned and
+//! two builds can share it. Only what is written to `/out` is kept.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -80,7 +85,7 @@ use ferroday_cage::{Cage, ConfigError, Error, ErrorChain, Network};
 
 mod common;
 
-use common::{failure, flag_value, into_string, string_value, usage_error, value_for};
+use common::{RunUpper, failure, flag_value, into_string, string_value, usage_error, value_for};
 
 /// The suite bootstrapped when `--suite` is not given.
 const DEFAULT_SUITE: &str = "trixie";
@@ -100,12 +105,12 @@ const SHELL: &str = "/bin/sh";
 ///
 /// The copy keeps the host's source tree pristine — `dpkg-buildpackage` writes
 /// build products throughout a tree — and lands the artifacts, which it writes
-/// beside the tree, in the build root rather than in `--output`, so only the
-/// finished packages are copied out. `find` gathers them by extension; a binary
+/// beside the tree, in the run's overlay upper rather than in `--output`, so
+/// only the finished packages are copied out, and the rest is discarded with the
+/// upper. `find` gathers them by extension; a binary
 /// build produces `.deb` and `.ddeb` packages, a `.buildinfo`, and a
 /// `.changes`.
-const BUILD_SCRIPT: &str = r#"rm -rf /build
-mkdir -p /build
+const BUILD_SCRIPT: &str = r#"mkdir /build
 cp -a /src /build/tree
 cd /build/tree
 dpkg-buildpackage -us -uc -b
@@ -148,8 +153,8 @@ Build dependencies:
 
 With no trailing command the sandbox runs 'dpkg-buildpackage -us -uc -b' over a
 copy of the source and collects the built packages into --output; with a
-command after --, it runs that instead. The command's exit code is the
-sandbox's exit code, or 128 plus the signal number when it is terminated by a
+command after --, it runs that instead. What either writes into the root is
+discarded with the sandbox. The command's exit code is the sandbox's exit code, or 128 plus the signal number when it is terminated by a
 signal; 125 announces a sandbox that could not be provisioned, built, or
 launched, 126 a command that cannot be executed, 127 a command that does not
 exist, and 2 a usage error.
@@ -292,8 +297,14 @@ fn run(config: Config) -> ExitCode {
         return code;
     }
 
+    // What the run writes into the root lands in an upper of its own, so the
+    // root stays as it was provisioned.
+    let upper = match RunUpper::beside(&config.rootfs, "deb-build") {
+        Ok(upper) => upper,
+        Err(message) => return failure("deb-build", &message),
+    };
     let mut builder = Cage::builder()
-        .rootfs(&config.rootfs)
+        .overlay_rootfs(&config.rootfs, upper.path())
         .bind_ro(&config.source, SOURCE_DEST)
         .bind(&config.output, OUTPUT_DEST)
         .network(if config.network {
@@ -472,6 +483,59 @@ mod tests {
             Err(message) => message,
             Ok(_) => panic!("{line:?} parses"),
         }
+    }
+
+    /// What a run writes into the root goes with the run: the root is as it was,
+    /// for another run beside this one and for the next, and so is the directory
+    /// it lies in.
+    #[test]
+    fn a_run_leaves_the_root_as_it_was_provisioned() {
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("deb-build-upper");
+        if !ferroday_cage_testkit::require::userns()
+            || !ferroday_cage_testkit::require::overlay(&scratch)
+        {
+            return;
+        }
+        // A root of the host's own userland, as a merged `/usr` has it.
+        let root = scratch.join("root");
+        for dir in ["usr", "etc"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for link in ["bin", "lib", "lib64"] {
+            if !std::fs::symlink_metadata(Path::new("/").join(link))
+                .is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                ferroday_cage_testkit::require::premise_unmet("the host has no merged /usr");
+                return;
+            }
+            std::os::unix::fs::symlink(format!("usr/{link}"), root.join(link)).unwrap();
+        }
+        let names = |dir: &Path| {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            names.sort();
+            names
+        };
+        let (before, beside) = (names(&root), names(&scratch));
+        for _ in 0..2 {
+            let upper = RunUpper::beside(&root, "deb-build").unwrap();
+            let status = Cage::builder()
+                .overlay_rootfs(&root, upper.path())
+                .bind_ro("/usr", "/usr")
+                .command(SHELL)
+                .args(["-e", "-u", "-c", "mkdir /build; echo built > /build/out"])
+                .build()
+                .unwrap()
+                .run()
+                .unwrap();
+            // The second finds no tree the first left.
+            assert!(status.success(), "{status}");
+            assert!(upper.path().join("build/out").exists());
+        }
+        assert_eq!(names(&root), before);
+        assert_eq!(names(&scratch), beside);
     }
 
     #[test]

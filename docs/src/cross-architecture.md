@@ -155,6 +155,9 @@ cargo run --example cross-arch-test --features debian,hardening -- \
     --rootfs ./trixie-arm64 -- /bin/bash
 ```
 
+A command after `--` and the probe both run over the root in an overlay, so what
+they write into it goes with the run.
+
 The first run reports the interpreter it will use, bootstraps the root, and then
 compiles and runs the probe:
 

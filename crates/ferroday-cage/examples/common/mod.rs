@@ -39,10 +39,11 @@
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use ferroday_cage::CageBuilder;
+use ferroday_cage::provision::Remove;
+use ferroday_cage::{CageBuilder, ErrorChain, IdentityMap};
 
 /// Consumes the next argument as a required value.
 #[allow(dead_code)]
@@ -97,6 +98,73 @@ pub fn with_command(builder: CageBuilder, argv: &[OsString]) -> CageBuilder {
         .split_first()
         .expect("a command line is never empty here");
     builder.command(PathBuf::from(program)).args(args)
+}
+
+/// The overlay upper one run writes its root filesystem into, removed when this
+/// is dropped.
+///
+/// A build root is provisioned once and reused, so a build that wrote into it
+/// would leave its tree there for the next, and two builds over one root would
+/// write over each other. Mounted as the lower of an overlay instead, the root
+/// stays as it was provisioned, and what one run writes is its own and goes with
+/// it.
+#[allow(dead_code)]
+pub struct RunUpper {
+    program: &'static str,
+    path: PathBuf,
+}
+
+#[allow(dead_code)]
+impl RunUpper {
+    /// An upper for this run of `program` over `root`, a directory beside it
+    /// named for the process: the launch makes it.
+    ///
+    /// # Errors
+    ///
+    /// Why `root` has no directory to lie beside.
+    pub fn beside(root: &Path, program: &'static str) -> Result<RunUpper, String> {
+        let root = std::fs::canonicalize(root)
+            .map_err(|err| format!("cannot resolve {}: {err}", root.display()))?;
+        let name = root
+            .file_name()
+            .ok_or_else(|| format!("{} names no root filesystem", root.display()))?;
+        let mut own = OsString::from(".");
+        own.push(name);
+        own.push(format!(".{program}-{}", std::process::id()));
+        let upper = RunUpper {
+            program,
+            path: root.with_file_name(own),
+        };
+        // One a run of the same process id left when it was killed.
+        upper.remove();
+        Ok(upper)
+    }
+
+    /// Where the upper is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Removes the upper, and the work directory the launch made beside it.
+    fn remove(&self) {
+        let removed = Remove::overlay_upper(&self.path)
+            .identity_map(IdentityMap::Single)
+            .run();
+        if let Err(error) = removed {
+            eprintln!(
+                "{}: cannot remove {}: {}",
+                self.program,
+                self.path.display(),
+                ErrorChain::new(&error)
+            );
+        }
+    }
+}
+
+impl Drop for RunUpper {
+    fn drop(&mut self) {
+        self.remove();
+    }
 }
 
 /// Prints a usage error naming `program`, and returns the usage exit code.

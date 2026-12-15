@@ -30,12 +30,16 @@ an ordinary builder call:
   pays for the bootstrap; every later run finds the root already published and
   skips it, so the `--rootfs` flag can stay in an invocation permanently.
 - **The source is read-only.** `--source` binds the unpacked source tree
-  read-only at `/src`. The build copies it to a writable directory in the root
+  read-only at `/src`. The build copies it to a writable directory in the sandbox
   and builds the copy, so the host's tree keeps its original state —
   `dpkg-buildpackage` writes build products throughout a tree it builds.
+- **The root is left as it was provisioned.** The build runs over the root in an
+  [overlay](provisioning.md#keeping-a-provisioned-root-pristine). What it
+  writes, the source copy and the build tree included, lands in a directory of
+  the run's own beside `--rootfs`, and the example removes that when the run
+  ends. Two builds can share one root.
 - **The output is read-write.** `--output` binds a host directory read-write at
-  `/out`. Only the finished packages are copied there; the source copy and the
-  intermediate build tree stay inside the cage and vanish with it.
+  `/out`. Only the finished packages are copied there.
 - **The network is isolated.** Because the build dependencies are baked into the
   root, the build resolves nothing at build time and runs with a loopback-only
   network — which a policy-conforming Debian build does not need anyway.
@@ -46,6 +50,7 @@ an ordinary builder call:
 With no trailing command the sandbox runs `dpkg-buildpackage -us -uc -b` over
 the copied source and collects the built packages; with a command after `--` it
 runs that instead — a shell, for interactive packaging work in the same posture.
+What it changes in the root goes with the run.
 
 ## Build dependencies are discovered, then baked
 

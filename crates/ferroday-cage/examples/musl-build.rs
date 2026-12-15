@@ -56,20 +56,25 @@
 //! of that tree into `--output`. With a command after `--` it runs that instead,
 //! in the same posture — a shell, say, for interactive work. The command path is
 //! interpreted inside the sandbox and must be absolute.
+//!
+//! Either runs over the root in an overlay. What it writes into the root, the
+//! build tree included, lands in a directory of the run's own beside `--rootfs`
+//! and is removed when the run ends, so the root stays as it was provisioned and
+//! two builds can share it. Only what is written to `/out` is kept.
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ferroday_cage::provision::alpine::{Alpine, AlpineEvent};
 use ferroday_cage::provision::{self, Provisioned};
-use std::os::unix::fs::FileExt;
 use ferroday_cage::{Cage, ConfigError, Error, ErrorChain, Network};
 
 mod common;
 
-use common::{failure, flag_value, into_string, string_value, usage_error, value_for};
+use common::{RunUpper, failure, flag_value, into_string, string_value, usage_error, value_for};
 
 /// The Alpine release bootstrapped when `--release` is not given.
 const DEFAULT_RELEASE: &str = "v3.23";
@@ -96,13 +101,13 @@ const SHELL: &str = "/bin/sh";
 /// and collect the executables into the output bind.
 ///
 /// The copy keeps the host's tree pristine, since a build writes objects and
-/// binaries throughout one. `LDFLAGS` is where `-static` belongs: it reaches the
+/// binaries throughout one. It is made in the run's overlay upper, and discarded
+/// with it. `LDFLAGS` is where `-static` belongs: it reaches the
 /// link step, which is the one that decides whether the result carries an
 /// interpreter, and leaves the compile steps alone. A project that sets its own
 /// `LDFLAGS` in the makefile overrides this, which is the honest outcome — the
 /// report at the end says what was actually produced.
-const BUILD_SCRIPT: &str = r#"rm -rf /build
-mkdir -p /build
+const BUILD_SCRIPT: &str = r#"mkdir /build
 cp -a /src /build/tree
 cd /build/tree
 make
@@ -141,8 +146,9 @@ Build environment:
 
 With no trailing command the sandbox runs 'make' over a copy of the source and
 collects the executables into --output, reporting for each whether it is
-statically linked; with a command after --, it runs that instead. The command's
-exit code is the sandbox's exit code, or 128 plus the signal number when it is
+statically linked; with a command after --, it runs that instead. What either
+writes into the root is discarded with the sandbox. The command's exit code is
+the sandbox's exit code, or 128 plus the signal number when it is
 terminated by a signal; 125 announces a sandbox that could not be provisioned,
 built, or launched, 126 a command that cannot be executed, 127 a command that
 does not exist, and 2 a usage error.
@@ -285,8 +291,14 @@ fn run(config: Config) -> ExitCode {
         return code;
     }
 
+    // What the run writes into the root lands in an upper of its own, so the
+    // root stays as it was provisioned.
+    let upper = match RunUpper::beside(&config.rootfs, "musl-build") {
+        Ok(upper) => upper,
+        Err(message) => return failure("musl-build", &message),
+    };
     let mut builder = Cage::builder()
-        .rootfs(&config.rootfs)
+        .overlay_rootfs(&config.rootfs, upper.path())
         .bind_ro(&config.source, SOURCE_DEST)
         .bind(&config.output, OUTPUT_DEST)
         // The link step is what decides whether the result carries an ELF
@@ -540,18 +552,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_documented_invocation_parses() {
-        let config = parse_run(&[
-            "--rootfs",
-            "./alpine-build",
-            "--cache",
-            "./apk-cache",
-            "--source",
-            "./hello",
-            "--output",
-            "./out",
-        ]);
     /// An ELF file of `entries` program headers at `table`, each what `header`
     /// answers for its number: the segment's type, offset and size.
     fn elf(table: u64, entries: u16, header: impl Fn(u16) -> (u32, u64, u64)) -> Vec<u8> {
@@ -605,6 +605,18 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_documented_invocation_parses() {
+        let config = parse_run(&[
+            "--rootfs",
+            "./alpine-build",
+            "--cache",
+            "./apk-cache",
+            "--source",
+            "./hello",
+            "--output",
+            "./out",
+        ]);
         assert_eq!(config.release, DEFAULT_RELEASE);
         assert_eq!(config.rootfs, Path::new("./alpine-build"));
         assert_eq!(config.cache.as_deref(), Some(Path::new("./apk-cache")));
