@@ -490,7 +490,10 @@ pub(super) const FLAGS: &[Flag] = &[
         long: "--debian-keyring",
         section: Section::Provisioning,
         placeholder: "FILE",
-        help: &["Verify the archive with FILE, not the embedded keyring"],
+        help: &[
+            "Verify the archive with FILE, a binary OpenPGP keyring,",
+            "not the embedded one",
+        ],
         modes: &[Mode::Launch, Mode::DebianKeyring],
         take: Take::One(|options, _flag, value| {
             options.debian_keyring = Some(PathBuf::from(value));

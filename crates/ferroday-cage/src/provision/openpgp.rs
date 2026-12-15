@@ -124,6 +124,11 @@ impl Keyring {
     /// fault, worth telling the caller about where it happened rather than
     /// later, as an archive whose signature does not verify.
     ///
+    /// An ASCII-armored keyring, the form many vendors publish, is refused by
+    /// name rather than as damage. It is not decoded: the Debian layer writes
+    /// the bytes it was given into the root as a `.gpg` file, which apt reads
+    /// as a binary keyring.
+    ///
     /// A keyring holding no key whose signatures can be verified at all is
     /// refused: one that is empty, or whose every key is of an algorithm
     /// irongall does not verify with, such as DSA, could vouch for nothing.
@@ -131,6 +136,12 @@ impl Keyring {
     /// signature. The refusal names the first certificate passed over, where
     /// one was.
     pub(crate) fn parse(bytes: &[u8]) -> Result<Keyring, OpenPgpError> {
+        if bytes.trim_ascii_start().starts_with(b"-----BEGIN PGP ") {
+            return Err(OpenPgpError::Keyring(
+                "the keyring is ASCII-armored, and a binary one is read; `gpg --dearmor` writes it"
+                    .to_string(),
+            ));
+        }
         // The framing is read on its own first. irongall reads on past a
         // certificate it refuses and stops at a framing failure, yielding each
         // the same way, so a keyring whose framing reads whole is one in which
@@ -1335,6 +1346,13 @@ mod tests {
         assert!(matches!(
             Keyring::parse(b"this is not a keyring"),
             Err(OpenPgpError::Keyring(_))
+        ));
+        // An armored one holds keys, in a form that is not read, and is told
+        // apart from damage by the remedy.
+        let armored = b"\n-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nmQINBF\n";
+        assert!(matches!(
+            Keyring::parse(armored),
+            Err(OpenPgpError::Keyring(reason)) if reason.contains("--dearmor")
         ));
     }
 

@@ -2069,6 +2069,8 @@ consumer upgrading can skip it.
 - `HttpFetch` holds the connections of one batch of downloads open for the
   next. Each batch of sixteen packages opened as many new connections as
   `HttpFetch::concurrency` allows, where a whole bootstrap now opens that many.
+- An ASCII-armored keyring is refused as one, naming `gpg --dearmor`. It was
+  refused as a keyring whose packet framing is damaged.
 
 ### Internal
 

@@ -1630,7 +1630,9 @@ a mirror from choosing how much work checking its answer costs. A release past
 one is refused, never read short.
 
 A different keyring is supplied with [`keyring`]. `build` reads and parses it, so
-a file that holds no usable key is refused there, before anything is fetched.
+a file that holds no usable key is refused there, before anything is fetched. It
+is a binary keyring, the form apt reads from a `.gpg` file. An ASCII-armored one,
+which many vendors publish as an `.asc` file, is converted with `gpg --dearmor`.
 The embedded keyring is parsed there too, and every release is verified against
 the keyring its repository parsed when it was built.
 
