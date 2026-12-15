@@ -767,10 +767,13 @@ mod tests {
         // genuine archive bytes in a way the synthetic tests cannot.
         //
         // `require_fresh` is cleared because the snapshot's `Valid-Until` has
-        // passed: this exercises the signature path, not the freshness gate. The
-        // fixture stays valid until the vendored keyring drops the archive
-        // signing subkey that made it, at which point it is refreshed alongside
-        // the keyring.
+        // passed: this exercises the signature path, not the freshness gate.
+        //
+        // The signature is judged at the clock's time, so the fixture stays
+        // valid while a subkey that signed it does. Two did, and the later
+        // expires on 2035-03-28. From then on, or from when the vendored keyring
+        // drops that subkey, this test and the Debian layer's that verify the
+        // fixture fail, and it is refreshed alongside the keyring.
         let inrelease = std::fs::read(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("tests/fixtures/debian-archive/forky-InRelease"),
