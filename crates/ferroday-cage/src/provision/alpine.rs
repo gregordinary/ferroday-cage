@@ -633,6 +633,15 @@ pub(super) fn exercise_metadata(bytes: &[u8]) {
     let _ = pkginfo::PkgInfo::parse("fuzzed", bytes);
 }
 
+/// Reads `bytes` as a root's installed-package database, for a fuzz target: it
+/// may not panic, and each record it gives carries bytes of the database.
+#[cfg(any(test, fuzzing))]
+pub(super) fn exercise_installed(bytes: &[u8]) {
+    if let Ok(records) = installed::parse(bytes) {
+        assert!(records.len() <= bytes.len());
+    }
+}
+
 /// Reads `bytes` as an `.apk`, its segments and its file tree, for a fuzz
 /// target: it may not panic.
 ///

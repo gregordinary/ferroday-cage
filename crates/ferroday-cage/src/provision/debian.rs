@@ -548,14 +548,48 @@ layer_observer! {
 }
 
 /// Reads `text` as a `Release` and as a `Packages` index, for a fuzz target:
-/// neither may panic.
+/// neither may panic, nor may the checks a bootstrap holds a release to.
+///
+/// A text signed in the clear, as an `InRelease` is, is read for the body the
+/// signature covers, which is what a bootstrap parses. Nothing verifies it here.
 #[cfg(any(test, fuzzing))]
 pub(super) fn exercise_indexes(text: &[u8]) {
+    const SIGNED: &str = "-----BEGIN PGP SIGNED MESSAGE-----";
+    const SIGNATURE: &str = "\n-----BEGIN PGP SIGNATURE-----";
     let Ok(text) = std::str::from_utf8(text) else {
         return;
     };
-    let _ = release::Release::parse(text);
+    let body = match text
+        .strip_prefix(SIGNED)
+        .and_then(|rest| rest.split_once("\n\n"))
+    {
+        Some((_, body)) => body.split(SIGNATURE).next().unwrap_or_default(),
+        None => text,
+    };
+    if let Ok(release) = release::Release::parse(body) {
+        for date in [release.date(), release.valid_until()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = release::parse_rfc5322(date);
+        }
+        for valid_until in [false, true] {
+            let _ = release.check("trixie", "amd64", &["main".to_string()], valid_until);
+        }
+    }
     let _ = index::Index::parse(text, "amd64");
+}
+
+/// Reads `text` as a base's dpkg status database, for a fuzz target: it may not
+/// panic, and it gives no more packages than the text has stanzas.
+#[cfg(any(test, fuzzing))]
+pub(super) fn exercise_status(text: &[u8]) {
+    let Ok(text) = std::str::from_utf8(text) else {
+        return;
+    };
+    let installed = base::parse_installed_set(text, "amd64");
+    let stanzas = super::document::parse(text).count();
+    assert!(installed.members().count() <= stanzas);
 }
 
 /// Reads `bytes` as a `.deb`, for a fuzz target.

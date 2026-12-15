@@ -496,6 +496,14 @@ could not remove; each is named as a `Scratch` is, and removed through \
 `provision::Remove` when its guard drops."""
 
 [[idiom.site]]
+path = "crates/ferroday-cage/src/provision/fuzzing.rs"
+count = 1
+why = """\
+The extraction fuzz target's directory, one for each input. `Scratch` is the \
+testkit's, which a fuzzing build of the library does not have. It is named by \
+`host::unique_hex` and removed when the input is done with."""
+
+[[idiom.site]]
 path = "crates/ferroday-cage/examples/overlay-race.rs"
 count = 1
 why = """\

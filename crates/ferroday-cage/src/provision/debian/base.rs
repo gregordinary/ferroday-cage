@@ -283,8 +283,22 @@ pub(super) fn read_installed_set(
         }
     };
 
+    let installed = parse_installed_set(&text, architecture);
+    if installed.is_empty() {
+        return Err(DebianError::config(format!(
+            "the base layer at {} lists no configured packages; a base layer must be a fully \
+             configured bootstrap, not extract-only",
+            base.display(),
+        )));
+    }
+    Ok(installed)
+}
+
+/// What `text`, a dpkg status database, records as installed and configured, by
+/// the rules [`read_installed_set`] sets out. Empty where it records nothing so.
+pub(super) fn parse_installed_set(text: &str, architecture: &str) -> InstalledSet {
     let mut installed = InstalledSet::default();
-    for stanza in document::parse(&text) {
+    for stanza in document::parse(text) {
         let [
             name,
             status,
@@ -347,15 +361,7 @@ pub(super) fn read_installed_set(
             installed.provide(&name, &provided);
         }
     }
-
-    if installed.is_empty() {
-        return Err(DebianError::config(format!(
-            "the base layer at {} lists no configured packages; a base layer must be a fully \
-             configured bootstrap, not extract-only",
-            base.display(),
-        )));
-    }
-    Ok(installed)
+    installed
 }
 
 #[cfg(test)]

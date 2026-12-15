@@ -300,14 +300,14 @@ pub mod fuzzing {
     pub use crate::netstack::fuzzing::{
         client_hello, destination_rule, dns_query, dns_stream, guest_frame, held_stream, http_head,
     };
-    #[cfg(feature = "tarball")]
-    pub use crate::provision::fuzzing::decompress;
     #[cfg(feature = "alpine")]
-    pub use crate::provision::fuzzing::{apk_metadata, apk_package};
+    pub use crate::provision::fuzzing::{apk_installed, apk_metadata, apk_package};
     #[cfg(feature = "debian")]
-    pub use crate::provision::fuzzing::{deb, debian_indexes};
+    pub use crate::provision::fuzzing::{deb, debian_indexes, dpkg_status};
+    #[cfg(feature = "tarball")]
+    pub use crate::provision::fuzzing::{decompress, tar_extraction};
     #[cfg(feature = "gentoo")]
-    pub use crate::provision::fuzzing::{gentoo_dependencies, gpkg};
+    pub use crate::provision::fuzzing::{gentoo_dependencies, gentoo_index, gpkg};
     #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
     pub use crate::provision::fuzzing::{http_response, stanza_document};
     #[cfg(feature = "serde")]
@@ -339,6 +339,8 @@ pub mod fuzzing {
             ("destination_rule", super::destination_rule),
             #[cfg(feature = "tarball")]
             ("decompress", super::decompress),
+            #[cfg(feature = "tarball")]
+            ("tar_extraction", super::tar_extraction),
             #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
             ("stanza_document", super::stanza_document),
             #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
@@ -347,14 +349,20 @@ pub mod fuzzing {
             ("apk_metadata", super::apk_metadata),
             #[cfg(feature = "alpine")]
             ("apk_package", super::apk_package),
+            #[cfg(feature = "alpine")]
+            ("apk_installed", super::apk_installed),
             #[cfg(feature = "debian")]
             ("deb", super::deb),
             #[cfg(feature = "debian")]
             ("debian_indexes", super::debian_indexes),
+            #[cfg(feature = "debian")]
+            ("dpkg_status", super::dpkg_status),
             #[cfg(feature = "gentoo")]
             ("gentoo_dependencies", super::gentoo_dependencies),
             #[cfg(feature = "gentoo")]
             ("gpkg", super::gpkg),
+            #[cfg(feature = "gentoo")]
+            ("gentoo_index", super::gentoo_index),
             #[cfg(feature = "serde")]
             (
                 "restricted_profile",
@@ -401,8 +409,8 @@ pub mod fuzzing {
             }
         }
 
-        /// The targets above are the ones `fuzz/Cargo.toml` declares, so a new
-        /// one is run here too.
+        /// What holds `fuzz/`, the harness, to this module, in the one build
+        /// that has every target.
         #[cfg(all(
             feature = "netstack",
             feature = "tarball",
@@ -411,22 +419,98 @@ pub mod fuzzing {
             feature = "gentoo",
             feature = "serde"
         ))]
-        #[test]
-        fn the_targets_run_here_are_the_harness_s() {
-            let manifest = std::fs::read_to_string(
-                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/Cargo.toml"),
-            )
-            .expect("the fuzz harness's manifest is readable");
-            let mut declared: Vec<&str> = manifest
-                .lines()
-                .filter_map(|line| line.trim().strip_prefix("name = \""))
-                .filter_map(|rest| rest.strip_suffix('"'))
-                .filter(|name| *name != "ferroday-cage-fuzz")
-                .collect();
-            declared.sort_unstable();
-            let mut run: Vec<&str> = TARGETS.iter().map(|(name, _)| *name).collect();
-            run.sort_unstable();
-            assert_eq!(run, declared);
+        mod harness {
+            use std::path::Path;
+
+            use super::TARGETS;
+
+            /// A file of the repository's as TOML.
+            fn toml_of(path: &str) -> toml::Table {
+                let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../..")
+                    .join(path);
+                let text = std::fs::read_to_string(&path).expect("the file is readable");
+                text.parse().expect("the file is TOML")
+            }
+
+            /// The targets above are the ones `fuzz/Cargo.toml` declares, so a
+            /// new one is run here too, and each directory of fixtures it
+            /// starts one from is there.
+            #[test]
+            fn the_targets_run_here_are_the_harness_s() {
+                let manifest = toml_of("fuzz/Cargo.toml");
+                let mut declared: Vec<&str> = manifest["bin"]
+                    .as_array()
+                    .expect("a list of targets")
+                    .iter()
+                    .map(|bin| bin["name"].as_str().expect("a target's name"))
+                    .collect();
+                declared.sort_unstable();
+                let mut run: Vec<&str> = TARGETS.iter().map(|(name, _)| *name).collect();
+                run.sort_unstable();
+                assert_eq!(run, declared);
+
+                let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+                let seeds = manifest["package"]["metadata"]["seeds"]
+                    .as_table()
+                    .expect("a table of seeds");
+                for (target, directories) in seeds {
+                    assert!(declared.contains(&target.as_str()), "{target} is no target");
+                    for directory in directories.as_array().expect("a list of directories") {
+                        let directory = directory.as_str().expect("a directory's name");
+                        assert!(fixtures.join(directory).is_dir(), "{target}: {directory}");
+                    }
+                }
+            }
+
+            /// The harness has a lockfile of its own, and fuzzes the library
+            /// over the versions the workspace's lockfile builds it with: every
+            /// package the library reaches in the one is in the other.
+            #[test]
+            fn the_harness_builds_the_library_over_the_workspace_s_versions() {
+                let packages = |path| match toml_of(path).remove("package") {
+                    Some(toml::Value::Array(packages)) => packages,
+                    other => panic!("{path} lists no packages: {other:?}"),
+                };
+                let named = |package: &toml::Value| {
+                    let field = |key: &str| package[key].as_str().expect("a field").to_string();
+                    (field("name"), field("version"))
+                };
+                let workspace: Vec<_> = packages("Cargo.lock").iter().map(named).collect();
+                let harness = packages("fuzz/Cargo.lock");
+                let mut pending = vec!["ferroday-cage".to_string()];
+                let mut reached = Vec::new();
+                while let Some(wanted) = pending.pop() {
+                    // A dependency is written by its name, and by its version
+                    // too where the lockfile holds several.
+                    let mut words = wanted.split(' ');
+                    let (name, version) = (words.next(), words.next());
+                    for package in &harness {
+                        let found = named(package);
+                        let is_wanted = Some(&*found.0) == name
+                            && version.is_none_or(|version| version == found.1);
+                        if !is_wanted || reached.contains(&found) {
+                            continue;
+                        }
+                        assert!(
+                            workspace.contains(&found),
+                            "fuzz/Cargo.lock has {} {}, and Cargo.lock has not",
+                            found.0,
+                            found.1,
+                        );
+                        reached.push(found);
+                        let table = package.as_table().expect("a package");
+                        let further = table.get("dependencies").and_then(toml::Value::as_array);
+                        pending.extend(
+                            further
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|dependency| dependency.as_str().map(str::to_owned)),
+                        );
+                    }
+                }
+                assert!(reached.len() > 10, "{reached:?}");
+            }
         }
     }
 }

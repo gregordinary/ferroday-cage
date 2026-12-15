@@ -362,10 +362,17 @@ reaches its reader through the `fuzzing` module, which exists only where
 cargo-fuzz builds with `--cfg fuzzing`, and in the library's own test build. A
 unit test there runs every target over the files under `tests/fixtures`, so an
 oracle's assertions are compiled and checked with the rest of the suite, and it
-fails where `fuzz/Cargo.toml` declares a target it does not run. CI builds every
-target on each push and fuzzes none. The `Fuzzing` workflow runs each for
-fifteen minutes, weekly and by hand, and prints a failing input in its log. Run one for a while after changing
-the reader it drives, on the nightly `.github/actions/rust` pins:
+fails where `fuzz/Cargo.toml` declares a target it does not run.
+
+CI builds every target on each push and fuzzes none. The `Fuzzing` workflow runs
+each target the manifest declares for fifteen minutes, weekly and by hand, and
+prints a failing input in its log. A target starts from the fixtures the
+manifest's `[package.metadata.seeds]` names for it. The harness is a workspace
+with a lockfile of its own. A unit test holds the versions it builds the library
+over to the workspace's, so a dependency moves in both lockfiles.
+
+Run a target for a while after changing the reader it drives, on the nightly
+`.github/actions/rust` pins:
 
 ```sh
 cd fuzz

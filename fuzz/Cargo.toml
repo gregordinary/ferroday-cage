@@ -8,6 +8,22 @@ publish = false
 [package.metadata]
 cargo-fuzz = true
 
+# The committed fixtures the weekly run starts a target's corpus from, as
+# directories of `crates/ferroday-cage/tests/fixtures`. A target not named here
+# reads what no fixture holds, and starts from nothing.
+[package.metadata.seeds]
+apk_installed = ["alpine-archive"]
+apk_metadata = ["alpine-archive"]
+apk_package = ["alpine-archive"]
+client_hello = ["client-hello"]
+debian_indexes = ["debian-archive"]
+decompress = ["alpine-archive"]
+dpkg_status = ["userland-records"]
+gentoo_index = ["userland-records"]
+http_head = ["client-hello"]
+stanza_document = ["userland-records"]
+tar_extraction = ["tar"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
 ferroday-cage = { path = "../crates/ferroday-cage", features = ["netstack", "tarball", "debian", "alpine", "gentoo", "serde", "hardening"] }
@@ -135,6 +151,34 @@ bench = false
 [[bin]]
 name = "destination_rule"
 path = "fuzz_targets/destination_rule.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tar_extraction"
+path = "fuzz_targets/tar_extraction.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dpkg_status"
+path = "fuzz_targets/dpkg_status.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apk_installed"
+path = "fuzz_targets/apk_installed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gentoo_index"
+path = "fuzz_targets/gentoo_index.rs"
 test = false
 doc = false
 bench = false

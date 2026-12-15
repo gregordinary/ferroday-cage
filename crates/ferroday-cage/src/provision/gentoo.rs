@@ -724,6 +724,15 @@ pub(super) fn exercise_container(bytes: &[u8]) {
     gpkg::exercise(bytes);
 }
 
+/// Reads `text` as a binhost's `Packages` index, for a fuzz target: it may not
+/// panic.
+#[cfg(any(test, fuzzing))]
+pub(super) fn exercise_index(text: &[u8]) {
+    if let Ok(text) = std::str::from_utf8(text) {
+        let _ = index::Index::parse(text);
+    }
+}
+
 /// Reads `text` as a runtime dependency class of an index record or a
 /// database entry, for a fuzz target: it may not panic, and a class it reads
 /// names no more atoms than its text has bytes.

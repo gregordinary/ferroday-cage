@@ -5,7 +5,8 @@ name: Fuzzing
 # CI builds every target on each push and runs none, since a run is not a pass
 # or fail a pull request can wait on. This runs them, weekly and by hand, each
 # under limits on its time, its memory, and the time one input may take. Each
-# run starts from an empty corpus, so it explores afresh rather than resuming.
+# run starts from the repository's own fixtures, where any is of the target's
+# format, and keeps nothing, so it explores afresh rather than resuming.
 on:
   schedule:
     - cron: "41 4 * * 2"
@@ -18,32 +19,48 @@ permissions:
   contents: read
 
 jobs:
+  targets:
+    name: List the targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Read the targets and their fixtures from the harness's manifest
+        # A target is declared in fuzz/Cargo.toml or cargo-fuzz does not build
+        # it, so one added there runs here with no list to keep beside it.
+        id: list
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json, tomllib
+
+          with open("fuzz/Cargo.toml", "rb") as manifest:
+              manifest = tomllib.load(manifest)
+          seeds = manifest["package"]["metadata"]["seeds"]
+          fixtures = "../crates/ferroday-cage/tests/fixtures/"
+          targets = [
+              {
+                  "target": target["name"],
+                  "seeds": " ".join(fixtures + name for name in seeds.get(target["name"], [])),
+              }
+              for target in manifest["bin"]
+          ]
+          print("targets=" + json.dumps(targets))
+          EOF
+
   fuzz:
     name: Fuzz ${{ matrix.target }}
+    needs: targets
     runs-on: ubuntu-latest
     timeout-minutes: 35
     strategy:
       # Each target reports on its own, so one finding does not hide another.
       fail-fast: false
       matrix:
-        target:
-          - dns_query
-          - client_hello
-          - http_head
-          - held_stream
-          - gentoo_dependencies
-          - stanza_document
-          - http_response
-          - decompress
-          - debian_indexes
-          - deb
-          - apk_metadata
-          - apk_package
-          - gpkg
-          - guest_frame
-          - dns_stream
-          - restricted_profile
-          - destination_rule
+        include: ${{ fromJSON(needs.targets.outputs.targets) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,10 +74,17 @@ jobs:
           cargo-fuzz: 'true'
           cache: 'false'
       - name: Run the target for fifteen minutes
+        # libFuzzer writes what it finds to the first directory, and reads the
+        # others. SEEDS is several words, or none, and is split on purpose.
         working-directory: fuzz
-        run: >-
-          cargo "+$NIGHTLY" fuzz run --target "$FUZZ_TARGET" "${{ matrix.target }}" --
-          -max_total_time=900 -rss_limit_mb=2048 -timeout=10
+        env:
+          TARGET: ${{ matrix.target }}
+          SEEDS: ${{ matrix.seeds }}
+        run: |
+          mkdir -p "corpus/$TARGET"
+          # shellcheck disable=SC2086
+          cargo "+$NIGHTLY" fuzz run --target "$FUZZ_TARGET" "$TARGET" "corpus/$TARGET" $SEEDS -- \
+            -max_total_time=900 -rss_limit_mb=2048 -timeout=10
       - name: Print the input that failed
         # As base64 in the log, so a finding is reproduced from the run alone:
         # decode it into a file and give the file to `cargo fuzz run`.

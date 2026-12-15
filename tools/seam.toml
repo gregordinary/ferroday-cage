@@ -564,6 +564,11 @@ code = 1
 why = "The provisioners' fuzzing module, which exists only under `--cfg fuzzing` and hands the fuzz targets the Gentoo dependency reader. A crate of the userlands' own would carry the target with it."
 
 [[reverse]]
+item = "provision::alpine::exercise_installed"
+code = 1
+why = "As above, for the reader of a root's installed-package database."
+
+[[reverse]]
 item = "provision::alpine::exercise_metadata"
 code = 1
 why = "As above, for the Alpine index and `.PKGINFO` readers."
@@ -584,6 +589,11 @@ code = 1
 why = "As above, for the Debian `Release` and `Packages` readers."
 
 [[reverse]]
+item = "provision::debian::exercise_status"
+code = 1
+why = "As above, for the reader of a base's dpkg status database."
+
+[[reverse]]
 item = "provision::document::exercise"
 code = 1
 why = "As above, for the field-and-stanza document reader."
@@ -597,6 +607,11 @@ why = "As above, for the HTTP response reader."
 item = "provision::gentoo::exercise_container"
 code = 1
 why = "As above, for the gpkg container reader."
+
+[[reverse]]
+item = "provision::gentoo::exercise_index"
+code = 1
+why = "As above, for the binhost's `Packages` reader."
 
 # Userland feature gates outside the userland side: `cfg` predicates naming
 # `debian`, `alpine` or `gentoo`, one per predicate.
@@ -616,7 +631,7 @@ tests = 1
 [[gate]]
 path = "crates/ferroday-cage/src/lib.rs"
 code = 7
-tests = 10
+tests = 13
 
 [[gate]]
 path = "crates/ferroday-cage/src/number.rs"
@@ -655,7 +670,7 @@ tests = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/fuzzing.rs"
-code = 8
+code = 11
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/identity.rs"
