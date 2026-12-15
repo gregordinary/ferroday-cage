@@ -18,10 +18,8 @@ use rustix::mount::{self, UnmountFlags};
 use rustix::thread;
 
 use super::super::frame;
-use super::mount::{
-    Setattr, attach, attach_read_only, empty_tmpfs, open_in_root, open_in_root_with,
-};
-use super::profile::{Target, is_directory, open_target};
+use super::mount::{Setattr, attach, attach_read_only, empty_tmpfs, open_in_root_with};
+use super::profile::is_directory;
 use super::stack::fd_path;
 use crate::error::SetupStep;
 use crate::mechanism::protocol::report_created;
@@ -124,7 +122,9 @@ const TARGET_ATTEMPTS: u128 = TARGET_PATIENCE.as_nanos() / TARGET_INTERVAL.as_na
 
 /// Makes sure a file bind's target exists, reports it to the caller side if
 /// this call created it, and holds a shared lock on a regular-file target for
-/// as long as this process keeps its descriptors.
+/// as long as this process keeps its descriptors. `name` is the target in
+/// `directory`, and `reach` opens what it leads to, a link at the name
+/// followed as the command follows it.
 ///
 /// A target this call creates is the launch's own, and the caller side removes
 /// it once the sandbox is gone; see
@@ -157,31 +157,37 @@ const TARGET_ATTEMPTS: u128 = TARGET_PATIENCE.as_nanos() / TARGET_INTERVAL.as_na
 ///
 /// Post-fork safe: raw syscalls only.
 pub(super) fn hold_file_target(
-    root: BorrowedFd<'_>,
-    path: &CStr,
+    directory: BorrowedFd<'_>,
+    name: &CStr,
     op: usize,
     report_fd: BorrowedFd<'_>,
+    reach: impl Fn() -> Result<OwnedFd, Errno>,
 ) -> Result<(), Errno> {
     let interval = thread::Timespec {
         tv_sec: i64::try_from(TARGET_INTERVAL.as_secs()).unwrap_or(0),
         tv_nsec: TARGET_INTERVAL.subsec_nanos().into(),
     };
     for _ in 0..TARGET_ATTEMPTS {
-        if let Some(file) = create_mount_file(root, path, Mode::from_raw_mode(FILE_TARGET_MODE))? {
+        if let Some(file) =
+            create_mount_file(directory, name, Mode::from_raw_mode(FILE_TARGET_MODE))?
+        {
             // A file nobody else has opened yet: the lock cannot be refused.
             let _ = share_target(&file);
             report_created(report_fd, op, &fs::fstat(&file)?);
             let _ = file.into_raw_fd();
             return Ok(());
         }
-        let found = match open_in_root(root, path, OFlags::PATH) {
+        let found = match reach() {
             Ok(found) => found,
             // A name that leads nowhere: removed since the create found it,
             // to be created again, or a link to nothing, which is the root's.
-            Err(Errno::NOENT) => match open_in_root(root, path, OFlags::PATH | OFlags::NOFOLLOW) {
-                Err(Errno::NOENT) => continue,
-                _ => return Ok(()),
-            },
+            Err(Errno::NOENT) => {
+                let entry = OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+                match fs::openat(directory, name, entry, Mode::empty()) {
+                    Err(Errno::NOENT) => continue,
+                    _ => return Ok(()),
+                }
+            }
             Err(errno) => return Err(errno),
         };
         if fs::FileType::from_raw_mode(fs::fstat(&found)?.st_mode) != fs::FileType::RegularFile {
@@ -230,36 +236,27 @@ fn share_target(file: &OwnedFd) -> Result<(), Errno> {
     taken
 }
 
-/// Hides what `rest` names beneath `at`: an empty tmpfs over a directory, and
-/// an empty read-only file of the launch's own over anything else. Nothing at
-/// the path hides nothing, unless the hide is `required`, which fails with the
-/// `ENOENT` the lookup answered.
+/// Hides what `target` names: an empty tmpfs over a directory, and an empty
+/// read-only file of the launch's own over anything else.
 ///
-/// Returns the target and what it mounted there: a hidden directory's tmpfs,
-/// writable, so that a later op can still make a mount point in it, which the
-/// setup makes read-only once the profile is in place, or the file. A hidden
-/// file is read-only from the start: nothing is made in a file.
-pub(super) fn hide<'a>(
+/// Returns what it mounted there: a hidden directory's tmpfs, writable, so that
+/// a later op can still make a mount point in it, which the setup makes
+/// read-only once the profile is in place, or the file. A hidden file is
+/// read-only from the start: nothing is made in a file. `root` is the new root,
+/// which the file is made beside; see [`own_file`].
+pub(super) fn hide(
     root: BorrowedFd<'_>,
-    at: BorrowedFd<'a>,
-    rest: &CStr,
-    required: bool,
+    target: BorrowedFd<'_>,
     setattr: Setattr,
-) -> Result<Option<(Target<'a>, OwnedFd)>, (SetupStep, Errno)> {
-    let target = match open_target(at, rest, OFlags::PATH) {
-        Ok(target) => target,
-        Err(Errno::NOENT) if !required => return Ok(None),
-        Err(errno) => return Err((SetupStep::OpenMountTarget, errno)),
-    };
+) -> Result<OwnedFd, (SetupStep, Errno)> {
     let failed = |errno| (SetupStep::HidePath, errno);
-    if is_directory(target.as_fd()).map_err(failed)? {
+    if is_directory(target).map_err(failed)? {
         let tmpfs = empty_tmpfs(OWN_TMPFS_ATTRIBUTES).map_err(failed)?;
-        attach(tmpfs.as_fd(), target.as_fd()).map_err(failed)?;
-        return Ok(Some((target, tmpfs)));
+        attach(tmpfs.as_fd(), target).map_err(failed)?;
+        return Ok(tmpfs);
     }
     let file = own_file(root, &[]).map_err(failed)?;
-    let file = attach_read_only(file, target.as_fd(), SetupStep::HidePath, setattr)?;
-    Ok(Some((target, file)))
+    attach_read_only(file, target, SetupStep::HidePath, setattr)
 }
 
 /// Places a read-only file of the launch's own, holding `contents`, over the
@@ -326,6 +323,7 @@ mod tests {
 
     use super::*;
     use crate::mechanism::postfork::child::fixture::open_root;
+    use crate::mechanism::postfork::child::mount::open_in_root;
     use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::scratch::mode_of;
 
@@ -494,7 +492,9 @@ mod tests {
         let (read, write) =
             rustix::pipe::pipe_with(PipeFlags::CLOEXEC).expect("the report pipe opens");
 
-        hold_file_target(root.as_fd(), c"target", 7, write.as_fd()).expect("the target is held");
+        let reach = || open_in_root(root.as_fd(), c"target", OFlags::PATH);
+        hold_file_target(root.as_fd(), c"target", 7, write.as_fd(), reach)
+            .expect("the target is held");
         drop(write);
         teardown.join().unwrap();
 

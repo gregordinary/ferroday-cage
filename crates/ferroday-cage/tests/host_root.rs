@@ -8,9 +8,12 @@ mod common;
 
 use common::Collect;
 
-use std::path::Path;
+use std::os::unix::fs::symlink;
+use std::path::{Path, PathBuf};
 
-use ferroday_cage::{Cage, CageBuilder, ConfigError, Error, Overlay, ResolvedMount, ResolvedRoot};
+use ferroday_cage::{
+    Cage, CageBuilder, ConfigError, Error, Overlay, ResolvedMount, ResolvedRoot, SetupStep,
+};
 
 /// Runs `script` under `builder`'s sandbox with `/bin/sh`, its errors folded
 /// into its output, and returns whether it exited cleanly and what it printed.
@@ -354,6 +357,163 @@ fn a_read_only_path_refuses_writes_inside_a_writable_bind() {
         ),
         "{result:?}"
     );
+}
+
+/// A project and a directory beside it, each holding a secret, with a link to
+/// each in the project that leads out of it: `.env`, absolute and back into the
+/// project, `up`, whose `..` climbs out, and `cfg` and `out`, the same for a
+/// directory above a path. Returns the two.
+fn linked_project(tag: &str) -> (PathBuf, PathBuf) {
+    let scratch = std::fs::canonicalize(common::scratch_dir(tag)).expect("the scratch resolves");
+    let (project, beside) = (scratch.join("project"), scratch.join("beside"));
+    std::fs::create_dir_all(project.join("config")).unwrap();
+    std::fs::create_dir(&beside).unwrap();
+    std::fs::write(project.join("config/env"), b"TOKEN=in").unwrap();
+    std::fs::write(beside.join("env"), b"TOKEN=out").unwrap();
+    symlink(project.join("config/env"), project.join(".env")).unwrap();
+    symlink("../beside/env", project.join("up")).unwrap();
+    symlink(project.join("config"), project.join("cfg")).unwrap();
+    symlink("../beside", project.join("out")).unwrap();
+    (project, beside)
+}
+
+/// The links of [`linked_project`], each at the end of a path and in a
+/// directory above it.
+const LINKED: [[&str; 2]; 2] = [[".env", "up"], ["cfg/env", "out/env"]];
+
+/// A command asked for a path through a link reaches what the link leads to
+/// from the sandbox's root, so a hide of the path hides that, where the link is
+/// in a bind and leaves it.
+#[test]
+fn a_path_hidden_through_a_link_out_of_a_bind_is_hidden_where_the_link_leads() {
+    if !common::require::userns() {
+        return;
+    }
+    let (project, beside) = linked_project("hide-through-link");
+    let at = |path: &str| project.join(path).display().to_string();
+    for paths in LINKED {
+        let (ok, printed) = run(
+            paths.iter().fold(
+                Cage::builder()
+                    .host_rootfs()
+                    .bind(&project, &project)
+                    .bind(&beside, &beside),
+                |builder, path| builder.hide(project.join(path)),
+            ),
+            &format!(
+                "cat {env} {up} {inside} {outside}; echo read; \
+                 echo planted >> {env} || echo env refused; \
+                 echo planted >> {up} || echo up refused",
+                env = at(".env"),
+                up = at("up"),
+                inside = at("config/env"),
+                outside = beside.join("env").display(),
+            ),
+        );
+        assert!(ok, "{paths:?}: {printed}");
+        assert!(!printed.contains("TOKEN"), "{paths:?}: {printed}");
+        for line in ["read", "env refused", "up refused"] {
+            assert!(printed.contains(line), "{paths:?}: {line:?} in {printed}");
+        }
+        let kept = |path: PathBuf| std::fs::read(path).unwrap();
+        assert_eq!(kept(project.join("config/env")), b"TOKEN=in", "{paths:?}");
+        assert_eq!(kept(beside.join("env")), b"TOKEN=out", "{paths:?}");
+    }
+}
+
+/// A path made read-only through such a link is read-only where the command
+/// reaches it, and its name is held there.
+#[test]
+fn a_path_read_only_through_a_link_out_of_a_bind_is_held_where_the_link_leads() {
+    if !common::require::userns() {
+        return;
+    }
+    let (project, beside) = linked_project("read-only-through-link");
+    let project_at = project.display();
+    for paths in LINKED {
+        let (ok, printed) = run(
+            paths.iter().fold(
+                Cage::builder()
+                    .host_rootfs()
+                    .bind(&project, &project)
+                    .bind(&beside, &beside),
+                |builder, path| builder.read_only(project.join(path)),
+            ),
+            &format!(
+                "cd {project_at}; cat .env up; \
+                 echo planted >> .env || echo env refused; \
+                 echo planted >> up || echo up refused; \
+                 mv config moved || echo config held; \
+                 rm {} || echo name held; \
+                 echo fine > config/other && echo wrote beside it",
+                beside.join("env").display(),
+            ),
+        );
+        assert!(ok, "{paths:?}: {printed}");
+        for line in [
+            "TOKEN=inTOKEN=out",
+            "env refused",
+            "up refused",
+            "config held",
+            "name held",
+            "wrote beside it",
+        ] {
+            assert!(printed.contains(line), "{paths:?}: {line:?} in {printed}");
+        }
+    }
+}
+
+/// A mount placed through such a link lands where the command finds it, the
+/// target made there where nothing holds it.
+#[test]
+fn a_mount_through_a_link_out_of_a_bind_lands_where_the_link_leads() {
+    if !common::require::userns() {
+        return;
+    }
+    let scratch = common::scratch_dir("mount-through-link");
+    let (project, beside) = (scratch.join("project"), scratch.join("beside"));
+    std::fs::create_dir_all(project.join("config")).unwrap();
+    std::fs::create_dir(&beside).unwrap();
+    symlink("/work/config", project.join("cfg")).unwrap();
+    symlink("../beside", project.join("out")).unwrap();
+    let source = scratch.join("source");
+    std::fs::write(&source, b"bound").unwrap();
+    let (ok, printed) = run(
+        common::host_userland()
+            .bind(&project, "/work")
+            .bind(&beside, "/beside")
+            .bind_ro(&source, "/work/cfg/file")
+            .bind_ro(&source, "/work/out/new/file"),
+        "cat /work/config/file /beside/new/file",
+    );
+    assert!(ok, "{printed}");
+    assert_eq!(printed, "boundbound");
+}
+
+/// A link that leads to the sandbox's own root names nothing a mount can be
+/// made at, and the launch says which path it was.
+#[test]
+fn a_path_that_leads_to_the_root_itself_fails_the_launch_by_name() {
+    if !common::require::userns() {
+        return;
+    }
+    let tree = common::scratch_dir("hide-the-root");
+    symlink("/", tree.join("top")).unwrap();
+    let cage = Cage::builder()
+        .empty_rootfs()
+        .bind(&tree, "/work")
+        .hide("/work/top")
+        .command("/bin/sh")
+        .build()
+        .expect("a valid sandbox configuration");
+    match cage.run().unwrap_err() {
+        Error::Setup {
+            step: SetupStep::OpenMountTarget,
+            detail: Some(detail),
+            ..
+        } => assert!(detail.contains("/work/top"), "{detail}"),
+        other => panic!("expected a detailed setup error, got {other:?}"),
+    }
 }
 
 #[test]

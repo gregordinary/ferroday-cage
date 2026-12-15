@@ -44,11 +44,12 @@
 //! Mount targets are resolved against the new-root descriptor with `openat2`
 //! and `RESOLVE_IN_ROOT`, so an absolute symlink inside the rootfs resolves
 //! within the rootfs and cannot reach the host tree during the pre-pivot
-//! window. A target beneath an earlier mount of the profile is resolved the
-//! same way from that mount's own descriptor, which the setup keeps while a
+//! window. A target beneath an earlier mount of the profile is resolved from
+//! that mount's own descriptor, which the setup keeps while a
 //! later step needs it, so it lands in that mount whatever renames the
-//! directories above it meanwhile; see [`Profile`]. What a step mounts is made
-//! detached and attached onto the resolved descriptor with `move_mount`: a
+//! directories above it meanwhile, and a symlink that leads out of the mount is
+//! followed as the command follows it; see [`Profile`]. What a step mounts is
+//! made detached and attached onto the resolved descriptor with `move_mount`: a
 //! filesystem of the sandbox's own through `fsopen` and `fsmount` (see
 //! [`fresh_mount`]), a bind as a clone of its source's tree, an overlay through
 //! the same calls. A raw mount is the one step `mount(2)` makes, verbatim, and
@@ -69,6 +70,7 @@ mod keyring;
 mod launch;
 mod mount;
 mod profile;
+mod reach;
 mod session;
 mod setup;
 mod signals;
@@ -254,18 +256,4 @@ fn detail(index: usize) -> u32 {
 
 /// Helpers the unit tests of the post-fork stages' modules share.
 #[cfg(test)]
-mod fixture {
-    use std::os::fd::OwnedFd;
-
-    use rustix::fs::{self, Mode, OFlags};
-
-    /// Opens a directory the way the sandbox stage holds its new root.
-    pub(super) fn open_root(path: &std::path::Path) -> OwnedFd {
-        fs::open(
-            path,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .expect("the scratch directory opens")
-    }
-}
+mod fixture;

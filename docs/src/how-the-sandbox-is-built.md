@@ -130,14 +130,11 @@ model](process-model.md) describes.
     caller's own mounts, and the managed `resolv.conf`, as configured. Bind
     sources are host paths, canonical at build time, and are opened as the
     root's path is, refusing a symbolic link, while the host tree is still
-    mounted; each bind is cloned from that descriptor. Targets resolve against
-    the new root with `openat2` and `RESOLVE_IN_ROOT`, so a symlink inside the
-    rootfs — even an absolute one — resolves within the rootfs and can never
-    address the host. A target beneath an earlier mount of the profile
-    resolves the same way from that mount, through a descriptor the init keeps
-    of it, so it lands in that mount even where another process sharing the
-    root renames a directory above it during the launch, which would carry the
-    mount away to another name. A mount the profile stacks on another's root,
+    mounted; each bind is cloned from that descriptor. Targets resolve inside
+    the new root with `openat2`, so a symlink inside the root, even an absolute
+    one, can never address the host. A target beneath an earlier mount of the
+    profile resolves [from that mount](#where-a-mount-target-leads). A mount the
+    profile stacks on another's root,
     by reaching it through a link, takes the targets beneath it, as it does
     what the command sees there, and so does one that covers a directory the
     other stands beneath. Each mount is made detached and attached onto
@@ -188,6 +185,27 @@ model](process-model.md) describes.
     the command runs as root inside) plus the caller's variables, nothing
     from the host. The init remains as the
     namespace's supervisor.
+
+## Where a mount target leads
+
+The init keeps a descriptor of each mount a later target lies beneath, and
+resolves the target from it. The target lands in that mount even where another
+process sharing the root renames a directory above it during the launch. The
+rename would otherwise carry the mount away to another name.
+
+The command follows every symbolic link from where it stands: an absolute one
+from the sandbox's root, and a `..` past a mount's own root into the directory
+above. Where a link leaves the mount a target lies in, the init follows it the
+same way, and looks up what it names as it does any other target. In a tree
+bound at `/work`, a `.env` linked to `/work/config/env.local` is that file.
+Hiding the one hides the other, and making it read-only or mounting over it
+works alike. A target whose links lead to the root itself fails the launch at
+opening it.
+
+The build follows the same links, over the trees as they stand then, for what it
+decides from where a target leads: which mounts need [the mount
+filter](#the-mount-filter), what the host's own root must already hold, and which
+files the launch takes away again.
 
 ## The nested user namespace
 
@@ -411,11 +429,12 @@ command's to change](hardening.md#what-this-boundary-does-not-cover). Nor does o
 in a read-only bind or the host's own root, whose names the command cannot change,
 or in a filesystem of the sandbox's own, which nothing outside reads.
 
-Which tree a mount is in is read from the paths the profile names and, where one
-crosses a symbolic link the root holds, from the root's own tree: `/lib/app/key`
-in a root whose `lib` leads to `usr/lib` is inside a directory bound at
-`/usr/lib/app`. The root is read as it stands when the sandbox is built. A path
-through a link that cannot be followed there is taken to lie in a writable tree
+A mount is in the tree the command finds it in, with [every symbolic
+link](#where-a-mount-target-leads) on the way followed. `/lib/app/key` in a root
+whose `lib` leads to `usr/lib` is inside a directory bound at `/usr/lib/app`. It
+is as much inside one bound at `/lib/app` when the hidden path is spelled
+`/usr/lib/app/key`. The trees are read as they stand when the sandbox is built.
+A path that cannot be followed through them is taken to lie in a writable tree
 wherever the profile brings one.
 
 The filter refuses every way out of the mount namespace:

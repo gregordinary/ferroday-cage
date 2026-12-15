@@ -1,15 +1,17 @@
 //! The mount calls the sandbox setup is written in, each acting on a
 //! descriptor so that no path is resolved twice.
 //!
-//! A mount target is opened against the new root with [`open_in_root`], and a
-//! host path the build froze with [`open_frozen`]. What a step mounts is made
-//! detached and then attached onto its target's descriptor: a filesystem of
-//! the sandbox's own ([`fresh_mount`], [`empty_tmpfs`]), a clone of a host
-//! tree ([`bind`]), an overlay ([`mount_overlay_at`]), and the root itself
-//! ([`mount_empty_root`], [`mount_host_root`]). A restriction, read-only or
-//! `nosuid`, is added with `mount_setattr`, and below Linux 5.12 by a remount
-//! of the one mount the descriptor names, carrying the flags the namespace
-//! holds locked ([`remount_flags`]).
+//! A mount target is opened by
+//! [`Profile::reach`](super::profile::Profile::reach), over [`open_in_root`]
+//! where no earlier mount holds it, and a host path the build froze with
+//! [`open_frozen`]. What a step mounts is made detached and then attached onto
+//! its target's descriptor: a filesystem of the sandbox's own ([`fresh_mount`],
+//! [`empty_tmpfs`]), a clone of a host tree ([`bind`]), an overlay
+//! ([`mount_overlay_at`]), and the root itself ([`mount_empty_root`],
+//! [`mount_host_root`]). A restriction, read-only or `nosuid`, is added with
+//! `mount_setattr`, and below Linux 5.12 by a remount of the one mount the
+//! descriptor names, carrying the flags the namespace holds locked
+//! ([`remount_flags`]).
 
 use std::ffi::CStr;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};

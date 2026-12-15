@@ -7,17 +7,17 @@ use std::net::IpAddr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use rustix::fs::{Mode, OFlags, RawMode};
+use rustix::fs::RawMode;
 use rustix::mount::{MountAttrFlags, MountFlags};
 
 use super::landing::Landings;
 use super::mount::{Bind, Hide, Mount, OverlayMount, RawMount, ReadOnly, Symlink};
 use super::overlay::{ResolvedOverlay, resolve_overlay};
-use super::target::{covers, join_target, rel_cstring, sandbox_path_components, sandbox_target};
+use super::target::{covers, rel_cstring, sandbox_path_components, sandbox_target};
 use crate::command::{cstring, embedded_nul};
 use crate::error::{ConfigError, Error};
 use crate::mechanism::{
-    self, Arrival, Cover, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan, latest_cover,
+    self, Arrival, FreshFs, FsParam, MountAction, MountDir, MountOp, RootPlan, latest_cover,
 };
 use crate::path;
 
@@ -437,17 +437,12 @@ impl Lowering {
     /// it is in. It creates nothing: a path that is missing when the launch
     /// reaches it fails the launch.
     pub(super) fn push_read_only(&mut self, read_only: &ReadOnly) -> Result<(), Error> {
-        let components = sandbox_path_components(&read_only.target)?;
-        let (_, parents) = components
-            .split_last()
-            .expect("a mount target names at least one component");
         self.push(
             MountOp {
                 dirs: Vec::new(),
                 create_file: None,
                 action: MountAction::ReadOnly {
-                    target: rel_cstring(&components)?,
-                    parent: rel_cstring(parents)?,
+                    target: sandbox_target(&read_only.target)?,
                 },
             },
             format!("{:?} made read-only", read_only.target),
@@ -584,8 +579,8 @@ impl Lowering {
 }
 
 /// Marks each hide the launch must find something at: one whose path lies
-/// beneath a directory bound into the sandbox, where the bind's source holds an
-/// entry at that path now.
+/// beneath a directory bound into the sandbox, or leads into one, and leads to
+/// an entry now.
 ///
 /// A hide of nothing hides nothing, so one list of paths serves trees that hold
 /// different subsets of them. Inside a tree the caller binds in, though, the
@@ -595,32 +590,27 @@ impl Lowering {
 /// another name the hide does not reach. The launch fails there rather than
 /// hide nothing.
 ///
-/// The path is looked up as the launch looks it up, from the source as a root,
-/// following a link at the leaf inside it, so a link that leads nowhere is no
-/// entry here either. A path made read-only between the bind and the hide shows
-/// the bind's own tree, and is looked through. Beneath anything else, a
-/// filesystem of the sandbox's own, an overlay, a raw mount or the root itself,
-/// a hide is left as it is.
-pub(super) fn require_found_hides(ops: &mut [MountOp]) {
+/// What the path leads to is [`Landings`]' answer, as the launch will look it
+/// up: a link is followed, out of the bind where it leaves it, so a link that
+/// leads nowhere is no entry here either. A path made read-only between the bind
+/// and the hide shows the bind's own tree, and is looked through. Beneath
+/// anything else, a filesystem of the sandbox's own, an overlay, a raw mount or
+/// the root itself, a hide is left as it is.
+pub(super) fn require_found_hides(ops: &mut [MountOp], landings: &Landings) {
     for at in 0..ops.len() {
         let MountAction::Hide { target, .. } = &ops[at].action else {
             continue;
         };
-        let cover = latest_cover(&ops[..at], target, |cover| {
+        let is_bind = |op: &MountOp| matches!(op.action, MountAction::Bind { .. });
+        let named_in_bind = latest_cover(&ops[..at], target, |cover| {
             !matches!(cover.op.action, MountAction::ReadOnly { .. })
+        })
+        .is_some_and(|cover| is_bind(cover.op) && !cover.rest.is_empty());
+        let found = landings.found(at).is_some_and(|found| {
+            let leads_into_bind = !found.is_mount_root()
+                && found.within().is_some_and(|within| is_bind(&ops[within]));
+            found.is_there() && (named_in_bind || leads_into_bind)
         });
-        let found = match cover {
-            Some(Cover {
-                op:
-                    MountOp {
-                        action: MountAction::Bind { source, .. },
-                        ..
-                    },
-                rest,
-                ..
-            }) => !rest.is_empty() && found_beneath(source, rest),
-            _ => false,
-        };
         if let MountAction::Hide { required, .. } = &mut ops[at].action {
             *required = found;
         }
@@ -646,31 +636,26 @@ pub(super) fn require_found_hides(ops: &mut [MountOp]) {
 ///   as it shows the command another. Not one in the root itself, whose contents
 ///   are the command's to change.
 ///
-/// A mount beneath an earlier one by the paths the profile names is in that
-/// mount, where the launch resolves it from. Any other is looked up from the
-/// root, through the links the root's own tree holds, so where the profile
-/// brings a tree the command can write, [`Landings`] follows them to the tree
-/// the mount comes to rest in: `/lib/app/key` hidden in a root whose `lib`
-/// leads to `usr/lib` stands in a tree bound at `/usr/lib/app`. A path through
-/// a link the profile makes, or one the root cannot be read far enough to
-/// place, is taken to lie in a tree the command can write wherever the profile
-/// brings one.
-pub(super) fn rests_on_a_name(ops: &[MountOp], root: &RootPlan) -> bool {
+/// Which tree a mount stands in is [`Landings`]' answer: the latest earlier
+/// mount above where this one comes to rest, with every link on either's path
+/// followed. `/lib/app/key` hidden in a root whose `lib` leads to `usr/lib`
+/// stands in a tree bound at `/usr/lib/app`, and one hidden at `/run/work/key`
+/// in a tree bound at `/var/run/work`. A path the trees cannot be read far
+/// enough to place is taken to lie in a tree the command can write wherever the
+/// profile brings one.
+pub(super) fn rests_on_a_name(ops: &[MountOp], root: &RootPlan, landings: &Landings) -> bool {
     let root_writable = match root {
         RootPlan::Bind(_) | RootPlan::Overlay { .. } => true,
         RootPlan::Empty | RootPlan::HostReadOnly | RootPlan::Host => false,
     };
-    // Read once, and only for a profile that brings a tree the command can
-    // write: it is the root's tree read a name at a time.
-    let landings = std::cell::OnceCell::new();
     ops.iter().enumerate().any(|(at, op)| {
-        let (target, hidden) = match &op.action {
+        let hidden = match &op.action {
             MountAction::ReadOnly { .. } => return true,
-            MountAction::Hide { target, .. } => (target, true),
-            MountAction::Bind { target, .. }
-            | MountAction::Raw { target, .. }
-            | MountAction::Overlay { target, .. }
-            | MountAction::File { target, .. } => (target, false),
+            MountAction::Hide { .. } => true,
+            MountAction::Bind { .. }
+            | MountAction::Raw { .. }
+            | MountAction::Overlay { .. }
+            | MountAction::File { .. } => false,
             // Each is mounted by the managed profile, before any tree of the
             // caller's.
             MountAction::Tmpfs { .. }
@@ -679,33 +664,9 @@ pub(super) fn rests_on_a_name(ops: &[MountOp], root: &RootPlan) -> bool {
             // A link is no mount, and a file the command can replace anyway.
             | MountAction::Symlink { .. } => return false,
         };
-        let earlier = &ops[..at];
-        let linked = earlier.iter().any(|op| match &op.action {
-            MountAction::Symlink { parent, leaf, .. } => covers(&join_target(parent, leaf), target),
-            _ => false,
-        });
-        if linked {
-            return root_writable || earlier.iter().any(brings_writable);
-        }
-        // The mount the target lies inside: the latest whose own target is above
-        // it. One at the target itself is what this one covers, and stands at
-        // the same entry. A path made read-only shows the tree it found.
-        let within = latest_cover(earlier, target, |cover| {
-            !matches!(cover.op.action, MountAction::ReadOnly { .. })
-                && cover.over != target.as_c_str()
-        });
-        match within {
-            Some(cover) => brings_writable(cover.op),
-            None => {
-                (root_writable && hidden)
-                    || (earlier.iter().any(brings_writable)
-                        && landings.get_or_init(|| Landings::read(ops, root)).in_tree(
-                            ops,
-                            at,
-                            brings_writable,
-                        ))
-            }
-        }
+        landings
+            .in_tree(ops, at, brings_writable)
+            .unwrap_or(root_writable && hidden)
     })
 }
 
@@ -749,28 +710,6 @@ fn brings_writable(op: &MountOp) -> bool {
     }
 }
 
-/// Whether `relative` names an entry inside the directory `source`, resolved
-/// as the launch resolves a path beneath a bind of it: with `RESOLVE_IN_ROOT`
-/// from the directory, following a link at the leaf. A lookup that fails for
-/// any reason finds nothing.
-fn found_beneath(source: &CStr, relative: &CStr) -> bool {
-    let Ok(source) = rustix::fs::open(
-        source,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-    ) else {
-        return false;
-    };
-    mechanism::resolve::openat2(
-        std::os::fd::AsFd::as_fd(&source),
-        relative,
-        OFlags::PATH | OFlags::CLOEXEC,
-        Mode::empty(),
-        rustix::fs::ResolveFlags::IN_ROOT | rustix::fs::ResolveFlags::NO_MAGICLINKS,
-    )
-    .is_ok()
-}
-
 /// Builds the mount-target directory chain for a rootfs-relative path: one
 /// [`MountDir`] per component, the first parent being the empty string, meaning
 /// the rootfs itself.
@@ -811,7 +750,8 @@ mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
-    use crate::placeholder::{RootLayers, created_file_targets};
+    use crate::mechanism::OverlayPlan;
+    use crate::placeholder::created_file_targets;
     use crate::provision::rooted::Rooted;
     use crate::spec::fixture::{placed_file, sh_in};
     use crate::spec::network::Network;
@@ -886,14 +826,17 @@ mod tests {
         lowering
             .push_bind(&Bind::new("/etc/hostname", "/etc/shipped"))
             .unwrap();
-        let lower = [base.clone()];
-        let placeholders = created_file_targets(
-            &lowering.ops,
-            &RootLayers::Overlay {
-                upper: &upper,
-                lower: &lower,
+        let frozen = |path: &Path| cstring(path.as_os_str()).unwrap();
+        let root = RootPlan::Overlay {
+            base: frozen(&base),
+            overlay: OverlayPlan {
+                lower: vec![frozen(&base)],
+                upper: frozen(&upper),
+                work: frozen(&scratch.join("work")),
             },
-        );
+        };
+        let landings = Landings::read(&lowering.ops, &root);
+        let placeholders = created_file_targets(&lowering.ops, &landings);
         assert_eq!(placeholders.paths(), [Path::new("etc/shipped")]);
         assert_eq!(placeholders.whiteouts(), [Path::new("etc/shipped")]);
 

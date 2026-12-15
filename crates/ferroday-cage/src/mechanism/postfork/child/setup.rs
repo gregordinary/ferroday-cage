@@ -18,7 +18,7 @@ use super::mount::{
     attach, clone_tree, mount_empty_root, mount_host_root, nosuid_root, open_frozen,
     read_only_mount,
 };
-use super::profile::{Profile, execute_op, hold_name, is_directory};
+use super::profile::{Profile, execute_op, hold_name, is_directory, last_led};
 use super::userns::{ensure_procfs, nested_procfs_op};
 use super::{Context, Failure, detail};
 use crate::error::SetupStep;
@@ -131,6 +131,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
         slots: context.mounts,
         procfs: procfs_op,
         setattr: context.setattr,
+        last_led: last_led(&plan.ops),
     };
     for index in 0..plan.ops.len() {
         execute_op(&profile, index, context.report_fd)
@@ -155,36 +156,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
         None => None,
     };
 
-    // Last of all, once nothing more is made in them: every hidden
-    // directory, and an empty root.
-    for (index, op) in plan.ops.iter().enumerate() {
-        let Some(slot) = context.mounts.get(index) else {
-            continue;
-        };
-        if let (MountAction::Hide { .. }, Some(hidden)) = (&op.action, slot.mount.take()) {
-            let made = is_directory(hidden.as_fd())
-                .and_then(|directory| match directory {
-                    true => read_only_mount(hidden.as_fd(), context.setattr),
-                    false => Ok(()),
-                })
-                .map_err(|errno| (SetupStep::HidePath, errno, detail(index)));
-            slot.mount.set(Some(hidden));
-            made?;
-        }
-    }
-    if matches!(plan.root, RootPlan::Empty) {
-        read_only_mount(newroot.as_fd(), context.setattr)
-            .map_err(|errno| (SetupStep::ReadOnlyEmptyRoot, errno, 0))?;
-    }
-
-    // Then the name of every path made read-only, now that each mount a hold
-    // clones carries the flags it ends with.
-    for (index, op) in plan.ops.iter().enumerate() {
-        if let MountAction::ReadOnly { parent, .. } = &op.action {
-            hold_name(&profile, index, parent)
-                .map_err(|(step, errno)| (step, errno, detail(index)))?;
-        }
-    }
+    finish_profile(&profile, matches!(plan.root, RootPlan::Empty))?;
 
     // Nothing past the profile resolves beneath a mount it kept.
     for slot in context.mounts {
@@ -207,6 +179,43 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
     }
 
     Ok(procfs)
+}
+
+/// What the setup does once every op of `profile` has run: makes every hidden
+/// directory read-only, and the root where `empty_root` says it is the
+/// launch's own, then holds the name of every path made read-only.
+pub(super) fn finish_profile(profile: &Profile<'_>, empty_root: bool) -> Result<(), Failure> {
+    // Last of all, once nothing more is made in them: every hidden
+    // directory, and an empty root.
+    for (index, op) in profile.ops.iter().enumerate() {
+        let Some(slot) = profile.slots.get(index) else {
+            continue;
+        };
+        if let (MountAction::Hide { .. }, Some(hidden)) = (&op.action, slot.mount.take()) {
+            let made = is_directory(hidden.as_fd())
+                .and_then(|directory| match directory {
+                    true => read_only_mount(hidden.as_fd(), profile.setattr),
+                    false => Ok(()),
+                })
+                .map_err(|errno| (SetupStep::HidePath, errno, detail(index)));
+            slot.mount.set(Some(hidden));
+            made?;
+        }
+    }
+    if empty_root {
+        read_only_mount(profile.root, profile.setattr)
+            .map_err(|errno| (SetupStep::ReadOnlyEmptyRoot, errno, 0))?;
+    }
+
+    // Then the name of every path made read-only, now that each mount a hold
+    // clones carries the flags it ends with.
+    for (index, op) in profile.ops.iter().enumerate() {
+        if let MountAction::ReadOnly { target } = &op.action {
+            hold_name(profile, index, target)
+                .map_err(|(step, errno)| (step, errno, detail(index)))?;
+        }
+    }
+    Ok(())
 }
 
 /// Brings up the loopback interface in this process's network namespace,

@@ -17,13 +17,13 @@ use super::OverlayPlan;
 
 /// One frozen mount operation.
 ///
-/// Every target path is a rootfs-relative `CString` the sandbox stage
-/// resolves with `RESOLVE_IN_ROOT`, so rootfs-internal absolute symlinks
-/// cannot escape into the host during the pre-pivot window: against the
-/// new-root descriptor, or, beneath an earlier op's mount, against that mount's
-/// descriptor, from the part of the path beneath that op's target. Which op
-/// that is follows from the paths alone, as [`latest_cover`] answers it, which
-/// is how the build reads the profile too.
+/// Every target path is a rootfs-relative `CString` the sandbox stage resolves
+/// to what the command reaches at it, with every symbolic link followed inside
+/// the new root, so none leads out into the host during the pre-pivot window:
+/// against the new-root descriptor, or, beneath an earlier op's mount, against
+/// that mount's descriptor, from the part of the path beneath that op's target.
+/// Which op that is follows from the paths alone, as [`latest_cover`] answers
+/// it, which is how the build reads the profile too.
 ///
 /// [`latest_cover`]: crate::mechanism::latest_cover
 #[derive(Debug, Clone)]
@@ -219,9 +219,6 @@ pub(crate) enum MountAction {
     ReadOnly {
         /// Rootfs-relative path to make read-only.
         target: CString,
-        /// The rootfs-relative directory the path's name is in, empty where
-        /// that is the root: where the walk that holds the name starts.
-        parent: CString,
     },
     /// Mount an overlay of host layers onto a rootfs target, through
     /// [`overlay::mount_overlay`] as the overlay root is mounted.
@@ -348,9 +345,8 @@ impl MountAction {
     /// action's paths from: its target, or the directory a link is made in,
     /// empty at the root's top level.
     ///
-    /// Every path an op names lies at or beneath it: the target, the
-    /// directories made on the way to it, a file bind's target, and the
-    /// directory a path made read-only has its name in.
+    /// Every other path an op names leads to it: the directories made on the way
+    /// to it, and a file bind's target.
     ///
     /// A borrow of the frozen action, which the stages ask after the fork.
     pub(crate) fn anchored_path(&self) -> &CStr {

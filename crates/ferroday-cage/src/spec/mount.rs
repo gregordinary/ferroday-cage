@@ -266,11 +266,13 @@ impl Symlink {
 /// after it, beneath that path, lands where it would with no hide: in the root,
 /// where a file target the launch creates is removed once the sandbox is gone,
 /// or, on the host's own root, at a target the host must already hold. A
-/// symbolic link at the path is followed inside the root, as every mount target
-/// is, and what it names is hidden.
+/// symbolic link at the path, or in a directory above it, is followed as the
+/// command follows it, out of the directory bound into the sandbox that holds it
+/// where it leads out, and what the command finds there is hidden. An `.env`
+/// that is a link to `/work/config/env` hides that file.
 ///
 /// A path inside a directory bound into the sandbox is the exception. Where
-/// the bind's source holds an entry at the path when the sandbox is built, a
+/// the path leads to an entry when the sandbox is built, a
 /// launch that finds nothing there fails with
 /// [`SetupStep::OpenMountTarget`](crate::SetupStep::OpenMountTarget), naming
 /// the hide: the entry was moved or removed since, and one moved is under a
@@ -343,9 +345,9 @@ impl Hide {
 /// The path must exist when the sequence reaches it, or the launch fails at
 /// [`SetupStep::OpenMountTarget`](crate::SetupStep::OpenMountTarget): a path
 /// left writable because it was missing is one the command could create. A
-/// symbolic link at the path, or in a directory above it, is followed inside
-/// the root, as every mount target's is. What is held is where the link
-/// leads: the link itself is an entry the command can replace, so a name
+/// symbolic link at the path, or in a directory above it, is followed as the
+/// command follows it, as every mount target's is. What is held is where the
+/// link leads: the link itself is an entry the command can replace, so a name
 /// reached through one holds only as long as the link does.
 ///
 /// [`CageBuilder::bind_ro`]: crate::spec::CageBuilder::bind_ro

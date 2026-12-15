@@ -162,7 +162,7 @@ pub(crate) use plan::{
 pub(crate) use plan::{
     HardeningPlan, LandlockNetRule, LandlockRule, ReportedFilter, SeccompReports,
 };
-pub(crate) use postfork::cover::{Cover, latest_cover};
+pub(crate) use postfork::cover::latest_cover;
 #[cfg(feature = "hardening")]
 pub(crate) use postfork::harden::probe_landlock_abi;
 #[cfg(feature = "hardening")]

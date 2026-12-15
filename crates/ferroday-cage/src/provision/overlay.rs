@@ -99,8 +99,7 @@ pub(crate) enum AncestorLink {
     /// The link hides the layers beneath, as any non-directory does, since
     /// only a directory merges with what lies beneath it. Right for a path
     /// that names an entry rather than resolving to one, such as a package
-    /// database's entry directory.
-    #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
+    /// database's entry directory, or one whose links are already followed.
     Hides,
 }
 

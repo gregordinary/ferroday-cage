@@ -851,6 +851,78 @@ fn a_mount_named_through_a_link_of_the_root_rests_where_the_link_leads() {
 }
 
 #[test]
+fn a_tree_bound_through_a_link_holds_the_names_beneath_it_by_either_path() {
+    // A filesystem of the sandbox's own covers `d`, and a tree is bound inside
+    // it through `l`, a link of the root's to `d`. The path hidden in the tree
+    // by its other name is beneath the tmpfs by the paths alone, and stands in
+    // the tree all the same.
+    let root = Scratch::new("mount-filter-two-names");
+    std::fs::create_dir(root.join("d")).unwrap();
+    std::os::unix::fs::symlink("d", root.join("l")).unwrap();
+    let tree = mounted_tree("mount-filter-two-names-bound");
+    for (bound, hidden) in [("/l/w", "/d/w/f"), ("/d/w", "/l/w/f"), ("/d/w", "/d/w/f")] {
+        let over = |tree_at: CageBuilder| {
+            mount_filter(
+                tree_at
+                    .raw_mount(RawMount::new("/d").fstype("tmpfs"))
+                    .bind(&*tree, bound)
+                    .hide(hidden),
+            )
+        };
+        // Not for the root's own sake: the tree is what is writable here.
+        assert!(over(Cage::builder().rootfs(&*root)), "{bound}, {hidden}");
+        let read_only = Cage::builder()
+            .rootfs(&*root)
+            .raw_mount(RawMount::new("/d").fstype("tmpfs"))
+            .bind_ro(&*tree, bound)
+            .hide(hidden);
+        assert!(!mount_filter(read_only), "{bound}, {hidden}");
+    }
+}
+
+#[test]
+fn a_hide_through_a_link_is_required_where_the_link_leads_to_an_entry() {
+    let bound = Scratch::new("required-hides-linked");
+    let beside = Scratch::new("required-hides-beside");
+    std::fs::create_dir(bound.join("config")).unwrap();
+    std::fs::write(bound.join("config/env"), b"").unwrap();
+    std::fs::write(beside.join("x"), b"").unwrap();
+    for (target, name) in [
+        ("/work/config/env", "absolute"),
+        ("/work/config/gone", "absolute-gone"),
+        ("../beside/x", "climbing"),
+        ("../beside/gone", "climbing-gone"),
+        ("/proc/self/environ", "unread"),
+    ] {
+        std::os::unix::fs::symlink(target, bound.join(name)).unwrap();
+    }
+    let hidden = |builder: CageBuilder, names: &[&str]| {
+        let hides = |builder: CageBuilder, name| builder.hide(format!("/work/{name}"));
+        let cage = names.iter().fold(builder, hides).build().unwrap();
+        required_hides(&cage.plan.ops)
+            .into_iter()
+            .map(|(_, required)| required)
+            .collect::<Vec<bool>>()
+    };
+    let builder = sh_in("/tmp")
+        .bind(&*bound, "/work")
+        .bind(&*beside, "/beside");
+    assert_eq!(
+        hidden(
+            builder,
+            &[
+                "absolute",
+                "absolute-gone",
+                "climbing",
+                "climbing-gone",
+                "unread"
+            ],
+        ),
+        [true, false, true, false, false],
+    );
+}
+
+#[test]
 fn a_mount_rests_on_a_name_in_a_raw_mount_that_stands_elsewhere() {
     let tree = mounted_tree("mount-filter-raw");
     let file = tree.join("f");
@@ -3015,6 +3087,45 @@ fn a_hide_of_a_path_the_host_lacks_covers_nothing_on_the_host_root() {
 }
 
 #[test]
+fn a_hide_of_nothing_in_a_filesystem_of_the_sandboxes_own_covers_nothing() {
+    // `/home` and `/run` are hidden on the host root by default, so a hide
+    // beneath one finds nothing unless something was put there first, and a
+    // later target beneath it has every directory on the way to make.
+    let dirs = |builder: CageBuilder, target: &str| -> Vec<String> {
+        let plan = builder
+            .bind_ro("/etc/passwd", target)
+            .command("/bin/true")
+            .build()
+            .expect("a target inside a hidden directory")
+            .plan;
+        let label = format!("at {target:?}");
+        let labelled = |named: &String| named.contains(&label);
+        let at = plan.op_labels.iter().position(labelled).expect("planned");
+        let named = |dir: &mechanism::MountDir| dir.leaf.to_string_lossy().into_owned();
+        plan.ops[at].dirs.iter().map(named).collect()
+    };
+    let root = || Cage::builder().host_rootfs();
+    let config = "/home/someone/.ssh/config";
+    assert_eq!(dirs(root(), config), ["someone", ".ssh"]);
+    let hidden = root().hide("/home/someone/.ssh");
+    assert_eq!(dirs(hidden, config), ["someone", ".ssh"]);
+    // Something put there first is what the hide covers, and the target is made
+    // in the hide.
+    let found = root()
+        .bind_ro("/etc", "/home/someone/.ssh")
+        .hide("/home/someone/.ssh");
+    assert_eq!(dirs(found, config), Vec::<String>::new());
+    let beneath = root()
+        .bind_ro("/etc/hosts", "/home/someone/.ssh/hosts")
+        .hide("/home/someone/.ssh");
+    assert_eq!(
+        dirs(beneath, "/home/someone/.ssh/new/config"),
+        ["new"],
+        "the directory made for an earlier target is there to hide",
+    );
+}
+
+#[test]
 fn a_root_internal_absolute_symlink_is_judged_inside_the_root() {
     // A rootfs may hold an absolute symbolic link — an unpacked tarball is
     // entitled to ship `./absolute -> /etc`, and any image taken from a
@@ -3046,8 +3157,9 @@ fn a_root_internal_absolute_symlink_is_judged_inside_the_root() {
     );
     assert_eq!(
         recorded.paths(),
-        [Path::new("absolute/entry")],
-        "a target behind a root-internal absolute symlink is the launch's to create"
+        [Path::new("real/entry")],
+        "a target behind a root-internal absolute symlink is the launch's to create, where \
+         the link leads"
     );
 
     // And once the rootfs ships it — at the path the link resolves to

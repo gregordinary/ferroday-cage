@@ -11,6 +11,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::thread::UnshareFlags;
 
 use super::host_root::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED, settle_host_root_targets};
+use super::landing::Landings;
 use super::lowering::{Lowering, require_found_hides, rests_on_a_name};
 use super::mount::{Hide, Mount};
 use super::nested::build_nested_plan;
@@ -29,10 +30,9 @@ use crate::idmap::{self, Identity, IdentityMap, PresentedIdentity};
 #[cfg(feature = "hardening")]
 use crate::mechanism::HardeningPlan;
 use crate::mechanism::{
-    Confinement, IdentityPlan, LaunchPlan, ManagedPlaceholders, MountOp, PresentPlan, RootPlan,
-    RunAsPlan, StdioPlan,
+    Confinement, IdentityPlan, LaunchPlan, MountOp, PresentPlan, RootPlan, RunAsPlan, StdioPlan,
 };
-use crate::placeholder::{RootLayers, created_file_targets};
+use crate::placeholder::created_file_targets;
 
 /// The most nameservers a `resolv.conf` names that the C libraries read: glibc
 /// and musl both stop at three (`MAXNS`).
@@ -78,7 +78,7 @@ impl CageBuilder {
         // What the host holds of it: the root, what the mounts are made from,
         // the identity map, and what this kernel enforces.
         let canonical = rootfs.map(canonical_rootfs).transpose()?;
-        let lowering = self.lower_mounts()?;
+        let mut lowering = self.lower_mounts()?;
         let SettledIdentity {
             identity,
             present_as,
@@ -97,9 +97,20 @@ impl CageBuilder {
         // accepted, and kept only once nothing is left to refuse.
         let (root_overlay, created) =
             self.create_overlays(canonical.as_deref(), &lowering.overlays)?;
-        let (root, managed_placeholders) =
-            self.plan_root(canonical.as_deref(), root_overlay, &lowering.ops)?;
-        let mount_filter = self.get_mount_filter() && rests_on_a_name(&lowering.ops, &root);
+        let root = self.plan_root(canonical.as_deref(), root_overlay)?;
+        // Where each of the profile's paths leads, read once the whole profile
+        // is known and for everything that follows from it: a hide inside a
+        // bound directory that leads to an entry now must find one at launch;
+        // every mount target the launch has to create in a layer of the
+        // caller's is taken away once the sandbox is gone, since a file the
+        // sandbox creates only to mount over is not part of the root; and a
+        // mount that rests on a name the command can change keeps the command
+        // in its mount namespace.
+        let landings = Landings::read(&lowering.ops, &root);
+        require_found_hides(&mut lowering.ops, &landings);
+        let managed_placeholders = created_file_targets(&lowering.ops, &landings);
+        let mount_filter =
+            self.get_mount_filter() && rests_on_a_name(&lowering.ops, &root, &landings);
         if cgroup.is_some() {
             ensure_cgroup_kept(
                 &host_views(&root, &lowering.ops),
@@ -353,9 +364,6 @@ impl CageBuilder {
                 lowering.push_resolv_conf()?;
             }
         }
-        // A hide inside a bound directory that holds an entry at its path now
-        // must find one at launch.
-        require_found_hides(&mut lowering.ops);
         // The host's own root is read-only and the launch creates nothing in
         // it, so every target outside a filesystem the sandbox mounts must
         // already be there.
@@ -530,53 +538,22 @@ impl CageBuilder {
         Ok((root_overlay, created))
     }
 
-    /// The root a launch pivots into, with the mount targets the launch
-    /// creates in a layer of the caller's. `canonical` is the root as the host
-    /// resolves it, `overlay` the root's overlay, and `ops` the lowered mounts.
+    /// The root a launch pivots into. `canonical` is the root as the host
+    /// resolves it, and `overlay` the root's overlay. An empty root is the
+    /// sandbox's own, and the host's has no path of the caller's.
     fn plan_root(
         &self,
         canonical: Option<&Path>,
         overlay: Option<ResolvedOverlay>,
-        ops: &[MountOp],
-    ) -> Result<(RootPlan, ManagedPlaceholders), Error> {
-        // The root, with every mount target the launch has to create in a
-        // layer of the caller's as an empty file, as the host path it comes to
-        // rest at. A file the sandbox creates only to mount over is not part of
-        // the root, so the caller side takes it away once the sandbox is gone.
-        // Writes land in the root filesystem itself for a plain root, in the
-        // upper for an overlay root, whose pivoted root is the merged view, and
-        // in an overlay mount's upper beneath its target. Each is a canonical
-        // path, so a root the caller named relatively does not leave a path
-        // that re-resolves against whatever directory the process happens to
-        // be in when the handle drops. An empty root is the sandbox's own, and
-        // the host's is read-only: what the launch creates in either outside
-        // an overlay mount goes with the sandbox, and none of it has a host
-        // path.
+    ) -> Result<RootPlan, Error> {
         Ok(match (canonical, overlay) {
-            (None, _) if self.host_rootfs => (
-                RootPlan::HostReadOnly,
-                created_file_targets(ops, &RootLayers::Own),
-            ),
-            (None, _) => (RootPlan::Empty, created_file_targets(ops, &RootLayers::Own)),
-            (Some(canonical), None) => (
-                RootPlan::Bind(cstring(canonical.as_os_str())?),
-                created_file_targets(ops, &RootLayers::Plain(canonical)),
-            ),
-            (Some(canonical), Some(overlay)) => {
-                let lower = overlay.plan.lower_paths();
-                let layers = RootLayers::Overlay {
-                    upper: overlay.plan.upper_path(),
-                    lower: &lower,
-                };
-                let placeholders = created_file_targets(ops, &layers);
-                (
-                    RootPlan::Overlay {
-                        base: cstring(canonical.as_os_str())?,
-                        overlay: overlay.plan,
-                    },
-                    placeholders,
-                )
-            }
+            (None, _) if self.host_rootfs => RootPlan::HostReadOnly,
+            (None, _) => RootPlan::Empty,
+            (Some(canonical), None) => RootPlan::Bind(cstring(canonical.as_os_str())?),
+            (Some(canonical), Some(overlay)) => RootPlan::Overlay {
+                base: cstring(canonical.as_os_str())?,
+                overlay: overlay.plan,
+            },
         })
     }
 }

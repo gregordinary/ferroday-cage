@@ -260,7 +260,10 @@ consumer upgrading can skip it.
   path beneath the bind then landed on nothing, or on an entry of that process's
   own, while the command found the bind under the new name with nothing hidden
   and nothing read-only in it. The launch keeps a descriptor of each mount a
-  later step resolves beneath, and resolves that step's paths from it. A raw
+  later step resolves beneath, and resolves that step's paths from it. A
+  symbolic link that leads out of the mount, an absolute one or one whose `..`
+  climbs past the mount's root, is followed as the command follows it, and what
+  it leads to is hidden, made read-only or mounted over. A raw
   mount, which `mount(2)` makes by path, is opened again by name from the
   nearest mount above it once it is made, and is covered as long as nothing
   renames that path in the same moment.
@@ -2150,6 +2153,11 @@ consumer upgrading can skip it.
 - A `SIGTSTP` stops a relaying process only where the signal's default action
   would. A session leader, which has no shell to continue it, relays on rather
   than staying stopped.
+- On the host's own root, a path hidden beneath another the sandbox hides or
+  mounts over no longer stops a later mount beneath it where it finds nothing.
+  `/home` and `/run` are hidden there by default, so hiding `/home/me/.ssh` and
+  binding a file at `/home/me/.ssh/config` failed the launch while creating the
+  mount target. The directories on the way are made, as they are with no hide.
 
 ### Internal
 

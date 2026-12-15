@@ -2,7 +2,7 @@
 //! comparisons the launch makes after its fork as the build makes them
 //! before.
 
-use crate::mechanism::{Arrival, MountOp};
+use crate::mechanism::MountOp;
 use std::ffi::CStr;
 
 /// Whether a mount at `mount` hides an entry at `covered`: the same path, or a
@@ -49,8 +49,6 @@ pub(crate) struct Cover<'o, 'p> {
     pub(crate) op: &'o MountOp,
     /// The target its mount comes to rest on.
     pub(crate) over: &'o CStr,
-    /// What arrives there.
-    pub(crate) arrival: Arrival,
     /// The part of the path beneath `over`, empty where the path is `over`
     /// itself.
     pub(crate) rest: &'p CStr,
@@ -70,12 +68,11 @@ pub(crate) fn latest_cover<'o, 'p>(
     admits: impl Fn(&Cover<'o, 'p>) -> bool,
 ) -> Option<Cover<'o, 'p>> {
     earlier.iter().enumerate().rev().find_map(|(at, op)| {
-        let (over, arrival) = op.action.arrival()?;
+        let (over, _) = op.action.arrival()?;
         let cover = Cover {
             at,
             op,
             over,
-            arrival,
             rest: beneath(over, path)?,
         };
         admits(&cover).then_some(cover)

@@ -142,8 +142,18 @@ path = "crates/ferroday-cage/src/spec/landing.rs"
 count = 1
 why = """\
 A mount target and each link's target on the way to it, which the build walks \
-through the root's tree the way the kernel resolves them at launch: `..` climbs \
-and a leading `/` restarts at the root, where `tree_components` refuses both."""
+through the trees of the profile the way the command resolves them: `..` climbs \
+out of a mount as out of a directory, a leading `/` restarts at the root, and an \
+empty name or a `.` is skipped. `path::tree_components` refuses `..` and reads \
+a leading `/` away, and a link's target holds either as readily as a name."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/mechanism/postfork/child/reach.rs"
+count = 3
+why = """\
+The launch's own walk of the same paths, post-fork, where nothing may allocate: \
+a name taken off the front of a path in a stack buffer, a link's target put back \
+at its front, and a frozen target's directory told from its name."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage/src/provision/changes/apply.rs"
