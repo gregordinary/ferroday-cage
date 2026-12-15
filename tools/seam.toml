@@ -350,7 +350,7 @@ why = "Portage's digit-run order, for Gentoo versions."
 
 [[reach]]
 item = "number::digits"
-code = 26
+code = 27
 cost = "copy"
 why = "The decimal reader every format goes through."
 

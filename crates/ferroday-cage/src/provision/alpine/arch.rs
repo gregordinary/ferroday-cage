@@ -61,12 +61,11 @@ pub(super) fn preflight_foreign(host: &str, target: &str) -> Result<(), AlpineEr
     if host == target || (host == "x86_64" && target == "x86") {
         return Ok(());
     }
-    binfmt::preflight(host, target, qemu_interpreter(target))
-        .map_err(|refusal| refusal.into_error(AlpineError::config, AlpineError::io))
+    binfmt::preflight(host, target, qemu_interpreter(target)).map_err(AlpineError::config)
 }
 
-/// The `qemu-user` interpreter that runs `architecture`'s binaries, by the name
-/// its binfmt handler is registered under, or `None` where qemu has none.
+/// The `qemu-user` interpreter that runs `architecture`'s binaries, by qemu's
+/// name for the target, or `None` where qemu has none.
 fn qemu_interpreter(architecture: &str) -> Option<&'static str> {
     Some(match architecture {
         "x86_64" => "x86_64",

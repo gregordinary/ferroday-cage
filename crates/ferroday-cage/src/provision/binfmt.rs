@@ -14,64 +14,43 @@
 //! interpreter copied into the tree being built, which the launch path never
 //! does.
 //!
+//! A handler's name is free text: Debian registers `qemu-aarch64`, another
+//! distribution `qemu-aarch64-static`, and an administrator anything at all. The
+//! kernel chooses one by matching the first bytes of the file it is asked to run
+//! against each registration's magic, so a target's handler is found here the
+//! same way ([`Registration::runs`]), by the header the target's executables
+//! begin with ([`elf_header`]).
+//!
 //! The registrations live in the kernel, and the `binfmt_misc` filesystem is
 //! only where they are read. A container that has not mounted it still runs
 //! foreign binaries through the host's handlers, so a missing mount is a
-//! question the preflight cannot answer rather than a missing handler.
+//! question the preflight cannot answer rather than a missing handler, and so is
+//! a registration it cannot read. Neither refuses a run.
 
-use std::io;
 use std::path::PathBuf;
 
-/// Where `binfmt_misc` keeps its host-wide switch.
-const STATUS: &str = "/proc/sys/fs/binfmt_misc/status";
+use super::digest::unhex;
 
-/// Why a handler cannot run a foreign binary.
-#[derive(Debug)]
+/// Where `binfmt_misc` is mounted, holding one file for each registration.
+const REGISTRATIONS: &str = "/proc/sys/fs/binfmt_misc";
+
+/// `binfmt_misc`'s host-wide switch, among the registrations.
+const STATUS: &str = "status";
+
+/// The file a registration is made by writing, among the registrations.
+const REGISTER: &str = "register";
+
+/// Why a foreign binary cannot run through the host's handlers.
+#[derive(Debug, PartialEq, Eq)]
 enum Missing {
-    /// The kernel has no handler for the interpreter at all.
+    /// The kernel has no handler for the architecture at all.
     Unregistered,
-    /// A handler is registered, and this is what is wrong with it.
-    Unusable(&'static str),
-    /// A handler's registration is there and could not be read, for the
-    /// reason the read failed with.
-    Unreadable(io::Error),
+    /// The handler registered under this name is the architecture's, and this
+    /// is what is wrong with it.
+    Unusable(String, &'static str),
     /// `binfmt_misc` is switched off host-wide, so no handler runs whatever is
     /// registered.
     Disabled,
-}
-
-/// Why a full bootstrap for a foreign architecture cannot run on this host.
-#[derive(Debug)]
-pub(crate) enum Unrunnable {
-    /// The host lacks what the bootstrap needs, as the message a caller is
-    /// shown: the remedy, and `extract_only` as the alternative.
-    Unmet(String),
-    /// The handler's registration could not be read: the host's failure,
-    /// rather than an answer about the handler.
-    Unreadable {
-        /// The registration file.
-        path: PathBuf,
-        /// Why the read failed.
-        source: io::Error,
-    },
-}
-
-impl Unrunnable {
-    /// This refusal as a layer's error: a host that lacks something as the
-    /// configuration error `config` builds, and a registration that could not be
-    /// read as the I/O error `io` builds, the read's failure its cause.
-    pub(crate) fn into_error<E>(
-        self,
-        config: impl FnOnce(String) -> E,
-        io: impl FnOnce(&'static str, PathBuf, io::Error) -> E,
-    ) -> E {
-        match self {
-            Unrunnable::Unmet(reason) => config(reason),
-            Unrunnable::Unreadable { path, source } => {
-                io("reading the binfmt_misc registration", path, source)
-            }
-        }
-    }
 }
 
 /// What `binfmt_misc`'s own status file says, where it could be read.
@@ -93,37 +72,24 @@ enum Interface {
 /// which is a question asked in its own architecture names. `interpreter` is
 /// the `qemu-user` interpreter it maps `target` onto, or `None` where no qemu
 /// target covers it. What follows is the same for every layer: `binfmt_misc`
-/// must be enabled, and the handler registered, enabled, and carrying the
-/// fix-binary flag. A refusal names the remedy and the builder's
-/// `extract_only` as the alternative.
+/// must be enabled, and a handler for the target's executables registered,
+/// enabled, and carrying the fix-binary flag. A refusal names the remedy and
+/// the builder's `extract_only` as the alternative.
 ///
-/// Where `binfmt_misc` is not mounted, nothing here can be inspected, and the
-/// run proceeds. A handler the host lacks then fails the first foreign binary
-/// the bootstrap runs, with `ENOEXEC`, rather than this check refusing a run
-/// the host's registrations would carry.
-///
-/// A registration that is there and cannot be read, under a restrictive mount
-/// or a security module, is [`Unrunnable::Unreadable`], carrying the read's own
-/// failure: what the host refused is the answer, and no remedy for a missing
-/// handler applies to it.
-pub(crate) fn preflight(
-    host: &str,
-    target: &str,
-    interpreter: Option<&str>,
-) -> Result<(), Unrunnable> {
+/// Where `binfmt_misc` is not mounted, or a registration that may be the
+/// target's cannot be read or judged, the run proceeds. A handler the host
+/// lacks then fails the first foreign binary the bootstrap runs, with
+/// `ENOEXEC`, rather than this check refusing a run the host's registrations
+/// would carry.
+pub(crate) fn preflight(host: &str, target: &str, interpreter: Option<&str>) -> Result<(), String> {
     let Some(interpreter) = interpreter else {
-        return Err(Unrunnable::Unmet(format!(
+        return Err(format!(
             "a full bootstrap for {target} on a {host} host needs a qemu-user binfmt handler, and \
              {target} is not a known qemu target; use extract_only instead"
-        )));
+        ));
     };
-    ready(interpreter).map_err(|missing| match missing {
-        Missing::Unreadable(source) => Unrunnable::Unreadable {
-            path: registration(interpreter),
-            source,
-        },
-        missing => Unrunnable::Unmet(refusal(host, target, interpreter, missing)),
-    })
+    judge(interface(), &registrations(), elf_header(interpreter))
+        .map_err(|missing| refusal(host, target, interpreter, missing))
 }
 
 /// The message a caller is shown for `missing`, a handler the host lacks.
@@ -134,52 +100,83 @@ fn refusal(host: &str, target: &str, interpreter: &str, missing: Missing) -> Str
              handler registered (install qemu-user-static and binfmt support); use extract_only \
              to lay out the root filesystem without running its binaries"
         ),
-        Missing::Unusable(reason) => format!(
-            "the qemu-{interpreter} binfmt handler is registered but {reason}; a foreign \
+        Missing::Unusable(name, reason) => format!(
+            "the binfmt handler for {target}, {name}, is registered but {reason}; a foreign \
              bootstrap needs it enabled and registered with the fix-binary (F) flag"
         ),
-        Missing::Unreadable(err) => {
-            format!("the qemu-{interpreter} binfmt handler's registration could not be read: {err}")
-        }
         Missing::Disabled => format!(
-            "a full bootstrap for {target} on a {host} host needs binfmt_misc enabled, and {STATUS} \
-             reads disabled (writing 1 to it as root enables it); use extract_only to lay out the \
-             root filesystem without running its binaries"
+            "a full bootstrap for {target} on a {host} host needs binfmt_misc enabled, and \
+             {REGISTRATIONS}/{STATUS} reads disabled (writing 1 to it as root enables it); use \
+             extract_only to lay out the root filesystem without running its binaries"
         ),
     }
 }
 
-/// Whether the `qemu-<interpreter>` handler can run a foreign binary from a
-/// cage, as far as this host lets it be seen.
-fn ready(interpreter: &str) -> Result<(), Missing> {
-    judge(interface(), read(interpreter))
+/// The registration the kernel runs `interpreter`'s foreign binaries through,
+/// or `None` where none is seen.
+///
+/// Where several match, one a sandbox can use comes first, since the kernel
+/// passes over a disabled one, and the first by name of those alike. The
+/// kernel tries the last registered first, an order its files do not show.
+#[cfg(feature = "debian")]
+pub(crate) fn handler(interpreter: &str) -> Option<Registration> {
+    let header = elf_header(interpreter)?;
+    let mut matching: Vec<Registration> = registrations()
+        .into_iter()
+        .filter_map(|(_, registration)| registration)
+        .filter(|registration| registration.runs(&header) == Some(true))
+        .collect();
+    matching.sort_by_key(|registration| check(registration).is_err());
+    matching.into_iter().next()
 }
 
 /// The preflight's decision, from what `binfmt_misc` reported: its status,
-/// `None` where that could not be read, and the handler's registration as
-/// [`read`] returns it.
+/// `None` where that could not be read, its registrations as [`registrations`]
+/// returns them, and the header the target's executables begin with.
 ///
-/// A status that could not be read decides nothing, and the registration is
-/// judged as it stands.
+/// A status that could not be read decides nothing, and the registrations are
+/// judged as they stand. One that cannot be judged may be the target's, so with
+/// no usable handler in sight it leaves the question open, and the run proceeds.
 fn judge(
     interface: Option<Interface>,
-    registration: std::io::Result<Option<String>>,
+    registrations: &[(String, Option<Registration>)],
+    header: Option<ElfHeader>,
 ) -> Result<(), Missing> {
     match interface {
         Some(Interface::Unmounted) => return Ok(()),
         Some(Interface::Disabled) => return Err(Missing::Disabled),
         Some(Interface::Enabled) | None => {}
     }
-    let registration = registration
-        .map_err(Missing::Unreadable)?
-        .ok_or(Missing::Unregistered)?;
-    check(&parse(&registration)).map_err(Missing::Unusable)
+    let Some(header) = header else {
+        return Ok(());
+    };
+    let mut open = false;
+    let mut unusable = None;
+    for (name, registration) in registrations {
+        let judged = registration
+            .as_ref()
+            .and_then(|registration| Some((registration, registration.runs(&header)?)));
+        match judged {
+            None => open = true,
+            Some((_, false)) => {}
+            Some((registration, true)) => match check(registration) {
+                Ok(()) => return Ok(()),
+                Err(reason) => {
+                    unusable.get_or_insert_with(|| Missing::Unusable(name.clone(), reason));
+                }
+            },
+        }
+    }
+    if open {
+        return Ok(());
+    }
+    Err(unusable.unwrap_or(Missing::Unregistered))
 }
 
 /// What `binfmt_misc`'s status file says, or `None` where it could not be
 /// read or says something other than `enabled` or `disabled`.
 fn interface() -> Option<Interface> {
-    match std::fs::read_to_string(STATUS) {
+    match std::fs::read_to_string(format!("{REGISTRATIONS}/{STATUS}")) {
         Ok(status) => match status.trim() {
             "enabled" => Some(Interface::Enabled),
             "disabled" => Some(Interface::Disabled),
@@ -190,36 +187,79 @@ fn interface() -> Option<Interface> {
     }
 }
 
-/// The kernel's registration for the `qemu-<name>` handler, or `Ok(None)` when
-/// none can be seen: none is registered, or `binfmt_misc` is not mounted. The
-/// preflight tells the two apart through the status file.
+/// Every registration the kernel holds, by name and in the order of the names,
+/// each `None` where it could not be read: a restrictive mount or a security
+/// module can refuse one, and it is there all the same.
 ///
-/// A read that fails for any other reason is not "none is registered", and is
-/// reported rather than folded into it: `binfmt_misc` can be mounted with a
-/// registration present and unreadable — a restrictive mount, an LSM — and
-/// answering `None` there advises a caller to register a handler the kernel
-/// already holds.
-pub(crate) fn read(name: &str) -> std::io::Result<Option<String>> {
-    match std::fs::read_to_string(registration(name)) {
-        Ok(registration) => Ok(Some(registration)),
-        // Both the registration and the directory it would live in: neither
-        // present is the same answer, since the filesystem is not mounted.
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(err),
-    }
+/// Empty where nothing is registered or `binfmt_misc` is not mounted, which the
+/// status file tells apart. A directory that cannot be listed is one
+/// registration that could not be read, under the directory's own name.
+fn registrations() -> Vec<(String, Option<Registration>)> {
+    let entries = match std::fs::read_dir(REGISTRATIONS) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(_) => return vec![(REGISTRATIONS.to_string(), None)],
+    };
+    let mut found: Vec<(String, Option<Registration>)> = entries
+        .filter_map(Result::ok)
+        .map(|entry| (entry.file_name().to_string_lossy().into_owned(), entry))
+        .filter(|(name, _)| name != STATUS && name != REGISTER)
+        .map(|(name, entry)| {
+            let read = std::fs::read_to_string(entry.path());
+            (name, read.ok().map(|text| parse(&text)))
+        })
+        .collect();
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    found
 }
 
-/// The file the kernel's registration for the `qemu-<name>` handler is read
-/// from.
-fn registration(name: &str) -> PathBuf {
-    PathBuf::from(format!("/proc/sys/fs/binfmt_misc/qemu-{name}"))
+/// The bytes an executable begins with: the `e_ident` of its ELF header, its
+/// type and its machine, which is as far as the registrations of `qemu-user`'s
+/// interpreters look.
+type ElfHeader = [u8; 20];
+
+/// The header the executables of the architecture qemu calls `interpreter`
+/// begin with, or `None` for one this does not know, whose handler cannot be
+/// judged.
+///
+/// Position-independent, as a distribution's programs are. A registration masks
+/// the bit that tells one from an executable at a fixed address.
+fn elf_header(interpreter: &str) -> Option<ElfHeader> {
+    const ELF32: u8 = 1;
+    const ELF64: u8 = 2;
+    const LITTLE: u8 = 1;
+    const BIG: u8 = 2;
+    const ET_DYN: u16 = 3;
+
+    // The class and byte order of elf(5), and the `EM_*` machine number.
+    let (class, order, machine): (u8, u8, u16) = match interpreter {
+        "x86_64" => (ELF64, LITTLE, 62),
+        "i386" => (ELF32, LITTLE, 3),
+        "aarch64" => (ELF64, LITTLE, 183),
+        "arm" => (ELF32, LITTLE, 40),
+        "ppc64le" => (ELF64, LITTLE, 21),
+        "s390x" => (ELF64, BIG, 22),
+        "riscv64" => (ELF64, LITTLE, 243),
+        "loongarch64" => (ELF64, LITTLE, 258),
+        _ => return None,
+    };
+    let half = |value: u16| match order {
+        BIG => value.to_be_bytes(),
+        _ => value.to_le_bytes(),
+    };
+    let mut header = [0; 20];
+    header[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', class, order, 1]);
+    header[16..18].copy_from_slice(&half(ET_DYN));
+    header[18..].copy_from_slice(&half(machine));
+    Some(header)
 }
 
 /// What a `binfmt_misc` registration file says, as fields.
 ///
 /// The file is a line-oriented listing: a bare `enabled` or `disabled`, then
-/// `interpreter <path>`, `flags: <letters>`, and the magic and mask this does
-/// not read.
+/// `interpreter <path>` and `flags: <letters>`, and what the kernel matches a
+/// file by, either `extension .<ext>` or `offset <n>`, `magic <hex>` and, where
+/// the registration has one, `mask <hex>`.
 pub(crate) struct Registration {
     /// Whether the handler is enabled. A registered-but-disabled handler is a
     /// distinct state from an absent one: the registration exists and can be
@@ -235,6 +275,52 @@ pub(crate) struct Registration {
     pub(crate) interpreter: Option<PathBuf>,
     /// The flag letters, as written.
     pub(crate) flags: String,
+    /// What the kernel matches a file by.
+    matches: Matches,
+}
+
+/// What the kernel hands a file to a handler by.
+#[derive(Debug, PartialEq, Eq)]
+enum Matches {
+    /// The extension of its name, which an architecture's executables have
+    /// none of.
+    Extension,
+    /// The bytes at an offset into it, where they equal the magic under the
+    /// mask. An absent mask is one of every bit.
+    Magic {
+        offset: usize,
+        magic: Vec<u8>,
+        mask: Option<Vec<u8>>,
+    },
+    /// Something this does not read.
+    Unknown,
+}
+
+impl Registration {
+    /// Whether the kernel hands a file beginning with `header` to this handler,
+    /// or `None` where the registration does not say, or asks about bytes
+    /// `header` does not hold.
+    fn runs(&self, header: &ElfHeader) -> Option<bool> {
+        let (offset, magic, mask) = match &self.matches {
+            Matches::Extension => return Some(false),
+            Matches::Unknown => return None,
+            Matches::Magic {
+                offset,
+                magic,
+                mask,
+            } => (offset, magic, mask),
+        };
+        let mut beyond = false;
+        for (at, magic) in magic.iter().enumerate() {
+            let mask = mask.as_ref().map_or(0xff, |mask| mask[at]);
+            match header.get(offset.saturating_add(at)) {
+                Some(byte) if (byte ^ magic) & mask != 0 => return Some(false),
+                Some(_) => {}
+                None => beyond |= mask != 0,
+            }
+        }
+        (!beyond).then_some(true)
+    }
 }
 
 /// Reads a `binfmt_misc` registration into its fields.
@@ -243,18 +329,56 @@ pub(crate) fn parse(registration: &str) -> Registration {
     let enabled = lines.next() == Some("enabled");
     let mut interpreter = None;
     let mut flags = String::new();
+    let mut extension = false;
+    let mut offset = None;
+    let mut magic = None;
+    let mut mask = None;
     for line in lines {
         if let Some(path) = line.strip_prefix("interpreter ") {
             interpreter = Some(PathBuf::from(path.trim()));
         } else if let Some(letters) = line.strip_prefix("flags:") {
             flags = letters.trim().to_string();
+        } else if line.starts_with("extension ") {
+            extension = true;
+        } else if let Some(at) = line.strip_prefix("offset ") {
+            offset = crate::number::digits(at.trim());
+        } else if let Some(bytes) = line.strip_prefix("magic ") {
+            magic = hex_bytes(bytes);
+        } else if let Some(bytes) = line.strip_prefix("mask ") {
+            mask = Some(hex_bytes(bytes));
         }
     }
+    let matches = match (extension, offset, magic, mask) {
+        (true, ..) => Matches::Extension,
+        (false, Some(offset), Some(magic), None) => Matches::Magic {
+            offset,
+            magic,
+            mask: None,
+        },
+        (false, Some(offset), Some(magic), Some(Some(mask))) if mask.len() == magic.len() => {
+            Matches::Magic {
+                offset,
+                magic,
+                mask: Some(mask),
+            }
+        }
+        _ => Matches::Unknown,
+    };
     Registration {
         enabled,
         interpreter,
         flags,
+        matches,
     }
+}
+
+/// The bytes a registration file spells as hex, or `None` where it spells none.
+fn hex_bytes(text: &str) -> Option<Vec<u8>> {
+    text.trim()
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| unhex::<1>(pair).map(|[byte]| byte))
+        .collect()
 }
 
 /// Validates a registration: enabled, with the `F` flag.
@@ -304,82 +428,168 @@ mod tests {
         assert_eq!(registration.flags, "POCF");
     }
 
-    #[test]
-    fn an_interpreter_no_kernel_registers_is_unregistered() {
-        let mounted = Some(Interface::Enabled);
-        assert!(matches!(
-            judge(mounted, read("an-architecture-no-kernel-has")),
-            Err(Missing::Unregistered),
-        ));
-        // A name the read cannot even attempt is not "no handler is
-        // registered": the preflight would advise registering one, and what is
-        // true is that nothing here could look. A NUL makes the read fail for a
-        // reason that is not absence, whatever the host has mounted, and the
-        // read's own failure is what is kept.
-        assert!(read("a\0name").is_err());
-        assert!(matches!(
-            judge(Some(Interface::Enabled), read("a\0name")),
-            Err(Missing::Unreadable(err)) if err.kind() == std::io::ErrorKind::InvalidInput,
-        ));
+    /// The registration Debian's `qemu-user` packages make for `aarch64`, with
+    /// the first line and the flags given.
+    fn aarch64(state: &str, flags: &str) -> Registration {
+        parse(&format!(
+            "{state}\ninterpreter /usr/libexec/qemu-binfmt/aarch64-binfmt-P\nflags: {flags}\n\
+             offset 0\nmagic 7f454c460201010000000000000000000200b700\n\
+             mask ffffffffffffff00fffffffffffffffffeffffff\n",
+        ))
+    }
+
+    /// The preflight's decision for an `aarch64` target on a host where
+    /// `binfmt_misc` is mounted and holds `registrations`.
+    fn judged(registrations: Vec<(&str, Option<Registration>)>) -> Result<(), Missing> {
+        let registrations: Vec<_> = registrations
+            .into_iter()
+            .map(|(name, registration)| (name.to_string(), registration))
+            .collect();
+        judge(
+            Some(Interface::Enabled),
+            &registrations,
+            elf_header("aarch64"),
+        )
     }
 
     #[test]
-    fn an_unreadable_registration_reaches_a_layer_as_its_io_failure() {
-        // The host refused the read, which is not a missing handler: a layer
-        // reports it as a failure of its own host I/O, naming the file, with
-        // the read's failure as the cause, and no remedy for a handler the host
-        // lacks.
-        #[derive(Debug, PartialEq)]
-        enum Layer {
-            Config(String),
-            Io(&'static str, PathBuf, Option<i32>),
+    fn a_handler_is_found_by_the_binaries_it_runs_whatever_its_name() {
+        for name in ["qemu-aarch64", "qemu-aarch64-static", "mine"] {
+            assert_eq!(
+                judged(vec![(name, Some(aarch64("enabled", "POF")))]),
+                Ok(())
+            );
         }
-        let unreadable = Unrunnable::Unreadable {
-            path: registration("aarch64"),
-            source: io::Error::from_raw_os_error(13),
+        // A handler under the expected name that runs something else is not the
+        // target's.
+        let python = || parse("enabled\ninterpreter /usr/bin/python3\nflags: \nextension .pyc\n");
+        let riscv64 = || {
+            parse(
+                "enabled\ninterpreter /usr/bin/qemu-riscv64-static\nflags: OCF\noffset 0\n\
+                 magic 7f454c460201010000000000000000000200f300\n\
+                 mask ffffffffffffff00fffffffffffffffffeffffff\n",
+            )
         };
         assert_eq!(
-            unreadable.into_error(Layer::Config, |op, path, source| {
-                Layer::Io(op, path, source.raw_os_error())
-            }),
-            Layer::Io(
-                "reading the binfmt_misc registration",
-                PathBuf::from("/proc/sys/fs/binfmt_misc/qemu-aarch64"),
-                Some(13),
-            ),
+            judged(vec![
+                ("python3", Some(python())),
+                ("qemu-aarch64", Some(riscv64()))
+            ]),
+            Err(Missing::Unregistered),
         );
-        let unmet = Unrunnable::Unmet("needs a handler".to_string());
+        assert_eq!(judged(Vec::new()), Err(Missing::Unregistered));
+        // What is wrong with the target's own handler is said of it by name,
+        // and another that works is enough.
         assert_eq!(
-            unmet.into_error(Layer::Config, |op, path, source| {
-                Layer::Io(op, path, source.raw_os_error())
-            }),
-            Layer::Config("needs a handler".to_string()),
+            judged(vec![(
+                "qemu-aarch64-static",
+                Some(aarch64("disabled", "F"))
+            )]),
+            Err(Missing::Unusable(
+                "qemu-aarch64-static".to_string(),
+                "it is disabled"
+            )),
         );
+        assert_eq!(
+            judged(vec![
+                ("a", Some(aarch64("enabled", "OC"))),
+                ("b", Some(aarch64("enabled", "F")))
+            ]),
+            Ok(()),
+        );
+    }
+
+    #[test]
+    fn a_registration_that_cannot_be_judged_lets_the_run_proceed() {
+        // One the host refuses the reading of, one whose magic reaches past the
+        // header, and one this does not read: each may be the target's.
+        let past = "enabled\ninterpreter /q\nflags: F\noffset 18\nmagic b70001\n";
+        let unread = "enabled\ninterpreter /q\nflags: F\noffset 0\nmagic 7f4\n";
+        for registration in [None, Some(parse(past)), Some(parse(unread))] {
+            assert_eq!(judged(vec![("unknown", registration)]), Ok(()));
+        }
+        // Not where the bytes it does hold rule the target out, or where the
+        // mask asks about none of the rest.
+        let ruled_out = "enabled\ninterpreter /q\nflags: F\noffset 18\nmagic f30001\n";
+        assert_eq!(
+            judged(vec![("unknown", Some(parse(ruled_out)))]),
+            Err(Missing::Unregistered),
+        );
+        let masked = "enabled\ninterpreter /q\nflags: \noffset 18\nmagic b70001\nmask ffff00\n";
+        assert!(matches!(
+            judged(vec![("unknown", Some(parse(masked)))]),
+            Err(Missing::Unusable(..)),
+        ));
+        // An interpreter whose executables are not known to this judges
+        // nothing.
+        assert_eq!(
+            judge(Some(Interface::Enabled), &[], elf_header("m68k")),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn each_interpreter_s_header_is_the_one_its_registration_names() {
+        // The magics `qemu-binfmt-conf.sh` registers, its masks being these two.
+        const MASK: &str = "ffffffffffffff00fffffffffffffffffeffffff";
+        const BIG_ENDIAN: &str = "ffffffffffffff00fffffffffffffffffffeffff";
+        let known = [
+            ("x86_64", "7f454c4602010100000000000000000002003e00", MASK),
+            ("i386", "7f454c4601010100000000000000000002000300", MASK),
+            ("aarch64", "7f454c460201010000000000000000000200b700", MASK),
+            ("arm", "7f454c4601010100000000000000000002002800", MASK),
+            ("ppc64le", "7f454c4602010100000000000000000002001500", MASK),
+            (
+                "s390x",
+                "7f454c4602020100000000000000000000020016",
+                BIG_ENDIAN,
+            ),
+            ("riscv64", "7f454c460201010000000000000000000200f300", MASK),
+            (
+                "loongarch64",
+                "7f454c4602010100000000000000000002000201",
+                MASK,
+            ),
+        ];
+        for (interpreter, _, _) in known {
+            let header = elf_header(interpreter).expect(interpreter);
+            let runs: Vec<&str> = known
+                .iter()
+                .filter(|(_, magic, mask)| {
+                    parse(&format!(
+                        "enabled\ninterpreter /q\nflags: F\noffset 0\nmagic {magic}\nmask {mask}\n"
+                    ))
+                    .runs(&header)
+                    .expect("a whole header is judged")
+                })
+                .map(|(name, _, _)| *name)
+                .collect();
+            assert_eq!(runs, [interpreter]);
+        }
     }
 
     #[test]
     fn binfmt_misc_unmounted_lets_the_run_proceed_and_disabled_refuses_it() {
-        let usable = || Ok(Some("enabled\ninterpreter /q\nflags: F\n".to_string()));
+        let header = || elf_header("aarch64");
+        let usable = || vec![("q".to_string(), Some(aarch64("enabled", "F")))];
         // Unmounted, nothing is visible and nothing is refused: the host's
         // registrations still run foreign binaries for this process.
-        assert!(judge(Some(Interface::Unmounted), Ok(None)).is_ok());
+        assert_eq!(judge(Some(Interface::Unmounted), &[], header()), Ok(()));
         // Switched off host-wide, even a usable handler runs nothing.
-        assert!(matches!(
-            judge(Some(Interface::Disabled), usable()),
+        assert_eq!(
+            judge(Some(Interface::Disabled), &usable(), header()),
             Err(Missing::Disabled)
-        ));
-        // A status that could not be read leaves the registration to decide.
-        assert!(judge(None, usable()).is_ok());
-        assert!(matches!(judge(None, Ok(None)), Err(Missing::Unregistered)));
+        );
+        // A status that could not be read leaves the registrations to decide.
+        assert_eq!(judge(None, &usable(), header()), Ok(()));
+        assert_eq!(judge(None, &[], header()), Err(Missing::Unregistered));
     }
 
     #[test]
     fn a_foreign_bootstrap_is_refused_with_the_remedy_and_the_alternative() {
         // One message for every layer: the architectures are each layer's own
         // names, and what is wrong and what to do about it is the kernel's.
-        let Err(Unrunnable::Unmet(unknown)) = preflight("x86_64", "vax", None) else {
-            panic!("qemu has no vax target");
-        };
+        let unknown = preflight("x86_64", "vax", None).expect_err("qemu has no vax target");
         assert!(
             unknown.contains("vax is not a known qemu target") && unknown.contains("extract_only"),
             "{unknown}",
@@ -402,10 +612,11 @@ mod tests {
             "x86_64",
             "imaginary",
             "aarch64",
-            Missing::Unusable("it is disabled"),
+            Missing::Unusable("qemu-aarch64-static".to_string(), "it is disabled"),
         );
         assert!(
-            unusable.contains("registered but it is disabled"),
+            unusable
+                .contains("for imaginary, qemu-aarch64-static, is registered but it is disabled"),
             "{unusable}",
         );
 

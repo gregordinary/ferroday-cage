@@ -2047,6 +2047,13 @@ consumer upgrading can skip it.
   is not there at mode `0755` whatever the caller's umask. An increment staged
   through a link went into the directory the link names, and dropping its
   `BuildLayer` removed the link and left it there.
+- A foreign bootstrap, and `debian::foreign_interpreter`, find the target's
+  `binfmt_misc` handler by the executables it is registered for, as the kernel
+  does, and not under the name `qemu-<target>` alone. A host that registers
+  `qemu-aarch64-static`, or a name of its own, was refused before any download.
+  A registration that cannot be read, and may be the target's, lets the
+  bootstrap proceed, as a `binfmt_misc` that is not mounted does. It failed the
+  bootstrap with an I/O error.
 
 ### Internal
 

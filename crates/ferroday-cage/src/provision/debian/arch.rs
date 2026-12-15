@@ -138,8 +138,7 @@ pub(crate) fn preflight_foreign(host: &str, target: &str) -> Result<(), DebianEr
     if runs_natively(host, target) {
         return Ok(());
     }
-    binfmt::preflight(host, target, qemu_interpreter(target))
-        .map_err(|refusal| refusal.into_error(DebianError::config, DebianError::io))
+    binfmt::preflight(host, target, qemu_interpreter(target)).map_err(DebianError::config)
 }
 
 /// The `qemu-user` interpreter the kernel will execute `architecture` binaries
@@ -205,7 +204,7 @@ pub fn foreign_interpreter(architecture: &str) -> Option<Interpreter> {
     // A registration that cannot be read is not one to describe: an
     // `Interpreter` reporting its absent fields would say the handler names no
     // interpreter, where what is true is that nothing here could look.
-    let registration = binfmt::parse(&binfmt::read(name).ok().flatten()?);
+    let registration = binfmt::handler(name)?;
     let path = registration.interpreter?;
     Some(Interpreter {
         name: name.to_string(),
@@ -226,8 +225,9 @@ pub fn foreign_interpreter(architecture: &str) -> Option<Interpreter> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Interpreter {
-    /// The qemu target name the handler is registered under: `aarch64` for the
-    /// Debian architecture `arm64`, and so on.
+    /// The qemu target name: `aarch64` for the Debian architecture `arm64`, and
+    /// so on. The handler is found by the binaries it runs, so the name it is
+    /// registered under can be another.
     pub name: String,
     /// The interpreter exactly as the kernel recorded it.
     ///

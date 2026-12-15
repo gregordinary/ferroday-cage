@@ -33,7 +33,13 @@ enabled
 interpreter /usr/libexec/qemu-binfmt/aarch64-binfmt-P
 flags: POF
 offset 0
+magic 7f454c460201010000000000000000000200b700
+mask ffffffffffffff00fffffffffffffffffeffffff
 ```
+
+The name is whatever the host registered, such as `qemu-aarch64-static`. The
+kernel matches the first bytes of the file it runs against each `magic`. The
+library finds the target's handler the same way.
 
 The `F` flag is the one that matters here, and it is why a foreign sandbox works
 at all. Without it the kernel resolves the interpreter's path at execution time,
@@ -77,7 +83,8 @@ and refuses a host where it reads `disabled`. A container that has not mounted
 `binfmt_misc` still runs foreign binaries through the host's registrations,
 which the kernel holds rather than the mount. There the preflight cannot see a
 registration, so it lets the bootstrap proceed, and a missing handler fails the
-first foreign binary with `ENOEXEC`.
+first foreign binary with `ENOEXEC`. A registration that cannot be read leaves
+the same question open, and the bootstrap proceeds.
 
 `Interpreter` also carries [`resolved`], the interpreter path canonicalized. The
 two are separate facts worth recording separately: the registration usually
