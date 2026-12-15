@@ -2193,6 +2193,56 @@ fn nameservers_the_build_cannot_place_are_refused() {
 }
 
 #[test]
+fn a_read_only_etc_takes_the_managed_resolv_conf_in() {
+    // Making `/etc` read-only brings no tree of the caller's, so it claims
+    // nothing in it, and the launch makes the file's target, which it could not
+    // in a read-only tree, before it.
+    let one = [IpAddr::from([192, 0, 2, 53])];
+    let labels = |builder: CageBuilder| -> Vec<String> {
+        let wanted = builder.get_resolv_conf();
+        assert!(wanted, "a read-only path claims nothing");
+        let plan = builder.build().unwrap().plan;
+        let of_etc = |label: &&String| label.contains("/etc");
+        plan.op_labels.iter().filter(of_etc).cloned().collect()
+    };
+    let named = || sh_in("/tmp").nameservers(one);
+    const RESOLV_CONF: &str = "/etc/resolv.conf";
+    const READ_ONLY: &str = "\"/etc\" made read-only";
+    assert_eq!(labels(named().read_only("/etc")), [RESOLV_CONF, READ_ONLY]);
+    assert_eq!(
+        labels(named().read_only("/etc/resolv.conf")),
+        [RESOLV_CONF, "\"/etc/resolv.conf\" made read-only"],
+    );
+    // A tree mounted over it later is the one the file is in, so the file goes
+    // in after that.
+    assert_eq!(
+        labels(
+            named()
+                .read_only("/etc")
+                .hide("/etc")
+                .bind_ro("/etc/hosts", "/etc/hosts")
+                .read_only("/etc")
+        ),
+        [
+            READ_ONLY,
+            "hiding \"/etc\"",
+            "\"/etc/hosts\" at \"/etc/hosts\", read-only",
+            RESOLV_CONF,
+            READ_ONLY,
+        ],
+    );
+    // A path beneath `/etc` is no part of it.
+    assert_eq!(
+        labels(named().read_only("/etc/apk")),
+        ["\"/etc/apk\" made read-only", RESOLV_CONF],
+    );
+    if resolv_conf_to_bind() {
+        let host = sh_in("/tmp").network(Network::Host).read_only("/etc");
+        assert_eq!(labels(host), [RESOLV_CONF, READ_ONLY]);
+    }
+}
+
+#[test]
 fn a_callers_own_resolv_conf_replaces_the_named_nameservers() {
     let one = [IpAddr::from([192, 0, 2, 53])];
     for claimed in [

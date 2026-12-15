@@ -1112,12 +1112,14 @@ impl CageBuilder {
     ///
     /// It is the managed `resolv.conf` in another form, so it yields as the
     /// host's bind does: a mount of the caller's own at `/etc/resolv.conf`, or a
-    /// tree of theirs over `/etc`, replaces it. A root that ships no
-    /// `/etc/resolv.conf` gets an empty one created to mount onto, removed once
-    /// the sandbox is gone. Under the [host's own root](Self::host_rootfs) the
-    /// file is placed where the host's `/etc/resolv.conf` leads, so a link into
-    /// the hidden `/run` reads it, and [`build`](Self::build) refuses a host
-    /// without that file with [`ConfigError::MountTargetMissing`].
+    /// tree of theirs over `/etc`, replaces it. A path made
+    /// [read-only](Self::read_only) there replaces nothing, and takes the file
+    /// in. A root that ships no `/etc/resolv.conf` gets an empty one created to
+    /// mount onto, removed once the sandbox is gone. Under the [host's own
+    /// root](Self::host_rootfs) the file is placed where the host's
+    /// `/etc/resolv.conf` leads, so a link into the hidden `/run` reads it, and
+    /// [`build`](Self::build) refuses a host without that file with
+    /// [`ConfigError::MountTargetMissing`].
     ///
     /// `build` refuses a list alongside [`resolv_conf(false)`](Self::resolv_conf)
     /// with [`ConfigError::ResolvConfContradiction`], and alongside
@@ -1326,9 +1328,12 @@ impl CageBuilder {
     /// master switch folded in, and with the caller's own claim on the target.
     ///
     /// A mount or a symlink of the caller's at `/etc/resolv.conf`, a host tree
-    /// bound or moved over a directory above it, or a symlink at such a
-    /// directory, replaces the managed file, so this answers `false` for a
-    /// sandbox carrying one.
+    /// bound or moved over a directory above it, an overlay mounted there, or a
+    /// symlink at such a directory, replaces the managed file, so this answers
+    /// `false` for a sandbox carrying one. A path made
+    /// [read-only](Self::read_only) there brings no tree of its own and replaces
+    /// nothing: the managed file is placed first, and is read-only with the
+    /// rest.
     ///
     /// The library places the file [`nameservers`](Self::nameservers) composes
     /// where it names some, under any network. Otherwise it binds the host's own

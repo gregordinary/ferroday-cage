@@ -2158,6 +2158,13 @@ consumer upgrading can skip it.
   `/home` and `/run` are hidden there by default, so hiding `/home/me/.ssh` and
   binding a file at `/home/me/.ssh/config` failed the launch while creating the
   mount target. The directories on the way are made, as they are with no hide.
+- A sandbox whose `/etc` or `/etc/resolv.conf` is made read-only keeps the
+  managed `resolv.conf`, the host's under host networking and the one naming
+  `CageBuilder::nameservers` under any. `read_only("/etc")` was taken for a tree
+  of the caller's, which the managed file yields to, and the sandbox was left
+  without the nameservers it named. The file is placed before the path is made
+  read-only, and is read-only with it. `CageBuilder::get_resolv_conf` answers
+  `true` for such a sandbox.
 
 ### Internal
 

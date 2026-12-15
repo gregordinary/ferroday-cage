@@ -1221,6 +1221,36 @@ fn named_nameservers_are_the_sandbox_s_resolv_conf_read_only() {
 }
 
 #[test]
+fn a_read_only_etc_holds_the_named_nameservers() {
+    // The root ships no `resolv.conf`, so its target is made in `/etc` before
+    // `/etc` is made read-only, and is taken away with the sandbox.
+    let Some(rootfs) = common::scratch_rootfs("nameservers-read-only-etc") else {
+        return;
+    };
+    let file = rootfs.join("etc/resolv.conf");
+    if file.symlink_metadata().is_ok() {
+        std::fs::remove_file(&file).expect("the fixture's resolv.conf is removed");
+    }
+    let cage = Cage::builder()
+        .rootfs(&rootfs)
+        .nameservers([std::net::IpAddr::from([192, 0, 2, 53])])
+        .read_only("/etc")
+        .command("/bin/sh")
+        .args([
+            "-c",
+            "cat /etc/resolv.conf; echo x > /etc/x; echo x > /etc/resolv.conf; true",
+        ])
+        .build()
+        .expect("a valid sandbox configuration");
+    let output = cage.output().expect("the sandbox launches");
+    assert_eq!(output.stdout, b"nameserver 192.0.2.53\n", "{output:?}");
+    let refused = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(refused.matches("Read-only file system").count(), 2);
+    assert!(file.symlink_metadata().is_err());
+    assert!(!rootfs.join("etc/x").exists());
+}
+
+#[test]
 fn a_root_without_a_resolv_conf_is_left_without_one() {
     let Some(rootfs) = common::scratch_rootfs("nameservers-created") else {
         return;

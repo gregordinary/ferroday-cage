@@ -62,7 +62,9 @@ const RESOLV_CONF_TARGET: &CStr = c"etc/resolv.conf";
 /// A mount over a directory above the target claims it too when what arrives
 /// there is a tree that already stood elsewhere: a bind, or a raw bind or move.
 /// So does a [`Mount::Symlink`] at a directory above it, which sends the
-/// target's path wherever the link points.
+/// target's path wherever the link points. A path made read-only claims
+/// nothing: it brings no tree, and the managed file is made part of the one it
+/// finds; see [`Lowering::push_managed_file`].
 /// The managed bind's target would otherwise be created inside that tree, which
 /// is the caller's host directory: an empty file left there for good, or a
 /// launch that fails where the bind is read-only. A fresh filesystem mounted
@@ -80,14 +82,14 @@ pub(super) fn claims_resolv_conf(mount: &Mount) -> bool {
 
 /// Whether a mount of the caller's claims the root-relative file `file`, by
 /// the rule [`claims_resolv_conf`] states for `/etc/resolv.conf`: a mount at
-/// it, or a tree, a link, a path made read-only or an overlay at a directory
-/// above it.
+/// it, or a tree, a link or an overlay at a directory above it, where a path
+/// made read-only is neither.
 fn claims_target(mount: &Mount, file: &CStr) -> bool {
     let arrival = match mount {
         // A link at the target or above it decides what the path names, as a
-        // tree mounted there would. A path made read-only is a tree bound onto
-        // itself.
-        Mount::Bind(_) | Mount::Symlink(_) | Mount::ReadOnly(_) => Some(Arrival::Tree),
+        // tree mounted there would.
+        Mount::Bind(_) | Mount::Symlink(_) => Some(Arrival::Tree),
+        Mount::ReadOnly(_) => None,
         // The lowers' trees, merged.
         Mount::Overlay(_) => Some(Arrival::Overlay),
         // A hidden directory is a tmpfs of the sandbox's own, as a fresh
@@ -177,6 +179,29 @@ impl Lowering {
     fn push(&mut self, op: MountOp, label: String) {
         self.ops.push(op);
         self.labels.push(label);
+    }
+
+    /// Adds `op`, which puts a file of the managed profile's own at `file`,
+    /// after the caller's mounts, but before those that make a path at `file` or
+    /// above it read-only.
+    ///
+    /// The launch creates the file's target where the tree holds none, which a
+    /// tree made read-only refuses, and the path made read-only takes in every
+    /// mount beneath it, the file's among them. A mount that covers the file
+    /// with another tree stays before it, so the file is in that one.
+    fn push_managed_file(&mut self, file: &CStr, op: MountOp, label: String) {
+        let over_file = |op: &MountOp| {
+            let over = op.action.arrival().filter(|(over, _)| covers(over, file));
+            over.map(|_| matches!(op.action, MountAction::ReadOnly { .. }))
+        };
+        let covered = self.ops.iter().rposition(|op| over_file(op) == Some(false));
+        let begin = covered.map_or(0, |at| at + 1);
+        let at = self.ops[begin..]
+            .iter()
+            .position(|op| over_file(op) == Some(true))
+            .map_or(self.ops.len(), |at| begin + at);
+        self.ops.insert(at, op);
+        self.labels.insert(at, label);
     }
 
     /// A fresh procfs instance, presenting the sandbox's own PID namespace.
@@ -526,12 +551,13 @@ impl Lowering {
             .map(|nameserver| format!("nameserver {nameserver}\n"))
             .collect::<String>()
             .into_bytes();
-        self.push(
+        self.push_managed_file(
+            &file,
             MountOp {
                 dirs: dir_chain(directories, DIR_MODE)?,
                 create_file: Some(file.clone()),
                 action: MountAction::File {
-                    target: file,
+                    target: file.clone(),
                     contents,
                 },
             },
@@ -562,7 +588,8 @@ impl Lowering {
         if !source.is_file() {
             return Ok(());
         }
-        self.push(
+        self.push_managed_file(
+            RESOLV_CONF_TARGET,
             MountOp {
                 dirs: dir_chain(&["etc"], DIR_MODE)?,
                 create_file: Some(RESOLV_CONF_TARGET.to_owned()),
