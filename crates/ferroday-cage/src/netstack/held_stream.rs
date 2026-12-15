@@ -53,7 +53,7 @@ use crate::number;
 
 use super::report::FlowRefusal;
 use super::server_name::{
-    self, Body, Follows, Framing, Host, MAX_HEAD, Protocol, Reading, Request, Switch,
+    self, Body, Follows, Framing, HeadReader, Host, MAX_HEAD, Protocol, Reading, Request, Switch,
 };
 
 /// The longest line that gives a chunk's size, its extension included.
@@ -99,9 +99,9 @@ pub(super) enum Standing {
 #[derive(Debug)]
 enum State {
     /// At the stream's first bytes.
-    First,
+    First(HeadReader),
     /// Between two requests, or in the head of the second.
-    Head,
+    Head(HeadReader),
     /// In the body of a request.
     Body(BodyReader),
     /// Past an HTTP/0.9 request, which nothing follows.
@@ -109,9 +109,16 @@ enum State {
     /// Past a request whose answer says what the next bytes are.
     Awaiting(Switch),
     /// At the first bytes of a tunnel the host opened.
-    Tunnel,
+    Tunnel(HeadReader),
     /// Read no further.
     Released,
+}
+
+impl State {
+    /// Between two requests, with nothing of the second read.
+    fn at_head() -> State {
+        State::Head(HeadReader::of_request())
+    }
 }
 
 /// The guest's stream on a held flow, as far as it has been read.
@@ -127,7 +134,7 @@ impl HeldStream {
     /// A stream at its first bytes.
     pub(super) fn new() -> HeldStream {
         HeldStream {
-            state: State::First,
+            state: State::First(HeadReader::of_stream()),
             answers: Some(Answers::new()),
         }
     }
@@ -145,7 +152,7 @@ impl HeldStream {
         let mut cleared = 0;
         loop {
             let rest = &bytes[cleared..];
-            let first = matches!(self.state, State::First);
+            let first = matches!(self.state, State::First(_));
             let refuse = |refusal| Standing::Refused {
                 answer: None,
                 refusal,
@@ -157,9 +164,11 @@ impl HeldStream {
                 // An empty line ends nothing and asks for nothing. Clearing
                 // it at once holds no client that writes one behind a body
                 // to the deadline of a head it has not begun.
-                State::Head | State::Ended if empty_line(rest) > 0 => {
+                State::Head(head) if empty_line(rest) > 0 => {
                     cleared += empty_line(rest);
+                    *head = HeadReader::of_request();
                 }
+                State::Ended if empty_line(rest) > 0 => cleared += empty_line(rest),
                 State::Ended if rest == b"\r" => return (cleared, Standing::Unfinished),
                 State::Ended => {
                     return (
@@ -167,14 +176,10 @@ impl HeldStream {
                         unreadable("bytes follow an HTTP/0.9 request, which nothing follows"),
                     );
                 }
-                State::First | State::Head | State::Tunnel => {
-                    let reading = match first {
-                        true => server_name::read(rest),
-                        false => server_name::read_request(rest),
-                    };
-                    let (protocol, refusal) = match reading {
+                State::First(head) | State::Head(head) | State::Tunnel(head) => {
+                    let (protocol, refusal) = match head.read(rest) {
                         Reading::Incomplete => return (cleared, Standing::Unfinished),
-                        Reading::Other if matches!(self.state, State::Head) => {
+                        Reading::Other if matches!(self.state, State::Head(_)) => {
                             return (
                                 cleared,
                                 unreadable("bytes behind a request on its connection begin none"),
@@ -209,7 +214,7 @@ impl HeldStream {
                     let (taken, part) = body.read(rest);
                     cleared += taken;
                     match part {
-                        Part::Whole => self.state = State::Head,
+                        Part::Whole => self.state = State::at_head(),
                         Part::More => {}
                         Part::Unfinished => return (cleared, Standing::Unfinished),
                         Part::Flawed(reason) => return (cleared, unreadable(reason)),
@@ -275,13 +280,13 @@ impl HeldStream {
         match answers.read(bytes) {
             Some(Answer::Granted) => {
                 self.state = match switch {
-                    Switch::Tunnel => State::Tunnel,
+                    Switch::Tunnel => State::Tunnel(HeadReader::of_request()),
                     Switch::WebSocket => State::Released,
                 };
                 true
             }
             Some(Answer::Withheld) => {
-                self.state = State::Head;
+                self.state = State::at_head();
                 true
             }
             None => answers.is_lost(),
@@ -545,6 +550,16 @@ impl Answers {
     /// Reads on through `bytes`, the next the host has sent, and returns the
     /// answer that was due where they finish its head.
     fn read(&mut self, bytes: &[u8]) -> Option<Answer> {
+        // A head is read by its lines, so one that has not ended reads no
+        // further where none of the bytes ends a line.
+        if matches!(self.state, AnswerState::Head(_))
+            && !self.unread.is_empty()
+            && self.unread.len() + bytes.len() < MAX_HEAD
+            && !bytes.contains(&b'\n')
+        {
+            self.unread.extend_from_slice(bytes);
+            return None;
+        }
         let mut joined = std::mem::take(&mut self.unread);
         let mut rest = match joined.is_empty() {
             true => bytes,

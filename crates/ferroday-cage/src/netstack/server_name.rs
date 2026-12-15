@@ -4,8 +4,8 @@
 //! Under name rules the stack holds what the guest sends on a flow until it has
 //! read the server it asks for ([`Hold`]). On an address that many sites share,
 //! the name the client sends is what picks the site, so that name is held to
-//! the rules as the name the guest resolved is. [`read`] reads the bytes the
-//! guest has sent so far, the stream from its start, as one of three things:
+//! the rules as the name the guest resolved is. A [`HeadReader`] reads the bytes
+//! the guest has sent so far, the stream from its start, as one of three things:
 //!
 //! - **TLS**: a handshake record, `0x16` and then a major version below
 //!   `0x10`, as a lenient server reads one. Handshake records of major version
@@ -23,9 +23,10 @@
 //! - **Anything else**, which the stack carries as it stands.
 //!
 //! A connection carries one HTTP/1 request after another, each of which may
-//! name a host of its own. [`read_request`] reads each later one's head, and a
-//! head read says what follows it ([`Follows`]): where the next one begins is
-//! the [`held_stream`](super::held_stream) module's to find.
+//! name a host of its own. A reader of its own reads each later one's head
+//! ([`HeadReader::of_request`]), and a head read says what follows it
+//! ([`Follows`]): where the next one begins is the
+//! [`held_stream`](super::held_stream) module's to find.
 //!
 //! The bytes come from the guest and are read in the caller's process, within
 //! [`MAX_HEAD`] bytes of the stream or of a later head. Where a lenient reader
@@ -38,15 +39,17 @@
 //! with user information in it, and a host written as anything but a host name
 //! or an address. So it does where a server could take the body of a request,
 //! or the protocol after it, for something else than the stack does; see
-//! [`read_head`]. The stack answers those as it answers a server the rules
+//! [`HttpHead`]. The stack answers those as it answers a server the rules
 //! refuse.
 //!
 //! A reading, once it is more than [`Reading::Incomplete`], does not change as
-//! more of the stream arrives, so the stack decides a head once.
+//! more of the stream arrives, so the stack decides a head once. Nor is a byte
+//! of an unfinished one read twice: a guest can send a head one byte at a time,
+//! and a reader that began again at each would take time that grows with the
+//! square of the head's length.
 //!
 //! [`Hold`]: super::policy::Hold
 
-use std::borrow::Cow;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::dns;
@@ -207,34 +210,83 @@ pub(super) enum Reading {
     },
 }
 
-/// Reads `bytes`, a stream's first bytes as far as they have arrived, for the
-/// server they ask for. Only the first [`MAX_HEAD`] of them are read.
+/// Reads a stream's first bytes, or a later request's head, for the server they
+/// ask for, as they arrive.
+///
+/// Each read is handed the bytes from the same first one, as far as they have
+/// arrived, and goes on from where the last left off. Only the first
+/// [`MAX_HEAD`] of them are read.
+#[derive(Debug)]
+pub(super) struct HeadReader {
+    /// The protocol being read, and how far into it. `None` before a stream's
+    /// first byte, which says which of them it begins.
+    protocol: Option<Head>,
+    /// How many bytes the last read was handed and left unfinished.
+    read: usize,
+}
+
+/// The head a [`HeadReader`] is in.
+#[derive(Debug)]
+enum Head {
+    Tls(TlsHello),
+    Http(HttpHead),
+}
+
+impl HeadReader {
+    /// A reader at a stream's first byte, which may begin anything.
+    pub(super) fn of_stream() -> HeadReader {
+        HeadReader {
+            protocol: None,
+            read: 0,
+        }
+    }
+
+    /// A reader where nothing but an HTTP/1 request is looked for: a later one
+    /// on its connection, say.
+    pub(super) fn of_request() -> HeadReader {
+        HeadReader {
+            protocol: Some(Head::Http(HttpHead::default())),
+            read: 0,
+        }
+    }
+
+    /// Reads on through `bytes`, the head's from its first one, as far as they
+    /// have arrived. A reading other than [`Reading::Incomplete`] ends the
+    /// reader's use.
+    pub(super) fn read(&mut self, bytes: &[u8]) -> Reading {
+        let bytes = &bytes[..bytes.len().min(MAX_HEAD)];
+        // Nothing the last read did not find unfinished. They can be fewer,
+        // where the buffer they wait in hands over its first piece alone.
+        if bytes.len() <= self.read {
+            return Reading::Incomplete;
+        }
+        let head = self.protocol.get_or_insert_with(|| match bytes {
+            [RECORD_HANDSHAKE, ..] => Head::Tls(TlsHello::default()),
+            _ => Head::Http(HttpHead::default()),
+        });
+        let (protocol, reading) = match head {
+            Head::Tls(hello) => (Protocol::Tls, hello.read(bytes)),
+            Head::Http(head) => (Protocol::Http, head.read(bytes)),
+        };
+        match reading {
+            Reading::Incomplete if bytes.len() == MAX_HEAD => Reading::Unreadable {
+                protocol,
+                reason: "it is not whole within 16 KiB",
+            },
+            Reading::Incomplete => {
+                self.read = bytes.len();
+                Reading::Incomplete
+            }
+            reading => reading,
+        }
+    }
+}
+
+/// Reads `bytes`, a stream's first, at once: what a [`HeadReader`] makes of
+/// them however they arrive.
+#[cfg(any(test, fuzzing))]
 pub(super) fn read(bytes: &[u8]) -> Reading {
-    match bytes {
-        [RECORD_HANDSHAKE, ..] => read_within(bytes, Protocol::Tls, read_tls),
-        _ => read_request(bytes),
-    }
-}
-
-/// Reads `bytes`, as far as they have arrived, for the server an HTTP/1
-/// request they begin asks for, where nothing but a request is looked for: a
-/// later one on its connection, say. Only the first [`MAX_HEAD`] of them are
-/// read.
-pub(super) fn read_request(bytes: &[u8]) -> Reading {
-    read_within(bytes, Protocol::Http, read_http)
-}
-
-/// Reads the first [`MAX_HEAD`] of `bytes` with `reader`, and refuses what
-/// `protocol` has not finished within them.
-fn read_within(bytes: &[u8], protocol: Protocol, reader: fn(&[u8]) -> Reading) -> Reading {
-    let bytes = &bytes[..bytes.len().min(MAX_HEAD)];
-    match reader(bytes) {
-        Reading::Incomplete if bytes.len() == MAX_HEAD => Reading::Unreadable {
-            protocol,
-            reason: "it is not whole within 16 KiB",
-        },
-        reading => reading,
-    }
+    HeadReader::of_stream().read(bytes)
 }
 
 /// The answer the stack gives the guest in place of the server's, for first
@@ -313,8 +365,7 @@ impl<'a> Cursor<'a> {
     }
 }
 
-/// Reads `bytes`, which begin a handshake record, as the records of a
-/// ClientHello.
+/// The records of a ClientHello, as far as they have been read.
 ///
 /// The records' fragments are joined until they hold the whole ClientHello,
 /// which may span several records and need not start or end at a record's
@@ -327,63 +378,70 @@ impl<'a> Cursor<'a> {
 /// still TLS to a lenient server, which reads the server name from it, so it
 /// is refused rather than carried unread. Only one at or above that bound is
 /// not TLS.
-fn read_tls(bytes: &[u8]) -> Reading {
-    let unreadable = |reason| Reading::Unreadable {
-        protocol: Protocol::Tls,
-        reason,
-    };
-    // The handshake bytes the records carry so far, borrowed where one record
-    // carries all of them.
-    let mut handshake: Cow<'_, [u8]> = Cow::Borrowed(&[]);
-    let mut at = 0;
-    loop {
-        if let Some(header) = handshake.get(..HANDSHAKE_HEADER) {
-            if header[0] != CLIENT_HELLO {
-                return unreadable("its first handshake message is not a ClientHello");
-            }
-            let length = u32::from_be_bytes([0, header[1], header[2], header[3]]);
-            let length = usize::try_from(length).unwrap_or(usize::MAX);
-            if length > MAX_HEAD {
-                return unreadable("its ClientHello is longer than 16 KiB");
-            }
-            if let Some(hello) = handshake.get(HANDSHAKE_HEADER..HANDSHAKE_HEADER + length) {
-                return match server_name(hello) {
-                    Ok(host) => Reading::Hello { host },
-                    Err(reason) => unreadable(reason),
-                };
-            }
-        }
-        let header = &bytes[at..bytes.len().min(at + RECORD_HEADER)];
-        match header {
-            [] => return Reading::Incomplete,
-            [kind, ..] if *kind != RECORD_HANDSHAKE => {
-                return unreadable("a record of another kind interrupts its ClientHello");
-            }
-            // A first byte of 0x16 alone does not make a stream TLS.
-            [_, major, ..] if *major >= FIRST_MAJOR_NOT_TLS && at == 0 => return Reading::Other,
-            [_, major, ..] if *major != MAJOR_TLS && at == 0 => {
-                return unreadable("its first record is of a version no client writes");
-            }
-            [_, major, ..] if *major != MAJOR_TLS => {
-                return unreadable("a record of another version interrupts its ClientHello");
-            }
-            _ if header.len() < RECORD_HEADER => return Reading::Incomplete,
-            _ => {}
-        }
-        let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
-        if length == 0 || length > MAX_FRAGMENT {
-            return unreadable("a handshake record is empty or longer than TLS allows");
-        }
-        let start = at + RECORD_HEADER;
-        let Some(fragment) = bytes.get(start..start + length) else {
-            return Reading::Incomplete;
+#[derive(Debug, Default)]
+struct TlsHello {
+    /// Where the next record starts.
+    at: usize,
+    /// The handshake bytes the records before it carry.
+    handshake: Vec<u8>,
+}
+
+impl TlsHello {
+    /// Reads on through `bytes`, which begin a handshake record.
+    fn read(&mut self, bytes: &[u8]) -> Reading {
+        let unreadable = |reason| Reading::Unreadable {
+            protocol: Protocol::Tls,
+            reason,
         };
-        if handshake.is_empty() {
-            handshake = Cow::Borrowed(fragment);
-        } else {
-            handshake.to_mut().extend_from_slice(fragment);
+        loop {
+            if let Some(header) = self.handshake.get(..HANDSHAKE_HEADER) {
+                if header[0] != CLIENT_HELLO {
+                    return unreadable("its first handshake message is not a ClientHello");
+                }
+                let length = u32::from_be_bytes([0, header[1], header[2], header[3]]);
+                let length = usize::try_from(length).unwrap_or(usize::MAX);
+                if length > MAX_HEAD {
+                    return unreadable("its ClientHello is longer than 16 KiB");
+                }
+                let body = HANDSHAKE_HEADER..HANDSHAKE_HEADER + length;
+                if let Some(hello) = self.handshake.get(body) {
+                    return match server_name(hello) {
+                        Ok(host) => Reading::Hello { host },
+                        Err(reason) => unreadable(reason),
+                    };
+                }
+            }
+            let at = self.at;
+            let header = &bytes[at..bytes.len().min(at + RECORD_HEADER)];
+            match header {
+                [] => return Reading::Incomplete,
+                [kind, ..] if *kind != RECORD_HANDSHAKE => {
+                    return unreadable("a record of another kind interrupts its ClientHello");
+                }
+                // A first byte of 0x16 alone does not make a stream TLS.
+                [_, major, ..] if *major >= FIRST_MAJOR_NOT_TLS && at == 0 => {
+                    return Reading::Other;
+                }
+                [_, major, ..] if *major != MAJOR_TLS && at == 0 => {
+                    return unreadable("its first record is of a version no client writes");
+                }
+                [_, major, ..] if *major != MAJOR_TLS => {
+                    return unreadable("a record of another version interrupts its ClientHello");
+                }
+                _ if header.len() < RECORD_HEADER => return Reading::Incomplete,
+                _ => {}
+            }
+            let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
+            if length == 0 || length > MAX_FRAGMENT {
+                return unreadable("a handshake record is empty or longer than TLS allows");
+            }
+            let start = at + RECORD_HEADER;
+            let Some(fragment) = bytes.get(start..start + length) else {
+                return Reading::Incomplete;
+            };
+            self.handshake.extend_from_slice(fragment);
+            self.at = start + length;
         }
-        at = start + length;
     }
 }
 
@@ -521,12 +579,23 @@ fn is_request_line(words: &[&[u8]]) -> bool {
 /// carriage return before it, and where the next line starts; `None` where no
 /// line feed has arrived.
 pub(super) fn line_at(bytes: &[u8], at: usize) -> Option<(&[u8], usize)> {
-    let length = bytes[at..].iter().position(|&byte| byte == b'\n')?;
-    let line = &bytes[at..at + length];
-    Some((line.strip_suffix(b"\r").unwrap_or(line), at + length + 1))
+    line_from(bytes, at, at)
 }
 
-/// Reads `bytes`, which do not begin a handshake record, as an HTTP/1 request.
+/// [`line_at`], where the line is known not to end before `searched`.
+fn line_from(bytes: &[u8], at: usize, searched: usize) -> Option<(&[u8], usize)> {
+    let from = searched.max(at);
+    let end = from + bytes[from..].iter().position(|&byte| byte == b'\n')?;
+    let line = &bytes[at..end];
+    Some((line.strip_suffix(b"\r").unwrap_or(line), end + 1))
+}
+
+/// Why a head that declares a body is refused where its lines end in a line
+/// feed alone.
+const FED_BODY: &str = "a line feed alone ends the lines of a head that declares a body";
+
+/// An HTTP/1 request's head, as far as it has been read: bytes that do not begin
+/// a handshake record.
 ///
 /// Whether the bytes are a request at all is judged as the most lenient server
 /// judges it, since that is the server the bytes may reach. Empty lines and
@@ -564,106 +633,278 @@ pub(super) fn line_at(bytes: &[u8], at: usize) -> Option<(&[u8], usize)> {
 /// that opens with a token and whitespace and writes no line feed, git's apart,
 /// is held until one arrives, and is refused at the deadline or where the bytes
 /// the stack reads run out.
-fn read_http(bytes: &[u8]) -> Reading {
-    let unreadable = |reason| Reading::Unreadable {
-        protocol: Protocol::Http,
-        reason,
-    };
-    let mut at = 0;
-    let mut spaced = false;
-    loop {
-        match &bytes[at..] {
-            [b'\n', ..] => at += 1,
-            [b'\r', b'\n', ..] => at += 2,
-            [] | [b'\r'] => return Reading::Incomplete,
-            [byte, ..] if is_lenient_space(*byte) => {
-                spaced = true;
-                at += 1;
+///
+/// What follows a head is read from it as a strict server reads it, and a head
+/// two servers could read differently is refused:
+///
+/// - A body is framed by one `Content-Length`, a plain number, or by one
+///   `Transfer-Encoding` of `chunked` alone under HTTP/1.1; see [`Framing`].
+/// - A body is declared only under a method that [carries](carries_content)
+///   one, since a server may answer another without reading it and take the
+///   body for its next request.
+/// - A head's lines all end in a carriage return and a line feed, or all in a
+///   line feed alone, and in the first where it declares a body. A server that
+///   ends a line only there, as gunicorn 20 does, takes a line that ends in a
+///   line feed alone for a part of the one it stands in. Behind a line that ends
+///   for both, that makes a `Host` header's value of the line after it, and at a
+///   head's end it makes the body a part of the head. A head all in line feeds
+///   is a part of its own request line there, and with no body behind it, what
+///   follows is a head the stack reads too.
+/// - The one protocol a request may ask to upgrade its connection to is
+///   WebSocket, with `GET`, since the stack reads no server from any other. An
+///   `h2c` connection, say, names a host in each request's compressed headers.
+#[derive(Debug, Default)]
+struct HttpHead {
+    /// Where the line being read starts: the request's, past what stands before
+    /// it, and then each header's in turn.
+    at: usize,
+    /// How far the bytes have been searched for that line's end.
+    searched: usize,
+    /// How many bytes from `at` the request line's method has, as far as it is
+    /// read.
+    method: usize,
+    /// Whether whitespace comes before the request line.
+    spaced: bool,
+    /// The request line, once it has ended.
+    request: Option<RequestLine>,
+    /// The value of the `Host` header, and of the `Upgrade` header.
+    host: Option<Vec<u8>>,
+    upgrade: Option<Vec<u8>>,
+    /// The headers that frame the request's body.
+    framing: Framing,
+}
+
+/// A request line of version 1, in its words.
+#[derive(Debug)]
+struct RequestLine {
+    method: Vec<u8>,
+    target: Vec<u8>,
+    /// The version's minor digit.
+    minor: u8,
+    /// Whether the line ends in a carriage return and a line feed.
+    crlf: bool,
+}
+
+impl HttpHead {
+    /// Reads on through `bytes`, the stream's or the head's from its start.
+    fn read(&mut self, bytes: &[u8]) -> Reading {
+        let request = match self.request.take() {
+            Some(request) => request,
+            None => match self.request_line(bytes) {
+                Ok(request) => request,
+                Err(reading) => return reading,
+            },
+        };
+        match self.headers(bytes, &request) {
+            Ok(Some(request)) => Reading::Request(request),
+            Ok(None) => {
+                self.request = Some(request);
+                Reading::Incomplete
             }
-            _ => break,
+            Err(reason) => Reading::Unreadable {
+                protocol: Protocol::Http,
+                reason,
+            },
         }
     }
-    let method = bytes[at..]
-        .iter()
-        .take_while(|&&byte| is_token_byte(byte))
-        .count();
-    // No length bounds the method but the bytes the stack reads: Go's server
-    // takes a method of any length and routes by its `Host`.
-    if method == 0 {
-        return Reading::Other;
+
+    /// The line that starts at `at` in `bytes`, as [`line_at`] reads it, its
+    /// end searched for past what has been.
+    fn line<'a>(&mut self, bytes: &'a [u8]) -> Option<(&'a [u8], usize)> {
+        let line = line_from(bytes, self.at, self.searched);
+        self.searched = line.map_or(bytes.len(), |(_, next)| next);
+        line
     }
-    match bytes.get(at + method) {
-        None => return Reading::Incomplete,
-        Some(&byte) if !is_lenient_space(byte) => return Reading::Other,
-        Some(_) => {}
-    }
-    if at == 0 && opens_git(bytes) {
-        return Reading::Other;
-    }
-    let Some((line, head)) = line_at(bytes, at) else {
-        return Reading::Incomplete;
-    };
-    let words = lenient_words(line);
-    let cut_at_return = line
-        .iter()
-        .position(|&byte| byte == b'\r')
-        .is_some_and(|cut| is_request_line(&lenient_words(&line[..cut])));
-    if !is_request_line(&words) && !cut_at_return {
-        return Reading::Other;
-    }
-    if line.contains(&b'\r') {
-        return unreadable("a carriage return in its request line ends no line");
-    }
-    if spaced {
-        return unreadable("whitespace comes before its request line");
-    }
-    if line
-        .iter()
-        .any(|&byte| is_lenient_space(byte) && !is_separator(byte))
-    {
-        return unreadable("its request line spaces its words with more than spaces and tabs");
-    }
-    if line.iter().any(|&byte| is_control(byte)) {
-        return unreadable("its request line holds a control byte");
-    }
-    // The line is now words between spaces and tabs, which every server splits
-    // as the lenient reading did.
-    let version = match words[..] {
-        [_, _, version] => http_version(version),
-        // HTTP/0.9: a method and a target, and no head.
-        [method, target] if http_version(target).is_none() => {
-            return match target_host(method, target) {
-                Ok(host) => Reading::Request(Request {
-                    hosts: host.into_iter().collect(),
-                    length: head,
-                    follows: Follows::Nothing,
-                }),
-                Err(reason) => unreadable(reason),
-            };
-        }
-        _ => None,
-    };
-    let Some(version) = version else {
-        return unreadable("its request line is not a method, a target and a version");
-    };
-    match version {
-        [b'1', b'.', minor] if minor.is_ascii_digit() => {
-            let line = RequestLine {
-                method: words[0],
-                target: words[1],
-                minor: *minor,
-            };
-            match read_head(bytes, head, line) {
-                Ok(Some(request)) => Reading::Request(request),
-                Ok(None) => Reading::Incomplete,
-                Err(reason) => unreadable(reason),
+
+    /// Reads the request line, and where it is one of version 1 moves past it.
+    /// Otherwise answers the reading the bytes have: unfinished, no request, a
+    /// request without a head, or why it is refused.
+    fn request_line(&mut self, bytes: &[u8]) -> Result<RequestLine, Reading> {
+        let unreadable = |reason| {
+            Err(Reading::Unreadable {
+                protocol: Protocol::Http,
+                reason,
+            })
+        };
+        loop {
+            match &bytes[self.at..] {
+                [b'\n', ..] => self.at += 1,
+                [b'\r', b'\n', ..] => self.at += 2,
+                [] | [b'\r'] => return Err(Reading::Incomplete),
+                [byte, ..] if is_lenient_space(*byte) => {
+                    self.spaced = true;
+                    self.at += 1;
+                }
+                _ => break,
             }
         }
-        [b'2', ..] => unreadable(
-            "it opens HTTP/2 without TLS, whose host is in compressed headers the stack does \
-             not read",
-        ),
-        _ => unreadable("its HTTP version is not 1"),
+        let at = self.at;
+        self.method += bytes[at + self.method..]
+            .iter()
+            .take_while(|&&byte| is_token_byte(byte))
+            .count();
+        // No length bounds the method but the bytes the stack reads: Go's server
+        // takes a method of any length and routes by its `Host`.
+        if self.method == 0 {
+            return Err(Reading::Other);
+        }
+        match bytes.get(at + self.method) {
+            None => return Err(Reading::Incomplete),
+            Some(&byte) if !is_lenient_space(byte) => return Err(Reading::Other),
+            Some(_) => {}
+        }
+        if at == 0 && opens_git(bytes) {
+            return Err(Reading::Other);
+        }
+        let Some((line, head)) = self.line(bytes) else {
+            return Err(Reading::Incomplete);
+        };
+        let words = lenient_words(line);
+        let cut_at_return = line
+            .iter()
+            .position(|&byte| byte == b'\r')
+            .is_some_and(|cut| is_request_line(&lenient_words(&line[..cut])));
+        if !is_request_line(&words) && !cut_at_return {
+            return Err(Reading::Other);
+        }
+        if line.contains(&b'\r') {
+            return unreadable("a carriage return in its request line ends no line");
+        }
+        if self.spaced {
+            return unreadable("whitespace comes before its request line");
+        }
+        if line
+            .iter()
+            .any(|&byte| is_lenient_space(byte) && !is_separator(byte))
+        {
+            return unreadable("its request line spaces its words with more than spaces and tabs");
+        }
+        if line.iter().any(|&byte| is_control(byte)) {
+            return unreadable("its request line holds a control byte");
+        }
+        // The line is now words between spaces and tabs, which every server
+        // splits as the lenient reading did.
+        let version = match words[..] {
+            [_, _, version] => http_version(version),
+            // HTTP/0.9: a method and a target, and no head.
+            [method, target] if http_version(target).is_none() => {
+                return match target_host(method, target) {
+                    Ok(host) => Err(Reading::Request(Request {
+                        hosts: host.into_iter().collect(),
+                        length: head,
+                        follows: Follows::Nothing,
+                    })),
+                    Err(reason) => unreadable(reason),
+                };
+            }
+            _ => None,
+        };
+        let Some(version) = version else {
+            return unreadable("its request line is not a method, a target and a version");
+        };
+        match version {
+            [b'1', b'.', minor] if minor.is_ascii_digit() => {
+                let request = RequestLine {
+                    method: words[0].to_vec(),
+                    target: words[1].to_vec(),
+                    minor: *minor,
+                    crlf: bytes[..head].ends_with(b"\r\n"),
+                };
+                self.at = head;
+                Ok(request)
+            }
+            [b'2', ..] => unreadable(
+                "it opens HTTP/2 without TLS, whose host is in compressed headers the stack does \
+                 not read",
+            ),
+            _ => unreadable("its HTTP version is not 1"),
+        }
+    }
+
+    /// Reads the lines of the head past `request`, its request line, to the
+    /// empty line that ends it, for the servers it asks for and what follows it.
+    /// Answers `None` where the head has not ended, and why where it is refused.
+    fn headers(
+        &mut self,
+        bytes: &[u8],
+        request: &RequestLine,
+    ) -> Result<Option<Request>, &'static str> {
+        loop {
+            let start = self.at;
+            let Some((line, next)) = self.line(bytes) else {
+                return Ok(None);
+            };
+            if bytes[start..next].ends_with(b"\r\n") != request.crlf {
+                return Err("a line feed alone ends some of its lines, and not others");
+            }
+            self.at = next;
+            if line.is_empty() {
+                break;
+            }
+            let (name, value) = header(line)?;
+            if name.eq_ignore_ascii_case(b"host") {
+                if self.host.replace(value.to_vec()).is_some() {
+                    return Err("it carries more than one Host header");
+                }
+            } else if name.eq_ignore_ascii_case(b"upgrade") {
+                if self.upgrade.replace(value.to_vec()).is_some() {
+                    return Err("it carries more than one Upgrade header");
+                }
+            } else {
+                self.framing.take(name, value)?;
+            }
+        }
+        let RequestLine {
+            method,
+            target,
+            minor,
+            crlf,
+        } = request;
+        let body = self.framing.body()?.unwrap_or(Body::Length(0));
+        if body != Body::Length(0) {
+            if body == Body::Chunked && *minor != b'1' {
+                return Err("it sends a chunked body under a version other than HTTP/1.1");
+            }
+            if !carries_content(method) {
+                return Err(
+                    "it declares a body under a method a server may answer without reading one",
+                );
+            }
+            if !crlf {
+                return Err(FED_BODY);
+            }
+        }
+        let connect = method.eq_ignore_ascii_case(b"CONNECT");
+        let follows = match &self.upgrade {
+            None if connect => Follows::Answer(Switch::Tunnel),
+            None => Follows::Body(body),
+            Some(value) if value.eq_ignore_ascii_case(b"h2c") => {
+                return Err(
+                    "it asks to upgrade to h2c, HTTP/2 without TLS, whose host is in compressed \
+                     headers the stack does not read",
+                );
+            }
+            Some(value) if !value.eq_ignore_ascii_case(b"websocket") => {
+                return Err("it asks to upgrade to a protocol other than WebSocket");
+            }
+            Some(_) if method != b"GET" => {
+                return Err("it asks to upgrade to WebSocket with a method other than GET");
+            }
+            Some(_) => Follows::Answer(Switch::WebSocket),
+        };
+        let mut hosts = Vec::from_iter(target_host(method, target)?);
+        if let Some(value) = self.host.as_deref().filter(|value| !value.is_empty()) {
+            let host = authority_host(value)
+                .ok_or("its Host header names neither a host name nor an address")?;
+            if !hosts.contains(&host) {
+                hosts.push(host);
+            }
+        }
+        Ok(Some(Request {
+            hosts,
+            length: self.at,
+            follows,
+        }))
     }
 }
 
@@ -692,127 +933,6 @@ fn opens_git(bytes: &[u8]) -> bool {
     path.is_some_and(|path| path.starts_with(b"/"))
         && packet.ends_with(b"\0")
         && !packet.contains(&b'\n')
-}
-
-/// Why a head that declares a body is refused where its lines end in a line
-/// feed alone.
-const FED_BODY: &str = "a line feed alone ends the lines of a head that declares a body";
-
-/// A request line of version 1, in its words.
-struct RequestLine<'a> {
-    method: &'a [u8],
-    target: &'a [u8],
-    /// The version's minor digit.
-    minor: u8,
-}
-
-/// Reads the head of an HTTP/1 request from `at` in `bytes`, past its request
-/// line, to the empty line that ends it, for the servers it asks for and what
-/// follows it. Answers `None` where the head has not ended, and why where it is
-/// refused.
-///
-/// What follows a head is read from it as a strict server reads it, and a head
-/// two servers could read differently is refused:
-///
-/// - A body is framed by one `Content-Length`, a plain number, or by one
-///   `Transfer-Encoding` of `chunked` alone under HTTP/1.1; see [`Framing`].
-/// - A body is declared only under a method that [carries](carries_content)
-///   one, since a server may answer another without reading it and take the
-///   body for its next request.
-/// - A head's lines all end in a carriage return and a line feed, or all in a
-///   line feed alone, and in the first where it declares a body. A server that
-///   ends a line only there, as gunicorn 20 does, takes a line that ends in a
-///   line feed alone for a part of the one it stands in. Behind a line that ends
-///   for both, that makes a `Host` header's value of the line after it, and at a
-///   head's end it makes the body a part of the head. A head all in line feeds
-///   is a part of its own request line there, and with no body behind it, what
-///   follows is a head the stack reads too.
-/// - The one protocol a request may ask to upgrade its connection to is
-///   WebSocket, with `GET`, since the stack reads no server from any other. An
-///   `h2c` connection, say, names a host in each request's compressed headers.
-fn read_head(
-    bytes: &[u8],
-    mut at: usize,
-    request: RequestLine<'_>,
-) -> Result<Option<Request>, &'static str> {
-    let RequestLine {
-        method,
-        target,
-        minor,
-    } = request;
-    let mut host_header = None;
-    let mut framing = Framing::default();
-    let mut upgrade = None;
-    let crlf = bytes[..at].ends_with(b"\r\n");
-    loop {
-        let Some((line, next)) = line_at(bytes, at) else {
-            return Ok(None);
-        };
-        if bytes[at..next].ends_with(b"\r\n") != crlf {
-            return Err("a line feed alone ends some of its lines, and not others");
-        }
-        at = next;
-        if line.is_empty() {
-            break;
-        }
-        let (name, value) = header(line)?;
-        if name.eq_ignore_ascii_case(b"host") {
-            if host_header.replace(value).is_some() {
-                return Err("it carries more than one Host header");
-            }
-        } else if name.eq_ignore_ascii_case(b"upgrade") {
-            if upgrade.replace(value).is_some() {
-                return Err("it carries more than one Upgrade header");
-            }
-        } else {
-            framing.take(name, value)?;
-        }
-    }
-    let body = framing.body()?.unwrap_or(Body::Length(0));
-    if body != Body::Length(0) {
-        if body == Body::Chunked && minor != b'1' {
-            return Err("it sends a chunked body under a version other than HTTP/1.1");
-        }
-        if !carries_content(method) {
-            return Err(
-                "it declares a body under a method a server may answer without reading one",
-            );
-        }
-        if !crlf {
-            return Err(FED_BODY);
-        }
-    }
-    let connect = method.eq_ignore_ascii_case(b"CONNECT");
-    let follows = match upgrade {
-        None if connect => Follows::Answer(Switch::Tunnel),
-        None => Follows::Body(body),
-        Some(value) if value.eq_ignore_ascii_case(b"h2c") => {
-            return Err(
-                "it asks to upgrade to h2c, HTTP/2 without TLS, whose host is in compressed \
-                 headers the stack does not read",
-            );
-        }
-        Some(value) if !value.eq_ignore_ascii_case(b"websocket") => {
-            return Err("it asks to upgrade to a protocol other than WebSocket");
-        }
-        Some(_) if method != b"GET" => {
-            return Err("it asks to upgrade to WebSocket with a method other than GET");
-        }
-        Some(_) => Follows::Answer(Switch::WebSocket),
-    };
-    let mut hosts = Vec::from_iter(target_host(method, target)?);
-    if let Some(value) = host_header.filter(|value| !value.is_empty()) {
-        let host = authority_host(value)
-            .ok_or("its Host header names neither a host name nor an address")?;
-        if !hosts.contains(&host) {
-            hosts.push(host);
-        }
-    }
-    Ok(Some(Request {
-        hosts,
-        length: at,
-        follows,
-    }))
 }
 
 /// The name and the value of `line`, a header's line, or why it is not read as
@@ -1051,12 +1171,21 @@ pub(super) fn exercise(bytes: &[u8]) {
             assert_eq!(*name, name.to_ascii_lowercase());
         }
     }
-    for cut in [0, bytes.len() / 2, bytes.len().saturating_sub(1)] {
-        let part = read(&bytes[..cut]);
-        assert!(
-            part == Reading::Incomplete || part == whole,
-            "{part:?} at {cut} bytes, then {whole:?}"
-        );
+    // One reader that is handed each of them in turn reads what a reader of its
+    // own does.
+    let mut reader = HeadReader::of_stream();
+    for cut in [
+        0,
+        bytes.len() / 2,
+        bytes.len().saturating_sub(1),
+        bytes.len(),
+    ] {
+        let part = reader.read(&bytes[..cut]);
+        assert_eq!(part, read(&bytes[..cut]), "at {cut} bytes");
+        if part != Reading::Incomplete {
+            assert_eq!(part, whole, "at {cut} bytes");
+            break;
+        }
     }
     let refusals = [
         FlowRefusal::ServerNameNotAllowed {
@@ -1269,16 +1398,25 @@ mod tests {
     }
 
     /// Asserts that every prefix of `bytes` reads as unfinished or as `bytes`
-    /// whole does, which is what lets the stack decide a flow once.
+    /// whole does, which is what lets the stack decide a flow once, and that one
+    /// reader handed each prefix in turn reads what a reader of its own does.
     fn settles_once(bytes: &[u8]) {
         let whole = read(bytes);
-        for cut in 0..bytes.len() {
+        let mut reader = Some(HeadReader::of_stream());
+        for cut in 0..=bytes.len() {
             let part = read(&bytes[..cut]);
             assert!(
                 part == Reading::Incomplete || part == whole,
                 "{part:?} at {cut} of {:?}, then {whole:?}",
                 bytes.escape_ascii().to_string()
             );
+            if let Some(reader) = &mut reader {
+                let on = reader.read(&bytes[..cut]);
+                assert_eq!(on, part, "read on to {cut} of {}", bytes.escape_ascii());
+            }
+            if part != Reading::Incomplete {
+                reader = None;
+            }
         }
     }
 
@@ -1826,10 +1964,42 @@ mod tests {
     #[test]
     fn a_later_request_is_read_as_one_and_as_nothing_else() {
         let head = b"GET / HTTP/1.1\r\nHost: a.example\r\n\r\n";
-        assert_eq!(read_request(head), read(head));
+        assert_eq!(HeadReader::of_request().read(head), read(head));
         let (_, hello) = FIXTURES[1];
-        assert_eq!(read_request(hello), Reading::Other);
-        assert_eq!(read_request(&[]), Reading::Incomplete);
+        assert_eq!(HeadReader::of_request().read(hello), Reading::Other);
+        assert_eq!(HeadReader::of_request().read(&[]), Reading::Incomplete);
+    }
+
+    /// A head sent a byte at a time costs what its bytes do. Each read goes on
+    /// from the line, or the record, the last left unfinished.
+    #[test]
+    fn a_reader_reads_no_byte_of_an_unfinished_head_twice() {
+        let mut reader = HeadReader::of_stream();
+        let head = b"GET / HTTP/1.1\r\nHost: example.com\r\nAccept: */*";
+        assert_eq!(reader.read(head), Reading::Incomplete);
+        let Some(Head::Http(read)) = &reader.protocol else {
+            panic!("a request: {reader:?}");
+        };
+        assert_eq!(read.at, head.len() - b"Accept: */*".len());
+        assert_eq!(read.searched, head.len());
+        // The stack can be handed the first of two pieces of a buffer alone.
+        assert_eq!(reader.read(&head[..20]), Reading::Incomplete);
+        let whole = [&head[..], b"\r\n\r\n"].concat();
+        assert_eq!(reader.read(&whole), super::read(&whole));
+
+        // The same of a ClientHello in records of one byte each.
+        let hello = FIXTURES[0].1;
+        let message = &hello[RECORD_HEADER..];
+        let split = records(message, 1);
+        let mut reader = HeadReader::of_stream();
+        let arrived = split.len() - 1;
+        assert_eq!(reader.read(&split[..arrived]), Reading::Incomplete);
+        let Some(Head::Tls(read)) = &reader.protocol else {
+            panic!("a handshake: {reader:?}");
+        };
+        assert_eq!(read.at, split.len() - (RECORD_HEADER + 1));
+        assert_eq!(read.handshake, message[..message.len() - 1]);
+        assert_eq!(reader.read(&split), super::read(hello));
     }
 
     #[test]
