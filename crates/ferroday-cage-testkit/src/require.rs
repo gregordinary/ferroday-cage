@@ -62,6 +62,12 @@ pub const LANDLOCK: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_LAND
 /// Landlock scopes (ABI 6, Linux 6.12).
 pub const LANDLOCK_SCOPE: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_LANDLOCK_SCOPE");
 
+/// Landlock's unix-socket right (ABI 9), which a restriction with a
+/// cgroup is held to its own cgroup by. CI's kernels predate it, so no workflow
+/// sets the variable, and a run on a kernel that has it can.
+pub const LANDLOCK_RESOLVE_UNIX: Requirement =
+    Requirement::named("FERRODAY_CAGE_REQUIRE_LANDLOCK_RESOLVE_UNIX");
+
 /// Seccomp filtering.
 pub const SECCOMP: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_SECCOMP");
 
@@ -175,8 +181,6 @@ impl Requirement {
 ///   such a kernel: the 32-bit x86 entry points a network filter closes and an
 ///   i386 root runs through, or a refusal a filter test needs the kernel not
 ///   to make itself.
-/// - One whose facility is newer than the kernels CI runs on has no variable
-///   until they carry it: Landlock's unix-socket right, from ABI 9.
 ///
 /// None of those is a host that failed to provide what a run asked of it.
 #[track_caller]
@@ -370,19 +374,22 @@ pub fn landlock_net(abi: Option<i32>, enforced: bool) -> bool {
 
 /// Whether the kernel's Landlock enforces the unix-socket restriction, given
 /// what `host::landlock_abi` reported and what `host::landlock_enforces_fs`
-/// answered for `FsAccess::RESOLVE_UNIX`, reporting the skip through
-/// [`premise_unmet`] where it does not.
+/// answered for `FsAccess::RESOLVE_UNIX`.
 ///
-/// No variable governs it: CI's kernels predate Landlock ABI 9, which brings
-/// it.
+/// A kernel with no Landlock at all skips as [`landlock_scope`] does there, and
+/// [`LANDLOCK_RESOLVE_UNIX`] still demands the test.
 #[track_caller]
 pub fn landlock_resolve_unix(abi: Option<i32>, enforced: bool) -> bool {
-    if !enforced {
-        premise_unmet(format_args!(
-            "the unix-socket restriction needs Landlock ABI 9, and the kernel offers {abi:?}"
-        ));
+    match abi {
+        None => {
+            LANDLOCK_RESOLVE_UNIX.insist("the kernel offers no Landlock support");
+            landlock(abi)
+        }
+        Some(abi) => LANDLOCK_RESOLVE_UNIX.holds(
+            enforced,
+            format!("Landlock ABI {abi} predates the unix-socket right"),
+        ),
     }
-    enforced
 }
 
 /// Whether the kernel's Landlock enforces scopes, given what

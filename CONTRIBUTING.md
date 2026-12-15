@@ -66,6 +66,7 @@ CI asserts the security-property suites actually ran:
 | `FERRODAY_CAGE_REQUIRE_OVERLAY` | Overlay-rooted sandboxes unavailable, or the whiteouts and `user.` attributes an overlay upper holds |
 | `FERRODAY_CAGE_REQUIRE_LANDLOCK` | The kernel offers no Landlock LSM, or one that predates network rules (ABI 4, Linux 6.7) |
 | `FERRODAY_CAGE_REQUIRE_LANDLOCK_SCOPE` | The kernel's Landlock ABI predates scopes (ABI 6, Linux 6.12) |
+| `FERRODAY_CAGE_REQUIRE_LANDLOCK_RESOLVE_UNIX` | The kernel's Landlock ABI predates the unix-socket right (ABI 9), which the kernels CI runs on do not have |
 | `FERRODAY_CAGE_REQUIRE_SECCOMP` | The kernel offers no seccomp |
 | `FERRODAY_CAGE_REQUIRE_CGROUP` | The cgroup suite runs outside a delegated cgroup v2 directory of its own that can hold its sandboxes' cgroups, or the kernel lacks a limit file the suite sets, as `memory.swap.max` is absent with swap accounting off |
 | `FERRODAY_CAGE_REQUIRE_FILESYSTEM` | The scratch directory's filesystem holds no named pipe, POSIX access control list, `user.` attribute or hole in a sparse file, or no second filesystem is mounted at `/dev/shm` |
@@ -88,8 +89,6 @@ their premise is not a facility a host is asked to provide:
   A kernel without IA32 emulation has no 32-bit x86 entry point for the network
   filter to close, and runs no i386 root. One without vsock or io_uring refuses
   them itself, so the filter's refusal cannot be told from the kernel's.
-- Landlock's unix-socket right, from ABI 9, is newer than the kernels CI runs
-  on, and its test has no variable until they carry it.
 
 Every skip goes through the testkit's `require` module, which is what keeps a
 variable honored at every site. A new test that skips calls it rather than
