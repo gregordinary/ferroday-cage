@@ -459,7 +459,7 @@ fn read_chunked<R: BufRead>(reader: &mut R, sink: &mut dyn Write) -> io::Result<
         // may pad it, and the whitespace an extension may begin with reads as
         // such padding.
         let size = stated.split(';').next().unwrap_or("").trim_end_matches(OWS);
-        let size =
+        let size: u64 =
             crate::number::digits_in(size, 16).ok_or_else(|| malformed("malformed chunk size"))?;
         overhead = (overhead + stated.len() as u64)
             .saturating_sub(size.saturating_mul(2).saturating_add(CHUNK_LINE_FREE));

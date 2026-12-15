@@ -921,9 +921,7 @@ fn opens_git(bytes: &[u8]) -> bool {
     ];
     let length = bytes
         .get(..4)
-        .filter(|digits| digits.iter().all(u8::is_ascii_hexdigit))
-        .and_then(|digits| std::str::from_utf8(digits).ok())
-        .and_then(|digits| usize::from_str_radix(digits, 16).ok());
+        .and_then(|digits| crate::number::digits_in(digits, 16));
     let Some(packet) = length.and_then(|length| bytes.get(4..length)) else {
         return false;
     };

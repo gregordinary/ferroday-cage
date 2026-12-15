@@ -34,17 +34,28 @@ pub(crate) fn digits<T: FromStr>(text: impl AsRef<[u8]>) -> Option<T> {
     std::str::from_utf8(text).ok()?.parse().ok()
 }
 
-/// `text` as a number in `radix`, where it is a non-empty run of that radix's
-/// digits, either case for a letter one, and nothing else.
+/// `text` as a number of type `T` in `radix`, where it is a non-empty run of
+/// that radix's digits, either case for a letter one, and nothing else; `None`
+/// otherwise, a value past `T`'s range included.
 ///
-/// For HTTP's framing, whose chunk size is hexadecimal (`1*HEXDIG`); every
-/// other number this crate reads is decimal, and [`digits`] reads it.
-#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-pub(crate) fn digits_in(text: &str, radix: u32) -> Option<u64> {
-    if text.is_empty() || !text.chars().all(|digit| digit.is_digit(radix)) {
+/// For the hexadecimal numbers the crate reads: an HTTP chunk's size
+/// (`1*HEXDIG`), the length git's protocol opens with, and the addresses and
+/// prefix lengths of the kernel's network tables. [`digits`] reads a decimal
+/// one.
+#[cfg(any(
+    feature = "debian",
+    feature = "alpine",
+    feature = "gentoo",
+    feature = "netstack"
+))]
+pub(crate) fn digits_in<T: TryFrom<u128>>(text: impl AsRef<[u8]>, radix: u32) -> Option<T> {
+    let text = text.as_ref();
+    let digit = |byte: &u8| char::from(*byte).is_digit(radix);
+    if text.is_empty() || !text.iter().all(digit) {
         return None;
     }
-    u64::from_str_radix(text, radix).ok()
+    let value = u128::from_str_radix(std::str::from_utf8(text).ok()?, radix).ok()?;
+    T::try_from(value).ok()
 }
 
 /// Orders two runs of ASCII digits by the numbers they spell, without parsing
@@ -82,15 +93,25 @@ mod tests {
     }
 
     #[test]
-    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    #[cfg(any(
+        feature = "debian",
+        feature = "alpine",
+        feature = "gentoo",
+        feature = "netstack"
+    ))]
     fn a_number_in_a_radix_is_that_radixs_digits() {
-        assert_eq!(digits_in("1a", 16), Some(26));
-        assert_eq!(digits_in("1A", 16), Some(26));
-        assert_eq!(digits_in("10", 10), Some(10));
+        assert_eq!(digits_in("1a", 16), Some(26u64));
+        assert_eq!(digits_in(b"1A", 16), Some(26u32));
+        assert_eq!(digits_in("10", 10), Some(10u8));
         for refused in ["", "+1a", "1a", "-1"] {
-            assert_eq!(digits_in(refused, 10), None, "{refused:?}");
+            assert_eq!(digits_in::<u64>(refused, 10), None, "{refused:?}");
         }
-        assert_eq!(digits_in("+1a", 16), None);
+        assert_eq!(digits_in::<u64>("+1a", 16), None);
+        // To the end of the type's range, and past it.
+        assert_eq!(digits_in("ff", 16), Some(u8::MAX));
+        assert_eq!(digits_in::<u8>("100", 16), None);
+        assert_eq!(digits_in("f".repeat(32), 16), Some(u128::MAX));
+        assert_eq!(digits_in::<u128>("f".repeat(33), 16), None);
     }
 
     #[test]

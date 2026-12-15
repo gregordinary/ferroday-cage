@@ -32,6 +32,7 @@ use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType};
 
 use super::prefix;
 use crate::mechanism::frame::retry_on_intr;
+use crate::number;
 
 /// The most of one of the three files, or of the kernel's answer listing the
 /// IPv4 addresses, that is read. A host's on-link routes and addresses take a
@@ -296,7 +297,7 @@ fn aligned(length: usize) -> usize {
 /// The kernel prints each address as the hexadecimal of the 32-bit value it
 /// holds in network order, so its native-order bytes are the address's.
 fn routes_v4(text: &str) -> Vec<(IpAddr, u8)> {
-    let hex = |field: &str| u32::from_str_radix(field, 16).ok();
+    let hex = |field: &str| number::digits_in::<u32>(field, 16);
     text.lines()
         .skip(1)
         .filter_map(|line| {
@@ -329,9 +330,9 @@ fn addresses_v6(text: &str) -> Vec<(IpAddr, u8)> {
     text.lines()
         .filter_map(|line| {
             let fields: Vec<&str> = line.split_whitespace().collect();
-            let address = u128::from_str_radix(fields.first()?, 16).ok()?;
-            let prefix_len = u8::from_str_radix(fields.get(2)?, 16).ok()?;
-            let scope = u32::from_str_radix(fields.get(3)?, 16).ok()?;
+            let address: u128 = number::digits_in(fields.first()?, 16)?;
+            let prefix_len: u8 = number::digits_in(fields.get(2)?, 16)?;
+            let scope: u32 = number::digits_in(fields.get(3)?, 16)?;
             let network_len = match prefix_len {
                 ..MIN_PREFIX_V6 => 128,
                 _ => prefix_len,
@@ -358,9 +359,9 @@ fn routes_v6(text: &str) -> Vec<(IpAddr, u8)> {
     text.lines()
         .filter_map(|line| {
             let fields: Vec<&str> = line.split_whitespace().collect();
-            let network = u128::from_str_radix(fields.first()?, 16).ok()?;
-            let prefix_len = u8::from_str_radix(fields.get(1)?, 16).ok()?;
-            let flags = u32::from_str_radix(fields.get(8)?, 16).ok()?;
+            let network: u128 = number::digits_in(fields.first()?, 16)?;
+            let prefix_len: u8 = number::digits_in(fields.get(1)?, 16)?;
+            let flags: u32 = number::digits_in(fields.get(8)?, 16)?;
             let device = *fields.get(9)?;
             let network = Ipv6Addr::from(network);
             let direct =

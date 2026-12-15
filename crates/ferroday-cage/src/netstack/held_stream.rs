@@ -465,9 +465,7 @@ fn chunk_size(line: &[u8]) -> Option<u32> {
     if !(extension.is_empty() || extension.starts_with(b";")) || !extension.iter().all(plain) {
         return None;
     }
-    let size = std::str::from_utf8(size).ok()?;
-    let size = u32::from_str_radix(size, 16).ok()?;
-    (size <= MAX_CHUNK).then_some(size)
+    number::digits_in(size, 16).filter(|&size| size <= MAX_CHUNK)
 }
 
 /// Holds `line`, a trailer's, to the rules of a head's, and to not being a
