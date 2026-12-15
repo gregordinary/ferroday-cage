@@ -3374,9 +3374,40 @@ fn an_overlay_without_a_lower_names_what_is_missing() {
         .build()
         .unwrap_err();
     assert!(
-        matches!(err, Error::Config(ConfigError::OverlayLowerMissing)),
+        matches!(
+            err,
+            Error::Config(ConfigError::OverlayLowerMissing { target: None })
+        ),
         "{err}"
     );
+}
+
+#[test]
+fn an_overlay_mounted_at_a_path_is_refused_by_that_path() {
+    // A profile can hold several, beside an overlay root or without one, so a
+    // refusal says which it is of.
+    let scratch = Scratch::new("overlay-at-path-refused");
+    let deep = (0..=crate::mechanism::MAX_LOWERS)
+        .fold(Overlay::new(), |overlay, _| overlay.lower(&*scratch));
+    for (overlay, says) in [
+        (
+            Overlay::new().upper(scratch.join("upper")),
+            "the overlay at \"/work\" names no lower layer to mount over",
+        ),
+        (
+            Overlay::new().lower(&*scratch),
+            "the overlay at \"/work\" names no upper layer for its writes",
+        ),
+        (
+            deep.upper(scratch.join("upper")),
+            "the overlay at \"/work\" stacks 161 lowers, more than the 160 a launch can mount",
+        ),
+    ] {
+        match sh_in("/tmp").overlay_at("/work", overlay).build() {
+            Err(Error::Config(err)) => assert_eq!(err.to_string(), says),
+            other => panic!("{says}: {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -3457,8 +3488,9 @@ fn a_build_refused_for_any_reason_leaves_no_layer_directory_behind() {
         .build()
         .unwrap_err();
     match err {
-        Error::Config(ConfigError::OverlayTooManyLowers { count, max }) => {
+        Error::Config(ConfigError::OverlayTooManyLowers { count, max, target }) => {
             assert_eq!((count, max), (crate::mechanism::MAX_LOWERS + 1, 160));
+            assert_eq!(target, None);
         }
         other => panic!("unexpected error: {other}"),
     }

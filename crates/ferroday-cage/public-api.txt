@@ -2056,13 +2056,16 @@ pub ferroday_cage::ConfigError::OverlayLayersOverlap::layer: ferroday_cage::Over
 pub ferroday_cage::ConfigError::OverlayLayersOverlap::path: std::path::PathBuf
 pub ferroday_cage::ConfigError::OverlayLayersOverlap::within: ferroday_cage::OverlayLayer
 pub ferroday_cage::ConfigError::OverlayLayersOverlap::within_path: std::path::PathBuf
-pub ferroday_cage::ConfigError::OverlayLowerMissing
+#[non_exhaustive] pub ferroday_cage::ConfigError::OverlayLowerMissing
+pub ferroday_cage::ConfigError::OverlayLowerMissing::target: core::option::Option<std::path::PathBuf>
 #[non_exhaustive] pub ferroday_cage::ConfigError::OverlayTooManyLowers
 pub ferroday_cage::ConfigError::OverlayTooManyLowers::count: usize
 pub ferroday_cage::ConfigError::OverlayTooManyLowers::max: usize
+pub ferroday_cage::ConfigError::OverlayTooManyLowers::target: core::option::Option<std::path::PathBuf>
 #[non_exhaustive] pub ferroday_cage::ConfigError::OverlayUnavailable
 pub ferroday_cage::ConfigError::OverlayUnavailable::blocker: ferroday_cage::host::OverlayBlocker
-pub ferroday_cage::ConfigError::OverlayUpperMissing
+#[non_exhaustive] pub ferroday_cage::ConfigError::OverlayUpperMissing
+pub ferroday_cage::ConfigError::OverlayUpperMissing::target: core::option::Option<std::path::PathBuf>
 #[non_exhaustive] pub ferroday_cage::ConfigError::OverlayWorkOnAnotherFilesystem
 pub ferroday_cage::ConfigError::OverlayWorkOnAnotherFilesystem::upper: std::path::PathBuf
 pub ferroday_cage::ConfigError::OverlayWorkOnAnotherFilesystem::work: std::path::PathBuf

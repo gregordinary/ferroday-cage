@@ -12,7 +12,7 @@ use rustix::mount::{MountAttrFlags, MountFlags};
 
 use super::landing::Landings;
 use super::mount::{Bind, Hide, Mount, OverlayMount, RawMount, ReadOnly, Symlink};
-use super::overlay::{ResolvedOverlay, resolve_overlay};
+use super::overlay::{Place, ResolvedOverlay, resolve_overlay};
 use super::target::{covers, rel_cstring, sandbox_path_components, sandbox_target};
 use crate::command::{cstring, embedded_nul};
 use crate::error::{ConfigError, Error};
@@ -381,7 +381,7 @@ impl Lowering {
     /// created by the build later. Its target is a directory, created where
     /// missing as a directory bind's is.
     pub(super) fn push_overlay(&mut self, mount: &OverlayMount) -> Result<(), Error> {
-        let overlay = resolve_overlay(None, &mount.overlay)?;
+        let overlay = resolve_overlay(Place::At(&mount.target), &mount.overlay)?;
         let components = sandbox_path_components(&mount.target)?;
         let label = format!(
             "an overlay of {:?} at {:?}, writing into {:?}",

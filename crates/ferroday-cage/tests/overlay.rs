@@ -188,7 +188,10 @@ fn an_overlay_without_an_upper_is_a_config_error() {
     assert!(
         matches!(
             err,
-            ferroday_cage::Error::Config(ferroday_cage::ConfigError::OverlayUpperMissing)
+            ferroday_cage::Error::Config(ferroday_cage::ConfigError::OverlayUpperMissing {
+                target: None,
+                ..
+            })
         ),
         "{err}"
     );

@@ -40,11 +40,21 @@ impl ResolvedOverlay {
     }
 }
 
+/// Where an overlay is mounted.
+#[derive(Clone, Copy)]
+pub(super) enum Place<'a> {
+    /// Over the root filesystem, its canonical path, as the sandbox's root.
+    Root(&'a Path),
+    /// At this path of the sandbox.
+    At(&'a Path),
+}
+
 /// Resolves an overlay's layers and checks them, creating nothing.
 ///
-/// `base` is an overlay root's already-canonicalized root filesystem, which is
-/// its first lower and keeps the rootfs's own reporting. An overlay mounted at a
-/// path has none, and its first lower is resolved with the rest. Every lower is
+/// `place` says where the overlay is mounted: over an overlay root's
+/// already-canonicalized root filesystem, which is its first lower and keeps the
+/// rootfs's own reporting, or at a path of the sandbox's, where its first lower
+/// is resolved with the rest. Every lower is
 /// resolved the same way, so a missing or non-directory layer is a typed
 /// configuration error here, and the upper and work directories are resolved to
 /// the absolute paths the sandbox stage opens. The work directory, which the
@@ -55,26 +65,33 @@ impl ResolvedOverlay {
 /// the number of lowers, the lowers themselves, the presence of an upper, and
 /// whether every layer is disjoint from every other.
 pub(super) fn resolve_overlay(
-    base: Option<&Path>,
+    place: Place<'_>,
     overlay: &Overlay,
 ) -> Result<ResolvedOverlay, Error> {
+    let target = || match place {
+        Place::Root(_) => None,
+        Place::At(target) => Some(target.to_path_buf()),
+    };
     let max = crate::mechanism::MAX_LOWERS;
     if overlay.lower.len() > max {
         return Err(ConfigError::OverlayTooManyLowers {
             count: overlay.lower.len(),
             max,
+            target: target(),
         }
         .into());
     }
 
     let mut lowers = Vec::with_capacity(overlay.lower.len());
-    let named = match base {
-        Some(base) => {
+    let named = match place {
+        Place::Root(base) => {
             lowers.push(base.to_path_buf());
             overlay.lower.get(1..).unwrap_or_default()
         }
-        None if overlay.lower.is_empty() => return Err(ConfigError::OverlayLowerMissing.into()),
-        None => &overlay.lower[..],
+        Place::At(_) if overlay.lower.is_empty() => {
+            return Err(ConfigError::OverlayLowerMissing { target: target() }.into());
+        }
+        Place::At(_) => &overlay.lower[..],
     };
     for lower in named {
         let resolved = std::fs::canonicalize(lower)
@@ -91,7 +108,7 @@ pub(super) fn resolve_overlay(
     // An overlay with no upper would be a read-only merge; the sandbox needs
     // somewhere for its writes to land, so the upper is required.
     let Some(upper) = overlay.upper.as_deref() else {
-        return Err(ConfigError::OverlayUpperMissing.into());
+        return Err(ConfigError::OverlayUpperMissing { target: target() }.into());
     };
 
     let upper = layer_path(OverlayLayer::Upper, upper)?;

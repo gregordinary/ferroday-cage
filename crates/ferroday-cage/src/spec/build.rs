@@ -17,7 +17,7 @@ use super::mount::{Hide, Mount};
 use super::nested::build_nested_plan;
 use super::network::Network;
 use super::overlay::{
-    CreatedDirs, ResolvedOverlay, check_overlays_apart, create_overlay, resolve_overlay,
+    CreatedDirs, Place, ResolvedOverlay, check_overlays_apart, create_overlay, resolve_overlay,
 };
 use super::target::sandbox_target;
 use super::{Cage, CageBuilder};
@@ -234,7 +234,7 @@ impl CageBuilder {
             (Some(rootfs), _) => Ok(Some(rootfs)),
             (None, Some(overlay)) => match overlay.lower.first() {
                 Some(base) => Ok(Some(base)),
-                None => Err(ConfigError::OverlayLowerMissing),
+                None => Err(ConfigError::OverlayLowerMissing { target: None }),
             },
             (None, None) if self.empty_rootfs || self.host_rootfs => Ok(None),
             (None, None) => Err(ConfigError::RootfsMissing),
@@ -526,7 +526,9 @@ impl CageBuilder {
         // An overlay root's `canonical` is the base lower the overlay mounts
         // over, and any further lowers are resolved beside it.
         let root_overlay = match (canonical, &self.overlay) {
-            (Some(canonical), Some(overlay)) => Some(resolve_overlay(Some(canonical), overlay)?),
+            (Some(canonical), Some(overlay)) => {
+                Some(resolve_overlay(Place::Root(canonical), overlay)?)
+            }
             _ => None,
         };
         let overlays: Vec<&ResolvedOverlay> = root_overlay.iter().chain(mounted).collect();

@@ -1322,6 +1322,11 @@ consumer upgrading can skip it.
   the run, naming the mirror, as one that answers with the right size and the
   wrong digest does. The run asked the next mirror, and where none served the
   resource it reported the last mirror's failure instead.
+- **Breaking.** `ConfigError::OverlayLowerMissing`, `OverlayUpperMissing` and
+  `OverlayTooManyLowers` carry `target`, the sandbox path of an overlay mounted
+  at one, and `None` for an overlay root, and their messages name it. Each spoke
+  of "the overlay root", whichever overlay it was about. The first two were unit
+  variants, so a pattern that names one takes `{ .. }`.
 
 ### Fixed
 

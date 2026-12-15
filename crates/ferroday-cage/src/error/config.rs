@@ -1,7 +1,7 @@
 //! The errors a configuration is refused with, before anything is launched.
 
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
 use super::OverlayLayer;
@@ -461,7 +461,7 @@ rendered as text.
         /// The offending capability.
         capability: &'static str,
     },
-    /// An overlay root stacks more lowers than a launch can hand the kernel.
+    /// An overlay stacks more lowers than a launch can hand the kernel.
     ///
     /// Before Linux 6.13 the layers reach the kernel in one option string, which
     /// `mount(2)` passes on whole only up to a page. The bound holds on every
@@ -470,21 +470,34 @@ rendered as text.
     OverlayTooManyLowers {
         /// The number of lowers, the base included.
         count: usize,
-        /// The most lowers an overlay root may stack.
+        /// The most lowers an overlay may stack.
         max: usize,
+        /// The sandbox path the overlay is mounted at, or `None` for an overlay
+        /// root.
+        target: Option<PathBuf>,
     },
-    /// An overlay root names no lower layer.
+    /// An overlay names no lower layer.
     ///
-    /// The first lower is the base the overlay mounts over — the sandbox's root
-    /// filesystem — so an overlay carrying only an upper has nothing to merge;
-    /// [`Overlay::lower`](crate::Overlay::lower) is required.
-    OverlayLowerMissing,
-    /// An overlay root names no upper layer.
+    /// The first lower is the base the overlay is laid over, an overlay root's
+    /// root filesystem, so an overlay carrying only an upper has nothing to
+    /// merge; [`Overlay::lower`](crate::Overlay::lower) is required.
+    #[non_exhaustive]
+    OverlayLowerMissing {
+        /// The sandbox path the overlay is mounted at, or `None` for an overlay
+        /// root.
+        target: Option<PathBuf>,
+    },
+    /// An overlay names no upper layer.
     ///
     /// An overlay with only lowers is a read-only merge; the sandbox needs
     /// somewhere for its writes to land, so
     /// [`Overlay::upper`](crate::Overlay::upper) is required.
-    OverlayUpperMissing,
+    #[non_exhaustive]
+    OverlayUpperMissing {
+        /// The sandbox path the overlay is mounted at, or `None` for an overlay
+        /// root.
+        target: Option<PathBuf>,
+    },
     /// An overlay layer directory could not be prepared.
     ///
     /// Every layer is canonicalized, since the launch opens the layers by
@@ -831,6 +844,14 @@ rendered as text.
     },
 }
 
+/// Names the overlay mounted at `target` in the sandbox, or an overlay root.
+fn write_overlay(f: &mut fmt::Formatter<'_>, target: Option<&Path>) -> fmt::Result {
+    match target {
+        Some(target) => write!(f, "the overlay at {target:?}"),
+        None => f.write_str("the overlay root"),
+    }
+}
+
 impl fmt::Display for ConfigError {
     // Every path and value named here is configuration, and configuration can
     // come from a profile nothing vouches for: a `RestrictedProfile`'s command,
@@ -1092,15 +1113,20 @@ impl fmt::Display for ConfigError {
                 "keeping {capability} alongside a non-root run-as identity would let the \
                  command return to uid 0; drop the capability or run as root inside",
             ),
-            ConfigError::OverlayTooManyLowers { count, max } => write!(
-                f,
-                "the overlay root stacks {count} lowers, more than the {max} a launch can mount",
-            ),
-            ConfigError::OverlayLowerMissing => {
-                f.write_str("the overlay root names no lower layer to mount over")
+            ConfigError::OverlayTooManyLowers { count, max, target } => {
+                write_overlay(f, target.as_deref())?;
+                write!(
+                    f,
+                    " stacks {count} lowers, more than the {max} a launch can mount"
+                )
             }
-            ConfigError::OverlayUpperMissing => {
-                f.write_str("the overlay root names no upper layer for its writes")
+            ConfigError::OverlayLowerMissing { target } => {
+                write_overlay(f, target.as_deref())?;
+                f.write_str(" names no lower layer to mount over")
+            }
+            ConfigError::OverlayUpperMissing { target } => {
+                write_overlay(f, target.as_deref())?;
+                f.write_str(" names no upper layer for its writes")
             }
             ConfigError::OverlayDirUnusable { layer, path, .. } => {
                 write!(f, "cannot use {path:?} as the overlay {layer} directory")
@@ -1139,7 +1165,7 @@ impl fmt::Display for ConfigError {
                  inside a parent, and the {layer} is created in one",
             ),
             ConfigError::OverlayUnavailable { blocker } => {
-                write!(f, "an overlay-rooted cage cannot be established: {blocker}")
+                write!(f, "an overlay cannot be mounted: {blocker}")
             }
             ConfigError::RlimitInvalid {
                 resource,
