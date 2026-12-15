@@ -108,6 +108,12 @@ Code under the `fcage` profile reads two inputs it does not trust: the
 caller's options, and the frames a command sends the network stack. A defect
 that lets either one run code of its choosing under the profile is in scope.
 
+The library's crate holds a template of the same rules for a program that
+links the library. A flaw in those rules is in scope as one in the profile's
+is. A profile made from the template is its program's own. Where it attaches,
+how the program is linked, and what the program executes are that program's to
+answer for.
+
 ## Supported versions
 
 The crate is pre-1.0 and under active development. Fixes land on the latest

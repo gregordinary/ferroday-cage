@@ -1,0 +1,91 @@
+# AppArmor profile for myprogram, a program that builds sandboxes with the
+# ferroday-cage library. The library's guide gives this file as a template,
+# and says what a program that adopts it has to settle for itself:
+#
+# https://gregordinary.github.io/ferroday-cage/apparmor-profile.html#a-program-that-links-the-library
+#
+# Ubuntu 23.10 and later set kernel.apparmor_restrict_unprivileged_userns=1.
+# A program no profile exempts then holds no capability in a user namespace
+# it creates, and the library builds no sandbox from it. This file exempts
+# myprogram, and confines every program it executes:
+#
+#   myprogram            the program itself. Unrestricted: it holds every
+#                        capability in the namespaces it creates.
+#   myprogram//command   every program myprogram executes, and every program
+#                        those execute. It keeps six capabilities, listed
+#                        there, and is refused every other and a user
+#                        namespace of its own.
+#
+# The path is a grant. Any program at it runs as myprogram, so it must be one
+# only root can write, in directories only root can write.
+#
+# A site changes the profile without editing it, so that a newer copy can
+# replace it: local/myprogram adds a rule for myprogram, and
+# local/myprogram-command a rule for the programs it executes.
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+profile myprogram /usr/bin/myprogram flags=(attach_disconnected) {
+  allow capability,
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+
+  # The shadow suite's helpers write a range identity map with a privilege of
+  # their own, and run as they do without this profile.
+  allow Ux /usr/bin/newuidmap,
+  allow Ux /usr/bin/newgidmap,
+
+  # Every other program myprogram executes runs under this profile and the
+  # child's together, so it holds only what both allow, whether or not it runs
+  # in a sandbox. A helper of myprogram's own that needs more gets a rule for
+  # its own path, as the two above have. The rule matches `/` as well as every
+  # path beneath it, since that is the path of a program executed from memory.
+  allow pix /{**,} -> &myprogram//&myprogram//command,
+
+  include if exists <local/myprogram>
+
+  profile command flags=(attach_disconnected) {
+    allow file rwlkm /{**,},
+    allow network,
+    allow unix,
+    allow ptrace,
+    allow signal,
+    allow mqueue,
+    allow io_uring,
+    allow mount,
+    allow umount,
+    allow pivot_root,
+    allow dbus,
+
+    # What a root userland uses to own files and switch identities, each a
+    # permission check over what the sandbox's identity map holds. A site
+    # whose commands need another adds it in local/myprogram-command, and one
+    # whose commands need none refuses all six there:
+    #
+    #   audit deny capability,
+    allow capability chown dac_override dac_read_search fsetid setgid setuid,
+
+    # Refused, with a record. sys_admin is every mount, every namespace but a
+    # user namespace, and the identity map of a new user namespace. net_admin
+    # is interfaces, routes, packet filtering and traffic control, and
+    # net_raw is raw and packet sockets. Every capability not named above is
+    # refused as well, and no rule grants a user namespace.
+    audit deny capability sys_admin net_admin net_raw,
+
+    allow pix /{**,} -> &myprogram//command,
+
+    include if exists <local/myprogram-command>
+  }
+}

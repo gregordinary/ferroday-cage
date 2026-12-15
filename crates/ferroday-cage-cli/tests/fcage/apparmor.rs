@@ -1,6 +1,7 @@
 //! Integration tests for the AppArmor profile `fcage` ships: that
-//! `--apparmor-profile` prints it, and what it grants, refuses and holds once
-//! installed.
+//! `--apparmor-profile` prints it, that the library's template for a program
+//! linking it holds the same rules, and what the profile grants, refuses and
+//! holds once installed.
 //!
 //! The second part runs only against an installed `fcage`, which
 //! `FERRODAY_CAGE_FCAGE` names: one the guide's chapter on the profile
@@ -35,6 +36,37 @@ fn the_apparmor_profile_is_printed_as_the_repository_holds_it() {
         output.stdout == held,
         "{}",
         String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+/// The template the library gives a program that links it holds the rules of
+/// `fcage`'s profile, each program's name apart. What this suite shows of the
+/// profile, run against an installed `fcage`, therefore holds for the template.
+#[test]
+fn the_template_for_a_program_linking_the_library_holds_the_rules_of_the_profile() {
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // The rules of a file's two profiles: every line after the outer profile's
+    // opening that is neither blank nor a comment, with the program's name
+    // taken out.
+    let rules = |file: &std::path::Path, name: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(file).expect("the repository holds the file");
+        let rules: Vec<String> = text
+            .lines()
+            .skip_while(|line| !line.starts_with("profile "))
+            .skip(1)
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .map(|line| line.replace(name, "NAME"))
+            .collect();
+        assert!(!rules.is_empty(), "{} opens no profile", file.display());
+        rules
+    };
+    assert_eq!(
+        rules(&manifest.join("apparmor/fcage"), "fcage"),
+        rules(
+            &manifest.join("../ferroday-cage/apparmor/template"),
+            "myprogram"
+        ),
     );
 }
 

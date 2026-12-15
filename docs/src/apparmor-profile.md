@@ -6,7 +6,9 @@ every command it runs. Installing the profile takes root. This chapter gives
 the steps, what the profile grants, and what it holds.
 
 The profile is `fcage`'s own. A program that links the library creates its
-namespaces from its own binary, which this profile does not attach to.
+namespaces from its own binary, which this profile does not attach to. [A
+program that links the library](#a-program-that-links-the-library) gives a
+template for that program's profile.
 
 ## The restriction and its remedies
 
@@ -291,3 +293,45 @@ Remove the files of [Changing the profile](#changing-the-profile) where the
 site added any. Remove `/etc/sysctl.d/60-apparmor-restrict-unconfined.conf` as
 well, unless the host wants the setting for its own sake. The setting stays in
 force until the next boot, or until `sysctl` writes the host's default back.
+
+## A program that links the library
+
+A program that links the library builds its sandboxes from its own binary. It
+needs a profile of its own, attached to its own path. The library's crate
+holds a template for one, at `apparmor/template`. Its rules are those of
+`fcage`'s profile, under the name `myprogram`:
+
+```text
+{{#include ../../crates/ferroday-cage/apparmor/template}}
+```
+
+Replace `myprogram` throughout with the program's name, and
+`/usr/bin/myprogram` with the path the program is installed at. For a program
+named `harness`:
+
+```sh
+sed -e 's|/usr/bin/myprogram|/usr/bin/harness|' -e 's/myprogram/harness/g' \
+    template | sudo tee /etc/apparmor.d/harness > /dev/null
+sudo apparmor_parser --replace /etc/apparmor.d/harness
+```
+
+What this chapter says of `fcage` under its profile holds for the program
+under this one. The path is a grant, so install the program where only root
+can write. The site's files are `local/harness` and `local/harness-command`.
+Three things are the program's own to settle:
+
+- **Every program it executes is a command.** The child profile holds each
+  one, whether the library launched it in a sandbox or the program started it
+  another way. A helper of the program's own that needs a capability, a mount
+  or a user namespace is refused them. Give such a helper an exec rule for its
+  own path, as the shadow suite's helpers have one.
+- **The loader's variables.** A statically linked `fcage` closes the third
+  route of [The user's other programs](#the-users-other-programs). A program
+  that links other libraries is seldom linked statically. Where it is not,
+  `LD_PRELOAD` loads a local user's own code into it under the profile, and
+  the restriction is lifted for that code. The other two routes close with the
+  same host settings.
+- **The setup's kernel surface.** Whoever can run the program reaches what its
+  launches do, on the inputs it takes from them. [The setup's kernel
+  surface](#the-setups-kernel-surface) applies as written, and the binary's
+  mode narrows it the same way.

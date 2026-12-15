@@ -618,6 +618,10 @@ consumer upgrading can skip it.
   guide gains a chapter, "An AppArmor profile for fcage", with the steps that
   install it and what it holds, and `SECURITY.md` states which reports about
   it are in scope (`ferroday-cage-cli`).
+- The library's crate holds an AppArmor profile template for a program that
+  links it, `apparmor/template`, with the rules of `fcage`'s profile. The
+  guide's chapter on that profile gains "A program that links the library",
+  which gives the template and what such a program has to settle for itself.
 - The guide gains a chapter, "Driving fcage from a program". It lists the
   event stream's kinds and their members, covers JSON profiles and listings,
   and sets out a session's socket, who can use it, its protocol, its errors
