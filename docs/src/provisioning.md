@@ -1255,7 +1255,7 @@ the second, and provisions an Alpine or postmarketOS root the same way.
 The [Gentoo userland](gentoo.md) is the third. It verifies a signed stage3 and
 extracts it, then installs prebuilt packages into the result from the archive's
 binary-package host. Uniquely among the three, it resolves against a root that
-already has 296 packages in it.
+already has packages in it, some three hundred of them.
 
 ## The command line
 

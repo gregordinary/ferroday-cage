@@ -15,10 +15,10 @@
 //! That is the shape neither of the other two userlands has, and it decides the
 //! resolver's inputs rather than being a detail of them. Debian and Alpine
 //! bootstrap from nothing, so their resolvers start with an empty root and the
-//! archive is the only source of truth. A stage3 arrives with 296 packages
-//! already installed and a database describing them, so resolution here asks
-//! what is *missing* — and it is measurably load-bearing, because one of those
-//! 296 has no binary package in the archive at all.
+//! archive is the only source of truth. A stage3 arrives with some three hundred
+//! packages already installed and a database describing them, so resolution here
+//! asks what is *missing* — and it is measurably load-bearing, because one of
+//! those has no binary package in the archive at all.
 //!
 //! # What binds the archive together
 //!
@@ -338,7 +338,7 @@ impl Gentoo {
     ///
     /// Because on this archive the answer has no meaning without one, and that
     /// is the shape neither of the other userlands has. A stage3 arrives with
-    /// 296 packages already installed, and one of them — `app-crypt/pinentry` —
+    /// its packages already installed, and one of them — `app-crypt/pinentry` —
     /// the binhost does not publish in any version. It is in `dev-vcs/git`'s
     /// runtime closure, so resolving git against an empty root does not merely
     /// produce a larger plan: it fails, on an atom the real root answers.

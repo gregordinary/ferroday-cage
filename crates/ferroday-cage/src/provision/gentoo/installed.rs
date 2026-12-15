@@ -4,18 +4,18 @@
 //! This is where the layer departs from the other two, and the departure is
 //! structural rather than a detail. A Debian or Alpine bootstrap starts with an
 //! empty root and the archive is the only source of truth, so resolution asks
-//! what is *needed*. A Gentoo root arrives as a stage3, which unpacks with 296
-//! packages already installed and a database describing them, so resolution
-//! here asks what is *missing*.
+//! what is *needed*. A Gentoo root arrives as a stage3, which unpacks with some
+//! three hundred packages already installed and a database describing them, so
+//! resolution here asks what is *missing*.
 //!
-//! That is load-bearing rather than an optimisation. Of the 296 packages an
-//! `amd64-openrc` stage3 ships, 295 are exact `CPV` matches in the binhost
-//! index and one — `app-crypt/pinentry` — the binhost does not publish in any
-//! version at all. It is in `dev-vcs/git`'s runtime closure, so a resolver that
-//! read only the index would refuse to install git into a root that already
-//! satisfies the dependency. The general case is the same one: the median
-//! closure over four hundred sampled packages is five, because everything else
-//! is already there.
+//! That is load-bearing rather than an optimisation. Of the 296 packages in the
+//! `amd64-openrc` stage3 this was measured on, 295 were exact `CPV` matches in
+//! the binhost index and one — `app-crypt/pinentry` — the binhost does not
+//! publish in any version at all. It is in `dev-vcs/git`'s runtime closure, so
+//! a resolver that read only the index would refuse to install git into a root
+//! that already satisfies the dependency. The general case is the same one: the
+//! median closure over four hundred sampled packages is five, because
+//! everything else is already there.
 //!
 //! # The layout
 //!

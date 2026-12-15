@@ -196,12 +196,12 @@ silently different userland.
 
 This is the shape neither [the Debian](debian.md) nor [the Alpine](alpine.md)
 layer has. Both bootstrap from nothing, so their resolvers start with an empty
-root and ask what is *needed*. A Gentoo stage3 unpacks with 296 packages already
-installed and a database describing them. Resolution here therefore starts from
-a populated root and asks what is *missing*.
+root and ask what is *needed*. A Gentoo stage3 unpacks with some three hundred
+packages already installed and a database describing them. Resolution here
+therefore starts from a populated root and asks what is *missing*.
 
 That is load-bearing rather than an efficiency. The binhost publishes one of
-those 296, `app-crypt/pinentry`, in no version at all, and it sits in
+those, `app-crypt/pinentry`, in no version at all, and it sits in
 `dev-vcs/git`'s runtime closure. Resolving git against an empty root does not
 merely produce a larger plan. It *fails*, on an atom the real root answers. The
 general case is the same one, less dramatically: the median closure over four
@@ -584,7 +584,7 @@ let mut increment = Gentoo::builder("amd64")
     .binhost("x86-64")
     .install(["dev-vcs/git"])
     .build()?;
-let layer = increment.stage_layer("/var/lib/machines/gentoo", "/var/tmp/build-upper")?;
+let layer = increment.stage_layer("/var/lib/machines/gentoo", "/var/cache/build/git-upper")?;
 // Root a cage on overlay_rootfs(base, layer.path()) to build against the
 // merged view; drop the handle to revert the increment.
 # let _ = layer;
@@ -1095,7 +1095,7 @@ Every difference is one the archive itself makes.
 | --- | --- | --- |
 | What is installed | a package closure this crate resolves | a prebuilt tarball, and prebuilt packages over it |
 | The coordinate | a suite or release, plus an architecture | an architecture, plus a variant |
-| Where resolution starts | an empty root | a root with 296 packages already in it |
+| Where resolution starts | an empty root | a root with some three hundred packages already in it |
 | Replay | a plan document, versioned and portable | the build id and variant for the stage3, a plan document for the packages |
 | How long a pin lasts | as long as the archive or a snapshot service keeps the versions | about five weeks against the archive, then from a populated cache while the signing key is in force |
 | Freshness | `Valid-Until`, or an index refetched every run | the pointer's own signed regeneration timestamp |
