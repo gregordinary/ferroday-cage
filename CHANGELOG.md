@@ -2202,6 +2202,16 @@ consumer upgrading can skip it.
   when it records the entries the single-identity map flattens to root. An entry
   naming another user or group beside the id 0 was not recorded, and dpkg failed
   to give it that owner.
+- A layered Alpine build runs the trigger of a package its increment installs for
+  every directory the package watches, as `apk add` does, where it ran it only
+  for those the increment's packages ship. `mandoc-apropos` installed over a base
+  that holds manual pages so indexes them. A pattern with a leading `+` is still
+  given only the directories the increment ships, and its trigger runs with no
+  argument where the pattern matches others alone.
+- An Alpine trigger's pattern is matched as `apk` matches it in full: a `\` takes
+  the next character as itself, and a set may name a class, as `[[:digit:]]`. The
+  first was matched as a backslash, and the second as the characters it is
+  spelled with.
 
 ### Internal
 

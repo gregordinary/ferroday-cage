@@ -1016,18 +1016,29 @@ impl Database {
         }
     }
 
-    /// Every directory the install created, root-relative and without a leading
-    /// slash.
+    /// Every directory the root's packages describe, root-relative and without a
+    /// leading slash, each once, with whether a package of this install is one
+    /// of those that do. One that only a layered build's base describes is not.
     ///
     /// What a trigger's patterns are matched against. The database is the right
     /// source rather than a walk of the finished tree: these are the
-    /// directories the *packages* laid down, which is what "changed" means for
-    /// a root that did not exist before this bootstrap.
-    pub(super) fn directories(&self) -> HashSet<Vec<u8>> {
-        self.records
+    /// directories the *packages* laid down, as `apk` keeps them.
+    pub(super) fn directories(&self) -> impl Iterator<Item = (&[u8], bool)> {
+        let installed: HashSet<&[u8]> = self
+            .records
             .iter()
-            .flat_map(|record| record.directories.iter().map(|entry| entry.path.clone()))
-            .collect()
+            .flat_map(|record| record.directories.iter().map(|entry| entry.path.as_slice()))
+            .collect();
+        let held: Vec<&[u8]> = self
+            .directory
+            .iter()
+            .filter(|(path, holder)| {
+                matches!(holder, Holder::Base(_)) && !installed.contains(path.as_slice())
+            })
+            .map(|(path, _)| path.as_slice())
+            .collect();
+        let installed = installed.into_iter().map(|path| (path, true));
+        installed.chain(held.into_iter().map(|path| (path, false)))
     }
 
     /// The `installed` file: every record, in package-name order, each followed
@@ -1521,6 +1532,35 @@ mod tests {
         assert!(
             scripts.ends_with(b"a carried archive, terminator and all"),
             "the carried archive ends the file, so its terminator is the file's",
+        );
+    }
+
+    #[test]
+    fn a_directory_is_changed_where_a_package_of_the_install_describes_it() {
+        // What a trigger is matched against: every directory of the merged
+        // root, and which of them the increment's own packages ship.
+        let mut database = Database::carrying(Carried {
+            records: carried(&recorded("", "F:usr\nF:usr/share\nF:usr/share/man\n")),
+            ..Carried::default()
+        });
+        let mut page = record(&info("page", "1-r0", ""));
+        for path in ["usr", "usr/share", "usr/share/doc"] {
+            page.directory(path.as_bytes(), 0, 0, 0o755);
+        }
+        database.add(page);
+        let mut directories: Vec<(String, bool)> = database
+            .directories()
+            .map(|(path, changed)| (String::from_utf8_lossy(path).into_owned(), changed))
+            .collect();
+        directories.sort();
+        assert_eq!(
+            directories,
+            [
+                ("usr".to_string(), true),
+                ("usr/share".to_string(), true),
+                ("usr/share/doc".to_string(), true),
+                ("usr/share/man".to_string(), false),
+            ],
         );
     }
 

@@ -538,10 +538,12 @@ over, with the increment's sorted in among them. `/etc/apk/world`,
 way. `apk audit --system` inside the merged root passes, which is the check that
 the file describes the tree.
 
-**The base's own triggers fire.** A trigger belongs to the installed root rather
-than to the transaction, so a directory the increment creates runs the base's
-watcher for it — `busybox` relinking applets, `ca-certificates` rebuilding its
-bundle.
+**Triggers fire across the two.** A trigger belongs to the installed root rather
+than to the transaction, so a directory the increment's packages ship runs the
+base's watcher for it — `busybox` relinking applets, `ca-certificates` rebuilding
+its bundle. A package the increment installs is run for every directory it
+watches, the ones only the base holds included, as a package `apk add` installs
+is. `mandoc-apropos` so indexes the pages the base already has.
 
 The increment is what `apk add` would do to the base: it resolves over the base's
 installed records and its world, at the versions the base records rather than
