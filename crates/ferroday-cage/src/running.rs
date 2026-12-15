@@ -577,19 +577,20 @@ impl<'obs> Running<'obs> {
     /// does not kill anything — escalation is the caller's, per the recipe
     /// above.
     ///
-    /// A deadline already past still serves what is ready, without blocking,
-    /// as [`try_wait`](Self::try_wait) does, and returns the outcome where
-    /// that settles it. Collecting an outcome the supervisor reported can take
-    /// two such calls: one reads the report, and the next sees the supervisor
-    /// gone.
+    /// A deadline already past still delivers what the streams hold, without
+    /// blocking, and returns the outcome where that settles it. A command that
+    /// writes without pause cannot hold the wait past its deadline: each stream
+    /// is read no further than its pipe's capacity, which is the most that can
+    /// have been written by then and not read. Collecting an outcome the
+    /// supervisor reported can take two such calls: one reads the report, and
+    /// the next sees the supervisor gone.
     pub fn wait_deadline(&mut self, deadline: Instant) -> Result<Option<ExitStatus>, Error> {
         self.pump(Some(deadline), None)
     }
 
     /// [`wait_deadline`](Self::wait_deadline) with a relative timeout.
     ///
-    /// A zero timeout serves what is ready without blocking, as
-    /// [`try_wait`](Self::try_wait) does.
+    /// A zero timeout delivers what the streams hold without blocking.
     pub fn wait_timeout(&mut self, timeout: Duration) -> Result<Option<ExitStatus>, Error> {
         // A timeout too large for the clock is a wait without one.
         match Instant::now().checked_add(timeout) {
@@ -783,8 +784,9 @@ impl<'obs> Running<'obs> {
     /// passes, or `wake` becomes readable.
     ///
     /// Every wait makes at least one pass, so a deadline already past serves
-    /// what is ready without blocking, as [`try_wait`](Self::try_wait) does,
-    /// and makes no further pass.
+    /// what is ready without blocking. A pass reads one chunk of each stream,
+    /// so once the deadline is past the rest of what each held is read after it,
+    /// and no further pass is made.
     fn pump(
         &mut self,
         deadline: Option<Instant>,
@@ -803,7 +805,12 @@ impl<'obs> Running<'obs> {
                 // reads, so an outcome that arrived beside it is reported
                 // rather than left for the next wait.
                 Pass::Woken => return self.outcome_if_settled(),
-                Pass::Served if passed => return self.outcome_if_settled(),
+                Pass::Served if passed => {
+                    for channel in [Channel::Stdout, Channel::Stderr] {
+                        self.drain_held(channel)?;
+                    }
+                    return self.outcome_if_settled();
+                }
                 Pass::Served => {}
             }
         }
@@ -931,36 +938,45 @@ impl<'obs> Running<'obs> {
     /// can still hold the pipe open, though: a further command's, which has no
     /// PID namespace whose end would close it, and one launched without a PID
     /// namespace. The wait would then last as long as that process. So each
-    /// stream is read until it has nothing ready, ends, or has given the
-    /// pipe's capacity, whichever comes first, and is then closed. A write the
-    /// pipe has no room for waits for a reader, so the capacity is the most the
-    /// command can have left queued. It is read from the pipe, since a process
-    /// holding the pipe can raise it. What a process left running writes later
-    /// is not delivered.
-    ///
-    /// The terminal relay's drain answers the same question for the sandbox's
-    /// terminal with a fixed bound, `relay::DRAIN_LIMIT`: the kernel bounds a
-    /// terminal's queue, and no process can raise that bound.
+    /// stream is closed once [`drain_held`](Self::drain_held) has read it. What
+    /// a process left running writes later is not delivered.
     fn finish_streams(&mut self) -> Result<(), Error> {
         for channel in [Channel::Stdout, Channel::Stderr] {
-            let Some(fd) = self.stream(channel) else {
-                continue;
-            };
-            let capacity = rustix::pipe::fcntl_getpipe_size(fd).map_err(wait_syscall_error)?;
-            let readable = |fd: BorrowedFd<'_>| {
-                let mut fds = [PollFd::from_borrowed_fd(fd, PollFlags::IN)];
-                let now = poll::timeout(Duration::ZERO);
-                matches!(rustix::event::poll(&mut fds, Some(&now)), Ok(ready) if ready > 0)
-            };
-            let mut drained = 0;
-            while drained < capacity && self.stream(channel).is_some_and(readable) {
-                drained += self.read_chunk(channel)?;
-            }
+            self.drain_held(channel)?;
             let (slot, watch) = match channel {
                 Channel::Stdout => (&mut self.stdout, Watch::Stdout),
                 Channel::Stderr => (&mut self.stderr, Watch::Stderr),
             };
             self.ready.close(watch, slot)?;
+        }
+        Ok(())
+    }
+
+    /// Delivers what a captured stream holds now, without waiting for more: it
+    /// is read until it has nothing ready, ends, or has given the pipe's
+    /// capacity, whichever comes first.
+    ///
+    /// A write the pipe has no room for waits for a reader, so the capacity is
+    /// the most that can have been written by now and not read. It is read from
+    /// the pipe, since a process holding the pipe can raise it. A writer that
+    /// never pauses is read no further than that.
+    ///
+    /// The terminal relay's drain answers the same question for the sandbox's
+    /// terminal with a fixed bound, `relay::DRAIN_LIMIT`: the kernel bounds a
+    /// terminal's queue, and no process can raise that bound.
+    fn drain_held(&mut self, channel: Channel) -> Result<(), Error> {
+        let Some(fd) = self.stream(channel) else {
+            return Ok(());
+        };
+        let capacity = rustix::pipe::fcntl_getpipe_size(fd).map_err(wait_syscall_error)?;
+        let readable = |fd: BorrowedFd<'_>| {
+            let mut fds = [PollFd::from_borrowed_fd(fd, PollFlags::IN)];
+            let now = poll::timeout(Duration::ZERO);
+            matches!(rustix::event::poll(&mut fds, Some(&now)), Ok(ready) if ready > 0)
+        };
+        let mut drained = 0;
+        while drained < capacity && self.stream(channel).is_some_and(readable) {
+            drained += self.read_chunk(channel)?;
         }
         Ok(())
     }
@@ -1355,6 +1371,61 @@ mod tests {
                 .expect("the channels are served")
         });
         assert_eq!(outcome.and_then(|status| status.code()), Some(3));
+    }
+
+    /// A wait that its deadline ends has delivered what the command wrote
+    /// before it, more than the one chunk of it a pass reads.
+    #[test]
+    fn a_wait_its_deadline_ends_delivers_what_the_stream_holds() {
+        let mut supervisor = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("a process to stand for the supervisor");
+        let (status, _status_write) = pipe_with(PipeFlags::CLOEXEC).expect("a pipe");
+        let (stdout, stdout_write) = pipe_with(PipeFlags::CLOEXEC).expect("a pipe");
+        let (control, _peer) = rustix::net::socketpair(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::STREAM,
+            rustix::net::SocketFlags::CLOEXEC,
+            None,
+        )
+        .expect("a socket pair stands in for the control channel");
+        let mut collect = Collect::default();
+        let mut running = Running::from_launched(
+            mechanism::Launched {
+                pidfd: pidfd_of(&supervisor),
+                pid: supervisor.id(),
+                control,
+                status,
+                stdout: Some(stdout),
+                stderr: None,
+                reap: None,
+                foreground: None,
+                #[cfg(feature = "hardening")]
+                seccomp_reports: None,
+            },
+            Some(&mut collect),
+            PlaceholderGuard::default(),
+            Readiness::new().expect("an epoll set"),
+            None,
+            None,
+        )
+        .expect("the channels join the readiness set");
+        let written = vec![b'x'; 60_000];
+        mechanism::frame::write_full(stdout_write.as_fd(), &written)
+            .expect("the output fits the pipe");
+        let waited = running
+            .wait_timeout(Duration::ZERO)
+            .expect("the channels are served");
+        assert_eq!(waited, None, "the command runs on");
+        drop(running);
+        supervisor.kill().expect("the stand-in is ended");
+        supervisor.wait().expect("the stand-in is reaped");
+        let outcome = ExitStatus::signaled(Signal::KILL.as_raw());
+        assert_eq!(
+            collect.into_output(outcome, None).stdout.len(),
+            written.len()
+        );
     }
 
     /// A handle whose readiness set cannot hold its channels never reaches the

@@ -2132,6 +2132,9 @@ consumer upgrading can skip it.
 - A launch that fails with `Error::SupervisorUnreceived` leaves no cgroup
   beneath the cgroup parent. The sandbox was ended, and the cgroup stayed where
   its last process had yet to exit.
+- A wait that its deadline ends delivers all that the captured streams held then,
+  as its documentation says. It delivered one chunk of each, 8 KiB, and left the
+  rest for the next wait.
 
 ### Internal
 
