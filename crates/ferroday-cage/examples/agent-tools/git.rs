@@ -22,7 +22,8 @@
 //!
 //! In both private modes the command's commits come back through an ordinary
 //! `git fetch` into the caller's repository, whose sending side, `git
-//! upload-pack`, runs in a sandbox over the private gitdir, and whose receiving
+//! upload-pack`, runs in a sandbox over the private gitdir, confined as the
+//! command was ([`Import`]), and whose receiving
 //! side checks every object (`transfer.fsckObjects`). Git starts the side it
 //! fetches from as a command, which here is a relay between git and two named
 //! pipes, and this process serves the pipes' other ends from the sandbox. The
@@ -37,13 +38,19 @@
 //! Paths in the tree that git obeys are bound read-only: each submodule's `.git`
 //! file, each unpopulated submodule's directory, a linked working tree's `.git`
 //! file, every other repository already in the tree, and the files and the hooks
-//! directory the configuration names inside the tree. A repository the command
-//! creates in the tree is past what a mount can hold, so it is reported after the
-//! command.
+//! directory the configuration names inside the tree, with what a link among the
+//! hooks leads to there. In a tree that is no repository's, the name `.git` at
+//! its top is held, so the command can make none there for a later run, or the
+//! caller's git, to take for the caller's. A repository the command creates
+//! elsewhere in the tree, under any name, is past what a mount can hold, so it
+//! is reported after the command.
 //!
 //! Once a command has run, a private gitdir holds what the command wrote, so the
 //! host's git never reads one: everything taken from it comes through the
-//! sandboxed `upload-pack`.
+//! sandboxed `upload-pack`. And the git this module runs on the host over the
+//! caller's repository reads none of that repository's configuration but the
+//! few settings [`HOST_SETTINGS`] lists, so nothing it names is run here,
+//! whoever wrote it.
 
 use std::collections::{BTreeSet, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -53,13 +60,10 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{self, Command, ExitStatus, Output};
-use std::time::Duration;
+use std::process::{self, Child, Command, ExitStatus, Output};
+use std::time::{Duration, Instant};
 
-use ferroday_cage::{
-    Cage, CageBuilder, ErrorChain, Network, PresentedIdentity, Resource, SeccompPolicy,
-    SeccompRules, Stdio,
-};
+use ferroday_cage::{CageBuilder, ErrorChain, Network, Resource, Stdio};
 
 /// How git in the sandbox reaches the caller's repository.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +126,50 @@ const CARRIED: &[&str] = &[
     "core.sparsecheckoutcone",
 ];
 
+/// The settings of the caller's repository that the git this module runs over it
+/// on the host is given, besides those that turn a program off: how its objects
+/// and refs are kept, how the files it writes are shared, what its index says of
+/// the tree, and who its reflog names.
+///
+/// An allow-list, since git's configuration names programs in more places than a
+/// list could keep up with, and a release adds to them: a hook, an alias, a
+/// filter, a pager, `core.alternateRefsCommand`. None of the commands run here
+/// needs one. See [`host_git`].
+const HOST_SETTINGS: &[&str] = &[
+    "extensions.objectformat",
+    "extensions.refstorage",
+    "core.filemode",
+    "core.symlinks",
+    "core.ignorecase",
+    "core.precomposeunicode",
+    "core.logallrefupdates",
+    "core.sharedrepository",
+    "core.sparsecheckout",
+    "core.sparsecheckoutcone",
+    "user.name",
+    "user.email",
+];
+
+/// What that git is given whatever the caller's repository says: no hook, no
+/// monitor, no look at what an alternate's refs are, which git starts a command
+/// for, and no maintenance, which would judge what is in use from this
+/// configuration.
+const HOST_FIXED: &[(&str, &str)] = &[
+    ("core.repositoryformatversion", "1"),
+    ("core.bare", "false"),
+    ("core.hooksPath", "/dev/null"),
+    ("core.fsmonitor", "false"),
+    ("core.alternateRefsCommand", "true"),
+    ("maintenance.auto", "false"),
+    ("gc.auto", "0"),
+];
+
+/// The longest of what a sandboxed or a host git says that is read and repeated.
+const MAX_SAID: u64 = 2048;
+
+/// How long the host's fetch may go on once the sandbox serving it has ended.
+const FETCH_GRACE: Duration = Duration::from_secs(5);
+
 /// The repository extensions a private gitdir can stand in for. Any other is
 /// refused, as git refuses a repository whose extension it does not know: the
 /// object format is the private gitdir's own from its creation, and the others
@@ -150,6 +198,9 @@ struct Repository {
     seen_at: PathBuf,
     /// The private gitdir standing in for it, in the session directory.
     private: PathBuf,
+    /// The directory, in the session, the host's git reads this repository's
+    /// configuration from; see [`host_git`].
+    plain: PathBuf,
     /// The hooks directory of the caller's, where hooks are kept in the gitdir
     /// rather than where `core.hooksPath` names.
     hooks: Option<PathBuf>,
@@ -194,6 +245,43 @@ pub(crate) struct Session {
     /// Whether the private mode moves the caller's checked-out branches to the
     /// command's; see [`Session::keep_branches`].
     adopt: bool,
+    /// The `.git` held at the top of a tree that is no repository's.
+    placeholder: Option<Placeholder>,
+}
+
+/// An empty directory made at a name of the caller's tree for a mount to hold
+/// the name by, and removed again once nothing does.
+struct Placeholder(PathBuf);
+
+impl Placeholder {
+    /// Makes the directory at `path`, or takes the one there. An empty one,
+    /// which a run that was killed leaves, is taken away like one just made, and
+    /// one that holds anything stays.
+    fn at(path: PathBuf) -> Result<Placeholder, String> {
+        match fs::create_dir(&path) {
+            Err(err) if err.kind() != io::ErrorKind::AlreadyExists => {
+                Err(format!("cannot hold the name {}: {err}", path.display()))
+            }
+            _ => Ok(Placeholder(path)),
+        }
+    }
+}
+
+impl Drop for Placeholder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir(&self.0);
+    }
+}
+
+/// What the command's commits are taken in under.
+pub(crate) struct Import {
+    /// The sandbox each private gitdir is served from, short of the gitdir: the
+    /// command's own, so that what it was kept from reading, the git that reads
+    /// what it left is kept from too.
+    pub(crate) sandbox: CageBuilder,
+    /// How long all of it may take. The gitdir is the command's, which can leave
+    /// one that git never finishes reading.
+    pub(crate) within: Duration,
 }
 
 /// What an entry is, as its filesystem and inode number say, whatever its name.
@@ -210,8 +298,10 @@ impl Session {
     /// Sets git up for a command over `worktree` under `mode`, in the session
     /// directory `session`, or in a temporary one where none is given.
     ///
-    /// `None` where the working tree is no git repository, since there is
-    /// nothing of git's to set up. A working tree inside a repository but not
+    /// A working tree that is no git repository has no gitdir to stand in for,
+    /// and its session holds the name `.git` at its top and the repositories
+    /// beneath it, read-only. It has no `HEAD` to check out, so
+    /// [`Mode::Isolated`] refuses it. A working tree inside a repository but not
     /// at its top is refused: the repository's gitdir would be outside what the
     /// session sets up.
     pub(crate) fn open(
@@ -219,10 +309,14 @@ impl Session {
         mode: Mode,
         session: Option<&Path>,
         report: bool,
-    ) -> Result<Option<Session>, String> {
-        let Some((gitdir, common)) = top_level(worktree)? else {
-            return Ok(None);
-        };
+    ) -> Result<Session, String> {
+        let top = top_level(worktree)?;
+        if top.is_none() && mode == Mode::Isolated {
+            return Err(format!(
+                "{} is no git repository, so there is no HEAD to check out for --git isolated",
+                worktree.display()
+            ));
+        }
         let (dir, temporary, named) = match session {
             Some(dir) => (session_dir(dir, worktree)?, false, None),
             None => {
@@ -276,9 +370,10 @@ impl Session {
             held: Vec::new(),
             report,
             adopt: true,
+            placeholder: None,
         };
-        match session.set_up(gitdir, common, fresh) {
-            Ok(()) => Ok(Some(session)),
+        match session.set_up(top, fresh) {
+            Ok(()) => Ok(session),
             Err(err) => {
                 session.remove();
                 Err(err)
@@ -288,21 +383,20 @@ impl Session {
 
     /// Finds the repositories and what the command may not write, and makes
     /// what the mode needs where `fresh`, a session not yet made.
-    fn set_up(&mut self, gitdir: PathBuf, common: PathBuf, fresh: bool) -> Result<(), String> {
-        let top = Repository {
-            path: PathBuf::new(),
-            parent: None,
-            seen_at: match self.mode {
-                Mode::Isolated => self.worktree.join(".git"),
-                Mode::Private | Mode::ReadOnly => gitdir.clone(),
-            },
-            private: self.dir.join("git").join("0"),
-            hooks: None,
-            alternates: Vec::new(),
-            gitdir,
-            common,
-        };
-        self.repositories.push(top);
+    fn set_up(&mut self, top: Option<(PathBuf, PathBuf)>, fresh: bool) -> Result<(), String> {
+        match top {
+            Some((gitdir, common)) => {
+                let seen_at = match self.mode {
+                    Mode::Isolated => self.worktree.join(".git"),
+                    Mode::Private | Mode::ReadOnly => gitdir.clone(),
+                };
+                self.add(PathBuf::new(), None, (gitdir, common), seen_at)?;
+            }
+            None => {
+                self.placeholder = Some(Placeholder::at(self.worktree.join(".git"))?);
+                self.read_only.push(PathBuf::from(".git"));
+            }
+        }
         let mut at = 0;
         while at < self.repositories.len() {
             self.submodules(at)?;
@@ -327,9 +421,17 @@ impl Session {
             }
             self.walked = walk(&worktree, None, self.report);
             // Every other repository in the tree is the caller's to run git in.
-            for entry in &self.walked.entries {
-                if !known.contains(entry) {
-                    self.read_only.push(entry.clone());
+            // One beneath another is held with it.
+            let others: Vec<&PathBuf> = self
+                .walked
+                .entries
+                .iter()
+                .filter(|entry| !known.contains(*entry))
+                .collect();
+            for entry in &others {
+                let within = |other: &&&PathBuf| entry != *other && entry.starts_with(other);
+                if !others.iter().any(|other| within(&other)) {
+                    self.read_only.push(entry.to_path_buf());
                 }
             }
             for repository in &self.repositories {
@@ -340,11 +442,11 @@ impl Session {
                     self.read_only.push(entry);
                 }
             }
-            if self.mode == Mode::ReadOnly {
-                let top = &self.repositories[0];
-                if !top.common.starts_with(&worktree) {
-                    self.revealed.push(top.common.clone());
-                }
+            if self.mode == Mode::ReadOnly
+                && let Some(top) = self.repositories.first()
+                && !top.common.starts_with(&worktree)
+            {
+                self.revealed.push(top.common.clone());
             }
         }
         if self.mode != Mode::ReadOnly {
@@ -384,6 +486,39 @@ impl Session {
         self.read_only.dedup();
         self.held = self.held_identities();
         Ok(())
+    }
+
+    /// Adds the repository of the working tree at `path`, a submodule of the one
+    /// at `parent` where it is one, whose gitdir and main gitdir are `gitdirs`,
+    /// with what the host's git is told of it in place of its configuration.
+    fn add(
+        &mut self,
+        path: PathBuf,
+        parent: Option<usize>,
+        (gitdir, common): (PathBuf, PathBuf),
+        seen_at: PathBuf,
+    ) -> Result<(), String> {
+        let number = self.repositories.len().to_string();
+        let repository = Repository {
+            path,
+            parent,
+            seen_at,
+            private: self.dir.join("git").join(&number),
+            plain: self.dir.join("plain").join(&number),
+            hooks: None,
+            alternates: Vec::new(),
+            gitdir,
+            common,
+        };
+        make_plain(&repository)?;
+        self.repositories.push(repository);
+        Ok(())
+    }
+
+    /// Whether the working tree is no repository's, so the name `.git` at its
+    /// top is held empty.
+    pub(crate) fn holds_the_name(&self) -> bool {
+        self.placeholder.is_some()
     }
 
     /// Each held path in the tree and each directory above it there, with the
@@ -436,8 +571,7 @@ impl Session {
     fn submodules(&mut self, at: usize) -> Result<(), String> {
         let parent = &self.repositories[at];
         let tree = self.worktree.join(&parent.path);
-        let listed =
-            run(host_git(&parent.gitdir, Some(&tree)).args(["ls-files", "--stage", "-z"]))?;
+        let listed = run(host_git(parent, Some(&tree)).args(["ls-files", "--stage", "-z"]))?;
         let mut found = Vec::new();
         for entry in listed
             .split(|&byte| byte == 0)
@@ -503,17 +637,7 @@ impl Session {
                         }
                         Mode::Private | Mode::ReadOnly => gitdir.clone(),
                     };
-                    let number = self.repositories.len();
-                    self.repositories.push(Repository {
-                        path: relative,
-                        parent: Some(at),
-                        common: gitdir.clone(),
-                        seen_at,
-                        private: self.dir.join("git").join(number.to_string()),
-                        hooks: None,
-                        alternates: Vec::new(),
-                        gitdir,
-                    });
+                    self.add(relative, Some(at), (gitdir.clone(), gitdir), seen_at)?;
                 }
             }
         }
@@ -522,10 +646,14 @@ impl Session {
 }
 
 /// What the configuration of `repository` names inside the tree at `worktree`,
-/// relative to it: the files it includes, and its hooks directory. A missing
-/// one is made first, since git reads one the command could otherwise create.
+/// relative to it: the files it includes, and its hooks directory, with what a
+/// link at the configuration or at a hook leads to there. A missing one a
+/// setting names is made first, since git reads one the command could otherwise
+/// create.
 fn configured_paths(worktree: &Path, repository: &Repository) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
+    let mut linked = vec![repository.common.join("config")];
+    let mut hooks = vec![repository.common.join("hooks")];
     {
         let tree = worktree.join(&repository.path);
         let mut command = host_config(&repository.gitdir);
@@ -576,7 +704,31 @@ fn configured_paths(worktree: &Path, repository: &Repository) -> Result<Vec<Path
                     .map(drop),
             };
             made.map_err(|err| format!("cannot make {}: {err}", target.display()))?;
+            if directory {
+                hooks.push(target);
+            }
             found.push(relative);
+        }
+    }
+    for hooks in hooks {
+        linked.push(hooks.clone());
+        linked.extend(
+            fs::read_dir(hooks)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|hook| hook.path()),
+        );
+    }
+    for path in linked {
+        // A hook is commonly a link to a script the tree holds.
+        if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink())
+            && let Ok(target) = fs::canonicalize(&path)
+            && let Ok(relative) = target.strip_prefix(worktree)
+            && !relative.as_os_str().is_empty()
+            && !target.starts_with(&repository.common)
+        {
+            found.push(relative.to_path_buf());
         }
     }
     Ok(found)
@@ -591,8 +743,7 @@ impl Session {
         let repository = &self.repositories[at];
         let private = &repository.private;
         refuse_extensions(&repository.gitdir)?;
-        let format =
-            text(host_git(&repository.common, None).args(["rev-parse", "--show-object-format"]))?;
+        let format = text(host_git(repository, None).args(["rev-parse", "--show-object-format"]))?;
         make_dir(private.parent().expect("a private gitdir has a parent"))?;
         run(git()
             .args(["init", "--quiet", "--bare"])
@@ -628,8 +779,9 @@ impl Session {
 
         // The caller's refs, borrowing the caller's objects while they are
         // written, since a ref is refused for an object it cannot find.
-        let refs = run(host_git(&repository.gitdir, None)
-            .args(["for-each-ref", "--format=%(objectname) %(refname)"]))?;
+        let refs =
+            run(host_git(repository, None)
+                .args(["for-each-ref", "--format=%(objectname) %(refname)"]))?;
         let mut updates = Vec::new();
         for line in refs
             .split(|&byte| byte == b'\n')
@@ -653,12 +805,12 @@ impl Session {
             &updates,
         )?;
         let head = run_allowing(
-            host_git(&repository.gitdir, None).args(["symbolic-ref", "--quiet", "HEAD"]),
+            host_git(repository, None).args(["symbolic-ref", "--quiet", "HEAD"]),
             &[1],
         )?;
         if head.is_empty() {
             let detached =
-                text(host_git(&repository.gitdir, None).args(["rev-parse", "--verify", "HEAD"]))?;
+                text(host_git(repository, None).args(["rev-parse", "--verify", "HEAD"]))?;
             run(private_git(repository).args(["update-ref", "--no-deref", "HEAD", &detached]))?;
         } else {
             let branch = head.strip_suffix(b"\n").unwrap_or(&head);
@@ -880,14 +1032,14 @@ impl Session {
         self.adopt = false;
     }
 
-    /// Takes the command's commits in, moves the caller's checked-out branches
-    /// on where the mode says, reports what is left, and removes a temporary
-    /// session.
+    /// Takes the command's commits in under `import`, moves the caller's
+    /// checked-out branches on where the mode says, reports what is left, and
+    /// removes a temporary session.
     ///
     /// A temporary session whose commits could not be taken in is kept, and
     /// the failure names it, so nothing the command committed is lost.
-    pub(crate) fn finish(self) -> Result<(), String> {
-        let settled = self.settle();
+    pub(crate) fn finish(self, import: &Import) -> Result<(), String> {
+        let settled = self.settle(import);
         match &settled {
             Err(_) if self.temporary => {
                 eprintln!("agent-tools: the session is kept at {}", self.dir.display());
@@ -897,13 +1049,14 @@ impl Session {
         settled
     }
 
-    fn settle(&self) -> Result<(), String> {
+    fn settle(&self, import: &Import) -> Result<(), String> {
         self.check_held()?;
+        let began = Instant::now();
         if self.mode != Mode::ReadOnly {
             // A submodule's commits first, so a superproject commit naming one
             // finds it in the caller's repository.
             for repository in self.repositories.iter().rev() {
-                self.import(repository)?;
+                self.import(repository, import, began)?;
             }
             if self.mode == Mode::Private && self.adopt {
                 for repository in self.repositories.iter().rev() {
@@ -934,16 +1087,33 @@ impl Session {
     }
 
     /// Fetches the command's branches, tags and `HEAD` from `repository`'s
-    /// private gitdir into the caller's, under the session's namespace.
-    fn import(&self, repository: &Repository) -> Result<(), String> {
+    /// private gitdir into the caller's, under the session's namespace, in what
+    /// is left of `import`'s time since the first of them `began`.
+    fn import(
+        &self,
+        repository: &Repository,
+        import: &Import,
+        began: Instant,
+    ) -> Result<(), String> {
         let namespace = self.namespace();
-        let (taken, said) = self.fetch(
-            repository,
-            &[
-                format!("+refs/heads/*:{namespace}/heads/*"),
-                format!("+refs/tags/*:{namespace}/tags/*"),
-            ],
-        )?;
+        let late = || {
+            format!(
+                "the command's commits in {} were not taken in within {} seconds",
+                described(repository),
+                import.within.as_secs()
+            )
+        };
+        let (taken, said) = self
+            .fetch(
+                repository,
+                &[
+                    format!("+refs/heads/*:{namespace}/heads/*"),
+                    format!("+refs/tags/*:{namespace}/tags/*"),
+                ],
+                import,
+                began,
+            )?
+            .ok_or_else(late)?;
         if !taken.success() {
             return Err(format!(
                 "the command's commits in {} were refused: {said}",
@@ -952,7 +1122,14 @@ impl Session {
         }
         // An unborn or missing `HEAD` has nothing to take, and is said rather
         // than failing the rest.
-        let (head, said) = self.fetch(repository, &[format!("+HEAD:{namespace}/HEAD")])?;
+        let (head, said) = self
+            .fetch(
+                repository,
+                &[format!("+HEAD:{namespace}/HEAD")],
+                import,
+                began,
+            )?
+            .ok_or_else(late)?;
         if !head.success() {
             eprintln!(
                 "agent-tools: the command's HEAD in {} was not taken in: {said}",
@@ -963,8 +1140,9 @@ impl Session {
     }
 
     /// Runs `git fetch` from `repository`'s private gitdir into the caller's
-    /// repository with `refspecs`, serving it from a sandbox, and answers how
-    /// the fetch ended and what it said.
+    /// repository with `refspecs`, serving it from `import`'s sandbox, and
+    /// answers how the fetch ended and what it said, or `None` where it had not
+    /// ended in what was left of `import`'s time since `began`, and was stopped.
     ///
     /// The fetch starts its `upload-pack` as `sh`, copying git's requests into
     /// one named pipe in the session directory and the other's replies back,
@@ -977,7 +1155,10 @@ impl Session {
         &self,
         repository: &Repository,
         refspecs: &[String],
-    ) -> Result<(ExitStatus, String), String> {
+        import: &Import,
+        began: Instant,
+    ) -> Result<Option<(ExitStatus, String)>, String> {
+        let left = || import.within.saturating_sub(began.elapsed());
         let pipes = self.dir.join("pipes");
         make_dir(&pipes)?;
         let requests = pipes.join("requests");
@@ -1006,7 +1187,7 @@ impl Session {
         relay.extend_from_slice(&quoted(replies.as_os_str()));
         relay.push(b' ');
         relay.extend_from_slice(&quoted(requests.as_os_str()));
-        let mut git = host_git(&repository.gitdir, None);
+        let mut git = host_git(repository, None);
         git.args(["-c", "transfer.fsckObjects=true", "fetch", "--quiet"])
             .args([
                 "--no-tags",
@@ -1035,7 +1216,12 @@ impl Session {
             move || fs::OpenOptions::new().write(true).open(path)
         });
         let mut ended = None;
+        let mut late = false;
         while !(reading.is_finished() && writing.is_finished()) {
+            if ended.is_none() && left().is_zero() {
+                late = true;
+                let _ = fetching.kill();
+            }
             if let Some(status) = fetching
                 .try_wait()
                 .map_err(|err| format!("cannot wait for git: {err}"))?
@@ -1057,16 +1243,26 @@ impl Session {
         if ended.is_none()
             && let (Ok(Ok(requests)), Ok(Ok(replies))) = ends
         {
-            serve(repository, requests.into(), replies.into());
+            let ends = (requests.into(), replies.into());
+            let served = pipes.join("served");
+            late = !serve(repository, &import.sandbox, ends, &served, left());
         }
         let status = match ended {
             Some(status) => status,
-            None => fetching
-                .wait()
-                .map_err(|err| format!("cannot wait for git: {err}"))?,
+            // The replies ended with the sandbox, which ends the fetch once it
+            // has checked what it took.
+            None => match wait_within(&mut fetching, left().saturating_add(FETCH_GRACE))? {
+                Some(status) => status,
+                None => {
+                    late = true;
+                    let _ = fetching.kill();
+                    fetching
+                        .wait()
+                        .map_err(|err| format!("cannot wait for git: {err}"))?
+                }
+            },
         };
-        let said = fs::read_to_string(&said_path).unwrap_or_default();
-        Ok((status, said.trim().to_string()))
+        Ok((!late).then(|| (status, said_in(&said_path))))
     }
 
     /// Moves what the caller has checked out in `repository` to what the command
@@ -1080,7 +1276,7 @@ impl Session {
         let namespace = self.namespace();
         let worktree = self.worktree.join(&repository.path);
         let host = |args: &[&str]| -> Command {
-            let mut command = host_git(&repository.gitdir, Some(&worktree));
+            let mut command = host_git(repository, Some(&worktree));
             command.args(args);
             command
         };
@@ -1153,13 +1349,13 @@ impl Session {
     /// Removes the session's refs the caller already has, and names those left.
     fn tidy(&self, repository: &Repository) -> Result<(), String> {
         let namespace = self.namespace();
-        let listed = run(host_git(&repository.gitdir, None).args([
+        let listed = run(host_git(repository, None).args([
             "for-each-ref",
             "--format=%(objectname) %(refname)",
             &namespace,
         ]))?;
         let head = run_allowing(
-            host_git(&repository.gitdir, None).args(["rev-parse", "--verify", "--quiet", "HEAD"]),
+            host_git(repository, None).args(["rev-parse", "--verify", "--quiet", "HEAD"]),
             &[1],
         )?;
         let head = String::from_utf8_lossy(&head).trim().to_string();
@@ -1173,7 +1369,7 @@ impl Session {
                 "HEAD" => Some(head.clone()),
                 _ => {
                     let found = run_allowing(
-                        host_git(&repository.gitdir, None).args([
+                        host_git(repository, None).args([
                             "rev-parse",
                             "--verify",
                             "--quiet",
@@ -1185,7 +1381,7 @@ impl Session {
                 }
             };
             if theirs.as_deref() == Some(object) {
-                run(host_git(&repository.gitdir, None).args(["update-ref", "-d", name, object]))?;
+                run(host_git(repository, None).args(["update-ref", "-d", name, object]))?;
             } else {
                 left.push(within.to_string());
             }
@@ -1219,10 +1415,20 @@ impl Session {
 
 /// The top level's gitdir and main gitdir, where `worktree` is the top of a
 /// git working tree, `None` where it is in no repository, and the reason where
-/// it is in one but not at its top or names a gitdir the example will not trust.
+/// it is in one but not at its top, is a git directory itself, or names a gitdir
+/// the example will not trust.
+///
+/// A `.git` directory that is not one git takes for a gitdir makes no repository
+/// of the tree: git passes it by, and looks above it.
 fn top_level(worktree: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
     let dotgit = worktree.join(".git");
-    match fs::symlink_metadata(&dotgit) {
+    let found = match fs::symlink_metadata(&dotgit) {
+        Ok(meta) if meta.file_type().is_dir() && !is_git_directory(&dotgit) => {
+            Err(io::Error::from(io::ErrorKind::NotFound))
+        }
+        found => found,
+    };
+    match found {
         Ok(meta) if meta.file_type().is_dir() => {
             // A repository's own gitdir has no `commondir`. One that does was
             // written to point git elsewhere.
@@ -1259,10 +1465,17 @@ fn top_level(worktree: &Path) -> Result<Option<(PathBuf, PathBuf)>, String> {
             dotgit.display()
         )),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let enclosing = worktree
-                .ancestors()
-                .skip(1)
-                .find(|ancestor| ancestor.join(".git").exists());
+            if is_git_directory(worktree) {
+                return Err(format!(
+                    "the working tree {} is a git directory itself, which the command would \
+                     write",
+                    worktree.display()
+                ));
+            }
+            let enclosing = worktree.ancestors().skip(1).find(|ancestor| {
+                let dotgit = ancestor.join(".git");
+                dotgit.is_file() || is_git_directory(&dotgit) || is_git_directory(ancestor)
+            });
             match enclosing {
                 Some(top) => Err(format!(
                     "the working tree is inside the repository at {}; give that as --worktree",
@@ -1373,35 +1586,45 @@ fn submodule_change(diff: &[u8]) -> Option<&'static str> {
     None
 }
 
-/// Serves `git upload-pack` over `repository`'s private gitdir from a sandbox,
-/// reading the fetch's requests from `requests` and writing the replies to
-/// `replies`.
+/// Serves `git upload-pack` over `repository`'s private gitdir from `sandbox`,
+/// reading the fetch's requests from the first of `ends` and writing the
+/// replies to the second, until it ends or `within` has passed, and answers
+/// whether it ended by then.
 ///
 /// The private gitdir is bound read-only at its own path, the caller's objects
 /// read-only beneath it where its alternates find them, and the network is
 /// none. What fails is said, and the fetch then fails for want of an answer.
-fn serve(repository: &Repository, requests: OwnedFd, replies: OwnedFd) {
+/// What the sandboxed git says goes to a file at `said`, since it quotes what it
+/// reads, and what it reads is the command's.
+fn serve(
+    repository: &Repository,
+    sandbox: &CageBuilder,
+    (requests, replies): (OwnedFd, OwnedFd),
+    said: &Path,
+    within: Duration,
+) -> bool {
+    let log = match fs::File::create(said) {
+        Ok(log) => log,
+        Err(err) => {
+            eprintln!("agent-tools: cannot make {}: {err}", said.display());
+            return true;
+        }
+    };
     let private = &repository.private;
-    let mut builder = Cage::builder()
-        .host_rootfs()
-        .bind_ro(private, private)
-        .bind_ro(
-            repository.common.join("objects"),
-            private.join("host-objects"),
-        );
+    let mut builder = sandbox.clone().bind_ro(private, private).bind_ro(
+        repository.common.join("objects"),
+        private.join("host-objects"),
+    );
     for alternate in &repository.alternates {
         builder = builder.bind_ro(alternate, alternate);
     }
     let served = builder
-        .present_as(PresentedIdentity::Own)
         .network(Network::None)
-        .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
-        .rlimit(Resource::CoreDump, 0, 0)
-        .stop_with_caller(true)
-        .path_lookup(true)
-        .env("HOME", "/tmp")
+        // What it says is all it writes to a file.
+        .rlimit(Resource::FileSize, 1 << 20, 1 << 20)
         .stdin(Stdio::from_fd(requests))
         .stdout(Stdio::from_fd(replies))
+        .stderr(Stdio::from_fd(log.into()))
         // A submodule's gitdir names its working tree relative to where the
         // gitdir is seen, and here it is seen at its own path, so the
         // `pack-objects` the fetch starts would look for a working tree that is
@@ -1416,20 +1639,109 @@ fn serve(repository: &Repository, requests: OwnedFd, replies: OwnedFd) {
             private.as_os_str(),
         ])
         .build()
-        .and_then(|cage| cage.run());
+        .and_then(|cage| {
+            let mut running = cage.spawn()?;
+            let ended = running.wait_timeout(within)?;
+            if ended.is_none() {
+                running.kill()?;
+                running.wait()?;
+            }
+            Ok(ended)
+        });
     match served {
-        Ok(status) if status.success() => {}
-        Ok(status) => eprintln!("agent-tools: the sandboxed upload-pack ended {status}"),
+        Ok(None) => return false,
+        Ok(Some(status)) if status.success() => {}
+        Ok(Some(status)) => eprintln!(
+            "agent-tools: the sandboxed upload-pack ended {status}: {}",
+            said_in(said)
+        ),
         Err(error) => eprintln!(
             "agent-tools: the sandboxed upload-pack: {}",
             ErrorChain::new(&error)
         ),
     }
+    true
 }
 
-/// What a walk of the tree found: every `.git` entry beneath it, relative to
-/// it, and, where the walk kept them, each directory it read with its stamp
-/// and its subdirectories.
+/// How `child` ended, waited for for as long as `within`, or `None` where it had
+/// not by then.
+fn wait_within(child: &mut Child, within: Duration) -> Result<Option<ExitStatus>, String> {
+    let began = Instant::now();
+    loop {
+        let ended = child
+            .try_wait()
+            .map_err(|err| format!("cannot wait for git: {err}"))?;
+        if ended.is_some() || began.elapsed() >= within {
+            return Ok(ended);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// What git said into the file at `path`, as one line to repeat: its beginning,
+/// each control character escaped. It can quote what the command wrote.
+fn said_in(path: &Path) -> String {
+    let mut said = Vec::new();
+    if let Ok(file) = fs::File::open(path) {
+        let _ = file.take(MAX_SAID).read_to_end(&mut said);
+    }
+    let mut line = String::new();
+    for character in String::from_utf8_lossy(&said).trim().chars() {
+        match character.is_control() {
+            true => line.extend(character.escape_default()),
+            false => line.push(character),
+        }
+    }
+    line
+}
+
+/// Which of the names git tells a git directory by a directory holds.
+///
+/// Git takes a directory for one, whatever its own name, where it holds a `HEAD`
+/// and either a `commondir` or both `objects` and `refs`, each of the last two
+/// anything git may search, a link or an executable file included. The library
+/// asks the same of what an apply would write, where `Protected` protects
+/// `.git`. This asks it of a tree the command writes directly, which no change
+/// set is read from.
+#[derive(Default)]
+struct Told {
+    head: bool,
+    commondir: bool,
+    objects: bool,
+    refs: bool,
+}
+
+impl Told {
+    /// Takes in the entry `name` of the directory, of type `kind`.
+    fn entry(&mut self, name: &OsStr, kind: fs::FileType) {
+        let is = |wanted: &str| name.eq_ignore_ascii_case(wanted);
+        self.head |= is("HEAD") && !kind.is_dir();
+        self.commondir |= is("commondir") && !kind.is_dir();
+        self.objects |= is("objects");
+        self.refs |= is("refs");
+    }
+
+    /// Whether git takes the directory for a git directory.
+    fn is_git_directory(&self) -> bool {
+        self.head && (self.commondir || (self.objects && self.refs))
+    }
+}
+
+/// Whether git takes the directory at `path` for a git directory; see [`Told`].
+fn is_git_directory(path: &Path) -> bool {
+    let mut told = Told::default();
+    for entry in fs::read_dir(path).into_iter().flatten().flatten() {
+        if let Ok(kind) = entry.file_type() {
+            told.entry(&entry.file_name(), kind);
+        }
+    }
+    told.is_git_directory()
+}
+
+/// What a walk of the tree found: every `.git` entry beneath it, and every
+/// directory git takes for a git directory under another name, relative to it,
+/// and, where the walk kept them, each directory it read with its stamp and its
+/// subdirectories.
 #[derive(Default)]
 struct Walked {
     entries: BTreeSet<PathBuf>,
@@ -1446,12 +1758,14 @@ struct Walked {
 /// time at all: setting a time is itself a change.
 type Stamp = (u64, u64, i64, i64);
 
-/// Walks `root` for its `.git` entries, without descending into one or
-/// following a symbolic link, keeping what it read where `keep` says.
+/// Walks `root` for its `.git` entries and its other git directories, without
+/// descending into a `.git` or following a symbolic link, keeping what it read
+/// where `keep` says.
 ///
 /// Given `before`, a walk that kept what it read, a directory whose stamp is
 /// the one `before` read is not listed again: it holds the entries it held,
-/// so no `.git` entry of its own is new, and its subdirectories are the ones
+/// so no `.git` entry of its own is new, nor is it a git directory that it was
+/// not, and its subdirectories are the ones
 /// `before` found, each walked in turn. A tree whose bulk does not change
 /// while the command runs, a `node_modules` or a `target`, is then stated
 /// rather than listed. A directory changed within a second of `before`'s start
@@ -1482,13 +1796,21 @@ fn walk(root: &Path, before: Option<&Walked>, keep: bool) -> Walked {
             continue;
         };
         let mut subdirectories = Vec::new();
+        let mut told = Told::default();
         for entry in entries.flatten() {
             let path = relative.join(entry.file_name());
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            told.entry(&entry.file_name(), kind);
             if entry.file_name() == ".git" {
                 walked.entries.insert(path);
-            } else if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            } else if kind.is_dir() {
                 subdirectories.push(path);
             }
+        }
+        if told.is_git_directory() {
+            walked.entries.insert(relative.clone());
         }
         pending.extend(subdirectories.iter().cloned());
         if keep {
@@ -1533,24 +1855,91 @@ fn git() -> Command {
 /// the server cut short is one git refuses by reading it.
 const RELAY: &str = r#"exec 3<&0; cat <&3 >"$1" & cat "$0"; kill $! 2>/dev/null; exit 0"#;
 
-/// Git on the host over the caller's repository at `gitdir`, and `worktree`
-/// where one is given, named explicitly so no `.git` file in the tree is read,
-/// and with the settings that run a program turned off: the caller's own git
-/// runs those, and these commands need neither.
-fn host_git(gitdir: &Path, worktree: Option<&Path>) -> Command {
+/// Git on the host over the caller's `repository`, and `worktree` where one is
+/// given, named explicitly so no `.git` file in the tree is read, and with none
+/// of the configuration the repository, the caller or the host gives git, but
+/// for [`HOST_SETTINGS`].
+///
+/// Git reads a repository's configuration from its main gitdir, and
+/// `GIT_COMMON_DIR` names that: here a directory of the session's, whose
+/// configuration [`make_plain`] wrote. The gitdir is still the caller's, with
+/// its `HEAD` and index, and git finds the refs' directory through the gitdir
+/// itself. The objects are named through the environment. The caller's own git
+/// runs what the configuration names, and these commands need none of it.
+fn host_git(repository: &Repository, worktree: Option<&Path>) -> Command {
     let mut command = git();
-    command.arg("--git-dir").arg(gitdir);
+    command.arg("--git-dir").arg(&repository.gitdir);
     if let Some(worktree) = worktree {
         command.arg("--work-tree").arg(worktree);
     }
-    command.args([
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.hooksPath=/dev/null",
-    ]);
-    command.env("GIT_OPTIONAL_LOCKS", "0");
     command
+        .env("GIT_COMMON_DIR", &repository.plain)
+        .env("GIT_OBJECT_DIRECTORY", repository.common.join("objects"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        // A git before 2.32 takes no name for the caller's configuration, and
+        // looks for it in these.
+        .env("HOME", &repository.plain)
+        .env("XDG_CONFIG_HOME", &repository.plain)
+        .env("GIT_OPTIONAL_LOCKS", "0");
+    command
+}
+
+/// Makes the directory the host's git takes for `repository`'s main gitdir
+/// ([`host_git`]): a configuration holding [`HOST_FIXED`] and what the
+/// repository gives [`HOST_SETTINGS`], and links to what else git looks for
+/// there.
+///
+/// Written again at each run, from the repository as it stands. No sandbox
+/// writes it: the session directory is bound nowhere whole.
+fn make_plain(repository: &Repository) -> Result<(), String> {
+    let plain = &repository.plain;
+    make_dir(plain)?;
+    for name in ["refs", "packed-refs", "shallow"] {
+        match std::os::unix::fs::symlink(repository.common.join(name), plain.join(name)) {
+            Err(err) if err.kind() != io::ErrorKind::AlreadyExists => {
+                return Err(format!("cannot link {name} in {}: {err}", plain.display()));
+            }
+            _ => {}
+        }
+    }
+    // In the order git reads them, so the last of a setting given twice stands
+    // here as it does there.
+    let mut command = host_config(&repository.gitdir);
+    command.args(["-z", "--get-regexp"]).arg(format!(
+        "^({})$",
+        HOST_SETTINGS.join("|").replace('.', r"\.")
+    ));
+    let listed = run_allowing(&mut command, &[1])?;
+    let own = listed.split(|&byte| byte == 0).filter_map(|record| {
+        let newline = record.iter().position(|&byte| byte == b'\n')?;
+        Some((&record[..newline], &record[newline + 1..]))
+    });
+    let fixed = HOST_FIXED
+        .iter()
+        .map(|(key, value)| (key.as_bytes(), value.as_bytes()));
+    let mut config = Vec::new();
+    for (key, value) in fixed.chain(own) {
+        let dot = key
+            .iter()
+            .position(|&byte| byte == b'.')
+            .expect("each setting listed has a section");
+        config.push(b'[');
+        config.extend_from_slice(&key[..dot]);
+        config.extend_from_slice(b"]\n\t");
+        config.extend_from_slice(&key[dot + 1..]);
+        config.extend_from_slice(b" = \"");
+        for &byte in value {
+            match byte {
+                b'\n' => config.extend_from_slice(b"\\n"),
+                b'"' | b'\\' => config.extend_from_slice(&[b'\\', byte]),
+                byte => config.push(byte),
+            }
+        }
+        config.extend_from_slice(b"\"\n");
+    }
+    let path = plain.join("config");
+    fs::write(&path, config).map_err(|err| format!("cannot write {}: {err}", path.display()))
 }
 
 /// Git on the host over `repository`'s private gitdir, while it is still this
@@ -1558,18 +1947,30 @@ fn host_git(gitdir: &Path, worktree: Option<&Path>) -> Command {
 ///
 /// The gitdir borrows the caller's objects through `host-objects`, which is
 /// bound there only in a sandbox, so on the host they are named through the
-/// environment instead.
+/// environment instead. Its configuration holds only what this module wrote, the
+/// caller's `core.hooksPath` among it, for the sandbox: the hooks it names are
+/// not run here.
 fn private_git(repository: &Repository) -> Command {
     let mut command = git();
-    command.arg("--git-dir").arg(&repository.private).env(
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        repository.common.join("objects"),
-    );
+    command
+        .arg("--git-dir")
+        .arg(&repository.private)
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "core.fsmonitor=false",
+        ])
+        .env(
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            repository.common.join("objects"),
+        );
     command
 }
 
 /// `git config` over the caller's repository at `gitdir`, reading what the
-/// caller set rather than [`host_git`]'s overrides.
+/// caller set rather than what [`host_git`] is given. Reading a setting runs
+/// nothing it names.
 fn host_config(gitdir: &Path) -> Command {
     let mut command = git();
     command.arg("--git-dir").arg(gitdir).arg("config");
@@ -1814,16 +2215,201 @@ mod tests {
         assert!(status.success(), "the relay ended {status}");
     }
 
+    /// The configuration the host's git is given holds the repository's settings
+    /// that are listed, each as the repository has it, and no other.
+    #[test]
+    fn the_host_s_git_is_given_the_settings_listed_and_no_other() {
+        let tree = crate::fixture::repository("plain-settings");
+        let name = "a \"quoted\" \\ name # with\na line";
+        for (key, value) in [
+            ("user.name", "first"),
+            ("core.sharedRepository", "group"),
+            ("core.sshCommand", "run"),
+            ("alias.fetch", "!run"),
+        ] {
+            crate::fixture::host_git_in(&tree, &["config", key, value]);
+        }
+        crate::fixture::host_git_in(&tree, &["config", "--replace-all", "user.name", name]);
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("agent-tools-plain-session");
+        let session =
+            Session::open(&tree, Mode::ReadOnly, Some(&dir), false).expect("the session opens");
+        let repository = &session.repositories[0];
+        let given = |key: &str| {
+            run_allowing(host_git(repository, None).args(["config", "-z", key]), &[1]).unwrap()
+        };
+        assert_eq!(given("user.name"), [name.as_bytes(), b"\0"].concat());
+        assert_eq!(given("core.sharedRepository"), b"group\0");
+        assert_eq!(given("core.hooksPath"), b"/dev/null\0");
+        for key in ["core.sshCommand", "alias.fetch"] {
+            assert_eq!(given(key), b"", "{key}");
+        }
+        assert_eq!(
+            text(host_git(repository, None).args(["rev-parse", "HEAD"])).unwrap(),
+            crate::fixture::host_git_in(&tree, &["rev-parse", "HEAD"])
+        );
+    }
+
+    /// A session over a fresh repository of the test's, and the import that
+    /// takes its commits in, under the posture of a command run with `flags`.
+    fn importing(name: &str, flags: &[&str], within: Duration) -> (Session, Import) {
+        let tree = crate::fixture::repository(name);
+        let dir =
+            ferroday_cage_testkit::scratch::scratch_dir(&format!("agent-tools-{name}-session"));
+        let session =
+            Session::open(&tree, Mode::Private, Some(&dir), false).expect("the session opens");
+        let mut line = flags.to_vec();
+        line.push("true");
+        let config = crate::fixture::parse_run(&line);
+        let sandbox = crate::posture::import_posture(&config.posture(), &tree, None);
+        (session, Import { sandbox, within })
+    }
+
+    /// A gitdir git never finishes reading, as one with a named pipe in place of
+    /// a file is, is not waited for past the import's time.
+    #[test]
+    fn an_import_that_never_ends_is_stopped() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        let (session, import) = importing("import-hangs", &[], Duration::from_secs(2));
+        let head = session.repositories[0].private.join("HEAD");
+        fs::remove_file(&head).unwrap();
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &head,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .expect("a pipe of the test's");
+        let began = Instant::now();
+        let refused = session.finish(&import).unwrap_err();
+        assert!(
+            refused.contains("not taken in within 2 seconds"),
+            "{refused}"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    /// The git that serves the command's gitdir reads nothing the command was
+    /// kept from: a link the command left to a hidden file reads as empty, on
+    /// either root, where the same link to a file in view has git quote it.
+    #[test]
+    fn the_import_sees_no_more_than_the_command_did() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        for (flags, quoted) in [
+            (&[][..], true),
+            (&["--hide", "/etc/passwd"][..], false),
+            (&["--empty-root", "--hide", "/etc/passwd"][..], false),
+        ] {
+            let (session, import) = importing("import-hides", flags, Duration::from_secs(60));
+            std::os::unix::fs::symlink(
+                "/etc/passwd",
+                session.repositories[0].private.join("packed-refs"),
+            )
+            .unwrap();
+            let served = session.dir.join("pipes/served");
+            let outcome = session.finish(&import);
+            assert_eq!(outcome.is_err(), quoted, "{flags:?}: {outcome:?}");
+            assert_eq!(said_in(&served).contains("root:"), quoted, "{flags:?}");
+        }
+    }
+
+    /// What git says is repeated on one line, its controls spelled out and its
+    /// length bounded: it quotes what the command wrote.
+    #[test]
+    fn what_git_says_is_repeated_as_one_printable_line() {
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("agent-tools-said");
+        let said = dir.join("said");
+        fs::write(&said, "fatal: \x1b]0;title\x07\nagent-tools: forged\n").unwrap();
+        assert_eq!(
+            said_in(&said),
+            "fatal: \\u{1b}]0;title\\u{7}\\nagent-tools: forged"
+        );
+        fs::write(&said, vec![b'x'; 1 << 20]).unwrap();
+        assert_eq!(said_in(&said).len() as u64, MAX_SAID);
+        assert_eq!(said_in(&dir.join("missing")), "");
+    }
+
+    /// The walk takes for a git directory what the library's apply takes for
+    /// one, so a tree the command writes directly and one it writes through an
+    /// overlay are judged alike.
+    #[test]
+    fn the_walk_and_an_apply_take_the_same_directories_for_git_s() {
+        use ferroday_cage::Overlay;
+        use ferroday_cage::provision::{ApplyRefusalReason, ChangeSet, Protected};
+
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("agent-tools-git-shapes");
+        let (lower, upper) = (dir.join("lower"), dir.join("upper"));
+        fs::create_dir(&lower).unwrap();
+        for (shape, files, directories) in [
+            ("bare", &["HEAD"][..], &["objects", "refs"][..]),
+            ("linked", &["HEAD", "commondir"], &[]),
+            ("files", &["HEAD", "objects", "refs"], &[]),
+            ("folded", &["head"], &["Objects", "REFS"]),
+            ("headless", &["config"], &["objects", "refs"]),
+            ("head-directory", &[], &["HEAD", "objects", "refs"]),
+            ("short", &["HEAD"], &["objects"]),
+        ] {
+            let top = upper.join("nested").join(shape);
+            fs::create_dir_all(&top).unwrap();
+            for file in files {
+                fs::write(top.join(file), "").unwrap();
+            }
+            for directory in directories {
+                fs::create_dir(top.join(directory)).unwrap();
+            }
+        }
+        let found = walk(&upper, None, false).entries;
+        let refusals = ChangeSet::read(&Overlay::new().lower(&lower).upper(&upper))
+            .unwrap()
+            .apply(&lower)
+            .check()
+            .unwrap();
+        let refused: BTreeSet<PathBuf> = refusals
+            .iter()
+            .filter_map(|refusal| match refusal.reason() {
+                ApplyRefusalReason::Protected(Protected::Path(path)) => Some(path.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, refused);
+        assert_eq!(
+            found,
+            ["bare", "files", "folded", "linked"]
+                .map(|shape| Path::new("nested").join(shape))
+                .into()
+        );
+    }
+
     #[test]
     fn a_repository_made_below_unchanged_directories_is_found_however_its_time_is_set() {
         let root = ferroday_cage_testkit::scratch::scratch_dir("agent-tools-walk");
         fs::create_dir_all(root.join("app/.git")).unwrap();
         fs::create_dir_all(root.join("vendor/deep/er")).unwrap();
         fs::create_dir_all(root.join("other")).unwrap();
+        for part in [
+            "mirror.git/objects",
+            "mirror.git/refs",
+            "half/objects",
+            "half/refs",
+        ] {
+            fs::create_dir_all(root.join(part)).unwrap();
+        }
+        fs::write(root.join("mirror.git/HEAD"), "").unwrap();
         // Past the tick the walk trusts a change time from.
         std::thread::sleep(Duration::from_millis(1100));
         let before = walk(&root, None, true);
-        assert_eq!(before.entries, BTreeSet::from([PathBuf::from("app/.git")]));
+        assert_eq!(
+            before.entries,
+            BTreeSet::from(["app/.git", "mirror.git"].map(PathBuf::from))
+        );
 
         // A repository three unchanged directories down, and one whose
         // directory's modification time is set back to hide it.
@@ -1835,6 +2421,10 @@ mod tests {
             .set_modified(other.modified().unwrap())
             .unwrap();
 
+        // The entry that makes a directory of the tree's one git takes for a
+        // git directory, under an ordinary name.
+        fs::write(root.join("half/HEAD"), "").unwrap();
+
         let after = walk(&root, Some(&before), false);
         assert_eq!(
             after
@@ -1842,10 +2432,7 @@ mod tests {
                 .difference(&before.entries)
                 .cloned()
                 .collect::<Vec<_>>(),
-            [
-                PathBuf::from("other/.git"),
-                PathBuf::from("vendor/deep/er/.git")
-            ],
+            ["half", "other/.git", "vendor/deep/er/.git"].map(PathBuf::from),
         );
     }
 }

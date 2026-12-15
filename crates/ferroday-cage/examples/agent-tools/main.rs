@@ -81,13 +81,17 @@ mod service;
 
 use crate::changes::settle_overlay;
 use crate::cli::{Config, Invocation, USAGE, parse};
-use crate::posture::{delegated_cgroup, posture, registries};
+use crate::posture::{delegated_cgroup, import_posture, posture, registries};
 use crate::service::serve_until_exit;
 use common::{failure, usage_error};
 
 /// The grace a command that outlived its timeout has between the request to
 /// stop and the kill.
 const KILL_AFTER: Duration = Duration::from_secs(5);
+
+/// How long taking the command's commits in may go on, whatever `--timeout`
+/// says of the command.
+const IMPORT_WITHIN: Duration = Duration::from_secs(60);
 
 /// What the example exits with when the command outlived its timeout, as
 /// `timeout(1)` and `fcage --timeout` do.
@@ -123,15 +127,6 @@ enum Launch {
     NotRun(Failure),
     /// The command started, and serving it or waiting for it failed.
     Ran(Failure),
-}
-
-impl Launch {
-    /// The failure, whichever side of the start it was met on.
-    fn failure(self) -> Failure {
-        match self {
-            Launch::NotRun(failure) | Launch::Ran(failure) => failure,
-        }
-    }
 }
 
 impl From<Failure> for Launch {
@@ -219,54 +214,57 @@ fn run(mut config: Config) -> Result<ExitCode, Failure> {
     )
     .map_err(Failure::Own)?;
     if config.print_protected {
-        if let Some(session) = session {
-            for path in session.protected() {
-                println!("{}", path.display());
-            }
-            session.discard();
+        for path in session.protected() {
+            println!("{}", path.display());
         }
+        session.discard();
         return Ok(ExitCode::SUCCESS);
     }
     // What the session holds read-only, which an apply refuses to change too,
     // as paths in the tree.
-    let held: Vec<PathBuf> = session.as_ref().map_or_else(Vec::new, |session| {
-        session
-            .protected()
-            .iter()
-            .filter_map(|path| path.strip_prefix(&worktree).ok().map(Path::to_path_buf))
-            .collect()
-    });
-    if config.overlay.is_some()
-        && let Some(session) = &mut session
-    {
+    let held: Vec<PathBuf> = session
+        .protected()
+        .iter()
+        .filter_map(|path| path.strip_prefix(&worktree).ok().map(Path::to_path_buf))
+        .collect();
+    if config.overlay.is_some() {
         session.keep_branches();
     }
     let code = if config.command.is_empty() {
-        if let Some(session) = session {
-            session.discard();
-        }
+        session.discard();
         ExitCode::SUCCESS
     } else {
+        if session.holds_the_name() {
+            eprintln!(
+                "agent-tools: {} is no git repository, and the command can make none at its \
+                 top; run `git init` there first to give it one",
+                worktree.display()
+            );
+        }
+        let cgroup = limiting_cgroup();
         // Once the command has run, what it committed is taken in, whatever
         // its outcome, and whatever failed while it was served; a launch that
         // never reached the command leaves nothing to take.
-        let launched = launch(&config, &worktree, session.as_ref());
-        match (session, launched) {
-            (Some(session), Ok(code)) => {
-                session.finish().map_err(Failure::Own)?;
+        let launched = launch(&config, &worktree, &session, cgroup.as_deref());
+        let import = git::Import {
+            sandbox: import_posture(&config.posture(), &worktree, cgroup.as_deref()),
+            within: IMPORT_WITHIN,
+        };
+        match launched {
+            Ok(code) => {
+                session.finish(&import).map_err(Failure::Own)?;
                 code
             }
-            (Some(session), Err(Launch::Ran(failure))) => {
-                if let Err(message) = session.finish() {
+            Err(Launch::Ran(failure)) => {
+                if let Err(message) = session.finish(&import) {
                     eprintln!("agent-tools: {message}");
                 }
                 return Err(failure);
             }
-            (Some(session), Err(Launch::NotRun(failure))) => {
+            Err(Launch::NotRun(failure)) => {
                 session.discard();
                 return Err(failure);
             }
-            (None, launched) => launched.map_err(Launch::failure)?,
         }
     };
     match &config.overlay {
@@ -275,17 +273,10 @@ fn run(mut config: Config) -> Result<ExitCode, Failure> {
     }
 }
 
-/// Launches the command in its sandbox over `worktree`, with the mounts the
-/// git `session` needs where the tree is a repository's, serves its one way out
-/// until it exits, and reports its outcome and what it used.
-///
-/// A failure says whether the command had started ([`Launch`]).
-fn launch(
-    config: &Config,
-    worktree: &Path,
-    session: Option<&git::Session>,
-) -> Result<ExitCode, Launch> {
-    let cgroup = match delegated_cgroup() {
+/// The cgroup the sandboxes' own are made beneath, or `None` where this process
+/// has none to give, saying which.
+fn limiting_cgroup() -> Option<PathBuf> {
+    match delegated_cgroup() {
         Ok(parent) => {
             eprintln!(
                 "agent-tools: limits on the whole tree, in a cgroup beneath {}",
@@ -297,7 +288,21 @@ fn launch(
             eprintln!("agent-tools: limits on each process alone: {reason}");
             None
         }
-    };
+    }
+}
+
+/// Launches the command in its sandbox over `worktree`, with the mounts the
+/// git `session` needs and its cgroup beneath `cgroup` where one is given,
+/// serves its one way out until it exits, and reports its outcome and what it
+/// used.
+///
+/// A failure says whether the command had started ([`Launch`]).
+fn launch(
+    config: &Config,
+    worktree: &Path,
+    session: &git::Session,
+    cgroup: Option<&Path>,
+) -> Result<ExitCode, Launch> {
     // Asked for on a kernel that cannot enforce it, the unix-socket restriction
     // is refused at build, so the example asks for it only where it holds.
     let resolve_unix = host::landlock_enforces_fs(FsAccess::RESOLVE_UNIX);
@@ -317,8 +322,8 @@ fn launch(
     let cage = posture(
         &config.posture(),
         worktree,
-        session,
-        cgroup.as_deref(),
+        Some(session),
+        cgroup,
         resolve_unix,
         stack.as_ref(),
     )
@@ -705,13 +710,25 @@ mod tests {
             return;
         }
         let tree = identified("git-hostile");
+        // Kept, since its commits are refused, so it is given a place of the
+        // test's own.
+        let session =
+            ferroday_cage_testkit::scratch::scratch_dir("agent-tools-git-hostile-session");
+        // A repository's own word that nothing is to be checked counts for
+        // nothing here.
+        host_git_in(&tree, &["config", "fetch.fsckObjects", "false"]);
         let script = "set -e
              blob=$(echo x | git hash-object -w --stdin)
              subtree=$(printf '100644 blob %s\\tconfig\\n' \"$blob\" | git mktree)
              top=$(printf '040000 tree %s\\t.git\\n' \"$subtree\" | git mktree)
              commit=$(echo hostile | git commit-tree \"$top\" -p HEAD)
              git update-ref refs/heads/main \"$commit\"";
-        let refused = run_script(&tree, "private", &[], script);
+        let refused = run_script(
+            &tree,
+            "private",
+            &["--session", session.to_str().unwrap()],
+            script,
+        );
         let message = refused.expect_err("the commits are refused");
         assert!(message.contains("refused"), "{message}");
         assert_eq!(host_git_in(&tree, &["log", "-1", "--format=%s"]), "one");
@@ -786,6 +803,170 @@ mod tests {
             taken.lines().any(|line| line.ends_with("/heads/main two")),
             "{taken}"
         );
+    }
+
+    /// In a tree that is no repository's, the command makes no `.git` at the
+    /// top for a later run to take for the caller's, and writes no repository
+    /// the tree already holds; nothing is left at the name after.
+    #[test]
+    fn a_plain_tree_is_given_no_repository_by_the_command() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        let tree = std::fs::canonicalize(ferroday_cage_testkit::scratch::scratch_dir(
+            "agent-tools-git-plain",
+        ))
+        .unwrap();
+        std::fs::create_dir(tree.join("clone")).unwrap();
+        host_git_in(&tree.join("clone"), &["init", "--quiet"]);
+        let script = "if git init --quiet . 2>/dev/null; then exit 3; fi
+             if mkdir .git/refs 2>/dev/null; then exit 4; fi
+             if mv .git moved 2>/dev/null; then exit 5; fi
+             if echo '[core]' >> clone/.git/config 2>/dev/null; then exit 6; fi
+             git -C clone status --short >/dev/null || exit 7
+             echo free > free";
+        for mode in ["private", "read-only"] {
+            let code = run_script(&tree, mode, &[], script).expect("the run settles");
+            assert_eq!(code, ExitCode::SUCCESS, "{mode}");
+            assert!(!tree.join(".git").exists(), "{mode}");
+            assert!(tree.join("free").exists(), "{mode}");
+        }
+        let refused = run_script(&tree, "isolated", &[], "true").unwrap_err();
+        assert!(refused.contains("no git repository"), "{refused}");
+
+        // An empty one a killed run left is held and taken away as its own is;
+        // one that holds anything is the caller's, and stays.
+        std::fs::create_dir(tree.join(".git")).unwrap();
+        let code = run_script(&tree, "private", &[], script).expect("the run settles");
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(!tree.join(".git").exists());
+        std::fs::create_dir_all(tree.join(".git/kept")).unwrap();
+        let code = run_script(&tree, "private", &[], "true").expect("the run settles");
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(tree.join(".git/kept").exists());
+    }
+
+    /// A working tree that is a git directory, or lies in one, is refused: the
+    /// command would write what the caller's git reads.
+    #[test]
+    fn a_git_directory_is_no_working_tree() {
+        let tree = identified("git-directory");
+        for inside in [".git", ".git/hooks"] {
+            let refused = run_script(&tree.join(inside), "private", &[], "true").unwrap_err();
+            assert!(
+                refused.contains("is a git directory itself")
+                    || refused.contains("is inside the repository"),
+                "{inside}: {refused}"
+            );
+        }
+    }
+
+    /// Nothing the repository's own configuration, hooks or alternates name is
+    /// run by the git the example runs on the host over it, in either mode that
+    /// runs it: whoever wrote the configuration, the example gives git none of
+    /// it but what it lists.
+    #[test]
+    fn nothing_the_repository_names_runs_on_the_host() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        for mode in ["private", "isolated", "read-only"] {
+            // In the system temporary directory rather than beside the other
+            // tests' trees: an editor open on the workspace runs git over every
+            // repository that appears in it, and would run what is planted here.
+            let scratch = ferroday_cage_testkit::scratch::Scratch::new("agent-tools-planted");
+            let scratch_path = std::fs::canonicalize(&*scratch).unwrap();
+            let made = |name: &str| {
+                let dir = scratch_path.join(name);
+                std::fs::create_dir(&dir).unwrap();
+                dir
+            };
+            let (tree, other, outside) = (made("tree"), made("other"), made("outside"));
+            for repository in [&tree, &other] {
+                crate::fixture::one_commit(repository);
+                host_git_in(repository, &["config", "user.name", "tester"]);
+                host_git_in(
+                    repository,
+                    &["config", "user.email", "tester@example.invalid"],
+                );
+            }
+            std::fs::write(
+                tree.join(".gitattributes"),
+                "* filter=planted diff=planted merge=planted\n",
+            )
+            .unwrap();
+            // A program that says it ran, whatever it is called as, and lets
+            // git go on.
+            let program = outside.join("program");
+            std::fs::write(
+                &program,
+                format!(
+                    "#!/bin/sh\necho \"$0 $*: $(tr '\\0' ' ' < /proc/$PPID/cmdline)\" \
+                     >> '{}' 2>/dev/null\nexit 0\n",
+                    outside.join("ran").display()
+                ),
+            )
+            .unwrap();
+            std::fs::set_permissions(
+                &program,
+                std::os::unix::fs::PermissionsExt::from_mode(0o755),
+            )
+            .unwrap();
+            let hooks = outside.join("hooks");
+            std::fs::create_dir(&hooks).unwrap();
+            for hook in [
+                "reference-transaction",
+                "post-index-change",
+                "post-checkout",
+                "post-merge",
+                "pre-auto-gc",
+                "update",
+            ] {
+                std::os::unix::fs::symlink(&program, hooks.join(hook)).unwrap();
+                std::os::unix::fs::symlink(&program, tree.join(".git/hooks").join(hook)).unwrap();
+            }
+            std::fs::write(
+                tree.join(".git/objects/info/alternates"),
+                format!("{}\n", other.join(".git/objects").display()),
+            )
+            .unwrap();
+            let run = program.display();
+            let mut config = format!(
+                "[core]\n\tfsmonitor = {run}\n\thooksPath = {}\n\talternateRefsCommand = {run}\n\
+                 \tsshCommand = {run}\n\tpager = {run}\n\teditor = {run}\n\taskPass = {run}\n\
+                 \tgitProxy = {run}\n[pager]\n\tfetch = {run}\n\tconfig = {run}\n\
+                 [gpg]\n\tprogram = {run}\n[credential]\n\thelper = {run}\n\
+                 [diff]\n\texternal = {run}\n[gc]\n\tauto = 1\n\trecentObjectsHook = {run}\n\
+                 [maintenance]\n\tauto = true\n[uploadpack]\n\tpackObjectsHook = {run}\n\
+                 [protocol \"ext\"]\n\tallow = always\n\
+                 [url \"ext::{run} \"]\n\tinsteadOf = /\n\
+                 [filter \"planted\"]\n\tclean = {run}\n\tsmudge = {run}\n\trequired = true\n\
+                 [diff \"planted\"]\n\tcommand = {run}\n\ttextconv = {run}\n\
+                 [merge \"planted\"]\n\tdriver = {run}\n\
+                 [hook \"planted\"]\n\tcommand = {run}\n\tevent = reference-transaction\n\
+                 \tevent = post-index-change\n",
+                hooks.display()
+            );
+            for git in ["fetch", "ls-files", "update-ref", "read-tree", "rev-parse"] {
+                config.push_str(&format!("[alias]\n\t{git} = !{run}\n"));
+            }
+            let mut own = std::fs::read_to_string(tree.join(".git/config")).unwrap();
+            own.push_str(&config);
+            std::fs::write(tree.join(".git/config"), own).unwrap();
+
+            let head = || std::fs::read_to_string(tree.join(".git/refs/heads/main")).unwrap();
+            let before = head();
+            let script = match mode {
+                "read-only" => "true",
+                _ => "echo two >> README && git commit -q -a -m two",
+            };
+            let code = run_script(&tree, mode, &[], script).expect("the run settles");
+            assert_eq!(code, ExitCode::SUCCESS, "{mode}");
+            assert_eq!(head() != before, mode == "private", "{mode}");
+            // What the sandbox runs of it cannot reach the mark.
+            let ran = std::fs::read_to_string(outside.join("ran")).unwrap_or_default();
+            assert_eq!(ran, "", "{mode}");
+        }
     }
 
     #[test]
@@ -866,13 +1047,27 @@ mod tests {
         host_git_in(&vendored, &["init", "--quiet"]);
         std::fs::write(tree.join("shared.gitconfig"), "").unwrap();
         host_git_in(&tree, &["config", "include.path", "../shared.gitconfig"]);
+        // A bare repository under an ordinary name, and a hook that is a link
+        // to a script of the tree's.
+        std::fs::create_dir(tree.join("mirror")).unwrap();
+        host_git_in(&tree.join("mirror"), &["init", "--quiet", "--bare"]);
+        std::fs::create_dir(tree.join("scripts")).unwrap();
+        std::fs::write(tree.join("scripts/check"), "#!/bin/sh\n").unwrap();
+        std::os::unix::fs::symlink("../../scripts/check", tree.join(".git/hooks/pre-commit"))
+            .unwrap();
 
-        let session = git::Session::open(&tree, git::Mode::Private, None, false)
-            .expect("the session opens")
-            .expect("the tree is a repository's");
+        let session =
+            git::Session::open(&tree, git::Mode::Private, None, false).expect("the session opens");
         let listed = session.protected();
         session.discard();
-        for path in [".git", "sub", "vendor/tool/.git", "shared.gitconfig"] {
+        for path in [
+            ".git",
+            "sub",
+            "vendor/tool/.git",
+            "shared.gitconfig",
+            "mirror",
+            "scripts/check",
+        ] {
             assert!(
                 listed.contains(&tree.join(path)),
                 "{path} is not listed: {listed:?}"
@@ -882,6 +1077,8 @@ mod tests {
         let script = "if mkdir sub/.git 2>/dev/null; then exit 3; fi
              if echo '[core]' >> vendor/tool/.git/config 2>/dev/null; then exit 4; fi
              if echo '[core]' >> shared.gitconfig 2>/dev/null; then exit 5; fi
+             if echo '[core]' >> mirror/config 2>/dev/null; then exit 6; fi
+             if echo run >> scripts/check 2>/dev/null; then exit 7; fi
              echo free > free";
         let code = run_script(&tree, "private", &[], script).expect("the run settles");
         assert_eq!(code, ExitCode::SUCCESS);
@@ -914,11 +1111,17 @@ mod fixture {
     pub(crate) fn repository(name: &str) -> PathBuf {
         let dir = ferroday_cage_testkit::scratch::scratch_dir(&format!("agent-tools-{name}"));
         let dir = std::fs::canonicalize(dir).expect("the scratch directory resolves");
-        host_git_in(&dir, &["init", "--quiet", "--initial-branch=main"]);
-        std::fs::write(dir.join("README"), "one\n").unwrap();
-        host_git_in(&dir, &["add", "README"]);
-        host_git_in(&dir, &["commit", "--quiet", "--message", "one"]);
+        one_commit(&dir);
         dir
+    }
+
+    /// Makes the empty directory `dir` a git repository with one commit on
+    /// `main`.
+    pub(crate) fn one_commit(dir: &Path) {
+        host_git_in(dir, &["init", "--quiet", "--initial-branch=main"]);
+        std::fs::write(dir.join("README"), "one\n").unwrap();
+        host_git_in(dir, &["add", "README"]);
+        host_git_in(dir, &["commit", "--quiet", "--message", "one"]);
     }
 
     /// Runs git in `dir` as the caller does, with an identity of its own and

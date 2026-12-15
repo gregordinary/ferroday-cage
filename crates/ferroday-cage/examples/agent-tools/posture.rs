@@ -92,14 +92,7 @@ pub(crate) fn posture(
     resolve_unix: bool,
     stack: Option<&NetStack>,
 ) -> CageBuilder {
-    let mut builder = if wanted.empty_root {
-        host_userland()
-    } else {
-        Cage::builder().host_rootfs()
-    };
-    for path in wanted.expose {
-        builder = builder.bind_ro(path, path);
-    }
+    let mut builder = root(wanted);
     // The caller's tree, or an isolated session's checkout of it, at the
     // working tree's path.
     let tree = session.map_or(worktree, git::Session::tree);
@@ -112,15 +105,12 @@ pub(crate) fn posture(
         builder = session.mount(builder);
     }
     // In order: each hide and read-only path lands on the working tree's bind.
-    for path in defaults(worktree, HIDDEN).chain(within(worktree, wanted.hide)) {
-        builder = builder.hide(path);
-    }
+    builder = hidden(builder, wanted, worktree);
     for path in within(worktree, wanted.read_only) {
         builder = builder.read_only(path);
     }
 
-    builder = builder
-        .present_as(PresentedIdentity::Own)
+    builder = limited(builder, cgroup)
         .network(Network::Isolated)
         .seccomp(SeccompPolicy::Rules(
             wanted
@@ -132,6 +122,60 @@ pub(crate) fn posture(
         ))
         .seccomp_reports(true)
         .landlock_resolve_unix(resolve_unix)
+        .stdin(Stdio::Null)
+        .envs(wanted.env.iter().map(|(name, value)| (name, value)));
+
+    if let Some(stack) = stack {
+        // The name rules admit the addresses the stack's nameserver resolved,
+        // so the command asks that nameserver.
+        builder = builder.nameservers(stack.nameservers());
+    }
+    builder
+}
+
+/// The sandbox the host's git takes the command's commits from, short of the
+/// gitdir it serves: the command's root, with what is hidden from the command
+/// hidden here, and its limits. The working tree is not bound, the curated
+/// roster is whole, and the command's variables are not set.
+///
+/// What runs in it is the host's git, over a gitdir the command wrote. It can be
+/// led to read whatever it sees, and to quote that in what it says, so it sees
+/// no more than the command did.
+pub(crate) fn import_posture(
+    wanted: &Posture<'_>,
+    worktree: &Path,
+    cgroup: Option<&Path>,
+) -> CageBuilder {
+    limited(hidden(root(wanted), wanted, worktree), cgroup)
+        .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+}
+
+/// The root `wanted` asks for, with the host paths it exposes.
+fn root(wanted: &Posture<'_>) -> CageBuilder {
+    let builder = match wanted.empty_root {
+        true => host_userland(),
+        false => Cage::builder().host_rootfs(),
+    };
+    wanted
+        .expose
+        .iter()
+        .fold(builder, |builder, path| builder.bind_ro(path, path))
+}
+
+/// `builder` with the default hidden paths of the working tree, and those
+/// `wanted` adds, hidden.
+fn hidden(builder: CageBuilder, wanted: &Posture<'_>, worktree: &Path) -> CageBuilder {
+    defaults(worktree, HIDDEN)
+        .chain(within(worktree, wanted.hide))
+        .fold(builder, CageBuilder::hide)
+}
+
+/// `builder` run as the caller, found on the `PATH`, stopped with the caller,
+/// and held to the limits on each process, and on the whole tree in a cgroup
+/// beneath `cgroup` where one is given.
+fn limited(builder: CageBuilder, cgroup: Option<&Path>) -> CageBuilder {
+    let builder = builder
+        .present_as(PresentedIdentity::Own)
         // A core dump would land in the working tree.
         .rlimit(Resource::CoreDump, 0, 0)
         // Each process alone, whether or not a cgroup holds the tree.
@@ -140,21 +184,12 @@ pub(crate) fn posture(
         // The whole tree, where a parent is named; without one the launch runs
         // without these, and its resolved inputs say so.
         .cgroup_required(false)
-        .stdin(Stdio::Null)
         .stop_with_caller(true)
         .path_lookup(true)
         // The base environment gives a command that is not root inside no HOME,
         // and the caller's own is hidden.
-        .env("HOME", HOME)
-        .envs(wanted.env.iter().map(|(name, value)| (name, value)));
-
-    if let Some(stack) = stack {
-        // The name rules admit the addresses the stack's nameserver resolved,
-        // so the command asks that nameserver.
-        builder = builder.nameservers(stack.nameservers());
-    }
-
-    builder = CGROUP_LIMITS
+        .env("HOME", HOME);
+    let builder = CGROUP_LIMITS
         .into_iter()
         .fold(builder, CageBuilder::cgroup_limit);
     match cgroup {
@@ -368,9 +403,8 @@ mod tests {
         let tree = repository("profile");
         // `fcage` can offer the read-only posture alone: the private ones need
         // the example's own steps before and after the command.
-        let session = git::Session::open(&tree, git::Mode::ReadOnly, None, false)
-            .expect("the session opens")
-            .expect("the tree is a repository's");
+        let session =
+            git::Session::open(&tree, git::Mode::ReadOnly, None, false).expect("the session opens");
         let parent = Path::new("/sys/fs/cgroup/agent");
         for (cgroup, attached) in [None, Some(parent)]
             .into_iter()
@@ -426,5 +460,6 @@ mod tests {
                 attached.is_some()
             );
         }
+        session.discard();
     }
 }

@@ -34,7 +34,8 @@ The working tree:
   --expose PATH         Bind host PATH read-only at its own path, such as a
                         toolchain in the hidden home directory (repeatable)
 
-Git, where the working tree is a repository's:
+Git. A working tree that is no repository's gets none from the command: the name
+.git at its top is held. Where it is a repository's:
   --git MODE            How the command's git reaches the repository. private
                         (the default): a private gitdir for each of the tree's,
                         whose commits come back into the repository and move

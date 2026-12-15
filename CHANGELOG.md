@@ -142,6 +142,18 @@ consumer upgrading can skip it.
   command line and the example's profile hold the whole `.git` read-only. A
   posture copied from the example's earlier one holds the whole gitdir rather
   than its hooks and configuration.
+  In a tree that is no repository's, the example holds the name `.git` at the
+  top, so the command can make no repository there for the next run, or the
+  user's git, to take for the user's own. Repositories beneath it are held as in
+  any other tree. `--git isolated` refuses such a tree, and a working tree that
+  is a git directory itself is refused. The git the example runs on the host over
+  the repository is given none of the repository's configuration but how it
+  keeps its objects and refs, so nothing that names is run there. A bare
+  repository under an ordinary name is held, and reported where the command
+  made it, as a `.git` is. A script a link among the hooks leads to is held too.
+  The sandbox the commits come from has the command's root, hidden paths and
+  limits. What its git says is repeated escaped and cut short, and taking the
+  commits in ends after 60 seconds.
 - A path made read-only with `read_only`, or a profile's `kind = "read-only"`
   mount, now keeps its name. The command could rename a directory above the
   path, which carried the read-only bind away with it, and put an entry of its

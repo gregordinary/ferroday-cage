@@ -126,6 +126,18 @@ The side git fetches from, `git upload-pack`, runs in a sandbox of its own over
 the private gitdir. The fetch checks every object as it would from an untrusted
 server, so a commit whose tree holds a `.git` entry is refused.
 
+That sandbox reads what the command wrote, and git quotes what it reads. So it
+has the command's own root, hidden paths and limits, and no network. Taking the
+commits in ends after 60 seconds whatever `--timeout` says, since a gitdir can
+hold a named pipe that git never finishes reading.
+
+**The host's git.** The example runs git on the host as well, to read the
+repository and to move its branch. A repository's configuration names programs
+in more places than a list can keep up with, so that git reads none of it. It is
+given a configuration the example writes, holding how the repository keeps its
+objects and refs and who its reflog names. It runs no hook, no filter, no
+`core.fsmonitor` and no `core.alternateRefsCommand`, whoever set them.
+
 In private mode the branch the user has checked out then moves to the
 command's. It moves only as a fast-forward that adds no submodule and leaves
 `.gitmodules` as it was. Its index follows, and the working tree stays as the
@@ -145,14 +157,25 @@ session whose commits could not be taken in is kept, and the example names it.
 - Each submodule's `.git` file, and the directory of each submodule not
   checked out.
 - A linked working tree's `.git` file, and every other repository already in
-  the tree.
+  the tree, a bare one under any name among them.
 - The files and the hooks directory the configuration names inside the tree.
+- What a link among the hooks leads to there, such as a script a
+  `.git/hooks/pre-commit` link names.
+- The name `.git` at the top of a tree that is no repository's.
 
 A held path keeps its name: the directories above it in the tree are held in
 place, so the command can rename none of them, while it writes inside them as
 before. After the command, the example checks that each held path, and each
 directory above one, is still the entry it was. Where one is not, it takes
 nothing in and names the path.
+
+A tree that is no repository's gets none from the command. A `.git` the command
+made there would be one the user's git obeys, and one a later run would take for
+the user's own. The example holds the name with an empty directory, which it
+removes again, so `git init` at the top fails in the sandbox. Run it on the host
+first to give the command a repository. `--git isolated` refuses such a tree,
+which has no `HEAD` to check out, and every mode refuses a working tree that is
+a git directory itself.
 
 `--protected` prints them, with the gitdir mounts, and exits. A runtime's own
 editing tool runs outside the sandbox, so it refuses the same paths. A
@@ -161,10 +184,14 @@ written it, is refused until `git submodule absorbgitdirs` moves it out. So is
 a repository using an extension a private gitdir cannot stand in for, such as a
 partial clone's, which runs with `--git read-only` instead.
 
-**Reported.** A repository the command creates in the tree is past what a mount
-can hold, and git honors one. Added with `git add -A`, it becomes a submodule,
-and `git status` then runs its `core.fsmonitor`. The example reports each one
-after the command, unless `--no-repository-report` is given.
+**Reported.** A repository the command creates beneath the top of the tree is
+past what a mount can hold, and git honors one. Added with `git add -A`, it
+becomes a submodule, and `git status` then runs its `core.fsmonitor`. It needs no
+`.git` either. Git takes any directory holding `HEAD`, `objects` and `refs` for a
+repository, and obeys the `config` beside them when run there.
+
+The example reports each one after the command, whatever its name, unless
+`--no-repository-report` is given.
 
 ### The identity
 
@@ -265,12 +292,13 @@ agent-tools --worktree ~/project --overlay ~/.cache/agent/1 --apply --skip .envr
 ```
 
 An apply protects the library's [default paths](provisioning.md#applying-a-change-set),
-and the held paths git obeys as well. It refuses a path the tree changed after
-the first command's overlay was made, and a symbolic link the command made that
-leads out of the tree. A refused apply writes nothing and exits 1. The command's commits still come back under `refs/agent/`, and the
-branch does not move. Until an apply, the tree on the host is the one before
-the command. A branch moved to the command's commits would show it as undoing
-them.
+and the held paths git obeys as well. A directory the command composed into a
+repository, under any name, is refused with them. It refuses a path the tree
+changed after the first command's overlay was made, and a symbolic link the
+command made that leads out of the tree. A refused apply writes nothing and
+exits 1. The command's commits still come back under `refs/agent/`, and the
+branch does not move. Until an apply, the tree on the host is the one before the
+command. A branch moved to the command's commits would show it as undoing them.
 
 ## One sandbox for a session
 
@@ -581,7 +609,10 @@ fcage --profile crates/ferroday-cage/examples/agent-tools.toml \
 
 `fcage` offers the read-only mode alone, since a private gitdir needs the
 example's steps before and after the command. A submodule's `.git` file takes a
-`--read-only` of its own, as `agent-tools --git read-only --protected` lists.
+`--read-only` of its own, as `agent-tools --git read-only --protected` lists. A
+path made read-only must exist, so run `git init` first in a tree that is no
+repository's. Without the flag, the command could make a repository there for
+the user's git to obey.
 
 `--forward-loopback` carries each connection to the target the service listens
 at on the host, a TCP address or a unix socket. It holds at most 128
