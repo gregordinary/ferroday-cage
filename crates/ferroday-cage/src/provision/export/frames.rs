@@ -4,6 +4,8 @@
 use std::io::{self, Read};
 
 use super::super::containment;
+use crate::mechanism::XATTR_GONE;
+use crate::mechanism::bounds::XATTR_SIZE_MAX;
 use crate::mechanism::frame::{self, FileMeta};
 
 /// One entry's metadata, decoded from a frame.
@@ -49,13 +51,25 @@ fn read_bytes_u16(reader: &mut impl Read) -> io::Result<Vec<u8>> {
 /// the source filesystem lists attributes in.
 ///
 /// An attribute the host assigns rather than the tree carries is read off the
-/// stream and dropped; see [`containment::host_assigned_xattr`].
+/// stream and dropped; see [`containment::host_assigned_xattr`]. One removed
+/// while the tree was read is not the entry's, and is left out too. A length
+/// past what the kernel lets a value hold is no frame the child writes, and is
+/// refused before anything is allocated for it.
 fn read_xattrs(reader: &mut impl Read) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
     let count = u16::from_le_bytes(read_array(reader)?) as usize;
     let mut xattrs = Vec::with_capacity(count);
     for _ in 0..count {
         let name = read_bytes_u16(reader)?;
-        let value_len = u32::from_le_bytes(read_array(reader)?) as usize;
+        let value_len = match u32::from_le_bytes(read_array(reader)?) {
+            XATTR_GONE => continue,
+            len => len as usize,
+        };
+        if value_len > XATTR_SIZE_MAX {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("an attribute's value of {value_len} bytes"),
+            ));
+        }
         let mut value = vec![0u8; value_len];
         reader.read_exact(&mut value)?;
         if !containment::host_assigned_xattr(&name) {
@@ -155,6 +169,30 @@ mod tests {
         let xattrs = read_xattrs(&mut &frame[..]).unwrap();
         let names: Vec<&[u8]> = xattrs.iter().map(|(n, _)| n.as_slice()).collect();
         assert_eq!(names, [&b"user.aaa"[..], &b"user.zzz"[..]]);
+    }
+
+    /// An attribute the child says is gone is none of the entry's, with the one
+    /// after it read in its turn, and a length no value has is refused.
+    #[test]
+    fn a_vanished_attribute_is_left_out_and_an_impossible_length_is_refused() {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&2u16.to_le_bytes());
+        put_bytes_u16(&mut frame, b"user.gone");
+        frame.extend_from_slice(&XATTR_GONE.to_le_bytes());
+        put_bytes_u16(&mut frame, b"user.kept");
+        frame.extend_from_slice(&1u32.to_le_bytes());
+        frame.push(b'v');
+        assert_eq!(
+            read_xattrs(&mut &frame[..]).unwrap(),
+            [(b"user.kept".to_vec(), b"v".to_vec())]
+        );
+
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&1u16.to_le_bytes());
+        put_bytes_u16(&mut frame, b"user.long");
+        frame.extend_from_slice(&(XATTR_SIZE_MAX as u32 + 1).to_le_bytes());
+        let err = read_xattrs(&mut &frame[..]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
     }
 
     /// Appends `bytes` as the child writes a byte string: its length in two

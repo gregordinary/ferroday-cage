@@ -1998,6 +1998,9 @@ consumer upgrading can skip it.
   host peer had set `TCP_NODELAY` to. A request and an answer of two small
   writes each took milliseconds over the loopback, and take some tens of
   microseconds.
+- An export leaves out an extended attribute that is removed while it reads the
+  entry. It wrote such an attribute as an empty one, which no archive records,
+  so the entry was refused with a message about an empty value.
 
 ### Internal
 

@@ -26,7 +26,7 @@ mod encode;
 mod frames;
 
 use std::ffi::CString;
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Write};
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -57,8 +57,11 @@ use frames::{Meta, read_array, read_error, read_meta, read_symlink};
 /// kernel confines a symlink's attributes to the `security` and `trusted`
 /// namespaces, which an unprivileged export can neither read in full nor an
 /// unprivileged extraction restore. Each is a `SCHILY.xattr.` pax record, its
-/// name spelled as GNU tar spells it where it holds an `=` or a `%`, so GNU tar
-/// restores it whole. A POSIX access control list is also written as the text
+/// name written as its bytes. An attribute no record writes so that every tar
+/// reader reads it back alike refuses its entry: a name holding `=`, which ends
+/// a record's keyword, or `%3D` or `%25`, which GNU tar decodes and other
+/// readers do not, and an empty value, which some readers take for no attribute
+/// at all. A POSIX access control list is also written as the text
 /// a `SCHILY.acl.access` or `SCHILY.acl.default` record holds, its users and
 /// groups by id, since that is the form `tar --acls` applies and it passes the
 /// attribute's own record over. The attributes the host assigns rather than
@@ -322,7 +325,8 @@ impl<'a> Export<'a> {
     /// a file that grew or shrank while it was read;
     /// [`ProvisionError::EntryRefused`] for an entry owned by, or whose access
     /// control list names, an id the map does not hold, where the map does not
-    /// hold the overflow id either; and [`ProvisionError::Io`] for a failure of
+    /// hold the overflow id either, and for one carrying an attribute no archive
+    /// records as the tree holds it; and [`ProvisionError::Io`] for a failure of
     /// the export machinery, of the in-map reader, or of `writer`.
     pub fn write_to<W: Write>(self, writer: W) -> Result<(), ProvisionError> {
         export_inner(
@@ -587,27 +591,21 @@ fn drive<W: Write>(
             FRAME_FILE => {
                 let meta = read_meta(&mut reader, true).map_err(read_err)?;
                 let written = tar.place_file(&meta).map_err(|e| failed(e, &tar, &meta))?;
-                // Asked, the child streams the data only where it goes into the
-                // archive. Unasked, it streams it whatever this side does with
-                // it, which is to write it: nothing excludes an entry from an
-                // unfiltered export, and a file of one link has no other name
-                // to be recorded under.
-                let asked = asks_for_file(filtered, meta.nlink);
-                if asked {
+                // The child streams the data only where it goes into the
+                // archive, so wherever it might not, it asks. Unasked, it
+                // always does: nothing excludes an entry from an unfiltered
+                // export, and a file of one link has no other name to be
+                // recorded under.
+                if asks_for_file(filtered, meta.nlink) {
                     reply(written)?;
                 }
-                if written || !asked {
-                    if written {
-                        tar.file_data(&meta, &mut reader)
-                            .map_err(|e| failed(e, &tar, &meta))?;
-                    } else {
-                        discard(&mut reader, meta.size).map_err(|e| failed(e, &tar, &meta))?;
-                    }
+                if written {
+                    tar.file_data(&meta, &mut reader)
+                        .map_err(|e| failed(e, &tar, &meta))?;
                     // The child's word on whether the file held what it
-                    // recorded. It matters only for data that went into the
-                    // archive.
+                    // recorded.
                     let [changed] = read_array(&mut reader).map_err(read_err)?;
-                    if changed != 0 && written {
+                    if changed != 0 {
                         return Err(ProvisionError::SourceChanged {
                             path: tar.host_path(rootfs, &meta.name),
                             recorded: meta.size,
@@ -739,23 +737,10 @@ impl ExportEntry<'_> {
     }
 }
 
-/// Reads and discards exactly `n` bytes from the stream: the data of a file
-/// the child streams without asking that the archive does not hold.
-fn discard(reader: &mut impl Read, n: u64) -> Result<(), EncodeError> {
-    let mut remaining = n;
-    let mut buf = [0u8; 1 << 16];
-    while remaining > 0 {
-        let want = remaining.min(buf.len() as u64) as usize;
-        reader
-            .read_exact(&mut buf[..want])
-            .map_err(EncodeError::Read)?;
-        remaining -= want as u64;
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+
     use super::*;
     use crate::provision::xattr::ACCESS_ACL;
 

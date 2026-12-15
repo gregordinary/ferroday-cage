@@ -17,7 +17,7 @@ use super::sys;
 use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_SIZE_MAX};
 use crate::mechanism::export::{
     ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE, FRAME_SYMLINK,
-    REPLY_SEND, REPLY_SKIP,
+    REPLY_SEND, REPLY_SKIP, XATTR_GONE,
 };
 use crate::mechanism::gate::ChildMap;
 use crate::provision::containment;
@@ -417,21 +417,34 @@ impl<'a> Walker<'a> {
         for name in terminated {
             let name =
                 CStr::from_bytes_with_nul(name).map_err(|_| (ExportStep::Xattr, Errno::INVAL))?;
-            let value_len = match fs::fgetxattr(fd, name, &mut value[..]) {
-                Ok(len) => len,
-                // The attribute vanished between listing and reading; emit it
-                // empty rather than fail the whole export.
-                Err(Errno::NODATA) => 0,
-                Err(e) => return Err((ExportStep::Xattr, e)),
-            };
-            let held = value
-                .get(..value_len)
-                .ok_or((ExportStep::Xattr, Errno::RANGE))?;
-            put_bytes_u16(stream, name.to_bytes())?;
-            put(stream, &(value_len as u32).to_le_bytes())?;
-            put(stream, held)?;
+            self.emit_xattr(fd, name, &mut value)?;
         }
         Ok(())
+    }
+
+    /// Emits the attribute `name` of `fd`, its value read into `value`.
+    ///
+    /// The count ahead of it is out already, so one removed since the listing
+    /// is said to be gone rather than left out.
+    fn emit_xattr(
+        &self,
+        fd: BorrowedFd<'_>,
+        name: &CStr,
+        value: &mut [u8],
+    ) -> Result<(), (ExportStep, Errno)> {
+        let stream = self.stream;
+        let read = match fs::fgetxattr(fd, name, &mut *value) {
+            Ok(len) => Some(len),
+            Err(Errno::NODATA) => None,
+            Err(e) => return Err((ExportStep::Xattr, e)),
+        };
+        put_bytes_u16(stream, name.to_bytes())?;
+        let Some(len) = read else {
+            return put(stream, &XATTR_GONE.to_le_bytes());
+        };
+        let held = value.get(..len).ok_or((ExportStep::Xattr, Errno::RANGE))?;
+        put(stream, &(len as u32).to_le_bytes())?;
+        put(stream, held)
     }
 
     /// Emits a symlink frame: metadata then the link target, and no attribute
@@ -669,6 +682,30 @@ mod tests {
         assert_eq!(*leave, FRAME_LEAVE);
         assert_eq!(meta, &walked[..meta.len()]);
         assert_eq!(walked[meta.len()], FRAME_FILE);
+    }
+
+    /// An attribute removed between the listing and the read of its value is
+    /// said to be gone, not given as empty, which no archive records.
+    #[test]
+    fn an_attribute_removed_since_it_was_listed_is_said_to_be_gone() {
+        let dir = Scratch::new("export-xattr-gone");
+        std::fs::write(dir.join("file"), b"").unwrap();
+        if !ferroday_cage_testkit::xattr::set(&dir.join("file"), "user.kept", b"v") {
+            ferroday_cage_testkit::require::FILESYSTEM
+                .skip("the scratch directory's filesystem holds no user. attribute");
+            return;
+        }
+        let file = std::fs::File::open(dir.join("file")).unwrap();
+        let emitted = |name: &CStr| {
+            let stream = stream_into(&dir);
+            let walker = Walker::new(stream.as_fd(), stream.as_fd(), false);
+            walker
+                .emit_xattr(file.as_fd(), name, &mut [0u8; 16])
+                .expect("the attribute is emitted");
+            written(&dir)
+        };
+        assert_eq!(emitted(c"user.kept"), b"\x09\0user.kept\x01\0\0\0v");
+        assert_eq!(emitted(c"user.gone"), b"\x09\0user.gone\xff\xff\xff\xff");
     }
 
     /// A file streams exactly its declared size whatever it holds, and the

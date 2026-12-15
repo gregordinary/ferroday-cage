@@ -46,6 +46,10 @@
 //!   `u16`-prefixed string, empty where it failed on the current directory
 //!   itself, and the child exits.
 //!
+//! An entry's xattrs are a `u16` count, then for each its name as a
+//! `u16`-prefixed string, and its value after a `u32` length, or
+//! [`XATTR_GONE`] in the length's place for one removed since it was listed.
+//!
 //! Character and block devices, FIFOs, and sockets are skipped: a deployed OS
 //! image carries none that a runtime does not provide, and the tar reader on
 //! the other end drops them regardless.
@@ -94,6 +98,11 @@ pub(crate) const FRAME_SYMLINK: u8 = 4;
 pub(crate) const FRAME_END: u8 = 5;
 /// Frame tag: a syscall failed; a step discriminant and errno follow.
 pub(crate) const FRAME_ERROR: u8 = 6;
+
+/// In place of an attribute's length: the attribute was removed between the
+/// listing that counted it and the read of its value, so no value follows and
+/// the entry has no such attribute.
+pub(crate) const XATTR_GONE: u32 = u32::MAX;
 
 /// Reply: the parent writes this entry into the archive, so the child streams
 /// its data, or walks its contents.
