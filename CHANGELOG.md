@@ -1303,6 +1303,10 @@ consumer upgrading can skip it.
   named the working directory. A `--keep-caps` list of separators alone is
   refused as well, since `--drop-caps` is how every capability is dropped
   (`ferroday-cage-cli`).
+- A mirror that answers with a body over the size the signed index states ends
+  the run, naming the mirror, as one that answers with the right size and the
+  wrong digest does. The run asked the next mirror, and where none served the
+  resource it reported the last mirror's failure instead.
 
 ### Fixed
 

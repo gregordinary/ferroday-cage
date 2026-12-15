@@ -383,14 +383,12 @@ pub(super) fn read_body<R: BufRead>(
         if length > cap {
             // The refusal `LimitedWriter` makes when a body runs past the cap,
             // made here before a byte is read because this response said in
-            // advance how big it was. Reported identically, so which of the two
-            // a mirror meets -- and whether a walk over several of them
-            // advances past it -- does not depend on the framing that mirror
-            // chose.
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("the response is {length} bytes, over the {cap}-byte cap"),
-            ));
+            // advance how big it was. Reported as that one is, so what a walk
+            // over several mirrors makes of it does not depend on the framing
+            // this mirror chose.
+            return Err(crate::provision::fetch::overlong(format!(
+                "the response is {length} bytes, over the {cap}-byte cap"
+            )));
         }
         read_sized(reader, length, &mut sink)
     } else {

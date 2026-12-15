@@ -909,14 +909,14 @@ fn a_batch_answers_per_job_so_one_failure_does_not_take_the_rest() {
 }
 
 #[test]
-fn an_over_cap_answer_is_the_mirrors_state_whichever_framing_it_chose() {
+fn an_over_cap_answer_is_a_wrong_body_whichever_framing_it_chose() {
     // A mirror that answers a request for sixteen bytes with four kilobytes
-    // is not serving the resource that was asked for -- and that is the
-    // mirror's state, so a walk over interchangeable mirrors asks the next
-    // one. The two framings are the point: the declared length is refused
-    // before a byte is read and a chunked body is refused as it arrives,
-    // and a caller must not get a different answer depending on which the
-    // mirror sent.
+    // is not serving the resource that was asked for, as one that answers
+    // with sixteen other bytes is not, and a walk over interchangeable
+    // mirrors ends at either. The two framings are the point: the declared
+    // length is refused before a byte is read and a chunked body is refused as
+    // it arrives, and a caller must not get a different answer depending on
+    // which the mirror sent.
     let body = vec![b'x'; 4096];
     let declared = [
         format!(
@@ -941,7 +941,8 @@ fn an_over_cap_answer_is_the_mirrors_state_whichever_framing_it_chose() {
             .fetch(&FetchRequest::new(&url).sized(16), &mut Vec::new())
             .expect_err("the answer is over the cap");
         assert!(matches!(err, FetchError::Io { .. }), "{framing}: {err:?}");
-        assert!(err.is_failover(), "{framing}: {err}");
+        assert!(err.is_wrong_body(), "{framing}: {err:?}");
+        assert!(!err.is_failover(), "{framing}: {err}");
         served.join().expect("the server thread ends");
     }
 }

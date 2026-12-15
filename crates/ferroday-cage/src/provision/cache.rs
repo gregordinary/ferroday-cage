@@ -522,8 +522,8 @@ fn sink(file: &mut File, size: Option<u64>) -> Sink<'_> {
 /// records a cancellation, and reported as the host failure it is.
 ///
 /// It sits beneath the [`LimitedWriter`], which refuses a body past its size
-/// before the bytes reach here. That refusal is the mirror's, and stays a
-/// transport failure.
+/// before the bytes reach here. That refusal is of what the mirror sent, and
+/// stays a [`FetchError`].
 struct Recording<W> {
     inner: W,
     /// The first failure the writer beneath reported.
@@ -645,8 +645,9 @@ impl<S: Write, W: Watch + ?Sized> Write for Stoppable<'_, S, W> {
 /// [could not serve it](FetchError::is_failover) advances the walk, and the last
 /// such failure is reported once none is left; `unserved` supplies the failure
 /// for a list with no mirror in it. Nothing else advances the walk: a body that
-/// arrives and is refused was answered for by the URL that was asked for, and
-/// asking elsewhere would hide that.
+/// arrives and is refused, by `verify` or for running past the entry's size, was
+/// answered for by the URL that was asked for, and asking elsewhere would hide
+/// that.
 ///
 /// `watch` is asked at every mirror and on every write of the body, so a
 /// cancelled run stops part way through it, and the partial body goes with the
@@ -701,15 +702,16 @@ fn fetch<T, E, W: Watch + ?Sized>(
         .stage()
         .map_err(|err| Failure::Io(ProvisionError::io("staging a download of", entry.path, err)))?;
 
-    let (fetched, stopped, written) = {
+    let (fetched, overlong, stopped, written) = {
         let mut body = Stoppable {
             inner: sink(&mut file, entry.size),
             watch: &mut *watch,
             stopped: false,
         };
         let fetched = fetcher.fetch(&request(url, entry.size), &mut body);
+        let overlong = body.inner.refused(url);
         let written = finish(body.inner, fetched.is_ok());
-        (fetched, body.stopped, written)
+        (fetched, overlong, body.stopped, written)
     };
 
     // A stopped write reaches the transport as a write failure, which is what
@@ -730,7 +732,7 @@ fn fetch<T, E, W: Watch + ?Sized>(
             err,
         ))
     })?;
-    fetched.map_err(Failure::Fetch)?;
+    overlong.and(fetched).map_err(Failure::Fetch)?;
     file.rewind().map_err(|err| {
         Failure::Io(ProvisionError::io(
             "reading back a download at",
@@ -1217,9 +1219,10 @@ mod tests {
             matches!(&err, Failure::Fetch(FetchError::Io { .. })),
             "{err:?}"
         );
-        // A body past its size is what that mirror served, so the walk asks
-        // the next one.
-        assert_eq!(fetcher.asked().len(), 2, "{:?}", fetcher.asked());
+        // A body past its size is what that mirror served, as one `verify`
+        // refuses is, so the walk ends there.
+        assert!(!err.is_failover(), "{err:?}");
+        assert_eq!(fetcher.asked().len(), 1, "{:?}", fetcher.asked());
         assert!(
             ferroday_cage_testkit::scratch::entries(&dir).is_empty(),
             "left behind: {:?}",

@@ -429,6 +429,11 @@ pub enum FetchError {
     /// The transport failed: connection, timeout, a read/write error, or an
     /// answer it refused to read — one over the size the resource may weigh,
     /// or a redirect chain that never arrives at a body.
+    ///
+    /// A provisioner asks its next mirror after one of these, except where the
+    /// body ran past the size the request stated. That mirror answered with
+    /// something that is not the resource, which ends the run as a wrong digest
+    /// does, reported against the mirror.
     #[non_exhaustive]
     Io {
         /// What the transport was doing.
@@ -518,32 +523,74 @@ impl FetchError {
     /// to the next one.
     ///
     /// A missing resource, a transport failure, and an unsuccessful status all
-    /// qualify. The status case is the one worth naming: a 503 during an outage
-    /// or a CDN's 403 for an absent object is exactly what a second mirror, or a
-    /// snapshot backstop, exists to answer, and a walk that stopped there would
-    /// fail without trying either. A walk keeps the last such failure and
-    /// reports it when no mirror answers, so the diagnostic survives.
+    /// qualify, a body [over its size](Self::is_wrong_body) excepted. The
+    /// status case is the one worth naming: a 503 during an outage or a CDN's
+    /// 403 for an absent object is exactly what a second mirror, or a snapshot
+    /// backstop, exists to answer, and a walk that stopped there would fail
+    /// without trying either. A walk keeps the last such failure and reports it
+    /// when no mirror answers, so the diagnostic survives.
     ///
     /// [`Url`](Self::Url) does not qualify. A malformed or unsupported URL is
     /// the caller's configuration rather than the mirror's state, and a walk
     /// that advanced past it would report the failure against the last mirror in
     /// the list rather than the one that was spelled wrong. That is all it
-    /// names: an answer over the size the resource may weigh, or a redirect
-    /// chain that never arrives at one, is what a mirror did rather than how the
-    /// caller spelled it, and each is carried as a transport failure so that a
-    /// walk treats it as one — as is a redirect refused for leaving the host or
-    /// for leading to a URL the transport cannot fetch, such as an `https://`
-    /// one, since where a mirror sends a request is that mirror's arrangement.
+    /// names: a redirect chain that never arrives at a resource is what a mirror
+    /// did rather than how the caller spelled it, and is carried as a transport
+    /// failure so that a walk treats it as one — as is a redirect refused for
+    /// leaving the host or for leading to a URL the transport cannot fetch, such
+    /// as an `https://` one, since where a mirror sends a request is that
+    /// mirror's arrangement.
     ///
     /// This asks only about the transport. A digest or signature failure is not
     /// a `FetchError` at all — it is the layer's own, raised over bytes that did
-    /// arrive — and the answer to one is never to ask somewhere else.
+    /// arrive — and the answer to one is never to ask somewhere else. A body
+    /// over its size is the one wrong answer the transport raises itself, and
+    /// it ends a walk as they do.
     pub(crate) fn is_failover(&self) -> bool {
+        match self {
+            FetchError::NotFound { .. } | FetchError::Status { .. } => true,
+            FetchError::Io { .. } => !self.is_wrong_body(),
+            FetchError::Url { .. } => false,
+        }
+    }
+
+    /// Whether the source answered with a body that cannot be the resource: one
+    /// over the size the request stated, or over the most the transport reads.
+    ///
+    /// Such a body fails the digest check whatever its bytes are, so it is the
+    /// answer a body of the right size with the wrong digest is, and a walk over
+    /// mirrors treats the two alike. Only when it is refused differs: a length
+    /// stated in advance, or the byte past the size, is refused as it is met
+    /// rather than after the body is spent. Reported apart from a failover, it
+    /// names the mirror that gave it, where a walk that went on would report
+    /// whatever the last mirror said.
+    pub(crate) fn is_wrong_body(&self) -> bool {
         matches!(
             self,
-            FetchError::NotFound { .. } | FetchError::Io { .. } | FetchError::Status { .. }
+            FetchError::Io { source, .. }
+                if source.get_ref().is_some_and(|cause| cause.is::<Overlong>())
         )
     }
+}
+
+/// Why a body was refused for its size: the cause
+/// [`FetchError::is_wrong_body`] knows one by, however the transport that met
+/// it names what it was doing.
+#[derive(Debug)]
+struct Overlong(String);
+
+impl fmt::Display for Overlong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Overlong {}
+
+/// The failure a body over its size is refused with, `reason` saying how far
+/// over where that is known.
+pub(super) fn overlong(reason: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, Overlong(reason.into()))
 }
 
 impl fmt::Display for FetchError {
@@ -650,12 +697,11 @@ pub(crate) fn fetch_bounded(
     url: &str,
     limit: u64,
 ) -> Result<Vec<u8>, FetchError> {
-    let mut bytes = Vec::new();
-    fetcher.fetch(
-        &FetchRequest::new(url).sized(limit),
-        &mut LimitedWriter::new(&mut bytes, limit),
-    )?;
-    Ok(bytes)
+    let mut body = LimitedWriter::new(Vec::new(), limit);
+    let fetched = fetcher.fetch(&FetchRequest::new(url).sized(limit), &mut body);
+    body.refused(url)?;
+    fetched?;
+    Ok(body.into_inner())
 }
 
 /// A writer that forwards to an inner writer until a byte ceiling is crossed,
@@ -671,6 +717,8 @@ pub(crate) fn fetch_bounded(
 pub(crate) struct LimitedWriter<W> {
     inner: W,
     remaining: u64,
+    /// Whether a write was refused for the ceiling.
+    exceeded: bool,
 }
 
 impl<W: io::Write> LimitedWriter<W> {
@@ -684,6 +732,18 @@ impl<W: io::Write> LimitedWriter<W> {
         LimitedWriter {
             inner,
             remaining: limit,
+            exceeded: false,
+        }
+    }
+
+    /// The failure of a fetch of `url` into this, where it ran past the ceiling.
+    ///
+    /// Asked of the sink rather than of what the transport answered, since a
+    /// transport of the caller's may report a failed write however it likes.
+    pub(crate) fn refused(&self, url: &str) -> Result<(), FetchError> {
+        match self.exceeded {
+            true => Err(FetchError::io("reading the body", url, past_ceiling())),
+            false => Ok(()),
         }
     }
 
@@ -696,10 +756,8 @@ impl<W: io::Write> LimitedWriter<W> {
 impl<W: io::Write> io::Write for LimitedWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if buf.len() as u64 > self.remaining {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "the stream exceeded the maximum size accepted for it",
-            ));
+            self.exceeded = true;
+            return Err(past_ceiling());
         }
         let written = self.inner.write(buf)?;
         self.remaining -= written as u64;
@@ -709,6 +767,12 @@ impl<W: io::Write> io::Write for LimitedWriter<W> {
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
     }
+}
+
+/// The failure of the write that would carry a [`LimitedWriter`] past its
+/// ceiling.
+fn past_ceiling() -> io::Error {
+    overlong("the stream exceeded the maximum size accepted for it")
 }
 
 /// A document as the first mirror that served it delivered it.
@@ -1404,9 +1468,48 @@ mod tests {
             result
         };
         assert_eq!(fetch(64).expect("a body at the bound arrives").len(), 64);
+        let past = fetch(65).expect_err("a body past the bound is refused");
+        assert!(past.is_wrong_body(), "{past:?}");
+    }
+
+    #[test]
+    fn a_body_over_its_size_ends_a_walk_naming_the_mirror_that_sent_it() {
+        // It can be no more the resource than a body of the right size with the
+        // wrong digest, which no walk advances past. Whatever the transport
+        // makes of the refused write, the sink knows why it refused.
+        struct Rewording;
+        impl Fetch for Rewording {
+            fn fetch(
+                &mut self,
+                request: &FetchRequest<'_>,
+                sink: &mut dyn io::Write,
+            ) -> Result<(), FetchError> {
+                if !request.url().starts_with(PRIMARY) {
+                    return Err(FetchError::not_found(request.url()));
+                }
+                sink.write_all(&[b'x'; 65]).map_err(|_| {
+                    FetchError::io(
+                        "copying",
+                        request.url(),
+                        io::Error::other("no reason given"),
+                    )
+                })
+            }
+        }
+        let mirrors = both();
+        let err = fetch_first(
+            &mut Rewording,
+            &mirrors,
+            "Release",
+            64,
+            &mut Asked::stopping_after(usize::MAX),
+            || Walked::Cancelled,
+        )
+        .expect_err("the body is over its size");
         assert!(
-            matches!(fetch(65), Err(FetchError::Io { .. })),
-            "a body past the bound is refused",
+            matches!(&err, Walked::Fetch(fetch)
+                if fetch.is_wrong_body() && fetch.to_string().contains(PRIMARY)),
+            "{err:?}",
         );
     }
 
