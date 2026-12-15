@@ -72,6 +72,7 @@ CI asserts the security-property suites actually ran:
 | `FERRODAY_CAGE_REQUIRE_FILESYSTEM` | The scratch directory's filesystem holds no named pipe, POSIX access control list, `user.` attribute or hole in a sparse file, or no second filesystem is mounted at `/dev/shm` |
 | `FERRODAY_CAGE_REQUIRE_APPARMOR` | `FERRODAY_CAGE_APPARMOR_PROFILE` names no loaded AppArmor profile for `tests/apparmor.rs` to run a launch under, as below |
 | `FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION` | AppArmor's restriction of unprivileged user namespaces does not apply to the test binary of a test that needs it in force, or `FERRODAY_CAGE_USERNS_PROFILE` names no loaded profile that grants user namespaces for `tests/apparmor.rs`, as below |
+| `FERRODAY_CAGE_REQUIRE_PROFILED_TEST_BINARY` | `FERRODAY_CAGE_PROFILED_TEST_BINARY` names no copy of the `tests/apparmor.rs` test binary under an instance of the profile template for a program that links the library, as below |
 | `FERRODAY_CAGE_REQUIRE_INSTALLED_FCAGE` | `FERRODAY_CAGE_FCAGE` names no `fcage` that runs under the AppArmor profile it ships, for `fcage`'s suite to test the profile against, as below |
 | `FERRODAY_CAGE_REQUIRE_NETWORK_TEST` | A network suite was not opted into |
 
@@ -157,6 +158,26 @@ FERRODAY_CAGE_USERNS_PROFILE=ferroday-cage-grants-userns \
 FERRODAY_CAGE_APPARMOR_PROFILE=ferroday-cage-refuses-mounts \
     cargo test --workspace --all-features --test apparmor -- \
     user_namespace_restriction a_mount_the_confining_profile
+```
+
+The same suite tests the profile template for a program that links the
+library, `crates/ferroday-cage/apparmor/template`. A profile attaches to a
+program by its path. The tests therefore run a copy of the test binary that
+only root can write, under an instance of the template loaded for it.
+`FERRODAY_CAGE_PROFILED_TEST_BINARY` names the copy. They run with the
+restriction in force or lifted. The copy is of one build, so install it again
+after a change to the suite:
+
+```sh
+bin=$(cargo test -p ferroday-cage --all-features --test apparmor --no-run --message-format=json \
+    | jq -r 'select(.executable != null and .target.name == "apparmor").executable')
+sudo install -D -o root -g root -m 0755 "$bin" /usr/local/libexec/ferroday-cage/apparmor
+sed -e 's|/usr/bin/myprogram|/usr/local/libexec/ferroday-cage/apparmor|' \
+    -e 's/myprogram/ferroday-cage-linked/g' crates/ferroday-cage/apparmor/template \
+    | sudo tee /etc/apparmor.d/ferroday-cage-linked > /dev/null
+sudo apparmor_parser --replace /etc/apparmor.d/ferroday-cage-linked
+FERRODAY_CAGE_PROFILED_TEST_BINARY=/usr/local/libexec/ferroday-cage/apparmor \
+    cargo test -p ferroday-cage --all-features --test apparmor -- template_profile
 ```
 
 `fcage`'s suite runs the binary built with it. `FERRODAY_CAGE_FCAGE` names

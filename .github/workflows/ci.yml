@@ -158,7 +158,7 @@ jobs:
         env:
           FERRODAY_CAGE_REQUIRE_USERNS: '1'
           FERRODAY_CAGE_REQUIRE_SECCOMP: '1'
-      - name: Test (AppArmor's restriction of unprivileged user namespaces)
+      - name: Test (AppArmor's restriction of unprivileged user namespaces, and the profile template)
         # The facilities step lifted the restriction for the suites above, and
         # this, the last step to launch a sandbox, puts it back. It then stops
         # every launch of the test binary at the first step that uses a
@@ -170,21 +170,39 @@ jobs:
         # restriction. aa-exec moves an unconfined process into a profile only
         # where kernel.apparmor_restrict_unprivileged_unconfined is 0; at 1 the
         # profile is stacked on the unconfined label instead, so it is set to 0.
+        #
+        # The suite also tests the profile template for a program that links
+        # the library. A profile attaches to a program by its path, so the
+        # test binary is copied to a path only root can write, and an instance
+        # of the template is loaded for the copy, which the tests then run:
+        # under the restriction it launches where the test binary cannot, and
+        # its commands are held to the child profile.
+        #
         # A name the filter takes and no test has would pass having run nothing,
-        # so the three tests are counted first.
+        # so the five tests are counted first.
         run: |
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=1
           sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_unconfined=0
           sudo apparmor_parser --replace crates/ferroday-cage/tests/fixtures/apparmor/grants-userns
-          tests=(user_namespace_restriction a_mount_the_confining_profile)
+          bin=$(cargo test --locked --workspace --all-features --test apparmor --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "apparmor").executable')
+          sudo install -D -o root -g root -m 0755 "$bin" "$FERRODAY_CAGE_PROFILED_TEST_BINARY"
+          sed -e "s|/usr/bin/myprogram|$FERRODAY_CAGE_PROFILED_TEST_BINARY|" \
+            -e 's/myprogram/ferroday-cage-linked/g' crates/ferroday-cage/apparmor/template \
+            > "$RUNNER_TEMP/ferroday-cage-linked"
+          sudo apparmor_parser --replace "$RUNNER_TEMP/ferroday-cage-linked"
+          tests=(user_namespace_restriction a_mount_the_confining_profile template_profile)
           listed=$(cargo test --locked --workspace --all-features --test apparmor -- --list "${tests[@]}" | grep -c ': test$')
-          [ "$listed" -eq 3 ] || { echo "::error::$listed tests are named by ${tests[*]}, not 3"; exit 1; }
+          [ "$listed" -eq 5 ] || { echo "::error::$listed tests are named by ${tests[*]}, not 5"; exit 1; }
           cargo test --locked --workspace --all-features --test apparmor -- "${tests[@]}"
         env:
           FERRODAY_CAGE_USERNS_PROFILE: ferroday-cage-grants-userns
           FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION: '1'
           FERRODAY_CAGE_APPARMOR_PROFILE: ferroday-cage-refuses-mounts
           FERRODAY_CAGE_REQUIRE_APPARMOR: '1'
+          FERRODAY_CAGE_PROFILED_TEST_BINARY: /usr/local/libexec/ferroday-cage/apparmor
+          FERRODAY_CAGE_REQUIRE_PROFILED_TEST_BINARY: '1'
+          FERRODAY_CAGE_REQUIRE_SUBID: '1'
       - name: Documentation (warning-clean)
         run: cargo doc --locked --workspace --all-features --no-deps
         env:

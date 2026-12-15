@@ -13,8 +13,19 @@
 //!   loaded profile that exempts a program from it:
 //!   `tests/fixtures/apparmor/grants-userns`, as CI loads it.
 //!
+//! - The profile template for a program that links the library,
+//!   `apparmor/template`, which exempts the program from that restriction and
+//!   confines the commands it runs. A profile attaches to a program by its
+//!   path, so its tests run a copy of this test binary that only root can
+//!   write, which [`PROFILED_COPY`] names, with an instance of the template
+//!   loaded for it. `fcage`'s suite holds the template's rules to those of
+//!   `fcage`'s own profile and tests them at length; the tests here show that
+//!   an instance of the template, attached to a program that links the
+//!   library, exempts and confines as that profile does.
+//!
 //! A test that needs a profile runs this test binary again under it, through
-//! `aa-exec`, as the probe that reports what the launch did.
+//! `aa-exec` or by the copy's path, as the probe that reports what the launch
+//! did.
 
 mod common;
 
@@ -22,7 +33,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use ferroday_cage::host::{self, Confinement, UsernsBlocker};
-use ferroday_cage::{Error, ErrorChain};
+use ferroday_cage::{Error, ErrorChain, IdentityMap};
 
 /// Names the loaded profile that refuses a mount, which the probe runs under.
 const PROFILE: &str = "FERRODAY_CAGE_APPARMOR_PROFILE";
@@ -31,8 +42,16 @@ const PROFILE: &str = "FERRODAY_CAGE_APPARMOR_PROFILE";
 /// under.
 const USERNS_PROFILE: &str = "FERRODAY_CAGE_USERNS_PROFILE";
 
+/// Names a copy of this test binary that only root can write, which a loaded
+/// instance of the profile template attaches to.
+const PROFILED_COPY: &str = "FERRODAY_CAGE_PROFILED_TEST_BINARY";
+
 /// Set under a profile to make the probe test probe rather than return.
 const PROBE: &str = "FERRODAY_CAGE_TEST_APPARMOR_PROBE";
+
+/// Set for the copy the template attaches to, to make its probe test probe
+/// rather than return.
+const TEMPLATE_PROBE: &str = "FERRODAY_CAGE_TEST_TEMPLATE_PROBE";
 
 /// How long the probe may take: one launch.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -74,27 +93,116 @@ fn probe_launch() {
     println!("probe done");
 }
 
-/// Runs [`probe_launch`] under the loaded profile `profile`, and returns what
-/// it printed once it has printed all of it.
-fn probe_under(profile: &str) -> String {
-    let exe = std::env::current_exe().expect("the test binary has a path");
-    let mut command = Command::new("aa-exec");
+/// Launches sandboxes from a program the profile template attaches to, and
+/// reports on lines the outer tests read: the profile this process runs under,
+/// the user namespace blocker the host probe names, then what a command of
+/// each launch exited with and printed.
+///
+/// The commands run without the mount filter, which refuses a mount and a
+/// namespace by seccomp, so a refusal here is the profile's.
+#[test]
+fn probe_template() {
+    if std::env::var_os(TEMPLATE_PROBE).is_none() {
+        return;
+    }
+    println!();
+    match host::confinement() {
+        Some(Confinement::AppArmor { profile, mode, .. }) => println!("confined {profile} {mode}"),
+        other => println!("confined {other:?}"),
+    }
+    println!("blocker {:?}", host::userns_blocker());
+    let command = |map: IdentityMap, script: &str| -> String {
+        let output = common::host_userland()
+            .mount_filter(false)
+            .identity_map(map)
+            .command("/bin/sh")
+            .args(["-c", script])
+            .build()
+            .expect("a valid sandbox configuration")
+            .output();
+        match output {
+            Ok(output) => format!(
+                "{:?} {}{}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stdout).trim_end(),
+                String::from_utf8_lossy(&output.stderr).trim_end(),
+            )
+            .replace('\n', " "),
+            Err(err) => format!("failed {}", ErrorChain::new(&err)),
+        }
+    };
+    println!(
+        "label {}",
+        command(IdentityMap::default(), "cat /proc/self/attr/current")
+    );
+    println!(
+        "namespace {}",
+        command(IdentityMap::default(), "unshare --user /bin/true")
+    );
+    println!(
+        "mount {}",
+        command(IdentityMap::default(), "mount -t tmpfs none /tmp")
+    );
+    if host::range_map_blocker().is_none() {
+        println!(
+            "owner {}",
+            command(
+                IdentityMap::Subordinate,
+                "touch /tmp/file && chown 1:1 /tmp/file && stat -c %u:%g /tmp/file"
+            )
+        );
+    }
+    println!("probe done");
+}
+
+/// Runs `command`, a probe test of this test binary under `what`, and returns
+/// what it printed once it has printed all of it.
+fn probed(command: &mut Command, what: &str) -> String {
     command
-        .args(["-p", profile, "--"])
-        .arg(exe)
-        .args(common::rerun_args(&common::test_name!(probe_launch)))
-        .env(PROBE, "1")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let output = common::run_bounded(&mut command, PATIENCE);
+    let output = common::run_bounded(command, PATIENCE);
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
         stdout.contains("probe done"),
-        "the probe did not finish under {profile:?}:\n{stdout}\n{}",
+        "the probe did not finish under {what}:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr),
     );
     stdout
+}
+
+/// Runs [`probe_launch`] under the loaded profile `profile`, and returns what
+/// it printed.
+fn probe_under(profile: &str) -> String {
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    probed(
+        Command::new("aa-exec")
+            .args(["-p", profile, "--"])
+            .arg(exe)
+            .args(common::rerun_args(&common::test_name!(probe_launch)))
+            .env(PROBE, "1"),
+        &format!("the profile {profile:?}"),
+    )
+}
+
+/// Runs [`probe_template`] in the copy of this test binary that an instance of
+/// the profile template attaches to, and returns what it printed, or `None`
+/// where [`PROFILED_COPY`] names no copy and the skip says so.
+#[track_caller]
+fn probe_template_in_the_copy() -> Option<String> {
+    let Some(copy) = std::env::var_os(PROFILED_COPY).filter(|path| !path.is_empty()) else {
+        common::require::PROFILED_TEST_BINARY.skip(format!(
+            "{PROFILED_COPY} names no copy of this test binary under the profile template"
+        ));
+        return None;
+    };
+    Some(probed(
+        Command::new(&copy)
+            .args(common::rerun_args(&common::test_name!(probe_template)))
+            .env(TEMPLATE_PROBE, "1"),
+        &format!("the profile template, as {}", copy.display()),
+    ))
 }
 
 /// What the probe printed after `key`.
@@ -202,4 +310,52 @@ fn a_profile_granting_user_namespaces_lifts_the_user_namespace_restriction() {
     let stdout = probe_under(&profile);
     assert_eq!(reported(&stdout, "blocker"), "None", "{stdout}");
     assert_eq!(reported(&stdout, "ran"), "true", "{stdout}");
+}
+
+/// A program that links the library, at a path an instance of the profile
+/// template attaches to, runs under that profile in enforce mode. It is exempt
+/// from the restriction of unprivileged user namespaces, and a command it
+/// launches runs under the profile and its child together, which refuse the
+/// command a user namespace of its own and a mount.
+#[test]
+fn a_program_under_the_template_profile_launches_and_its_commands_are_held() {
+    let Some(stdout) = probe_template_in_the_copy() else {
+        return;
+    };
+    let confined = reported(&stdout, "confined");
+    let (profile, mode) = confined
+        .rsplit_once(' ')
+        .unwrap_or_else(|| panic!("the copy runs under no profile: {confined}"));
+    assert_eq!(mode, "enforce", "{stdout}");
+    assert_eq!(reported(&stdout, "blocker"), "None", "{stdout}");
+    assert_eq!(
+        reported(&stdout, "label"),
+        format!("Some(0) {profile}//&{profile}//command (enforce)"),
+        "{stdout}"
+    );
+    let namespace = reported(&stdout, "namespace");
+    assert!(
+        namespace.starts_with("Some(1) ") && namespace.contains("Permission denied"),
+        "{stdout}"
+    );
+    let mount = reported(&stdout, "mount");
+    assert!(
+        mount.starts_with("Some(32) ") && mount.contains("permission denied"),
+        "{stdout}"
+    );
+}
+
+/// Under the template profile a range map is established, by the shadow
+/// suite's helpers, which the profile runs as they run without it, and a
+/// command under the map changes a file's owner, with the `chown` the child
+/// profile keeps it.
+#[test]
+fn a_range_mapped_command_under_the_template_profile_owns_its_files() {
+    let Some(stdout) = probe_template_in_the_copy() else {
+        return;
+    };
+    if !common::require::range_map() {
+        return;
+    }
+    assert_eq!(reported(&stdout, "owner"), "Some(0) 1:1", "{stdout}");
 }

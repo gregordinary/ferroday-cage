@@ -98,6 +98,14 @@ pub const APPARMOR: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_APPA
 pub const USERNS_RESTRICTION: Requirement =
     Requirement::named("FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION");
 
+/// A copy of the library's `tests/apparmor.rs` test binary that only root can
+/// write, named by `FERRODAY_CAGE_PROFILED_TEST_BINARY`, with the AppArmor
+/// profile template for a program that links the library loaded and attached
+/// to it: the library's `apparmor/template`, with the copy's path and a name
+/// in place of its own. CI installs one for it.
+pub const PROFILED_TEST_BINARY: Requirement =
+    Requirement::named("FERRODAY_CAGE_REQUIRE_PROFILED_TEST_BINARY");
+
 /// An `fcage` installed as the guide's chapter on its AppArmor profile installs
 /// it, for `fcage`'s suite to test in place of the one built with it: named by
 /// `FERRODAY_CAGE_FCAGE`, at a path the profile attaches to, statically linked,
