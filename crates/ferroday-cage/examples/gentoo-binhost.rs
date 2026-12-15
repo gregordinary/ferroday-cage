@@ -109,7 +109,7 @@ use std::process::ExitCode;
 
 use ferroday_cage::provision::Provision;
 use ferroday_cage::provision::gentoo::{Gentoo, GentooEvent, Plan};
-use ferroday_cage::{Cage, CageBuilder, Error, ErrorChain};
+use ferroday_cage::{Cage, CageBuilder, ErrorChain};
 
 mod common;
 use common::{failure, flag_value, into_string, string_value, usage_error, value_for};
@@ -310,11 +310,18 @@ fn run(options: Options) -> Result<ExitCode, String> {
     let Some((program, arguments)) = options.command.split_first() else {
         return Ok(ExitCode::SUCCESS);
     };
-    let status = sandbox(&options.rootfs, program, arguments)
+    let outcome = sandbox(&options.rootfs, program, arguments)
         .build()
-        .and_then(|cage| cage.run())
-        .map_err(|error: Error| ErrorChain::new(&error).to_string())?;
-    Ok(ExitCode::from(status.shell_code()))
+        .and_then(|cage| cage.run());
+    Ok(match outcome {
+        Ok(status) => ExitCode::from(status.shell_code()),
+        // The code a shell gives a command it could not run, 127 for one it did
+        // not find, rather than the failure of the provisioning above.
+        Err(error) => {
+            eprintln!("{PROGRAM}: {}", ErrorChain::new(&error));
+            ExitCode::from(error.shell_code())
+        }
+    })
 }
 
 /// The sandbox a trailing command runs in, over the root just provisioned.
@@ -415,6 +422,8 @@ Options:
 /// the build: provisioning reaches a live archive, which a test does not.
 #[cfg(test)]
 mod tests {
+    use ferroday_cage::Error;
+
     use super::*;
 
     /// Parses a documented command line and builds the sandbox its trailing
