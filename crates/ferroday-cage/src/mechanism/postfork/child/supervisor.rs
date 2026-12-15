@@ -17,8 +17,8 @@ use super::super::{process::STDERR_FILENO, sys};
 use super::Context;
 use super::signals::{drain_signals, ignore_outside_signals, ignore_sigpipe};
 use crate::mechanism::protocol::{
-    CONTROL_END, CONTROL_SIGNAL, CONTROL_TERMINATE, STATUS_DUMPED, STATUS_EXITED, STATUS_SIGNALED,
-    encode_status,
+    CONTROL_END, CONTROL_KILLED, CONTROL_SIGNAL, CONTROL_TERMINATE, STATUS_DUMPED, STATUS_EXITED,
+    STATUS_SIGNALED, encode_status,
 };
 
 /// Who the supervisor is relative to the sandbox.
@@ -108,10 +108,11 @@ enum Watch {
 ///
 /// Sleeps in one poll over the children's signal descriptor, the supervised
 /// process's pidfd, and the control socket. Control traffic is a termination
-/// request (SIGTERM to the command), a signal to deliver to the command, a
-/// request to end the sandbox, or a hangup — the caller exited or dropped the
-/// last handle — which ends the sandbox the same way when `stop_with_caller`
-/// is set and is otherwise ignored; see [`end_sandbox`]. When the supervised
+/// request (SIGTERM to the command), a signal to deliver to the command, word
+/// that the caller has killed the command, a request to end the sandbox, or a
+/// hangup — the caller exited or dropped the last handle — which ends the
+/// sandbox the same way when `stop_with_caller` is set and is otherwise
+/// ignored; see [`end_sandbox`]. When the supervised
 /// process exits, its wait status goes out over the status pipe and the
 /// supervisor exits; as namespace init, that exit makes the kernel kill every
 /// remaining namespace member.
@@ -129,8 +130,14 @@ enum Watch {
 /// not see it at all. As the init, the supervisor then ends every other process
 /// of the namespace, as its own exit would a moment later: the tracer goes with
 /// them, which lets go of the exit, and the `SIGCHLD` that follows wakes the
-/// collection. Outside, the tracer is a host process the launch does not
-/// govern, so the supervisor sleeps until the tracer lets go on its own.
+/// collection.
+///
+/// Outside, the tracer is not the supervisor's to end. It is a process of the
+/// sandbox that the launch joined, or any process of the user's, a debugger the
+/// user attached among them. So the supervisor sleeps until the tracer lets go,
+/// and reports the exit then. Once the command has been killed, by the caller
+/// or at the sandbox's end, nothing waits for more than that it is gone: the
+/// supervisor exits without a record, and the caller reports the kill.
 ///
 /// # Stops
 ///
@@ -161,6 +168,9 @@ pub(super) fn supervise(
     let mut watch_exit = exit.is_some();
     let mut watch_control = true;
     let mut released = false;
+    // Outside: whether the command has been killed, so that an exit a tracer
+    // holds is not waited for.
+    let mut killed = false;
     // A sandbox with no command of its own, asked to terminate: every process
     // of it has been sent `SIGTERM`, and it ends once none is left.
     let mut terminating = false;
@@ -222,6 +232,7 @@ pub(super) fn supervise(
                 Ok(0) => {
                     if context.plan.stop_with_caller {
                         end_sandbox(role, child);
+                        killed = true;
                     }
                     watch_control = false;
                 }
@@ -235,11 +246,13 @@ pub(super) fn supervise(
                             let _ = process::kill_process(child, Signal::TERM);
                         }
                         // With no command of its own, termination is a request
-                        // to every process of the sandbox.
-                        None => {
+                        // to every process of the sandbox, which its init alone
+                        // can send.
+                        None if role == Role::Init => {
                             terminating = true;
                             let _ = sys::kill_all(Signal::TERM);
                         }
+                        None => {}
                     },
                     // A signal is the command's too, forwarded as termination
                     // is, since an init receives from outside its namespace
@@ -250,11 +263,16 @@ pub(super) fn supervise(
                         if let Some(signal) = Signal::from_named_raw(i32::from(request[1])) {
                             let _ = match child {
                                 Some(child) => process::kill_process(child, signal),
-                                None => sys::kill_all(signal),
+                                None if role == Role::Init => sys::kill_all(signal),
+                                None => Ok(()),
                             };
                         }
                     }
-                    (CONTROL_END, _) => end_sandbox(role, child),
+                    (CONTROL_KILLED, _) => killed = true,
+                    (CONTROL_END, _) => {
+                        end_sandbox(role, child);
+                        killed = true;
+                    }
                     _ => {}
                 },
                 Err(Errno::INTR) => {}
@@ -315,9 +333,15 @@ pub(super) fn supervise(
 
         // The supervised process has exited, and no wait could collect it: a
         // tracer holds its exit. See "A held exit" above.
-        if child.is_some() && !watch_exit && !released && role == Role::Init {
-            let _ = sys::kill_all(Signal::KILL);
-            released = true;
+        if child.is_some() && !watch_exit {
+            match role {
+                Role::Init if !released => {
+                    let _ = sys::kill_all(Signal::KILL);
+                    released = true;
+                }
+                Role::Outside if killed => sys::exit_group(0),
+                _ => {}
+            }
         }
     }
 }

@@ -174,7 +174,8 @@ pub(crate) use postfork::process::{
 pub(crate) use postfork::{frame, resolve, sys};
 pub(crate) use procfs::{ProcfsProbe, probe_procfs_mount};
 pub(crate) use protocol::{
-    CONTROL_SIGNAL, CONTROL_TERMINATE, CreatedTarget, STATUS_RECORD_LEN, decode_status,
+    CONTROL_KILLED, CONTROL_SIGNAL, CONTROL_TERMINATE, CreatedTarget, STATUS_RECORD_LEN,
+    decode_status,
 };
 #[cfg(test)]
 pub(crate) use protocol::{STATUS_EXITED, encode_status};

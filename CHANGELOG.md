@@ -2135,6 +2135,12 @@ consumer upgrading can skip it.
 - A wait that its deadline ends delivers all that the captured streams held then,
   as its documentation says. It delivered one chunk of each, 8 KiB, and left the
   rest for the next wait.
+- A kill ends the wait on a command whose exit a `ptrace` tracer holds, where a
+  launch stage supervises the command from outside it: without a PID namespace,
+  and under a restriction. The stage waited for the tracer to let go, and
+  `Running::kill` and `KillHandle::kill` found the command gone and did nothing,
+  so the wait that followed a kill never ended. The outcome is reported as
+  `SIGKILL`.
 
 ### Internal
 

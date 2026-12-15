@@ -131,6 +131,13 @@ kill. It runs as the caller's user, as the launch stage that collects the
 outcome from outside does. It can stop that stage for as long as it runs,
 unless Landlock's signal scope keeps the sandbox's processes from signaling it.
 
+A process that traces the command with `ptrace`, as a debugger does, holds its
+exit. The command is gone, and its outcome cannot be collected until the tracer
+lets go. The sandbox's init ends the tracer of its first command with the rest
+of the namespace. A further command, or a command without a PID namespace, can
+be traced by a process the launch does not govern. A wait on one lasts until the
+tracer lets go or the handle is killed, and reports the kill then.
+
 Waits are fused: once the outcome is known, every further wait returns it.
 Killing or terminating an already-exited sandbox is not an error. A wait
 returns once the supervisor has exited, which with a PID namespace follows the

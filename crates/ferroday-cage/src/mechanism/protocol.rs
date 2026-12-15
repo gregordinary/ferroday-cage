@@ -264,6 +264,15 @@ pub(crate) const CONTROL_SIGNAL: u8 = b'S';
 /// whose pidfd did not arrive; see `mechanism::launch::end_unreceived`.
 pub(super) const CONTROL_END: u8 = b'E';
 
+/// The control-socket request byte that says the caller has killed the command,
+/// which has a supervisor outside it: the supervisor waits for the command's
+/// exit no longer than it takes to find that a tracer holds it, and then ends
+/// without a record.
+///
+/// It is a word about a kill the caller makes itself, through the command's
+/// pidfd, and not a request to make one.
+pub(crate) const CONTROL_KILLED: u8 = b'K';
+
 /// The payload byte the primary rides on over the terminal channel. Its value
 /// is immaterial; a message of one byte with a descriptor is the primary, and
 /// anything else is a broken protocol.

@@ -13,7 +13,7 @@ use super::Running;
 use crate::cgroup::Cgroup;
 use crate::error::Error;
 use crate::mechanism::frame::retry_on_intr;
-use crate::mechanism::{self, CONTROL_SIGNAL, CONTROL_TERMINATE};
+use crate::mechanism::{self, CONTROL_KILLED, CONTROL_SIGNAL, CONTROL_TERMINATE};
 
 /// Signalling the command, and the handle that does so from any thread.
 impl<'obs> Running<'obs> {
@@ -77,10 +77,20 @@ impl<'obs> Running<'obs> {
     /// the wait after a kill is bounded only with a cgroup, whose kill ends
     /// the descendants, or under Landlock's signal scope.
     ///
+    /// A process that traces the command, as a debugger does, holds its exit:
+    /// the command is gone, and nothing can collect how it ended until the
+    /// tracer lets go. A PID namespace's init ends its first command's tracer
+    /// with the rest of the namespace. A further command's tracer can be a
+    /// process of the sandbox, and without a PID namespace any process of the
+    /// calling user's, and there the wait lasts until the tracer lets go or
+    /// until a kill. The kill ends it, whether the command exited before the
+    /// kill or by it, and the outcome is the killed one.
+    ///
     /// The killed outcome is reported as `signaled(SIGKILL)` once the signal
     /// is delivered. A signal that failed reports nothing, and nor does one
-    /// that found the supervisor already exited, so neither can make a
-    /// supervisor that died some other way read as killed. A
+    /// that found the supervisor already exited, unless the launch stage has
+    /// yet to report how, so neither can make a supervisor that died some
+    /// other way read as killed. A
     /// [`KillHandle`] killing from another thread while this handle waits is
     /// reported the same way: the wait reads whether a kill was delivered only
     /// once any kill in flight has been recorded, so it cannot see the death
@@ -88,6 +98,7 @@ impl<'obs> Running<'obs> {
     pub fn kill(&mut self) -> Result<(), Error> {
         send_kill(
             &self.pidfd,
+            &self.control,
             self.stage(),
             &self.kill_sent,
             self.cgroup.as_deref(),
@@ -170,6 +181,7 @@ impl KillHandle {
     pub fn kill(&self) -> Result<(), Error> {
         send_kill(
             &self.pidfd,
+            &self.control,
             self.stage.as_ref().map(AsFd::as_fd),
             &self.kill_sent,
             self.cgroup.as_deref(),
@@ -212,19 +224,35 @@ fn send_control(control: &OwnedFd, request: &[u8]) -> Result<(), Error> {
 ///
 /// A supervisor that already exited is not an error. The kill flag is raised
 /// only once the signal is known delivered to a supervisor that had not
-/// exited, so neither a failure nor a supervisor that ended some other way
-/// fabricates a killed outcome. The cgroup reaches what the supervisor's
-/// death does not: without a PID namespace, the descendants that left the
-/// command's process tree, whether the outcome is known yet or not.
+/// exited, or with a launch stage still to report an exit, so neither a failure
+/// nor a supervisor that ended some other way fabricates a killed outcome. The
+/// cgroup reaches what the supervisor's death does not: without a PID
+/// namespace, the descendants that left the command's process tree, whether the
+/// outcome is known yet or not.
+///
+/// The launch stage, where it supervises the command from outside it, is told
+/// of the kill last, with [`CONTROL_KILLED`]. A tracer can hold the command's
+/// exit from it, and it then ends without the outcome rather than wait for the
+/// tracer. It is told without waiting for room on its socket, which only
+/// requests it has not read can fill: the kill itself is delivered either way.
 fn send_kill(
     pidfd: &OwnedFd,
+    control: &OwnedFd,
     stage: Option<BorrowedFd<'_>>,
     kill_sent: &KillRecord,
     cgroup: Option<&Cgroup>,
 ) -> Result<(), Error> {
-    kill_sent.send(pidfd).map_err(signal_error)?;
+    kill_sent.send(pidfd, stage).map_err(signal_error)?;
     resume_stage(stage);
-    cgroup.map_or(Ok(()), Cgroup::kill).map_err(signal_error)
+    let killed = cgroup.map_or(Ok(()), Cgroup::kill).map_err(signal_error);
+    if stage.is_some() {
+        let _ = retry_on_intr!(rustix::net::send(
+            control,
+            &[CONTROL_KILLED],
+            SendFlags::NOSIGNAL | SendFlags::DONTWAIT
+        ));
+    }
+    killed
 }
 
 /// Continues the launch stage, where it supervises the command from outside
@@ -257,24 +285,33 @@ fn resume_stage(stage: Option<BorrowedFd<'_>>) {
 /// caused. A signal that failed records nothing, and nor does one sent to a
 /// supervisor that had already exited, so neither can make a supervisor that
 /// died some other way read as killed.
+///
+/// One exit is not the last word: that of a command a launch stage supervises
+/// from outside, while the stage has still to report it. A tracer may be
+/// holding it, and the stage, told of the kill, then ends without a record. So
+/// a kill sent then is recorded, and stands for the outcome only if the stage
+/// reports none.
 #[derive(Debug, Default)]
 pub(super) struct KillRecord(Mutex<bool>);
 
 impl KillRecord {
-    /// Sends SIGKILL through `pidfd` and records it delivered.
+    /// Sends SIGKILL through `pidfd` and records it delivered. `stage` is the
+    /// launch stage's pidfd, where it supervises that process from outside.
     ///
-    /// A process that has already exited is no failure, and records nothing:
-    /// the kill ended nothing, so the outcome is what the process reported
-    /// before it exited, or a lost supervisor where it reported none, as after
-    /// the kernel's out-of-memory killer. Its exit is asked of the pidfd before
-    /// the signal is sent, because a process that has exited and not been
-    /// reaped still accepts a signal, and one reaped answers `ESRCH`.
-    fn send(&self, pidfd: &OwnedFd) -> Result<(), Errno> {
+    /// A process that has already exited is no failure, and records nothing
+    /// unless its stage is still there to report it: the kill ended nothing, so
+    /// the outcome is what the process reported before it exited, or a lost
+    /// supervisor where it reported none, as after the kernel's out-of-memory
+    /// killer. Its exit is asked of the pidfd before the signal is sent,
+    /// because a process that has exited and not been reaped still accepts a
+    /// signal, and one reaped answers `ESRCH`.
+    fn send(&self, pidfd: &OwnedFd, stage: Option<BorrowedFd<'_>>) -> Result<(), Errno> {
         let mut delivered = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if mechanism::has_exited(pidfd.as_fd()) {
+            *delivered |= stage.is_some_and(mechanism::is_running);
             return Ok(());
         }
         match process::pidfd_send_signal(pidfd, Signal::KILL) {
@@ -353,7 +390,9 @@ mod tests {
             .spawn()
             .expect("a process to kill");
         let record = KillRecord::default();
-        record.send(&pidfd_of(&running)).expect("the kill is sent");
+        record
+            .send(&pidfd_of(&running), None)
+            .expect("the kill is sent");
         assert!(record.delivered());
         let status = running.wait().expect("the process is reaped");
         assert_eq!(status.signal(), Some(Signal::KILL.as_raw()));
@@ -370,15 +409,32 @@ mod tests {
         );
         let record = KillRecord::default();
         record
-            .send(&pidfd)
+            .send(&pidfd, None)
             .expect("a kill of an exited process is no failure");
         assert!(!record.delivered());
+        // A stage that has exited as well has reported what it could.
+        record
+            .send(&pidfd, Some(pidfd.as_fd()))
+            .expect("a kill of an exited process is no failure");
+        assert!(!record.delivered());
+        // One still running has not, and may be kept from it.
+        let mut stage = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("a process that runs");
+        let unreported = KillRecord::default();
+        unreported
+            .send(&pidfd, Some(pidfd_of(&stage).as_fd()))
+            .expect("a kill of an exited process is no failure");
+        assert!(unreported.delivered());
+        stage.kill().expect("the stage is ended");
+        stage.wait().expect("the stage is reaped");
         assert!(exited.wait().expect("the process is reaped").success());
 
         // Reaped: nothing is recorded either.
         let record = KillRecord::default();
         record
-            .send(&pidfd)
+            .send(&pidfd, None)
             .expect("a kill of a reaped process is no failure");
         assert!(!record.delivered());
     }

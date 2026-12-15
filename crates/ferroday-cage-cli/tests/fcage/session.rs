@@ -1238,6 +1238,80 @@ fn an_exec_past_its_timeout_reports_that_it_timed_out() {
     assert_eq!(result["shell-code"], 124);
 }
 
+/// A command whose exit another process of the session holds: it starts a child
+/// that traces it with `ptrace`, and exits, and the child lets go of the exit
+/// only once it ends, long past any patience here.
+const HOLDS_ITS_EXIT: &str = "\
+import ctypes, os, time
+libc = ctypes.CDLL(None)
+traced, told = os.pipe()
+go, say = os.pipe()
+tracer = os.fork()
+if tracer == 0:
+    os.read(go, 1)
+    os.write(told, b'1' if libc.ptrace(0x4206, os.getppid(), None, None) == 0 else b'0')
+    for fd in range(3):
+        os.close(fd)
+    time.sleep(600)
+    os._exit(0)
+libc.prctl(0x59616d61, tracer, 0, 0, 0)
+os.write(say, b'g')
+print('traced' if os.read(traced, 1) == b'1' else 'untraced', flush=True)
+os._exit(0)
+";
+
+/// The exit of a command the kernel holds for its tracer is bounded as any
+/// other run of it is: by the exec's timeout, and by its connection's end.
+#[test]
+fn an_exec_whose_exit_a_tracer_holds_ends_at_its_timeout_and_with_its_connection() {
+    if !common::require::USERNS.holds(
+        python_runs_the_client(),
+        "the host has no python3 with socket.send_fds, Python 3.9's, to trace a command with",
+    ) {
+        return;
+    }
+    let Some(server) = Server::start("fcage-session-held-exit", &[]) else {
+        return;
+    };
+    let (read_end, write_end) = pipe();
+    let mut client = server.connect();
+    let held = json!({"id": 1, "method": "exec", "params": {
+        "command": "/bin/sh", "args": ["-c", "exec python3 -c \"$0\"", HOLDS_ITS_EXIT],
+        "stdout": "passed", "timeout": 2, "kill-after": 0.2,
+    }});
+    client.send_with(&held, &[write_end.as_fd()]);
+    drop(write_end);
+    let (_, response) = client.response(1);
+    assert_eq!(read_all(read_end), b"traced\n", "{response}");
+    assert_eq!(response["result"]["timed-out"], true, "{response}");
+
+    // One whose client goes leaves nothing the session waits for: its stage,
+    // a child process of the server's, is collected.
+    let stages = || {
+        let pid = server.pid().as_raw_nonzero();
+        std::fs::read_to_string(format!("/proc/{pid}/task/{pid}/children"))
+            .expect("the server's children are listed")
+            .split_whitespace()
+            .count()
+    };
+    let idle = stages();
+    let (read_end, write_end) = pipe();
+    let mut leaving = held;
+    leaving["params"]
+        .as_object_mut()
+        .expect("the parameters are an object")
+        .remove("timeout");
+    client.send_with(&leaving, &[write_end.as_fd()]);
+    drop(write_end);
+    assert_eq!(read_all(read_end), b"traced\n");
+    assert_eq!(stages(), idle + 1, "the exec is held");
+    drop(client);
+    assert!(
+        common::wait::within(PATIENCE, || stages() == idle),
+        "the session still waits for the exec of a client that has gone"
+    );
+}
+
 #[test]
 fn a_process_an_exec_left_behind_does_not_hold_its_answer_by_reporting() {
     // Each process makes a call the filter refuses over and over, the shell's

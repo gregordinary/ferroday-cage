@@ -14,7 +14,7 @@ use std::process::Stdio as HostStdio;
 use std::time::{Duration, Instant};
 
 use ferroday_cage::{
-    Cage, ConfigError, Error, ExitStatus, Limit, Output, Pending, Pty, Resource, Running,
+    Cage, ConfigError, Error, Exec, ExitStatus, Limit, Output, Pending, Pty, Resource, Running,
     SetupStep, Stdio, Terminal,
 };
 use rustix::process::Pid;
@@ -25,6 +25,9 @@ const PROBE: &str = "FERRODAY_CAGE_TEST_PROCESS_PROBE";
 
 /// How long the tracer probe holds the command's exit, in milliseconds.
 const HOLD: &str = "FERRODAY_CAGE_TEST_PROCESS_HOLD_MS";
+
+/// Set where the traced command runs on rather than exit by itself.
+const STAY: &str = "FERRODAY_CAGE_TEST_PROCESS_STAY";
 
 /// The pid the tracer probe seizes.
 const TRACEE: &str = "FERRODAY_CAGE_TEST_PROCESS_TRACEE";
@@ -466,6 +469,9 @@ fn probe_traced_command() {
         .map(|line| line.expect("the tracer's report reads"))
         .any(|line| line == "seized");
     assert!(seized, "the tracer did not seize this process");
+    if std::env::var_os(STAY).is_some() {
+        std::thread::sleep(Duration::from_secs(60));
+    }
     std::process::exit(TRACED_EXIT);
 }
 
@@ -553,8 +559,8 @@ fn without_a_pid_namespace_the_launch_stage_sleeps_while_a_tracer_holds_the_exit
         return;
     }
     // Without a PID namespace the launch stage collects the command's outcome
-    // from outside, and the tracer is a host process the launch does not
-    // govern, so the stage waits for it to let go. The command's pidfd turns
+    // from outside, and a tracer is not the stage's to end, so the stage waits
+    // for it to let go. The command's pidfd turns
     // readable at its exit and stays so; polled on, it would wake the stage on
     // every pass of its loop for as long as the tracer holds.
     let mut running = traced_exit(false, Duration::from_secs(5))
@@ -577,6 +583,129 @@ fn without_a_pid_namespace_the_launch_stage_sleeps_while_a_tracer_holds_the_exit
     );
     let status = common::outcome_within(&mut running, Duration::from_secs(30));
     assert_eq!(status.code(), Some(TRACED_EXIT), "{status}");
+}
+
+/// A sandbox that runs on, and a further command of it whose exit a tracer the
+/// command started holds for a minute. With `stay`, the command is still
+/// running and is traced.
+fn traced_further_command(stay: bool) -> (Running<'static>, Running<'static>) {
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let sandbox = common::host_userland()
+        .command("/bin/sleep")
+        .arg("60")
+        .bind_ro(&exe, PROBE_PATH)
+        .resolv_conf(false)
+        .stdin(Stdio::Null)
+        .stop_with_caller(true)
+        .build()
+        .expect("a valid sandbox configuration")
+        .spawn()
+        .expect("the sandbox launches");
+    let mut traced = Exec::new(PROBE_PATH)
+        .args(common::rerun_args(&common::test_name!(
+            probe_traced_command
+        )))
+        .env(PROBE, "command")
+        .env(HOLD, "60000")
+        .stop_with_caller(true)
+        .stdout(Stdio::Null);
+    if stay {
+        traced = traced.env(STAY, "1");
+    }
+    let further = sandbox.exec(&traced).expect("the further command launches");
+    (sandbox, further)
+}
+
+/// Waits until the further command `pid` has exited and its exit is held.
+#[track_caller]
+fn await_held_exit(pid: u32) {
+    assert!(
+        common::wait::within(Duration::from_secs(20), || is_zombie(pid)),
+        "the command never exited under its tracer",
+    );
+}
+
+#[test]
+fn a_kill_ends_the_wait_on_a_further_command_whose_exit_a_tracer_holds() {
+    if !common::require::userns() {
+        return;
+    }
+    // The tracer is a process of the sandbox the further command joined, so it
+    // outlives the command, and the command's exit is held for as long as it
+    // traces. Nothing but the sandbox's end would let the outcome go.
+    let (_sandbox, mut further) = traced_further_command(false);
+    await_held_exit(further.pid());
+    let held = further
+        .wait_timeout(Duration::from_millis(500))
+        .expect("the wait completes");
+    assert_eq!(held, None, "the tracer holds the exit");
+    further.terminate().expect("the request is sent");
+    further.kill().expect("the kill is sent");
+    let status = common::outcome_within(&mut further, Duration::from_secs(10));
+    assert_eq!(status.signal(), Some(9), "{status}");
+
+    // From another thread, while the handle waits.
+    let (_sandbox, mut further) = traced_further_command(false);
+    await_held_exit(further.pid());
+    let handle = further.kill_handle().expect("a kill handle");
+    let killer = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        handle.kill()
+    });
+    let status = common::outcome_within(&mut further, Duration::from_secs(10));
+    assert_eq!(status.signal(), Some(9), "{status}");
+    killer
+        .join()
+        .expect("the killer ends")
+        .expect("the kill is sent");
+}
+
+#[test]
+fn a_kill_of_a_traced_command_ends_the_wait() {
+    if !common::require::userns() {
+        return;
+    }
+    // The command runs and is traced, so it is the kill that ends it, and the
+    // tracer holds the exit the kill caused.
+    let (_sandbox, mut further) = traced_further_command(true);
+    let traced = || {
+        std::fs::read_to_string(format!("/proc/{}/status", further.pid()))
+            .ok()
+            .and_then(|status| common::status_field(&status, "TracerPid").map(|pid| pid != "0"))
+            .unwrap_or(false)
+    };
+    assert!(
+        common::wait::within(Duration::from_secs(20), traced),
+        "the command was never traced",
+    );
+    further.kill().expect("the kill is delivered");
+    let status = common::outcome_within(&mut further, Duration::from_secs(10));
+    assert_eq!(status.signal(), Some(9), "{status}");
+
+    // Without a PID namespace the first command is supervised from outside too.
+    let mut running = traced_exit(false, Duration::from_secs(60))
+        .spawn()
+        .expect("the sandbox launches");
+    await_held_exit(running.pid());
+    running.kill().expect("the kill is sent");
+    let status = common::outcome_within(&mut running, Duration::from_secs(10));
+    assert_eq!(status.signal(), Some(9), "{status}");
+}
+
+#[test]
+fn a_tied_command_whose_exit_a_tracer_holds_leaves_no_stage_behind() {
+    if !common::require::userns() {
+        return;
+    }
+    let (_sandbox, further) = traced_further_command(false);
+    await_held_exit(further.pid());
+    let stage = u32::try_from(parent_of(further.pid()).as_raw_nonzero().get()).expect("a pid fits");
+    drop(further);
+    // Its exit is nobody's to collect, since the handle is gone.
+    assert!(
+        common::wait::within(Duration::from_secs(10), || is_zombie(stage)),
+        "the stage waits on for the tracer",
+    );
 }
 
 /// Whether the host process `pid` is a zombie: exited, and not yet collected.
