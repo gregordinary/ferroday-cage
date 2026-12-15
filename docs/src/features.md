@@ -77,7 +77,7 @@ What it spells, surface by surface:
 | The provisioners' bootstrap surface | Every setting, plan and pin documents included, so a reproducible install is expressible at a prompt. A custom transport is code and has none. |
 | Layered provisioning | Nothing. A provisioner given a base layer produces an increment in a disposable overlay upper rather than a published rootfs, and `fcage` publishes rootfs directories. |
 | Exporting a rootfs | The identity map and the modification-time clamp, as `--identity-map` and `--clamp-mtime`, writing where `--export-to` names. The two settings that take code have none: an identity-map delegate, and the entry filter that says what the archive holds. |
-| Read-only archive inspection | Gentoo's, which prints stage3 variants, binhost packages, an installed set, and the vendored keyring's horizon. Debian and Alpine have no equivalent mode. |
+| Read-only archive inspection | Gentoo's, which prints stage3 variants, binhost packages, an installed set, and the vendored keyring's horizon, and Debian's, which prints a keyring's horizon. Alpine has no equivalent mode. |
 
 The record behind the table is `tools/parity.toml`. It names every setting of
 every public builder against the flag that reaches it, or the reason no flag
