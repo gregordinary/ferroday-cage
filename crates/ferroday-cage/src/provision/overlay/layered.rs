@@ -110,16 +110,79 @@ pub(in crate::provision) enum Reached {
     Short,
 }
 
-/// One directory on a [`copy_up`] walk's path.
+/// One directory of the merged view a [`copy_up`] walk is in, held open in each
+/// layer.
 struct Level {
-    /// The directory's name, empty for the anchor.
-    name: Vec<u8>,
     /// The upper's directory, read-only where it can be opened so.
     upper: OwnedFd,
     /// The lower layer's directory at the same path, where the overlay shows
     /// the lower through: absent beneath an opaque upper directory, a
     /// whiteout, or anything in the lower that is not a directory.
     lower: Option<OwnedFd>,
+}
+
+/// How many of the directories on its path a [`copy_up`] walk holds open, the
+/// deepest ones, at two descriptors each.
+///
+/// Holding all of them would put how deep a tree a layered build can write at
+/// half the process's descriptor limit, where a whole root has no such bound.
+const HELD_LEVELS: usize = 32;
+
+/// The directories on a [`copy_up`] walk's path, from the anchor down, the
+/// deepest [`HELD_LEVELS`] of them held.
+///
+/// A `..` goes back to the one above, which may be one that was let go. It is
+/// then opened again from the anchor, by the names on the path: each is a
+/// directory of the upper, since the walk made or found it one, and is entered
+/// as the walk entered it.
+struct Path {
+    /// The root of the walk, held throughout.
+    anchor: Level,
+    /// The directories below it, by name.
+    below: Vec<(Vec<u8>, Option<Level>)>,
+}
+
+impl Path {
+    /// The directory the walk is in, opened again where it was let go.
+    fn top(&mut self) -> Result<&Level, Errno> {
+        if self.below.last().is_some_and(|(_, held)| held.is_none()) {
+            for (name, _) in std::mem::take(&mut self.below) {
+                let leaf = CString::new(name.clone()).map_err(|_| Errno::INVAL)?;
+                let level = descend_upper(self.held(), &leaf)?;
+                self.enter(name, level);
+            }
+        }
+        Ok(self.held())
+    }
+
+    /// The directory the walk is in, which [`top`](Self::top) has answered or
+    /// [`enter`](Self::enter) has just been given.
+    fn held(&self) -> &Level {
+        match self.below.last() {
+            None => &self.anchor,
+            Some((_, held)) => held.as_ref().expect("the walk's own directory is held"),
+        }
+    }
+
+    /// Goes down into `level`, the directory `name` of the one the walk is in.
+    fn enter(&mut self, name: Vec<u8>, level: Level) {
+        if let Some(at) = self.below.len().checked_sub(HELD_LEVELS - 1) {
+            self.below[at].1 = None;
+        }
+        self.below.push((name, Some(level)));
+    }
+
+    /// The slash-joined path from the anchor to `name` in the directory the walk
+    /// is in.
+    fn to(&self, name: &[u8]) -> Vec<u8> {
+        let mut path = Vec::new();
+        for (above, _) in &self.below {
+            path.extend_from_slice(above);
+            path.push(b'/');
+        }
+        path.extend_from_slice(name);
+        path
+    }
 }
 
 /// Makes `upper` hold, along `components`, what an overlay of `upper` over
@@ -184,11 +247,13 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
     made: &mut dyn FnMut(Made<'_>) -> Result<(), Errno>,
     owed: &mut Vec<Owed>,
 ) -> Result<Reached, Errno> {
-    let mut stack = vec![Level {
-        name: Vec::new(),
-        upper: open_dir(upper, &[] as &[&[u8]], OFlags::RDONLY, containment)?,
-        lower: Some(open_dir(lower, &[] as &[&[u8]], OFlags::PATH, containment)?),
-    }];
+    let mut path = Path {
+        anchor: Level {
+            upper: open_dir(upper, &[] as &[&[u8]], OFlags::RDONLY, containment)?,
+            lower: Some(open_dir(lower, &[] as &[&[u8]], OFlags::PATH, containment)?),
+        },
+        below: Vec::new(),
+    };
     let mut pending: VecDeque<Vec<u8>> = components
         .iter()
         .map(|component| component.as_ref().to_vec())
@@ -200,9 +265,7 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
         match name.as_slice() {
             b"" | b"." => continue,
             b".." => {
-                if stack.len() > 1 {
-                    stack.pop();
-                } else if containment.contains(ResolveFlags::BENEATH) {
+                if path.below.pop().is_none() && containment.contains(ResolveFlags::BENEATH) {
                     return Ok(Reached::Short);
                 }
                 continue;
@@ -210,14 +273,14 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
             _ => {}
         }
         let leaf = CString::new(name.clone()).map_err(|_| Errno::INVAL)?;
-        let top = stack.last().expect("the anchor's level is never popped");
+        let top = path.top()?;
 
         // What the upper holds at the name is what the overlay shows there.
         let target = match lookup(top.upper.as_fd(), &leaf)? {
             Some(stat) => match FileType::from_raw_mode(stat.st_mode) {
                 FileType::Directory => {
-                    let level = descend_upper(top, name, &leaf)?;
-                    stack.push(level);
+                    let level = descend_upper(top, &leaf)?;
+                    path.enter(name, level);
                     continue;
                 }
                 FileType::Symlink => match read_link(top.upper.as_fd(), &leaf, &mut buffer)? {
@@ -227,8 +290,8 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
                     None => return Err(Errno::NAMETOOLONG),
                 },
                 _ if is_whiteout(&stat) => {
-                    let level = replace_whiteout(&stack, name, &leaf, made)?;
-                    stack.push(level);
+                    let level = replace_whiteout(&path, &name, &leaf, made)?;
+                    path.enter(name, level);
                     continue;
                 }
                 _ => return Err(Errno::NOTDIR),
@@ -244,13 +307,11 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
                 };
                 match FileType::from_raw_mode(stat.st_mode) {
                     FileType::Directory => {
-                        let level = carry_dir(&stack, name, &leaf, &stat, made, owed)?;
-                        stack.push(level);
+                        let level = carry_dir(&path, &name, &leaf, &stat, made, owed)?;
+                        path.enter(name, level);
                         continue;
                     }
-                    FileType::Symlink => {
-                        carry_link(&stack, &name, &leaf, &stat, owed, &mut buffer)?
-                    }
+                    FileType::Symlink => carry_link(&path, &name, &leaf, &stat, owed, &mut buffer)?,
                     _ if is_whiteout(&stat) => return Ok(Reached::Short),
                     _ => return Err(Errno::NOTDIR),
                 }
@@ -265,13 +326,16 @@ pub(in crate::provision) fn copy_up<C: AsRef<[u8]>>(
             if containment.contains(ResolveFlags::BENEATH) {
                 return Ok(Reached::Short);
             }
-            stack.truncate(1);
+            path.below.clear();
         }
         splice(target, &mut pending);
     }
-    Ok(Reached::Directory(
-        stack.pop().and_then(|level| level.lower),
-    ))
+    path.top()?;
+    let reached = match path.below.pop() {
+        None => path.anchor,
+        Some((_, held)) => held.expect("the walk's own directory is held"),
+    };
+    Ok(Reached::Directory(reached.lower))
 }
 
 /// The entry at `leaf` in `dir`, without following it; `None` where there is
@@ -285,7 +349,7 @@ fn lookup(dir: BorrowedFd<'_>, leaf: &CStr) -> Result<Option<Stat>, Errno> {
 }
 
 /// The level for a directory the upper already holds at `leaf`.
-fn descend_upper(top: &Level, name: Vec<u8>, leaf: &CStr) -> Result<Level, Errno> {
+fn descend_upper(top: &Level, leaf: &CStr) -> Result<Level, Errno> {
     let (upper, readable) = open_upper(top.upper.as_fd(), leaf)?;
     let opaque = || upper_is_opaque(upper.as_fd(), readable);
     let lower = match &top.lower {
@@ -301,7 +365,7 @@ fn descend_upper(top: &Level, name: Vec<u8>, leaf: &CStr) -> Result<Level, Errno
         },
         None => None,
     };
-    Ok(Level { name, upper, lower })
+    Ok(Level { upper, lower })
 }
 
 /// The lower's directory at `leaf`, or `None` where the lower holds no
@@ -317,23 +381,21 @@ fn lower_dir(below: BorrowedFd<'_>, leaf: &CStr) -> Result<Option<OwnedFd>, Errn
 /// Replaces the upper's whiteout at `leaf` with an opaque directory, and
 /// returns its level.
 fn replace_whiteout(
-    stack: &[Level],
-    name: Vec<u8>,
+    path: &Path,
+    name: &[u8],
     leaf: &CStr,
     made: &mut dyn FnMut(Made<'_>) -> Result<(), Errno>,
 ) -> Result<Level, Errno> {
-    let top = stack.last().expect("the anchor's level is never popped");
+    let top = path.held();
     rustix::fs::unlinkat(top.upper.as_fd(), leaf, AtFlags::empty())?;
     let dir = make_dir(top.upper.as_fd(), leaf)?;
     mark_opaque(dir.as_fd())?;
-    let path = level_path(stack, &name);
     made(Made {
-        path: &path,
+        path: &path.to(name),
         dir: dir.as_fd(),
         copied: None,
     })?;
     Ok(Level {
-        name,
         upper: dir,
         lower: None,
     })
@@ -342,14 +404,14 @@ fn replace_whiteout(
 /// Creates in the upper the directory only the lower holds at `leaf`, and
 /// returns its level.
 fn carry_dir(
-    stack: &[Level],
-    name: Vec<u8>,
+    path: &Path,
+    name: &[u8],
     leaf: &CStr,
     stat: &Stat,
     made: &mut dyn FnMut(Made<'_>) -> Result<(), Errno>,
     owed: &mut Vec<Owed>,
 ) -> Result<Level, Errno> {
-    let top = stack.last().expect("the anchor's level is never popped");
+    let top = path.held();
     let below = top
         .lower
         .as_ref()
@@ -364,18 +426,14 @@ fn carry_dir(
     // other entries back as the base's mode shows them, and the named
     // entries are never touched by a mode.
     rustix::fs::fchmod(&dir, Mode::from_raw_mode(CREATION_MODE))?;
-    let path = level_path(stack, &name);
-    owed.extend(owes(&path, stat, &rustix::fs::fstat(&dir)?));
+    let own = path.to(name);
+    owed.extend(owes(&own, stat, &rustix::fs::fstat(&dir)?));
     made(Made {
-        path: &path,
+        path: &own,
         dir: dir.as_fd(),
         copied: Some(stat),
     })?;
-    Ok(Level {
-        name,
-        upper: dir,
-        lower,
-    })
+    Ok(Level { upper: dir, lower })
 }
 
 /// Gives the upper's new directory `upper` the extended attributes of the
@@ -467,14 +525,14 @@ fn owes(path: &[u8], lower: &Stat, upper: &Stat) -> Option<Owed> {
 /// A target too long to read whole is refused as a name too long, as the
 /// upper's `symlinkat` refuses one.
 fn carry_link<'b>(
-    stack: &[Level],
+    path: &Path,
     name: &[u8],
     leaf: &CStr,
     stat: &Stat,
     owed: &mut Vec<Owed>,
     buffer: &'b mut [u8; LINK_BUF],
 ) -> Result<&'b [u8], Errno> {
-    let top = stack.last().expect("the anchor's level is never popped");
+    let top = path.held();
     let below = top
         .lower
         .as_ref()
@@ -484,7 +542,7 @@ fn carry_link<'b>(
     };
     rustix::fs::symlinkat(target, top.upper.as_fd(), leaf)?;
     let made = rustix::fs::statat(top.upper.as_fd(), leaf, AtFlags::SYMLINK_NOFOLLOW)?;
-    owed.extend(owes(&level_path(stack, name), stat, &made));
+    owed.extend(owes(&path.to(name), stat, &made));
     let modified = modified(stat);
     rustix::fs::utimensat(
         top.upper.as_fd(),
@@ -510,17 +568,6 @@ pub(in crate::provision) fn modified(stat: &Stat) -> Timespec {
         tv_sec: stat.st_mtime as i64,
         tv_nsec: stat.st_mtime_nsec as i64,
     }
-}
-
-/// The slash-joined path from the anchor to `name` beneath the top of `stack`.
-fn level_path(stack: &[Level], name: &[u8]) -> Vec<u8> {
-    let mut path = Vec::new();
-    for level in &stack[1..] {
-        path.extend_from_slice(&level.name);
-        path.push(b'/');
-    }
-    path.extend_from_slice(name);
-    path
 }
 
 #[cfg(test)]

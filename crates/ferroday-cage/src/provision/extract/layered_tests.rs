@@ -155,6 +155,68 @@ fn an_extraction_that_ends_early_settles_what_it_carried_up() {
     tool_is_as_the_base_has_it(&upper, &base);
 }
 
+#[test]
+fn an_increment_lands_deeper_than_the_descriptor_limit() {
+    // The walk through the merged view holds the deepest directories it is in
+    // and no more, and goes back up past those it let go, as a link out of the
+    // bottom of the chain sends it. In a child process, whose own limit it is.
+    use ferroday_cage_testkit::tar::pax_record;
+
+    const DEEP: &str = "FERRODAY_CAGE_TEST_DEEP_INCREMENT";
+    const DEPTH: usize = 400;
+    let chain = "d/".repeat(DEPTH);
+    if let Some(scratch) = std::env::var_os(DEEP) {
+        let scratch = Path::new(&scratch);
+        let limit = rustix::process::Rlimit {
+            current: Some(128),
+            maximum: Some(128),
+        };
+        rustix::process::setrlimit(rustix::process::Resource::Nofile, limit)
+            .expect("the descriptor limit lowers");
+        let mut tar = Tar::new();
+        tar.pax(&pax_record(b"path", format!("{chain}file")))
+            .file("deep", 0o644, b"deep")
+            .pax(&pax_record(b"path", format!("{chain}up/file")))
+            .file("back-up", 0o644, b"back up");
+        extract_over(&scratch.join("upper"), &scratch.join("base"), &tar.finish())
+            .expect("the increment extracts");
+        return;
+    }
+
+    let scratch = Scratch::for_test("extract-layered", "deep");
+    let (upper, base) = (scratch.join("upper"), scratch.join("base"));
+    fs::create_dir(&upper).unwrap();
+    fs::create_dir_all(base.join(&chain)).unwrap();
+    // Up past everything the walk holds, and down again beside it.
+    let up = DEPTH - 10;
+    symlink(
+        format!("{}other", "../".repeat(up)),
+        base.join(&chain).join("up"),
+    )
+    .unwrap();
+    let beside = format!("{}other", "d/".repeat(DEPTH - up));
+    fs::create_dir(base.join(&beside)).unwrap();
+    let child = ferroday_cage_testkit::process::run_bounded(
+        ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+            an_increment_lands_deeper_than_the_descriptor_limit
+        ))
+        .env(DEEP, scratch.path()),
+        std::time::Duration::from_secs(120),
+    );
+    assert!(
+        child.status.success(),
+        "{}\n{}{}",
+        child.status,
+        String::from_utf8_lossy(&child.stdout),
+        String::from_utf8_lossy(&child.stderr),
+    );
+    assert_eq!(fs::read(upper.join(&chain).join("file")).unwrap(), b"deep");
+    assert_eq!(
+        fs::read(upper.join(&beside).join("file")).unwrap(),
+        b"back up"
+    );
+}
+
 /// A base holding `opt/tool`, both directories at a mode no directory is made
 /// with.
 fn base_with_a_tool(scratch: &Scratch) -> std::path::PathBuf {

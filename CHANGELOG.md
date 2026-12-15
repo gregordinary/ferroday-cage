@@ -2085,6 +2085,10 @@ consumer upgrading can skip it.
   An upper the caller had made is kept through such a failure, and its carried
   directories were left at `0700`, hiding the base's, where a later run found
   them and carried nothing.
+- A layered build writes a tree as deep as a whole root can hold. Its walk
+  through the base held two descriptors for each directory above an entry, so an
+  increment about five hundred directories deep failed at the usual descriptor
+  limit.
 
 ### Internal
 
