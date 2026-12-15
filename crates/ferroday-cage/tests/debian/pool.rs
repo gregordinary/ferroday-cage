@@ -1047,6 +1047,51 @@ fn a_pipe_or_link_offered_as_a_deb_is_refused_without_being_read() {
     );
 }
 
+/// A package file in `dir` to publish, of the name given and nothing else of
+/// note.
+fn built(dir: &Path, name: &str) -> std::path::PathBuf {
+    let data = Tar::new()
+        .file(&format!("./usr/share/{name}"), 0o644, name.as_bytes())
+        .finish();
+    let path = dir.join(format!("{name}.deb"));
+    let control = format!(
+        "Package: {name}\nVersion: 1.0\nArchitecture: amd64\nMaintainer: test\n\
+         Description: the {name} package\n"
+    );
+    std::fs::write(&path, deb_with_control(&control, &data)).unwrap();
+    path
+}
+
+#[test]
+fn a_refused_publish_leaves_the_pool_signed() {
+    let dir = common::scratch_dir("debian-pool-refused-signed");
+    let pool = dir.join("pool");
+    trixie_pool(&pool)
+        .publish([built(&dir, "tool")])
+        .expect("the pool publishes");
+    let signed: Vec<_> = ["InRelease", "Release.gpg"]
+        .into_iter()
+        .map(|name| pool.join("dists/trixie").join(name))
+        .collect();
+    for path in &signed {
+        std::fs::write(path, b"a signature over the release\n").unwrap();
+    }
+    let broken = dir.join("broken.deb");
+    std::fs::write(&broken, b"no package\n").unwrap();
+    trixie_pool(&pool)
+        .publish([built(&dir, "second"), broken])
+        .expect_err("the second file is no package");
+    for path in &signed {
+        assert!(path.is_file(), "{} went with the refusal", path.display());
+    }
+    trixie_pool(&pool)
+        .publish([built(&dir, "second")])
+        .expect("the pool publishes");
+    for path in &signed {
+        assert!(!path.exists(), "{} outlived its release", path.display());
+    }
+}
+
 #[test]
 fn a_link_at_another_components_index_is_not_named() {
     // Each publish rescans the suite and names every index it holds, so the

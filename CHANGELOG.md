@@ -2265,6 +2265,9 @@ consumer upgrading can skip it.
   asked. Where none has it, the run fails with the mismatch.
 - A Debian version whose epoch is written with a sign, `+2:1.0`, is ranked at that
   epoch, as dpkg ranks it. It was read as having none.
+- A `Pool::publish` that refuses a package leaves the pool's `InRelease` and
+  `Release.gpg` in place. It removed them before it read any package, so a refused
+  publish left a pool that had been signed unsigned.
 
 ### Internal
 

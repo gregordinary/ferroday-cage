@@ -534,9 +534,10 @@ fn checked_identity(label: &str, value: &str) -> Result<(), DebianError> {
 /// No `.deb` lands until every one the call was given has been checked and
 /// staged, so a publish that refuses one replaces no file the pool holds.
 ///
-/// Any signature a caller wrote over the previous release is removed first, so
-/// the pool is unsigned for the whole of a publish rather than carrying a
-/// signature that stops describing it partway through.
+/// Any signature a caller wrote over the previous release is removed before the
+/// first of them lands, so the pool is unsigned for as long as a publish changes
+/// it rather than carrying a signature that stops describing it partway through.
+/// Nothing is removed before that, since a refused publish changes nothing.
 fn write_pool<P: AsRef<Path>>(
     pool_dir: &Path,
     debs: impl IntoIterator<Item = P>,
@@ -563,10 +564,6 @@ fn write_pool<P: AsRef<Path>>(
     let suite_dir = pool_dir.join(&suite_rel);
     let binary_dir = pool_dir.join(&binary_rel);
     mkdir_all(&binary_dir)?;
-
-    // Before anything this call writes can be described by it, whatever signed
-    // the release this call replaces is gone.
-    remove_signatures(&suite_dir)?;
 
     // Start from whatever the pool already indexes, so the call is incremental.
     // The read is under the lock, so no other publish can merge against the
@@ -602,6 +599,9 @@ fn write_pool<P: AsRef<Path>>(
             staged.extend(pending);
         }
     }
+    // Nothing is refused from here on. Before anything this call writes can be
+    // described by it, whatever signed the release this call replaces is gone.
+    remove_signatures(&suite_dir)?;
     // In the order the .debs were given, so where two share a path the later
     // one's bytes are the ones the pool keeps, as the index's entry is.
     for (file, dest) in staged {
