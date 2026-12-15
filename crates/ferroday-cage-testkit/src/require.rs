@@ -181,6 +181,8 @@ impl Requirement {
 ///   such a kernel: the 32-bit x86 entry points a network filter closes and an
 ///   i386 root runs through, or a refusal a filter test needs the kernel not
 ///   to make itself.
+/// - One that runs a distribution's own tool, as the Debian layer's tests run
+///   the host's `dpkg`, has none to run on a host of another distribution.
 ///
 /// None of those is a host that failed to provide what a run asked of it.
 #[track_caller]

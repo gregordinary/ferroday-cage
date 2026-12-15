@@ -594,9 +594,11 @@ impl DebianBuilder {
     /// preserving file modes and symlinks, under the same kernel-enforced
     /// containment as package extraction, so nothing in the source can be
     /// written outside the root. A file replaces the package's own copy of the
-    /// same path, which is how a shipped conffile is overridden; directories
-    /// merge. Entries land owned by the calling user, which the identity map
-    /// presents as root inside.
+    /// same path, which is how a shipped conffile is overridden: the configure
+    /// wave keeps the source's file, and dpkg leaves the package's version
+    /// beside it under a `.dpkg-dist` suffix. Directories merge. Entries land
+    /// owned by the calling user, which the identity map presents as root
+    /// inside.
     ///
     /// The overlay is placed once every package is unpacked and before the one
     /// wave that configures them, so their `postinst` scripts observe the

@@ -1599,8 +1599,10 @@ provision::ensure("/var/lib/machines/trixie", &mut debian)?;
 The source is a root-shaped tree, so `./rootfs-config/etc/locale.gen` becomes
 `/etc/locale.gen`. File modes and symlinks are preserved. A file replaces the
 package's own copy of the same path, which is how a shipped conffile is
-overridden. The tree is laid with the same kernel-enforced containment as
-package extraction, so nothing in it can be written outside the destination.
+overridden. The configure wave keeps the overlay's file, and `dpkg` leaves the
+package's version beside it as `<path>.dpkg-dist`. The tree is laid with the
+same kernel-enforced containment as package extraction, so nothing in it can be
+written outside the destination.
 
 The overlay does not reach every script. Unpacking runs each package's
 `preinst`, so every `preinst` has run before the overlay is laid. A full

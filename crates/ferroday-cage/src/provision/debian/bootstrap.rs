@@ -105,6 +105,21 @@ const AWK: &str = "usr/bin/awk";
 /// The apt configuration the single-identity map needs.
 const APT_SANDBOX_USER: &str = "etc/apt/apt.conf.d/00fcage-single-identity";
 
+/// What the configure wave is run with: every unpacked package, whatever it
+/// still depends on.
+///
+/// `--force-confold` keeps the file at a conffile's path where the overlay laid
+/// one of the caller's own there, as `debootstrap` passes it. dpkg asks which of
+/// the two to keep otherwise, reads the end of its empty input as no answer, and
+/// fails the package.
+const CONFIGURE_ARGS: [&str; 5] = [
+    "--configure",
+    "--pending",
+    "--force-configure-any",
+    "--force-depends",
+    "--force-confold",
+];
+
 /// What the configure waves record of their own run, which a finished root
 /// does not keep.
 ///
@@ -392,30 +407,17 @@ pub(crate) fn configure(
     // Every package is now unpacked, so every preinst has run, and a whole
     // root's core packages are configured; no other package's postinst has
     // run. Lay the caller's pre-configure overlay here, so it overwrites the
-    // packages' just-unpacked files — a shipped conffile among them — and the
-    // configure wave's postinst scripts read the injected values. Placing it
-    // before the unpack wave instead would leave the files for dpkg to treat
-    // as conffile conflicts; placing it after configuration would be too late
-    // to steer it.
+    // packages' just-unpacked files, and the configure wave's postinst scripts
+    // read the injected values. A file it lays over a shipped conffile is one
+    // the configure wave keeps (see `CONFIGURE_ARGS`). Placing the overlay
+    // after configuration would be too late to steer it.
     if let Some(overlay) = overlay {
         super::super::extract::overlay_tree(into, overlay, base.map(|lower| (lower, &ownership)))
             .map_err(DebianError::Overlay)?;
     }
 
     if waves {
-        run_dpkg(
-            "configure",
-            into,
-            rooting,
-            &[
-                "--configure",
-                "--pending",
-                "--force-configure-any",
-                "--force-depends",
-            ],
-            wave,
-            observer,
-        )?;
+        run_dpkg("configure", into, rooting, &CONFIGURE_ARGS, wave, observer)?;
 
         // Restore the real tools, revealing a base's again, and drop the
         // daemon-startup policy.

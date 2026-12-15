@@ -1,6 +1,7 @@
 use std::fs;
 
 use ferroday_cage_testkit::scratch::Scratch;
+use ferroday_cage_testkit::tar::Tar;
 
 use super::*;
 use crate::provision::debian::repository::fixture::signed_repo;
@@ -663,4 +664,108 @@ fn a_record_path_may_carry_a_space() {
     );
     assert_eq!(record_path("root root 2755"), None);
     assert_eq!(record_path(""), None);
+}
+
+/// A package named `tool` whose control archive lists `conffiles`, and whose
+/// files are `data`'s.
+fn deb_with_conffiles(conffiles: &str, data: &mut Tar) -> Vec<u8> {
+    let control = "Package: tool\nVersion: 1.0\nArchitecture: all\n\
+                   Maintainer: nobody <nobody@example.org>\nDescription: a test\n";
+    let control_tar = Tar::new()
+        .file("./control", 0o644, control.as_bytes())
+        .file("./conffiles", 0o644, conffiles.as_bytes())
+        .finish();
+    ferroday_cage_testkit::deb::package(&control_tar, &data.finish())
+}
+
+/// Runs the host's own dpkg over the root at `root`, as root of a sandbox
+/// under `map` with the host's root filesystem and `work`, which holds the root
+/// and the packages.
+///
+/// The packages carry no maintainer script, so dpkg has nothing to run inside
+/// the root and the root needs no files of its own.
+fn host_dpkg(work: &Path, root: &Path, map: &IdentityMap, args: &[&str]) {
+    let cage = crate::Cage::builder()
+        .host_rootfs()
+        .bind(work, work)
+        .identity_map(map.clone())
+        .stdin(crate::Stdio::Null)
+        .command("/usr/bin/dpkg")
+        .arg(format!("--root={}", root.display()))
+        .args(args)
+        .build()
+        .expect("the sandbox builds");
+    let output = cage.output().expect("dpkg runs");
+    assert!(
+        output.status.success(),
+        "dpkg {args:?}: {:?}\n{}{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// A root in `work` with an empty dpkg database, as the extraction leaves one.
+fn root_with_database(work: &Path) -> std::path::PathBuf {
+    let root = work.join("root");
+    for dir in ["etc", "var/lib/dpkg/info", "var/lib/dpkg/updates"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    for file in [STATUS, "var/lib/dpkg/available"] {
+        fs::write(root.join(file), b"").unwrap();
+    }
+    root
+}
+
+/// Whether the host has a dpkg to run in a sandbox of its own, reporting the
+/// skip where it has not.
+fn host_has_dpkg() -> bool {
+    if !ferroday_cage_testkit::require::userns() {
+        return false;
+    }
+    let held = Path::new("/usr/bin/dpkg").is_file();
+    if !held {
+        ferroday_cage_testkit::require::premise_unmet("the host has no dpkg");
+    }
+    held
+}
+
+#[test]
+fn a_conffile_the_overlay_replaced_is_kept_by_the_configure_wave() {
+    // Run with the waves' own arguments, over a root in the state each wave
+    // finds: the package's files laid down, and then the overlay's file over a
+    // conffile dpkg has unpacked. The dpkg is the host's, since what it does
+    // with a conffile of neither's content is dpkg's own rule.
+    if !host_has_dpkg() {
+        return;
+    }
+    let work = Scratch::for_test("bootstrap", "conffile-overlay");
+    let root = root_with_database(&work);
+    let deb = work.join("tool.deb");
+    let shipped = deb_with_conffiles(
+        "/etc/tool.conf\n",
+        Tar::new()
+            .dir("./etc/", 0o755)
+            .file("./etc/tool.conf", 0o644, b"as shipped\n"),
+    );
+    fs::write(&deb, shipped).unwrap();
+    fs::write(root.join("etc/tool.conf"), b"as shipped\n").unwrap();
+
+    let map = IdentityMap::Single;
+    let deb = deb.to_str().unwrap();
+    host_dpkg(&work, &root, &map, &["--force-depends", "--unpack", deb]);
+    fs::write(root.join("etc/tool.conf"), b"from the overlay\n").unwrap();
+    host_dpkg(&work, &root, &map, &CONFIGURE_ARGS);
+
+    assert_eq!(
+        fs::read(root.join("etc/tool.conf")).unwrap(),
+        b"from the overlay\n",
+    );
+    // dpkg keeps the package's version beside the file it left in place.
+    assert_eq!(
+        fs::read(root.join("etc/tool.conf.dpkg-dist")).unwrap(),
+        b"as shipped\n",
+    );
+    let status = fs::read_to_string(root.join(STATUS)).unwrap();
+    assert!(status.contains("Status: install ok installed"), "{status}");
 }

@@ -47,8 +47,10 @@ pub fn deb_with_control(control: &str, data_tar: &[u8]) -> Vec<u8> {
     package(&control_tar, data_tar)
 }
 
-/// A `.deb` from its two uncompressed members.
-fn package(control_tar: &[u8], data_tar: &[u8]) -> Vec<u8> {
+/// A `.deb` from its two uncompressed members, for a package whose
+/// `control.tar` holds more than its stanza: a conffile list, or a maintainer
+/// script.
+pub fn package(control_tar: &[u8], data_tar: &[u8]) -> Vec<u8> {
     ar(&[
         ("debian-binary", b"2.0\n"),
         ("control.tar", control_tar),

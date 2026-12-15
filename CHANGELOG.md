@@ -2181,6 +2181,11 @@ consumer upgrading can skip it.
   launch opens nothing more. A policy whose refusals are reported makes its
   listener after that, so a limit with no room for it is refused at build with
   `ConfigError::SeccompReportsDescriptorLimit`.
+- A Debian bootstrap whose pre-configure overlay replaces a conffile a package
+  ships no longer fails its configure wave. dpkg found the overlay's file where
+  it had the package's to install, asked which to keep, and read the end of its
+  empty input as no answer. The wave keeps the overlay's file, and the package's
+  version is left beside it under dpkg's own `.dpkg-dist` suffix.
 
 ### Internal
 

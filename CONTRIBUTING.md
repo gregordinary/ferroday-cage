@@ -89,6 +89,8 @@ their premise is not a facility a host is asked to provide:
   A kernel without IA32 emulation has no 32-bit x86 entry point for the network
   filter to close, and runs no i386 root. One without vsock or io_uring refuses
   them itself, so the filter's refusal cannot be told from the kernel's.
+- The Debian layer's tests of what `dpkg` itself does run the host's, which a
+  host of another distribution does not have.
 
 Every skip goes through the testkit's `require` module, which is what keeps a
 variable honored at every site. A new test that skips calls it rather than

@@ -60,7 +60,7 @@ Stdout: dpkg: --force-depends --install /fcage-debs/libc6.deb
 Stdout: dpkg: --force-depends --install /fcage-debs/perl-base.deb
 Stdout: dpkg: --force-depends --install /fcage-debs/mawk.deb
 Stdout: dpkg: --force-depends --unpack /fcage-debs/apt.deb /fcage-debs/base-files.deb /fcage-debs/base-passwd.deb /fcage-debs/busybox.deb /fcage-debs/coreutils.deb /fcage-debs/dpkg.deb /fcage-debs/libc6.deb /fcage-debs/mawk.deb /fcage-debs/perl-base.deb
-Stdout: dpkg: --configure --pending --force-configure-any --force-depends
+Stdout: dpkg: --configure --pending --force-configure-any --force-depends --force-confold
 -- waves
 dpkg --force-depends --install /fcage-debs/base-passwd.deb
   as 0:0
@@ -174,7 +174,7 @@ dpkg --force-depends --unpack /fcage-debs/apt.deb /fcage-debs/base-files.deb /fc
   /etc/fake.conf: as shipped|
   /etc/tool.conf: absent
   env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
-dpkg --configure --pending --force-configure-any --force-depends
+dpkg --configure --pending --force-configure-any --force-depends --force-confold
   as 0:0
   /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
   /usr/bin/chown: #!/bin/sh|exit 0|
@@ -421,7 +421,7 @@ Stdout: dpkg: --force-depends --install /fcage-debs/libc6.deb
 Stdout: dpkg: --force-depends --install /fcage-debs/perl-base.deb
 Stdout: dpkg: --force-depends --install /fcage-debs/mawk.deb
 Stdout: dpkg: --force-depends --unpack /fcage-debs/apt.deb /fcage-debs/base-files.deb /fcage-debs/base-passwd.deb /fcage-debs/busybox.deb /fcage-debs/coreutils.deb /fcage-debs/dpkg.deb /fcage-debs/libc6.deb /fcage-debs/mawk.deb /fcage-debs/perl-base.deb
-Stdout: dpkg: --configure --pending --force-configure-any --force-depends
+Stdout: dpkg: --configure --pending --force-configure-any --force-depends --force-confold
 -- waves
 the same as provision::ensure's
 -- tree
@@ -453,7 +453,7 @@ fetching https://archive.invalid/debian/pool/tool_1.0_amd64.deb
 extracting daemon
 extracting tool
 Stdout: dpkg: --force-depends --unpack /fcage-debs/daemon.deb /fcage-debs/tool.deb
-Stdout: dpkg: --configure --pending --force-configure-any --force-depends
+Stdout: dpkg: --configure --pending --force-configure-any --force-depends --force-confold
 -- waves
 dpkg --force-depends --unpack /fcage-debs/daemon.deb /fcage-debs/tool.deb
   as 0:0
@@ -471,7 +471,7 @@ dpkg --force-depends --unpack /fcage-debs/daemon.deb /fcage-debs/tool.deb
   /etc/fake.conf: from the overlay|
   /etc/tool.conf: from the overlay|
   env: DEBCONF_NONINTERACTIVE_SEEN=true DEBIAN_FRONTEND=noninteractive HOME=/root LC_ALL=C.UTF-8 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin PWD=/ SHLVL=1 SOURCE_DATE_EPOCH=3600 TZ=UTC 
-dpkg --configure --pending --force-configure-any --force-depends
+dpkg --configure --pending --force-configure-any --force-depends --force-confold
   as 0:0
   /usr/sbin/policy-rc.d: #!/bin/sh|exit 101|
   /usr/bin/chown: #!/bin/sh|exit 0|
@@ -580,7 +580,7 @@ fetching https://archive.invalid/debian/pool/tool_1.0_amd64.deb
 extracting daemon
 extracting tool
 Stdout: dpkg: --force-depends --unpack /fcage-debs/daemon.deb /fcage-debs/tool.deb
-Stdout: dpkg: --configure --pending --force-configure-any --force-depends
+Stdout: dpkg: --configure --pending --force-configure-any --force-depends --force-confold
 -- waves
 the same as stage_layer's
 -- upper
