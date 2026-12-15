@@ -505,6 +505,9 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
 /usr/lib/tool directory 755
 /usr/lib/tool/state 640 "state\n"
 /usr/sbin directory 755
+/usr/sbin/policy-rc.d 755 text
+    | #!/bin/sh
+    | # the real policy
 /usr/sbin/start-stop-daemon 755 text
     | #!/bin/sh
     | # the real start-stop-daemon

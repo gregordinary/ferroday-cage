@@ -2186,6 +2186,12 @@ consumer upgrading can skip it.
   it had the package's to install, asked which to keep, and read the end of its
   empty input as no answer. The wave keeps the overlay's file, and the package's
   version is left beside it under dpkg's own `.dpkg-dist` suffix.
+- A Debian bootstrap leaves the root's own `/usr/sbin/policy-rc.d` as it found
+  it. The bootstrap writes one that forbids every service start while packages
+  configure, and afterwards removed whatever held the name, a policy a package
+  ships or the caller's pre-configure overlay laid among them. A package's is now
+  set aside and put back, as the other programs the bootstrap stands in for are,
+  and the overlay's is in force for the configure wave and stays.
 
 ### Internal
 

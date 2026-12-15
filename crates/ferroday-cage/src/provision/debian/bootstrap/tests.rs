@@ -138,6 +138,47 @@ fn a_program_that_replaces_a_stub_survives_its_restore() {
 }
 
 #[test]
+fn a_policy_the_root_ships_or_the_overlay_lays_is_kept() {
+    // The stand-in forbids every service start while packages configure, and
+    // leaves the root's own policy as it found it: one a package ships is put
+    // back, one the caller's overlay lays over the stand-in stays, and a root
+    // with neither is given none.
+    let shipped: &[u8] = b"#!/bin/sh\n# the package's\nexit 0\n";
+    let laid: &[u8] = b"#!/bin/sh\n# the overlay's\nexit 104\n";
+    let stand_ins = StandIns { single: false };
+    for (tag, package, overlay) in [
+        ("shipped", Some(shipped), None),
+        ("laid", None, Some(laid)),
+        ("both", Some(shipped), Some(laid)),
+        ("neither", None, None),
+    ] {
+        let (staging, tree) = scratch_tree("bootstrap", &format!("policy-{tag}"));
+        let policy = || fs::read(staging.join(POLICY_RC_D)).ok();
+        // As the extraction leaves the package's, and the unpack wave again.
+        let unpack = || {
+            if let Some(body) = package {
+                tree.write(POLICY_RC_D, body).unwrap();
+            }
+        };
+        unpack();
+        stand_ins.before_unpack(&tree).unwrap();
+        assert_eq!(policy().as_deref(), Some(POLICY_RC_D_STUB.as_bytes()));
+        unpack();
+        stand_ins.before_configure(&tree).unwrap();
+        assert_eq!(policy().as_deref(), Some(POLICY_RC_D_STUB.as_bytes()));
+        if let Some(body) = overlay {
+            tree.write(POLICY_RC_D, body).unwrap();
+        }
+        stand_ins.restore(&tree).unwrap();
+        assert_eq!(policy().as_deref(), overlay.or(package), "{tag}");
+        assert!(
+            fs::symlink_metadata(staging.join(format!("{POLICY_RC_D}.fcage-real"))).is_err(),
+            "{tag} left its copy behind",
+        );
+    }
+}
+
+#[test]
 fn the_daemon_launcher_is_a_stand_in_only_while_packages_configure() {
     // A maintainer script that starts its service with start-stop-daemon
     // rather than invoke-rc.d is not stopped by policy-rc.d, so the launcher
@@ -282,7 +323,9 @@ fn a_planted_link_cannot_redirect_a_host_side_step_out_of_the_tree() {
     );
     write_repository_sources(&tree, &[primary]).expect("the sources are written");
     symlink_awk(&tree).expect("the awk shim is linked");
-    remove_policy_rc_d(&tree).expect("the policy is removed");
+    let stand_ins = StandIns { single: false };
+    stand_ins.before_unpack(&tree).expect("the stand-ins go in");
+    stand_ins.restore(&tree).expect("the stand-ins come out");
 
     assert_eq!(
         fs::read(&victim).unwrap(),
@@ -307,7 +350,11 @@ fn a_planted_link_cannot_redirect_a_host_side_step_out_of_the_tree() {
         fs::read_link(staging.join("usr/bin/awk")).unwrap(),
         Path::new("mawk"),
     );
-    assert!(fs::symlink_metadata(staging.join("usr/sbin/policy-rc.d")).is_err());
+    // The link is the program the root holds there, set aside and put back.
+    assert_eq!(
+        fs::read_link(staging.join(POLICY_RC_D)).unwrap(),
+        victim.as_path(),
+    );
 }
 
 /// What `systemd-sysusers` writes for an account it creates under an epoch

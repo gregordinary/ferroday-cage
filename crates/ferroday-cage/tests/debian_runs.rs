@@ -277,11 +277,17 @@ fn packages(fixture: &Path) -> Vec<Pkg> {
             "daemon",
             marked(
                 "daemon",
-                Tar::new().file(
-                    "./usr/sbin/start-stop-daemon",
-                    0o755,
-                    b"#!/bin/sh\n# the real start-stop-daemon\n",
-                ),
+                Tar::new()
+                    .file(
+                        "./usr/sbin/start-stop-daemon",
+                        0o755,
+                        b"#!/bin/sh\n# the real start-stop-daemon\n",
+                    )
+                    .file(
+                        "./usr/sbin/policy-rc.d",
+                        0o755,
+                        b"#!/bin/sh\n# the real policy\n",
+                    ),
             ),
         ),
     ]

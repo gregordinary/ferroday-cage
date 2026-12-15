@@ -81,9 +81,13 @@ const STATOVERRIDE: &str = "var/lib/dpkg/statoverride";
 /// dpkg's access-method selection.
 const CMETHOPT: &str = "var/lib/dpkg/cmethopt";
 
-/// The daemon-startup policy that suppresses service starts while the rootfs is
-/// half-built.
+/// The daemon-startup policy `invoke-rc.d` asks whether a service may start.
 const POLICY_RC_D: &str = "usr/sbin/policy-rc.d";
+
+/// The policy's stand-in: it forbids every action, so installing a package
+/// starts no service in the half-built rootfs. Also the marker that identifies a
+/// file as the stand-in this bootstrap wrote.
+const POLICY_RC_D_STUB: &str = "#!/bin/sh\nexit 101\n";
 
 /// The daemon launcher a maintainer script reaches when it starts a service
 /// directly rather than through `invoke-rc.d`, which [`POLICY_RC_D`] therefore
@@ -379,7 +383,6 @@ pub(crate) fn configure(
         // Suppress daemon startup and, under the single-identity map,
         // neutralize direct chown/chgrp for the whole configuration, before
         // any maintainer script runs.
-        write_policy_rc_d(&tree)?;
         stand_ins.before_unpack(&tree)?;
         match base {
             None => prime_base_system(into, &tree, wave, observer)?,
@@ -419,10 +422,8 @@ pub(crate) fn configure(
     if waves {
         run_dpkg("configure", into, rooting, &CONFIGURE_ARGS, wave, observer)?;
 
-        // Restore the real tools, revealing a base's again, and drop the
-        // daemon-startup policy.
+        // Restore the real programs, revealing a base's again.
         stand_ins.restore(&tree)?;
-        remove_policy_rc_d(&tree)?;
     }
 
     // What the waves recorded of their run. Removing a record from an upper
@@ -788,26 +789,17 @@ fn clear_run_state(tree: &Rooted) -> Result<(), DebianError> {
         .map_err(at("emptying", tree, MACHINE_ID))
 }
 
-/// Writes `/usr/sbin/policy-rc.d` returning 101, so package installation does
-/// not start services in the half-built rootfs.
-fn write_policy_rc_d(tree: &Rooted) -> Result<(), DebianError> {
-    write_script(tree, POLICY_RC_D, "#!/bin/sh\nexit 101\n")
-}
-
-/// Removes the daemon-startup policy after configuration.
-fn remove_policy_rc_d(tree: &Rooted) -> Result<(), DebianError> {
-    remove_if_present(tree, POLICY_RC_D)
-}
-
 /// The temporary programs the dpkg waves run with, set up and taken down around
 /// the waves in one order for a full bootstrap and for an increment.
 ///
-/// Under the single-identity map, the [ownership tools](OWNERSHIP_TOOLS) are
-/// stubs from before the unpack wave, whose `preinst` scripts may run them, to
-/// the end of the configure wave. The daemon launcher is the stand-in for the
-/// configure wave alone. The unpack wave lays a package's files again, so a
-/// package shipping one of these programs replaces its stub, and the stubs are
-/// written again before the configure wave runs any `postinst`.
+/// The [daemon-startup policy](POLICY_RC_D) is a stub from before the first wave
+/// to the end of the configure wave, and so, under the single-identity map, are
+/// the [ownership tools](OWNERSHIP_TOOLS), which a `preinst` may run. The daemon
+/// launcher is the stand-in for the configure wave alone. The unpack wave lays a
+/// package's files again, so a package shipping one of these programs replaces
+/// its stub, and the stubs are written again before the configure wave runs any
+/// `postinst`. The caller's overlay is laid after that, so a program it carries
+/// is the one the configure wave runs with, and the root keeps it.
 ///
 /// Each stub goes through [`stub_out`], so the program at the path before it,
 /// in a whole tree or in an increment's upper, is set aside and put back. In an
@@ -825,7 +817,7 @@ impl StandIns {
         if self.single {
             install_ownership_stubs(tree)?;
         }
-        Ok(())
+        stub_out(tree, POLICY_RC_D, POLICY_RC_D_STUB)
     }
 
     /// After the unpack wave, which may have laid a package's real programs
@@ -834,6 +826,7 @@ impl StandIns {
         if self.single {
             install_ownership_stubs(tree)?;
         }
+        stub_out(tree, POLICY_RC_D, POLICY_RC_D_STUB)?;
         stub_out(tree, START_STOP_DAEMON, START_STOP_DAEMON_STUB)
     }
 
@@ -842,6 +835,7 @@ impl StandIns {
         if self.single {
             restore_ownership_stubs(tree)?;
         }
+        restore_stubbed(tree, POLICY_RC_D, POLICY_RC_D_STUB)?;
         restore_stubbed(tree, START_STOP_DAEMON, START_STOP_DAEMON_STUB)
     }
 }
