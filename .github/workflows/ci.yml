@@ -617,6 +617,84 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$failed"
 
+  installed:
+    name: Installed, under the AppArmor profile
+    # `fcage` ships an AppArmor profile, which attaches to a program by its
+    # path, so the binary a test job builds runs under none. This installs
+    # `fcage` as the guide's "An AppArmor profile for fcage" chapter does, and
+    # runs `fcage`'s suite against the installed binary: every launch the suite
+    # makes under the profile, statically linked as the chapter installs it,
+    # and the tests of what the profile refuses a command, what it keeps one,
+    # and what it holds.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      FERRODAY_CAGE_FCAGE: /usr/local/bin/fcage
+      FERRODAY_CAGE_REQUIRE_INSTALLED_FCAGE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust (pinned, plus the static target)
+        uses: ./.github/actions/rust
+        with:
+          targets: x86_64-unknown-linux-musl
+      - name: Enable the sandbox facilities
+        uses: ./.github/actions/sandbox-facilities
+      - name: Install fcage and its profile
+        # The chapter's steps, with the tree's own build in place of the
+        # published crate's: the binary at a path the profile attaches to,
+        # which only root can write, the profile printed by that binary, and
+        # the sysctl under which aa-exec gives an unconfined program the
+        # profile and the unconfined label together.
+        run: |
+          cargo build --release --locked -p ferroday-cage-cli --target x86_64-unknown-linux-musl
+          sudo install -o root -g root -m 0755 \
+            target/x86_64-unknown-linux-musl/release/fcage /usr/local/bin/fcage
+          /usr/local/bin/fcage --apparmor-profile | sudo tee /etc/apparmor.d/fcage > /dev/null
+          sudo apparmor_parser --replace /etc/apparmor.d/fcage
+          echo 'kernel.apparmor_restrict_unprivileged_unconfined = 1' \
+            | sudo tee /etc/sysctl.d/60-apparmor-restrict-unconfined.conf
+          sudo sysctl -p /etc/sysctl.d/60-apparmor-restrict-unconfined.conf
+          /usr/local/bin/fcage --host-report
+      - name: Test (the suite, against the installed fcage)
+        # The facilities step lifted the restriction of unprivileged user
+        # namespaces, which the suite's own launches and probes need. The
+        # profile confines the installed fcage's commands all the same. The
+        # two tests that need the restriction in force skip here, and run in
+        # the next step.
+        run: cargo test --locked -p ferroday-cage-cli --all-features --test fcage
+        env:
+          FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
+          FERRODAY_CAGE_REQUIRE_USERNS: '1'
+          FERRODAY_CAGE_REQUIRE_SUBID: '1'
+          FERRODAY_CAGE_REQUIRE_TUN: '1'
+          FERRODAY_CAGE_REQUIRE_OVERLAY: '1'
+          FERRODAY_CAGE_REQUIRE_LANDLOCK: '1'
+          FERRODAY_CAGE_REQUIRE_LANDLOCK_SCOPE: '1'
+          FERRODAY_CAGE_REQUIRE_SECCOMP: '1'
+          FERRODAY_CAGE_REQUIRE_FILESYSTEM: '1'
+      - name: Test (the profile, with the restriction in force)
+        # With the restriction back, it stops every launch but the installed
+        # fcage's, which its profile exempts. The profile's tests run again,
+        # the two that need the restriction among them: that the installed
+        # fcage launches where the test binary cannot, and that aa-exec into
+        # the profile leaves the restriction in force for the program it runs.
+        # A filter no test matches would pass having run nothing, so the
+        # module's 12 tests are counted first.
+        run: |
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=1
+          listed=$(cargo test --locked -p ferroday-cage-cli --all-features --test fcage -- --list apparmor:: | grep -c ': test$')
+          [ "$listed" -eq 12 ] || { echo "::error::$listed tests are in apparmor::, not 12"; exit 1; }
+          cargo test --locked -p ferroday-cage-cli --all-features --test fcage -- apparmor::
+        env:
+          FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
+          FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION: '1'
+          FERRODAY_CAGE_REQUIRE_SUBID: '1'
+      - name: Skipped tests
+        if: always()
+        uses: ./.github/actions/skipped-tests
+
   book:
     name: Guide
     runs-on: ubuntu-latest
