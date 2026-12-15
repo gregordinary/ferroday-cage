@@ -1135,11 +1135,26 @@ fn an_exec_another_command_stops_fails_within_the_bound_and_a_signal_still_ends_
     assert_eq!(stopper.next().expect("started")["event"], "started");
     let began = Instant::now();
     let mut held = server.connect();
-    held.send(&json!({"id": 1, "method": "exec", "params": {"command": "/bin/true"}}));
+    // Whether a round of the stopper's lands between an exec's fork and its
+    // exec is the scheduler's to decide, so execs are asked for until one is
+    // held there. One that got through has its answer, stopped later or not,
+    // within its timeout and the kill after it, which a held one is far longer
+    // than.
+    let mut id = 0;
+    loop {
+        id += 1;
+        assert!(id < 200, "no exec was stopped before its exec");
+        held.send(&json!({"id": id, "method": "exec", "params": {
+            "command": "/bin/true", "timeout": 0.2, "kill-after": 0.2,
+        }}));
+        if !common::readable_by(&held.stream, Instant::now() + Duration::from_secs(3)) {
+            break;
+        }
+        held.response(id);
+    }
     // Sent while the exec's start holds the session; acted on once it fails.
-    std::thread::sleep(Duration::from_millis(500));
     server.signal(rustix::process::Signal::TERM);
-    let (_, response) = held.response(1);
+    let (_, response) = held.response(id);
     assert_eq!(response["error"]["step"], "join-sandbox", "{response}");
     assert_eq!(response["error"]["errno"], "ETIMEDOUT", "{response}");
     let (status, stderr, events) = server.finish();
