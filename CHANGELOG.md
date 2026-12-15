@@ -2262,6 +2262,9 @@ consumer upgrading can skip it.
   The digest mismatch ended the run, with a mirror that held the right index never
   asked. Where none has it, the run fails naming the first mirror whose index
   differed, by its digest or by running past the length the release states.
+  asked. Where none has it, the run fails with the mismatch.
+- A Debian version whose epoch is written with a sign, `+2:1.0`, is ranked at that
+  epoch, as dpkg ranks it. It was read as having none.
 
 ### Internal
 

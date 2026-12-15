@@ -81,18 +81,19 @@ fn as_dpkg_reads(version: &str) -> &str {
 /// A missing epoch is 0; a missing revision is empty. The upstream/revision
 /// boundary is the last hyphen.
 fn split(version: &str) -> (u64, &str, &str) {
-    let (epoch, rest) = match version.find(':') {
-        Some(colon) if crate::number::is_digits(&version[..colon]) => {
-            // The field is all digits, so a parse failure is an overflow of a
-            // pathologically large epoch. Saturate to the maximum: such an
-            // epoch sorts above every real one, the correct direction, where
-            // mapping it to 0 would wrongly sort it below.
-            (
-                version[..colon].parse().unwrap_or(u64::MAX),
-                &version[colon + 1..],
-            )
-        }
-        _ => (0, version),
+    // dpkg reads the field with `strtol`, which takes a sign, so `+2:1.0` is at
+    // epoch 2. It refuses a negative one, and one that is not a number.
+    let epoch = version.split_once(':').and_then(|(field, rest)| {
+        let digits = field.strip_prefix('+').unwrap_or(field);
+        crate::number::is_digits(digits).then_some((digits, rest))
+    });
+    let (epoch, rest) = match epoch {
+        // The field is all digits, so a parse failure is an overflow of a
+        // pathologically large epoch. Saturate to the maximum: such an epoch
+        // sorts above every real one, the correct direction, where mapping it
+        // to 0 would wrongly sort it below.
+        Some((digits, rest)) => (digits.parse().unwrap_or(u64::MAX), rest),
+        None => (0, version),
     };
     match rest.rfind('-') {
         Some(hyphen) => (epoch, &rest[..hyphen], &rest[hyphen + 1..]),
@@ -440,6 +441,9 @@ mod tests {
         // A larger epoch beats a larger upstream.
         lt("1:9.9", "2:1.0");
         eq("0:1.0", "1.0");
+        // A signed one is the number it spells, as dpkg 1.22.6 ranks it.
+        lt("1:9", "+2:1.0");
+        eq("+2:1.0", "2:1.0");
     }
 
     #[test]
