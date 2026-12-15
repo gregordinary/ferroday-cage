@@ -483,15 +483,16 @@ named by a rule that is no longer stated once."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage-testkit/src/scratch.rs"
-count = 3
+count = 2
 why = """\
-`Scratch`, the answer, and the two directories the test suites keep outside \
-`target` on purpose. \
+`Scratch`, the answer, with `ranged_scratch` beside it, and `download_cache`. \
+The last two are the directories the test suites keep outside `target` on \
+purpose. \
 `download_cache` holds a network suite's downloads, half a gigabyte for \
 Gentoo, which survive a `cargo clean` so a second run does not fetch them \
 again; it is one fixed directory per suite, and `FERRODAY_CAGE_FIXTURE_DIR` \
 moves it. `ranged_scratch` holds subordinate-owned trees, which `cargo clean` \
-could not remove; each is named for its process and removed through \
+could not remove; each is named as a `Scratch` is, and removed through \
 `provision::Remove` when its guard drops."""
 
 [[idiom.site]]

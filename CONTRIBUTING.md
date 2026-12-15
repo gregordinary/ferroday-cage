@@ -213,8 +213,8 @@ what earlier runs left. Four shapes cover every test:
 - **A tree of subordinate-owned entries** comes from `common::ranged_scratch`
   instead, as `tests/export/main.rs` and the removal test in `tests/identity.rs`
   do. Such a tree resists removal by the calling user, `scratch_dir`'s emptying
-  included. So it lives in the system temporary directory under a name carrying
-  the process id. Its guard removes it through `provision::Remove` under the
+  included. So it lives in the system temporary directory, under an
+  unpredictable name. Its guard removes it through `provision::Remove` under the
   subordinate map when it drops.
 - **A network suite's downloads** are not a scratch tree at all. They are kept
   on purpose, so that a second run does not fetch half a gigabyte again.

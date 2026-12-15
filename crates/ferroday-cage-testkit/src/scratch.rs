@@ -54,13 +54,45 @@ pub fn cache_dir() -> PathBuf {
 /// gigabyte fetched from a live archive; a `cargo clean` that cost that much to
 /// undo would be a reason not to run the network suites at all. It is one fixed
 /// directory per suite either way, so nothing accumulates run over run.
+///
+/// A fixed name in a directory every local user can write is one a neighbour
+/// can take first, so what holds it is adopted only where it is a directory of
+/// the caller's own.
+///
+/// # Panics
+///
+/// Where the directory cannot be created, or another user holds its name.
 pub fn download_cache(suite: &str) -> PathBuf {
-    let base = std::env::var_os("FERRODAY_CAGE_FIXTURE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    let cache = base.join(format!("ferroday-cage-{suite}-cache"));
-    std::fs::create_dir_all(&cache).expect("the download cache is creatable");
+    let name = format!("ferroday-cage-{suite}-cache");
+    let cache = match std::env::var_os("FERRODAY_CAGE_FIXTURE_DIR") {
+        Some(dir) => {
+            let dir = PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).expect("the fixture cache is creatable");
+            dir.join(name)
+        }
+        None => std::env::temp_dir().join(name),
+    };
+    private_dir(&cache);
     cache
+}
+
+/// Creates the directory `path` for the caller alone, or adopts the one there
+/// where the caller owns it. A link at the name is not followed.
+fn private_dir(path: &Path) {
+    use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+
+    match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        created => return created.expect("the directory is creatable"),
+    }
+    let held = std::fs::symlink_metadata(path).expect("what holds the name is readable");
+    let own = held.uid() == rustix::process::geteuid().as_raw();
+    assert!(
+        held.is_dir() && own,
+        "{} is not a directory of the caller's own; remove it, or name another place with \
+         FERRODAY_CAGE_FIXTURE_DIR",
+        path.display(),
+    );
 }
 
 /// Creates an empty scratch directory for one test, in the fixture cache
@@ -139,14 +171,11 @@ pub fn force_remove_dir_all(path: &Path) {
 /// Such a tree resists any removal by the calling user, [`scratch_dir`]'s
 /// clearing of a previous run's tree included. So it lives in the system
 /// temporary directory rather than under `target`, where a tree that outlived
-/// its guard would make `cargo clean` fail, and it is named for the process, so
-/// two runs never share one. It is removed before use too, in case the process
-/// id was reused. A scratch tree is not a published root, so no publication
-/// lock takes part.
+/// its guard would make `cargo clean` fail, and its name is unpredictable, for
+/// the reason [`Scratch::new`] gives. A scratch tree is not a published root, so
+/// no publication lock takes part.
 pub fn ranged_scratch(tag: &str) -> RangedScratch {
-    let path = std::env::temp_dir().join(format!("ferroday-cage-{tag}-{}", std::process::id()));
-    remove_ranged(&path);
-    std::fs::create_dir_all(&path).expect("the scratch tree is creatable");
+    let path = new_under_temp(tag);
     RangedScratch { path }
 }
 
@@ -213,8 +242,7 @@ impl Scratch {
     /// Panics if the directory cannot be created: a test that cannot lay out
     /// its tree has nothing left to assert.
     pub fn new(tag: &str) -> Scratch {
-        let path = std::env::temp_dir().join(format!("ferroday-cage-test-{tag}-{}", unique_hex(),));
-        std::fs::create_dir(&path).expect("the scratch directory is creatable");
+        let path = new_under_temp(&format!("test-{tag}"));
         Scratch { path }
     }
 
@@ -266,7 +294,15 @@ impl Drop for Scratch {
     }
 }
 
-/// Sixteen hex digits no other call names, for a [`Scratch`]'s name: this
+/// Creates an empty directory in the system temporary directory, named for
+/// `tag` and by [`unique_hex`], as [`Scratch::new`] documents.
+fn new_under_temp(tag: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("ferroday-cage-{tag}-{}", unique_hex()));
+    std::fs::create_dir(&path).expect("the scratch directory is creatable");
+    path
+}
+
+/// Sixteen hex digits no other call names, for a scratch directory's name: this
 /// process's id and a count of its calls keep two names apart, and the
 /// kernel's randomness, combined with them, keeps a neighbour from guessing the
 /// next one.
@@ -308,6 +344,28 @@ mod tests {
             "the scratch tree outlived its guard: {}",
             path.display(),
         );
+    }
+
+    #[test]
+    fn a_link_or_a_file_at_the_name_is_not_adopted_as_a_private_directory() {
+        let scratch = Scratch::new("private-dir");
+        let cache = scratch.join("cache");
+        private_dir(&cache);
+        assert_eq!(mode_of(&cache), 0o700);
+        // The next run adopts it.
+        private_dir(&cache);
+
+        let file = scratch.join("file");
+        std::fs::write(&file, b"taken").unwrap();
+        let link = scratch.join("link");
+        std::os::unix::fs::symlink(&cache, &link).unwrap();
+        for held in [file, link] {
+            assert!(
+                std::panic::catch_unwind(|| private_dir(&held)).is_err(),
+                "{} was adopted",
+                held.display()
+            );
+        }
     }
 
     #[test]
