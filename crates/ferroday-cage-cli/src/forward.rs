@@ -115,13 +115,14 @@
 use std::fmt;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::path::PathBuf;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ferroday_cage::{ErrorChain, Pending};
 use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use rustix::net::{
     AddressFamily, RecvFlags, SendFlags, Shutdown, SocketAddrUnix, SocketFlags, SocketType, sockopt,
@@ -251,9 +252,20 @@ impl Target {
     /// Asks `socket` to connect to the target, and says how far that got.
     fn connect_on(&self, socket: &OwnedFd) -> io::Result<Attempt> {
         let asked = match self {
-            Target::Unix(path) => {
-                rustix::net::connect(socket, &SocketAddrUnix::new(path.as_path())?)
-            }
+            Target::Unix(path) => match SocketAddrUnix::new(path.as_path()) {
+                Ok(address) => rustix::net::connect(socket, &address),
+                // A path longer than a socket's address holds is opened, which
+                // a path of any length is, and the socket reached through the
+                // descriptor. Opened for each connect, as a short path is
+                // looked up for each, so a target made again is found.
+                Err(Errno::NAMETOOLONG) => {
+                    let held =
+                        rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
+                    let through = format!("/proc/self/fd/{}", held.as_raw_fd());
+                    rustix::net::connect(socket, &SocketAddrUnix::new(through)?)
+                }
+                Err(errno) => Err(errno),
+            },
             Target::Tcp(address) => rustix::net::connect(socket, address),
         };
         match asked {
@@ -1069,7 +1081,6 @@ mod tests {
     use std::fs::File;
     use std::io::{Read, Write};
     use std::net::TcpStream;
-    use std::os::fd::AsRawFd as _;
     use std::os::unix::net::UnixListener;
 
     use super::*;
@@ -1785,6 +1796,31 @@ mod tests {
         relay.step(due);
         assert!(relay.carried.is_empty(), "held past its deadline");
         assert_eq!(read_to_end(command), (Vec::new(), Ending::Reset));
+    }
+
+    #[test]
+    fn a_unix_target_is_reached_whatever_the_length_of_its_path() {
+        let mut directory =
+            ferroday_cage_testkit::scratch::scratch_dir("fcage-forward-long-target");
+        while directory.as_os_str().len() <= 200 {
+            directory.push("a-directory-of-a-long-path");
+        }
+        std::fs::create_dir_all(&directory).expect("the directories are made");
+        // Bound by a path short enough, through the directory's descriptor.
+        let held = File::open(&directory).expect("the directory opens");
+        let short = format!("/proc/self/fd/{}/target.sock", held.as_raw_fd());
+        let listener = UnixListener::bind(short).expect("the target binds");
+        let target = Target::Unix(directory.join("target.sock"));
+        let (socket, attempt) = target.connect().expect("the target is reached");
+        assert_eq!(attempt, Attempt::Connected);
+        drop(socket);
+        listener.accept().expect("the connection arrives");
+        // One that is not there fails as a short path's connect does.
+        let gone = Target::Unix(directory.join("gone.sock"));
+        assert_eq!(
+            gone.connect().expect_err("nothing is there").kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[test]

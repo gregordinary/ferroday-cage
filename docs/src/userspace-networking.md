@@ -92,9 +92,9 @@ included. A sandbox carrying one grants `NetAccess::CONNECT` on the listener's
 port, or the command's connection is refused.
 
 `fcage --forward-loopback PORT TARGET` is the command-line form, over the same
-call. `PORT` is an `ADDRESS:PORT` or a bare port on `127.0.0.1`, and `TARGET` is
-an absolute path naming a unix socket or an `ADDRESS:PORT` on the host. The flag
-is repeatable, needs the isolated network, and composes with `--netstack`.
+call. `PORT` is an `ADDRESS:PORT` or a bare port on `127.0.0.1`. `TARGET` is a
+unix socket's absolute path, of any length, or an `ADDRESS:PORT` on the host. The
+flag is repeatable, needs the isolated network, and composes with `--netstack`.
 
 Each forward is one thread of `fcage`'s, however many connections the command
 makes. It accepts each connection and carries it to the target, each direction

@@ -1960,6 +1960,9 @@ consumer upgrading can skip it.
   keyring, is a failure, exit 125, as one `--debian-keyring` names is. It was a
   usage error, exit 2, since the keyring was read as the command line was
   parsed (`ferroday-cage-cli`).
+- `fcage --forward-loopback` reaches a unix socket whose path is longer than a
+  socket address's 108 bytes. The path was taken, and every connection the
+  command made was then reset (`ferroday-cage-cli`).
 
 ### Internal
 
