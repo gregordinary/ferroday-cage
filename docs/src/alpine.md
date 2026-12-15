@@ -829,12 +829,12 @@ Everything in this table is a difference the archives make, not a gap:
 | --- | --- | --- |
 | Base set | A priority band, seeded by `base_priority` | None: apk records no priority. The set is exactly `include` closed over its dependencies |
 | Signed thing | `InRelease`, which carries the indexes' digests | The index itself; there is nothing above it |
-| Digest chain | SHA-256 throughout | SHA-1 to the control segment, SHA-256 to the file tree |
+| Digest chain | SHA-256, SHA-512 or both, as the archive records | SHA-1 to the control segment, SHA-256 to the file tree |
 | Trust anchor | An OpenPGP keyring, with expiry and revocation | A set of bare RSA keys, with neither, partitioned by architecture |
 | Release binding | `Suite` or `Codename` in the signed release | The signed `DESCRIPTION` of an index Alpine signed, and nothing for postmarketOS |
 | Unsigned mode | `trust_unsigned`, for a local pool | None; a private repository signs its index |
 | Freshness | `Valid-Until`, and `allow_stale_release` to relax it | None; the format expresses no validity window |
-| Package identity | A SHA-256 of the whole file, from the index | A SHA-1 of the control segment, plus `datahash` over the tree |
+| Package identity | A digest of the whole file, from the index | A SHA-1 of the control segment, plus `datahash` over the tree |
 | Extract-only | Files and an empty database | Files *and* the installed database |
 | Configuration | `dpkg` runs in a sandbox | Each package's install scripts run in a sandbox, in the order `apk` installs the packages in |
 

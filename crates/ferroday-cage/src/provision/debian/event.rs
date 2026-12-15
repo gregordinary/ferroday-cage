@@ -139,8 +139,10 @@ pub enum DebianEvent<'a> {
     /// Emitted mid-bootstrap once resolution completes and before the first
     /// download, so a consumer observes the exact, archive-verified manifest a
     /// full [`provision`](crate::provision::ensure) installs without a separate
-    /// [`Debian::resolve`] pass. Every digest in the plan chains back to the
-    /// release signature, the same as [`Debian::resolve`] reports.
+    /// [`Debian::resolve`] pass. Every digest in a plan the run resolved chains
+    /// back to the release signature. A run given a
+    /// [`plan`](crate::provision::debian::DebianBuilder::plan) reports that one,
+    /// whose digests are the caller's word.
     ///
     /// [`Debian::resolve`]: crate::provision::debian::Debian::resolve
     #[non_exhaustive]

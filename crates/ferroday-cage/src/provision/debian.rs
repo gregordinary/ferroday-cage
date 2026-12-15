@@ -196,10 +196,11 @@ impl Debian {
     /// resolve through one shared path, so a plan taken immediately before a
     /// bootstrap describes what that bootstrap lays down. Every digest in it is
     /// archive-verified, chaining back to the release signature, so the plan is
-    /// a sound basis for a content-addressed build cache. Because nothing runs,
-    /// `resolve` needs neither a `qemu-user` binfmt handler nor an establishable
-    /// identity map, and so serves a foreign architecture the host cannot
-    /// execute.
+    /// a sound basis for a content-addressed build cache. A provisioner given a
+    /// [`plan`](DebianBuilder::plan) answers with that one, as the caller gave
+    /// it. Because nothing runs, `resolve` needs neither a `qemu-user` binfmt
+    /// handler nor an establishable identity map, and so serves a foreign
+    /// architecture the host cannot execute.
     ///
     /// # Errors
     ///

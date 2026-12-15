@@ -32,6 +32,12 @@
 //! satisfy, which reads as an archive too sparse to resolve against rather than
 //! as a misread grammar; implementing the defaults leaves seven.
 //!
+//! Portage knows some flags for every package, its profile's implicit ones: the
+//! architecture's, and a family's such as `elibc_glibc`. A build's `USE` names
+//! those it had on and nothing names the rest, so `[-elibc_musl]` with no
+//! default matches no candidate here where portage matches every one built on
+//! glibc. That refuses an install rather than making a wrong one.
+//!
 //! # What the index does not carry
 //!
 //! Gentoo's binary-package index is USE-evaluated: its dependency strings are

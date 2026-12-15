@@ -448,6 +448,10 @@ impl RepositoryBuilder {
     /// anchor in the finished rootfs. A repository reached through a `file://`
     /// mirror writes neither, since the root cannot see the host path it names.
     ///
+    /// Choose one no package names its own keyring by, as `ubuntu-keyring` names
+    /// `ubuntu-archive-keyring.gpg`: a package installed later, or upgraded,
+    /// would replace the anchor. The one Debian's own package ships is refused.
+    ///
     /// The name must be a portable file-name stem — ASCII letters, digits, and
     /// `.`, `-`, `_` — so it cannot escape those directories. Without one, a
     /// generated stem is used, which is enough for provisioning but rarely what

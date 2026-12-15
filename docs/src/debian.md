@@ -859,9 +859,9 @@ execute.
 
 A full bootstrap reports the same plan inline. It emits `DebianEvent::Resolved`
 once the closure is resolved and before the first download, carrying the plan it
-is about to install. A [progress sink](streaming.md) can read it there, keying a
-build cache on what the running bootstrap actually resolved without a separate
-`resolve` pass.
+is about to install. An [observer](provisioning.md#progress-and-cancellation)
+can read it there, keying a build cache on what the running bootstrap actually
+resolved without a separate `resolve` pass.
 
 ### The archive state a plan resolved against
 
