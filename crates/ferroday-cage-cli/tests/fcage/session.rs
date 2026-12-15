@@ -1191,6 +1191,28 @@ fn the_end_of_the_input_it_watches_ends_the_session() {
 }
 
 #[test]
+fn an_input_that_never_runs_dry_holds_up_neither_a_request_nor_a_signal() {
+    let Some(server) = Server::start(
+        "fcage-session-endless-input",
+        &["--serve-until-closed", "/dev/zero"],
+    ) else {
+        return;
+    };
+    let (_, hello) = server.connect().call(&json!({"id": 1, "method": "hello"}));
+    assert_eq!(hello["result"]["protocol"], 1, "{hello}");
+    let socket = server.socket.clone();
+    server.signal(rustix::process::Signal::TERM);
+    let (status, stderr, events) = server.finish();
+    assert_eq!(status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        events.last().expect("an event")["reason"],
+        "signal",
+        "{events:?}"
+    );
+    assert!(!socket.exists(), "the session left its socket behind");
+}
+
+#[test]
 fn an_exec_past_its_timeout_reports_that_it_timed_out() {
     let Some(server) = Server::start("fcage-session-timeout", &[]) else {
         return;

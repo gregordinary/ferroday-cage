@@ -519,32 +519,32 @@ impl<'a> Session<'a> {
     }
 
     /// Reads `--serve-until-closed`'s input, whose end ends the session.
+    ///
+    /// One read to a wakeup, whose bytes are dropped. The poll reports what is
+    /// left, so an input that never runs dry holds up neither a signal, a
+    /// deadline nor a request.
     fn read_until_closed(&mut self) {
         let Some(input) = self.until_closed.as_mut() else {
             return;
         };
-        let mut discard = [0u8; 4096];
-        loop {
-            match input.read(&mut discard) {
-                Ok(0) => {
-                    self.until_closed = None;
-                    self.begin_ending(EndReason::Closed);
-                    return;
-                }
-                Ok(_) => {}
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return,
-                Err(error) => {
-                    self.say_failed(
-                        "reading --serve-until-closed's input, which then ends the session",
-                        &error,
-                    );
-                    self.until_closed = None;
-                    self.begin_ending(EndReason::Closed);
-                    return;
-                }
+        match input.read(&mut [0u8; 4096]) {
+            Ok(0) => {}
+            Ok(_) => return,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                ) =>
+            {
+                return;
             }
+            Err(error) => self.say_failed(
+                "reading --serve-until-closed's input, which then ends the session",
+                &error,
+            ),
         }
+        self.until_closed = None;
+        self.begin_ending(EndReason::Closed);
     }
 
     /// Reports a failure the session goes on past.
