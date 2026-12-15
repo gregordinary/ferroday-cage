@@ -24,11 +24,12 @@
 //! and optionally the hardening layer — with a command the host CPU cannot
 //! execute.
 //!
-//! The default task compiles a program that reports what it was built for and
-//! checks it against what was asked for. A compiler that silently produced host
-//! binaries, or a handler that quietly failed over to one, would pass a test
-//! that only checked the program ran; this one fails, because the program
-//! itself asserts its own architecture, pointer width and endianness.
+//! The default task compiles a program that checks what it was built for against
+//! what was asked for. A compiler that silently produced host binaries, or a
+//! handler that quietly failed over to one, would pass a test that only checked
+//! the program ran; this one fails, because the program compares its own
+//! architecture, pointer width and byte order with those of the architecture
+//! named on the command line.
 //!
 //! # Hardening under emulation
 //!
@@ -98,12 +99,14 @@ const SHELL: &str = "/bin/sh";
 
 /// The probe compiled and run inside the foreign root.
 ///
-/// It asserts what it was *built* for rather than reporting what it observes,
+/// It checks what it was *built* for rather than reporting what it observes,
 /// which is the distinction that makes it a test. The macros are the compiler's
-/// own view of its target, so a toolchain that silently produced host binaries
-/// fails to compile this rather than running and printing something reassuring.
+/// own view of its target, and the script that compiles it states what was asked
+/// for ([`Target`]), so a toolchain that silently produced host binaries makes
+/// one that fails rather than one that prints something reassuring.
 const PROBE_SOURCE: &str = r#"#include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 
 #if defined(__aarch64__)
 #  define TARGET "arm64"
@@ -113,10 +116,14 @@ const PROBE_SOURCE: &str = r#"#include <stdint.h>
 #  define TARGET "riscv64"
 #elif defined(__s390x__)
 #  define TARGET "s390x"
-#elif defined(__powerpc64__)
+#elif defined(__loongarch64)
+#  define TARGET "loong64"
+#elif defined(__powerpc64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #  define TARGET "ppc64el"
-#elif defined(__arm__)
+#elif defined(__arm__) && defined(__ARM_PCS_VFP)
 #  define TARGET "armhf"
+#elif defined(__arm__)
+#  define TARGET "armel"
 #elif defined(__i386__)
 #  define TARGET "i386"
 #else
@@ -152,6 +159,15 @@ int main(void) {
     printf("probe: built for %s, %zu-bit pointers, %s-endian\n",
            TARGET, sizeof(void *) * 8, little_endian ? "little" : "big");
 
+    if (strcmp(TARGET, EXPECTED_TARGET) != 0) {
+        printf("probe: FAIL built for %s, expected %s\n", TARGET, EXPECTED_TARGET);
+        failures++;
+    }
+    if (little_endian != EXPECTED_LITTLE_ENDIAN) {
+        printf("probe: FAIL byte order is %s-endian, expected the other\n",
+               little_endian ? "little" : "big");
+        failures++;
+    }
     if (sizeof(void *) * 8 != POINTER_BITS) {
         printf("probe: FAIL pointer width is %zu, expected %d\n",
                sizeof(void *) * 8, POINTER_BITS);
@@ -166,6 +182,29 @@ int main(void) {
     return failures ? 1 : 0;
 }
 "#;
+
+/// What a program built for a Debian architecture is, as the probe checks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Target {
+    pointer_bits: u32,
+    little_endian: bool,
+}
+
+/// What a program built for `architecture` is, or `None` for one the probe's own
+/// source does not tell apart: each the Debian provisioner maps onto a
+/// `qemu-user` interpreter is here.
+fn target(architecture: &str) -> Option<Target> {
+    let (pointer_bits, little_endian) = match architecture {
+        "amd64" | "arm64" | "loong64" | "ppc64el" | "riscv64" => (64, true),
+        "armel" | "armhf" | "i386" => (32, true),
+        "s390x" => (64, false),
+        _ => return None,
+    };
+    Some(Target {
+        pointer_bits,
+        little_endian,
+    })
+}
 
 const USAGE: &str = "\
 Build and run a C program for a foreign architecture, under emulation.
@@ -310,6 +349,20 @@ fn run(config: Config) -> ExitCode {
     if let Err(code) = report_interpreter(&config.architecture) {
         return code;
     }
+    // Asked before a bootstrap that could end in nothing the probe can judge.
+    let probe = match (&config.task, target(&config.architecture)) {
+        (Task::Probe, None) => {
+            return failure(
+                "cross-arch-test",
+                &format!(
+                    "the built-in probe does not know {}; give a command after -- to run in \
+                     its root instead",
+                    config.architecture
+                ),
+            );
+        }
+        (_, target) => target.map(|target| probe_script(&config.architecture, target)),
+    };
     if let Err(code) = provision(&config) {
         return code;
     }
@@ -320,7 +373,6 @@ fn run(config: Config) -> ExitCode {
         Ok(upper) => upper,
         Err(message) => return failure("cross-arch-test", &message),
     };
-
     let mut builder = Cage::builder()
         .overlay_rootfs(&config.rootfs, upper.path())
         .network(if config.network {
@@ -332,11 +384,12 @@ fn run(config: Config) -> ExitCode {
         builder = builder.seccomp(SeccompPolicy::Rules(SeccompRules::curated()));
     }
     builder = match &config.task {
-        Task::Probe => {
-            builder
-                .command(SHELL)
-                .args(["-e", "-u", "-c", &probe_script(&config.architecture)])
-        }
+        Task::Probe => builder.command(SHELL).args([
+            "-e",
+            "-u",
+            "-c",
+            &probe.expect("the probe knows the architecture, as asked above"),
+        ]),
         Task::Command(argv) => common::with_command(builder, argv),
     };
 
@@ -365,15 +418,17 @@ fn run(config: Config) -> ExitCode {
 /// anything, but only when it bootstraps. This runs on every launch, because a
 /// root that already exists is reused as it stands and its command needs the
 /// handler all the same. It also refuses a host that runs the architecture
-/// natively, where the example would demonstrate nothing.
+/// natively, where the example would demonstrate nothing. The library answers
+/// `None` for both, and takes an amd64 host to run i386 itself, through the
+/// kernel's IA-32 support, so that pair is told from a missing handler here.
 fn report_interpreter(architecture: &str) -> Result<(), ExitCode> {
     let Some(interpreter) = foreign_interpreter(architecture) else {
         // Either the host runs this architecture natively, in which case the
         // example demonstrates nothing, or no handler is registered for it.
         let host = provision::debian::host_architecture();
-        let reason = if host == architecture {
+        let reason = if runs_natively(&host, architecture) {
             format!(
-                "{architecture} is this host's own architecture, so nothing here would be \
+                "this {host} host runs {architecture} itself, so nothing here would be \
                  emulated; pass --architecture with a foreign one"
             )
         } else {
@@ -416,18 +471,25 @@ fn report_interpreter(architecture: &str) -> Result<(), ExitCode> {
     Ok(())
 }
 
-/// The shell script that writes the probe, compiles it, and runs it.
+/// Whether the Debian provisioner takes a `host` to run `architecture` with no
+/// interpreter.
+fn runs_natively(host: &str, architecture: &str) -> bool {
+    host == architecture || (host, architecture) == ("amd64", "i386")
+}
+
+/// The shell script that writes the probe, compiles it for a check against
+/// `architecture` and its `target`, and runs it.
 ///
 /// `readelf` reads the machine out of the ELF header of what the compiler
 /// actually produced, which is the check the probe itself cannot make: a
 /// program that runs and prints its own architecture has already been executed,
 /// and the point is to see what was built before trusting what it says.
-fn probe_script(architecture: &str) -> String {
-    let bits = if matches!(architecture, "i386" | "armhf") {
-        32
-    } else {
-        64
-    };
+fn probe_script(architecture: &str, target: Target) -> String {
+    let Target {
+        pointer_bits,
+        little_endian,
+    } = target;
+    let little_endian = u32::from(little_endian);
     format!(
         r#"mkdir /build
 cd /build
@@ -435,7 +497,8 @@ echo "uname -m inside the cage: $(uname -m)"
 cat > probe.c <<'PROBE_EOF'
 {PROBE_SOURCE}
 PROBE_EOF
-cc -O2 -DPOINTER_BITS={bits} -o probe probe.c
+cc -O2 -DPOINTER_BITS={pointer_bits} -DEXPECTED_LITTLE_ENDIAN={little_endian} \
+    -DEXPECTED_TARGET='"{architecture}"' -o probe probe.c
 readelf -h probe | sed -n 's/^ *Machine: */readelf: machine is /p'
 ./probe
 "#
@@ -561,6 +624,93 @@ mod tests {
             Err(message) => message,
             Ok(_) => panic!("{line:?} parses"),
         }
+    }
+
+    /// The probe passes where it is built for what was asked for, and fails,
+    /// saying how, where it is not: a native compiler's output is not what a
+    /// foreign one was asked for, however well it runs. The script runs here as
+    /// it runs in the root, over a directory of the test's for `/build`.
+    #[test]
+    fn the_probe_fails_where_it_was_built_for_another_architecture() {
+        let host = provision::debian::host_architecture();
+        let Some(own) = target(&host) else {
+            ferroday_cage_testkit::require::premise_unmet("the probe does not know the host");
+            return;
+        };
+        if std::process::Command::new("cc")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            ferroday_cage_testkit::require::premise_unmet("no C compiler on the host");
+            return;
+        }
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("cross-probe");
+        let probed = |name: &str, architecture: &str, target: Target| {
+            let build = scratch.join(name);
+            let script = probe_script(architecture, target)
+                .replace("/build", build.to_str().expect("a scratch path is text"));
+            let output = std::process::Command::new(SHELL)
+                .args(["-e", "-u", "-c", &script])
+                .output()
+                .expect("the shell runs");
+            let said = String::from_utf8_lossy(&output.stdout).into_owned();
+            (output.status.success(), said)
+        };
+        let (passed, said) = probed("own", &host, own);
+        assert!(passed, "{said}");
+        assert!(said.contains(&format!("built for {host}, ")), "{said}");
+
+        let foreign = if host == "arm64" { "riscv64" } else { "arm64" };
+        for (name, architecture, target, failure) in [
+            (
+                "architecture",
+                foreign,
+                own,
+                format!("FAIL built for {host}, expected {foreign}"),
+            ),
+            (
+                "order",
+                &host,
+                Target {
+                    little_endian: !own.little_endian,
+                    ..own
+                },
+                "FAIL byte order is".to_string(),
+            ),
+            (
+                "width",
+                &host,
+                Target {
+                    pointer_bits: 96 - own.pointer_bits,
+                    ..own
+                },
+                "FAIL pointer width is".to_string(),
+            ),
+        ] {
+            let (passed, said) = probed(name, architecture, target);
+            assert!(!passed, "{name}: {said}");
+            assert!(said.contains(&failure), "{name}: {said}");
+        }
+    }
+
+    /// Every architecture the probe knows is one its source names, with the
+    /// width and order its port has, and the 32-bit ports are told apart.
+    #[test]
+    fn the_probe_names_each_architecture_it_knows() {
+        for architecture in [
+            "amd64", "arm64", "armel", "armhf", "i386", "loong64", "ppc64el", "riscv64", "s390x",
+        ] {
+            assert!(target(architecture).is_some(), "{architecture}");
+            assert!(
+                PROBE_SOURCE.contains(&format!("define TARGET \"{architecture}\"")),
+                "{architecture}"
+            );
+        }
+        assert_eq!(target("armel").unwrap().pointer_bits, 32);
+        assert!(!target("s390x").unwrap().little_endian);
+        assert_eq!(target("hppa"), None);
+        assert!(runs_natively("amd64", "i386") && !runs_natively("i386", "amd64"));
     }
 
     #[test]

@@ -170,12 +170,13 @@ probe: built for arm64, 64-bit pointers, little-endian
 probe: all checks passed
 ```
 
-The probe asserts what it was *built* for rather than reporting what it
-observes, which is what makes it a test rather than a demonstration. Its
-architecture comes from the compiler's own predefined macros, so a toolchain
-that quietly produced host binaries fails to satisfy it; `readelf` reads the
-machine out of the ELF header before the program is ever executed, which is the
-check a running program cannot make about itself.
+The probe compares what it was *built* for with what was asked for, which is what
+makes it a test rather than a demonstration. Its architecture, pointer width and
+byte order come from the compiler's own view of its target, and the example
+compiles it with those `--architecture` names. So a toolchain that quietly
+produced host binaries makes a probe that fails. `readelf` reads the machine out
+of the ELF header before the program is ever executed, which is the check a
+running program cannot make about itself.
 
 The bootstrap is the slow part, and it is slow because of emulation rather than
 download: every `dpkg` invocation and every maintainer script in the

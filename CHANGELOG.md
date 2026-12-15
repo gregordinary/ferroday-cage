@@ -2013,6 +2013,15 @@ consumer upgrading can skip it.
 - An export leaves out an extended attribute that is removed while it reads the
   entry. It wrote such an attribute as an empty one, which no archive records,
   so the entry was refused with a message about an empty value.
+- The build examples leave less behind and check more. `deb-build`,
+  `musl-build` and `cross-arch-test` write into an overlay over `--rootfs`,
+  discarded when the run ends, rather than into the root itself, and
+  `deb-layer-pipeline` clears a killed run's layer and an earlier run's packages
+  before it builds a component. `cross-arch-test`'s probe fails where it was
+  built for another architecture or byte order than the one asked for, where it
+  only printed both. It knows `armel` and `loong64`, and says that an amd64 host
+  runs i386 itself. `musl-build` opens only regular files of the output, and an
+  artifact with a damaged header no longer ends it in a panic.
 
 ### Internal
 
