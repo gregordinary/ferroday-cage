@@ -294,3 +294,33 @@ fn a_preference_that_does_not_name_a_flag_is_refused() {
         assert!(Preference::parse(text).is_err(), "{text:?} was accepted");
     }
 }
+
+#[test]
+fn two_spellings_of_one_version_are_builds_of_one_version() {
+    // `1.0` and `1.0-r0` order as equal, so whichever the archive lists, the
+    // builds under both are ranked together and the preference decides.
+    let build = |cpv: &str, at: u32, flags: &str| {
+        format!(
+            "BUILD_ID: {at}\nBUILD_TIME: {at}\nCPV: app-test/tool-{cpv}\nIUSE: wanted\n\
+             MD5: d41d8cd98f00b204e9800998ecf8427e\nPATH: app-test/tool/tool-{cpv}-{at}.gpkg.tar\n\
+             SIZE: 1\nUSE: amd64 {flags}\n\n",
+        )
+    };
+    let wanted = [Preference::parse("wanted").expect("a flag")];
+    let atom = [atom::parse("app-test/tool").expect("an atom")];
+    for (preferred, other) in [("1.0", "1.0-r0"), ("1.0-r0", "1.0")] {
+        let builds = [build(preferred, 1, "wanted"), build(other, 2, "")];
+        for [first, second] in [[0, 1], [1, 0]] {
+            let index = Index::parse(&format!(
+                "TIMESTAMP: 1\n\n{}{}",
+                builds[first], builds[second],
+            ));
+            let (resolved, refusals) = resolve(&index, &root(&[]), &atom, &wanted);
+            assert!(refusals.is_empty());
+            assert_eq!(
+                installing(&resolved),
+                [format!("app-test/tool-{preferred}")],
+            );
+        }
+    }
+}

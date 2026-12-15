@@ -2236,6 +2236,9 @@ consumer upgrading can skip it.
   proportion to its entries. It went through every package once for each entry the
   upper holds, so an upper a sandbox had filled with small entries took minutes of
   processor time before anything was fetched.
+- The Gentoo layer takes two spellings of one version, `1.0` and `1.0-r0`, for one
+  version wherever it compares two builds. The builds under each are ranked
+  together, and `Catalogue::versions` lists the version once.
 
 ### Internal
 

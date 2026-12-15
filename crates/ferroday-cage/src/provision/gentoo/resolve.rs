@@ -1066,30 +1066,30 @@ fn offer<'i>(
             }
         }
     }
-    let mut highest: Option<&Record> = None;
-    for &candidate in &admitted {
-        highest = match highest {
-            None => Some(candidate),
-            Some(best) => {
-                if !compared.charge(candidate.version().len() + best.version().len()) {
-                    return None;
-                }
-                match version::compare(candidate.version(), best.version()) {
-                    Some(std::cmp::Ordering::Greater) => Some(candidate),
-                    _ => Some(best),
-                }
-            }
+    // Every build of the highest version, compared as versions rather than as
+    // text: `1.0` and `1.0-r0` are one version and two spellings, and a build
+    // under either is in the running.
+    let mut highest: Vec<&Record> = Vec::new();
+    for candidate in admitted {
+        let Some(best) = highest.first() else {
+            highest.push(candidate);
+            continue;
         };
+        if !compared.charge(candidate.version().len() + best.version().len()) {
+            return None;
+        }
+        match version::compare(candidate.version(), best.version()) {
+            Some(std::cmp::Ordering::Greater) => highest = vec![candidate],
+            Some(std::cmp::Ordering::Equal) => highest.push(candidate),
+            _ => {}
+        }
     }
-    let Some(highest) = highest else {
+    if highest.is_empty() {
         return Some(furthest.map_or(Offer::Unpublished, Offer::Unmet));
-    };
+    }
     // The last of the best-ranked, as `max_by_key` would take it.
     let mut best: Option<(&Record, Rank)> = None;
-    for record in admitted
-        .into_iter()
-        .filter(|record| record.version() == highest.version())
-    {
+    for record in highest {
         let reads = record.use_flags().len().saturating_mul(prefer.len() + 1);
         if !compared.charge(reads) {
             return None;

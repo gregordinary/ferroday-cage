@@ -463,11 +463,13 @@ impl Index {
             // One version published as several builds appears once here: the
             // builds differ in USE rather than in what they are a version of,
             // and choosing among them is the resolver's question rather than a
-            // reader's.
-            published.sort_by(|a, b| {
+            // reader's. One spelled two ways, `1.0` and `1.0-r0`, is one
+            // version too, and appears as the index spelled it first.
+            let order = |a: &str, b: &str| {
                 version::compare(a, b).expect("a record's version is one split_cpv found to parse")
-            });
-            published.dedup();
+            };
+            published.sort_by(|a, b| order(a, b));
+            published.dedup_by(|a, b| order(a, b).is_eq());
             names.push(builds[0].name().to_string());
             versions.push(published);
         }
@@ -1109,6 +1111,16 @@ SIZE: 1
         assert_eq!(
             catalogue.versions("dev-vcs/git").collect::<Vec<_>>(),
             ["2.54.0"]
+        );
+        // As does one the archive spells two ways.
+        let respelled =
+            FIXTURE.replacen("CPV: dev-vcs/git-2.54.0", "CPV: dev-vcs/git-2.54.0-r0", 1);
+        assert_eq!(
+            Index::parse(&respelled)
+                .into_catalogue()
+                .versions("dev-vcs/git")
+                .count(),
+            1,
         );
         assert!(catalogue.contains("sys-libs/zlib"));
         assert!(!catalogue.contains("app-misc/jq"));
