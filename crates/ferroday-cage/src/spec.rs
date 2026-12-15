@@ -451,6 +451,22 @@ the consumer extends with its own trusted calls.
 "
 )]
 ///
+/// # Composing over a loaded profile
+///
+/// A setter called again replaces what it set, whichever of a profile and the
+/// consumer's own calls came first, except where what it sets is a list. The
+/// mounts, the paths revealed, the Landlock grants and the arguments only
+/// accumulate; [`clear_args`](Self::clear_args) empties the last. An environment
+/// variable set again takes the later value, and none can be taken out.
+///
+/// What a profile sets can be replaced and not unset: a hostname, a run-as or
+/// presented identity, a resource limit, a limit of the cgroup's, or a seccomp
+/// policy. A sandbox that presents an identity takes a run-as identity that
+/// names the same one and no other, for one, so a consumer that gives either
+/// looks for the other. It reads what a profile carries through the accessors
+/// before it composes over it, and refuses the profile where the two cannot
+/// both stand.
+///
 /// # Inspection
 ///
 /// A builder can be read back as well as written. Every setting has a `get_`

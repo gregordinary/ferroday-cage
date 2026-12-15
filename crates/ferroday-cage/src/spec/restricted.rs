@@ -173,7 +173,10 @@ pub struct RestrictedProfile(CageBuilder);
 
 impl RestrictedProfile {
     /// The validated builder, for extending with the consumer's own trusted
-    /// calls and building into a [`Cage`].
+    /// calls and building into a [`Cage`]. What those calls add to and what they
+    /// replace is set out under
+    /// [Composing over a loaded
+    /// profile](CageBuilder#composing-over-a-loaded-profile).
     ///
     /// [`Cage`]: crate::spec::Cage
     pub fn into_builder(self) -> CageBuilder {
