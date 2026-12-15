@@ -236,9 +236,10 @@ pub(super) struct Acquired {
 ///
 /// A cached entry is used only when it reads back as the package the plan names.
 /// That is a stronger check than a Debian pool's, and it has to be: an apk index
-/// publishes no digest of the whole file, so what identifies a package is its
-/// signature, the control identity the index recorded, and the `datahash`
-/// binding its file tree — all of which this reads anyway.
+/// publishes no digest of the whole file. What identifies a package is the
+/// control identity the index recorded, and the `datahash` the control segment
+/// states, which binds its file tree — both of which this reads anyway. Its own
+/// signature says nothing more ([`apk::Anchor`]).
 ///
 /// The cache pass, the batch and the walk are [`cache::acquire`]'s. A download
 /// is held to the same read ([`read_acquired`]) before it is published, so the
@@ -468,17 +469,28 @@ pub(super) mod fixture {
     /// `tree`: a signature segment no anchor holds, the control segment, and
     /// the data segment the control segment's `datahash` binds.
     pub(in crate::provision::alpine) fn container_of(pkginfo: &str, tree: &[u8]) -> Vec<u8> {
+        container_with(pkginfo, &[], tree)
+    }
+
+    /// [`container_of`] a package whose control segment also carries `scripts`,
+    /// each a member's name and its body, in the order given.
+    pub(in crate::provision::alpine) fn container_with(
+        pkginfo: &str,
+        scripts: &[(&str, &[u8])],
+        tree: &[u8],
+    ) -> Vec<u8> {
         use ferroday_cage_testkit::compress::gzip;
         let data = gzip(tree);
         let pkginfo = format!(
             "{pkginfo}datahash = {}\n",
             crate::provision::digest::Algorithm::Sha256.hex_of(&data),
         );
-        let control = gzip(
-            &ferroday_cage_testkit::tar::Tar::new()
-                .file(".PKGINFO", 0o644, pkginfo.as_bytes())
-                .finish(),
-        );
+        let mut control = ferroday_cage_testkit::tar::Tar::new();
+        control.file(".PKGINFO", 0o644, pkginfo.as_bytes());
+        for (name, body) in scripts {
+            control.file(name, 0o755, body);
+        }
+        let control = gzip(&control.finish());
         let signature = gzip(
             &ferroday_cage_testkit::tar::Tar::new()
                 .file(".SIGN.RSA.nobody.rsa.pub", 0o644, &[0; 512])
@@ -644,9 +656,9 @@ mod tests {
 
     #[test]
     fn a_package_that_is_not_the_one_the_plan_names_is_refused() {
-        // The index-to-package binding, which is what makes a per-package
-        // signature worth checking: this package is validly signed by a key the
-        // repository publishes, and it is still not the one that was asked for.
+        // The index-to-package binding, which a per-package signature cannot
+        // stand in for: this package is validly signed by a key the repository
+        // publishes, and it is still not the one that was asked for.
         let scratch = Scratch::new("alpine-binding");
         let path = scratch.join("musl-1.2.5-r23.apk");
         cache::seed(&path, fixtures::MUSL);

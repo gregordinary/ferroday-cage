@@ -165,7 +165,8 @@ impl Record {
     /// Opens a record for a package whose files are about to be laid down.
     ///
     /// `architecture` is the resolution's rather than `.PKGINFO`'s, and `size`
-    /// is the length of the `.apk` as it was fetched.
+    /// is the length of the `.apk` as the index states it, or the fetched
+    /// file's where the index states none.
     ///
     /// # The header, field by field
     ///
@@ -173,9 +174,9 @@ impl Record {
     /// spelled out rather than derived. A field the package does not state is
     /// omitted, except `S:` and `I:` which `apk` always writes.
     ///
-    /// The one place this diverges from what `apk` produces: `apk` never opens
-    /// the control segment of a package whose installed size is zero, so it
-    /// records no `r:` for one. A meta package that replaces something
+    /// The one place this diverges from what `apk` produces: `apk` records no
+    /// `r:` for a package that ships nothing, as 3.0.11 was measured. A meta
+    /// package that replaces something
     /// therefore loses that fact in `apk`'s own database and keeps it here.
     /// Keeping it costs nothing — such a package ships no files, so no
     /// collision can ever consult it — and dropping it would mean reproducing

@@ -669,6 +669,7 @@ pub(super) fn read_members(tar: &[u8]) -> Result<Vec<Member>, ProvisionError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::provision::alpine::archive::fixture::container_with;
     use crate::provision::alpine::fixtures;
 
     #[test]
@@ -1412,18 +1413,36 @@ mod tests {
 
     #[test]
     fn a_packages_scripts_are_read_in_the_order_they_are_archived_in() {
-        let busybox = package("alpine-keys", fixtures::ALPINE_KEYS).expect("it verifies");
-        assert!(busybox.scripts.is_empty());
+        let keys = package("alpine-keys", fixtures::ALPINE_KEYS).expect("it verifies");
+        assert!(keys.scripts.is_empty());
 
-        // A control segment carrying scripts, spliced from one that does not:
-        // the fixtures chosen for the container shapes carry none between them.
-        let kinds: Vec<&str> = package("musl", fixtures::MUSL)
-            .expect("it verifies")
+        // The order is the roster's rather than the one the control segment
+        // holds them in, so the archive the database keeps them in is a function
+        // of the package. A dotted member that is no script's is passed over.
+        let container = container_with(
+            "pkgname = tool\npkgver = 1-r0\narch = x86_64\nsize = 1\n",
+            &[
+                (".trigger", b"on a change"),
+                (".post-install", b"after"),
+                (".notes", b"not a script"),
+                (".pre-install", b"before"),
+            ],
+            &ferroday_cage_testkit::tar::Tar::new().finish(),
+        );
+        let scripts: Vec<(&str, Vec<u8>)> = package("tool", &container)
+            .expect("it reads")
             .scripts
-            .iter()
-            .map(|(kind, _)| kind.name())
+            .into_iter()
+            .map(|(kind, body)| (kind.name(), body))
             .collect();
-        assert!(kinds.is_empty(), "{kinds:?}");
+        assert_eq!(
+            scripts,
+            [
+                ("pre-install", b"before".to_vec()),
+                ("post-install", b"after".to_vec()),
+                ("trigger", b"on a change".to_vec()),
+            ],
+        );
     }
 
     #[test]
