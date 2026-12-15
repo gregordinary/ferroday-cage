@@ -59,12 +59,16 @@ use crate::error::ConfigError;
 ///   and a path the host's root hides taken back (`reveal`), which a
 ///   consumer's own [`host_rootfs`](CageBuilder::host_rootfs) after loading
 ///   would honor.
-/// - the managed mounts turned off (`managed-mounts = false`), and the managed
-///   `/proc`, `/dev` or `/tmp` turned off (`mount-proc`, `mount-dev` or
-///   `mount-tmp = false`). Each takes back what `reveal` would, should the
-///   consumer root the sandbox on the host's own root: the managed `/proc`,
-///   `/dev` and `/tmp` are what cover the host's there, and its default hides
-///   are managed mounts too.
+/// - the managed mounts turned off (`managed-mounts = false`), which takes back
+///   what `reveal` would, should the consumer root the sandbox on the host's own
+///   root, whose default hides are managed mounts.
+/// - the managed `/proc`, `/dev` or `/tmp` turned off (`mount-proc`,
+///   `mount-dev` or `mount-tmp = false`). Each is a filesystem of the sandbox's
+///   own, which goes with it. Without one the command has the root's directory
+///   instead, so what it writes in `/tmp` or `/dev` stays in the root the
+///   consumer gave and is there for the next sandbox on it, and so does the
+///   mount point of a mount the consumer places beneath one. On the host's own
+///   root the build hides the host's directory in its place.
 /// - the mount filter turned off (`mount-filter = false`). It keeps the names
 ///   the sandbox's mounts rest on from the command, those of the consumer's own
 ///   mounts included, where it adds some inside a tree the command can write.
@@ -334,11 +338,11 @@ impl CageBuilder {
             });
         }
         // Each of these is a protection that stands unless it is turned off.
-        // Turning a managed mount off reads as removing a mount, and on a
-        // rootfs it does. On the host's own root, which a consumer can choose
-        // after loading, the managed `/proc`, `/dev` and `/tmp` are what cover
-        // the host's, and the default hides are managed mounts too, so it
-        // takes back what `reveal` would.
+        // The default hides of the host's own root, which a consumer can choose
+        // after loading, are managed mounts, so turning those off takes back
+        // what `reveal` would. The managed `/proc`, `/dev` and `/tmp` are the
+        // sandbox's own and go with it, where the root's directories in their
+        // place keep what the command writes for the next sandbox on the root.
         for (toggle, operation) in [
             (
                 managed_mounts,

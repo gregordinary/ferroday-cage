@@ -507,10 +507,13 @@ host resources into the sandbox, write to the host outside it, or share a host
 namespace, and the parts of `[hardening]` a consumer's own calls add to rather
 than replace. It refuses `stop-with-caller` as well, since how long the sandbox
 outlives its caller is the caller's to decide. [`RestrictedProfile`] lists each,
-with the key that spells it and the reason it is refused. Turning a managed
-mount off is among them: on the host's own root, which a consumer can choose
-after loading, the managed `/proc`, `/dev` and `/tmp` are what keep the host's
-out of view. A `rootfs` is among them too: the root is the consumer's to give
+with the key that spells it and the reason it is refused.
+
+Turning the managed mounts off is among them. A consumer can choose the host's
+own root after loading, and the paths hidden there by default are managed mounts.
+So is turning off the managed `/proc`, `/dev` or `/tmp` alone. The root's own
+directory then stands in its place, and what the command writes there outlives
+the sandbox. A `rootfs` is among them too: the root is the consumer's to give
 after loading, and a profile can ask only for an empty one. Everything else is
 admitted, so a restricted profile still names its command, environment, hidden
 paths, limits, identity, and the hardening that only removes.
