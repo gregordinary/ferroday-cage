@@ -592,6 +592,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Open the regular file a walk just inspected, refusing whatever took its name | `provision::containment::open_typed_file` |
 | Do something to an entry as its owner, where its mode denies its owner that | `provision::containment::as_owner` |
 | Set the mode of an entry that opens for nothing a mode is set through, a directory that denies its owner read or a socket | `provision::containment::chmod_held`, through a descriptor that holds the entry without opening it |
+| What does the caller's umask withhold from a mode, asked without setting it? | `provision::changes::apply::withheld`, from the mode the kernel gives a file made in a directory of the call's own |
 | Open a named pipe just created, to set its metadata through a descriptor, or set the mode of a socket just created | `provision::containment::open_created_fifo`, `containment::chmod_created_socket` |
 
 #### Files, staging and locking

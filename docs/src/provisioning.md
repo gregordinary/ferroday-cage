@@ -1154,6 +1154,12 @@ failure while staging leaves the target as it was. A failure while naming
 stops there, and `ProvisionError::ApplyIncomplete` lists what was applied.
 Apply to a tree no sandbox has mounted as a lower.
 
+Read the changes, review them and apply them once every command that writes the
+upper has ended. An entry written after the read is refused with
+`ProvisionError::SourceChanged`, by its change time. A store through a shared
+memory mapping moves no time. A process that mapped a file before the read can
+then change its bytes unseen after the review.
+
 Removing one name of a file moves the change time of its other names. A file
 whose other name the apply itself took away is held to being the file the check
 found, not to its time. A directory the changes modify can deny its owner, such
@@ -1162,8 +1168,10 @@ owner alone until it gives the directory the mode the run left. It opens one
 beneath a directory the changes remove too, so the removal empties it.
 
 A file keeps its holes, and names that share an inode stay one file. The
-permission bits are carried without the set-id bits, and so are `user.`
-attributes and access control lists. Owners and times are not. A new entry takes
+permission bits are carried without the set-id bits. What the caller's umask
+withholds from the group and from others is withheld here too, unless the
+target's entry gives it already. `user.` attributes and access control lists are
+carried whole. Owners and times are not. A new entry takes
 no list that a default list in the target would give it. A named pipe, a socket
 or a device is not written. The report lists it as skipped, and what the target
 holds there stays.

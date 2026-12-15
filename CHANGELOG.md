@@ -732,8 +732,8 @@ consumer upgrading can skip it.
   write included, and refuses one the caller could remove only in part
   (`ApplyRefusalReason::Denied`). It stages every file
   and link before giving any its name, carries content with its holes, links,
-  permission bits without the set-id bits, and `user.` attributes and access
-  control lists, and reports what it wrote and the named pipes, sockets and
+  permission bits without the set-id bits and what the caller's umask withholds,
+  and `user.` attributes and access control lists, and reports what it wrote and the named pipes, sockets and
   devices it skipped in an `ApplyReport`. An upper changed since it was read
   is refused with `ProvisionError::SourceChanged`, and a failure while naming
   is `ProvisionError::ApplyIncomplete`, which says what was applied.

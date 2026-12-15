@@ -911,6 +911,68 @@ fn an_attribute_the_target_cannot_hold_is_the_target_s_failure() {
     );
 }
 
+/// What the caller's umask withholds from the group and from others is given
+/// to no entry an apply writes, but where the target's entry gives it already,
+/// or an access control list the run set says it for the group.
+#[test]
+fn a_mode_is_held_to_the_caller_s_umask() {
+    use ferroday_cage_testkit::xattr::{ACCESS_ACL, NO_ID, acl};
+
+    with_mounts(&test_name!(a_mode_is_held_to_the_caller_s_umask), |dir| {
+        let (overlay, lower, upper) = layers_in(dir);
+        let set_mode = |path: PathBuf, mode: u32| {
+            std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+        };
+        for (path, before, now) in [
+            ("new", None, 0o666),
+            ("shared", Some(0o664), 0o666),
+            ("listed", None, 0o600),
+            ("new-dir/in", None, 0o777),
+            ("open-dir/in", Some(0o644), 0o644),
+        ] {
+            if let Some(mode) = before {
+                write(lower.join(path), "lower\n");
+                set_mode(lower.join(path), mode);
+            }
+            write(upper.join(path), "run\n");
+            set_mode(upper.join(path), now);
+        }
+        set_mode(upper.join("new-dir"), 0o1777);
+        set_mode(lower.join("open-dir"), 0o755);
+        set_mode(upper.join("open-dir"), 0o777);
+        let lists = ferroday_cage_testkit::xattr::set(
+            &upper.join("listed"),
+            ACCESS_ACL,
+            &acl(&[
+                (0x01, 6, NO_ID),
+                (0x02, 6, 0),
+                (0x04, 4, NO_ID),
+                (0x10, 6, NO_ID),
+                (0x20, 6, NO_ID),
+            ]),
+        );
+        let changes = ChangeSet::read(&overlay).unwrap();
+        rustix::process::umask(Mode::from_raw_mode(0o027));
+        changes.apply(&lower).since(later()).run().unwrap();
+        for (path, mode) in [
+            ("new", 0o640),
+            ("shared", 0o664),
+            ("listed", if lists { 0o660 } else { 0o600 }),
+            ("new-dir", 0o1750),
+            ("new-dir/in", 0o750),
+            ("open-dir", 0o755),
+            ("open-dir/in", 0o644),
+        ] {
+            assert_eq!(
+                mode_of(lower.join(path)) & 0o7777,
+                mode,
+                "{path} at {:o}",
+                mode_of(lower.join(path))
+            );
+        }
+    });
+}
+
 /// A sparse file stays sparse.
 #[test]
 fn a_sparse_file_keeps_its_holes() {

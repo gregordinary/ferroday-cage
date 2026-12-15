@@ -151,7 +151,11 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 ///
 /// A file's content, with a sparse file's holes kept, and a symbolic link as a
 /// link, never followed. The permission bits, without the set-user-ID and
-/// set-group-ID bits. The extended attributes in the `user.` namespace and the
+/// set-group-ID bits, and without what the caller's umask withholds from the
+/// group and from others, except what the target's entry gives them already: a
+/// file the run made writable by anyone is not made so in the tree. An entry's
+/// access control list says what its group is given, and is carried as it is.
+/// The extended attributes in the `user.` namespace and the
 /// access control lists, without those the host assigns, and no list that a
 /// default list in the target would give a new entry. Owners and times are not
 /// carried: what is written is the caller's, written now. A named pipe, a
@@ -186,9 +190,15 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// one not reached is given back the mode it had, the staging directory is
 /// removed, and [`ProvisionError::ApplyIncomplete`] reports what was applied.
 ///
-/// The upper is held to what [`ChangeSet::read`] found: an entry changed since,
+/// The upper is held to what [`ChangeSet::read`] found: an entry written since,
 /// by a sandbox still running on it, is refused with
-/// [`ProvisionError::SourceChanged`] rather than written unread.
+/// [`ProvisionError::SourceChanged`] rather than written unread. The check is
+/// of each entry's change time, which the kernel moves for every call that
+/// writes a file. It does not move it for a store through a shared memory
+/// mapping, and a process that mapped a file before the read can change its
+/// bytes after it unseen. So read the changes, review them and apply them once
+/// every sandbox on the upper has ended, or with each command that ran in one
+/// ended and nothing it started left.
 ///
 /// Every path in the target is resolved by descriptor, one component at a
 /// time, never through a symbolic link. Apply to a tree no sandbox has mounted
@@ -363,6 +373,7 @@ impl<'a> Apply<'a> {
             chosen,
             refusals: Vec::new(),
             planned: Vec::new(),
+            modes: Vec::new(),
             linked_beneath: HashMap::new(),
             denying: HashMap::new(),
             protected,
@@ -529,6 +540,10 @@ struct Plan<'p> {
     /// judged it, by its device and inode and by the change's index among the
     /// chosen, where the change takes it away or rewrites it.
     planned: Vec<Option<(u64, u64)>>,
+    /// The permission bits the target's entry has at each chosen change's path
+    /// where the change modifies it, and none elsewhere, by the change's index
+    /// among the chosen.
+    modes: Vec<u32>,
     /// The files beneath a directory a chosen change removes, by that change's
     /// index, that another chosen change takes away or rewrites under another
     /// name: removing the directory moves their change time.
@@ -555,6 +570,8 @@ struct Judged {
     /// The file the target holds at the change's path, where the change takes
     /// it away or rewrites it.
     held: Option<(u64, u64)>,
+    /// The permission bits of the entry the change modifies.
+    mode: u32,
     /// Each file beneath a directory the change removes that has another name
     /// besides.
     linked_beneath: Vec<(u64, u64)>,
@@ -646,6 +663,8 @@ struct Staged {
     dir: OwnedFd,
     entries: HashMap<usize, CString>,
     upper: OwnedFd,
+    /// What the caller's umask withholds from the group and from others.
+    withheld: u32,
 }
 
 /// The directories a commit gives their modes and attributes last, by their
@@ -693,6 +712,7 @@ impl Plan<'_> {
             .collect();
         let mut refusals = Vec::new();
         let mut planned = Vec::with_capacity(self.chosen.len());
+        let mut modes = Vec::with_capacity(self.chosen.len());
         let mut linked_beneath = HashMap::new();
         let mut denying = HashMap::new();
         for (index, change) in self.chosen.iter().enumerate() {
@@ -704,6 +724,7 @@ impl Plan<'_> {
                 });
             }
             planned.push(judged.held);
+            modes.push(judged.mode);
             if !judged.linked_beneath.is_empty() {
                 linked_beneath.insert(index, judged.linked_beneath);
             }
@@ -719,6 +740,7 @@ impl Plan<'_> {
         });
         self.refusals = refusals;
         self.planned = planned;
+        self.modes = modes;
         self.linked_beneath = linked_beneath;
         self.denying = denying;
         Ok(())
@@ -796,6 +818,10 @@ impl Plan<'_> {
                 .as_ref()
                 .filter(|_| kind != ChangeKind::Added)
                 .map(|stat| (stat.st_dev, stat.st_ino)),
+            mode: held
+                .as_ref()
+                .filter(|_| kind == ChangeKind::Modified)
+                .map_or(0, |stat| stat.st_mode & 0o777),
             ..Judged::default()
         };
         judged.refusal = match (kind, held) {
@@ -991,7 +1017,8 @@ impl Plan<'_> {
         fs::mkdirat(&self.target, &name, Mode::from_raw_mode(0o700)).map_err(staging)?;
         let dir = containment::open_child_dir(&self.target, &name, OFlags::RDONLY)
             .and_then(|dir| drop_inherited_lists(dir.as_fd()).map(|()| dir));
-        let dir = match dir {
+        let dir = dir.and_then(|dir| withheld(dir.as_fd()).map(|withheld| (dir, withheld)));
+        let (dir, withheld) = match dir {
             Ok(dir) => dir,
             Err(errno) => {
                 let _ = delete_tree(self.target.as_fd(), &name);
@@ -1003,6 +1030,7 @@ impl Plan<'_> {
             dir,
             entries: HashMap::new(),
             upper: upper_top,
+            withheld,
         };
         match self.stage_entries(upper, &mut staged) {
             Ok(()) => Ok(staged),
@@ -1082,8 +1110,9 @@ impl Plan<'_> {
                         "setting the extended attributes of",
                         self.target_path.join(change.path()),
                     ))?;
-                    fs::fchmod(&file, Mode::from_raw_mode(carried_mode(entry.mode)))
-                        .map_err(target_io)?;
+                    let mode =
+                        carried_mode(entry.mode, staged.withheld & !self.modes[index], &carried);
+                    fs::fchmod(&file, Mode::from_raw_mode(mode)).map_err(target_io)?;
                 }
             }
             staged.entries.insert(index, staged_name);
@@ -1398,9 +1427,14 @@ impl Plan<'_> {
             // Cut to what both modes let others do before the lists change: a
             // list taken off leaves its mask behind as the owning group's own
             // permissions, whatever the list gave the group.
-            let mode = carried_mode(entry.mode);
+            let carried = carried_attributes(source.as_fd())?;
+            let gives = match change.kind() {
+                ChangeKind::Modified => had,
+                _ => 0,
+            };
+            let mode = carried_mode(entry.mode, staged.withheld & !gives, &carried);
             fs::fchmod(&dir, Mode::from_raw_mode((had & mode) | OWNER))?;
-            align_attributes(&carried_attributes(source.as_fd())?, dir.as_fd())?;
+            align_attributes(&carried, dir.as_fd())?;
             fs::fchmod(&dir, Mode::from_raw_mode(mode))?;
             Ok(())
         };
@@ -1515,10 +1549,43 @@ fn denies(dir: BorrowedFd<'_>) -> Result<bool, Errno> {
     }
 }
 
-/// The mode an apply gives an entry the upper holds at `mode`: its permission
-/// bits and the sticky bit, without the set-user-ID and set-group-ID bits.
-fn carried_mode(mode: u32) -> u32 {
-    mode & 0o1777
+/// The mode an apply gives an entry the upper holds at `mode`, with the
+/// attributes `carried`: its permission bits and the sticky bit, without the
+/// set-user-ID and set-group-ID bits, and without `withheld`, what the umask
+/// keeps from the group and from others and the target's entry does not give
+/// them.
+///
+/// Where the entry carries an access control list, the group's bits are the
+/// list's mask, which says what every user and group it names is given, so they
+/// are the list's to state and are kept.
+fn carried_mode(mode: u32, withheld: u32, carried: &xattr::Named) -> u32 {
+    let listed = carried
+        .iter()
+        .any(|(name, _)| name.as_slice() == xattr::ACCESS_ACL.to_bytes());
+    let withheld = match listed {
+        true => withheld & 0o007,
+        false => withheld,
+    };
+    mode & 0o1777 & !withheld
+}
+
+/// What the caller's umask withholds from the group and from others, as a file
+/// made in the staging directory `dir`, which holds no default list, shows it.
+///
+/// The umask is the process's, and the one call that reads it sets it, so
+/// another thread making a file meanwhile would make it under the other. The
+/// kernel applies it to the file made here, whose mode then says what it is.
+fn withheld(dir: BorrowedFd<'_>) -> Result<u32, Errno> {
+    let name = c"umask";
+    let made = fs::openat(
+        dir,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o777),
+    )?;
+    let given = fs::fstat(&made)?.st_mode;
+    fs::unlinkat(dir, name, AtFlags::empty())?;
+    Ok(!given & 0o077)
 }
 
 /// The attributes of the upper's entry `from` that an apply carries: those in
