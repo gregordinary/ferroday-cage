@@ -715,8 +715,7 @@ mod tests {
                 "tcp:*.com:443",
                 "every name",
             ),
-            // A name rule, allow or deny, with no nameserver to resolve its
-            // names.
+            // An allow name rule with no nameserver to resolve its names.
             (
                 NetStack::builder()
                     .nameserver(false)
