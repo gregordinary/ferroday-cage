@@ -163,6 +163,10 @@ The `fcage` binary offers the same sandbox at a shell prompt:
 cargo install ferroday-cage-cli
 ```
 
+Ubuntu 23.10 and later restrict user namespaces to programs an AppArmor
+profile exempts, and an `fcage` installed this way is not one. [An AppArmor
+profile for fcage](apparmor-profile.md) installs it where its profile applies.
+
 
 ```sh
 $ fcage --rootfs alpine-root -- /bin/sh -c 'echo hello && /bin/busybox uname -m'

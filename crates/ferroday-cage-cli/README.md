@@ -226,6 +226,13 @@ without `CONFIG_SECCOMP_FILTER` or a container runtime's seccomp profile can ref
 `--share-net` needs none. `--restrict` is the exception: it needs only Landlock or
 seccomp.
 
+Ubuntu 23.10 and later restrict user namespaces to programs an AppArmor profile exempts.
+`fcage --apparmor-profile` prints the profile `fcage` ships for such a host, which exempts
+it and confines the commands it runs. Root installs it, for an `fcage` only root can
+write. The guide's [AppArmor
+chapter](https://gregordinary.github.io/ferroday-cage/apparmor-profile.html) gives the
+steps and what the profile holds.
+
 ## Documentation
 
 The [guide](https://gregordinary.github.io/ferroday-cage/) covers the sandbox, the

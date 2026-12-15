@@ -608,6 +608,16 @@ consumer upgrading can skip it.
 
 ### Added
 
+- `fcage` ships an AppArmor profile for a host that restricts unprivileged
+  user namespaces to programs a profile exempts, as Ubuntu 23.10 and later do.
+  It exempts `fcage` and holds every command it runs to a child profile, which
+  keeps `chown`, `dac_override`, `dac_read_search`, `fsetid`, `setgid` and
+  `setuid`, and refuses every other capability and a user namespace of the
+  command's own. `fcage --apparmor-profile` prints the profile as the
+  repository holds it, in `crates/ferroday-cage-cli/apparmor/fcage`. The
+  guide gains a chapter, "An AppArmor profile for fcage", with the steps that
+  install it and what it holds, and `SECURITY.md` states which reports about
+  it are in scope (`ferroday-cage-cli`).
 - The guide gains a chapter, "Driving fcage from a program". It lists the
   event stream's kinds and their members, covers JSON profiles and listings,
   and sets out a session's socket, who can use it, its protocol, its errors

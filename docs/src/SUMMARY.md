@@ -6,6 +6,7 @@
 - [Cargo features](features.md)
 - [Host requirements](host-requirements.md)
 - [Running inside a container](running-in-a-container.md)
+- [An AppArmor profile for fcage](apparmor-profile.md)
 - [How the sandbox is built](how-the-sandbox-is-built.md)
 - [The process model](process-model.md)
 - [Identity maps](identity-maps.md)

@@ -34,6 +34,7 @@ macro_rules! chapters {
 chapters! {
     "agent-tools.md" => agent_tools,
     "alpine.md" => alpine,
+    "apparmor-profile.md" => apparmor_profile,
     "building-a-debian-package.md" => building_a_debian_package,
     "building-an-orchestrator.md" => building_an_orchestrator,
     "cross-architecture.md" => cross_architecture,

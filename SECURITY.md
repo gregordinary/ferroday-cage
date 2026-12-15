@@ -79,6 +79,35 @@ The library's job is to build the boundary it says it builds. In scope:
 If you are unsure which side of the line a finding falls on, report it
 privately and we will work it out.
 
+## The AppArmor profile
+
+`fcage` ships an AppArmor profile for a host that restricts unprivileged user
+namespaces. Its
+[chapter](https://gregordinary.github.io/ferroday-cage/apparmor-profile.html)
+gives the steps that install it. Installed by those steps, the profile makes
+three statements, and a report is judged against them:
+
+- **Commands are held to `fcage//command`.** In scope: a command that leaves
+  that profile, holds a capability it refuses, or creates a user namespace of
+  its own. Not in scope: a program a service starts for the command where the
+  launch put that service in the command's reach. The user's service manager
+  and session bus are such services, and a default sandbox hides both.
+- **The user's other programs are kept off the `fcage` profile only on a
+  hardened host.** That is a host with
+  `kernel.apparmor_restrict_unprivileged_unconfined` at `1`,
+  `kernel.yama.ptrace_scope` at `2` or higher, and a statically linked
+  `fcage`. In scope: a program of the user's own that runs under the profile
+  on such a host. Not in scope: one that does on a host without all three,
+  where the profile holds commands and nothing else.
+- **The kernel surface a launch uses is open to every user who can run
+  `fcage`.** A launch mounts filesystems in a user namespace and configures a
+  network namespace, on the caller's inputs. A kernel flaw on those paths is
+  the kernel's, and the profile does not claim to keep a user from it.
+
+Code under the `fcage` profile reads two inputs it does not trust: the
+caller's options, and the frames a command sends the network stack. A defect
+that lets either one run code of its choosing under the profile is in scope.
+
 ## Supported versions
 
 The crate is pre-1.0 and under active development. Fixes land on the latest
