@@ -210,6 +210,13 @@ pub(super) fn parse_http_url(url: &str) -> Result<HttpUrl, String> {
         Some(_) => path.to_string(),
         None => format!("/{path}"),
     };
+    // Read as part of the host it would be a name no resolver answers, which is
+    // the mirror's failure to whoever walks past it.
+    if authority.contains('@') {
+        return Err(bad(
+            "the URL carries a user or a password, and this client sends no credentials",
+        ));
+    }
     // An authority that ends in `:` names no port (RFC 3986 section 3.2.3), and
     // port zero is none a connection is made to.
     let port = |port: &str| match port {
@@ -239,6 +246,13 @@ pub(super) fn parse_http_url(url: &str) -> Result<HttpUrl, String> {
         (literal.to_string(), port)
     } else {
         match authority.rsplit_once(':') {
+            // No host name holds a colon, so more than one is an IPv6 literal.
+            Some((host, _)) if host.contains(':') => {
+                return Err(bad(
+                    "the host holds a colon; an IPv6 literal is written in brackets, as \
+                     http://[::1]:8080/",
+                ));
+            }
             Some((host, stated)) => (host.to_string(), port(stated)?),
             None => (authority.to_string(), 80),
         }
@@ -253,6 +267,7 @@ pub(super) fn parse_http_url(url: &str) -> Result<HttpUrl, String> {
 mod tests {
     use super::*;
     use crate::provision::http::HttpFetch;
+    use crate::provision::{Fetch as _, FetchError, FetchRequest};
 
     #[test]
     fn urls_parse() {
@@ -297,6 +312,31 @@ mod tests {
             let reason = parse_http_url(url).err().expect("port zero is refused");
             assert_eq!(reason, "the port is zero", "{url}");
         }
+    }
+
+    #[test]
+    fn an_authority_this_client_cannot_ask_is_the_caller_s_to_spell() {
+        // Each would otherwise reach the resolver as a host name and fail there,
+        // as a mirror that is down does.
+        for (url, says) in [
+            ("http://user:pw@mirror:8080/debian", "credentials"),
+            ("http://user@mirror/debian", "credentials"),
+            ("http://user@[::1]/debian", "credentials"),
+            ("http://::1/debian", "brackets"),
+            ("http://2001:db8::1:8080/debian", "brackets"),
+        ] {
+            let err = HttpFetch::new()
+                .fetch(&FetchRequest::new(url), &mut Vec::new())
+                .expect_err(url);
+            assert!(
+                matches!(&err, FetchError::Url { reason, .. } if reason.contains(says)),
+                "{url}: {err:?}",
+            );
+            assert!(!err.is_failover(), "{url}: {err}");
+        }
+        // Past the authority, neither character means anything.
+        let url = parse_http_url("http://mirror/a@b:c").unwrap();
+        assert_eq!((url.host.as_str(), url.path.as_str()), ("mirror", "/a@b:c"));
     }
 
     #[test]

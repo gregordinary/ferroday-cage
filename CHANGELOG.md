@@ -2058,6 +2058,10 @@ consumer upgrading can skip it.
   A registration that cannot be read, and may be the target's, lets the
   bootstrap proceed, as a `binfmt_misc` that is not mounted does. It failed the
   bootstrap with an I/O error.
+- `HttpFetch` refuses a URL that carries a user or a password, and one whose
+  IPv6 host is not in brackets, as `FetchError::Url`. Each reached the resolver
+  as a host name and failed there, which sent the run to its next mirror and
+  hid the misspelled one.
 
 ### Internal
 
