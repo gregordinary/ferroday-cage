@@ -104,6 +104,10 @@ struct State {
     stream: Option<Arc<UnixStream>>,
     /// The lines handed over and not yet written.
     lines: VecDeque<Line>,
+    /// Whether the first of them is the rest of one whose beginning is
+    /// written, which nothing is written ahead of: the client reads one line
+    /// to a line break.
+    begun: bool,
     /// How many of them are reports.
     reports: usize,
     /// How many of them the client is owed.
@@ -171,11 +175,23 @@ impl State {
         }
     }
 
-    /// Takes the next thing to write: the count of the reports dropped, where
-    /// an owed line or nothing at all comes next, and otherwise the first line,
-    /// with the terminal it carries.
+    /// Holds `line`, of which `whole` bytes were handed over, for the writer:
+    /// whole, or the rest of one the socket took the beginning of, which is
+    /// then the first line held.
+    fn hold(&mut self, line: Line, whole: usize) {
+        let (Line::Report(rest) | Line::Owed(rest, _)) = &line;
+        if rest.len() < whole {
+            self.begun = true;
+        }
+        self.lines.push_back(line);
+    }
+
+    /// Takes the next thing to write: the rest of a line begun, the count of
+    /// the reports dropped, where an owed line or nothing at all comes next,
+    /// and otherwise the first line, with the terminal it carries.
     fn next(&mut self) -> Option<(Vec<u8>, Option<Pty>)> {
-        if self.dropped > 0 && !matches!(self.lines.front(), Some(Line::Report(_))) {
+        let begun = std::mem::take(&mut self.begun);
+        if self.dropped > 0 && !begun && !matches!(self.lines.front(), Some(Line::Report(_))) {
             return Some((dropped(std::mem::take(&mut self.dropped)), None));
         }
         match self.lines.pop_front()? {
@@ -199,6 +215,7 @@ impl Held {
             state: Mutex::new(State {
                 stream: Some(Arc::clone(stream)),
                 lines: VecDeque::new(),
+                begun: false,
                 reports: 0,
                 owed: 0,
                 owed_bytes: 0,
@@ -232,7 +249,7 @@ impl Held {
             return;
         }
         state.reports += 1;
-        state.lines.push_back(Line::Report(line));
+        state.hold(Line::Report(line), whole);
         self.changed.notify_all();
     }
 
@@ -244,6 +261,7 @@ impl Held {
     /// that does not reach the client closes with the line that carried it.
     fn deliver(&self, mut line: Vec<u8>, mut terminal: Option<Pty>) {
         let mut state = self.state();
+        let whole = line.len();
         state.write_now(&mut line, &mut terminal);
         if state.closed() || line.is_empty() {
             return;
@@ -254,7 +272,7 @@ impl Held {
         } else {
             state.owed += 1;
             state.owed_bytes = bytes;
-            state.lines.push_back(Line::Owed(line, terminal));
+            state.hold(Line::Owed(line, terminal), whole);
         }
         self.changed.notify_all();
     }
@@ -738,6 +756,35 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0] == long, "the long line is whole");
         assert_eq!(lines[1], "next");
+    }
+
+    #[test]
+    fn a_count_of_dropped_reports_waits_for_the_rest_of_a_line_begun() {
+        // No writer, so what is held stays held.
+        let (_client, server) = connection();
+        let held = Held::new(&server);
+        let mut long = vec![b'l'; MAX_UNWRITTEN_BYTES / 2];
+        long.push(b'\n');
+        held.deliver(long, None);
+        // Behind the rest of that line, the reports fill their bound and one
+        // more is dropped.
+        for _ in 0..=QUEUED_REPORTS {
+            held.offer(b"report\n".to_vec());
+        }
+        let mut state = held.state();
+        assert_eq!(state.dropped, 1);
+        let (rest, _) = state.next().expect("the rest of the line");
+        assert!(
+            rest.starts_with(b"l") && rest.ends_with(b"l\n"),
+            "another line was written inside the one begun: {:?}",
+            String::from_utf8_lossy(&rest[..rest.len().min(80)])
+        );
+        for _ in 0..QUEUED_REPORTS {
+            assert_eq!(state.next().expect("a report").0, b"report\n");
+        }
+        let (count, _) = state.next().expect("the count");
+        assert!(count.starts_with(b"{\"event\":\"dropped\""));
+        assert!(state.next().is_none());
     }
 
     #[test]
