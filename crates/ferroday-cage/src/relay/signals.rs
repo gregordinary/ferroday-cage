@@ -337,6 +337,32 @@ impl AsFd for Signals {
     }
 }
 
+/// Stops this process as a `SIGTSTP` that nothing catches stops one, and
+/// returns once something has continued it.
+///
+/// The signal itself rather than `SIGSTOP`, which stops a process that nothing
+/// will continue. The kernel discards a `SIGTSTP` sent to a member of a process
+/// group with no parent in another group of its session, which is where no shell
+/// controls it as a job, and this then returns at once. So it does where the
+/// process ignores the signal.
+///
+/// The relay blocks the signal to read it, so it is sent while blocked, and
+/// acts as it is unblocked, in the calling thread. The mask is put back after.
+pub(super) fn stop() -> Result<(), Errno> {
+    let stop = SigSet::of(&[Signal::TSTP]);
+    // SAFETY: `stop` is a live local of exactly the type the call takes.
+    // Blocking a signal runs nothing.
+    let previous = unsafe { sys::sigprocmask(How::Block, Some(&stop)) }?;
+    let sent = rustix::process::kill_process(rustix::process::getpid(), Signal::TSTP);
+    // SAFETY: as above. What unblocking may run is the handler the process
+    // installed for this signal, if it did, on a thread in ordinary code.
+    let stopped = unsafe { sys::sigprocmask(How::Unblock, Some(&stop)) };
+    // SAFETY: `previous` is a live local of exactly the type the call takes, and
+    // the mask this thread ran under above.
+    let restored = unsafe { sys::sigprocmask(How::SetMask, Some(&previous)) };
+    sent.and(stopped.map(drop)).and(restored.map(drop))
+}
+
 /// `SIGINT`, held back from ending the process while a provisioning run works,
 /// and read as a request to stop the run.
 ///

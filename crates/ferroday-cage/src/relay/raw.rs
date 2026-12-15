@@ -201,9 +201,10 @@ pub fn install_panic_restore() {
 /// and would rewrite the settings of the shell that holds the terminal. A
 /// session started in the background therefore holds a guard that has not yet
 /// entered raw mode, and enters it on the first [`reenter`](Self::reenter)
-/// that finds the process in the foreground. Restoration follows the same
-/// rule from the other side: it writes only where raw mode is in force, so a
-/// guard never hands a terminal settings it did not take from it.
+/// that finds the process in the foreground, which the relay calls once it is.
+/// Restoration follows the same rule from the other side: it writes only where
+/// raw mode is in force, so a guard never hands a terminal settings it did not
+/// take from it.
 pub(super) struct RawMode<'fd> {
     /// The terminal this guard puts into raw mode.
     fd: BorrowedFd<'fd>,
@@ -264,8 +265,8 @@ impl<'fd> RawMode<'fd> {
         self.write_original(OptionalActions::Drain);
     }
 
-    /// Re-enters raw mode after a continue, from the settings this guard saved,
-    /// if the continue left this process in the foreground.
+    /// Re-enters raw mode after a continue or a return to the foreground, from
+    /// the settings this guard saved, if this process is in the foreground.
     ///
     /// Derived from the original rather than from what the terminal carries now,
     /// so a shell that changed something while this process was stopped does not
@@ -274,7 +275,7 @@ impl<'fd> RawMode<'fd> {
     /// from a later `fg` does. For a session started in the background, the
     /// first entry happens here, and it is then that the original is read.
     pub(super) fn reenter(&self) -> Result<(), RelayError> {
-        self.enter_in_foreground("entering raw mode after a continue")
+        self.enter_in_foreground("entering raw mode in the foreground again")
     }
 
     /// Puts the terminal into raw mode if this process is in its foreground and

@@ -1590,7 +1590,7 @@ fn a_client_on_a_terminal_relays_its_own_to_the_commands() {
         return;
     };
     let mut session = client_on_a_terminal(&server, &["/bin/sh"], 30, 100);
-    let before = session.settings();
+    let before = session.cooked();
 
     session.await_sandbox("relayed");
     assert!(
@@ -1652,7 +1652,7 @@ fn a_client_on_a_terminal_restores_it_when_its_server_is_killed() {
         return;
     };
     let mut session = client_on_a_terminal(&server, &["/bin/sh"], 24, 80);
-    let before = session.settings();
+    let before = session.cooked();
     session.await_sandbox("relayed");
     assert!(pty::is_raw(&session.settings()));
 
@@ -1682,7 +1682,7 @@ fn a_signal_sent_to_a_client_on_a_terminal_reaches_the_command() {
         24,
         80,
     );
-    let before = session.settings();
+    let before = session.cooked();
     let seen = session.read_until("ready-22", 5);
     assert!(seen.contains("ready-22"), "{seen}");
 

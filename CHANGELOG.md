@@ -2141,6 +2141,15 @@ consumer upgrading can skip it.
   `Running::kill` and `KillHandle::kill` found the command gone and did nothing,
   so the wait that followed a kill never ended. The outcome is reported as
   `SIGKILL`.
+- `fcage --terminal`, and a `Relay` in raw mode, take the terminal and its input
+  when a session started in the background is brought to the foreground. They
+  waited for a `SIGCONT`, which bash's `fg` sends only to a stopped job, so the
+  terminal stayed cooked and what was typed was not relayed.
+- A relay without raw mode re-reads the window size when it is continued, as one
+  with raw mode does.
+- A `SIGTSTP` stops a relaying process only where the signal's default action
+  would. A session leader, which has no shell to continue it, relays on rather
+  than staying stopped.
 
 ### Internal
 

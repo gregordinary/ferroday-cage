@@ -453,6 +453,36 @@ fn a_window_change_resizes_the_sandboxs_terminal() {
     session.assert_restored();
 }
 
+/// A continue re-reads the size whether or not the session is in raw mode,
+/// since the window can have changed while the process was stopped and the
+/// signal that said so reaches no stopped process's poll.
+#[test]
+fn a_continue_re_reads_the_size_of_a_session_without_raw_mode() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let cage = common::shell(
+        rootfs,
+        "trap 'stty size; exit 0' WINCH; echo ready; \
+         i=0; while [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done",
+    );
+    let session = relayed(
+        Wiring::Terminal { raw: false },
+        (30, 100),
+        None,
+        |terminal| cage.spawn_terminal(terminal),
+        |caller| {
+            caller.expect("ready");
+            caller.resize(45, 132);
+            caller.signal(Signal::CONT);
+            caller.expect("45 132");
+        },
+    );
+
+    assert!(session.status().success(), "{}", session.seen);
+    session.assert_restored();
+}
+
 /// An interrupt from outside is forwarded as a termination request rather than
 /// acted on locally, and the terminal is still restored on the way out.
 ///

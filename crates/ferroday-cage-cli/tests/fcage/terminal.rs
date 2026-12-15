@@ -188,7 +188,7 @@ fn a_session_relays_a_typed_line_and_restores_the_terminal() {
         return;
     };
     let mut session = Session::start(rootfs, &["/bin/sh"], pty::winsize(24, 80));
-    let before = session.settings();
+    let before = session.cooked();
 
     session.send("echo marker-from-inside\n");
     let seen = session.read_until("marker-from-inside", 2);
@@ -279,7 +279,7 @@ fn an_external_interrupt_ends_the_session_and_restores_the_terminal() {
         &["/bin/sh", "-c", "echo ready; sleep 30"],
         pty::winsize(24, 80),
     );
-    let before = session.settings();
+    let before = session.cooked();
     // The marker comes from inside -- nothing is typed here, so the caller's
     // own line discipline cannot have echoed it -- which is what says the
     // sandbox is up and the signal cannot race the launch.
@@ -303,42 +303,98 @@ fn an_external_interrupt_ends_the_session_and_restores_the_terminal() {
 /// hand the resumed session a cooked terminal the sandbox is not expecting.
 ///
 /// Driven against the built binary because the relay stops the *process*: a
-/// `SIGSTOP` stops every thread, so an in-process test would stop the test
-/// harness alongside it with nothing left to continue either.
+/// stop takes every thread, so an in-process test would stop the test harness
+/// alongside it with nothing left to continue either. The kernel stops a job
+/// only beneath a shell of its session, which this test binary plays; see
+/// [`helper_shell_with_a_stopped_session`].
 #[test]
 fn a_stop_restores_the_terminal_and_a_continue_re_enters_raw_mode() {
+    if common::fixture_rootfs().is_none() {
+        return;
+    }
+    drive_shell(
+        &common::test_name!(helper_shell_with_a_stopped_session),
+        STOPPING_SHELL,
+        "",
+    );
+}
+
+/// A session with no shell above it relays on past a stop, since nothing would
+/// ever continue it.
+///
+/// `fcage` leads its own session here, as it does under a terminal emulator
+/// that runs it outright, so the kernel stops nothing in its process group.
+#[test]
+fn a_session_no_shell_controls_is_not_stopped() {
     let Some(rootfs) = common::fixture_rootfs() else {
         return;
     };
     let mut session = Session::start(rootfs, &["/bin/sh"], pty::winsize(24, 80));
-    let cooked = session.settings();
+    let cooked = session.cooked();
     session.await_sandbox("ready");
-    assert!(
-        pty::is_raw(&session.settings()),
-        "the session's terminal is raw"
-    );
 
     session.signal(rustix::process::Signal::TSTP);
-    session.await_state('T');
-    // Restored *before* the process stopped, which is the whole discipline: the
-    // shell that gets the terminal back gets it as it left it.
-    pty::assert_restored(&cooked, &session.settings());
-
-    // Continued, and relaying again: the marker can only have come from inside
-    // the sandbox, so seeing it says the loop is back in the poll. Signals are
-    // handled ahead of the input in one pass of that loop, so the re-entry has
-    // happened by the time the marker comes back.
-    session.signal(rustix::process::Signal::CONT);
-    session.await_sandbox("continued");
+    // The marker can only have come from inside the sandbox, so seeing it says
+    // the loop is back in the poll. Signals are handled ahead of the input in
+    // one pass of it, so the stop has been answered by then.
+    session.await_sandbox("relaying");
     assert!(
         pty::is_raw(&session.settings()),
-        "the continued session re-enters raw mode",
+        "the session re-enters raw mode",
     );
 
     session.send("exit 0\n");
     let status = session.finish();
     assert!(status.success(), "{status}");
     pty::assert_restored(&cooked, &session.settings());
+}
+
+/// Names the role this test binary plays when it runs itself as the shell of
+/// [`a_stop_restores_the_terminal_and_a_continue_re_enters_raw_mode`].
+const STOPPING_SHELL: &str = "FERRODAY_CAGE_TEST_STOPPING_SHELL";
+
+/// Not a test of its own: when [`STOPPING_SHELL`] is set, this plays a shell
+/// that runs `fcage --terminal` in the foreground, stops it as `^Z` would, and
+/// continues it with `fg`. Without the variable it does nothing.
+///
+/// [`helper_shell_with_a_background_session`] states how it stands to its
+/// terminal and its job.
+#[test]
+fn helper_shell_with_a_stopped_session() {
+    use rustix::process::{Signal, WaitOptions};
+
+    if std::env::var_os(STOPPING_SHELL).is_none() {
+        return;
+    }
+    let terminal = rustix::stdio::stdin();
+    let settings = || termios::tcgetattr(terminal).expect("the settings are readable");
+    let raw = || {
+        let raw = || termios::tcgetattr(terminal).is_ok_and(|now| pty::is_raw(&now));
+        common::wait::within(Duration::from_secs(10), raw)
+    };
+    let cooked = settings();
+    let (mut job, pid) = start_job();
+
+    termios::tcsetpgrp(terminal, pid).expect("the job's group takes the foreground");
+    let entered = raw();
+    rustix::process::kill_process(pid, Signal::TSTP).expect("the job is signalled");
+    let stopped = common::wait::within(Duration::from_secs(10), || {
+        rustix::process::waitpid(Some(pid), WaitOptions::UNTRACED | WaitOptions::NOHANG)
+            .expect("the job can be waited for")
+            .is_some_and(|(_, status)| status.stopped())
+    });
+    let at_stop = settings();
+    rustix::process::kill_process(pid, Signal::CONT).expect("the job is continued");
+    let reentered = raw();
+    let ended = end_job(&mut job, pid);
+
+    assert!(entered, "the session never entered raw mode");
+    assert!(stopped, "the session did not stop");
+    // Restored *before* the process stopped, which is the whole discipline: the
+    // shell that gets the terminal back gets it as it left it.
+    pty::assert_restored(&cooked, &at_stop);
+    assert!(reentered, "the continued session re-enters raw mode");
+    assert!(ended, "the session did not end on the termination request");
 }
 
 /// Names the role this test binary plays when it runs itself as the shell of
@@ -367,12 +423,24 @@ const BACKGROUND_READY: &str = "background-session-ready";
 /// types a line at the shell while the session is in the background.
 #[test]
 fn a_session_in_the_background_leaves_the_input_to_its_shell() {
-    let Some(_) = common::fixture_rootfs() else {
+    if common::fixture_rootfs().is_none() {
         return;
-    };
+    }
+    drive_shell(
+        &common::test_name!(helper_shell_with_a_background_session),
+        BACKGROUND_SHELL,
+        "typed at the shell\n",
+    );
+}
+
+/// Runs the test `helper` in a copy of this binary, with `role` set, as the
+/// shell of a session of its own on a fresh pseudoterminal, and plays its user:
+/// types `typed` once the job the helper starts is running. Fails the test where
+/// the helper fails.
+fn drive_shell(helper: &str, role: &str, typed: &str) {
     let (primary, replica) = pty::pair(24, 80);
-    let mut command = common::rerun(&common::test_name!(helper_shell_with_a_background_session));
-    command.env(BACKGROUND_SHELL, "1");
+    let mut command = common::rerun(helper);
+    command.env(role, "1");
     let mut child = pty::spawn_controlled(&mut command, &replica);
     // The test's own copy goes, so the helper's exit hangs the primary up.
     drop(replica);
@@ -387,7 +455,7 @@ fn a_session_in_the_background_leaves_the_input_to_its_shell() {
         &mut seen,
     );
     if ready {
-        pty::send(&primary, "typed at the shell\n");
+        pty::send(&primary, typed);
     }
 
     // Drained throughout, so neither the helper's report nor the session's
@@ -413,10 +481,7 @@ fn a_session_in_the_background_leaves_the_input_to_its_shell() {
         Instant::now() + Duration::from_millis(100),
         &mut seen,
     ) {}
-    assert!(
-        ready,
-        "the background session never ran; the terminal showed:\n{seen}"
-    );
+    assert!(ready, "the session never ran; the terminal showed:\n{seen}");
     assert!(
         status.success(),
         "the helper failed; the terminal showed:\n{seen}"
@@ -428,33 +493,22 @@ fn a_session_in_the_background_leaves_the_input_to_its_shell() {
 /// the job is in the background, brings the job forward with `fg`, and then
 /// ends it with a `SIGTERM`. Without the variable it does nothing.
 ///
+/// The `fg` moves the terminal's foreground and sends nothing, as bash's does
+/// for a job it has not seen stop, so the session has to find out for itself.
+///
 /// Its process leads a session whose controlling terminal is its standard
 /// input, and holds the terminal's foreground, as an interactive shell does.
 /// The job is a process group of its own, started by this process, so a stop is
 /// reported to this process as the job's parent, as a shell learns of one.
 #[test]
 fn helper_shell_with_a_background_session() {
-    use std::os::unix::process::CommandExt as _;
-
-    use rustix::process::{Pid, Signal, WaitOptions};
+    use rustix::process::WaitOptions;
 
     if std::env::var_os(BACKGROUND_SHELL).is_none() {
         return;
     }
-    let rootfs =
-        common::fixture_rootfs().expect("the parent runs the helper only where sandboxes launch");
     let terminal = rustix::stdio::stdin();
-    let mut job = Command::new(FCAGE)
-        .args(["--rootfs", rootfs.to_str().unwrap(), "--terminal", "--"])
-        .args([
-            "/bin/sh",
-            "-c",
-            &format!("echo {BACKGROUND_READY}; exec sleep 60"),
-        ])
-        .process_group(0)
-        .spawn()
-        .expect("the job starts");
-    let pid = Pid::from_raw(job.id() as i32).expect("a live pid");
+    let (mut job, pid) = start_job();
 
     // The user types a line at the shell. In canonical mode a line counts as
     // queued once it is whole.
@@ -479,26 +533,15 @@ fn helper_shell_with_a_background_session() {
     });
 
     // The shell reads its line, then `fg`: the foreground moves to the job's
-    // group, then the continue.
+    // group, and that is all.
     let mut line = [0u8; 64];
     let read = rustix::io::read(terminal, &mut line).expect("the shell reads its line");
     termios::tcsetpgrp(terminal, pid).expect("the job's group takes the foreground");
-    rustix::process::kill_process(pid, Signal::CONT).expect("the job is continued");
     let raw = wait::within(Duration::from_secs(5), || {
         termios::tcgetattr(terminal).is_ok_and(|settings| pty::is_raw(&settings))
     });
 
-    // An interrupt from outside ends the session.
-    rustix::process::kill_process(pid, Signal::TERM).expect("the job is signalled");
-    let mut ended = None;
-    wait::within(Duration::from_secs(10), || {
-        ended = job.try_wait().expect("the job can be waited for");
-        ended.is_some()
-    });
-    if ended.is_none() {
-        let _ = job.kill();
-        let _ = job.wait();
-    }
+    let ended = end_job(&mut job, pid);
 
     assert!(
         !stopped,
@@ -513,10 +556,43 @@ fn helper_shell_with_a_background_session() {
         raw,
         "brought to the foreground, the session never entered raw mode"
     );
-    assert!(
-        ended.is_some(),
-        "the session did not end on the termination request"
-    );
+    assert!(ended, "the session did not end on the termination request");
+}
+
+/// Starts `fcage --terminal` as a job of this process, which plays a shell: in
+/// a process group of its own, in the background of the terminal.
+fn start_job() -> (std::process::Child, rustix::process::Pid) {
+    use std::os::unix::process::CommandExt as _;
+
+    let rootfs =
+        common::fixture_rootfs().expect("the parent runs the helper only where sandboxes launch");
+    let job = Command::new(FCAGE)
+        .args(["--rootfs", rootfs.to_str().unwrap(), "--terminal", "--"])
+        .args([
+            "/bin/sh",
+            "-c",
+            &format!("echo {BACKGROUND_READY}; exec sleep 60"),
+        ])
+        .process_group(0)
+        .spawn()
+        .expect("the job starts");
+    let pid = rustix::process::Pid::from_raw(job.id() as i32).expect("a live pid");
+    (job, pid)
+}
+
+/// Ends the job [`start_job`] started with a `SIGTERM` from outside, and answers
+/// whether it ended on it. One that did not is killed.
+fn end_job(job: &mut std::process::Child, pid: rustix::process::Pid) -> bool {
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM)
+        .expect("the job is signalled");
+    let ended = common::wait::within(Duration::from_secs(10), || {
+        job.try_wait().expect("the job can be waited for").is_some()
+    });
+    if !ended {
+        let _ = job.kill();
+        let _ = job.wait();
+    }
+    ended
 }
 
 // -- Helpers ------------------------------------------------------------------
@@ -557,6 +633,8 @@ pub(crate) struct Session {
     primary: OwnedFd,
     /// The running `fcage`.
     child: std::process::Child,
+    /// The terminal's settings before `fcage` started, which it restores.
+    cooked: termios::Termios,
     /// Everything read from the primary so far, for the assertions to search.
     seen: String,
 }
@@ -577,6 +655,9 @@ impl Session {
     /// as its controlling terminal.
     pub(crate) fn of(command_line: &mut Command, size: Winsize) -> Session {
         let (primary, replica) = pty::pair(size.ws_row, size.ws_col);
+        // Read before anything runs on it, which may put it into raw mode at
+        // any moment after.
+        let cooked = termios::tcgetattr(&primary).expect("the settings are readable");
         let child = pty::spawn_controlled(command_line, &replica);
         // The test's own copy goes, so end of file on the primary means the
         // session is over rather than that this handle is still open.
@@ -585,8 +666,14 @@ impl Session {
         Session {
             primary,
             child,
+            cooked,
             seen: String::new(),
         }
+    }
+
+    /// The terminal's settings before `fcage` started.
+    pub(crate) fn cooked(&self) -> termios::Termios {
+        self.cooked.clone()
     }
 
     /// The replica's current termios, which is what the relay puts into raw
@@ -642,25 +729,6 @@ impl Session {
             seen.contains(&wanted),
             "the sandbox never printed {wanted:?}: {seen}"
         );
-    }
-
-    /// Waits until the relay's process reaches `state` -- `T` stopped, `S`
-    /// sleeping -- failing the test if it does not.
-    ///
-    /// Read from `/proc/<pid>/stat` rather than waited for with `WUNTRACED`,
-    /// because this test is not the child's parent for signal purposes and a
-    /// stop it consumed would be a stop the harness could not then continue
-    /// from.
-    fn await_state(&mut self, state: char) {
-        let pid = self.child.id();
-        if !common::wait::within(Duration::from_secs(5), || {
-            common::process_state(pid) == Some(state)
-        }) {
-            panic!(
-                "the relay never reached state {state}; it is in {:?}",
-                common::process_state(pid),
-            );
-        }
     }
 
     /// Reads whatever the primary has ready, waiting no later than `deadline`.

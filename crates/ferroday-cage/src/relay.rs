@@ -73,12 +73,14 @@
 //!   foreground process group. Forwarding the four from outside
 //!   is what keeps the caller's shell managing the relaying process as one job
 //!   and that process passing the management on.
-//! - **`SIGTSTP`** — restore the terminal, then stop with a self-directed
-//!   `SIGSTOP`.
-//! - **`SIGCONT`** — re-enter raw mode and re-read the window size, which may
-//!   have changed while stopped. The discipline `less` follows. A continue
-//!   that leaves the process in the background, as `bg` does, re-enters
-//!   nothing.
+//! - **`SIGTSTP`** — restore the terminal, then stop as the signal's default
+//!   action stops a process. The kernel carries that out only where something
+//!   is there to continue the process, so a relay with no shell above it, the
+//!   leader of a session of its own among them, relays on.
+//! - **`SIGCONT`** — re-enter raw mode, where it was asked for, and re-read the
+//!   window size, which may have changed while stopped. The discipline `less`
+//!   follows. A continue that leaves the process in the background, as `bg`
+//!   does, re-enters nothing.
 //! - **`SIGTTOU`** — blocked for the effect of blocking it, and otherwise
 //!   ignored; see [`Signals`].
 //!
@@ -119,17 +121,23 @@
 //! process group of the terminal it was given. A relay started in the
 //! background, `fcage --terminal ... &`, leaves the terminal to the shell that
 //! holds it. `SIGTTOU` is blocked, so nothing else would stop a background
-//! `tcsetattr`. The relay enters raw mode on the first continue that finds it in
-//! the foreground, which is what `fg` sends. A terminal that is not the
-//! process's controlling terminal has no foreground to defer to, and raw mode
-//! applies at once.
+//! `tcsetattr`. The relay enters raw mode once it is in the foreground. A
+//! terminal that is not the process's controlling terminal has no foreground to
+//! defer to, and raw mode applies at once.
 //!
 //! The caller's input follows the same rule. In the background the relay
 //! neither watches nor reads it, so a line typed at the shell is the shell's,
 //! and the relay never stops on the `SIGTTIN` a background read raises. It
 //! keeps relaying the sandbox's output, and a deadline or an interrupt from
-//! outside binds it as in the foreground. The input is watched again from the
-//! continue that brings the session forward.
+//! outside binds it as in the foreground. The input is watched again once the
+//! session is in the foreground.
+//!
+//! Nothing need tell the relay that it was brought forward. A shell's `fg`
+//! makes the session's process group the terminal's foreground one, and sends a
+//! `SIGCONT` as well only to a job it knows to be stopped, as bash does, which
+//! a relay in the background is not. So for as long as its input is unwatched
+//! for that reason, the relay looks at the terminal's foreground again at a
+//! short interval, and takes a change of it as it takes a continue.
 //!
 //! # The two directions are not symmetric
 //!
@@ -210,6 +218,14 @@ const RELAY_BUF: usize = 8192;
 /// descendant that outlives the command and writes without pause, which would
 /// otherwise keep the drain going for as long as it runs.
 const DRAIN_LIMIT: usize = 64 * 1024;
+
+/// How often a relay in the background looks whether it has been brought to the
+/// foreground; see the module documentation.
+///
+/// Short enough that a user who types `fg` finds the session theirs, and long
+/// enough that a session left in the background all day costs four wakes a
+/// second.
+const FOREGROUND_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Which channel a poll slot watches.
 ///
@@ -293,7 +309,8 @@ impl<'fd> Relay<'fd> {
     /// Raw mode is entered only while the relaying process is in the
     /// terminal's foreground process group, so a session started in the
     /// background leaves the terminal to the shell holding it until `fg`
-    /// brings the session forward. The module documentation states the rule.
+    /// brings the session forward. The relay finds that within a quarter of a
+    /// second. The module documentation states the rule.
     ///
     /// Asking for it on an input that is not a terminal fails the run rather
     /// than being ignored, because a caller that says so has said something the
@@ -469,6 +486,8 @@ impl<'fd> Relay<'fd> {
         let mut input_open = true;
         let mut pending: Vec<u8> = Vec::new();
         let mut buf = [0u8; RELAY_BUF];
+        // Whether the last pass found the session in the background.
+        let mut behind = false;
 
         loop {
             // Nothing is left to watch once the command is known to have ended,
@@ -480,7 +499,11 @@ impl<'fd> Relay<'fd> {
             // it produces: with a full pending buffer, reading more would grow
             // it without bound. And only while it may be read at all; see
             // `reads_input`.
-            let watch_input = input_open && pending.is_empty() && self.reads_input();
+            let forward = self.reads_input();
+            if std::mem::replace(&mut behind, !forward) && forward {
+                self.resume(Some(pty), guard)?;
+            }
+            let watch_input = input_open && pending.is_empty() && forward;
             let mut primary_events = PollFlags::IN;
             if !pending.is_empty() {
                 primary_events |= PollFlags::OUT;
@@ -498,7 +521,18 @@ impl<'fd> Relay<'fd> {
                 false => &mut slots[..INPUT],
             };
 
-            let wait = command.deadline().map(poll::until);
+            // In the background with input still to relay, the poll wakes to
+            // look at the foreground again, since no channel reports a change
+            // of it.
+            let look_again = (input_open && behind)
+                .then(|| Instant::now().checked_add(FOREGROUND_INTERVAL))
+                .flatten();
+            let wait = command
+                .deadline()
+                .into_iter()
+                .chain(look_again)
+                .min()
+                .map(poll::until);
             match rustix::event::poll(watched, wait.as_ref()) {
                 Ok(_) => {}
                 Err(Errno::INTR) => continue,
@@ -602,8 +636,9 @@ impl<'fd> Relay<'fd> {
     /// woke the poll by the shell that read it. The read then blocks until
     /// another line is typed, and nothing is relayed in the meantime, a deadline
     /// or an interrupt from outside included. So the input is left unread, and
-    /// out of the poll, for as long as the session is in the background, and the
-    /// continue that brings it forward is what wakes the loop to watch it again.
+    /// out of the poll, for as long as the session is in the background. The
+    /// loop looks again each [`FOREGROUND_INTERVAL`] meanwhile, and watches it
+    /// once the session is brought forward.
     fn reads_input(&self) -> bool {
         raw::in_foreground(self.input)
     }
@@ -665,34 +700,43 @@ impl<'fd> Relay<'fd> {
                     command.interrupt(signal)?;
                 }
                 // Restore before stopping, so the shell that resumes finds its
-                // terminal as it left it. The self-directed SIGSTOP returns once
-                // something continues this process, and the SIGCONT that did so
-                // is pending on the descriptor. Once the session's terminal has
-                // closed, the caller's is already restored and the stop is all
-                // that is left to do.
+                // terminal as it left it. The stop returns once something
+                // continues this process, or at once where the kernel stops
+                // nothing, since no process is there to continue it. No
+                // SIGCONT follows the second, so the session is resumed here
+                // for both. Once the session's terminal has closed, the
+                // caller's is already restored and the stop is all that is left
+                // to do.
                 Signal::TSTP => {
                     if let Some(guard) = guard {
                         guard.restore_for_stop();
                     }
-                    rustix::process::kill_process(rustix::process::getpid(), Signal::STOP)
-                        .map_err(RelayError::at("stopping the relaying process"))?;
+                    signals::stop().map_err(RelayError::at("stopping the relaying process"))?;
+                    self.resume(pty, guard)?;
                 }
-                // Continued: re-enter raw mode and re-read the size, which may
-                // have changed while stopped. The discipline `less` follows.
-                // A continue that leaves this process in the background, as
-                // `bg` does, re-enters nothing; see `RawMode::reenter`.
-                Signal::CONT => {
-                    if let Some(guard) = guard {
-                        guard.reenter()?;
-                        if let Some(pty) = pty {
-                            self.follow_size(pty)?;
-                        }
-                    }
-                }
+                Signal::CONT => self.resume(pty, guard)?,
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Takes the session up again after a stop, a continue or a return to the
+    /// foreground: re-enters raw mode, where the session has it, and re-reads
+    /// the size, which may have changed meanwhile. The discipline `less`
+    /// follows. A continue that leaves this process in the background, as `bg`
+    /// does, re-enters nothing; see [`RawMode::reenter`].
+    ///
+    /// `pty` and `guard` are as [`handle_signals`](Self::handle_signals) takes
+    /// them.
+    fn resume(&self, pty: Option<&Pty>, guard: Option<&RawMode<'_>>) -> Result<(), RelayError> {
+        if let Some(guard) = guard {
+            guard.reenter()?;
+        }
+        match pty {
+            Some(pty) => self.follow_size(pty),
+            None => Ok(()),
+        }
     }
 
     /// Sets the sandbox's terminal to the size the caller's input reports, where
