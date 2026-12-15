@@ -51,7 +51,7 @@ pub(super) struct Joinable {
     holder_pid: u32,
     /// The sandbox's cgroup, whose leaf a further command's launch stage joins.
     /// Held as a kill handle holds it, for as long as the further command's
-    /// handle lives; killing and removing it stay the sandbox's own handle's.
+    /// handle lives; killing it stays the sandbox's own handle's.
     cgroup: Option<Arc<Cgroup>>,
 }
 
@@ -128,6 +128,12 @@ impl<'obs> Running<'obs> {
     /// not reached its exec ten seconds after its fork is killed, with its
     /// launch stage, and the call fails. A further command's setup costs about
     /// a millisecond.
+    ///
+    /// A command on a terminal of its own has the terminal's replica in the
+    /// `/dev/pts` every command of the sandbox shares, owned by the identity
+    /// each of them runs under. Another command can open it there, and so write
+    /// to the terminal or read what is typed at it, as two sessions of one user
+    /// can on any host.
     ///
     /// # Lifetime
     ///

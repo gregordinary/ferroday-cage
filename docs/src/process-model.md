@@ -188,6 +188,9 @@ mount one command makes in its own namespace is not seen by another. Each is a
 user namespace of its own, so none can `ptrace` another or read another's
 `/proc/<pid>/environ`, `fd` or `mem`.
 
+They share `/dev/pts`, though. One can open another's terminal, write to it and
+read what is typed at it, as two sessions of one user can on any host.
+
 Each sees the others in `/proc` and can signal them, unless the hardening sets
 [`LandlockScope::Signal`]. A further command's handle governs that command and
 not the sandbox, and its [`kill`] ends the command. Where the sandbox has a
