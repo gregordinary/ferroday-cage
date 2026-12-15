@@ -360,8 +360,9 @@ consumer upgrading can skip it.
   refused for an alias was relayed first, so it is reported twice:
   `QuestionRelayed`, then `QuestionRefused`. A flow refused for one names the
   alias. No allow rule is asked of an alias, so what one admits is unchanged.
-  An answer the stack cannot read whole, with more than sixteen aliases or a
-  record that does not read, is answered SERVFAIL under a deny name rule.
+  An answer the stack cannot read whole, with more than sixteen aliases, or a
+  record or an alias that does not read, is answered SERVFAIL under a deny name
+  rule.
 - Under name rules, the network stack's nameserver answers a question for a
   name's records of every type (`ANY`), or for a zone (`AXFR`, `IXFR`), with no
   records, as it answers one for HTTPS or SVCB records. Their answers held those

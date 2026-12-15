@@ -464,14 +464,16 @@ pub(super) const MAX_ALIASES: usize = 16;
 pub(super) struct Answer {
     /// The aliases the answer passes through, each in the spelling the
     /// [module](self) describes, in the order it passes through them: at most
-    /// [`MAX_ALIASES`], each once, and the name asked about not among them.
+    /// [`MAX_ALIASES`], each once, and the name asked about not among them. An
+    /// answer passes through them whatever its response code.
     pub(super) aliases: Vec<Arc<str>>,
     /// The addresses it gives the name asked about, through its aliases or
-    /// without one.
+    /// without one. An answer that states an error gives none.
     pub(super) addresses: Vec<IpAddr>,
     /// Whether the answer passes through more than was read: its chain goes on
-    /// past [`MAX_ALIASES`], or a record of its answer section did not read,
-    /// so what the records behind it say is not known.
+    /// past [`MAX_ALIASES`], a record of its answer section did not read, so
+    /// what the records behind it say is not known, or an alias's target did
+    /// not.
     pub(super) cut_short: bool,
 }
 
@@ -481,26 +483,35 @@ pub(super) struct Answer {
 ///
 /// The chain starts at the name the guest asked about, and each CNAME record
 /// whose owner is on it adds its target, so an answer that reaches its addresses
-/// through a content network's aliases gives them for the asked name. A record
+/// through a content network's aliases gives them for the asked name. A name has
+/// one CNAME record at most (RFC 2181, section 10.1), and an answer that gives
+/// one several passes through the target of each, since which of them a resolver
+/// follows is its own. A record
 /// whose owner is not on the chain gives nothing: an answer record for another
 /// name, and every record of the authority and additional sections, which are
 /// not read. A DNAME record gives nothing itself, since the answer it is part of
 /// holds the CNAME record it stands for (RFC 6672, section 3.1). The answer must
-/// state no error and repeat the query's question, its name in any case;
-/// anything else gives nothing. A record that does not read ends the answer
-/// section, and the records before it stand, since they reach the guest as they
-/// are. Such an answer, and one whose chain goes on past [`MAX_ALIASES`], is
-/// [cut short](Answer::cut_short): it may pass through a name that was not
-/// read, which is the caller's to refuse where a rule could match one.
+/// repeat the query's question, its name in any case; anything else gives
+/// nothing. One that states an error gives no address, and the aliases it passed
+/// through all the same: a name that does not exist can be the end of a chain
+/// (RFC 6604, section 3).
+///
+/// A record that does not read ends the answer section, and the records before
+/// it stand, since they reach the guest as they are. Such an answer, one with a
+/// CNAME record whose target does not read, and one whose chain goes on past
+/// [`MAX_ALIASES`], is [cut short](Answer::cut_short): it may pass through a
+/// name that was not read, which is the caller's to refuse where a rule could
+/// match one.
 ///
 /// That `answer` is a response, and to this query, is [`answers`]'s to settle.
 pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
     let Some(header) = answer.get(..HEADER) else {
         return Answer::default();
     };
-    if header[3] & 0x0f != Rcode::NoError as u8 || u16::from_be_bytes([header[4], header[5]]) != 1 {
+    if u16::from_be_bytes([header[4], header[5]]) != 1 {
         return Answer::default();
     }
+    let succeeded = header[3] & 0x0f == Rcode::NoError as u8;
     let asked = query.name();
     let Some((name, question)) = name_text(answer, HEADER) else {
         return Answer::default();
@@ -523,7 +534,7 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
         }
         let data = &answer[record.data.clone()];
         match record.kind {
-            TYPE_A | TYPE_AAAA => {
+            TYPE_A | TYPE_AAAA if succeeded => {
                 let address = match record.kind {
                     TYPE_A => <[u8; 4]>::try_from(data).ok().map(IpAddr::from),
                     _ => <[u8; 16]>::try_from(data).ok().map(IpAddr::from),
@@ -537,28 +548,33 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
             TYPE_CNAME => {
                 // The target is a name, which may point anywhere before it in
                 // the message, and must end where the record's data does.
-                if let Some((owner, _)) = name_text(answer, record.owner)
-                    && let Some((target, end)) = name_text(answer, record.data.start)
-                    && end == record.data.end
-                {
-                    aliases.push((owner, target));
+                match name_text(answer, record.data.start) {
+                    Some((target, end)) if end == record.data.end => {
+                        if let Some((owner, _)) = name_text(answer, record.owner) {
+                            aliases.push((owner, target));
+                        }
+                    }
+                    _ => cut_short = true,
                 }
             }
             _ => {}
         }
     }
     let mut chain = vec![asked];
-    loop {
-        let last = &chain[chain.len() - 1];
-        match aliases.iter().find(|(owner, _)| owner == last) {
-            // The chain holds the name asked about and its aliases.
-            Some((_, target)) if !chain.contains(target) && chain.len() > MAX_ALIASES => {
-                cut_short = true;
-                break;
+    let mut read = 0;
+    'chain: while read < chain.len() {
+        for (owner, target) in &aliases {
+            if *owner != chain[read] || chain.contains(target) {
+                continue;
             }
-            Some((_, target)) if !chain.contains(target) => chain.push(target.clone()),
-            _ => break,
+            // The chain holds the name asked about and its aliases.
+            if chain.len() > MAX_ALIASES {
+                cut_short = true;
+                break 'chain;
+            }
+            chain.push(target.clone());
         }
+        read += 1;
     }
     Answer {
         cut_short,
@@ -1375,14 +1391,37 @@ mod tests {
         );
         assert_eq!(aliases(&asked, &answer), ["www.example.net"]);
         assert_eq!(addresses(&asked, &answer), ["192.0.2.1"]);
-        // No alias, an alias of another name alone, and an answer that states
-        // an error.
+        // An answer that states an error, NXDOMAIN at the end of the chain say.
+        // Its addresses, where it has any, are none of the name's.
+        let missing = [
+            cname("www.example.com", "edge.example"),
+            a("edge.example", [192, 0, 2, 1]),
+        ];
+        let answer = answer_with(&asked, 3, &missing);
+        assert_eq!(aliases(&asked, &answer), ["edge.example"]);
+        assert!(addresses(&asked, &answer).is_empty());
+        // Two aliases of one name, which no zone may hold. Each is passed
+        // through, and what either leads to.
+        let answer = answer_with(
+            &asked,
+            0,
+            &[
+                cname("www.example.com", "first.example"),
+                cname("www.example.com", "second.example"),
+                cname("second.example", "third.example"),
+                a("third.example", [192, 0, 2, 3]),
+            ],
+        );
+        assert_eq!(
+            aliases(&asked, &answer),
+            ["first.example", "second.example", "third.example"]
+        );
+        assert_eq!(addresses(&asked, &answer), ["192.0.2.3"]);
+        // No alias, and an alias of another name alone.
         let direct = [a("www.example.com", [192, 0, 2, 1])];
         assert!(aliases(&asked, &answer_with(&asked, 0, &direct)).is_empty());
         let other = [cname("example.com", "edge.example")];
         assert!(aliases(&asked, &answer_with(&asked, 0, &other)).is_empty());
-        let missing = [cname("www.example.com", "edge.example")];
-        assert!(aliases(&asked, &answer_with(&asked, 3, &missing)).is_empty());
     }
 
     #[test]
@@ -1419,6 +1458,22 @@ mod tests {
         let unread = read(&answer);
         assert_eq!(unread.aliases.len(), 1);
         assert!(unread.cut_short);
+        // So does an alias whose target does not read: one that points forward,
+        // and one that ends short of its record's data or past it. The address
+        // is given for the target as a reader that takes it would spell it, and
+        // is nothing to the asked name here.
+        let target = wire("a1.example");
+        let long = [&target[..], &[0]].concat();
+        for data in [vec![0xc0, 0xff], long, target[..target.len() - 1].to_vec()] {
+            let records = [
+                (wire("www.example.com"), TYPE_CNAME, CLASS_IN, data),
+                a("a1.example", [192, 0, 2, 1]),
+            ];
+            let unread = read(&answer_with(&asked, 0, &records));
+            assert!(unread.cut_short, "{records:?}");
+            assert_eq!(unread.aliases, []);
+            assert_eq!(unread.addresses, Vec::<IpAddr>::new());
+        }
     }
 
     #[test]

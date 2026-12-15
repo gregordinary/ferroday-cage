@@ -1790,6 +1790,20 @@ mod tests {
     }
 
     #[test]
+    fn an_error_at_the_end_of_an_alias_a_deny_rule_matches_is_refused() {
+        // The denied name does not exist, and the upstream says so by way of the
+        // alias to it.
+        for stream in [false, true] {
+            let mut answer = aliased_answer(9, false);
+            answer[3] |= Rcode::NameError as u8;
+            let (message, reports, _, _) = answered("*.tracker.example", stream, answer);
+            assert_eq!(message[6..8], [0, 0], "no records");
+            assert!(message.ends_with(b"alias edge.tracker.example"));
+            assert_eq!(reports.len(), 1, "{reports:?}");
+        }
+    }
+
+    #[test]
     fn an_answer_cut_short_is_no_answer_under_a_deny_name_rule() {
         // The answer states one record more than it holds, so what that
         // record says, an alias a rule matches perhaps, was never read.
