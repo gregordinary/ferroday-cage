@@ -587,10 +587,10 @@ consumer upgrading can skip it.
   restoration, the window's size at the start and at each change, and a stop
   and a continue are the client's, so its terminal is restored whatever
   becomes of the session. A typed `^C` reaches what runs in the command's
-  terminal, and `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` from outside are
-  forwarded as they are without a terminal. From a script, the client relays
-  bytes around a command that still has a terminal, 24 rows by 80 columns
-  (`ferroday-cage-cli`).
+  terminal. The first `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` from outside
+  is forwarded as it is without a terminal, and a second kills the command, as
+  a launch's does. From a script, the client relays bytes around a command that
+  still has a terminal, 24 rows by 80 columns (`ferroday-cage-cli`).
 - A session's `exec` request takes `terminal`, an object stating the `rows`
   and `cols` its pseudoterminal starts with, each optional. The command runs
   on a terminal of its own, as `Running::exec_terminal` gives it one, which is

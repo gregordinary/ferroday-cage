@@ -15,9 +15,12 @@
 //!
 //! `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` sent to the client are forwarded
 //! to the command as `signal` requests, so a `^C` at the client's terminal
-//! reaches the command. The client reads its signals as data, as a session's
-//! server does, and drops the others of the relay's set, so `^Z` does not stop
-//! it.
+//! reaches the command. Each one is, however many come: a program that drives a
+//! command through the client may interrupt it as often as it likes, so the
+//! client takes none of them for a request to end it. A command that answers
+//! none of the four is ended by ending the client with `SIGKILL`, which closes
+//! the connection. The client reads its signals as data, as a session's server
+//! does, and drops the others of the relay's set, so `^Z` does not stop it.
 //!
 //! With `--terminal` the command runs on a pseudoterminal of its own instead,
 //! which the session allocates in the sandbox at the size of the client's
@@ -26,9 +29,10 @@
 //! with `--terminal` does, through the same relay: raw mode and its
 //! restoration, the window's size, and a stop and a continue are the
 //! client's, so its terminal is restored whatever becomes of the session. A
-//! typed `^C` is then a byte of the command's terminal, and the four signals
-//! are forwarded as before when they come from outside. The client holds the
-//! only copy of the primary, so its end hangs the terminal up.
+//! typed `^C` is then a byte of the command's terminal, and one of the four
+//! signals comes only from outside. The first is forwarded, and a second kills
+//! the command, as a launch's relay does. The client holds the only copy of the
+//! primary, so its end hangs the terminal up.
 //!
 //! The client exits as the command did, with 124 where its timeout expired,
 //! and with 125 for a failure of its own: a session it cannot reach, a server
@@ -291,8 +295,13 @@ struct Conversation<'a> {
     reader: Reader,
     /// The id the next `signal` request takes.
     next_id: u64,
+    /// Whether the command runs on a terminal the client relays its own to.
+    on_a_terminal: bool,
     /// Whether the exec's `started` is still to hand over a terminal.
     awaits_terminal: bool,
+    /// Whether a signal has been forwarded to a command on a terminal, which a
+    /// further one kills.
+    interrupted: bool,
     /// The terminal's primary, from its arrival until it is relayed.
     terminal: Option<OwnedFd>,
     /// How the conversation ended, once it has: the session's answer to the
@@ -308,7 +317,9 @@ impl<'a> Conversation<'a> {
             stream,
             reader: Reader::default(),
             next_id: EXEC_ID + 1,
+            on_a_terminal: terminal,
             awaits_terminal: terminal,
+            interrupted: false,
             terminal: None,
             outcome: None,
         }
@@ -412,7 +423,7 @@ impl<'a> Conversation<'a> {
         ControlFlow::Break(())
     }
 
-    /// Forwards each pending signal of [`FORWARDED`] to the command, and drops
+    /// Passes each pending signal of [`FORWARDED`] on to the command, and drops
     /// the others.
     fn forward_pending(&mut self, signals: &Signals) {
         loop {
@@ -422,7 +433,7 @@ impl<'a> Conversation<'a> {
                         .iter()
                         .any(|forwarded| forwarded.as_raw() == signal)
                     {
-                        self.forward(signal);
+                        self.interrupt(signal);
                     }
                 }
                 Ok(None) => return,
@@ -519,14 +530,23 @@ impl AsFd for Conversation<'_> {
 /// The session, as the relay of a terminal exec's terminal asks after the
 /// command it holds: its messages are read as they come, the exec's answer
 /// ends the relaying, as the client's own failure does, and a signal from
-/// outside is forwarded as it is without a terminal.
+/// outside is passed on.
 impl Remote for Conversation<'_> {
     fn ready(&mut self) -> ControlFlow<()> {
         self.read()
     }
 
+    /// Forwards `signal`, or, for a command on a terminal that one has been
+    /// forwarded to already, kills it: a signal there comes from outside alone,
+    /// and a launch's relay takes a second for a request that went unheeded.
+    /// Without a terminal each is forwarded, a `^C` among them.
     fn interrupt(&mut self, signal: i32) {
-        self.forward(signal);
+        let unheeded = std::mem::replace(&mut self.interrupted, self.on_a_terminal);
+        self.forward(if unheeded {
+            Signal::KILL.as_raw()
+        } else {
+            signal
+        });
     }
 }
 

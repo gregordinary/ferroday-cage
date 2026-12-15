@@ -1614,6 +1614,38 @@ fn a_signal_sent_to_a_client_on_a_terminal_reaches_the_command() {
     assert_eq!(status.code(), Some(0), "{stderr}");
 }
 
+/// A command on a terminal that ignores the signal it is asked to end with is
+/// killed by a second one, as a launch's is. Two that differ, since the kernel
+/// keeps one pending of a kind.
+#[test]
+fn a_second_signal_to_a_client_on_a_terminal_kills_the_command() {
+    let Some(server) = Server::start("fcage-session-client-terminal-kill", &[]) else {
+        return;
+    };
+    let mut session = client_on_a_terminal(
+        &server,
+        &[
+            "/bin/sh",
+            "-c",
+            "trap '' INT TERM HUP QUIT; echo ready-$((20 + 2)); while :; do sleep 1; done",
+        ],
+        24,
+        80,
+    );
+    let before = session.settings();
+    let seen = session.read_until("ready-22", 5);
+    assert!(seen.contains("ready-22"), "{seen}");
+    session.signal(rustix::process::Signal::TERM);
+    session.signal(rustix::process::Signal::HUP);
+    let status = session.finish();
+    assert_eq!(
+        status.code(),
+        Some(128 + rustix::process::Signal::KILL.as_raw()),
+        "{status}"
+    );
+    pty::assert_restored(&before, &session.settings());
+}
+
 /// From a script, where the client's input is no terminal, the command still
 /// runs on a terminal of its own, at the default size, and the client relays
 /// bytes and exits as the command did. The command has ended by the time the
@@ -1769,6 +1801,33 @@ fn a_client_forwards_an_interrupt_and_its_end_ends_the_command() {
         .expect("the group is interrupted");
     let output = common::finish_bounded(child, PATIENCE);
     assert_eq!(output.status.code(), Some(5), "{output:?}");
+
+    // Each interrupt is forwarded, however many came before it: none of them
+    // is the client's to take for a request to end the command.
+    let mut child = common::spawn_grouped(
+        client(
+            &server,
+            &[
+                "/bin/sh",
+                "-c",
+                "n=0; trap 'n=$((n+1)); echo $n; [ $n = 3 ] && exit 6' INT; echo $n; \
+                 while :; do sleep 0.05; done",
+            ],
+        )
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped()),
+    );
+    let pid = rustix::process::Pid::from_raw(child.id() as i32).expect("a pid");
+    let mut said = BufReader::new(child.stdout.take().expect("the output is piped")).lines();
+    for count in 0..3 {
+        let line = said.next().expect("the command counts").expect("text");
+        assert_eq!(line, count.to_string());
+        rustix::process::kill_process(pid, rustix::process::Signal::INT)
+            .expect("the client is interrupted");
+    }
+    let output = common::finish_bounded(child, PATIENCE);
+    assert_eq!(output.status.code(), Some(6), "{output:?}");
 
     // A client that dies takes its command with it: the session ends the
     // exec whose connection closed.

@@ -731,7 +731,7 @@ answer. It differs from the client above in what it takes care of:
 
 - It relays a stream that is a file through a pipe, as a launch does.
 - It forwards `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` to the command, as
-  `signal` requests.
+  `signal` requests, each time one arrives.
 - It passes its streams only to a server that its own user runs, in its own
   user namespace.
 - It writes what a launch writes. With `--events`, that is `hello`, the exec's
@@ -745,6 +745,11 @@ session gives the command where the client goes first. The timeout and the
 client's end reach the processes the command started only where the session
 has a cgroup, as [an `exec`](#exec) says.
 
+The client takes no signal for itself. A command that ignores all four
+signals runs on, and a `^Z` does not stop the client. Ending the client with
+`SIGKILL` closes its connection, which ends the command as [the end of any
+connection](#exec) does.
+
 | Exit status | Meaning |
 | --- | --- |
 | The command's own, or 128 plus a signal's number | The command ran and ended |
@@ -755,7 +760,10 @@ has a cgroup, as [an `exec`](#exec) says.
 
 With `--terminal`, the client asks for [an exec on a
 terminal](#an-exec-on-a-terminal) at the size of its own, and relays its
-terminal to the command's. A shell in the session is then interactive:
+terminal to the command's. A typed `^C` is then a byte of the command's
+terminal, and a signal reaches the client only from outside. The client forwards
+the first, and a second kills the command, as a launch with `--terminal` does. A
+shell in the session is interactive:
 
 ```sh
 fcage --exec "$XDG_RUNTIME_DIR/build.sock" --terminal -- /bin/sh
