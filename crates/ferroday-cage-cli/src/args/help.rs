@@ -11,18 +11,19 @@ use super::flags::{FLAGS, Mode, Section};
 const SYNOPSIS: &str = "\
 Run a command inside an unprivileged Linux sandbox.
 
-Usage: fcage [--rootfs DIR | --empty-rootfs | --overlay-lower DIR | --profile FILE | --restricted-profile FILE | --restrict] [OPTIONS] [--] [COMMAND [ARGS...]]
+Usage: fcage [--rootfs DIR | --empty-rootfs | --host-rootfs | --overlay-lower DIR | --profile FILE | --restricted-profile FILE | --restrict] [OPTIONS] [--] [COMMAND [ARGS...]]
        fcage --remove-rootfs DIR [--identity-map M] [--keep-lock]
        fcage --remove-overlay-upper DIR [--identity-map M]
        fcage --export-rootfs DIR [--export-to FILE] [--identity-map M] [--clamp-mtime EPOCH]
-       fcage --changes UPPER --overlay-lower DIR...
-       fcage --apply-changes UPPER --overlay-lower DIR... --to DIR [--only PATH] [--protect PATH] [--protect-name NAME] [--no-protection] [--since EPOCH]
+       fcage --changes UPPER --overlay-lower DIR... [--json]
+       fcage --apply-changes UPPER --overlay-lower DIR... --to DIR [--only PATH] [--protect PATH] [--protect-name NAME] [--no-protection] [--since EPOCH] [--links-leading-out] [--json]
        fcage --exec SOCKET [--chdir DIR] [--setenv NAME VALUE]... [--path-lookup | --no-path-lookup] [--stdin MODE] [--terminal] [--timeout SECS] [--kill-after SECS] [--events PATH] [--] COMMAND [ARGS...]
        fcage --gentoo-variants ARCH [--gentoo-mirror URL] [--gentoo-mirror-fallback URL] [--gentoo-max-pointer-age DAYS]
        fcage --gentoo-packages ARCH --gentoo-binhost SUBARCH [--gentoo-mirror URL] [--gentoo-mirror-fallback URL]
        fcage --gentoo-installed ROOT
        fcage --gentoo-keyring-horizon
        fcage --debian-keyring-horizon [--debian-keyring FILE]
+       fcage --host-report [--json]
 ";
 
 /// What `--help` prints below them.
@@ -354,6 +355,41 @@ mod tests {
                 "{owner} refuses {long}, which the roster calls its own: {:?}",
                 taken.err(),
             );
+        }
+    }
+
+    #[test]
+    fn the_synopsis_gives_each_mode_every_flag_it_takes() {
+        // A launch's line names what roots it and leaves the rest to OPTIONS.
+        // Every other mode's names all it takes, over both lines where two
+        // flags select it.
+        let usages: Vec<&str> = SYNOPSIS
+            .lines()
+            .filter_map(|line| line.split_once("fcage ").map(|(_, usage)| usage))
+            .filter(|usage| usage.starts_with("--"))
+            .collect();
+        for selecting in FLAGS.iter().filter(|flag| flag.selects) {
+            let mode = selecting.selected().expect("it selects a mode");
+            let of_mode = |usage: &&&str| {
+                let named = usage.split(' ').next();
+                FLAGS
+                    .iter()
+                    .any(|flag| Some(flag.long) == named && flag.selected() == Some(mode))
+            };
+            let named: Vec<&str> = usages
+                .iter()
+                .filter(of_mode)
+                .flat_map(|usage| usage.split(['[', ']', ' ']))
+                .filter(|word| word.starts_with("--") && *word != "--")
+                .collect();
+            for flag in FLAGS.iter().filter(|flag| flag.modes.contains(&mode)) {
+                assert!(
+                    named.contains(&flag.long),
+                    "the synopsis of {} leaves out {}",
+                    selecting.long,
+                    flag.long,
+                );
+            }
         }
     }
 
