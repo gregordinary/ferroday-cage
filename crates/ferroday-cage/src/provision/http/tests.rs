@@ -1346,6 +1346,34 @@ fn a_content_coded_body_is_refused_as_this_mirrors_failure() {
         ErrorChain::new(&err),
     );
 
+    // A coding the resource is stored in, as its name says, labels the file
+    // rather than the transfer, and the body is the file. A second one on top
+    // of it is the server's own.
+    for (path, coding, delivered) in [
+        ("Packages.gz", "x-gzip", true),
+        ("Packages.gz?v=1", "gzip", true),
+        ("Packages.xz", "xz", true),
+        ("Packages.xz", "gzip", false),
+        ("Packages.gz", "x-gzip, gzip", false),
+        ("Packages", "gzip", false),
+    ] {
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: {coding}\r\nContent-Length: 4\r\n\
+             Connection: close\r\n\r\nabcd"
+        );
+        let (url, served) = serving_and_recording(response.into_bytes());
+        let url = format!("{}/{path}", url.trim_end_matches("/x"));
+        let mut sink = Vec::new();
+        let fetched = HttpFetch::new().fetch(&FetchRequest::new(&url), &mut sink);
+        served.join().expect("the server thread ends");
+        assert_eq!(
+            fetched.is_ok(),
+            delivered,
+            "{path} as {coding}: {fetched:?}"
+        );
+        assert_eq!(sink == b"abcd", delivered, "{path} as {coding}");
+    }
+
     // `identity` is the resource's own bytes, however it is spelled.
     let plain = b"HTTP/1.1 200 OK\r\nContent-Encoding: Identity\r\nContent-Length: 4\r\n\
                       Connection: close\r\n\r\nabcd";

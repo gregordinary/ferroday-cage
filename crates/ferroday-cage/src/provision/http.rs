@@ -28,9 +28,7 @@ use std::time::{Duration, Instant};
 use super::fetch::{Fetch, FetchError, FetchJob, FetchRequest};
 use deadline::{DeadlineReader, deadline_elapsed, expired, step_timeout};
 use file::fetch_file;
-#[cfg(any(test, fuzzing))]
-use url::split_query;
-use url::{HttpUrl, after_scheme, parse_http_url, resolve_redirect};
+use url::{HttpUrl, after_scheme, parse_http_url, resolve_redirect, split_query, without_fragment};
 use wire::{Headers, Status, read_body, read_headers, read_status, set_aside};
 
 /// The ceiling on a single response body, whatever the request states.
@@ -466,8 +464,12 @@ fn classify(url: &str, code: u16, headers: &Headers) -> Answer {
         // mirror's answer instead, a transport failure a walk advances
         // past. The coding is the server's string, named with `{:?}` as
         // every server-supplied string in an error is.
+        //
+        // Not where the coding is the one the resource's own name says it is
+        // stored in. A server that labels `Packages.gz` as gzip describes the
+        // file, and asked for no coding it sends the file's bytes as they are.
         200 => match &headers.content_coding {
-            Some(coding) => Answer::Refused {
+            Some(coding) if !is_stored_in(url, coding) => Answer::Refused {
                 failure: Exchange::AfterBody(FetchError::io(
                     "reading the response",
                     url,
@@ -481,7 +483,7 @@ fn classify(url: &str, code: u16, headers: &Headers) -> Answer {
                 )),
                 page: true,
             },
-            None => Answer::Body,
+            _ => Answer::Body,
         },
         301 | 302 | 303 | 307 | 308 => match &headers.location {
             Some(location) => Answer::Redirect(location.clone()),
@@ -519,6 +521,20 @@ fn classify(url: &str, code: u16, headers: &Headers) -> Answer {
             page: true,
         },
     }
+}
+
+/// Whether the resource at `url` is stored in the content coding `coding`, as
+/// its name says by how it ends.
+fn is_stored_in(url: &str, coding: &str) -> bool {
+    let endings: &[&str] = match coding.to_ascii_lowercase().as_str() {
+        "gzip" | "x-gzip" => &[".gz", ".tgz"],
+        "bzip2" | "x-bzip2" => &[".bz2"],
+        "xz" | "x-xz" => &[".xz"],
+        "zstd" => &[".zst"],
+        _ => return false,
+    };
+    let (path, _) = split_query(without_fragment(url));
+    endings.iter().any(|ending| path.ends_with(ending))
 }
 
 impl HttpFetch {

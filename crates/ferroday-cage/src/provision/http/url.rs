@@ -60,7 +60,7 @@ fn reference_scheme(reference: &str) -> Option<&str> {
 /// `url` without its fragment, which names a place in the resource for whoever
 /// reads it and is no part of what a server is asked for (RFC 9110 section
 /// 7.1).
-fn without_fragment(url: &str) -> &str {
+pub(super) fn without_fragment(url: &str) -> &str {
     url.split_once('#').map_or(url, |(url, _)| url)
 }
 

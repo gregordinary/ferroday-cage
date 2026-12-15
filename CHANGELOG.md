@@ -2062,6 +2062,10 @@ consumer upgrading can skip it.
   IPv6 host is not in brackets, as `FetchError::Url`. Each reached the resolver
   as a host name and failed there, which sent the run to its next mirror and
   hid the misspelled one.
+- `HttpFetch` reads a file a server labels with the coding the file is stored
+  in, such as a `Packages.gz` sent with `Content-Encoding: x-gzip`, as Apache
+  sends one where `AddEncoding` names the extension. It took the label for a
+  coding applied to the transfer and refused the mirror.
 
 ### Internal
 

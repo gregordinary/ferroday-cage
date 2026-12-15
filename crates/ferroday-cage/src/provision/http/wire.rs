@@ -31,8 +31,9 @@ pub(super) struct Headers {
     pub(super) content_length: Option<u64>,
     pub(super) chunked: bool,
     pub(super) location: Option<String>,
-    /// The first content coding the response applied other than `identity`,
-    /// as the server spelled it, where it applied one.
+    /// The content codings the response applied other than `identity`, as the
+    /// server spelled them and in its order, joined by a comma where it applied
+    /// more than one.
     pub(super) content_coding: Option<String>,
     /// Whether the peer said it will close the connection after this response.
     ///
@@ -284,13 +285,16 @@ pub(super) fn read_headers<R: BufRead>(reader: &mut R) -> io::Result<Headers> {
         } else if name.eq_ignore_ascii_case("location") {
             headers.location = Some(value.to_string());
         } else if name.eq_ignore_ascii_case("content-encoding") {
-            // A list of codings, which repeated field lines extend. Only the
-            // first one that is not `identity` is kept: one is enough to
-            // say the body is not the resource's own bytes.
-            if headers.content_coding.is_none() {
-                headers.content_coding = tokens(value)
-                    .find(|coding| !coding.eq_ignore_ascii_case("identity"))
-                    .map(str::to_string);
+            // A list of codings, which repeated field lines extend. The head
+            // they arrive in is bounded, and so are they.
+            for coding in tokens(value).filter(|coding| !coding.eq_ignore_ascii_case("identity")) {
+                match &mut headers.content_coding {
+                    Some(codings) => {
+                        codings.push_str(", ");
+                        codings.push_str(coding);
+                    }
+                    None => headers.content_coding = Some(coding.to_string()),
+                }
             }
         } else if name.eq_ignore_ascii_case("connection")
             && tokens(value).any(|token| token.eq_ignore_ascii_case("close"))
