@@ -876,6 +876,41 @@ fn an_entry_carries_its_own_lists_and_none_of_the_target_s() {
     assert_eq!(get(&lower, DEFAULT_ACL), Some(shared(7)));
 }
 
+/// An attribute the target's filesystem holds none of fails the apply naming
+/// the target's entry, which refused it, and not the upper's, which was read.
+/// The rerun's target is a `ramfs`, which holds no attribute.
+#[test]
+fn an_attribute_the_target_cannot_hold_is_the_target_s_failure() {
+    with_mounts(
+        &test_name!(an_attribute_the_target_cannot_hold_is_the_target_s_failure),
+        |dir| {
+            let (overlay, lower, upper) = layers_in(dir);
+            rustix::mount::mount(
+                "ramfs",
+                &lower,
+                "ramfs",
+                rustix::mount::MountFlags::empty(),
+                None,
+            )
+            .unwrap();
+            write(upper.join("noted"), "run\n");
+            if !ferroday_cage_testkit::xattr::set(&upper.join("noted"), "user.note", b"run") {
+                return;
+            }
+            let changes = ChangeSet::read(&overlay).unwrap();
+            match changes.apply(&lower).since(later()).run() {
+                Err(ProvisionError::Io { op, path, source }) => {
+                    assert_eq!(op, "setting the extended attributes of");
+                    assert_eq!(path, lower.join("noted"));
+                    assert_eq!(source.raw_os_error(), Some(Errno::NOTSUP.raw_os_error()));
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(names(&lower).is_empty(), "nothing staged is left");
+        },
+    );
+}
+
 /// A sparse file stays sparse.
 #[test]
 fn a_sparse_file_keeps_its_holes() {

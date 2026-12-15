@@ -1077,7 +1077,11 @@ impl Plan<'_> {
                     if !entry.holds(&after) {
                         return Err(unchanged(&after));
                     }
-                    carry_attributes(Holder::Fd(source.as_fd()), file.as_fd()).map_err(io)?;
+                    let carried = carried_attributes(source.as_fd()).map_err(io)?;
+                    set_attributes(file.as_fd(), &carried).map_err(ProvisionError::at(
+                        "setting the extended attributes of",
+                        self.target_path.join(change.path()),
+                    ))?;
                     fs::fchmod(&file, Mode::from_raw_mode(carried_mode(entry.mode)))
                         .map_err(target_io)?;
                 }
@@ -1396,7 +1400,7 @@ impl Plan<'_> {
             // permissions, whatever the list gave the group.
             let mode = carried_mode(entry.mode);
             fs::fchmod(&dir, Mode::from_raw_mode((had & mode) | OWNER))?;
-            align_attributes(source.as_fd(), dir.as_fd())?;
+            align_attributes(&carried_attributes(source.as_fd())?, dir.as_fd())?;
             fs::fchmod(&dir, Mode::from_raw_mode(mode))?;
             Ok(())
         };
@@ -1517,24 +1521,29 @@ fn carried_mode(mode: u32) -> u32 {
     mode & 0o1777
 }
 
-/// Sets on `to` the attributes `from` carries that an apply carries: those in
+/// The attributes of the upper's entry `from` that an apply carries: those in
 /// the `user.` namespace and the access control lists, without those the host
-/// assigns. Returns those set.
-fn carry_attributes(from: Holder<'_>, to: BorrowedFd<'_>) -> Result<xattr::Named, Errno> {
-    let mut carried = xattr::read_all(from)?;
+/// assigns.
+fn carried_attributes(from: BorrowedFd<'_>) -> Result<xattr::Named, Errno> {
+    let mut carried = xattr::read_all(Holder::Fd(from))?;
     carried.retain(|(name, _)| carries(name));
-    for (name, value) in &carried {
-        let name = CString::new(name.as_slice()).map_err(|_| Errno::INVAL)?;
-        fs::fsetxattr(to, &name, value, fs::XattrFlags::empty())?;
-    }
     Ok(carried)
 }
 
-/// Gives the directory `to` the attributes an apply carries that `from` holds,
-/// and removes those of them `to` holds and `from` does not, as a run that
-/// removed one from its copy of the directory did.
-fn align_attributes(from: BorrowedFd<'_>, to: BorrowedFd<'_>) -> Result<(), Errno> {
-    let carried = carry_attributes(Holder::Fd(from), to)?;
+/// Sets the attributes `carried` on `to`.
+fn set_attributes(to: BorrowedFd<'_>, carried: &xattr::Named) -> Result<(), Errno> {
+    for (name, value) in carried {
+        let name = CString::new(name.as_slice()).map_err(|_| Errno::INVAL)?;
+        fs::fsetxattr(to, &name, value, fs::XattrFlags::empty())?;
+    }
+    Ok(())
+}
+
+/// Gives the directory `to` the attributes `carried`, and removes those an
+/// apply carries that `to` holds and they do not, as a run that removed one
+/// from its copy of the directory did.
+fn align_attributes(carried: &xattr::Named, to: BorrowedFd<'_>) -> Result<(), Errno> {
+    set_attributes(to, carried)?;
     for (name, _) in xattr::read_all(Holder::Fd(to))? {
         if carries(&name) && !carried.iter().any(|(kept, _)| *kept == name) {
             let name = CString::new(name).map_err(|_| Errno::INVAL)?;
