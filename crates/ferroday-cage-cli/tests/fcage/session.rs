@@ -1228,6 +1228,48 @@ fn an_exec_past_its_timeout_reports_that_it_timed_out() {
 }
 
 #[test]
+fn a_process_an_exec_left_behind_does_not_hold_its_answer_by_reporting() {
+    // Each process makes a call the filter refuses over and over, the shell's
+    // own `umask`, so a report is always waiting. The answer comes past the
+    // time the last reports have all the same, with a warning that a process
+    // runs on.
+    if !common::require::seccomp() {
+        return;
+    }
+    let Some(server) = Server::start(
+        "fcage-session-lingering",
+        &["--seccomp-deny", "umask", "--seccomp-reports"],
+    ) else {
+        return;
+    };
+    let mut client = server.connect();
+    let began = Instant::now();
+    let (events, response) = client.call(&json!({"id": 1, "method": "exec", "params": {
+        "command": "/bin/sh",
+        "args": ["-c", "for n in 1 2; do while :; do umask 022; done & done; exit 5"],
+    }}));
+    assert_eq!(response["result"]["code"], 5, "{response}");
+    assert!(
+        began.elapsed() < Duration::from_secs(15),
+        "answered after {:?}",
+        began.elapsed()
+    );
+    assert!(
+        kinds(&events).contains(&"seccomp"),
+        "the process never reported: {:?}",
+        kinds(&events)
+    );
+    assert!(
+        events.iter().any(|event| event["event"] == "warning"
+            && event["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("left behind still runs"))),
+        "{:?}",
+        kinds(&events)
+    );
+}
+
+#[test]
 fn descriptors_inside_a_message_close_the_connection() {
     let Some(server) = Server::start("fcage-session-descriptors", &[]) else {
         return;

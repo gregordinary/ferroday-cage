@@ -458,7 +458,9 @@ impl ExecReports {
 /// [`LAST_REPORTS`] past the exec's end, and then writes the response.
 ///
 /// The reports end once no process the exec's filter governs is left, which a
-/// process it left behind holds off; the response is not held for that.
+/// process it left behind holds off, and may hold off with a report always
+/// waiting. The response is not held for either: once its time has come, what
+/// the queue holds is handed on and no more.
 fn hand_on(
     reports: &Reports<SeccompReport>,
     outbox: &OutboxHandle,
@@ -491,12 +493,11 @@ fn hand_on(
         match reports.recv_timeout(patience) {
             Ok(report) => outbox.offer(exec_event(&events::seccomp(&report), id)),
             Err(RecvTimeoutError::Disconnected) => break,
-            Err(RecvTimeoutError::Timeout) => {
-                if until.is_some_and(|at| Instant::now() >= at) {
-                    lingering = true;
-                    break;
-                }
-            }
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        if until.is_some_and(|at| Instant::now() >= at) {
+            lingering = hand_on_queued(reports, outbox, id);
+            break;
         }
     }
     let dropped = reports.dropped();
@@ -515,6 +516,21 @@ fn hand_on(
     if let Some(line) = owed {
         outbox.deliver(line);
     }
+}
+
+/// Hands on the reports the queue holds, at most as many as it has room for, and
+/// answers whether more may still come.
+fn hand_on_queued(reports: &Reports<SeccompReport>, outbox: &OutboxHandle, id: &Value) -> bool {
+    /// The library's bound on the queue, which [`Reports`] states.
+    const QUEUE: usize = 1024;
+    for _ in 0..QUEUE {
+        match reports.try_recv() {
+            Ok(report) => outbox.offer(exec_event(&events::seccomp(&report), id)),
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => return false,
+        }
+    }
+    true
 }
 
 #[cfg(test)]
