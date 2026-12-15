@@ -2187,6 +2187,9 @@ consumer upgrading can skip it.
   hardening suite and `fcage`'s launch suite, report its absence through the
   testkit's `require`, which `FERRODAY_CAGE_REQUIRE_SECCOMP` governs, where they
   printed a skip of their own.
+- The published library crate leaves out the integration tests, which cannot
+  build from it: they use the workspace's test fixtures crate, which is never
+  published. Its examples stay, and build from it.
 
 ## [0.6.0] - 2026-11-13
 

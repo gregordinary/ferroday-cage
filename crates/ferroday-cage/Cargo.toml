@@ -10,10 +10,13 @@ homepage.workspace = true
 readme = "README.md"
 categories = ["os::linux-apis", "virtualization"]
 keywords = ["sandbox", "rootless", "seccomp", "debootstrap", "alpine"]
-# Test fixtures are host-and-feature-gated build inputs, and the public-API
-# snapshot is a review artifact, not part of the published crate. Keep both out
-# of the packaged tarball.
-exclude = ["tests/fixtures", "public-api.txt"]
+# The suites, and the fixtures they read, run from the repository alone: they
+# are built on `ferroday-cage-testkit`, a path-only dev-dependency that cargo
+# leaves out of a published manifest, so from a published tarball none of them
+# compiles. The public-API snapshot is a review artifact. None of them is part of
+# the published crate. The examples are, since they build from it, and their
+# tests, like the unit tests beside the code, run from the repository.
+exclude = ["tests", "public-api.txt"]
 
 # docs.rs builds with default features only; the public API is spread across
 # the optional features, so document them all. The `docsrs` cfg is set for
