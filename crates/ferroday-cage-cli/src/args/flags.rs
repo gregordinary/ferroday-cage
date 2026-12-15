@@ -20,7 +20,7 @@ use super::values::{
     parse_list_disagreement, parse_mtu, parse_pointer_age, parse_port, parse_priority,
     parse_raw_mount, parse_repository, parse_rlimit, parse_run_as, parse_scopes, parse_seconds,
     parse_since, parse_source_date_epoch, parse_stdin, parse_subnet, parse_upstream,
-    protected_name, relative_value, tree_value,
+    protected_name, relative_value,
 };
 use super::{CapsChoice, Options, extend_comma, into_string, set_profile};
 use crate::forward;
@@ -200,6 +200,9 @@ pub(super) struct Flag {
     pub(super) selects: bool,
     /// What a missing value is reported as: `--flag requires {needs}`.
     pub(super) needs: &'static str,
+    /// Whether an empty value says something to it. One given to any other
+    /// flag is refused; see [`value_for`](super::value_for).
+    pub(super) empty: bool,
     /// What a launch does with it, and what it takes.
     pub(super) take: Take,
 }
@@ -217,6 +220,7 @@ impl Flag {
         modes: &[Mode::Launch],
         selects: false,
         needs: "a value",
+        empty: false,
         take: Take::Refused(Arity::Bare),
     };
 
@@ -1111,8 +1115,9 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::GentooInstalled],
         selects: true,
-        take: Take::One(|options, flag, value| {
-            options.listing.installed = Some(tree_value(flag, value)?);
+        needs: "a directory",
+        take: Take::One(|options, _flag, value| {
+            options.listing.installed = Some(PathBuf::from(value));
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1164,6 +1169,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Remove],
         selects: true,
+        needs: "a directory",
         take: Take::One(|options, flag, value| {
             // The lock is the default; `--keep-lock` decides at the end.
             options
@@ -1200,6 +1206,7 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Remove],
         selects: true,
+        needs: "a directory",
         take: Take::One(|options, flag, value| {
             options.removal.target(flag, Removal::OverlayUpper, value)
         }),
@@ -1220,8 +1227,9 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Export],
         selects: true,
-        take: Take::One(|options, flag, value| {
-            options.export.source = Some(tree_value(flag, value)?);
+        needs: "a directory",
+        take: Take::One(|options, _flag, value| {
+            options.export.source = Some(PathBuf::from(value));
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1272,8 +1280,9 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Changes],
         selects: true,
-        take: Take::One(|options, flag, value| {
-            options.changes.upper = Some(tree_value(flag, value)?);
+        needs: "a directory",
+        take: Take::One(|options, _flag, value| {
+            options.changes.upper = Some(PathBuf::from(value));
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1295,8 +1304,9 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::ApplyChanges],
         selects: true,
-        take: Take::One(|options, flag, value| {
-            options.changes.upper = Some(tree_value(flag, value)?);
+        needs: "a directory",
+        take: Take::One(|options, _flag, value| {
+            options.changes.upper = Some(PathBuf::from(value));
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1307,8 +1317,9 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "DIR",
         help: &["Where --apply-changes writes: usually the lower the run started from"],
         modes: &[Mode::ApplyChanges],
-        take: Take::One(|options, flag, value| {
-            options.changes.to = Some(tree_value(flag, value)?);
+        needs: "a directory",
+        take: Take::One(|options, _flag, value| {
+            options.changes.to = Some(PathBuf::from(value));
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1454,8 +1465,9 @@ pub(super) const FLAGS: &[Flag] = &[
             "later one is laid over it). Alternative to --rootfs",
         ],
         modes: &[Mode::Launch, Mode::Changes, Mode::ApplyChanges],
-        take: Take::One(|options, flag, value| {
-            options.overlay_lowers.push(tree_value(flag, value)?);
+        needs: "a directory",
+        take: Take::One(|options, _flag, value| {
+            options.overlay_lowers.push(PathBuf::from(value));
             Ok(())
         }),
         ..Flag::DEFAULTS
@@ -1770,6 +1782,9 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "NAME VALUE",
         help: &["Set an environment variable for the command"],
         needs: "a name and a value",
+        // A variable may be set to nothing; its name may not be, which the
+        // take refuses.
+        empty: true,
         restriction: true,
         modes: &[Mode::Launch, Mode::Exec],
         take: Take::Two(|options, flag, value, second| {
@@ -1971,13 +1986,8 @@ pub(super) const FLAGS: &[Flag] = &[
         ],
         modes: &[Mode::Exec],
         selects: true,
-        take: Take::One(|options, flag, value| {
-            if value.is_empty() {
-                return Err(format!(
-                    "{flag} requires a socket, and was given an empty value, which is what an \
-                     unset variable expands to"
-                ));
-            }
+        needs: "a socket",
+        take: Take::One(|options, _flag, value| {
             options.exec_socket = Some(PathBuf::from(value));
             Ok(())
         }),
@@ -2451,6 +2461,7 @@ pub(super) const FLAGS: &[Flag] = &[
             "abstract-unix-socket, or empty for none. Default: none,",
             "or both with --restrict. Needs Landlock ABI 6",
         ],
+        empty: true,
         restriction: true,
         take: Take::One(|options, flag, value| {
             options.process.landlock_scope = Some(parse_scopes(&into_string(flag, value)?)?);
@@ -2617,7 +2628,8 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "LIST",
         help: &[
             "Drop every capability except LIST (comma-separated,",
-            "e.g. net-bind-service,sys-chroot)",
+            "e.g. net-bind-service,sys-chroot); --drop-caps drops",
+            "every one",
         ],
         take: Take::One(|options, flag, value| {
             options.caps = Some(CapsChoice::Keep(parse_caps(&into_string(flag, value)?)?));

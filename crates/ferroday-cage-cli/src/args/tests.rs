@@ -403,7 +403,7 @@ fn the_gentoo_binhost_listings_are_modes_of_their_own() {
     let error = parse_error(&["--gentoo-installed", "/roots/x", "--gentoo-mirror", "u"]);
     assert!(error.contains("--gentoo-installed"), "{error}");
     // And each requires its value.
-    assert!(parse_error(&["--gentoo-installed"]).contains("requires a value"));
+    assert!(parse_error(&["--gentoo-installed"]).contains("requires a directory"));
     // The binhost tree has no default, so a listing that names none is the
     // usage error it is rather than a run the layer refuses.
     let error = parse_error(&["--gentoo-packages", "amd64"]);
@@ -1750,11 +1750,11 @@ fn seconds_reject_bad_values() {
 
 #[test]
 fn a_syscall_list_naming_none_is_refused() {
-    // What an unset variable expands to asks for a policy and names
-    // nothing in it, so it is refused rather than read as no flag at all,
-    // which would launch without the filter or under a profile's instead.
+    // A list of nothing but separators asks for a policy and names nothing in
+    // it, so it is refused, as an empty one is, rather than read as no flag at
+    // all, which would launch without the filter or under a profile's instead.
     for flag in ["--seccomp-allow", "--seccomp-deny"] {
-        for value in ["", ",", " , "] {
+        for value in [",", " , "] {
             let error = parse_error(&["--empty-rootfs", flag, value, "/bin/true"]);
             assert!(
                 error.contains("requires at least one syscall name"),
@@ -2731,6 +2731,60 @@ fn an_https_mirror_is_refused_where_it_is_written() {
         ])
         .is_ok()
     );
+}
+
+#[test]
+fn an_empty_value_is_refused_unless_it_says_something() {
+    // A flag an empty value says something to: a variable set to nothing, and
+    // no Landlock scope.
+    let meant = ["--setenv", "--landlock-scope"];
+    for flag in FLAGS.iter().filter(|flag| flag.arity() != Arity::Bare) {
+        assert_eq!(flag.empty, meant.contains(&flag.long), "{}", flag.long);
+        let values: &[&[&str]] = match flag.arity() {
+            Arity::Two => &[&["", "x"], &["x", ""]],
+            _ => &[&[""]],
+        };
+        // A flag of another mode follows the one that selects it.
+        let selecting = FLAGS
+            .iter()
+            .find(|other| !flag.selects && other.selected() == flag.modes.first().copied());
+        let mut mode = Vec::new();
+        if let Some(selecting) = selecting {
+            mode.push(selecting.long);
+            mode.extend((selecting.arity() != Arity::Bare).then_some("x"));
+        }
+        for values in values.iter().filter(|_| !flag.empty) {
+            let args = [&mode[..], &[flag.long], values].concat();
+            assert_eq!(
+                parse_error(&args),
+                format!(
+                    "{} requires {}, and was given an empty value, which is what an unset \
+                     variable expands to",
+                    flag.long, flag.needs,
+                ),
+                "{args:?}",
+            );
+        }
+        if flag.arity() == Arity::One && !flag.empty {
+            let joined = format!("{}=", flag.long);
+            let args = [&mode[..], &[&joined]].concat();
+            assert!(parse_error(&args).contains("an empty value"), "{args:?}");
+        }
+    }
+    let options = run_options(&[
+        "--host-rootfs",
+        "--setenv",
+        "EMPTY",
+        "",
+        "--landlock-scope=",
+        "/bin/true",
+    ]);
+    assert_eq!(options.process.setenv, [("EMPTY".into(), "".into())]);
+    assert_eq!(options.process.landlock_scope, Some(Vec::new()));
+    // A list of separators alone keeps nothing either, and dropping every
+    // capability has a flag of its own.
+    let error = parse_error(&["--host-rootfs", "--keep-caps", ",", "/bin/true"]);
+    assert!(error.contains("--drop-caps"), "{error}");
 }
 
 #[test]

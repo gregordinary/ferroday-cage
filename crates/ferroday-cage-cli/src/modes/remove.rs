@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use ferroday_cage::IdentityMap;
 
-use crate::args::{Invocation, Options, tree_value};
+use crate::args::{Invocation, Options};
 use crate::exit::fail;
 
 /// What a removal deletes, besides the tree it is named.
@@ -102,16 +102,15 @@ pub(crate) fn removal_invocation(options: Options) -> Result<Invocation, String>
 
 /// The tree a removal flag names, refusing a value that names none.
 ///
-/// Beyond [`tree_value`]'s refusal, a path with no final component, such as
-/// `.`, `..` or `/`, names no tree of its own to remove from its parent, and no
-/// lock file beside one. The library's removal refuses both shapes too, as
-/// [`ProvisionError::RemoveDestInvalid`]; checking them here makes them usage
-/// errors, reported before anything runs, as every other malformed flag value
-/// is.
+/// A path with no final component, such as `.`, `..` or `/`, names no tree of
+/// its own to remove from its parent, and no lock file beside one. The
+/// library's removal refuses it too, as [`ProvisionError::RemoveDestInvalid`];
+/// checking it here makes it a usage error, reported before anything runs, as
+/// every other malformed flag value is.
 ///
 /// [`ProvisionError::RemoveDestInvalid`]: ferroday_cage::provision::ProvisionError::RemoveDestInvalid
 fn removal_target(flag: &str, value: OsString) -> Result<PathBuf, String> {
-    let dest = tree_value(flag, value)?;
+    let dest = PathBuf::from(value);
     if dest.file_name().is_none() {
         return Err(format!(
             "{flag}: {} names no directory of its own; name the tree itself, as in \

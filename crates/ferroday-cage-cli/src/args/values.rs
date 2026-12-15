@@ -20,22 +20,6 @@ use super::extend_comma;
 use super::seccomp::parse_u64_literal;
 use crate::launch::DNS_PORT;
 
-/// The tree a flag names, refusing an empty value.
-///
-/// An empty value is almost always a variable that was never set, as in
-/// `--remove-rootfs "$ROOT"`, and names no tree the caller meant. It is a usage
-/// error here, reported before anything runs, for a removal, a listing, and a
-/// launch's overlay lower alike.
-pub(crate) fn tree_value(flag: &str, value: OsString) -> Result<PathBuf, String> {
-    if value.is_empty() {
-        return Err(format!(
-            "{flag} requires a directory, and was given an empty value, which is what an \
-             unset variable expands to"
-        ));
-    }
-    Ok(PathBuf::from(value))
-}
-
 /// A path relative to an apply's target that `flag` takes: one that names
 /// something beneath the top, with no `..`.
 pub(super) fn relative_value(flag: &str, value: OsString) -> Result<PathBuf, String> {
@@ -733,14 +717,22 @@ pub(super) fn parse_port(flag: &str, value: &str) -> Result<u16, String> {
 ///
 /// Each name is parsed by the library's [`Capability`] `FromStr`, which
 /// accepts the kebab or snake form with or without a `cap-`/`cap_` prefix
-/// (`net-bind-service`, `CAP_SYS_ADMIN`).
+/// (`net-bind-service`, `CAP_SYS_ADMIN`). A list that names none is refused,
+/// as an empty `keep-caps` in a profile is: keeping nothing is dropping every
+/// capability, which `--drop-caps` says.
 pub(super) fn parse_caps(value: &str) -> Result<Vec<Capability>, String> {
-    value
+    let caps = value
         .split(',')
         .map(str::trim)
         .filter(|name| !name.is_empty())
         .map(|name| name.parse::<Capability>().map_err(|err| err.to_string()))
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if caps.is_empty() {
+        return Err(
+            "--keep-caps names no capability to keep; --drop-caps drops every one".to_string(),
+        );
+    }
+    Ok(caps)
 }
 
 /// Parses a positive decimal duration in seconds.

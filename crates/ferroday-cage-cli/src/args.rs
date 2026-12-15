@@ -14,7 +14,7 @@ mod values;
 pub(crate) use help::usage;
 pub(crate) use seccomp::{Joining, compose_seccomp};
 pub(crate) use values::{
-    AlpineKeys, AlpineRepositorySpec, DebianRepositorySpec, duration_of_seconds, tree_value,
+    AlpineKeys, AlpineRepositorySpec, DebianRepositorySpec, duration_of_seconds,
 };
 
 use std::ffi::{OsStr, OsString};
@@ -364,14 +364,14 @@ fn apply_flag(
         }
         Take::One(set) => {
             let value = match joined {
-                Some(value) => value,
-                None => value_for(flag.long, flag.needs, Arity::One, args)?,
+                Some(value) => not_empty(flag, value)?,
+                None => value_for(flag, args)?,
             };
             set(options, flag.long, value)
         }
         Take::Two(set) => {
-            let first = value_for(flag.long, flag.needs, Arity::Two, args)?;
-            let second = value_for(flag.long, flag.needs, Arity::Two, args)?;
+            let first = value_for(flag, args)?;
+            let second = value_for(flag, args)?;
             set(options, flag.long, first, second)
         }
         // The walk applies a flag only where its mode takes it, so this is a
@@ -928,20 +928,16 @@ fn help_or_version(args: &[OsString]) -> Option<Invocation> {
 /// dash is still the caller's: `--gentoo-prefer-use -systemd` states a
 /// preference against a flag and means what it looks like. A value that
 /// genuinely is a flag's spelling is written joined, as `--export-to=--odd`.
-/// `arity` decides whether the refusal offers that: a flag taking two values
-/// has no joined form, so its refusal does not suggest one.
-fn value_for(
-    name: &str,
-    needs: &str,
-    arity: Arity,
-    args: &mut dyn Iterator<Item = OsString>,
-) -> Result<OsString, String> {
+/// A flag taking two values has no joined form, so its refusal does not offer
+/// one.
+fn value_for(flag: &Flag, args: &mut dyn Iterator<Item = OsString>) -> Result<OsString, String> {
+    let (name, needs) = (flag.long, flag.needs);
     let value = args
         .next()
         .ok_or_else(|| format!("{name} requires {needs}"))?;
     if named(&value).is_some() {
         let value = value.to_string_lossy();
-        return Err(match arity {
+        return Err(match flag.arity() {
             Arity::Two => format!(
                 "{name} requires {needs}, and {value} names a flag; {name} has no joined \
                  form, so neither of its values can be spelled as a flag"
@@ -951,6 +947,25 @@ fn value_for(
                  {name}=VALUE where it is the value"
             ),
         });
+    }
+    not_empty(flag, value)
+}
+
+/// Refuses an empty value for `flag`, unless an empty one says something to it
+/// ([`Flag::empty`]).
+///
+/// An empty value is almost always a variable that was never set, as in
+/// `--remove-rootfs "$ROOT"`, and names nothing the caller meant. It is a usage
+/// error here, for every flag alike and before anything runs, rather than
+/// whatever each flag would make of it: a tree that cannot be found, a library
+/// refusal partway through a run, or a list that keeps nothing.
+fn not_empty(flag: &Flag, value: OsString) -> Result<OsString, String> {
+    if value.is_empty() && !flag.empty {
+        return Err(format!(
+            "{} requires {}, and was given an empty value, which is what an unset variable \
+             expands to",
+            flag.long, flag.needs,
+        ));
     }
     Ok(value)
 }

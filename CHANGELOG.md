@@ -1276,6 +1276,14 @@ consumer upgrading can skip it.
   mode and the list's narrowing both allow, and `ListWins` gives it the list as
   GNU tar `--acls` does. `fcage --tar-list-disagreement` sets it for
   `--provision-tar` (`ferroday-cage-cli`).
+- **Breaking.** `fcage` refuses an empty value for every flag that takes one,
+  as a usage error, but for the value `--setenv` sets and the empty
+  `--landlock-scope`, which is no scope. An empty value is what an unset
+  variable expands to, and most flags took it: `--keep-caps ""` dropped every
+  capability, and `--export-to ""` and `--debian-cache ""` failed later or
+  named the working directory. A `--keep-caps` list of separators alone is
+  refused as well, since `--drop-caps` is how every capability is dropped
+  (`ferroday-cage-cli`).
 
 ### Fixed
 
