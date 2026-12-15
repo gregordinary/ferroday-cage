@@ -1084,8 +1084,9 @@ struct Started<T> {
 /// The sequence every launch entry point runs once its plan composes with how
 /// it is launched: the sandbox's cgroup, created where the plan asks for one;
 /// `spawn`, handed the cgroup's `cgroup.procs` and the list the mechanism
-/// reports the targets it creates in; the removal of those targets where the
-/// launch failed; and otherwise their guard, which frees them once the process
+/// reports the targets it creates in; where the launch failed, the end of what
+/// is left in the cgroup and the removal of those targets; and otherwise their
+/// guard, which frees them once the process
 /// `supervisor` names has exited.
 fn start<T>(
     plan: &LaunchPlan,
@@ -1102,6 +1103,7 @@ fn start<T>(
         .transpose()?;
     let mut created = Vec::new();
     let spawned = spawn(cgroup.as_ref().map(Cgroup::procs), &mut created);
+    let spawned = spawned.inspect_err(|_| Cgroup::abandon(cgroup.as_ref()));
     let (launched, primary) = guarded(plan, &created, spawned)?;
     let placeholders = PlaceholderGuard::new(plan, &created, Some(supervisor(&launched)));
     Ok(Started {

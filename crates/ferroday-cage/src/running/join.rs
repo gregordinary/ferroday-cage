@@ -290,8 +290,9 @@ impl<'obs> Running<'obs> {
             // A joining launch mounts nothing, so it creates no target.
             &mut Vec::new(),
         );
-        let (launched, primary) =
-            spawned.map_err(|err| sandbox_ended(err, joinable.holder.as_fd()))?;
+        let (launched, primary) = spawned
+            .inspect_err(|_| Cgroup::abandon(cgroup.as_ref()))
+            .map_err(|err| sandbox_ended(err, joinable.holder.as_fd()))?;
         let running = Running::from_launched(
             launched,
             observer,

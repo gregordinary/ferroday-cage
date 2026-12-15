@@ -24,6 +24,64 @@ pub fn caller_ids() -> (u32, u32) {
     )
 }
 
+/// A delegate that writes the single-identity map from outside, as a range
+/// map's delegate writes any map, and then takes every descriptor number free
+/// in the caller, keeping them in `taken`.
+#[derive(Debug)]
+pub struct TakesEveryNumber {
+    /// The descriptors taken, for the test to let go of.
+    pub taken: std::sync::Arc<std::sync::Mutex<Vec<std::os::fd::OwnedFd>>>,
+}
+
+impl ferroday_cage::IdMapper for TakesEveryNumber {
+    fn resolve(
+        &self,
+        request: &ferroday_cage::IdentityMap,
+    ) -> Result<ferroday_cage::ResolvedMap, ferroday_cage::IdMapError> {
+        match request {
+            ferroday_cage::IdentityMap::Ranges { uid, gid, .. } => {
+                Ok(ferroday_cage::ResolvedMap::new(uid.clone(), gid.clone()))
+            }
+            _ => Err(ferroday_cage::IdMapError::unsatisfiable(
+                "only an explicit map",
+            )),
+        }
+    }
+
+    fn apply(
+        &self,
+        pid: u32,
+        _map: &ferroday_cage::ResolvedMap,
+    ) -> Result<(), ferroday_cage::IdMapError> {
+        let write = |which: &'static str, line: String| {
+            std::fs::write(format!("/proc/{pid}/{which}"), line)
+                .map_err(|err| ferroday_cage::IdMapError::map_write(which, err))
+        };
+        write("setgroups", "deny".to_string())?;
+        write(
+            "gid_map",
+            format!("0 {} 1", rustix::process::getgid().as_raw()),
+        )?;
+        write(
+            "uid_map",
+            format!("0 {} 1", rustix::process::getuid().as_raw()),
+        )?;
+        let mut taken = self.taken.lock().expect("the taken numbers");
+        loop {
+            match rustix::io::fcntl_dupfd_cloexec(rustix::stdio::stderr(), 0) {
+                Ok(fd) => taken.push(fd),
+                Err(rustix::io::Errno::MFILE) => return Ok(()),
+                Err(errno) => {
+                    return Err(ferroday_cage::IdMapError::map_write(
+                        "a descriptor",
+                        errno.into(),
+                    ));
+                }
+            }
+        }
+    }
+}
+
 /// Defines `Scripted` and `Asked` over the library at `$library`: the
 /// identity-map delegate a test scripts, and the record of what it was asked.
 ///

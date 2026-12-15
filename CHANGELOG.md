@@ -2129,6 +2129,9 @@ consumer upgrading can skip it.
 - `tools/seccomp-profile.py` reads a rule in moby's older form, which names one
   syscall under `name`, and refuses a profile with a rule that names none. It
   left a refusal in that form out of the profile it wrote.
+- A launch that fails with `Error::SupervisorUnreceived` leaves no cgroup
+  beneath the cgroup parent. The sandbox was ended, and the cgroup stayed where
+  its last process had yet to exit.
 
 ### Internal
 

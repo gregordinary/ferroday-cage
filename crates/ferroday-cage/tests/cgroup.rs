@@ -1910,5 +1910,40 @@ fn probe_cgroup_steps() {
     );
     sandbox.kill().expect("the sandbox is killed");
     let _ = sandbox.wait();
+    drop(sandbox);
+
+    // A sandbox already running in its cgroup when the launch fails: its
+    // supervisor's pidfd finds no number free here. The supervisor is asked to
+    // end, and its exit cannot be awaited.
+    let (uid, gid) = common::delegate::caller_ids();
+    let map = |outside| {
+        vec![ferroday_cage::IdRange {
+            inside: 0,
+            outside,
+            count: 1,
+        }]
+    };
+    let taken = std::sync::Arc::default();
+    let cage = quiet(
+        sh_in(&parent, "sleep 60")
+            .identity_map(ferroday_cage::IdentityMap::ranges(map(uid), map(gid)))
+            .id_mapper(common::delegate::TakesEveryNumber {
+                taken: std::sync::Arc::clone(&taken),
+            }),
+    );
+    let outcome = with_descriptors(64, || {
+        let outcome = cage.spawn();
+        taken.lock().expect("the taken numbers").clear();
+        outcome
+    });
+    assert!(
+        matches!(outcome, Err(Error::SupervisorUnreceived)),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        sandbox_cgroups(&parent),
+        Vec::<String>::new(),
+        "the launch left its cgroup",
+    );
     println!("probe done");
 }

@@ -1072,6 +1072,18 @@ impl Cgroup {
         }
     }
 
+    /// Ends whatever a launch that failed left in its cgroup, so that the drop
+    /// waits for it to be gone and removes the cgroup.
+    ///
+    /// A failed launch has ended its processes, but not every one need have
+    /// exited yet: where the supervisor's pidfd never arrived, the init is
+    /// asked to end and its exit cannot be awaited.
+    pub(crate) fn abandon(cgroup: Option<&Cgroup>) {
+        if let Some(cgroup) = cgroup {
+            let _ = cgroup.kill();
+        }
+    }
+
     /// Removes the cgroup if nothing is left in it. One that still holds a
     /// process stays, for the drop to remove.
     pub(crate) fn remove_if_empty(&self) {
