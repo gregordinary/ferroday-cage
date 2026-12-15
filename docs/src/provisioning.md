@@ -49,6 +49,9 @@ holds a complete root filesystem, never a partial one:
 The return value says which happened: `Provisioned::Created` or
 `Provisioned::Existing`.
 
+The staging directory is made at mode `0755` whatever the caller's umask. A root
+filesystem has that mode unless its provisioner sets another.
+
 The lock file persists after the call, so a later publication of the same
 destination serializes on the same inode. `provision::remove` deletes it along
 with the root filesystem, so create and destroy round-trip cleanly. Removal is

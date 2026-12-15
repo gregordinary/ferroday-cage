@@ -3,6 +3,7 @@
 //! and a rename gives it the destination's name once it is whole.
 
 use std::ffi::CString;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::{fmt, fs, io};
@@ -131,6 +132,9 @@ impl<'obs> Provision<'obs> {
 /// beside `dest`: its staging directory, the package cache the run made beside
 /// that, and a tree a removal set aside and did not finish deleting.
 ///
+/// The staging directory is created at mode `0755`, whatever the caller's
+/// umask, and the rootfs keeps that mode unless the provisioner sets another.
+///
 /// The lock, staging directory, and rename all operate on paths beside
 /// `dest`, so `dest` must live under a directory the caller controls — not a
 /// world-writable one such as a shared `/tmp`, where another user could
@@ -161,7 +165,9 @@ impl<'obs> Provision<'obs> {
 /// rootfs directory, any error of the provisioner itself, and
 /// [`ProvisionError::Io`] for failures of the publication machinery. When
 /// the provisioner fails, or the tree it built cannot be synced or published,
-/// the staging directory is removed and `dest` is left as it was.
+/// the staging directory is removed and `dest` is left as it was. One failure
+/// comes after the rename: where the directory above `dest` cannot be synced,
+/// the whole rootfs is at `dest`, and a crash may still undo the rename.
 ///
 /// The two cleanups — the failed run's staging tree, and a previous run's stale
 /// one — escalate as [`remove`] does, since nothing here names a map: with
@@ -218,7 +224,7 @@ fn ensure_inner(
         Some(observer) => lock_exclusive_unless(&lock_path, || observer.cancelled()),
         None => lock_exclusive(&lock_path).map(Some),
     };
-    let _lock = locked
+    let lock = locked
         .map_err(ProvisionError::at("locking", &lock_path))?
         .ok_or(ProvisionError::Cancelled)?;
 
@@ -240,7 +246,7 @@ fn ensure_inner(
     for left in publication_leftovers(dest).iter().chain([&removing]) {
         clear_leftover(left)?;
     }
-    fs::create_dir(&staging).map_err(ProvisionError::at("creating", &staging))?;
+    create_staging(&staging).map_err(ProvisionError::at("creating", &staging))?;
 
     // The observer is wrapped in a cell local to this frame, so its lifetime
     // and the staging path's unify — which `RefCell`'s invariance needs.
@@ -254,17 +260,40 @@ fn ensure_inner(
     // A tree that failed to provision, or that could not be published, is
     // removed rather than left beside the destination. It may be a whole root
     // owned by subordinate ids, which the caller could not remove by hand.
-    if let Err(err) = outcome.and_then(|()| publish(&staging, dest)) {
+    if let Err(err) = outcome.and_then(|()| publish(&staging, dest, &lock)) {
         let _ = remove_tree(&staging, &crate::IdentityMap::Subordinate, None);
         return Err(err);
     }
-
-    let parent_dir = fs::File::open(parent).map_err(ProvisionError::at("opening", parent))?;
-    parent_dir
-        .sync_all()
-        .map_err(ProvisionError::at("syncing", parent))?;
+    sync_rename(parent, &lock).map_err(ProvisionError::at("syncing", parent))?;
 
     Ok(Provisioned::Created)
+}
+
+/// The mode a staging directory is created at, and so the rootfs's own where
+/// its provisioner sets none.
+const STAGING_MODE: u32 = 0o755;
+
+/// Creates the staging directory at [`STAGING_MODE`], stated rather than left
+/// to the umask: a sandbox's other ids search the root through this directory,
+/// and no id but its owner writes it.
+fn create_staging(staging: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fs::create_dir(staging)?;
+    fs::set_permissions(staging, fs::Permissions::from_mode(STAGING_MODE))
+}
+
+/// Makes the rename that published a rootfs in `parent` durable.
+///
+/// A parent its owner may write and search but not list, at mode `0300`, opens
+/// for no sync of its own. The filesystem it is on is synced instead, through
+/// `lock`, a file in it.
+fn sync_rename(parent: &Path, lock: &OwnedFd) -> io::Result<()> {
+    match fs::File::open(parent) {
+        Ok(parent) => parent.sync_all(),
+        Err(err) if err.kind() == io::ErrorKind::PermissionDenied => Ok(rustix::fs::syncfs(lock)?),
+        Err(err) => Err(err),
+    }
 }
 
 /// Removes what a run that is no longer live left at `path` beside a
@@ -287,17 +316,17 @@ fn clear_leftover(path: &Path) -> Result<(), ProvisionError> {
 /// replaces nothing.
 ///
 /// The staging tree's filesystem is synced first, so the rename cannot become
-/// durable ahead of the data it publishes.
+/// durable ahead of the data it publishes. It is synced through `lock`, a file
+/// beside the tree, because the tree's own top may deny its owner the read an
+/// open for a sync takes: it has the mode the rootfs is to have.
 ///
 /// [`ensure`] found nothing at `dest` under the lock, but the lock binds only
 /// callers that take it. A plain `rename(2)` would replace an empty directory
 /// another process made there since, so the rename is
 /// [`containment::rename_noreplace`], and whatever is at `dest` by then is left
 /// as it is.
-fn publish(staging: &Path, dest: &Path) -> Result<(), ProvisionError> {
-    let staging_dir = fs::File::open(staging).map_err(ProvisionError::at("opening", staging))?;
-    rustix::fs::syncfs(&staging_dir).map_err(ProvisionError::at("syncing", staging))?;
-    drop(staging_dir);
+fn publish(staging: &Path, dest: &Path, lock: &OwnedFd) -> Result<(), ProvisionError> {
+    rustix::fs::syncfs(lock).map_err(ProvisionError::at("syncing", staging))?;
 
     let staging_c = CString::new(staging.as_os_str().as_bytes())
         .map_err(ProvisionError::at("publishing", dest))?;
@@ -578,6 +607,82 @@ mod tests {
         crate::provision::remove(&dest).expect("the rootfs is removed");
         assert!(!dest.exists());
         assert!(!dir.join(".rootfs.removing").exists());
+    }
+
+    #[test]
+    fn the_published_root_is_0755_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // The umask is the process's, so each runs in a child of its own.
+        const UMASK: &str = "FERRODAY_CAGE_TEST_UMASK";
+        if let Some(umask) = std::env::var_os(UMASK) {
+            let umask = u32::from_str_radix(umask.to_str().unwrap(), 8).unwrap();
+            let dir = Scratch::for_test("provision", "umask");
+            rustix::process::umask(rustix::fs::Mode::from_raw_mode(umask));
+            let dest = dir.join("rootfs");
+            assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
+            let mode = fs::metadata(&dest).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(mode, STAGING_MODE, "under umask {umask:o}");
+            return;
+        }
+        for umask in ["077", "002"] {
+            let child = ferroday_cage_testkit::process::run_bounded(
+                ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                    the_published_root_is_0755_whatever_the_umask
+                ))
+                .env(UMASK, umask),
+                std::time::Duration::from_secs(60),
+            );
+            assert!(
+                child.status.success(),
+                "{}\n{}{}",
+                child.status,
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr),
+            );
+        }
+    }
+
+    /// A provisioner that leaves the root at a mode of its own.
+    struct RootMode(u32);
+
+    impl Provisioner for RootMode {
+        fn provision(&mut self, request: &ProvisionRequest<'_>) -> Result<(), ProvisionError> {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            fs::set_permissions(request.staging(), fs::Permissions::from_mode(self.0)).unwrap();
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn neither_the_root_nor_its_directory_has_to_be_readable() {
+        // An archive may give its root any mode, and the directory a rootfs is
+        // published in may be one its owner writes and searches but does not
+        // list. Neither is opened for the sync.
+        use std::os::unix::fs::PermissionsExt as _;
+
+        if !ferroday_cage_testkit::require::not_root("root is refused no open") {
+            return;
+        }
+        let dir = Scratch::for_test("provision", "unreadable");
+        for (name, mode) in [("sealed", 0o000), ("unlisted", 0o311)] {
+            let dest = dir.join(name);
+            assert_eq!(
+                ensure(&dest, &mut RootMode(mode)).unwrap(),
+                Provisioned::Created,
+                "{name}"
+            );
+            let held = fs::metadata(&dest).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(held, mode, "{name}");
+        }
+
+        let drop_box = dir.join("drop-box");
+        fs::create_dir(&drop_box).unwrap();
+        fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o300)).unwrap();
+        let published = ensure(drop_box.join("rootfs"), &mut Touch);
+        fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(published.unwrap(), Provisioned::Created);
     }
 
     /// An observer that stops the run the given time it is asked, so a wait is

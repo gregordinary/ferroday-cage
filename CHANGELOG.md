@@ -2037,6 +2037,12 @@ consumer upgrading can skip it.
   when its observer cancels, as `ProvisionError::Cancelled`. It waited for the
   other run to finish first, so a `^C` did nothing to an `fcage --provision-*`
   that was waiting its turn.
+- A published root filesystem's top directory is at mode `0755` where its
+  provisioner sets none, whatever the caller's umask. A tarball with no `./`
+  entry published its root at `0700` under a umask of `077`.
+- An archive whose `./` entry denies its owner read can be published, and so can
+  one into a directory its owner can write but not list. The sync before and
+  after the rename opened both.
 
 ### Internal
 
