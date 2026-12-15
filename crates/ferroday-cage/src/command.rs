@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
+use std::fmt;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
@@ -87,8 +88,8 @@ pub(crate) struct LoweredCommand {
     pub(crate) exec_label: String,
     /// The arguments, excluding `argv[0]`.
     pub(crate) args: Vec<CString>,
-    /// The environment, as sorted `NAME=value` strings.
-    pub(crate) env: Vec<CString>,
+    /// The environment.
+    pub(crate) env: ComposedEnv,
 }
 
 impl CommandRequest<'_> {
@@ -151,13 +152,81 @@ impl CommandRequest<'_> {
     }
 }
 
+/// The variables a builder was given, each a name and a value, in order.
+///
+/// Its `Debug` names each variable and leaves its value out, so a builder can
+/// be rendered into a log: a token or a password reaches a command through its
+/// environment as readily as anything does, and [`std::process::Command`]
+/// renders none of it either. The profile a builder serializes to carries the
+/// values, since it is the configuration.
+#[derive(Clone, Default)]
+pub(crate) struct Variables(Vec<(OsString, OsString)>);
+
+impl Variables {
+    /// Whether none was given, so a profile leaves the table out.
+    #[cfg(feature = "serde")]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Adds a variable after those already here.
+    pub(crate) fn push(&mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) {
+        let (name, value) = (name.as_ref(), value.as_ref());
+        self.0.push((name.to_os_string(), value.to_os_string()));
+    }
+
+    /// Adds each of `vars`, as [`push`](Self::push) adds one.
+    pub(crate) fn extend<K, V>(&mut self, vars: impl IntoIterator<Item = (K, V)>)
+    where
+        K: AsRef<OsStr>,
+        V: AsRef<OsStr>,
+    {
+        for (name, value) in vars {
+            self.push(name, value);
+        }
+    }
+}
+
+impl std::ops::Deref for Variables {
+    type Target = [(OsString, OsString)];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl fmt::Debug for Variables {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(name, _)| name))
+            .finish()
+    }
+}
+
+/// A command's whole environment as `execve` takes it: `NAME=value` strings,
+/// sorted. Its `Debug` leaves the values out, as [`Variables`]' does.
+#[derive(Clone, Default)]
+pub(crate) struct ComposedEnv(Vec<CString>);
+
+impl std::ops::Deref for ComposedEnv {
+    type Target = [CString];
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl fmt::Debug for ComposedEnv {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let names = env_pairs(&self.0).into_iter().map(|(name, _)| name);
+        f.debug_list().entries(names).finish()
+    }
+}
+
 /// Composes a command's environment: the given deterministic base plus the
 /// caller's variables, later entries overriding earlier ones, frozen as
 /// sorted `NAME=value` strings.
-fn compose_env(
-    base: &[(&str, &str)],
-    vars: &[(OsString, OsString)],
-) -> Result<Vec<CString>, Error> {
+fn compose_env(base: &[(&str, &str)], vars: &[(OsString, OsString)]) -> Result<ComposedEnv, Error> {
     let mut env: BTreeMap<OsString, OsString> = base
         .iter()
         .map(|(name, value)| (OsString::from(name), OsString::from(value)))
@@ -179,7 +248,8 @@ fn compose_env(
             entry.extend_from_slice(value.as_bytes());
             CString::new(entry).map_err(|err| embedded_nul(err.into_vec()).into())
         })
-        .collect()
+        .collect::<Result<_, _>>()
+        .map(ComposedEnv)
 }
 
 /// The variables of a composed environment, each `NAME=value` entry split at

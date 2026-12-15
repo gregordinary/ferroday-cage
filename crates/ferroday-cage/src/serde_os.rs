@@ -108,10 +108,9 @@ pub(crate) mod string_map {
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
-    ) -> Result<Vec<(OsString, OsString)>, D::Error> {
-        Ok(BTreeMap::<String, String>::deserialize(deserializer)?
-            .into_iter()
-            .map(|(name, value)| (OsString::from(name), OsString::from(value)))
-            .collect())
+    ) -> Result<crate::command::Variables, D::Error> {
+        let mut vars = crate::command::Variables::default();
+        vars.extend(BTreeMap::<String, String>::deserialize(deserializer)?);
+        Ok(vars)
     }
 }

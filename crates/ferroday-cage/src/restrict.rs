@@ -198,7 +198,7 @@ use std::sync::Arc;
 use rustix::thread::UnshareFlags;
 
 use crate::cgroup::{CgroupLimit, CgroupReach, CgroupSettings};
-use crate::command::{self, CommandRequest};
+use crate::command::{self, CommandRequest, Variables};
 use crate::error::{ConfigError, Error};
 use crate::hardening::{FsAccess, LandlockScope, NetAccess, Request, SeccompPolicy};
 use crate::limits::{Limit, Resource};
@@ -377,7 +377,7 @@ impl Restriction {
 pub struct RestrictionBuilder {
     command: Option<std::path::PathBuf>,
     args: Vec<OsString>,
-    env: Vec<(OsString, OsString)>,
+    env: Variables,
     /// Whether the deterministic base environment is composed under the
     /// caller's variables. Defaults to `true`, which is why this type carries
     /// a hand-written `Default` rather than deriving one.
@@ -402,7 +402,7 @@ impl Default for RestrictionBuilder {
         RestrictionBuilder {
             command: None,
             args: Vec::new(),
-            env: Vec::new(),
+            env: Variables::default(),
             base_env: true,
             workdir: None,
             stdin: Stdio::default(),
@@ -582,8 +582,7 @@ impl RestrictionBuilder {
     /// base (`PATH` alone) plus the variables set here, which override the
     /// base on collision. Nothing is inherited from the host.
     pub fn env(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
-        self.env
-            .push((name.as_ref().to_os_string(), value.as_ref().to_os_string()));
+        self.env.push(name, value);
         self
     }
 
@@ -596,10 +595,7 @@ impl RestrictionBuilder {
         K: AsRef<OsStr>,
         V: AsRef<OsStr>,
     {
-        self.env.extend(
-            vars.into_iter()
-                .map(|(k, v)| (k.as_ref().to_os_string(), v.as_ref().to_os_string())),
-        );
+        self.env.extend(vars);
         self
     }
 

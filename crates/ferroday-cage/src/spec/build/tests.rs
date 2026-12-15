@@ -216,13 +216,13 @@ fn path_lookup_without_a_base_uses_the_callers_own_path() {
         .build()
         .unwrap();
     assert_eq!(cage.plan.program_search, [c"/sbin/sh".to_owned()]);
-    assert_eq!(cage.plan.env, [c"PATH=/sbin".to_owned()]);
+    assert_eq!(*cage.plan.env, [c"PATH=/sbin".to_owned()]);
 }
 
 #[test]
 fn an_exact_environment_composes_no_base_underneath() {
     let cage = sh_in("/tmp").base_env(false).env("A", "b").build().unwrap();
-    assert_eq!(cage.plan.env, [c"A=b".to_owned()]);
+    assert_eq!(*cage.plan.env, [c"A=b".to_owned()]);
 }
 
 #[test]

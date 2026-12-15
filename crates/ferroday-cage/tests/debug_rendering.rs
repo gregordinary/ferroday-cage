@@ -1,8 +1,9 @@
-//! What the provisioning types show when they are formatted.
+//! What the library's types show when they are formatted.
 //!
 //! Each of these holds something that must not be printed — a caller's trait
-//! object, which has nothing useful to show, or a repository's trust anchor,
-//! which is bulky and says nothing a reader can act on. A rendering is the
+//! object, which has nothing useful to show, a repository's trust anchor,
+//! which is bulky and says nothing a reader can act on, or the value of an
+//! environment variable, which can be a credential. A rendering is the
 //! easiest place for either to escape into a log, so what each one puts there
 //! is asserted from outside the crate, as a consumer sees it.
 //!
@@ -426,4 +427,31 @@ fn a_gentoo_bootstrap_renders_no_keyring_bytes() {
         "a bootstrap rendered {} characters: {rendering}",
         rendering.len()
     );
+}
+
+/// A command's environment is named in a rendering and its values left out,
+/// whichever way of running a command holds it.
+#[test]
+fn an_environment_is_rendered_by_name_alone() {
+    const SECRET: &str = "hunter2-hunter2";
+    let builder = ferroday_cage::Cage::builder()
+        .empty_rootfs()
+        .command("/bin/true")
+        .env("API_TOKEN", SECRET)
+        .envs([("SECOND", SECRET)]);
+    let exec = ferroday_cage::Exec::new("/bin/true").env("API_TOKEN", SECRET);
+    let mut rendered = vec![format!("{builder:?}"), format!("{exec:?}")];
+    let cage = builder.build().expect("a valid sandbox configuration");
+    rendered.push(format!("{cage:?}"));
+    #[cfg(feature = "hardening")]
+    {
+        let restriction = ferroday_cage::Restriction::builder()
+            .command("/bin/true")
+            .env("API_TOKEN", SECRET);
+        rendered.push(format!("{restriction:?}"));
+    }
+    for rendered in rendered {
+        assert!(rendered.contains("API_TOKEN"), "{rendered}");
+        assert!(!rendered.contains(SECRET), "{rendered}");
+    }
 }

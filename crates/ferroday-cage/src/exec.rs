@@ -10,7 +10,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
-use crate::command::{self, CommandRequest};
+use crate::command::{self, CommandRequest, Variables};
 use crate::error::Error;
 use crate::mechanism::{LaunchPlan, ManagedPlaceholders, StdioPlan};
 use crate::spec::Stdio;
@@ -77,7 +77,7 @@ pub struct Exec {
     /// The arguments, excluding `argv[0]`.
     args: Vec<OsString>,
     /// The variables composed over the launch's environment, in order.
-    env: Vec<(OsString, OsString)>,
+    env: Variables,
     /// The working directory, where the exec names one of its own.
     workdir: Option<PathBuf>,
     /// The standard input's disposition.
@@ -101,7 +101,7 @@ impl Exec {
             command: command.as_ref().to_path_buf(),
             path_lookup: false,
             args: Vec::new(),
-            env: Vec::new(),
+            env: Variables::default(),
             workdir: None,
             stdin: Stdio::default(),
             stdout: Stdio::default(),
@@ -146,8 +146,7 @@ impl Exec {
     /// composed over it in order, a later value replacing an earlier one, as
     /// [`CageBuilder::env`](crate::CageBuilder::env) composes over the base.
     pub fn env(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
-        self.env
-            .push((name.as_ref().to_os_string(), value.as_ref().to_os_string()));
+        self.env.push(name, value);
         self
     }
 
@@ -158,10 +157,7 @@ impl Exec {
         K: AsRef<OsStr>,
         V: AsRef<OsStr>,
     {
-        self.env
-            .extend(vars.into_iter().map(|(name, value)| {
-                (name.as_ref().to_os_string(), value.as_ref().to_os_string())
-            }));
+        self.env.extend(vars);
         self
     }
 

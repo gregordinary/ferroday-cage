@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use rustix::thread::UnshareFlags;
 
+use crate::command::ComposedEnv;
 use crate::idmap::{IdMapper, ResolvedMap};
 
 /// What the launch stages build around the command.
@@ -467,7 +468,7 @@ pub(crate) struct LaunchPlan {
     /// only starts.
     pub(crate) runs_command: bool,
     /// The command's complete environment, as frozen `NAME=value` entries.
-    pub(crate) env: Vec<CString>,
+    pub(crate) env: ComposedEnv,
     /// The root the sandbox stage pivots into, validated at build time.
     pub(crate) root: RootPlan,
     /// The namespaces the launch stage unshares into.

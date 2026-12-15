@@ -1327,6 +1327,10 @@ consumer upgrading can skip it.
   at one, and `None` for an overlay root, and their messages name it. Each spoke
   of "the overlay root", whichever overlay it was about. The first two were unit
   variants, so a pattern that names one takes `{ .. }`.
+- `Debug` on a `CageBuilder`, a `Cage`, an `Exec`, a `RestrictionBuilder` and a
+  `Restriction` names each environment variable and leaves its value out, so a
+  token handed to a command does not reach a log with the rendering. The profile
+  a builder serializes to and `ResolvedInputs` carry the values as before.
 
 ### Fixed
 

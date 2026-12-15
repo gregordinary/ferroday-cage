@@ -256,13 +256,15 @@ arrangement `std::process::Command` uses for `get_program` and `get_args`.
 
 For a whole-configuration view rather than a field at a time, the builder
 serializes as well as deserializes, so it round-trips back to the format it
-came from:
+came from. The rendering is the configuration, with the value of every
+environment variable in it, a credential's included. `Debug` names each variable
+and leaves its value out.
 
 ```rust,no_run
 # fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let builder = ferroday_cage::Cage::builder();
 // Render the requested configuration — profile plus the consumer's own
-// calls — for a log or a confirmation prompt.
+// calls — for a confirmation prompt.
 println!("{}", toml::to_string(&builder)?);
 # Ok(())
 # }

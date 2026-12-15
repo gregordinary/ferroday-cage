@@ -384,8 +384,7 @@ impl CageBuilder {
     /// identity gets no `HOME` from the library, and a caller that knows where
     /// that identity's home is sets it here.
     pub fn env(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
-        self.env
-            .push((name.as_ref().to_os_string(), value.as_ref().to_os_string()));
+        self.env.push(name, value);
         self
     }
 
@@ -398,10 +397,7 @@ impl CageBuilder {
         K: AsRef<OsStr>,
         V: AsRef<OsStr>,
     {
-        self.env.extend(
-            vars.into_iter()
-                .map(|(k, v)| (k.as_ref().to_os_string(), v.as_ref().to_os_string())),
-        );
+        self.env.extend(vars);
         self
     }
 

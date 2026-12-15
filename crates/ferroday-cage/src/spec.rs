@@ -34,6 +34,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::cgroup::CgroupSettings;
+use crate::command::Variables;
 use crate::error::{ConfigError, Error};
 use crate::idmap::{IdMapper, Identity, IdentityMap, PresentedIdentity};
 use crate::limits::{Limit, Resource};
@@ -461,9 +462,11 @@ the consumer extends with its own trusted calls.
 /// exists because the setters own the bare names, the same arrangement
 /// [`std::process::Command`] uses.
 ///
-/// The whole builder is also `Debug`, and with `serde` it serializes back to
-/// the profile format, so `toml::to_string(&builder)` renders a configuration
-/// for review. Some things do not survive that. An
+/// The whole builder is also `Debug`, which names each environment variable and
+/// leaves its value out, as a [`Cage`]'s does. With `serde` it serializes back
+/// to the profile format, so `toml::to_string(&builder)` renders a configuration
+/// for review, the environment's values in it. Some things do not survive that.
+/// An
 /// [`id_mapper`](Self::id_mapper) delegate is code rather than configuration,
 /// and is simply absent from the output. A builder holding anything a profile
 /// cannot spell fails to serialize at all: a
@@ -608,10 +611,10 @@ pub struct CageBuilder {
         feature = "serde",
         serde(
             with = "crate::serde_os::string_map",
-            skip_serializing_if = "Vec::is_empty"
+            skip_serializing_if = "Variables::is_empty"
         )
     )]
-    env: Vec<(OsString, OsString)>,
+    env: Variables,
     // Binds and raw mounts share one sequence so the order the caller declared
     // them in is the order they are applied in. Two kind-segregated lists could
     // not express a raw tmpfs populated by binds, because every bind would
@@ -702,7 +705,7 @@ impl Default for CageBuilder {
             id_mapper: None,
             rlimits: BTreeMap::new(),
             cgroup: CgroupSettings::default(),
-            env: Vec::new(),
+            env: Variables::default(),
             mounts: Vec::new(),
             #[cfg(feature = "hardening")]
             hardening: crate::hardening::Request::default(),
