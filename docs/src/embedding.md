@@ -324,9 +324,7 @@ because that stack is what the root was made of. Recording only the mounts would
 leave two builds — one on a rootfs, one on an overlay over the same base —
 looking identical.
 
-`identity`, `run-as`, `present-as`, `no-new-privileges`, `network`,
-`network-filter`, `pid-namespace`, `hostname`, `streams`, `rlimits`, `cgroup`,
-and `hardening` are the posture the launch puts the command under, and each
+The rest of the keys are the posture the launch puts the command under. Each
 changes what a build produces:
 
 - **`identity`** — the identity map: which ids exist inside the sandbox. A
@@ -351,8 +349,8 @@ changes what a build produces:
 - **`network-filter`** — the syscalls [the network
   filter](how-the-sandbox-is-built.md#the-network-filter) refuses under an
   isolated or a denied network, or a Landlock network grant, each by name, with
-  the values its first and third arguments hold where they decide it, and the
-  errno it answers. A configure test that probes vsock, io_uring or Multipath
+  the values its first, second and third arguments hold where they decide it, and
+  the errno it answers. A configure test that probes vsock, io_uring or Multipath
   TCP reads the refusal as an absent feature. The key is absent under the host
   network without a network grant, which installs no filter.
 - **`process-filter`** — the syscalls [the process

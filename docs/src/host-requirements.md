@@ -194,14 +194,17 @@ The rootfs must sit under a directory the calling user controls — not a
 world-writable one such as a shared `/tmp`, and not one whose path passes
 through a directory another local user can write to.
 
-Inside the sandbox, containment is kernel-enforced: mount targets and
-extraction both resolve with `RESOLVE_IN_ROOT`, so nothing the sandbox or an
-archive contains can reach past the root. What those guarantees rest on is
-the host path naming that root. The launch resolves it twice — once to mount it,
-and again inside the new mount namespace to anchor the mount targets and the
-pivot — because a descriptor opened before `unshare` cannot anchor a mount in
-the namespace that follows. A local user able to replace a component of that
-path between the two resolutions could point the second one elsewhere.
+Inside the sandbox, containment is kernel-enforced. Mount targets and extraction
+both resolve inside the root, so nothing the sandbox or an archive contains can
+reach past it. What those guarantees rest on is the host path naming that root.
+
+`build` resolves the path and checks what it finds. The launch opens the resolved
+path once, inside the new mount namespace, because a descriptor opened before
+`unshare` cannot anchor a mount there. The mount, the mount targets and the pivot
+all use that one descriptor. The launch refuses a symbolic link at any component.
+A local user able to write a directory on the path can still put another
+directory in place of one. A sandbox built before that launches on a tree that
+user chose.
 
 The same requirement applies to
 [`provision::ensure`](https://docs.rs/ferroday-cage/latest/ferroday_cage/provision/fn.ensure.html),
