@@ -3,9 +3,10 @@
 //! The server binds the socket with mode 0600 at the path `--serve` names,
 //! refusing a directory another user owns or its group or others can write,
 //! and a path that exists, and removes it once done, where the entry is still
-//! the one its bind made. The bind, the removal and a client's connect all go
-//! through the directory's descriptor, so each acts on the directory whose
-//! ownership was checked.
+//! the one its bind made. A run that provisions checks the path before it
+//! starts and binds once the root filesystem is there. The bind, the removal
+//! and a client's connect all go through the directory's descriptor, so each
+//! acts on the directory whose ownership was checked.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
@@ -15,7 +16,7 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{Access, AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 
@@ -25,33 +26,30 @@ use crate::events::Fault;
 /// them.
 const BACKLOG: i32 = 64;
 
-/// The socket a session serves on, bound at the path `--serve` names, in a
-/// directory that only the caller's user can write.
-///
-/// Dropping it removes the socket from the directory, where the entry is still
-/// the one this bind made.
-pub struct Socket {
+/// Where a session's socket goes, checked: a directory that only the caller's
+/// user can write, held open, and a name in it that nothing holds.
+pub struct Place {
     /// The path, as `--serve` named it.
     path: PathBuf,
-    /// The directory holding it, opened once: the bind and the removal go
-    /// through it, so both act on the directory whose ownership was checked.
+    /// The directory, opened once, so what is checked of it and what is done
+    /// in it are the same directory's.
     directory: OwnedFd,
     /// The socket's name in the directory.
     name: OsString,
-    /// The bound socket, until [`listen`](Self::listen) makes it the
-    /// session's listener.
-    socket: Option<OwnedFd>,
-    /// The device and inode of the entry the bind made.
-    made: (u64, u64),
+    /// The address a bind in the directory takes.
+    address: SocketAddrUnix,
 }
 
-impl Socket {
-    /// Binds a socket at `path`, mode 0600, refusing a directory another user
-    /// owns or its group or others can write, and a path that exists.
+impl Place {
+    /// Checks `path` for a session's socket, creating nothing: refuses a
+    /// directory another user owns, or its group or others can write, or
+    /// `fcage` cannot, and a path that exists.
     ///
-    /// Called while `fcage` holds one thread, since the mode comes from a
-    /// process-wide umask set around the bind.
-    pub fn bind(path: &Path) -> Result<Socket, Fault> {
+    /// A run that provisions checks first and [binds](Self::bind) once the
+    /// root filesystem is there, after a check of its own. A path the session
+    /// cannot use then costs no bootstrap, and a run that ends while it
+    /// provisions, however it ends, has placed no socket to leave behind.
+    pub fn check(path: &Path) -> Result<Place, Fault> {
         let refused = |message: String| Fault::plain("fcage", message);
         let (parent, name) = place(path).ok_or_else(|| {
             refused(format!(
@@ -89,7 +87,57 @@ impl Socket {
                 held.st_mode & 0o7777,
             )));
         }
+        let address = address_in(&directory, &name).ok_or_else(|| {
+            refused(format!(
+                "--serve {}: the socket's name is too long for a unix socket's address",
+                path.display()
+            ))
+        })?;
+        match rustix::fs::statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(_) => return Err(exists(path)),
+            Err(Errno::NOENT) => {}
+            Err(errno) => {
+                return Err(Fault::doing(
+                    "fcage",
+                    format_args!("reading the status of {}", path.display()),
+                    &io::Error::from(errno),
+                ));
+            }
+        }
+        // What a bind asks of the directory, which a read-only mount and a mode
+        // that denies its owner write both refuse.
+        rustix::fs::accessat(
+            &directory,
+            ".",
+            Access::WRITE_OK | Access::EXEC_OK,
+            AtFlags::empty(),
+        )
+        .map_err(|errno| {
+            Fault::doing(
+                "fcage",
+                format_args!("binding {}", path.display()),
+                &io::Error::from(errno),
+            )
+        })?;
+        Ok(Place {
+            path: path.to_path_buf(),
+            directory,
+            name,
+            address,
+        })
+    }
 
+    /// Binds the socket, mode 0600.
+    ///
+    /// Called while `fcage` holds one thread, since the mode comes from a
+    /// process-wide umask set around the bind.
+    pub fn bind(self) -> Result<Socket, Fault> {
+        let Place {
+            path,
+            directory,
+            name,
+            address,
+        } = self;
         let socket = rustix::net::socket_with(
             AddressFamily::UNIX,
             SocketType::STREAM,
@@ -103,25 +151,16 @@ impl Socket {
                 &io::Error::from(errno),
             )
         })?;
-        // Bound through the directory's descriptor, so the bind lands in the
-        // directory checked above whatever its path names by now.
-        let address = address_in(&directory, &name).ok_or_else(|| {
-            refused(format!(
-                "--serve {}: the socket's name is too long for a unix socket's address",
-                path.display()
-            ))
-        })?;
         // The bind creates the entry with the umask's permissions, so the
         // umask is narrowed to the owner around it, and the socket is 0600
         // from the moment it exists.
         let previous = rustix::process::umask(Mode::from_raw_mode(0o177));
+        // Bound through the directory's descriptor, so the bind lands in the
+        // directory checked above whatever its path names by now.
         let bound = rustix::net::bind(&socket, &address);
         rustix::process::umask(previous);
         bound.map_err(|errno| match errno {
-            Errno::ADDRINUSE => refused(format!(
-                "--serve {}: the path exists; remove it, or name another",
-                path.display()
-            )),
+            Errno::ADDRINUSE => exists(&path),
             errno => Fault::doing(
                 "fcage",
                 format_args!("binding {}", path.display()),
@@ -137,14 +176,47 @@ impl Socket {
                 )
             })?;
         Ok(Socket {
-            path: path.to_path_buf(),
+            path,
             directory,
             name,
             socket: Some(socket),
             made: (entry.st_dev, entry.st_ino),
         })
     }
+}
 
+/// The refusal of a `--serve` path that something holds already.
+fn exists(path: &Path) -> Fault {
+    Fault::plain(
+        "fcage",
+        format!(
+            "--serve {}: the path exists; remove it, or name another",
+            path.display()
+        ),
+    )
+}
+
+/// The socket a session serves on, bound at the path `--serve` names, in a
+/// directory that only the caller's user can write.
+///
+/// Dropping it removes the socket from the directory, where the entry is still
+/// the one this bind made.
+pub struct Socket {
+    /// The path, as `--serve` named it.
+    path: PathBuf,
+    /// The directory holding it, opened once: the bind and the removal go
+    /// through it, so both act on the directory whose ownership was checked.
+    directory: OwnedFd,
+    /// The socket's name in the directory.
+    name: OsString,
+    /// The bound socket, until [`listen`](Self::listen) makes it the
+    /// session's listener.
+    socket: Option<OwnedFd>,
+    /// The device and inode of the entry the bind made.
+    made: (u64, u64),
+}
+
+impl Socket {
     /// The path, as `--serve` named it.
     pub fn path(&self) -> &Path {
         &self.path

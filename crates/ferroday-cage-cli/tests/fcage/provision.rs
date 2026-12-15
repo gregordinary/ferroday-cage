@@ -1,4 +1,4 @@
-//! Integration tests for an interrupted provisioning run.
+//! Integration tests for a provisioning run a signal ends.
 //!
 //! A run provisions from a tarball the test writes into a named pipe, so the
 //! test decides where the run stands when its `SIGINT` arrives: past the
@@ -9,9 +9,10 @@
 //! Nothing here builds a sandbox, so nothing skips. Every run is bounded, so a
 //! run that never finishes fails its test rather than hanging the suite.
 
+use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -42,7 +43,11 @@ impl Run {
     /// one is given, and writes the archive's first entry once the run has
     /// opened the pipe.
     fn start(name: &str, shell: Option<&str>) -> Run {
-        let dir = common::scratch_dir(name);
+        Run::start_in(common::scratch_dir(name), shell, &[])
+    }
+
+    /// [`start`](Self::start), in the directory `dir`, with `args` besides.
+    fn start_in(dir: PathBuf, shell: Option<&str>, args: &[&OsStr]) -> Run {
         let pipe = dir.join("root.tar");
         rustix::fs::mknodat(
             rustix::fs::CWD,
@@ -71,6 +76,7 @@ impl Run {
             .arg(&root)
             .arg("--provision-tar")
             .arg(&pipe)
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -100,9 +106,14 @@ impl Run {
 
     /// Sends the run `SIGINT`.
     fn interrupt(&self) {
+        self.signal(Signal::INT);
+    }
+
+    /// Sends the run `signal`.
+    fn signal(&self, signal: Signal) {
         let pid = i32::try_from(self.fcage.id()).expect("a pid fits an i32");
         let pid = Pid::from_raw(pid).expect("a pid is positive");
-        rustix::process::kill_process(pid, Signal::INT).expect("the run is signalled");
+        rustix::process::kill_process(pid, signal).expect("the run is signalled");
     }
 
     /// Waits until the run has taken the interrupt, which its hold's thread,
@@ -238,6 +249,36 @@ fn a_run_that_ignores_interrupts_is_not_stopped_by_one() {
     assert!(output.status.success(), "{}: {stderr}", output.status);
     assert!(root.join("etc/motd").is_file(), "the run did not publish");
     assert!(!staging.exists());
+}
+
+#[test]
+fn a_signal_that_ends_a_session_while_it_provisions_leaves_no_socket() {
+    for signal in [Signal::INT, Signal::TERM, Signal::HUP] {
+        let name = format!("fcage-provision-session-{}", signal.as_raw());
+        let dir = common::scratch_dir(&name);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .expect("the scratch directory is the owner's alone");
+        let socket = dir.join("s.sock");
+        let mut run = Run::start_in(dir, None, &[OsStr::new("--serve"), socket.as_os_str()]);
+        run.await_first_entry();
+        run.signal(signal);
+        if signal == Signal::INT {
+            // Taken by the run, which stops at its next clean point.
+            run.await_interrupt_taken();
+            run.write_rest();
+        }
+        let (output, _, _) = run.finish();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.signal(),
+            Some(signal.as_raw()),
+            "{signal:?}: {stderr}"
+        );
+        assert!(
+            !socket.exists(),
+            "{signal:?}: the session left a socket it never served on"
+        );
+    }
 }
 
 /// Whether `child` has exited, read from its `/proc` record without reaping

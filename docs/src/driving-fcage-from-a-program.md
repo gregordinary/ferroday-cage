@@ -389,9 +389,11 @@ The caller names the socket's path, and `fcage` holds the path to four rules:
 - The socket's mode is 0600 from the moment it exists.
 - `fcage` removes the socket once the session is done.
 
-`fcage` binds the socket before it provisions or starts anything, so a path it
-refuses costs nothing. The refusal is a failure with exit code 125. The socket
-listens only once the sandbox is up, which `serving` reports.
+`fcage` checks the path before it provisions or starts anything, so a path it
+refuses costs nothing. The refusal is a failure with exit code 125. It creates
+the socket once the root filesystem is there. A run that a signal ends while it
+provisions therefore leaves no socket behind. The socket listens only once the
+sandbox is up, which `serving` reports.
 
 `fcage` binds through a descriptor of the directory. A path longer than the
 108 bytes a unix socket's address holds therefore works. A client reaches such

@@ -11,7 +11,7 @@ mod start;
 pub(crate) use pending::DNS_PORT;
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -115,11 +115,13 @@ pub(crate) fn run(options: Options) -> ExitCode {
     if print_resolved {
         return launch.print_resolved(json);
     }
-    // A session's socket is placed before anything is provisioned or started,
-    // so a path it refuses costs nothing, and the input that ends it is
-    // opened first, so a path that cannot be read leaves no socket behind.
+    // A session's input is opened, and its socket's path checked, before
+    // anything is provisioned or started, so one the session cannot use costs
+    // nothing. The socket itself is bound once the root filesystem is there:
+    // a signal ends a provisioning run as it ends any process, and what had
+    // been bound by then would be left behind.
     let session = match serve {
-        Some(path) => match Serving::place(&path, until_closed.as_deref()) {
+        Some(path) => match Serving::check(path, until_closed.as_deref()) {
             Ok(serving) => Some(serving),
             Err(code) => return code,
         },
@@ -163,19 +165,20 @@ pub(crate) fn open_event_stream(path: Option<&Path>) -> Result<(), ExitCode> {
     })
 }
 
-/// What `--serve` places before the sandbox starts: the socket, and the input
-/// whose end ends the session, where `--serve-until-closed` names one.
+/// What `--serve` settles before the root filesystem is provisioned: the
+/// socket's path, and the input whose end ends the session, where
+/// `--serve-until-closed` names one.
 struct Serving {
-    socket: session::Socket,
+    path: PathBuf,
     until_closed: Option<std::fs::File>,
 }
 
 impl Serving {
-    /// Opens `until_closed` and binds the socket at `path`, refusing what
-    /// either refuses with [`FAILED`].
+    /// Opens `until_closed` and checks that the session's socket can go at
+    /// `path`, refusing what either refuses with [`FAILED`].
     ///
     /// [`FAILED`]: crate::exit::FAILED
-    fn place(path: &Path, until_closed: Option<&Path>) -> Result<Serving, ExitCode> {
+    fn check(path: PathBuf, until_closed: Option<&Path>) -> Result<Serving, ExitCode> {
         let until_closed = until_closed
             .map(|input| {
                 session::open_until_closed(input).map_err(|error| {
@@ -187,11 +190,8 @@ impl Serving {
                 })
             })
             .transpose()?;
-        let socket = session::Socket::bind(path).map_err(|fault| fail(Diagnostic(fault)))?;
-        Ok(Serving {
-            socket,
-            until_closed,
-        })
+        session::Place::check(&path).map_err(|fault| fail(Diagnostic(fault)))?;
+        Ok(Serving { path, until_closed })
     }
 }
 
@@ -488,9 +488,9 @@ impl Launch<CageBuilder> {
         self.run_unheld()
     }
 
-    /// Starts the sandbox with no command, attaches what a launch attaches,
-    /// and serves further commands in it on the socket `serving` placed until
-    /// the session ends: `--serve`.
+    /// Binds the session's socket, starts the sandbox with no command, attaches
+    /// what a launch attaches, and serves further commands in it on the socket
+    /// until the session ends: `--serve`.
     ///
     /// Says `serving` once the socket listens, which is the session's
     /// readiness, and `ended` last, once the sandbox has ended and the socket
@@ -503,16 +503,18 @@ impl Launch<CageBuilder> {
             kill_after,
             ..
         } = self;
-        let Serving {
-            mut socket,
-            until_closed,
-        } = serving;
+        let Serving { path, until_closed } = serving;
         // Blocked before any thread of the run's exists, so each inherits the
-        // mask and a signal that ends the session reaches the session's poll
-        // rather than ending `fcage` with the socket left behind.
+        // mask, and before the socket is bound, so a signal that ends the
+        // session reaches the session's poll rather than ending `fcage` with
+        // the socket left behind.
         let signals = match Signals::install() {
             Ok(signals) => signals,
             Err(error) => return fail(error),
+        };
+        let mut socket = match session::Place::check(&path).and_then(session::Place::bind) {
+            Ok(socket) => socket,
+            Err(fault) => return fail(Diagnostic(fault)),
         };
         let path_lookup = builder.get_path_lookup();
         let pending = match start(builder, Cage::start_pending) {
