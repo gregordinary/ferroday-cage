@@ -685,31 +685,52 @@ fn validate_hostname(name: &OsStr) -> Result<CString, Error> {
     CString::new(name.as_bytes()).map_err(|_| invalid())
 }
 
+/// A host path whose tree a sandbox shows its command.
+#[derive(Debug, PartialEq, Eq)]
+struct HostView {
+    /// The path as the sandbox names it.
+    named: PathBuf,
+    /// The path with no link on it, or `None` where it cannot be resolved now.
+    resolved: Option<PathBuf>,
+}
+
 /// The host paths whose trees a sandbox of `root` and `ops` shows its command:
 /// the host's own root, a rootfs bound onto itself, and the source of every
-/// bind, a raw mount's that binds among them. Every bind brings the mounts
-/// beneath its source, and a raw one may. An overlay's layers bring none,
-/// since the kernel reads a layer as a directory and not as the mounts beneath
-/// it.
-fn host_views(root: &RootPlan, ops: &[MountOp]) -> Vec<PathBuf> {
-    use crate::mechanism::MountAction;
+/// bind, a raw mount's that binds or moves a tree among them. Every bind brings
+/// the mounts beneath its source, and a raw one may. An overlay's layers bring
+/// none, since the kernel reads a layer as a directory and not as the mounts
+/// beneath it.
+///
+/// A raw mount's source goes to the kernel as it was given, which follows it
+/// through links and `..`, so it is resolved here for what it names. The others
+/// were resolved when the build took them.
+fn host_views(root: &RootPlan, ops: &[MountOp]) -> Vec<HostView> {
+    use crate::mechanism::{Arrival, MountAction};
 
     let path = |bytes: &std::ffi::CStr| PathBuf::from(OsStr::from_bytes(bytes.to_bytes()));
+    let settled = |path: PathBuf| HostView {
+        named: path.clone(),
+        resolved: Some(path),
+    };
     let root = match root {
         RootPlan::HostReadOnly => Some(PathBuf::from("/")),
         RootPlan::Bind(rootfs) => Some(path(rootfs)),
         RootPlan::Host | RootPlan::Overlay { .. } | RootPlan::Empty => None,
     };
     let binds = ops.iter().filter_map(|op| match &op.action {
-        MountAction::Bind { source, .. } => Some(path(source)),
+        MountAction::Bind { source, .. } => Some(settled(path(source))),
         MountAction::Raw { source, flags, .. }
-            if flags.contains(rustix::mount::MountFlags::BIND) =>
+            if Arrival::of_raw(*flags) == Some(Arrival::Tree) =>
         {
-            Some(path(source))
+            let named = path(source);
+            Some(HostView {
+                resolved: std::fs::canonicalize(&named).ok(),
+                named,
+            })
         }
         _ => None,
     });
-    root.into_iter().chain(binds).collect()
+    root.map(settled).into_iter().chain(binds).collect()
 }
 
 /// Refuses a sandbox with a cgroup whose command could leave the cgroup
@@ -721,9 +742,10 @@ fn host_views(root: &RootPlan, ops: &[MountOp]) -> Vec<PathBuf> {
 /// the one that matters.
 ///
 /// A table that cannot be read leaves every view in doubt, and the first one
-/// is named.
+/// is named. A view that cannot be resolved is one that may reach the first
+/// mount by the launch.
 fn ensure_cgroup_kept(
-    views: &[PathBuf],
+    views: &[HostView],
     clone3_refused: bool,
     mountinfo: Option<&[u8]>,
 ) -> Result<(), ConfigError> {
@@ -733,7 +755,7 @@ fn ensure_cgroup_kept(
     let Some(mountinfo) = mountinfo else {
         return match views.first() {
             Some(view) => Err(ConfigError::CgroupHierarchyInView {
-                view: view.clone(),
+                view: view.named.clone(),
                 mount: None,
             }),
             None => Ok(()),
@@ -745,9 +767,13 @@ fn ensure_cgroup_kept(
     }
     let points: Vec<PathBuf> = mounts.into_iter().map(|mount| mount.mount_point).collect();
     for view in views {
-        if let Some(mount) = crate::cgroup::hierarchy_reached(view, &points) {
+        let reached = match &view.resolved {
+            Some(resolved) => crate::cgroup::hierarchy_reached(resolved, &points),
+            None => points.first(),
+        };
+        if let Some(mount) = reached {
             return Err(ConfigError::CgroupHierarchyInView {
-                view: view.clone(),
+                view: view.named.clone(),
                 mount: Some(mount.clone()),
             });
         }

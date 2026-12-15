@@ -3844,8 +3844,12 @@ fn cgroup_table(options: &str) -> Vec<u8> {
 fn a_view_of_an_undelegated_cgroup_hierarchy_is_refused_unless_clone3_is() {
     let undelegated = cgroup_table("rw,memory_recursiveprot");
     let delegated = cgroup_table("rw,nsdelegate,memory_recursiveprot");
+    let view_of = |path: &str| HostView {
+        named: PathBuf::from(path),
+        resolved: Some(PathBuf::from(path)),
+    };
     let kept = |view: &str, clone3_refused: bool, table: &[u8]| {
-        ensure_cgroup_kept(&[PathBuf::from(view)], clone3_refused, Some(table))
+        ensure_cgroup_kept(&[view_of(view)], clone3_refused, Some(table))
     };
     let mount_of = |result: Result<(), ConfigError>| match result {
         Err(ConfigError::CgroupHierarchyInView { mount, .. }) => mount,
@@ -3877,13 +3881,51 @@ fn a_view_of_an_undelegated_cgroup_hierarchy_is_refused_unless_clone3_is() {
     }
     // A table that cannot be read leaves the first view in doubt, and no view
     // leaves nothing to doubt.
-    let unread = ensure_cgroup_kept(&[PathBuf::from("/srv/root")], false, None);
+    let unread = ensure_cgroup_kept(&[view_of("/srv/root")], false, None);
     assert!(
         matches!(&unread, Err(ConfigError::CgroupHierarchyInView { view, mount: None })
             if view == Path::new("/srv/root")),
         "{unread:?}"
     );
     assert!(ensure_cgroup_kept(&[], false, None).is_ok());
+    // A path that cannot be resolved could name anything by the launch.
+    let unresolved = || HostView {
+        named: PathBuf::from("/srv/gone"),
+        resolved: None,
+    };
+    let refused = ensure_cgroup_kept(&[unresolved()], false, Some(&undelegated));
+    assert_eq!(mount_of(refused), Some(PathBuf::from("/sys/fs/cgroup")));
+    assert!(ensure_cgroup_kept(&[unresolved()], false, Some(&delegated)).is_ok());
+}
+
+#[test]
+fn a_raw_bind_s_source_is_judged_by_what_it_names() {
+    // The kernel follows a raw mount's source as it was given, through a link,
+    // a `..` or a `/proc` entry, so the view is of where that leads.
+    let dir = Scratch::new("raw-source-view");
+    let real = std::fs::canonicalize(&*dir).unwrap();
+    std::fs::create_dir(real.join("tree")).unwrap();
+    std::os::unix::fs::symlink("tree", real.join("link")).unwrap();
+    let through_proc = Path::new("/proc/self/root").join(real.strip_prefix("/").unwrap());
+    for (source, leads) in [
+        (real.join("link"), Some(real.join("tree"))),
+        (real.join("tree/../tree"), Some(real.join("tree"))),
+        (through_proc.join("tree"), Some(real.join("tree"))),
+        (real.join("gone"), None),
+    ] {
+        for flags in [0x1000, 0x2000] {
+            let raw = RawMount::new("/srv/x").source(&source).flags(flags);
+            let cage = Cage::builder()
+                .empty_rootfs()
+                .command("/bin/sh")
+                .raw_mount(raw)
+                .build()
+                .expect("a raw mount builds whatever its source");
+            let view = host_views(&cage.plan.root, &cage.plan.ops).pop().unwrap();
+            assert_eq!(view.named, source);
+            assert_eq!(view.resolved, leads, "{source:?}");
+        }
+    }
 }
 
 #[test]
@@ -3891,6 +3933,9 @@ fn a_sandbox_s_views_of_the_host_are_its_root_and_what_it_binds() {
     let views = |builder: CageBuilder| {
         let cage = builder.build().expect("a valid sandbox configuration");
         host_views(&cage.plan.root, &cage.plan.ops)
+            .into_iter()
+            .map(|view| view.resolved.expect("every source is there"))
+            .collect::<Vec<PathBuf>>()
     };
     let etc = std::fs::canonicalize("/etc").expect("the host has /etc");
     let plain = views(

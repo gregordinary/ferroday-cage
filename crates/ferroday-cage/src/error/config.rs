@@ -806,7 +806,9 @@ rendered as text.
     #[non_exhaustive]
     CgroupHierarchyInView {
         /// The host path the sandbox shows: the source of a bind, the rootfs,
-        /// or `/` for the host's own root.
+        /// or `/` for the host's own root. A raw mount's source is named as it
+        /// was given and judged by where it leads, and one that leads nowhere
+        /// when the sandbox is built is taken to reach the hierarchy.
         view: PathBuf,
         /// The mount of the hierarchy it reaches, or `None` where this
         /// process's mount table cannot be read, so that neither where the
