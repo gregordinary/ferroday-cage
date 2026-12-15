@@ -32,7 +32,10 @@ impl ChangeSet {
     /// holes, names that share an inode stay one file, and every entry keeps
     /// its mode, its access control lists and its times, whatever a default
     /// list above `to` would give it. The overlay's other bookkeeping is left
-    /// behind, for the kernel to write afresh. A named pipe and a socket are made
+    /// behind, for the kernel to write afresh, and so is a file capability,
+    /// which a run can set in its own namespace and the caller, outside it,
+    /// cannot: a program that relies on one is given it again in the copy. A
+    /// named pipe and a socket are made
     /// again; a device other than a whiteout cannot be, and is refused.
     ///
     /// `to` must not exist, its parent must, and it must lie outside the upper,

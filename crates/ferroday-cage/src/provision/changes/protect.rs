@@ -141,8 +141,14 @@ impl Protected {
     /// - the shell's startup files at the top, for a tree that is a home
     ///   directory: `.profile`, bash's `.bashrc`, `.bash_profile`,
     ///   `.bash_login` and `.bash_logout`, zsh's `.zshenv`, `.zprofile`,
-    ///   `.zshrc`, `.zlogin` and `.zlogout`, and fish's `.config/fish`; and
-    ///   git's user configuration there, `.gitconfig` and `.config/git`, which
+    ///   `.zshrc`, `.zlogin` and `.zlogout`, and fish's `.config/fish`;
+    /// - what a login or a session acts on at the top of such a tree: `.ssh`,
+    ///   whose `authorized_keys` admits a login and whose `config` names
+    ///   commands `ssh` runs; the user's systemd units, in
+    ///   `.config/systemd/user` and `.local/share/systemd/user`; the desktop's
+    ///   `.config/autostart`; and the environment every session is given,
+    ///   `.config/environment.d` and `.pam_environment`;
+    /// - git's user configuration there, `.gitconfig` and `.config/git`, which
     ///   every git command reads.
     pub fn defaults() -> Vec<Protected> {
         let names = [
@@ -178,6 +184,12 @@ impl Protected {
             ".zlogin",
             ".zlogout",
             ".config/fish",
+            ".ssh",
+            ".config/systemd/user",
+            ".local/share/systemd/user",
+            ".config/autostart",
+            ".config/environment.d",
+            ".pam_environment",
             ".gitconfig",
             ".config/git",
         ]

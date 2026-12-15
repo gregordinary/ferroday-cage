@@ -715,28 +715,29 @@ consumer upgrading can skip it.
   shared inodes, modes and times, and returns the `Overlay` of the same
   lowers over the copy.
 - A change set can be written into a tree: `ChangeSet::apply` returns an
-  `Apply`, which takes a `filter`, the paths it refuses to change
-  (`Protected`, a path from the target's top or a name at any depth, with
+  `Apply`, which takes a `filter`, the paths it refuses to change (`Protected`,
+  a path from the target's top or a name at any depth, with
   `Protected::defaults` covering `.git`, `.envrc`, husky's, lefthook's and
-  mise's hooks and configuration, editor and CI configuration and shell
-  startup files, each name compared without regard to ASCII case, as a
-  case-insensitive directory looks it up), and a reference time (`since`,
-  the upper's birth time by default). `check` lists the `ApplyRefusal`s
-  without writing; `run` refuses the whole apply with
-  `ProvisionError::ApplyRefused` where a chosen change touches a protected
-  path, or the target changed its path after the reference time, or lacks
-  its directory, or reaches it through a symbolic link, or where it writes a
-  symbolic link leading out of the target, absolute or climbing above its top
-  (`ApplyRefusalReason::LinkLeadsOut`), which `links_leading_out` allows. It
-  removes a directory whole, one that holds directories denying their owner
-  write included, and refuses one the caller could remove only in part
-  (`ApplyRefusalReason::Denied`). It stages every file
+  mise's hooks and configuration, editor and CI configuration, shell startup
+  files, `.ssh`, and a user's systemd units, autostart entries and session
+  environment, each name compared without regard to ASCII case, as a
+  case-insensitive directory looks it up), and a reference time (`since`, the
+  upper's birth time by default). `check` lists the `ApplyRefusal`s without
+  writing; `run` refuses the whole apply with `ProvisionError::ApplyRefused`
+  where a chosen change touches a protected path, or the target changed its path
+  after the reference time, or lacks its directory, or reaches it through a
+  symbolic link, or where it writes a symbolic link leading out of the target,
+  absolute or climbing above its top (`ApplyRefusalReason::LinkLeadsOut`), which
+  `links_leading_out` allows. It removes a directory whole, one that holds
+  directories denying their owner write included, and refuses one the caller
+  could remove only in part (`ApplyRefusalReason::Denied`). It stages every file
   and link before giving any its name, carries content with its holes, links,
   permission bits without the set-id bits and what the caller's umask withholds,
-  and `user.` attributes and access control lists, and reports what it wrote and the named pipes, sockets and
-  devices it skipped in an `ApplyReport`. An upper changed since it was read
-  is refused with `ProvisionError::SourceChanged`, and a failure while naming
-  is `ProvisionError::ApplyIncomplete`, which says what was applied.
+  and `user.` attributes and access control lists, and reports what it wrote and
+  the named pipes, sockets and devices it skipped in an `ApplyReport`. An upper
+  changed since it was read is refused with `ProvisionError::SourceChanged`, and
+  a failure while naming is `ProvisionError::ApplyIncomplete`, which says what
+  was applied.
 - An overlay can be mounted at a path inside a sandbox, in a root of any kind,
   the host's own included: `CageBuilder::overlay_at` takes a target and an
   `Overlay`, a `Mount::Overlay` holds an `OverlayMount`, and a profile spells

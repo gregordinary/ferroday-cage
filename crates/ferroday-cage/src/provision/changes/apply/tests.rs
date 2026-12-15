@@ -536,6 +536,45 @@ fn hook_managers_and_other_cases_of_a_protected_name_are_protected() {
     );
 }
 
+/// In a tree that is a home directory, what a login, a session or the desktop
+/// acts on is protected by default, and the rest of what its directories hold
+/// is not.
+#[test]
+fn what_a_login_or_a_session_acts_on_is_protected() {
+    let (_scratch, overlay, lower, upper) = layers("apply-protected-home");
+    std::fs::create_dir_all(lower.join(".config/systemd")).unwrap();
+    std::fs::create_dir_all(lower.join(".local/share/systemd")).unwrap();
+    let since = after_a_tick();
+    let acted_on = [
+        ".bashrc",
+        ".config/autostart/run.desktop",
+        ".config/environment.d/run.conf",
+        ".config/systemd/user/run.service",
+        ".local/share/systemd/user/run.service",
+        ".pam_environment",
+        ".ssh/authorized_keys",
+    ];
+    for path in
+        acted_on
+            .into_iter()
+            .chain([".config/tool/settings", ".local/share/tool/data", "notes"])
+    {
+        write(upper.join(path), "run\n");
+    }
+    let refusals = ChangeSet::read(&overlay)
+        .unwrap()
+        .apply(&lower)
+        .since(since)
+        .check()
+        .unwrap();
+    let refused: Vec<&Path> = refusals
+        .iter()
+        .map(|refusal| refusal.path())
+        .filter(|path| !upper.join(path).is_dir())
+        .collect();
+    assert_eq!(refused, acted_on.map(Path::new));
+}
+
 /// Where `.git` is protected, so is what git reads of a repository under
 /// other names: the git directory a `.git` link or gitfile leads to, one git
 /// takes for a git directory whatever its name, the files its configuration

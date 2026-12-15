@@ -157,10 +157,10 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// access control list says what its group is given, and is carried as it is.
 /// The extended attributes in the `user.` namespace and the
 /// access control lists, without those the host assigns, and no list that a
-/// default list in the target would give a new entry. Owners and times are not
-/// carried: what is written is the caller's, written now. A named pipe, a
-/// socket or a device is not written, and the report lists it as skipped: what
-/// the target holds where the run left one stays as it is.
+/// default list in the target would give a new entry. Owners, times and file
+/// capabilities are not carried: what is written is the caller's, written now.
+/// A named pipe, a socket or a device is not written, and the report lists it as
+/// skipped: what the target holds where the run left one stays as it is.
 /// Names that share an inode in the upper are linked in the target where each
 /// is applied. A modified file is replaced by a new one, so another name the
 /// target gave the old one keeps the old content.

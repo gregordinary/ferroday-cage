@@ -1089,7 +1089,8 @@ the rest through. A change is refused for one of these reasons:
 - It touches a protected path. By default those are `.git`, `.envrc`, husky's
   `.husky` and mise's `mise.toml` and `mise.local.toml`, with or without a
   leading dot, at any depth. At the top they are `.vscode`, `.idea`,
-  `.github/workflows`, `.gitlab-ci.yml`, shell startup files, git's
+  `.github/workflows`, `.gitlab-ci.yml`, shell startup files, `.ssh`, the user's
+  systemd units, desktop autostart entries and session environment, git's
   `.gitconfig` and `.config/git`, lefthook's configuration and script
   directories, and mise's other configuration. A tool acts on each before the
   user runs anything of the project's. `protect` adds a
@@ -1108,9 +1109,9 @@ the rest through. A change is refused for one of these reasons:
 - It reaches another filesystem than the target's top, or crosses a mount, a
   bind mount of the same filesystem included. That holds for the entry itself
   and for everything beneath a directory the change removes.
-- It removes or replaces a directory the caller may not check and remove whole.
-  The directory above it denies the caller write, or one beneath it denies the
-  caller reading it or, being another user's, writing it.
+- It removes or replaces a directory the caller cannot check and remove whole.
+  The directory above it refuses the caller's writes, or one beneath it refuses
+  the caller's reads. Another user's directory beneath it can refuse its writes.
 - It writes a symbolic link that leads out of the target. A link is the run's,
   and the next tool to write through it writes where it leads, such as
   `/home/user/.bashrc` or `../../.ssh/authorized_keys`. That is a link whose
@@ -1135,14 +1136,13 @@ path:
 - Each file the repository's configuration includes, by `include.path` or
   `includeIf`.
 - Each hooks directory a `core.hooksPath` in its configuration names.
-- What a link at the configuration, at the hooks directory, or at a hook in it
-  leads to, such as the script a `.git/hooks/pre-commit` link names.
+- What a link at the configuration, at the hooks directory, or at a hook leads
+  to, such as a script a `.git/hooks/pre-commit` link names.
 
 A path is resolved as git resolves it, relative to where it is named and through
-the target's own links, and each link on the way is protected too. An absolute
-path, or one under `~/`, counts where it lies in the target. A git directory
-outside the target is not read, so what its configuration names is not
-protected.
+the target's own links. Each link on the way is protected too. An absolute path,
+or one under `~/`, counts where it lies in the target. A git directory outside
+the target is not read, so what its configuration names is not protected.
 
 The change-time check matters because an overlay hides a lower's later edits
 from the run. Say the user edits a file the run has already copied up. The run
@@ -1171,7 +1171,7 @@ A file keeps its holes, and names that share an inode stay one file. The
 permission bits are carried without the set-id bits. What the caller's umask
 withholds from the group and from others is withheld here too, unless the
 target's entry gives it already. `user.` attributes and access control lists are
-carried whole. Owners and times are not. A new entry takes
+carried whole. Owners, times and file capabilities are not. A new entry takes
 no list that a default list in the target would give it. A named pipe, a socket
 or a device is not written. The report lists it as skipped, and what the target
 holds there stays.
@@ -1181,8 +1181,8 @@ holds there stays.
 `ChangeSet::fork` copies an upper to a new directory and returns the overlay of
 the same lowers over it. Two sessions then continue from one point. The copy
 keeps whiteouts, opaque markers, holes, shared inodes, modes, access control
-lists and times. Copy an upper no sandbox is writing, to a directory outside
-it.
+lists and times. A file capability is left behind, since the caller cannot set
+one. Copy an upper no sandbox is writing, to a directory outside it.
 
 The copy is created when it is forked, but its changes date from when the run
 began. The fork records that time on the copy's top, as an attribute in the
