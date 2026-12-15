@@ -2161,8 +2161,8 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Networking,
         placeholder: "N",
         help: &[
-            "Interface MTU for --netstack (default 1500; the minimum",
-            "is 576, or 1280 while IPv6 is enabled)",
+            "Interface MTU for --netstack (default 1500; from 576,",
+            "or 1280 while IPv6 is enabled, to 65521)",
         ],
         take: Take::One(|options, flag, value| {
             options.netstack_mtu = Some(parse_mtu(&into_string(flag, value)?)?);

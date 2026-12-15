@@ -2364,6 +2364,7 @@ pub ferroday_cage::NetStackError::InterfaceNameInvalid::name: alloc::string::Str
 #[non_exhaustive] pub ferroday_cage::NetStackError::LandlockNetUnenforceable
 pub ferroday_cage::NetStackError::LandlockNetUnenforceable::abi: core::option::Option<i32>
 #[non_exhaustive] pub ferroday_cage::NetStackError::MtuInvalid
+pub ferroday_cage::NetStackError::MtuInvalid::maximum: u16
 pub ferroday_cage::NetStackError::MtuInvalid::minimum: u16
 pub ferroday_cage::NetStackError::MtuInvalid::mtu: u16
 #[non_exhaustive] pub ferroday_cage::NetStackError::NamespaceJoin

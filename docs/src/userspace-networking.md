@@ -186,7 +186,7 @@ prefix, and an ordinary unicast range.
 | IPv6 | on | [`ipv6`][`NetStackBuilder::ipv6`] |
 | IPv4 network | `10.0.2.0/24` (guest `.15`, gateway `.2`) | [`ipv4_cidr`][`NetStackBuilder::ipv4_cidr`] |
 | IPv6 network | `fd00::/64` (guest `::15`, gateway `::2`) | [`ipv6_cidr`][`NetStackBuilder::ipv6_cidr`] |
-| MTU | 1500 | [`mtu`][`NetStackBuilder::mtu`] |
+| MTU, from 576, or 1280 with IPv6 on, to 65,521 | 1500 | [`mtu`][`NetStackBuilder::mtu`] |
 | Interface name | `tap0` | [`interface`][`NetStackBuilder::interface`] |
 | Host-loopback mapping | off | [`host_loopback`][`NetStackBuilder::host_loopback`], [`host_loopback_port`][`NetStackBuilder::host_loopback_port`] |
 | Published ports | none | [`publish`][`NetStackBuilder::publish`] |

@@ -27,13 +27,16 @@ pub enum NetStackError {
         /// What makes the pair unusable.
         reason: &'static str,
     },
-    /// The MTU is below the minimum for the enabled protocols.
+    /// The MTU is below the minimum for the enabled protocols, or above what a
+    /// tap interface takes.
     #[non_exhaustive]
     MtuInvalid {
         /// The MTU as it was given to the builder.
         mtu: u16,
         /// The minimum the enabled protocols require.
         minimum: u16,
+        /// The most a tap interface takes.
+        maximum: u16,
     },
     /// The interface name does not satisfy the kernel's rules.
     #[non_exhaustive]
@@ -194,10 +197,20 @@ impl fmt::Display for NetStackError {
                 f,
                 "the network {network}/{prefix_len} is unusable: {reason}"
             ),
-            NetStackError::MtuInvalid { mtu, minimum } => write!(
-                f,
-                "the MTU {mtu} is below {minimum}, the minimum for the enabled protocols",
-            ),
+            NetStackError::MtuInvalid {
+                mtu,
+                minimum,
+                maximum,
+            } => match mtu < minimum {
+                true => write!(
+                    f,
+                    "the MTU {mtu} is below {minimum}, the minimum for the enabled protocols",
+                ),
+                false => write!(
+                    f,
+                    "the MTU {mtu} is above {maximum}, the most a tap interface takes",
+                ),
+            },
             NetStackError::InterfaceNameInvalid { name } => {
                 write!(f, "{name:?} is not a valid interface name")
             }
@@ -273,8 +286,8 @@ impl fmt::Display for NetStackError {
 impl std::error::Error for NetStackError {
     /// The OS failure underneath, where there is one.
     ///
-    /// The configuration refusals — an unusable prefix, an MTU below the
-    /// minimum, an invalid interface name, no protocols, an unusable
+    /// The configuration refusals — an unusable prefix, an MTU outside its
+    /// range, an invalid interface name, no protocols, an unusable
     /// publication, upstream or rule, a shared namespace, an unenforceable
     /// network grant — carry no inner error: nothing failed, the request was
     /// refused.

@@ -1984,6 +1984,9 @@ consumer upgrading can skip it.
   early, with an HTTP 413 say, read a bare reset where a client on the host
   reads the answer. An end of stream ahead of the reset is passed on as well. A
   guest that takes none of it for 100 seconds is reset.
+- `NetStackBuilder::build` refuses an MTU above 65,521, the most a tap interface
+  takes, with `NetStackError::MtuInvalid`, whose new `maximum` field states it.
+  Such an MTU built, and the attach then failed with a bare `EINVAL`.
 
 ### Internal
 

@@ -14,6 +14,9 @@ use super::{NetStack, policy};
 const MIN_MTU_V4: u16 = 576;
 /// The smallest usable MTU when IPv6 is enabled (RFC 8200's link minimum).
 const MIN_MTU_V6: u16 = 1280;
+/// The largest MTU a tap takes: the 65,535 bytes the kernel bounds any
+/// interface's frame to, less the Ethernet header.
+const MAX_MTU: u16 = 65_521;
 
 /// Builder for a [`NetStack`].
 ///
@@ -114,8 +117,8 @@ impl NetStackBuilder {
 
     /// Sets the tap interface's MTU. The default is 1500.
     ///
-    /// The minimum is 576, or 1280 while IPv6 is enabled. Validated by
-    /// [`build`](Self::build).
+    /// The minimum is 576, or 1280 while IPv6 is enabled, and the maximum is
+    /// 65,521, the most a tap takes. Validated by [`build`](Self::build).
     pub fn mtu(mut self, mtu: u16) -> Self {
         self.mtu = mtu;
         self
@@ -487,12 +490,17 @@ impl NetStackBuilder {
     }
 }
 
-/// Refuses an MTU below what the enabled protocols need: IPv6's link minimum
-/// where IPv6 is on, IPv4's reassembly minimum otherwise.
+/// Refuses an MTU below what the enabled protocols need, IPv6's link minimum
+/// where IPv6 is on and IPv4's reassembly minimum otherwise, and one above what
+/// a tap takes, which the kernel would refuse as the stack attaches.
 fn validate_mtu(mtu: u16, ipv6: bool) -> Result<(), NetStackError> {
     let minimum = if ipv6 { MIN_MTU_V6 } else { MIN_MTU_V4 };
-    if mtu < minimum {
-        return Err(NetStackError::MtuInvalid { mtu, minimum });
+    if !(minimum..=MAX_MTU).contains(&mtu) {
+        return Err(NetStackError::MtuInvalid {
+            mtu,
+            minimum,
+            maximum: MAX_MTU,
+        });
     }
     Ok(())
 }
@@ -769,6 +777,29 @@ mod tests {
             .build()
             .expect_err("no protocols is invalid");
         assert!(matches!(err, NetStackError::NoProtocols), "{err}");
+    }
+
+    #[test]
+    fn an_mtu_past_what_a_tap_takes_is_refused() {
+        NetStack::builder()
+            .mtu(65_521)
+            .build()
+            .expect("a tap takes 65,521");
+        let err = NetStack::builder()
+            .mtu(65_522)
+            .build()
+            .expect_err("the kernel refuses a tap 65,522");
+        assert!(
+            matches!(
+                err,
+                NetStackError::MtuInvalid {
+                    maximum: 65_521,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+        assert!(err.to_string().contains("above 65521"), "{err}");
     }
 
     #[test]
