@@ -81,7 +81,7 @@ why = "As above."
 
 [[reach]]
 item = "path::LeadingSlash"
-code = 3
+code = 5
 cost = "copy"
 why = "Whether a cache entry's path, or a `.deb`'s control entry's, may start at the root, for `tree_components`."
 
@@ -100,7 +100,7 @@ why = "The directory a cache entry and a layer's upper are named in."
 
 [[reach]]
 item = "path::tree_components"
-code = 2
+code = 3
 cost = "copy"
 why = "A cache entry's path, and a `.deb`'s control entry's, split as every path inside a tree is."
 
@@ -308,7 +308,7 @@ why = "The run's cancellation check, which each layer's extraction asks through 
 
 [[reach]]
 item = "provision::extract::Placement"
-code = 11
+code = 17
 tests = 5
 cost = "share"
 why = "What that callback answers."
@@ -327,7 +327,7 @@ why = "The identity map and its delegate as one value, which the public `Identit
 
 [[reach]]
 item = "provision::identity::Ownership::default"
-tests = 5
+tests = 6
 cost = "reroute"
 why = "As above."
 
@@ -408,7 +408,7 @@ why = "As above: whether a name is an overlay whiteout."
 
 [[reach]]
 item = "provision::rooted::Rooted::open"
-code = 18
+code = 20
 tests = 5
 cost = "share"
 why = "As above."
@@ -670,7 +670,7 @@ code = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/extract.rs"
-code = 7
+code = 8
 tests = 7
 
 [[gate]]

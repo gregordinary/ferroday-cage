@@ -1558,6 +1558,11 @@ directory the increment writes beneath keeps its owner, group, mode, and
 extended attributes in the upper, and a base link it writes through keeps its
 owner and group, as the overlay's own copy-up keeps them.
 
+What the base holds beneath `/etc` stays, where the increment upgrades the
+package it belongs to or brings the first package to ship it. `dpkg` decides it,
+as it does in a whole root. It keeps a conffile changed in the base, with the
+package's version beside it as `<path>.dpkg-dist`.
+
 Dropping the `BuildLayer` removes the upper, and the overlay work directory
 beside it, reverting the increment and leaving the base ready for the next
 component. A `stage_layer` that fails disposes of an upper it created, since it

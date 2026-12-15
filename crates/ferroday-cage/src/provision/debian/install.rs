@@ -4,7 +4,11 @@
 //! one body a bootstrap and a layered build share: it acquires the packages,
 //! extracts them into the tree, and configures them.
 
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+
+use rustix::fs::FileType;
 
 use super::super::error::ProvisionError;
 use super::super::extract::{Extraction, Placement};
@@ -374,6 +378,9 @@ fn extract_packages(
         .root_mode(ROOTFS_ROOT_MODE)
         .over(over)?
         .owned_through(ownership.unwrap_or_default());
+    let beneath = over
+        .map(|base| Rooted::open(base).map_err(ProvisionError::at("opening the base", base)))
+        .transpose()?;
     let mut statoverride = StatOverride::default();
     let mut stated = StatedOwners::default();
     // A statoverride record is one newline-terminated line; a path component
@@ -435,9 +442,21 @@ fn extract_packages(
                     }
                     statoverride.record(entry.mode(), absolute_path(components));
                 }
-                // A `.deb`'s files are dpkg's to arbitrate, and this hook only
-                // records ownership as they go past, so every entry is written.
-                Ok(Placement::Write)
+                // A `.deb`'s files are dpkg's to arbitrate, so every entry is
+                // written but one: what the base holds beneath `/etc`, which may
+                // be a conffile something has changed since. Laid here it would
+                // hide the base's file from dpkg, which keeps a changed conffile
+                // and lays any other file itself in the unpack wave.
+                let held = match &beneath {
+                    Some(base) if components.first().is_some_and(|top| top == b"etc") => {
+                        holds_file(base, components)?
+                    }
+                    _ => false,
+                };
+                Ok(match held {
+                    true => Placement::Skip,
+                    false => Placement::Write,
+                })
             },
             &mut || observer.cancelled(),
         )?;
@@ -449,15 +468,25 @@ fn extract_packages(
         }));
     }
     extraction.finalize()?;
-    let open =
-        |root: &Path| Rooted::open(root).map_err(ProvisionError::at("opening the tree", root));
+    let tree = Rooted::open(staging).map_err(ProvisionError::at("opening the tree", staging))?;
     let owed = stated
-        .laid(&open(staging)?, over.map(open).transpose()?.as_ref())
+        .laid(&tree, beneath.as_ref())
         .map_err(ProvisionError::from)?;
     if whole {
         init_dpkg_database(staging)?;
     }
     Ok(LaidDown { statoverride, owed })
+}
+
+/// Whether a layered build's `base` holds anything but a directory at the path
+/// `components` spell.
+fn holds_file(base: &Rooted, components: &[Vec<u8>]) -> Result<bool, ProvisionError> {
+    let path = components.join(&b'/');
+    let path = Path::new(OsStr::from_bytes(&path));
+    let held = base
+        .stat(path)
+        .map_err(ProvisionError::at("inspecting", base.path(path)))?;
+    Ok(held.is_some_and(|stat| !FileType::from_raw_mode(stat.st_mode).is_dir()))
 }
 
 /// Creates the merged-usr symlink farm for `architecture` in `staging`.
@@ -687,6 +716,43 @@ mod tests {
         );
         assert!(upper.join("bin/tool").is_file());
         assert!(!upper.join("usr/bin/tool").exists());
+    }
+
+    #[test]
+    fn an_increment_leaves_what_the_base_holds_beneath_etc_to_dpkg() {
+        // An increment can upgrade a package of the base's whose conffile the
+        // base's overlay, or an administrator, has changed. dpkg keeps it, where
+        // it finds it: the package's copy laid into the upper would be the one
+        // it found.
+        let dir = Scratch::new("layered-conffile");
+        let archives = dir.join("archives");
+        let tool = deb_of(&data_tar(&[
+            ("./etc/", 0o755, 0, 0),
+            ("./etc/tool.conf", 0o644, 0, 0),
+            ("./etc/new.conf", 0o644, 0, 0),
+            ("./usr/bin/tool", 0o755, 0, 0),
+        ]));
+        let install = installables(&archives, &[("tool", tool)]);
+        let base = dir.join("base");
+        for path in ["etc/tool.conf", "usr/bin/tool"] {
+            let path = base.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"changed\n").unwrap();
+        }
+        let upper = dir.join("upper");
+        std::fs::create_dir_all(&upper).expect("the upper is creatable");
+        extract_packages(
+            &upper,
+            Some((&base, Ownership::default())),
+            "amd64",
+            &install,
+            &archives,
+            &mut Silent,
+        )
+        .expect("the increment extracts");
+        assert!(!upper.join("etc/tool.conf").exists(), "the base's shows");
+        assert!(upper.join("etc/new.conf").is_file());
+        assert!(upper.join("usr/bin/tool").is_file());
     }
 
     #[test]

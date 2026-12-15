@@ -2272,6 +2272,9 @@ consumer upgrading can skip it.
   `buster`, no longer lists the inner suite's components in the outer one's
   release. `Pool::publish` refuses a suite or a component with a segment beginning
   `binary-`, which it published with no index listed.
+- A layered Debian build that upgrades a package of its base keeps a conffile of
+  the package's that was changed in the base, as dpkg does. The increment's own
+  copy was laid over it before dpkg looked.
 
 ### Internal
 
