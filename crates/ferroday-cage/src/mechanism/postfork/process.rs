@@ -22,7 +22,10 @@ use super::frame;
 /// refers to the process from its first instant, whatever else in the caller
 /// waits for children. Every signal and reap goes through it, so neither can
 /// reach a process that took the pid after an application-wide reaper collected
-/// this one first: a signal then answers `ESRCH`, and a reap `ECHILD`.
+/// this one first: a signal then answers `ESRCH`, and a reap `ECHILD`. A child
+/// whose exit code is its answer comes from
+/// [`sys::fork_unseen`](crate::mechanism::sys::fork_unseen), which no such
+/// reaper sees.
 ///
 /// The pid is kept beside it for an identity-map delegate, which names the
 /// process it maps by number. The delegate runs while the process is blocked at
@@ -144,10 +147,35 @@ pub(in crate::mechanism) fn reap_after(inside: bool, stage: Forked) -> Option<Fo
 /// `waitpid` this cannot alias a pid a concurrent reaper freed and the OS
 /// recycled for another same-parent child. A process already reaped answers
 /// `ECHILD`.
+///
+/// The wait asks for every child, `__WALL`, since one that
+/// [`sys::fork_unseen`](crate::mechanism::sys::fork_unseen) made has no exit
+/// signal, and a plain wait passes over it.
 pub(crate) fn reap_via_pidfd(pidfd: BorrowedFd<'_>) -> Result<Option<i32>, Errno> {
-    frame::retry_on_intr!(process::waitid(WaitId::PidFd(pidfd), WaitIdOptions::EXITED))
+    collect(pidfd, WaitIdOptions::EXITED)
+}
+
+/// Reaps the process a pidfd refers to where it can be reaped now, and leaves
+/// it where it cannot.
+///
+/// For a process known to have exited that need not be the caller's child. An
+/// exited child can still hold a wait up: where a process that is not its
+/// parent traces it, the kernel holds its exit back from its parent until the
+/// tracer lets go, while its pidfd already reads as exited.
+pub(crate) fn collect_exited(pidfd: BorrowedFd<'_>) {
+    let _ = collect(pidfd, WaitIdOptions::EXITED | WaitIdOptions::NOHANG);
+}
+
+/// The wait [`reap_via_pidfd`] and [`collect_exited`] make.
+fn collect(pidfd: BorrowedFd<'_>, options: WaitIdOptions) -> Result<Option<i32>, Errno> {
+    let options = options | WaitIdOptions::from_bits_retain(WALL);
+    frame::retry_on_intr!(process::waitid(WaitId::PidFd(pidfd), options))
         .map(|status| status.and_then(|status| status.exit_status()))
 }
+
+/// `__WALL`: wait for a child whatever its exit signal. `waitid` takes it from
+/// Linux 4.7, below the crate's kernel floor.
+const WALL: u32 = 0x4000_0000;
 
 /// Blocks until the process a pidfd refers to has exited, retrying `EINTR`.
 ///

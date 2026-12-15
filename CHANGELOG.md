@@ -2089,6 +2089,14 @@ consumer upgrading can skip it.
   through the base held two descriptors for each directory above an entry, so an
   increment about five hundred directories deep failed at the usual descriptor
   limit.
+- Host probes answer, and range identity maps are established, in a caller that
+  ignores `SIGCHLD` or keeps a thread that reaps its children.
+  `host::seccomp_available` and the probes beside it answered `false` there, so a
+  Debian or Alpine bootstrap was refused on a host that could run it, and
+  `SubidMapper` failed with "No child processes" though the shadow helpers had
+  run.
+- A wait in a caller that is a child subreaper no longer blocks on an init that
+  has exited while another process traces it.
 
 ### Internal
 

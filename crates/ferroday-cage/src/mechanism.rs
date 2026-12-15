@@ -130,6 +130,8 @@ mod procfs;
 mod protocol;
 mod remove;
 pub(crate) mod seccomp;
+#[cfg(feature = "subid")]
+mod tool;
 mod userns;
 pub(crate) use cgroup::{JoinProbe, probe_cgroup_join};
 pub(crate) use copyin::{
@@ -166,8 +168,8 @@ pub(crate) use postfork::harden::probe_landlock_abi;
 #[cfg(feature = "hardening")]
 pub(crate) use postfork::landlock;
 pub(crate) use postfork::process::{
-    Forked, STDERR_FILENO, above_stdio, await_exit, exits_within, has_exited, is_running,
-    reap_via_pidfd,
+    Forked, STDERR_FILENO, above_stdio, await_exit, collect_exited, exits_within, has_exited,
+    is_running,
 };
 pub(crate) use postfork::{frame, resolve, sys};
 pub(crate) use procfs::{ProcfsProbe, probe_procfs_mount};
@@ -177,4 +179,6 @@ pub(crate) use protocol::{
 #[cfg(test)]
 pub(crate) use protocol::{STATUS_EXITED, encode_status};
 pub(crate) use remove::{RemoveFailure, delete_tree, remove_tree_mapped};
+#[cfg(feature = "subid")]
+pub(crate) use tool::{ToolOutput, run_tool};
 pub(crate) use userns::{UsernsProbe, probe_userns};

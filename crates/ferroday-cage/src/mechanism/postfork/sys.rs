@@ -36,19 +36,22 @@ pub(crate) enum Fork {
     ParentOf(Pid),
 }
 
-/// Which side of a [`fork_with_pidfd`] a process is on.
+/// Which side of a [`fork_with_pidfd`] or a [`fork_unseen`] a process is on.
 #[derive(Debug)]
 pub(crate) enum PidfdFork {
     /// The new process.
     Child,
-    /// The process that called [`fork_with_pidfd`], and the new process, named
-    /// by its pid and the pidfd the fork opened for it.
+    /// The process that forked, and the new process, named by its pid and the
+    /// pidfd the fork opened for it.
     ParentOf(Forked),
 }
 
 /// `CLONE_PIDFD`: the kernel opens a pidfd for the new process as it creates
 /// it, and stores the descriptor where the parent-tid argument points.
 const CLONE_PIDFD: usize = 0x1000;
+
+/// `SIGCHLD` as a fork's exit signal, in the low byte of `clone`'s flags.
+const EXIT_SIGCHLD: usize = Signal::CHILD.as_raw() as usize;
 
 /// Forks the calling process: `clone` with `SIGCHLD` as the exit signal and
 /// no other flag, which is what the `fork` system call is on the architectures
@@ -76,7 +79,7 @@ const CLONE_PIDFD: usize = 0x1000;
 pub(crate) unsafe fn fork() -> Result<Fork, Errno> {
     // SAFETY: no flag reads a pointer argument, and the caller's contract is
     // this function's.
-    let pid = unsafe { clone_process(0, std::ptr::null_mut()) }?;
+    let pid = unsafe { clone_process(EXIT_SIGCHLD, std::ptr::null_mut()) }?;
     Ok(match pid {
         Some(child) => Fork::ParentOf(child),
         None => Fork::Child,
@@ -102,14 +105,55 @@ pub(crate) unsafe fn fork() -> Result<Fork, Errno> {
 /// parent's memory after the child's memory was copied, and installs it in the
 /// parent's descriptor table alone, so the child holds no copy of it.
 ///
+/// Something else in the caller can collect the child first: a thread that
+/// reaps whatever exits, or the kernel, where the caller ignores `SIGCHLD`. A
+/// child whose exit code is its answer is forked by [`fork_unseen`] instead.
+///
 /// # Safety
 ///
 /// As for [`fork`].
 pub(crate) unsafe fn fork_with_pidfd() -> Result<PidfdFork, Errno> {
+    // SAFETY: the caller's contract is the callee's.
+    unsafe { fork_opening_pidfd(EXIT_SIGCHLD) }
+}
+
+/// [`fork_with_pidfd`], with no exit signal: a child nothing but its pidfd
+/// collects, so that its exit code reaches the library whatever else in the
+/// caller waits for children.
+///
+/// The kernel reaps a child by itself where the parent ignores `SIGCHLD`, and
+/// shows one to a plain `waitpid(-1)`, only where `SIGCHLD` is the child's exit
+/// signal. [`reap_via_pidfd`] asks for a child with any, through `__WALL`, and
+/// so collects this one too. Only another wait that says the same takes it
+/// first.
+///
+/// Such a child is the library's to reap on every path: it stays a zombie until
+/// then, in a caller that ignores `SIGCHLD` too. A launch stage, which a
+/// dropped handle leaves unreaped, is therefore not one. An `execve` in the
+/// child puts `SIGCHLD` back, so a program is run by a child of such a child;
+/// see `mechanism::tool`.
+///
+/// # Safety
+///
+/// As for [`fork`].
+///
+/// [`reap_via_pidfd`]: super::process::reap_via_pidfd
+pub(crate) unsafe fn fork_unseen() -> Result<PidfdFork, Errno> {
+    // SAFETY: the caller's contract is the callee's.
+    unsafe { fork_opening_pidfd(0) }
+}
+
+/// The fork [`fork_with_pidfd`] and [`fork_unseen`] make, with `exit_signal` as
+/// the child's.
+///
+/// # Safety
+///
+/// As for [`fork`].
+unsafe fn fork_opening_pidfd(exit_signal: usize) -> Result<PidfdFork, Errno> {
     let mut pidfd: i32 = -1;
     // SAFETY: `pidfd` is a live local the kernel writes one `int` to, in this
     // process only, and the caller's contract is this function's.
-    let pid = unsafe { clone_process(CLONE_PIDFD, &raw mut pidfd) }?;
+    let pid = unsafe { clone_process(CLONE_PIDFD | exit_signal, &raw mut pidfd) }?;
     Ok(match pid {
         Some(child) => {
             // SAFETY: the kernel stored a fresh descriptor, owned by this
@@ -158,10 +202,10 @@ impl Drop for ExitOnUnwind {
 ///
 /// The fork, the exit and the reap of every out-of-band probe, each a question
 /// only a throwaway child can put to the kernel: an overlay or a procfs mount,
-/// a cgroup join, a seccomp install. The child is reaped through the pidfd its
-/// fork opened, so a caller that reaps children of its own cannot collect it
-/// first. A fork or a reap that fails is the `Err`, and the probe then has no
-/// answer.
+/// a cgroup join, a seccomp install. The child is [`fork_unseen`]'s, so neither
+/// a caller that reaps children of its own nor one that ignores `SIGCHLD` takes
+/// the answer first. A fork or a reap that fails is the `Err`, and the probe
+/// then has no answer.
 ///
 /// # Safety
 ///
@@ -171,13 +215,13 @@ pub(crate) unsafe fn probe(child: impl FnOnce() -> i32) -> Result<Option<i32>, E
     // SAFETY: the new process runs `child`, whose discipline the caller
     // vouches for, and ends in `exit_group` with its answer, so it never
     // returns into the caller's code.
-    match unsafe { fork_with_pidfd() }? {
+    match unsafe { fork_unseen() }? {
         PidfdFork::Child => in_child(|| exit_group(child())),
         PidfdFork::ParentOf(forked) => forked.reap(),
     }
 }
 
-/// The `clone` both forks make: `flags` with `SIGCHLD` as the exit signal,
+/// The `clone` every fork makes: `flags`, whose low byte is the exit signal,
 /// `parent_tid` as the third argument, and every other argument zero, with
 /// every signal blocked across the call. `None` in the child, and the child's
 /// pid in the parent.
@@ -187,15 +231,14 @@ pub(crate) unsafe fn probe(child: impl FnOnce() -> i32) -> Result<Option<i32>, E
 /// As for [`fork`]; and `parent_tid` is null or valid for the write a flag in
 /// `flags` asks of it.
 unsafe fn clone_process(flags: usize, parent_tid: *mut i32) -> Result<Option<Pid>, Errno> {
-    let flags = flags | Signal::CHILD.as_raw() as usize;
     // SAFETY: blocking signals runs nothing. The mask is the calling thread's
     // own, and the previous one is restored below on every path that returns
     // in this process.
     let previous = unsafe { sigprocmask(How::SetMask, Some(&SigSet::all())) }?;
-    // SAFETY: `clone` with an exit signal duplicates the process as `fork`
-    // does; it writes `parent_tid` only for a flag that asks it to, which the
-    // caller vouches for, and reads no other pointer. What the child may do
-    // afterwards is the caller's contract.
+    // SAFETY: `clone` with no flag that shares memory duplicates the process as
+    // `fork` does; it writes `parent_tid` only for a flag that asks it to,
+    // which the caller vouches for, and reads no other pointer. What the child
+    // may do afterwards is the caller's contract.
     let pid =
         unsafe { syscalls::syscall!(Sysno::clone, flags, 0usize, parent_tid, 0usize, 0usize) }
             .map_err(errno);

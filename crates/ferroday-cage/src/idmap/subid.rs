@@ -1,11 +1,12 @@
 //! The subordinate-id delegate: `newuidmap` and `newgidmap`.
 
+use std::ffi::OsStr;
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use super::{IdMapError, IdMapper, IdRange, IdentityMap, ResolvedMap};
 use crate::host::ShadowHelpers;
+use crate::mechanism::{ToolOutput, run_tool};
 
 /// The delegated mapper: establishes range maps through the shadow
 /// suite's privileged `newuidmap` and `newgidmap` helpers.
@@ -143,21 +144,21 @@ impl IdMapper for SubidMapper {
     }
 }
 
-/// A command running the tool at `path` with nothing of the caller's
-/// environment but `PATH`, which a tool that is a script needs, in the `C`
-/// locale.
+/// Runs the tool at `path` with nothing of the caller's environment but `PATH`,
+/// which a tool that is a script needs, in the `C` locale.
 ///
 /// A setuid helper's loader drops what would redirect it, and the other tools
 /// are given what the helpers are left with: what they answer decides which
 /// ids the caller is taken to hold, and what they say of a failure is carried
 /// in an error.
-fn tool(path: &Path) -> Command {
-    let mut command = Command::new(path);
-    command.env_clear().env("LC_ALL", "C");
-    if let Some(path) = std::env::var_os("PATH") {
-        command.env("PATH", path);
-    }
-    command
+///
+/// Run through [`run_tool`] rather than [`std::process::Command`], whose wait a
+/// caller that ignores `SIGCHLD` or reaps its children takes the outcome from.
+fn tool(path: &Path, args: &[String]) -> std::io::Result<ToolOutput> {
+    let search = std::env::var_os("PATH");
+    let mut env = vec![("LC_ALL", OsStr::new("C"))];
+    env.extend(search.as_deref().map(|search| ("PATH", search)));
+    run_tool(path, args, &env)
 }
 
 /// Executes one helper, at the path it was judged at, with the extent triples
@@ -168,21 +169,17 @@ fn run_helper(
     pid: u32,
     ranges: &[IdRange],
 ) -> Result<(), IdMapError> {
-    let mut command = tool(path);
-    command.arg(pid.to_string());
+    let mut args = vec![pid.to_string()];
     for range in ranges {
-        command
-            .arg(range.inside.to_string())
-            .arg(range.outside.to_string())
-            .arg(range.count.to_string());
+        args.extend([range.inside, range.outside, range.count].map(|id| id.to_string()));
     }
-    let output = command.output().map_err(|err| {
+    let output = tool(path, &args).map_err(|err| {
         // A spawn failure with no OS error behind it is reported as
         // having none, rather than as errno zero.
         let carried = err.raw_os_error().is_some().then_some(err);
         IdMapError::helper_spawn(helper, carried)
     })?;
-    if output.status.success() {
+    if output.success {
         Ok(())
     } else {
         Err(IdMapError::helper_failed(
@@ -273,8 +270,8 @@ pub(crate) fn allocation(kind: Kind) -> Result<Vec<(u32, u32)>, AllocationUnusab
     // binary of that name the process's working directory happens to hold.
     let mut keys: Vec<String> = Vec::new();
     if let Some(id) = crate::host::find_on_path("id")
-        && let Ok(output) = tool(&id).arg("-un").output()
-        && output.status.success()
+        && let Ok(output) = tool(&id, &["-un".to_string()])
+        && output.success
         && let Ok(name) = String::from_utf8(output.stdout)
     {
         let name = name.trim().to_string();
@@ -345,11 +342,9 @@ fn query_getsubids(kind: Kind, keys: &[String]) -> Result<Vec<(u32, u32)>, Getsu
     };
     let mut ranges = Vec::new();
     for key in keys {
-        let mut command = tool(&getsubids);
-        if kind == Kind::Gid {
-            command.arg("-g");
-        }
-        let output = command.arg(key).output().map_err(|err| {
+        let space = (kind == Kind::Gid).then(|| "-g".to_string());
+        let args: Vec<String> = space.into_iter().chain([key.clone()]).collect();
+        let output = tool(&getsubids, &args).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 GetsubidsUnusable::Absent
             } else {
@@ -358,7 +353,7 @@ fn query_getsubids(kind: Kind, keys: &[String]) -> Result<Vec<(u32, u32)>, Getsu
         })?;
         // A key with no allocation makes getsubids exit non-zero; that
         // is an empty answer for this key, not a failure of the tool.
-        if !output.status.success() {
+        if !output.success {
             continue;
         }
         for line in String::from_utf8_lossy(&output.stdout).lines() {
@@ -597,6 +592,8 @@ fn coalesce(allocation: &[(u32, u32)]) -> Vec<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
+
+    use std::process::Command;
 
     use super::*;
     use crate::error::ConfigError;

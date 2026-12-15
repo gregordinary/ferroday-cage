@@ -868,9 +868,8 @@ impl<'obs> Running<'obs> {
             // caller is a child subreaper: the launch stage that forked it has
             // exited, and the kernel reparents an orphan to the nearest
             // subreaper above it. It is then the caller's zombie, which nothing
-            // else collects. It has exited, so this does not wait, and anywhere
-            // else it answers `ECHILD`.
-            let _ = mechanism::reap_via_pidfd(self.pidfd.as_fd());
+            // else collects. Anywhere else there is nothing to collect.
+            mechanism::collect_exited(self.pidfd.as_fd());
         }
         if self.status.is_none() && !self.awaiting_supervisor() {
             self.finish_streams()?;

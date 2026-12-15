@@ -100,4 +100,6 @@ pub(crate) mod resolve;
 pub(super) mod seccomp;
 pub(crate) mod sys;
 pub(crate) mod terminal;
+#[cfg(feature = "subid")]
+pub(super) mod tool;
 pub(super) mod userns;

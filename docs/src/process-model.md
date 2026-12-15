@@ -341,6 +341,11 @@ the caller's child process, unless the caller is a child subreaper
 (`PR_SET_CHILD_SUBREAPER`), to which the kernel reparents it once the launch
 stage has exited. The wait collects it then too, once it has exited.
 
+A caller's own arrangements for its children do not disturb the library's. One
+caller ignores `SIGCHLD`, so that the kernel reaps its children. Another keeps a
+thread that reaps whatever exits. Launches, host probes and the subordinate-id
+helpers give the same answers under both.
+
 ## Resource usage
 
 The library does the waiting, so it also reports what the wait would have told

@@ -659,8 +659,9 @@ subjects, so search all of them before concluding that a question is not asked.
 | The question | The answer |
 | --- | --- |
 | Fork, exec, exit, change signal state, or read signals from a descriptor, without libc | `mechanism::sys` |
-| Has a process exited, or wait until it has, through its pidfd | `mechanism::has_exited`, `mechanism::is_running` where only a process known to run counts, `mechanism::exits_within` for a bounded wait, `mechanism::await_exit`, and `reap_via_pidfd` to collect a child of the caller's own |
-| Fork a helper child and signal or reap it whatever else in the caller reaps | `mechanism::sys::fork_with_pidfd`, which hands back a `mechanism::Forked`, or `mechanism::sys::probe` for a probe whose exit code is its answer |
+| Has a process exited, or wait until it has, through its pidfd | `mechanism::has_exited`, `mechanism::is_running` where only a process known to run counts, `mechanism::exits_within` for a bounded wait, `mechanism::await_exit`, `reap_via_pidfd` to collect a child of the caller's own, and `mechanism::collect_exited` to collect one only if that needs no wait |
+| Fork a helper child and signal or reap it whatever else in the caller reaps | `mechanism::sys::fork_with_pidfd`, which hands back a `mechanism::Forked`. Where the child's exit code is its answer, `mechanism::sys::fork_unseen`, whose child no other wait in the caller collects, or `mechanism::sys::probe` over it |
+| Run a host program for its answer, whatever the caller does with `SIGCHLD` | `mechanism::run_tool`, rather than `std::process::Command`, whose wait a caller that ignores the signal or reaps its children takes the outcome from |
 | Run a forked child's path, ending the child should it unwind | `mechanism::sys::in_child`, around every child branch of a fork |
 | Keep a descriptor the launch creates off the standard streams' numbers | `mechanism::above_stdio` in the caller, and in the sandbox's processes the launch stage's `child::descriptors::hold_closed_streams`, which holds each number the caller left closed before any stage creates a descriptor |
 | Report a `syscalls` errno as the rustix one the crate speaks | `mechanism::sys::errno` |
