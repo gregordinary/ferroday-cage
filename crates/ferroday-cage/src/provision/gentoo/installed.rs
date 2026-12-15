@@ -40,7 +40,7 @@
 //! so a symbolic link at `var/db/pkg` is a thing that can be there. Resolved
 //! this way it names something inside the tree or nothing at all.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
@@ -949,13 +949,19 @@ pub(super) fn merged(lower: &Path, upper: &Path) -> Result<Installed, GentooErro
         }
         packages.push(read_entry(&[&base], lower, entry, &mut budget)?);
     }
+    // By package and slot, so the base is gone through once however many entries
+    // the upper holds: a sandbox wrote the upper, and an entry of one byte is
+    // cheap to make many of. Of two of the upper's own that name one instance,
+    // the later in path order is the one kept.
+    let instance =
+        |package: &InstalledPackage| (package.name.clone(), slot_of(&package.slot).to_string());
+    let mut replacing = BTreeMap::new();
     for entry in &held {
-        let above = read_entry(&layers, upper, entry, &mut budget)?;
-        packages.retain(|below| {
-            !(below.name == above.name && slot_of(&below.slot) == slot_of(&above.slot))
-        });
-        packages.push(above);
+        let package = read_entry(&layers, upper, entry, &mut budget)?;
+        replacing.insert(instance(&package), package);
     }
+    packages.retain(|below| !replacing.contains_key(&instance(below)));
+    packages.extend(replacing.into_values());
     // An entry naming no package is one entry of the merged view where either
     // layer holds it, and the upper's hides the base's as any entry does.
     let mut skipped = above.skipped.len();
@@ -1364,6 +1370,24 @@ mod tests {
         assert_eq!(util, ["0", "1"]);
         assert!(merged.under("dev-vcs/git").next().is_some());
         assert!(merged.under("app-crypt/pinentry").next().is_some());
+    }
+
+    #[test]
+    fn two_entries_of_the_upper_s_for_one_instance_are_one_package() {
+        // Which is no state portage leaves, and one a sandbox's write can: the
+        // later entry in path order stands for both, and for the base's.
+        let lower = stage3("instance-lower");
+        let upper = Scratch::for_test("gentoo-installed", "instance-upper");
+        entry(&upper, "sys-libs", "zlib-1.3.2", Some("0"), "amd64");
+        entry(&upper, "sys-libs", "zlib-1.3.3", Some("0/3"), "amd64");
+        let merged = merged(&lower, &upper).expect("the merged view is read");
+        assert_eq!(
+            merged
+                .under("sys-libs/zlib")
+                .map(InstalledPackage::version)
+                .collect::<Vec<_>>(),
+            ["1.3.3"],
+        );
     }
 
     #[test]

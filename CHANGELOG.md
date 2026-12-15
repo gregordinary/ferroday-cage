@@ -2228,6 +2228,10 @@ consumer upgrading can skip it.
   repository could publish, such as the `.build-deps` that
   `apk add --virtual .build-deps` installs. It was refused with
   `AlpineError::Config`.
+- Reading the merged package database of a layered Gentoo build takes time in
+  proportion to its entries. It went through every package once for each entry the
+  upper holds, so an upper a sandbox had filled with small entries took minutes of
+  processor time before anything was fetched.
 
 ### Internal
 
