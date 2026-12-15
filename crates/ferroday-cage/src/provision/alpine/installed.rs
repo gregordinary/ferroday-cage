@@ -678,13 +678,14 @@ struct Standing<'a> {
 /// holds no field to UTF-8 either. So each record is carried as the bytes it
 /// was read from, split where ferrata's reader
 /// ([`ferrata::index::read_installed`]) ends one. What this layer names of a
-/// record is held to an alphabet afterwards, by [`index::unusable`].
+/// record is held to what this layer carries afterwards, by
+/// [`index::unrecordable`].
 ///
 /// Reports the reason a database cannot be read rather than an error, so the
 /// caller names what it was reading; a database is not an index, and a refusal
 /// that called it one would name the wrong thing.
 ///
-/// [`index::unusable`]: super::index::unusable
+/// [`index::unrecordable`]: super::index::unrecordable
 pub(super) fn parse(database: &[u8]) -> Result<Vec<Existing>, String> {
     ferrata::index::read_installed(DIALECT, database)
         .map(|located| {

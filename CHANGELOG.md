@@ -2219,6 +2219,10 @@ consumer upgrading can skip it.
   a setting written by hand was lost from view.
 - An Alpine root's database records a hard link whose archive entry states no
   digest with its target's, as `apk` records it. It recorded none.
+- A layered Alpine build accepts a base that records a package of a name no
+  repository could publish, such as the `.build-deps` that
+  `apk add --virtual .build-deps` installs. It was refused with
+  `AlpineError::Config`.
 
 ### Internal
 

@@ -1140,6 +1140,51 @@ fn an_increment_stages_into_the_upper_and_records_the_merged_root() {
 }
 
 #[test]
+fn a_base_holding_a_virtual_package_is_layered_over() {
+    // What `apk add --virtual .build-deps musl` records, as apk 3.0.11 writes
+    // it: a package of the name given, which no repository publishes and whose
+    // name is none a package is fetched by.
+    let scratch = Scratch::new("alpine-virtual-base");
+    let mirror = published(
+        &scratch,
+        &[
+            ("musl-1.2.5-r23.apk", fixtures::MUSL),
+            ("alpine-keys-2.6-r0.apk", fixtures::ALPINE_KEYS),
+        ],
+    );
+    let base = provisioned_base(&mirror, &scratch.join("base"), &["musl"]);
+    let record = "C:Q1UeX9TdIiKDU7z83Cr5MWkDHrHUI=\nP:.build-deps\nV:20261214.203034\n\
+                  A:noarch\nS:0\nI:0\nT:virtual meta package\nU:\nL:\nD:musl\n\n";
+    let append = |path: &str, text: &str| {
+        let path = base.join(path);
+        let held = std::fs::read_to_string(&path).expect("the file reads");
+        std::fs::write(&path, format!("{text}{held}")).expect("the file is writable");
+    };
+    append("lib/apk/db/installed", record);
+    append("etc/apk/world", ".build-deps=20261214.203034\n");
+
+    let layer = Alpine::builder("v3.23")
+        .architecture("x86_64")
+        .mirror(&mirror)
+        .include(["alpine-keys"])
+        .extract_only(true)
+        .build()
+        .expect("the bootstrap configures")
+        .stage_layer(&base, scratch.join("upper"))
+        .expect("the increment stages");
+    let installed = std::fs::read_to_string(layer.path().join("lib/apk/db/installed"))
+        .expect("the database is written");
+    assert!(
+        installed.contains(record) && installed.contains("P:alpine-keys\n"),
+        "{installed}",
+    );
+    assert_eq!(
+        std::fs::read_to_string(layer.path().join("etc/apk/world")).expect("the world is written"),
+        ".build-deps=20261214.203034\nalpine-keys\nmusl\n",
+    );
+}
+
+#[test]
 fn a_download_is_announced_over_what_is_being_downloaded() {
     // The event is emitted for a cache miss and only for one, so counting
     // the plan's packages reports a fetch of one package as reaching two of

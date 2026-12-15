@@ -155,7 +155,7 @@ impl Base {
         let packages = super::installed::parse(&recorded).map_err(refuse)?;
         if let Some(reason) = packages
             .iter()
-            .find_map(|existing| super::index::unusable(&existing.record))
+            .find_map(|existing| super::index::unrecordable(&existing.record))
         {
             return Err(refuse(format!(
                 "its apk database holds a record this layer cannot carry: {reason}",
@@ -182,8 +182,7 @@ impl Base {
         }
 
         // Bytes, as apk reads the world: an entry need not be text, and none
-        // is recorded as text. A plan records packages, which `unusable` holds
-        // to an alphabet, and the increment's world carries each entry as the
+        // is recorded as text. The increment's world carries each entry as the
         // bytes apk writes it.
         let world = optional_bytes(&tree, WORLD, path, MAX_STATE)?;
         let entries: Vec<Dependency> = world
@@ -228,10 +227,10 @@ impl Base {
     /// The state the increment's database carries forward, so the file it writes
     /// into the overlay upper describes the merged root.
     ///
-    /// Each record's name is one [`index::unusable`] admitted when the base was
-    /// read, so it is text.
+    /// Each record's name is one [`index::unrecordable`] admitted when the base
+    /// was read, so it is text.
     ///
-    /// [`index::unusable`]: super::index::unusable
+    /// [`index::unrecordable`]: super::index::unrecordable
     pub(super) fn carried(&self) -> Carried {
         Carried {
             records: self

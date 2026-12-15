@@ -129,27 +129,47 @@ pub(super) fn parse(subject: &str, index: &[u8]) -> Result<Vec<Record>, AlpineEr
     Ok(records)
 }
 
-/// Why this layer cannot fetch or record the package `record` describes, or
-/// `None` where it can.
+/// Why this layer cannot fetch or record the package `record`, an index's,
+/// describes, or `None` where it can.
 ///
-/// A base layer's installed records are held to it too: they are carried into
-/// the database an increment writes and named in what it reports, and the
-/// alphabets checked here are what let a name and a version be named bare and
-/// written as the text they are. Both alphabets are ASCII, so a record this
-/// admits has a name [`to_str`](ferrata::Name::to_str) reads, and a name and a
-/// version whose `Display` is their bytes.
-pub(super) fn unusable(record: &Record) -> Option<String> {
+/// The alphabet a name is held to is ASCII, so a record this admits has a name
+/// [`to_str`](ferrata::Name::to_str) reads, and a name and a version whose
+/// `Display` is their bytes.
+fn unusable(record: &Record) -> Option<String> {
     // A name that is not UTF-8 is none a URL or a plan can carry, whatever
     // apk makes of it.
-    let Some(name) = record.name().to_str().filter(|name| is_package_name(name)) else {
+    if !record.name().to_str().is_some_and(is_package_name) {
         return Some(format!(
             "it names the package {:?}, which is not a name a package can be addressed by",
             record.name(),
         ));
+    }
+    unrecordable(record)
+}
+
+/// Why this layer cannot record the package `record` describes, or `None` where
+/// it can.
+///
+/// What a base layer's installed records are held to, which are carried into the
+/// database an increment writes and named in what it reports, and never fetched.
+/// So the name is not held to the alphabet a fetched package's is
+/// ([`is_package_name`]), which `apk` itself does not hold it to: a set of
+/// packages installed under one name, as `apk add --virtual .build-deps` records
+/// it, is a package of that name. It is text that holds no space and no control
+/// character, which is what lets it be named bare and written as it is.
+pub(super) fn unrecordable(record: &Record) -> Option<String> {
+    let recordable = |name: &&str| {
+        !name.is_empty() && !name.contains(|c: char| c.is_whitespace() || c.is_control())
     };
-    // Named bare from here on: the name has passed the alphabet above, which
-    // holds no control character. The version has passed none, and is quoted
-    // as ferrata writes it, each byte that is not UTF-8 escaped.
+    let Some(name) = record.name().to_str().filter(recordable) else {
+        return Some(format!(
+            "it names the package {:?}, which is not text a record of one can be written in",
+            record.name(),
+        ));
+    };
+    // Named bare from here on: the name holds no control character. The version
+    // has been held to nothing yet, and is quoted as ferrata writes it, each
+    // byte that is not UTF-8 escaped.
     let version = record.version();
     if !version.is_valid() {
         return Some(format!(
