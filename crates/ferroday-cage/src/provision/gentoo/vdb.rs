@@ -382,7 +382,7 @@ fn extract_image(
         },
         cancelled,
     )?;
-    extraction.finalize(root)?;
+    extraction.finalize()?;
     for (path, at) in through {
         let is_directory = layers[0]
             .stat(&path)

@@ -350,7 +350,7 @@ fn lay(packages: &[(&str, &str, Vec<u8>)]) -> (Scratch, Result<Database, Provisi
             return (scratch, Err(err));
         }
     }
-    extraction.finalize(&staging).expect("the metadata applies");
+    extraction.finalize().expect("the metadata applies");
     (scratch, Ok(database))
 }
 

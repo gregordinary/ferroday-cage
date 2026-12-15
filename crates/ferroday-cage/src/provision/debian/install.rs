@@ -372,9 +372,9 @@ fn extract_packages(
     // rather than emit a line the framing cannot be trusted to contain.
     let mut malformed: Option<(&str, Vec<Vec<u8>>)> = None;
     for installable in installables {
-        // A package boundary again: the staging tree is discarded wholesale by
-        // `ensure` when this returns an error, so a partial layout is not a
-        // hazard.
+        // A package boundary again. A whole root's staging tree is removed when
+        // this returns an error, and an increment's upper, which its caller may
+        // keep, has its directories settled as the extraction is dropped.
         if observer.cancelled() {
             return Err(ProvisionError::Cancelled);
         }
@@ -435,7 +435,7 @@ fn extract_packages(
             path: absolute_path(&components),
         }));
     }
-    extraction.finalize(staging)?;
+    extraction.finalize()?;
     if whole {
         init_dpkg_database(staging)?;
     }

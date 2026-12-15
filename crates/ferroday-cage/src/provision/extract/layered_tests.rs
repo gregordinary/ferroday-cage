@@ -26,7 +26,7 @@ fn extract_over(
         },
         &mut || false,
     )?;
-    extraction.finalize(upper)?;
+    extraction.finalize()?;
     Ok(seen)
 }
 
@@ -114,9 +114,101 @@ fn a_lists_names_are_the_accounts_of_the_trees_the_extraction_holds() {
             )
             .unwrap_or_else(|err| panic!("{swapped}: {err}"));
         extraction
-            .finalize(&upper)
+            .finalize()
             .unwrap_or_else(|err| panic!("{swapped}: {err}"));
     }
+}
+
+#[test]
+fn an_extraction_that_ends_early_settles_what_it_carried_up() {
+    // The upper can be one its caller keeps, and a directory of the base's left
+    // there at the mode it was carried at hides the base's own. A later run
+    // would find it there and carry nothing.
+    use crate::provision::ProvisionError;
+
+    let scratch = Scratch::for_test("extract-layered", "ended-early");
+    let base = base_with_a_tool(&scratch);
+    let mut tar = Tar::new();
+    tar.file("opt/tool/first", 0o644, b"x")
+        .file("opt/tool/../second", 0o644, b"x");
+    let upper = scratch.join("refused");
+    fs::create_dir(&upper).unwrap();
+    let err = extract_over(&upper, &base, &tar.finish()).expect_err("the second entry climbs");
+    assert!(matches!(err, ProvisionError::EntryUnsafe { .. }), "{err}");
+    assert!(upper.join("opt/tool/first").exists());
+    tool_is_as_the_base_has_it(&upper, &base);
+
+    // Between two archives, where the caller stops without a failure.
+    let upper = scratch.join("dropped");
+    fs::create_dir(&upper).unwrap();
+    let mut tar = Tar::new();
+    tar.file("opt/tool/first", 0o644, b"x");
+    let mut extraction = Extraction::new(&upper).unwrap().over(Some(&base)).unwrap();
+    extraction
+        .extract(
+            &mut TarReader::in_memory(&tar.finish()[..]),
+            &mut |_, _| Ok(Placement::Write),
+            &mut || false,
+        )
+        .unwrap();
+    drop(extraction);
+    tool_is_as_the_base_has_it(&upper, &base);
+}
+
+/// A base holding `opt/tool`, both directories at a mode no directory is made
+/// with.
+fn base_with_a_tool(scratch: &Scratch) -> std::path::PathBuf {
+    let base = scratch.join("base");
+    fs::create_dir_all(base.join("opt/tool")).unwrap();
+    for dir in ["opt", "opt/tool"] {
+        fs::set_permissions(base.join(dir), fs::Permissions::from_mode(0o751)).unwrap();
+    }
+    base
+}
+
+/// Asserts that `upper` holds the directories of [`base_with_a_tool`] with the
+/// base's own modes and times.
+#[track_caller]
+fn tool_is_as_the_base_has_it(upper: &Path, base: &Path) {
+    for dir in ["opt", "opt/tool"] {
+        let (held, below) = (
+            fs::metadata(upper.join(dir)).unwrap(),
+            fs::metadata(base.join(dir)).unwrap(),
+        );
+        assert_eq!(held.mode() & 0o7777, 0o751, "{dir}");
+        assert_eq!(
+            (held.mtime(), held.mtime_nsec()),
+            (below.mtime(), below.mtime_nsec()),
+            "{dir}"
+        );
+    }
+}
+
+#[cfg(any(feature = "debian", feature = "alpine"))]
+#[test]
+fn a_tree_laid_in_part_settles_what_it_carried_up() {
+    // As an extraction that ends early does: the walk's second entry is a file
+    // where the base holds a directory, which refuses it.
+    use super::overlay_tree;
+    use crate::provision::identity::Ownership;
+
+    let scratch = Scratch::for_test("extract-layered", "laid-in-part");
+    let base = base_with_a_tool(&scratch);
+    let upper = scratch.join("laid");
+    fs::create_dir(&upper).unwrap();
+    let source = scratch.join("source");
+    fs::create_dir_all(source.join("opt/tool")).unwrap();
+    fs::write(source.join("opt/tool/first"), b"x").unwrap();
+    fs::create_dir(base.join("var")).unwrap();
+    fs::write(
+        source.join("var"),
+        b"a file where the base holds a directory",
+    )
+    .unwrap();
+    overlay_tree(&upper, &source, Some((&base, &Ownership::default())))
+        .expect_err("the base holds a directory at the second entry's name");
+    assert!(upper.join("opt/tool/first").exists());
+    tool_is_as_the_base_has_it(&upper, &base);
 }
 
 #[test]
@@ -882,9 +974,7 @@ fn a_carried_entry_keeps_the_bases_owner_and_group_under_a_range_map() {
             &mut || false,
         )
         .unwrap();
-    extraction
-        .finalize(&upper)
-        .expect("the extraction finishes");
+    extraction.finalize().expect("the extraction finishes");
     assert_eq!(owner_of(&upper.join("var/mail")), expected, "extracted");
     assert_eq!(link_owner(&upper), held_link, "extracted");
 

@@ -2080,6 +2080,11 @@ consumer upgrading can skip it.
 - A directory a layered build carries up from its base keeps the base's
   modification time whole, its nanoseconds included, and is never given the mode
   and time of an earlier directory whose inode it was given.
+- A layered build that fails or is cancelled while it extracts gives the
+  directories it had carried up from the base the base's mode, time and owner.
+  An upper the caller had made is kept through such a failure, and its carried
+  directories were left at `0700`, hiding the base's, where a later run found
+  them and carried nothing.
 
 ### Internal
 

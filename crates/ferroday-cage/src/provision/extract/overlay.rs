@@ -129,12 +129,16 @@ pub(crate) fn overlay_tree(
         lists: &lists,
     };
     let mut dir_meta = DeferredDirs::default();
-    overlay_dir(tree, source_fd, source, &mut dir_meta)?;
-    apply_dir_meta(root_fd.as_fd(), dir_meta, &lists)?;
-    match over {
+    let laid = overlay_dir(tree, source_fd, source, &mut dir_meta);
+    // Whether or not the walk finished, as an extraction's are: an upper its
+    // caller keeps would otherwise hold the directories the walk carried up
+    // from the base at the mode they were made with.
+    let settled = apply_dir_meta(root_fd.as_fd(), dir_meta, &lists);
+    let owned = match over {
         Some((_, ownership)) => reown(root, &owed.into_inner(), ownership),
         None => Ok(()),
-    }
+    };
+    laid.and(settled).and(owned)
 }
 
 /// Copies the entries of the source directory `source` into the tree.

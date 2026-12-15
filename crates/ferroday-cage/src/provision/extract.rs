@@ -441,15 +441,26 @@ impl Extraction {
 
     /// Applies the deferred directory metadata and consumes the extraction.
     ///
+    /// An extraction over a base that is dropped without this has it applied all
+    /// the same, as far as it can be. An error or a cancellation ends one there,
+    /// and the upper it wrote may be one its caller keeps, where a directory
+    /// carried up from the base and left `0700` would hide the base's own mode,
+    /// and a later run would find it there and carry nothing. A whole root an
+    /// extraction failed in is removed, so one without a base is left as it is.
+    ///
     /// Last of all, an entry carried up from the base is given the owner and
     /// group the base holds it at, from a child re-entered into the map the root
     /// is owned through ([`reown`]). That waits for every entry, as a mode does:
     /// a directory given to another id could refuse the calling user the
     /// entries still to be written beneath it.
-    ///
-    /// `root` names the extraction root in an error, and is where that child
-    /// opens it.
-    pub(crate) fn finalize(self, root: &Path) -> Result<(), ProvisionError> {
+    pub(crate) fn finalize(mut self) -> Result<(), ProvisionError> {
+        self.settle()
+    }
+
+    /// Gives the tree everything that waited for its entries, once: what
+    /// [`finalize`](Self::finalize) and a drop do. Each part is tried whether or
+    /// not one before it failed, and the first failure is the answer.
+    fn settle(&mut self) -> Result<(), ProvisionError> {
         let held = Held {
             dir: self.root_fd.as_fd(),
             path: &self.root,
@@ -459,11 +470,28 @@ impl Extraction {
             path,
         });
         let lists = ListIds::new(&self.ownership, held, lower, self.list_disagreement);
-        apply_dir_meta(self.root_fd.as_fd(), self.dir_meta, &lists)?;
-        if let Some(meta) = self.root_meta {
-            apply_meta_fd(self.root_fd.as_fd(), &meta, &lists, root)?;
+        let dirs = apply_dir_meta(
+            self.root_fd.as_fd(),
+            std::mem::take(&mut self.dir_meta),
+            &lists,
+        );
+        let root = self.root_meta.take().map_or(Ok(()), |meta| {
+            apply_meta_fd(self.root_fd.as_fd(), &meta, &lists, &self.root)
+        });
+        let owned = reown(&self.root, &self.owed.take(), &self.ownership);
+        dirs.and(root).and(owned)
+    }
+}
+
+impl Drop for Extraction {
+    /// Settles an extraction over a base that ended before its
+    /// [`finalize`](Self::finalize).
+    fn drop(&mut self) {
+        if self.lower.is_some() {
+            // Best effort, since whatever ended the extraction is already the
+            // answer.
+            let _ = self.settle();
         }
-        reown(root, &self.owed.into_inner(), &self.ownership)
     }
 }
 
@@ -480,7 +508,7 @@ pub(crate) fn extract_archive<R: Read>(
 ) -> Result<(), ProvisionError> {
     let mut extraction = Extraction::new(root)?.list_disagreement(disagreement);
     extraction.extract(archive, on_entry, cancelled)?;
-    extraction.finalize(root)
+    extraction.finalize()
 }
 
 /// Reads past what remains of the current entry's data, through `buf`, asking
@@ -579,9 +607,7 @@ mod prefix_tests {
                 &mut || false,
             )
             .expect("the image extracts");
-        extraction
-            .finalize(&root)
-            .expect("the extraction finalizes");
+        extraction.finalize().expect("the extraction finalizes");
         for name in ["git", "git-upload-pack"] {
             assert_eq!(
                 fs::read(root.join("usr/bin").join(name)).unwrap(),
@@ -629,9 +655,7 @@ mod prefix_tests {
                     &mut || false,
                 )
                 .expect("the image extracts");
-            extraction
-                .finalize(&root)
-                .expect("the extraction finalizes");
+            extraction.finalize().expect("the extraction finalizes");
 
             assert_eq!(
                 ferroday_cage_testkit::scratch::mode_of(&*root),

@@ -105,8 +105,9 @@ pub(super) fn lay_down(
     };
 
     for at in order {
-        // A package boundary again: the staging tree is discarded wholesale by
-        // `ensure` when this returns an error, so a partial layout is no hazard.
+        // A package boundary again. A whole root's staging tree is removed when
+        // this returns an error, and an increment's upper, which its caller may
+        // keep, has its directories settled as the extraction is dropped.
         if observer.cancelled() {
             return Err(ProvisionError::Cancelled);
         }
@@ -183,7 +184,7 @@ pub(super) fn lay_down(
         });
     }
 
-    extraction.finalize(staging)?;
+    extraction.finalize()?;
 
     // Each entry's device and inode as it was laid down, read through the same
     // in-root resolution the extraction placed it by. They are what the

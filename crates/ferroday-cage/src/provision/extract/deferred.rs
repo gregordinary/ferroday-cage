@@ -181,6 +181,11 @@ impl DirMeta {
 /// mtime is not disturbed by touching its children, and a mode that denies its
 /// owner lands only after everything beneath the directory has its own.
 ///
+/// A directory that cannot be given its own does not keep the rest from theirs,
+/// and the first such failure is the answer: in a layered build the tree can be
+/// one its caller keeps, where a directory left at the mode it was made with
+/// hides the base's.
+///
 /// How deep a directory is, is how many names its own path has, and opening it
 /// by that path searches the directories above it and no other. So none that
 /// is searched has been given its mode yet, whatever links the archive named
@@ -192,37 +197,46 @@ pub(super) fn apply_dir_meta(
 ) -> Result<(), ProvisionError> {
     let mut entries: Vec<((u64, u64), Deferred)> = dir_meta.dirs.into_iter().collect();
     entries.sort_by_key(|(_, deferred)| (std::cmp::Reverse(depth(&deferred.path)), deferred.order));
-    for (id, Deferred { path, meta, .. }) in entries {
-        let components: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
-        let opened = open_dir_meta_fd(root, &components).and_then(|fd| {
-            // Reached by its own path, and only where that is still the
-            // directory: one a later entry put in its place has metadata of its
-            // own, or none.
-            match identity(&rustix::fs::fstat(&fd)?) == id {
-                true => Ok(fd),
-                false => Err(Errno::NOENT),
-            }
-        });
-        let fd = match opened {
-            Ok(fd) => fd,
-            // The directory was removed by a later entry (NOENT), or it or one
-            // above it was replaced by a non-directory (NOTDIR) or by a symlink
-            // (LOOP, from an open that follows none). In every case the
-            // directory this metadata described is gone, so there is nothing to
-            // describe; applying it to whatever took its place would let the
-            // archive retarget an unrelated in-tree entry.
-            Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => continue,
-            Err(errno) => {
-                return Err(ProvisionError::io(
-                    "opening",
-                    bytes_to_path(&path),
-                    errno.into(),
-                ));
-            }
-        };
-        apply_meta_fd(fd.as_fd(), &meta, lists, &bytes_to_path(&path))?;
+    let mut outcome = Ok(());
+    for (id, deferred) in &entries {
+        outcome = outcome.and(apply_deferred(root, *id, deferred, lists));
     }
-    Ok(())
+    outcome
+}
+
+/// Applies one directory's deferred metadata, where the directory `id`
+/// identifies is still the one at its path.
+fn apply_deferred(
+    root: BorrowedFd<'_>,
+    id: (u64, u64),
+    Deferred { path, meta, .. }: &Deferred,
+    lists: &ListIds<'_>,
+) -> Result<(), ProvisionError> {
+    let components: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
+    let opened = open_dir_meta_fd(root, &components).and_then(|fd| {
+        // Reached by its own path, and only where that is still the
+        // directory: one a later entry put in its place has metadata of its
+        // own, or none.
+        match identity(&rustix::fs::fstat(&fd)?) == id {
+            true => Ok(fd),
+            false => Err(Errno::NOENT),
+        }
+    });
+    match opened {
+        Ok(fd) => apply_meta_fd(fd.as_fd(), meta, lists, &bytes_to_path(path)),
+        // The directory was removed by a later entry (NOENT), or it or one
+        // above it was replaced by a non-directory (NOTDIR) or by a symlink
+        // (LOOP, from an open that follows none). In every case the
+        // directory this metadata described is gone, so there is nothing to
+        // describe; applying it to whatever took its place would let the
+        // archive retarget an unrelated in-tree entry.
+        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => Ok(()),
+        Err(errno) => Err(ProvisionError::io(
+            "opening",
+            bytes_to_path(path),
+            errno.into(),
+        )),
+    }
 }
 
 /// Opens a directory for metadata application, by its own path. `O_PATH` fds do
