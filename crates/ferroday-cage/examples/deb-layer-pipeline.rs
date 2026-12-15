@@ -32,7 +32,9 @@
 //! base as the read-only lower, the increment as the writable upper — and the
 //! layer's [`BuildLayer`](ferroday_cage::provision::BuildLayer) drop discards
 //! the upper afterward. The base is never mutated and is ready for the next
-//! component unchanged.
+//! component unchanged. An upper that a run which was killed left behind is
+//! removed before the component is staged again, so a build never starts from a
+//! half-finished one.
 //!
 //! # The feed-forward pool
 //!
@@ -64,8 +66,8 @@ use std::process::ExitCode;
 use ferroday_cage::provision::debian::{
     Debian, DebianEvent, Pool, Repository, build_depend_names, host_architecture,
 };
-use ferroday_cage::provision::{self, Provisioned};
-use ferroday_cage::{Cage, ErrorChain, Network};
+use ferroday_cage::provision::{self, Provisioned, Remove};
+use ferroday_cage::{Cage, ErrorChain, IdentityMap, Network};
 
 mod common;
 
@@ -130,7 +132,8 @@ Components:
                         built in the order given, each resolved against the
                         archive plus the pool so far
   --output DIR          Collect every component's built packages here (required),
-                        under a per-component subdirectory
+                        under a per-component subdirectory, whose packages from
+                        an earlier run are removed first
   --network             Share the host network with each build; by default a
                         build runs with an isolated network
 
@@ -278,6 +281,11 @@ fn build_component(config: &Config, at: usize, source: &Path) -> Result<(), Stri
             ErrorChain::new(&error)
         )
     })?;
+    // What a run that was killed left there is no layer of this one's.
+    Remove::overlay_upper(&upper)
+        .identity_map(IdentityMap::Single)
+        .run()
+        .map_err(|error| format!("cannot clear {name}'s layer: {}", ErrorChain::new(&error)))?;
     let mut progress = print_progress;
     let layer = debian
         .observe(&mut progress)
@@ -299,6 +307,16 @@ fn build_component(config: &Config, at: usize, source: &Path) -> Result<(), Stri
             ErrorChain::new(&error)
         )
     })?;
+    // Whatever an earlier run left there would be published as this build's.
+    for stale in packages_in(&out_dir)? {
+        std::fs::remove_file(&stale).map_err(|error| {
+            format!(
+                "cannot remove {} of an earlier run: {}",
+                stale.display(),
+                ErrorChain::new(&error)
+            )
+        })?;
+    }
     let status = Cage::builder()
         .overlay_rootfs(&config.base, layer.path())
         .bind_ro(source, SOURCE_DEST)
@@ -330,7 +348,13 @@ fn build_component(config: &Config, at: usize, source: &Path) -> Result<(), Stri
 
     // Publish the built packages into the pool, so the next component resolves
     // against them.
-    let debs = collect_debs(&out_dir)?;
+    let debs = packages_in(&out_dir)?;
+    if debs.is_empty() {
+        return Err(format!(
+            "the build produced no packages in {}",
+            out_dir.display()
+        ));
+    }
     for deb in &debs {
         eprintln!(
             "deb-layer-pipeline: publishing {}",
@@ -370,14 +394,14 @@ fn pool_repository(config: &Config) -> Result<Repository, String> {
         })
 }
 
-/// Collects the `.deb` and `.ddeb` files a build left in `out_dir`.
+/// The `.deb` and `.ddeb` files in `out_dir`, sorted.
 ///
 /// The build sandbox could write anything there, so only regular files are
 /// taken. An entry's type is read without following it: a symbolic link named
 /// `x.deb` would point the publish at a host file the build chose, and a named
 /// pipe would hold it waiting. [`Pool::publish`] refuses both itself, so a name
 /// the build planted is left out here rather than failing the publish.
-fn collect_debs(out_dir: &Path) -> Result<Vec<PathBuf>, String> {
+fn packages_in(out_dir: &Path) -> Result<Vec<PathBuf>, String> {
     let mut debs: Vec<PathBuf> = std::fs::read_dir(out_dir)
         .map_err(|error| format!("cannot read the build output: {}", ErrorChain::new(&error)))?
         .flatten()
@@ -389,12 +413,6 @@ fn collect_debs(out_dir: &Path) -> Result<Vec<PathBuf>, String> {
         })
         .collect();
     debs.sort();
-    if debs.is_empty() {
-        return Err(format!(
-            "the build produced no packages in {}",
-            out_dir.display()
-        ));
-    }
     Ok(debs)
 }
 
@@ -529,6 +547,23 @@ mod tests {
             Err(message) => message,
             Ok(_) => panic!("{line:?} parses"),
         }
+    }
+
+    /// What a build left is taken by type and name: a link, a pipe or another
+    /// file named like a package, or a package's name on a directory, is none.
+    #[test]
+    fn only_packages_are_taken_from_the_output() {
+        let out = ferroday_cage_testkit::scratch::Scratch::new("pipeline-output");
+        assert_eq!(packages_in(&out), Ok(Vec::new()));
+        for file in ["b.deb", "a.ddeb", "c.changes"] {
+            std::fs::write(out.join(file), "").unwrap();
+        }
+        std::os::unix::fs::symlink("b.deb", out.join("link.deb")).unwrap();
+        std::fs::create_dir(out.join("dir.deb")).unwrap();
+        assert_eq!(
+            packages_in(&out),
+            Ok(vec![out.join("a.ddeb"), out.join("b.deb")])
+        );
     }
 
     #[test]
