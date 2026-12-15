@@ -24,6 +24,7 @@ Usage: fcage [--rootfs DIR | --empty-rootfs | --host-rootfs | --overlay-lower DI
        fcage --gentoo-keyring-horizon
        fcage --debian-keyring-horizon [--debian-keyring FILE]
        fcage --host-report [--json]
+       fcage --apparmor-profile
 ";
 
 /// What `--help` prints below them.

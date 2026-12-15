@@ -69,7 +69,7 @@ use std::process::ExitCode;
 use crate::args::{Invocation, parse, usage};
 use crate::exit::usage_error;
 use crate::launch::run;
-use crate::modes::gentoo_keyring_horizon;
+use crate::modes::{apparmor_profile, gentoo_keyring_horizon};
 
 fn main() -> ExitCode {
     match parse(std::env::args_os().skip(1)) {
@@ -99,6 +99,7 @@ fn main() -> ExitCode {
         Ok(Invocation::Export(request)) => request.run(),
         Ok(Invocation::Changes(request)) => request.run(),
         Ok(Invocation::ApplyChanges(request)) => request.run(),
+        Ok(Invocation::AppArmorProfile) => apparmor_profile(),
         Err(message) => usage_error(format_args!("{message}")),
     }
 }

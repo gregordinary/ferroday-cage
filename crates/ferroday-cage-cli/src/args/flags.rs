@@ -73,6 +73,8 @@ pub(super) enum Mode {
     DebianKeyring,
     /// `--host-report`.
     HostReport,
+    /// `--apparmor-profile`.
+    AppArmorProfile,
 }
 
 impl Mode {
@@ -2930,6 +2932,21 @@ pub(super) const FLAGS: &[Flag] = &[
             "fork a child that leaves nothing behind",
         ],
         modes: &[Mode::HostReport],
+        selects: true,
+        // Naming the mode is all it does.
+        take: Take::Bare(|_| {}),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--apparmor-profile",
+        section: Section::Help,
+        help: &[
+            "Print the AppArmor profile this fcage ships with, and",
+            "exit. On a host that restricts unprivileged user",
+            "namespaces to programs a profile exempts, root",
+            "installs it for an fcage only root can write",
+        ],
+        modes: &[Mode::AppArmorProfile],
         selects: true,
         // Naming the mode is all it does.
         take: Take::Bare(|_| {}),

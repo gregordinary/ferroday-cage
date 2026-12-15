@@ -8,6 +8,7 @@
 
 mod common;
 
+mod apparmor;
 mod changes;
 mod events;
 mod forward;

@@ -18,7 +18,7 @@ const NOWHERE: &str = "/nonexistent/fcage-usage";
 
 #[test]
 fn a_refusal_by_each_mode_exits_with_the_usage_status() {
-    let cases: [(&[&str], &str); 13] = [
+    let cases: [(&[&str], &str); 14] = [
         (
             &["--keep-lock", "--", "true"],
             "unrecognized option --keep-lock\n\
@@ -103,6 +103,10 @@ fn a_refusal_by_each_mode_exits_with_the_usage_status() {
         (
             &["--host-report", "--rootfs", NOWHERE],
             "--rootfs cannot be used with --host-report",
+        ),
+        (
+            &["--apparmor-profile", "--rootfs", NOWHERE],
+            "--rootfs cannot be used with --apparmor-profile",
         ),
     ];
     for (args, message) in cases {

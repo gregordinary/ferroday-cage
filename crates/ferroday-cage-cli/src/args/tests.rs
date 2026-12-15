@@ -610,6 +610,21 @@ fn the_host_report_takes_only_json_and_print_resolved_rides_a_launch() {
 }
 
 #[test]
+fn the_apparmor_profile_takes_no_other_flag() {
+    assert!(matches!(
+        parse_args(&["--apparmor-profile"]).expect("the mode parses"),
+        Invocation::AppArmorProfile,
+    ));
+    // The profile is one text, so neither a launch's flag nor a listing's
+    // form has anything to say of it.
+    for other in [&["--rootfs", "/roots/a"][..], &["--json"]] {
+        let args = [&["--apparmor-profile"][..], other].concat();
+        let error = parse_error(&args);
+        assert!(error.contains(other[0]), "{error}");
+    }
+}
+
+#[test]
 fn json_is_taken_by_every_listing_and_refused_by_a_launch_that_lists_nothing() {
     // Before or after the flag that selects the mode, since the pre-scan
     // walks past a bare flag as it walks past any other.
@@ -3204,6 +3219,7 @@ const MODE_COMMAND_LINES: &[&str] = &[
     "--gentoo-keyring-horizon {flag}",
     "--debian-keyring-horizon {flag}",
     "--host-report {flag}",
+    "--apparmor-profile {flag}",
     "--help {flag}",
     "--version {flag}",
 ];
@@ -3241,6 +3257,7 @@ fn invocation_name(invocation: &Invocation) -> &'static str {
         Invocation::Exec(_) => "Exec",
         Invocation::Help => "Help",
         Invocation::Version => "Version",
+        Invocation::AppArmorProfile => "AppArmorProfile",
     }
 }
 

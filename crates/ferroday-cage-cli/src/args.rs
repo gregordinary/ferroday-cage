@@ -75,6 +75,8 @@ pub(crate) enum Invocation {
     Exec(ExecRequest),
     Help,
     Version,
+    /// Print the AppArmor profile this `fcage` ships with.
+    AppArmorProfile,
 }
 
 /// What the flags say of the process a launch runs, the settings a sandbox's
@@ -411,6 +413,9 @@ pub(crate) fn parse(args: impl Iterator<Item = OsString>) -> Result<Invocation, 
         Mode::Changes => changes_invocation(options),
         Mode::ApplyChanges => apply_changes_invocation(options),
         Mode::Exec => exec_invocation(options),
+        // The profile is the same text wherever it is printed, so the mode
+        // takes no settings.
+        Mode::AppArmorProfile => Ok(Invocation::AppArmorProfile),
     }
 }
 

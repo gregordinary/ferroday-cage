@@ -1,0 +1,129 @@
+# AppArmor profile for fcage, the command-line tool of ferroday-cage.
+#
+# Ubuntu 23.10 and later set kernel.apparmor_restrict_unprivileged_userns=1.
+# A program no profile exempts then holds no capability in a user namespace
+# it creates, and fcage can build no sandbox. This file exempts fcage, and
+# confines every command fcage runs:
+#
+#   fcage            fcage itself, building a sandbox. Unrestricted: it holds
+#                    every capability in the namespaces it creates.
+#   fcage//command   every program fcage executes, and every program those
+#                    execute. It keeps six capabilities, listed there, and
+#                    is refused every other and a user namespace of its own.
+#
+# What it holds, and what it does not:
+#
+# - A command cannot leave fcage//command, unless the launch puts a service
+#   that starts programs for it in its reach: the user's service manager or
+#   session bus, which a default sandbox hides.
+# - A user's other programs are kept from running as fcage, with its grant,
+#   only where the host also sets
+#   kernel.apparmor_restrict_unprivileged_unconfined=1 and
+#   kernel.yama.ptrace_scope=2 or higher, and this fcage is statically linked.
+#   Elsewhere a local user can lift the restriction for a program of their
+#   own.
+# - Any user who can run fcage can have it mount overlayfs, tmpfs and procfs
+#   in a user namespace over directories they name, write file capabilities
+#   there, and configure a network namespace. The restriction no longer keeps
+#   a kernel flaw on those paths from them, whatever the host sets.
+#
+# Install, as root, from the fcage this file came with:
+#
+#   /usr/local/bin/fcage --apparmor-profile > /etc/apparmor.d/fcage
+#   apparmor_parser --replace /etc/apparmor.d/fcage
+#
+# Remove, as root:
+#
+#   apparmor_parser --remove /etc/apparmor.d/fcage
+#   rm /etc/apparmor.d/fcage
+#
+# A site changes it without editing it, so that a newer copy can replace it:
+# tunables/fcage adds a path, local/fcage a rule for fcage, and
+# local/fcage-command a rule for its commands.
+#
+# https://gregordinary.github.io/ferroday-cage/apparmor-profile.html
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+# The paths the profile attaches to. A program at any of them runs as fcage,
+# with every capability in its namespaces, so each must be one only root can
+# write, in directories only root can write. A site with another such path
+# adds it in tunables/fcage:
+#
+#   @{fcage_paths} += /opt/tools/bin/fcage
+@{fcage_paths} = /usr/bin/fcage /usr/local/bin/fcage
+include if exists <tunables/fcage>
+
+profile fcage @{fcage_paths} flags=(attach_disconnected) {
+  allow capability,
+  allow file rwlkm /{**,},
+  allow network,
+  allow unix,
+  allow ptrace,
+  allow signal,
+  allow mqueue,
+  allow io_uring,
+  allow userns,
+  allow mount,
+  allow umount,
+  allow pivot_root,
+  allow dbus,
+
+  # The shadow suite's helpers write a range identity map with a privilege of
+  # their own, and run as they do without this profile.
+  allow Ux /usr/bin/newuidmap,
+  allow Ux /usr/bin/newgidmap,
+
+  # Every other program runs under this profile and the child's together, so
+  # it holds only what both allow. The rule matches `/` as well as every path
+  # beneath it, since that is the path of a program executed from memory.
+  allow pix /{**,} -> &fcage//&fcage//command,
+
+  include if exists <local/fcage>
+
+  profile command flags=(attach_disconnected) {
+    allow file rwlkm /{**,},
+    allow network,
+    allow unix,
+    allow ptrace,
+    allow signal,
+    allow mqueue,
+    allow io_uring,
+    allow mount,
+    allow umount,
+    allow pivot_root,
+    allow dbus,
+
+    # What a root userland uses to own files and switch identities. Each is a
+    # permission check over what the sandbox's identity map holds:
+    #
+    #   chown            give a file whose owner and group the map holds to
+    #                    another identity it holds
+    #   dac_override     read, write and search such a file past its mode
+    #   dac_read_search  read and search it past its mode
+    #   fsetid           keep such a file's set-user-ID and set-group-ID bits
+    #                    across a change to it
+    #   setgid, setuid   become another identity the map holds, set the
+    #                    supplementary groups, and state such an identity as
+    #                    a socket's credentials
+    #
+    # A site whose commands need another adds it in local/fcage-command, and
+    # one whose commands need none refuses all six there:
+    #
+    #   audit deny capability,
+    allow capability chown dac_override dac_read_search fsetid setgid setuid,
+
+    # Refused, with a record. sys_admin is every mount, every namespace but a
+    # user namespace, and the identity map of a new user namespace. net_admin
+    # is interfaces, routes, packet filtering and traffic control, and
+    # net_raw is raw and packet sockets. Every capability not named above is
+    # refused as well, and no rule grants a user namespace.
+    audit deny capability sys_admin net_admin net_raw,
+
+    allow pix /{**,} -> &fcage//command,
+
+    include if exists <local/fcage-command>
+  }
+}
