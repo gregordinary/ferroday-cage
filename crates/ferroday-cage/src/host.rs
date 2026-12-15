@@ -100,7 +100,7 @@ impl fmt::Display for UsernsBlocker {
 /// unprivileged processes; a privileged process may be exempt from some of
 /// them.
 pub fn userns_blocker() -> Option<UsernsBlocker> {
-    if sysctl_value("/proc/sys/kernel/unprivileged_userns_clone") == Some(0) {
+    if userns_clone_disabled() {
         return Some(UsernsBlocker::UnprivilegedUsernsCloneDisabled);
     }
     // The budget, not merely its presence: a launch holds two user namespaces,
@@ -116,6 +116,27 @@ pub fn userns_blocker() -> Option<UsernsBlocker> {
         return Some(UsernsBlocker::ApparmorRestrictsUnprivilegedUserns);
     }
     None
+}
+
+/// The host configuration that refuses a user namespace's creation with `EPERM`
+/// or `EACCES`, for a launch that met one; [`userns_blocker`] without the
+/// `user.max_user_namespaces` sysctl.
+///
+/// That limit answers `ENOSPC`, so it is never why a creation was refused with
+/// either, whatever it is set to, and
+/// [`Error::NamespaceLimitReached`](crate::Error::NamespaceLimitReached) names
+/// it where it is.
+pub(crate) fn userns_refusal() -> Option<UsernsBlocker> {
+    if userns_clone_disabled() {
+        return Some(UsernsBlocker::UnprivilegedUsernsCloneDisabled);
+    }
+    apparmor_restricts_userns().then_some(UsernsBlocker::ApparmorRestrictsUnprivilegedUserns)
+}
+
+/// Whether the `kernel.unprivileged_userns_clone` sysctl, where the kernel has
+/// it, refuses an unprivileged process a user namespace.
+fn userns_clone_disabled() -> bool {
+    sysctl_value("/proc/sys/kernel/unprivileged_userns_clone") == Some(0)
 }
 
 /// Whether AppArmor's restriction of unprivileged user namespaces applies to

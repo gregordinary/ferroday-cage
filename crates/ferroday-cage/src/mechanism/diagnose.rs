@@ -63,7 +63,7 @@ pub(super) fn setup_error(step: SetupStep, errno: i32, detail: u32, labels: Labe
     let refusal = errno == Errno::PERM.raw_os_error() || errno == Errno::ACCESS.raw_os_error();
     if step == SetupStep::Unshare && refusal {
         return Error::UsernsUnavailable {
-            blocker: host::userns_blocker(),
+            blocker: host::userns_refusal(),
             source: std::io::Error::from_raw_os_error(errno),
         };
     }
@@ -251,6 +251,75 @@ mod tests {
             #[cfg(feature = "hardening")]
             landlock: rules,
         }
+    }
+
+    /// Marks the child run of the test below.
+    const NO_USERNS_LEFT: &str = "FERRODAY_CAGE_TEST_DIAGNOSE_NO_USERNS_LEFT";
+
+    /// A refused creation is not blamed on the limit, which answers `ENOSPC`.
+    ///
+    /// The limit is a user namespace's own, so one created for the purpose
+    /// holds it at zero and runs this test binary again inside.
+    #[test]
+    fn a_refused_user_namespace_is_not_blamed_on_the_limit() {
+        use std::process::Stdio;
+
+        use host::UsernsBlocker::{MaxUserNamespacesBelowNesting, MaxUserNamespacesIsZero};
+
+        if std::env::var_os(NO_USERNS_LEFT).is_some() {
+            assert_eq!(host::userns_blocker(), Some(MaxUserNamespacesIsZero));
+            let refused = |errno: Errno| {
+                setup_error(
+                    SetupStep::Unshare,
+                    errno.raw_os_error(),
+                    0,
+                    labels_with_rules(&[]),
+                )
+            };
+            match refused(Errno::PERM) {
+                Error::UsernsUnavailable { blocker, .. } => assert!(
+                    !matches!(
+                        blocker,
+                        Some(MaxUserNamespacesIsZero | MaxUserNamespacesBelowNesting)
+                    ),
+                    "{blocker:?}"
+                ),
+                other => panic!("expected an unavailable user namespace, got {other:?}"),
+            }
+            assert!(matches!(
+                refused(Errno::NOSPC),
+                Error::NamespaceLimitReached { .. }
+            ));
+            return;
+        }
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        let mut command = std::process::Command::new("unshare");
+        command
+            .args(["--user", "--map-root-user", "--", "sh", "-c"])
+            .arg("echo 0 > /proc/sys/user/max_user_namespaces && exec \"$@\"")
+            .arg("sh")
+            .arg(std::env::current_exe().expect("the test binary has a path"))
+            .args(ferroday_cage_testkit::process::rerun_args(
+                &ferroday_cage_testkit::test_name!(
+                    a_refused_user_namespace_is_not_blamed_on_the_limit
+                ),
+            ))
+            .env(NO_USERNS_LEFT, "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let output = ferroday_cage_testkit::process::run_bounded(
+            &mut command,
+            std::time::Duration::from_secs(60),
+        );
+        assert!(
+            output.status.success(),
+            "the rerun answered otherwise:\n{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 
     /// `EACCES` from a mount step that weighs no file's permissions names the

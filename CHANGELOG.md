@@ -2117,6 +2117,9 @@ consumer upgrading can skip it.
   directory service and `getsubids` answered none. `getsubids` answers the same
   where it cannot reach that service, so the reason is now
   `SubordinateAllocationUnknown`, naming the source and what `getsubids` said.
+- `Error::UsernsUnavailable` no longer names the `user.max_user_namespaces`
+  sysctl as the blocker. That limit answers `ENOSPC`, which is
+  `Error::NamespaceLimitReached`, and never the refusal this error reports.
 
 ### Internal
 
