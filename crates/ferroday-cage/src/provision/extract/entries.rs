@@ -7,12 +7,12 @@ use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::fd::AsFd;
 
 use ferrotape::{Entry, Sparse};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, Mode};
 
 use super::super::containment;
 use super::super::error::ProvisionError;
 use super::super::tar::TarReader;
-use super::deferred::{DeferredDirs, DirMeta, settle, timestamps};
+use super::deferred::{DeferredDirs, DirMeta, settle, stated_time};
 use super::lists::ListRecords;
 use super::place::{
     Placed, bytes_to_path, component_cstr, create_replacing, creating_error, entry_refused,
@@ -93,20 +93,17 @@ pub(super) fn extract_file<R: Read>(
     buf: &mut [u8],
     cancelled: &mut Cancelled<'_>,
 ) -> Result<(), ProvisionError> {
+    let access = ListRecords::of(
+        entry.pax_records().access_acl(),
+        &bytes_to_path(entry.path()),
+    )?;
     let parent = open_parent(tree, components, entry.path(), dir_meta)?;
     let leaf = component_cstr(components.last().expect("non-empty"), entry.path())?;
     refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
 
     let fd = create_replacing(
         entry.path(),
-        || {
-            rustix::fs::openat(
-                &parent.dir,
-                &leaf,
-                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::from_raw_mode(0o600),
-            )
-        },
+        || containment::create_file(parent.dir.as_fd(), &leaf),
         &parent.dir,
         &leaf,
     )?;
@@ -131,22 +128,24 @@ pub(super) fn extract_file<R: Read>(
     settle(
         file.as_fd(),
         entry.mode(),
-        &ListRecords::of(entry.pax_records().access_acl()),
+        &access,
         None,
-        Some(entry.mtime().secs()),
+        Some(stated_time(entry)),
         tree.lists,
         &bytes_to_path(entry.path()),
     )
 }
 
 /// Extracts a directory entry; its mode, mtime, and access control lists are
-/// recorded for the deferred pass.
+/// recorded for the deferred pass. A list the kernel would not store is refused
+/// here, before the directory is made, as a file's is before the file is.
 pub(super) fn extract_dir(
     tree: Tree<'_>,
     entry: &Entry,
     components: &[Vec<u8>],
     dir_meta: &mut DeferredDirs,
 ) -> Result<(), ProvisionError> {
+    let meta = DirMeta::of_entry(entry)?;
     let parent = open_parent(tree, components, entry.path(), dir_meta)?;
     let leaf = component_cstr(components.last().expect("non-empty"), entry.path())?;
     prepare_dir(tree, components, entry.path(), dir_meta)?;
@@ -164,8 +163,7 @@ pub(super) fn extract_dir(
         ProvisionError::at("inspecting", bytes_to_path(entry.path())),
     )?;
     let own = own_path(tree, components, entry.path())?;
-    dir_meta.state(&made, own, DirMeta::of_entry(entry));
-    Ok(())
+    dir_meta.record(&made, own, meta)
 }
 
 /// Extracts a symlink; the target is stored verbatim and never resolved.
@@ -196,7 +194,7 @@ pub(super) fn extract_symlink(
     rustix::fs::utimensat(
         &parent.dir,
         &leaf,
-        &timestamps(entry.mtime().secs()),
+        &containment::modified_at(stated_time(entry)),
         AtFlags::SYMLINK_NOFOLLOW,
     )
     .map_err(ProvisionError::at(
@@ -269,6 +267,10 @@ pub(super) fn extract_fifo(
     components: &[Vec<u8>],
     dir_meta: &mut DeferredDirs,
 ) -> Result<(), ProvisionError> {
+    let access = ListRecords::of(
+        entry.pax_records().access_acl(),
+        &bytes_to_path(entry.path()),
+    )?;
     let parent = open_parent(tree, components, entry.path(), dir_meta)?;
     let leaf = component_cstr(components.last().expect("non-empty"), entry.path())?;
     refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
@@ -293,9 +295,9 @@ pub(super) fn extract_fifo(
     settle(
         pipe.as_fd(),
         entry.mode(),
-        &ListRecords::of(entry.pax_records().access_acl()),
+        &access,
         None,
-        Some(entry.mtime().secs()),
+        Some(stated_time(entry)),
         tree.lists,
         &bytes_to_path(entry.path()),
     )

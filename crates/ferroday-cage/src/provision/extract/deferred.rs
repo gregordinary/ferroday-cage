@@ -4,19 +4,20 @@
 //! given it, with its lists and its time, through [`settle`]: a file and a
 //! named pipe as each is written, a directory in that pass.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
+use std::rc::Rc;
 
 use ferrotape::Entry;
-use rustix::fs::{Mode, OFlags, ResolveFlags, Timespec, Timestamps, UTIME_OMIT};
+use rustix::fs::{Mode, OFlags, ResolveFlags, Timespec};
 use rustix::io::Errno;
 
 use super::super::containment;
 use super::super::error::ProvisionError;
 use super::CONTAINMENT;
 use super::lists::{ListIds, ListRecords, apply_lists};
-use super::place::bytes_to_path;
+use super::place::{bytes_to_path, entry_refused};
 
 /// The metadata the deferred pass gives directories, keyed by what each
 /// directory is rather than by how a path spelled it.
@@ -36,7 +37,20 @@ pub(super) struct DeferredDirs {
     dirs: HashMap<(u64, u64), Deferred>,
     /// The next record's place in the order records were made.
     next: u64,
+    /// Every access control list a record holds, once however many directories
+    /// are given it.
+    lists: HashSet<Rc<ListRecords>>,
+    /// What `lists` takes, in bytes, as [`ListRecords::held`] counts it.
+    held: usize,
 }
+
+/// The most the lists recorded for an extraction's directories may take.
+///
+/// A list is held once, and a tree gives its directories few different ones, so
+/// this is room for some hundreds of thousands of them. What it stops is an
+/// archive naming a long list of its own for each directory: tens of kilobytes
+/// of memory to a directory, and a few dozen bytes of a compressed archive.
+const MAX_HELD_LISTS: usize = 32 * 1024 * 1024;
 
 /// One directory's deferred metadata.
 struct Deferred {
@@ -51,23 +65,68 @@ struct Deferred {
 impl DeferredDirs {
     /// Records `meta` as what an entry states of the directory `stat`
     /// describes, at its own `path`, in place of anything recorded of it before.
-    pub(super) fn state(&mut self, stat: &rustix::fs::Stat, path: Vec<u8>, meta: DirMeta) {
+    ///
+    /// # Errors
+    ///
+    /// [`ProvisionError::EntryRefused`] where the lists recorded would take more
+    /// than [`MAX_HELD_LISTS`].
+    pub(super) fn record(
+        &mut self,
+        stat: &rustix::fs::Stat,
+        path: Vec<u8>,
+        mut meta: DirMeta,
+    ) -> Result<(), ProvisionError> {
+        for list in [&mut meta.acl_access, &mut meta.acl_default] {
+            *list = self.share(Rc::clone(list), &path)?;
+        }
+        self.carry(stat, path, meta);
+        Ok(())
+    }
+
+    /// Records `meta`, which holds no list, of the directory `stat` describes,
+    /// at its own `path`: one just carried up from a layered extraction's base,
+    /// which has the base's metadata until an entry states its own.
+    ///
+    /// It was just made, so a record already there is of a directory since
+    /// removed, whose inode this one was given, and this takes its place.
+    pub(super) fn carry(&mut self, stat: &rustix::fs::Stat, path: Vec<u8>, meta: DirMeta) {
         let order = self.next;
         self.next += 1;
         self.dirs
             .insert(identity(stat), Deferred { path, meta, order });
     }
 
-    /// Records `meta` of the directory `stat` describes, at its own `path`, where
-    /// nothing has stated it: a directory carried up from a layered
-    /// extraction's base keeps the base's metadata until an entry states its
-    /// own.
-    pub(super) fn carry(&mut self, stat: &rustix::fs::Stat, path: Vec<u8>, meta: DirMeta) {
-        let order = self.next;
-        if let std::collections::hash_map::Entry::Vacant(vacant) = self.dirs.entry(identity(stat)) {
-            vacant.insert(Deferred { path, meta, order });
-            self.next += 1;
+    /// Drops what is recorded of the directory `stat` describes, one just made
+    /// that nothing describes. Such a record is of a directory since removed, as
+    /// [`carry`](Self::carry) finds one.
+    pub(super) fn forget(&mut self, stat: &rustix::fs::Stat) {
+        self.dirs.remove(&identity(stat));
+    }
+
+    /// `list` as this holds it, held from here on where it was not, for the
+    /// directory at `path`.
+    fn share(
+        &mut self,
+        list: Rc<ListRecords>,
+        path: &[u8],
+    ) -> Result<Rc<ListRecords>, ProvisionError> {
+        if let Some(held) = self.lists.get(&list) {
+            return Ok(Rc::clone(held));
         }
+        let held = self.held.saturating_add(list.held());
+        if held > MAX_HELD_LISTS {
+            return Err(entry_refused(
+                path,
+                format!(
+                    "the access control lists the archive gives its directories take more than \
+                     {} MiB to hold until the directories are written",
+                    MAX_HELD_LISTS >> 20,
+                ),
+            ));
+        }
+        self.held = held;
+        self.lists.insert(Rc::clone(&list));
+        Ok(list)
     }
 }
 
@@ -81,34 +140,40 @@ fn identity(stat: &rustix::fs::Stat) -> (u64, u64) {
 /// its own contents.
 pub(super) struct DirMeta {
     mode: u32,
-    mtime: Option<i64>,
-    /// The access control list the entry records, in the archive's forms.
-    acl_access: ListRecords,
-    /// The default list the entry records, in the archive's forms. Applied
-    /// once every entry is written, as the mode is, so no entry the extraction
-    /// creates beneath the directory inherits it.
-    acl_default: ListRecords,
+    mtime: Option<Timespec>,
+    /// The access control list the entry records.
+    acl_access: Rc<ListRecords>,
+    /// The default list the entry records. Applied once every entry is written,
+    /// as the mode is, so no entry the extraction creates beneath the directory
+    /// inherits it.
+    acl_default: Rc<ListRecords>,
 }
 
 impl DirMeta {
     /// A mode and a modification time, with no access control list.
-    pub(super) fn of(mode: u32, mtime: Option<i64>) -> DirMeta {
+    pub(super) fn of(mode: u32, mtime: Option<Timespec>) -> DirMeta {
         DirMeta {
             mode,
             mtime,
-            acl_access: ListRecords::default(),
-            acl_default: ListRecords::default(),
+            acl_access: Rc::default(),
+            acl_default: Rc::default(),
         }
     }
 
     /// What a directory entry records about the directory.
-    pub(super) fn of_entry(entry: &Entry) -> DirMeta {
-        DirMeta {
+    ///
+    /// # Errors
+    ///
+    /// [`ProvisionError::EntryRefused`] for an access control list the kernel
+    /// would not store, as [`ListRecords::of`] refuses one.
+    pub(super) fn of_entry(entry: &Entry) -> Result<DirMeta, ProvisionError> {
+        let path = bytes_to_path(entry.path());
+        Ok(DirMeta {
             mode: entry.mode(),
-            mtime: Some(entry.mtime().secs()),
-            acl_access: ListRecords::of(entry.pax_records().access_acl()),
-            acl_default: ListRecords::of(entry.pax_records().default_acl()),
-        }
+            mtime: Some(stated_time(entry)),
+            acl_access: Rc::new(ListRecords::of(entry.pax_records().access_acl(), &path)?),
+            acl_default: Rc::new(ListRecords::of(entry.pax_records().default_acl(), &path)?),
+        })
     }
 }
 
@@ -213,7 +278,7 @@ pub(super) fn settle(
     mode: u32,
     access: &ListRecords,
     default: Option<&ListRecords>,
-    mtime: Option<i64>,
+    mtime: Option<Timespec>,
     lists: &ListIds<'_>,
     path: &Path,
 ) -> Result<(), ProvisionError> {
@@ -221,24 +286,18 @@ pub(super) fn settle(
         .map_err(ProvisionError::at("setting the mode of", path))?;
     apply_lists(fd, mode, access, default, lists, path)?;
     if let Some(mtime) = mtime {
-        rustix::fs::futimens(fd, &timestamps(mtime))
+        rustix::fs::futimens(fd, &containment::modified_at(mtime))
             .map_err(ProvisionError::at("setting the times of", path))?;
     }
     Ok(())
 }
 
-/// Timestamps that set the modification time and leave the access time
-/// untouched.
-pub(super) fn timestamps(mtime: i64) -> Timestamps {
-    Timestamps {
-        last_access: Timespec {
-            tv_sec: 0,
-            tv_nsec: UTIME_OMIT,
-        },
-        last_modification: Timespec {
-            tv_sec: mtime,
-            tv_nsec: 0,
-        },
+/// The modification time an archive entry states, to the second, which is as
+/// far as every form of the format states one.
+pub(super) fn stated_time(entry: &Entry) -> Timespec {
+    Timespec {
+        tv_sec: entry.mtime().secs(),
+        tv_nsec: 0,
     }
 }
 
@@ -257,8 +316,9 @@ mod tests {
 
     use super::super::super::error::ProvisionError;
     use super::super::super::identity::Ownership;
+    use super::super::lists::ListRecords;
     use super::super::lists::{Held, ListDisagreement, ListIds};
-    use super::{DeferredDirs, DirMeta, apply_dir_meta, apply_meta_fd};
+    use super::{DeferredDirs, DirMeta, MAX_HELD_LISTS, Rc, apply_dir_meta, apply_meta_fd};
 
     #[test]
     fn a_mode_the_deferred_pass_cannot_set_names_that_step() {
@@ -281,7 +341,7 @@ mod tests {
             None,
             ListDisagreement::Refuse,
         );
-        let err = apply_meta_fd(held.as_fd(), &DirMeta::of(0o755, Some(0)), &lists, &root)
+        let err = apply_meta_fd(held.as_fd(), &DirMeta::of(0o755, None), &lists, &root)
             .expect_err("a path-only descriptor takes no mode");
         assert!(
             matches!(
@@ -293,6 +353,144 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    /// What a directory entry stating the mode 0755 and the access list in
+    /// `list` records.
+    fn listed(list: ListRecords) -> DirMeta {
+        DirMeta {
+            acl_access: Rc::new(list),
+            ..DirMeta::of(0o755, None)
+        }
+    }
+
+    /// The access list of `named` users beside its required entries, the first
+    /// of them `first`.
+    fn long_list(named: u32, first: u32) -> ListRecords {
+        use file_acl::{Acl, Entry, Perm, Qualifier};
+
+        let mut entries = vec![
+            Entry::new(Qualifier::UserObj, Perm::READ),
+            Entry::new(Qualifier::GroupObj, Perm::READ),
+            Entry::new(Qualifier::Mask, Perm::READ),
+            Entry::new(Qualifier::Other, Perm::NONE),
+        ];
+        entries
+            .extend((first..first + named).map(|id| Entry::new(Qualifier::User(id), Perm::READ)));
+        ListRecords::List(Acl::new(entries).expect("the entries make a list"))
+    }
+
+    #[test]
+    fn the_lists_held_for_an_archives_directories_are_bounded() {
+        // A compressed archive can give each of many directories a list as long
+        // as the kernel stores for a few bytes apiece. One list is held once,
+        // however many directories have it, and different ones up to the bound.
+        let root = Scratch::for_test("extract", "deferred-held-lists");
+        let mut stat = rustix::fs::stat(&*root).expect("the root is there");
+        let mut directory = || {
+            stat.st_ino += 1;
+            stat
+        };
+        let mut dirs = DeferredDirs::default();
+        for _ in 0..50 {
+            dirs.record(&directory(), b"same".to_vec(), listed(long_list(8_000, 1)))
+                .expect("one list is held once");
+        }
+        let one = dirs.held;
+        assert!(one >= 8_000 * 8, "{one}");
+        let mut distinct = 0;
+        let err = loop {
+            let list = long_list(8_000, 2 + distinct);
+            match dirs.record(&directory(), b"own".to_vec(), listed(list)) {
+                Ok(()) => distinct += 1,
+                Err(err) => break err,
+            }
+        };
+        assert!(dirs.held <= MAX_HELD_LISTS, "{}", dirs.held);
+        assert!(MAX_HELD_LISTS - dirs.held < one, "{}", dirs.held);
+        assert!(
+            matches!(&err, ProvisionError::EntryRefused { path, reason }
+                if path.as_os_str() == "own" && reason.contains("32 MiB")),
+            "{err:?}",
+        );
+    }
+
+    #[test]
+    fn a_texts_reading_takes_no_more_than_it_is_counted_at() {
+        // The shortest entries there are, each naming someone, so each costs
+        // the most beside its text.
+        let names = 10_000;
+        let mut text = b"u::r,g::r,m::r,o::r".to_vec();
+        text.extend(b",u:a:r".repeat(names));
+        let parsed = file_acl::text::parse(&text).unwrap().unwrap();
+        // What an entry takes is its type's to know. An entry with a name of
+        // one byte is at most a tag, two optional ids, a vector and the least
+        // an allocation is, and the text's six bytes are counted for more.
+        let entry = 8 + 8 + 2 * size_of::<usize>() + 3 * size_of::<usize>();
+        let read = ListRecords::Named {
+            text: parsed,
+            length: text.len(),
+            value: None,
+        };
+        assert!(read.held() >= names * entry, "{}", read.held());
+    }
+
+    #[test]
+    fn a_directory_just_made_takes_the_place_of_a_record_of_its_inode() {
+        // A directory an entry stated can be superseded by a file, and the
+        // next directory made given its inode. What was recorded of the first
+        // is not the second's.
+        let root = Scratch::for_test("extract", "deferred-reused-inode");
+        let held = rustix::fs::open(
+            &*root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .expect("the root opens");
+        let ownership = Ownership::default();
+        let lists = ListIds::new(
+            &ownership,
+            Held {
+                dir: held.as_fd(),
+                path: &root,
+            },
+            None,
+            ListDisagreement::Refuse,
+        );
+        let mode_of = ferroday_cage_testkit::scratch::mode_of;
+        let modified = rustix::fs::Timespec {
+            tv_sec: 1_000_000_000,
+            tv_nsec: 123_456_789,
+        };
+
+        let carried = root.join("carried");
+        std::fs::create_dir(&carried).unwrap();
+        let stat = rustix::fs::stat(&carried).unwrap();
+        let mut dirs = DeferredDirs::default();
+        let stale = || DirMeta::of(0o711, None);
+        dirs.record(&stat, b"removed".to_vec(), stale()).unwrap();
+        dirs.carry(
+            &stat,
+            b"carried".to_vec(),
+            DirMeta::of(0o751, Some(modified)),
+        );
+
+        let implied = root.join("implied");
+        std::fs::create_dir(&implied).unwrap();
+        std::fs::set_permissions(&implied, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let stat = rustix::fs::stat(&implied).unwrap();
+        dirs.record(&stat, b"implied".to_vec(), stale()).unwrap();
+        dirs.forget(&stat);
+
+        apply_dir_meta(held.as_fd(), dirs, &lists).expect("the metadata applies");
+        assert_eq!(mode_of(&carried), 0o751);
+        let given = rustix::fs::stat(&carried).unwrap();
+        assert_eq!(
+            (given.st_mtime, given.st_mtime_nsec as i64),
+            (modified.tv_sec, modified.tv_nsec),
+            "the base's time, whole",
+        );
+        assert_eq!(mode_of(&implied), 0o755);
     }
 
     #[test]
@@ -307,7 +505,8 @@ mod tests {
         std::fs::create_dir_all(root.join("shut/inner")).expect("the tree is made");
         let inner = rustix::fs::stat(root.join("shut/inner")).expect("the directory is there");
         let mut dirs = DeferredDirs::default();
-        dirs.state(&inner, b"shut/inner".to_vec(), DirMeta::of(0o755, None));
+        dirs.record(&inner, b"shut/inner".to_vec(), DirMeta::of(0o755, None))
+            .expect("a record without lists is kept");
         let held = rustix::fs::open(
             &*root,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,

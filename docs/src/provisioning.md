@@ -769,6 +769,11 @@ those would hold a run for as long as it lasted. More than 256 MiB of them,
 beyond what the stream's output accounts for, fails the run. What archivers
 write is far below that.
 
+The archive states an access control list for a directory before the directory's
+contents, and the list is given once they are written. Until then each different
+list is held once, and an archive whose directories state more than 32 MiB of
+different ones fails the run.
+
 The archive comes from a path or from any reader:
 
 ```rust,no_run

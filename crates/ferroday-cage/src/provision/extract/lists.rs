@@ -2,6 +2,7 @@
 //! records give it, in the ids and by the accounts of the root being written
 //! ([`ListIds::stated`]), and the giving of it ([`apply_lists`]).
 
+use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::os::fd::BorrowedFd;
@@ -10,7 +11,7 @@ use std::rc::Rc;
 
 use ferrotape::AclRecords;
 use file_acl::Acl;
-use file_acl::text::{self, Prefer};
+use file_acl::text::{self, Parsed, Prefer};
 use file_acl::xattr::MAX_ENTRIES;
 use rustix::fs::{Mode, XattrFlags};
 use rustix::io::Errno;
@@ -20,31 +21,183 @@ use super::super::identity::{Ownership, Translation};
 use super::super::rooted::Rooted;
 use super::super::{accounts, xattr};
 
-/// One access control list's records in an archive's two forms, the
-/// attribute's value and the list's text, held apart from the entry that
-/// carried them.
+/// The access control list an archive entry's records state, read as the entry
+/// is, with only what its names stand for left to ask.
 ///
-/// ferrotape's [`AclRecords`] borrows the two from the entry. A directory's
-/// lists are applied once every entry beneath it is written, long after the
-/// entry is gone, and keeping only these, rather than every record the entry
-/// carried, holds what a deferred directory costs to the lists it states.
-#[derive(Clone, Default)]
-pub(super) struct ListRecords {
-    /// `SCHILY.xattr.system.posix_acl_access` or `_default`: the attribute's
-    /// value.
-    value: Option<Vec<u8>>,
-    /// `SCHILY.acl.access` or `SCHILY.acl.default`: the list's text.
-    text: Option<Vec<u8>>,
+/// An archive states a list in two forms: the attribute's value, in
+/// `SCHILY.xattr.system.posix_acl_access` or `_default`, and the list's text, in
+/// `SCHILY.acl.access` or `SCHILY.acl.default`. ferrotape's [`AclRecords`]
+/// borrows the two from the entry and reads neither, and each may be as long as
+/// the mebibyte it allows an entry's records. A directory's lists are applied
+/// once every entry beneath it is written, long after the entry is gone. So the
+/// records are read here at once, which refuses one the kernel would not store
+/// where it stands, and what is held is the list.
+#[derive(Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum ListRecords {
+    /// Neither form states a list.
+    #[default]
+    Nothing,
+    /// A list whose every named entry holds an id.
+    List(Acl),
+    /// A text that names users or groups, which the root's own accounts answer
+    /// for as they stand when the list is applied ([`ListIds::stated`]).
+    Named {
+        /// The text, read.
+        text: Parsed,
+        /// How long the text was, which bounds what `text` takes.
+        length: usize,
+        /// What the attribute's value beside the text states, where there is
+        /// one.
+        value: Option<Option<Acl>>,
+    },
 }
 
+/// The most bytes of a reading that one byte of a list's text accounts for.
+///
+/// The shortest entry holding a name is six bytes, `u:a:r,`. Read, it is the
+/// entry, a tag, its permissions and a name held apart with the id that may
+/// follow it, and the allocation the name is in.
+const READ_TEXT: usize = 12;
+
 impl ListRecords {
-    /// The records `records` borrows from an entry, held.
-    pub(super) fn of(records: AclRecords<'_>) -> ListRecords {
-        ListRecords {
-            value: records.binary().map(<[u8]>::to_vec),
-            text: records.text().map(<[u8]>::to_vec),
+    /// The list `records` state for the entry at `path`.
+    ///
+    /// The text is the form GNU tar and bsdtar apply, its names the root's own
+    /// accounts. An entry that carries both forms is given the list only where
+    /// they state the same one: where they differ, or where the text does not
+    /// read or names someone the root has no account for, one reader of the
+    /// archive gives the entry one list and another a different one, or none,
+    /// so the entry is refused. The attribute's value alone, which neither tar
+    /// applies, is given as it stands, so an archive written with only the
+    /// attributes keeps its lists. A text alone is given without the entries
+    /// naming someone the root has no account for, where GNU tar gives no list
+    /// at all.
+    ///
+    /// # Errors
+    ///
+    /// [`ProvisionError::EntryRefused`] for a list the kernel would not store,
+    /// in either form, since nothing about the entry's access could then be
+    /// relied on, and for two forms that state different lists. A list a text
+    /// gives with more entries than an attribute's value holds is one the kernel
+    /// would not store ([`file_acl::xattr::MAX_ENTRIES`]); a value cannot be
+    /// longer. What turns on a name is refused once the names are read.
+    pub(super) fn of(records: AclRecords<'_>, path: &Path) -> Result<ListRecords, ProvisionError> {
+        let value = records
+            .binary()
+            .map(file_acl::xattr::decode)
+            .transpose()
+            .map_err(|flaw| {
+                refused(
+                    path,
+                    format!(
+                        "the access control list it records is not one the kernel stores: {flaw}"
+                    ),
+                )
+            })?;
+        let Some(text) = records.text() else {
+            return Ok(value
+                .flatten()
+                .map_or(ListRecords::Nothing, ListRecords::List));
+        };
+        match text::parse(text).map_err(|flaw| unreadable(path, &flaw))? {
+            Some(parsed) if parsed.holds_names() => Ok(ListRecords::Named {
+                text: parsed,
+                length: text.len(),
+                value,
+            }),
+            parsed => {
+                let list =
+                    read_together(parsed.as_ref(), value.as_ref(), |_| None, |_| None, path)?;
+                Ok(list.map_or(ListRecords::Nothing, ListRecords::List))
+            }
         }
     }
+
+    /// The most bytes this holds beyond its own.
+    pub(super) fn held(&self) -> usize {
+        let entries = |acl: &Acl| std::mem::size_of_val(acl.entries());
+        match self {
+            ListRecords::Nothing => 0,
+            ListRecords::List(acl) => entries(acl),
+            ListRecords::Named { length, value, .. } => {
+                let value = value.as_ref().and_then(Option::as_ref);
+                length * READ_TEXT + value.map_or(0, entries)
+            }
+        }
+    }
+}
+
+/// The refusal of the entry at `path` for the list it records.
+fn refused(path: &Path, reason: String) -> ProvisionError {
+    ProvisionError::EntryRefused {
+        path: path.to_path_buf(),
+        reason,
+    }
+}
+
+/// The refusal of a text that states no list the kernel stores.
+fn unreadable(path: &Path, reason: &dyn std::fmt::Display) -> ProvisionError {
+    refused(
+        path,
+        format!(
+            "the text of the access control list it records states no list the kernel stores: \
+             {reason}"
+        ),
+    )
+}
+
+/// The one list a text and an attribute's value state, `value` the second where
+/// the entry records one, with the text's names read through `user` and `group`;
+/// see [`ListRecords::of`].
+fn read_together(
+    text: Option<&Parsed>,
+    value: Option<&Option<Acl>>,
+    user: impl FnMut(&[u8]) -> Option<u32>,
+    group: impl FnMut(&[u8]) -> Option<u32>,
+    path: &Path,
+) -> Result<Option<Acl>, ProvisionError> {
+    let Some(value) = value else {
+        let Some(text) = text else {
+            return Ok(None);
+        };
+        let list = text
+            .resolve_partial(user, group, Prefer::Name)
+            .map_err(|flaw| unreadable(path, &flaw))?
+            .list;
+        if list.entries().len() > MAX_ENTRIES {
+            return Err(refused(
+                path,
+                format!(
+                    "the access control list its text gives has {} entries, more than the \
+                     {MAX_ENTRIES} an attribute's value holds",
+                    list.entries().len()
+                ),
+            ));
+        }
+        return Ok(Some(list));
+    };
+    let from_text = text
+        .map(|text| text.resolve(user, group, Prefer::Name))
+        .transpose()
+        .map_err(|flaw| match flaw {
+            text::ResolveError::Unresolved { .. } => refused(
+                path,
+                format!(
+                    "the text of the access control list it records beside the list's attribute \
+                     value names someone the root has no account for: {flaw}"
+                ),
+            ),
+            _ => unreadable(path, &flaw),
+        })?;
+    if from_text != *value {
+        return Err(refused(
+            path,
+            "the access control list it records states one list as an attribute value and another \
+             as text"
+                .to_owned(),
+        ));
+    }
+    Ok(from_text)
 }
 
 /// What an extraction does with a member whose mode and access control list
@@ -139,15 +292,6 @@ type Accounts = (AccountIds, AccountIds);
 /// [`Accounts`] stands for.
 type Versions = [Option<accounts::Version>; 2];
 
-/// What an entry's records give one of its lists, read and resolved.
-enum Stated {
-    /// Neither form states a list.
-    Nothing,
-    /// A list, its named entries in the root's ids, without any naming someone
-    /// the root has no account for (`Parsed::resolve_partial`).
-    List(Acl),
-}
-
 impl ListIds<'_> {
     pub(super) fn new<'a>(
         ownership: &'a Ownership,
@@ -180,90 +324,29 @@ impl ListIds<'_> {
             .map(|partial| partial.list)
     }
 
-    /// The list `records` state for the entry at `path`.
-    ///
-    /// The text is the form GNU tar and bsdtar apply, its names the root's own
-    /// accounts. An entry that carries both forms is given the list only where
-    /// they state the same one: where they differ, or where the text does not
-    /// read or names someone the root has no account for, one reader of the
-    /// archive gives the entry one list and another a different one, or none,
-    /// so the entry is refused. The attribute's value alone, which neither tar
-    /// applies, is given as it stands, so an archive written with only the
-    /// attributes keeps its lists. A text alone is given without the entries
-    /// naming someone the root has no account for, where GNU tar gives no list
-    /// at all.
-    ///
-    /// A list the kernel would not store, in either form, refuses the entry,
-    /// since nothing about the entry's access could then be relied on. A list
-    /// a text gives with more entries than an attribute's value holds is one
-    /// ([`file_acl::xattr::MAX_ENTRIES`]); a value cannot be longer.
-    fn stated(&self, records: &ListRecords, path: &Path) -> Result<Stated, ProvisionError> {
-        let refused = |reason: String| ProvisionError::EntryRefused {
-            path: path.to_path_buf(),
-            reason,
-        };
-        let value = records
-            .value
-            .as_deref()
-            .map(file_acl::xattr::decode)
-            .transpose()
-            .map_err(|flaw| {
-                refused(format!(
-                    "the access control list it records is not one the kernel stores: {flaw}"
-                ))
-            })?;
-        let Some(text) = &records.text else {
-            return Ok(value.flatten().map_or(Stated::Nothing, Stated::List));
-        };
-        let unreadable = |reason: &dyn std::fmt::Display| {
-            refused(format!(
-                "the text of the access control list it records states no list the kernel \
-                 stores: {reason}"
-            ))
-        };
-        let parsed = text::parse(text).map_err(|flaw| unreadable(&flaw))?;
-        let accounts = match &parsed {
-            Some(parsed) if parsed.holds_names() => self.accounts()?,
-            _ => Rc::new((AccountIds::new(), AccountIds::new())),
-        };
-        let (users, groups) = &*accounts;
-        let user = |name: &[u8]| users.get(name).copied();
-        let group = |name: &[u8]| groups.get(name).copied();
-        let Some(value) = value else {
-            let Some(parsed) = parsed else {
-                return Ok(Stated::Nothing);
-            };
-            let list = parsed
-                .resolve_partial(user, group, Prefer::Name)
-                .map_err(|flaw| unreadable(&flaw))?
-                .list;
-            if list.entries().len() > MAX_ENTRIES {
-                return Err(refused(format!(
-                    "the access control list its text gives has {} entries, more than the \
-                     {MAX_ENTRIES} an attribute's value holds",
-                    list.entries().len()
-                )));
+    /// The list `records` state for the entry at `path`, its named entries in
+    /// the root's ids, or `None` where they state none: as they were read
+    /// ([`ListRecords::of`]), with the names of a text looked up.
+    fn stated<'r>(
+        &self,
+        records: &'r ListRecords,
+        path: &Path,
+    ) -> Result<Option<Cow<'r, Acl>>, ProvisionError> {
+        match records {
+            ListRecords::Nothing => Ok(None),
+            ListRecords::List(acl) => Ok(Some(Cow::Borrowed(acl))),
+            ListRecords::Named { text, value, .. } => {
+                let (users, groups) = &*self.accounts()?;
+                let list = read_together(
+                    Some(text),
+                    value.as_ref(),
+                    |name| users.get(name).copied(),
+                    |name| groups.get(name).copied(),
+                    path,
+                )?;
+                Ok(list.map(Cow::Owned))
             }
-            return Ok(Stated::List(list));
-        };
-        let from_text = parsed
-            .map(|parsed| parsed.resolve(user, group, Prefer::Name))
-            .transpose()
-            .map_err(|flaw| match flaw {
-                text::ResolveError::Unresolved { .. } => refused(format!(
-                    "the text of the access control list it records beside the list's \
-                     attribute value names someone the root has no account for: {flaw}"
-                )),
-                _ => unreadable(&flaw),
-            })?;
-        if from_text != value {
-            return Err(refused(
-                "the access control list it records states one list as an attribute value and \
-                 another as text"
-                    .to_owned(),
-            ));
         }
-        Ok(value.map_or(Stated::Nothing, Stated::List))
     }
 
     /// The id each name in the root's `/etc/passwd`, and each in its
@@ -329,8 +412,8 @@ pub(super) fn apply_lists(
     let setting =
         |errno: Errno| ProvisionError::io("setting the access control list of", path, errno.into());
     match lists.stated(access, path)? {
-        Stated::Nothing => {}
-        Stated::List(acl) if acl.mode_bits() != mode & 0o777 => match lists.disagreement {
+        None => {}
+        Some(acl) if acl.mode_bits() != mode & 0o777 => match lists.disagreement {
             ListDisagreement::Refuse => {
                 return Err(ProvisionError::EntryRefused {
                     path: path.to_path_buf(),
@@ -349,14 +432,14 @@ pub(super) fn apply_lists(
             }
             ListDisagreement::ListWins => give_access_list(fd, &acl, mode, lists, path)?,
         },
-        Stated::List(acl) => give_access_list(fd, &acl, mode, lists, path)?,
+        Some(acl) => give_access_list(fd, &acl, mode, lists, path)?,
     }
     let Some(default) = default else {
         return Ok(());
     };
     let list = match lists.stated(default, path)? {
-        Stated::Nothing => return Ok(()),
-        Stated::List(acl) => lists.on_host(&acl).unwrap_or_else(|| acl.narrowed()),
+        None => return Ok(()),
+        Some(acl) => lists.on_host(&acl).unwrap_or_else(|| acl.narrowed()),
     };
     let list = file_acl::xattr::encode(&list);
     match rustix::fs::fsetxattr(fd, xattr::DEFAULT_ACL, &list, XattrFlags::empty()) {

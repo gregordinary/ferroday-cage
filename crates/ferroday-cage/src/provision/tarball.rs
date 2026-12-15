@@ -161,6 +161,10 @@ enum Source {
 /// name a large memory cost anywhere in it. What a compressed stream holds that
 /// decodes to nothing is bounded too, at 256 MiB beyond what its output accounts
 /// for: padding, skippable frames, empty members, an index.
+///
+/// A directory's access control lists wait until its contents are written. They
+/// are read with its entry, each different list is held once, and an archive
+/// whose directories state more than 32 MiB of different ones is refused.
 pub struct Tarball {
     source: Source,
     /// The level the archive is read at.

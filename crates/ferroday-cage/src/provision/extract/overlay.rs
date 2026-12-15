@@ -274,7 +274,7 @@ fn overlay_mkdir(
         let made = rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(ProvisionError::at("inspecting", bytes_to_path(&path)))?;
         let own = own_path(tree, components, &path)?;
-        dir_meta.state(&made, own, DirMeta::of(mode, None));
+        dir_meta.record(&made, own, DirMeta::of(mode, None))?;
     }
     Ok(())
 }
@@ -299,14 +299,7 @@ fn overlay_file(
 
     let fd = create_replacing(
         &path,
-        || {
-            rustix::fs::openat(
-                &parent.dir,
-                &leaf,
-                OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::from_raw_mode(0o600),
-            )
-        },
+        || containment::create_file(parent.dir.as_fd(), &leaf),
         &parent.dir,
         &leaf,
     )?;

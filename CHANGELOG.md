@@ -585,6 +585,12 @@ consumer upgrading can skip it.
   `--restricted-profile` could write lines that read as `fcage`'s. A
   certificate's user id is escaped in `--debian-keyring-horizon` and
   `--gentoo-keyring-horizon` as well (`ferroday-cage-cli`).
+- An archive's access control lists for its directories are read as each
+  directory's entry is, and one the kernel would not store is refused there.
+  What an extraction holds of them until the directories' contents are written
+  is bounded at 32 MiB, each different list held once, and an archive past that
+  is refused. The records were held as they came, up to a mebibyte for each
+  directory, so an archive of a few kilobytes could take hundreds of megabytes.
 
 ### Added
 
@@ -2071,6 +2077,9 @@ consumer upgrading can skip it.
   `HttpFetch::concurrency` allows, where a whole bootstrap now opens that many.
 - An ASCII-armored keyring is refused as one, naming `gpg --dearmor`. It was
   refused as a keyring whose packet framing is damaged.
+- A directory a layered build carries up from its base keeps the base's
+  modification time whole, its nanoseconds included, and is never given the mode
+  and time of an earlier directory whose inode it was given.
 
 ### Internal
 

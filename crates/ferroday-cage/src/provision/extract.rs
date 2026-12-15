@@ -399,7 +399,7 @@ impl Extraction {
                 // unless the caller fixed the root's mode instead.
                 if entry.kind() == EntryKind::Directory {
                     if !self.root_mode_fixed {
-                        self.root_meta = Some(DirMeta::of_entry(&entry));
+                        self.root_meta = Some(DirMeta::of_entry(&entry)?);
                     }
                     continue;
                 }
@@ -1528,6 +1528,38 @@ mod list_tests {
                 reason
             }
             other => panic!("{test}: expected the entry refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_directorys_list_is_read_with_its_entry_and_not_held_as_it_came() {
+        // A directory's lists wait for every entry to be written. One that is no
+        // list is refused at the directory, before anything after it is read,
+        // rather than held as its record came, up to a mebibyte to a directory.
+        let junk = vec![b'x'; 1 << 19];
+        for record in ["SCHILY.acl.access", "SCHILY.acl.default"] {
+            let root = Scratch::for_test("extract", "directory-junk-list");
+            let mut tar = Tar::new();
+            tar.file("before", 0o644, b"x")
+                .pax(&pax_record(record, &junk))
+                .dir("holding", 0o755)
+                .file("after", 0o644, b"x");
+            let err = extract_archive(
+                &mut TarReader::in_memory(&tar.finish()[..]),
+                &root,
+                ListDisagreement::Refuse,
+                &mut |_, _| Ok(Placement::Write),
+                &mut || false,
+            )
+            .expect_err("the record states no list");
+            assert!(
+                matches!(&err, ProvisionError::EntryRefused { path, .. }
+                    if path.as_os_str().as_encoded_bytes().starts_with(b"holding")),
+                "{record}: {err:?}",
+            );
+            assert!(root.join("before").exists(), "{record}");
+            assert!(!root.join("holding").exists(), "{record}");
+            assert!(!root.join("after").exists(), "{record}");
         }
     }
 

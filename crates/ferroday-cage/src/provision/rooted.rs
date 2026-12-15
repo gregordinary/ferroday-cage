@@ -768,16 +768,7 @@ impl Rooted {
             .map_err(io::Error::from)
             .and_then(|(parent, leaf)| {
                 let fd = containment::replacing(&parent, &leaf, || {
-                    rustix::fs::openat(
-                        &parent,
-                        &leaf,
-                        OFlags::CREATE
-                            | OFlags::EXCL
-                            | OFlags::WRONLY
-                            | OFlags::NOFOLLOW
-                            | OFlags::CLOEXEC,
-                        Mode::from_raw_mode(0o600),
-                    )
+                    containment::create_file(parent.as_fd(), &leaf)
                 })?;
                 let mut file = File::from(fd);
                 file.write_all(contents)?;
@@ -818,17 +809,7 @@ impl Rooted {
         for made in made.dirs.iter().rev() {
             rustix::fs::fchmod(&made.dir, Mode::from_raw_mode(made.mode))?;
             if let Some(modified) = made.modified {
-                let omit = rustix::fs::Timespec {
-                    tv_sec: 0,
-                    tv_nsec: rustix::fs::UTIME_OMIT,
-                };
-                rustix::fs::futimens(
-                    &made.dir,
-                    &rustix::fs::Timestamps {
-                        last_access: omit,
-                        last_modification: modified,
-                    },
-                )?;
+                rustix::fs::futimens(&made.dir, &containment::modified_at(modified))?;
             }
         }
         reown(&self.root, &made.owed, &self.ownership).map_err(io::Error::other)

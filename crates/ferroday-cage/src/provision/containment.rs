@@ -389,6 +389,33 @@ pub(super) fn make_dir(parent: BorrowedFd<'_>, leaf: &CStr) -> Result<OwnedFd, E
     open_child_dir(parent, leaf, OFlags::RDONLY)
 }
 
+/// Creates the regular file `leaf` in `parent`, where nothing holds the name,
+/// and opens it for writing.
+///
+/// Its owner alone can read or write it until the caller gives it the mode it
+/// is to have, through the descriptor, once it holds what it is to hold. Under
+/// [`replacing`], what held the name goes first.
+pub(super) fn create_file(parent: BorrowedFd<'_>, leaf: &CStr) -> Result<OwnedFd, Errno> {
+    rustix::fs::openat(
+        parent,
+        leaf,
+        OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o600),
+    )
+}
+
+/// Timestamps that set the modification time to `time` and leave the access time
+/// as it is.
+pub(super) fn modified_at(time: rustix::fs::Timespec) -> rustix::fs::Timestamps {
+    rustix::fs::Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: 0,
+            tv_nsec: rustix::fs::UTIME_OMIT,
+        },
+        last_modification: time,
+    }
+}
+
 /// The entries of the directory `dir` holds, `.` and `..` left out, each as its
 /// directory entry records it: the name, and the type, which is
 /// [`FileType::Unknown`](rustix::fs::FileType::Unknown) where the filesystem

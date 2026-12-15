@@ -153,9 +153,12 @@ fn place_made(made: Made<'_>, dir_meta: &mut DeferredDirs) -> Result<(), Errno> 
         Some(stat) => dir_meta.carry(
             &rustix::fs::fstat(made.dir)?,
             made.path.to_vec(),
-            DirMeta::of(stat.st_mode & 0o7777, Some(overlay::modified(stat).tv_sec)),
+            DirMeta::of(stat.st_mode & 0o7777, Some(overlay::modified(stat))),
         ),
-        None => rustix::fs::fchmod(made.dir, Mode::from_raw_mode(IMPLIED_DIR_MODE))?,
+        None => {
+            dir_meta.forget(&rustix::fs::fstat(made.dir)?);
+            rustix::fs::fchmod(made.dir, Mode::from_raw_mode(IMPLIED_DIR_MODE))?;
+        }
     }
     Ok(())
 }

@@ -587,6 +587,8 @@ subjects, so search all of them before concluding that a question is not asked.
 | Open the directory a change set's path names, however deep | `provision::changes::entry::resolve`, a chain of `containment::open_child_dir`, since such a path can be longer than `PATH_MAX`, which `containment::open_dir` refuses. `entry::open_dir` opens the last directory for an access of the caller's |
 | Walk a tree deeper than the descriptor limit, holding one level at a time | `provision::changes::entry::climb`, back up by `..` to the directory the walk left, held to it by device and inode, as the change sets' reader, fork and apply walk. A removal never climbs. `mechanism::delete_tree` renames a deeper directory up into its start instead, since a removal must finish where a writer moves a directory it is in, and a reader can fail there |
 | Create the missing directories of a chain inside a tree | `provision::containment::create_dirs` |
+| Create a file in a tree where nothing holds the name, its owner's alone until it is given its mode | `provision::containment::create_file`, under `containment::replacing` where what holds the name goes first |
+| Move an entry's modification time and leave its access time | `provision::containment::modified_at` |
 | Create the missing directories on the host above a tree a sandbox writes, owner-only | `provision::create_private_dirs`, at `provision::PRIVATE_DIR_MODE`, which a launch's overlay layers take a level at a time |
 | Replace whatever holds a name in a tree with a new entry, an empty directory included | `provision::containment::replacing`, over `containment::remove_at`, and `containment::link_replacing` for a hard link, to which a name already holding its target is done |
 | Open the regular file a walk just inspected, refusing whatever took its name | `provision::containment::open_typed_file` |
@@ -633,7 +635,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Is this `security.capability` value one the kernel stores, and what are its effective flag, permitted set and root? | `file_capability::FileCapability::decode`, and `file_capability::NAME` for the attribute's name |
 | Does this extended attribute hold an access control list, and take one off an entry that inherited it | `provision::xattr::is_list`, `xattr::remove_list` |
 | Is this attribute value an access control list the kernel stores and libacl passes, and what is wrong with it if not? Read or write one as the text a `SCHILY.acl.*` record holds | `file_acl::xattr::decode`, its `DecodeError`, and `xattr::encode`; `file_acl::text::parse`, `Parsed::resolve_partial` for a name the root has no account for, and `text::write` |
-| Which list does an archive entry's records give it, in the root's own ids and names? | `provision::extract::lists::ListIds::stated`, over ferrotape's `AclRecords`, held as `lists::ListRecords` |
+| Which list does an archive entry's records give it, in the root's own ids and names? | `provision::extract::lists::ListRecords::of`, which reads ferrotape's `AclRecords` as the entry is read, and `lists::ListIds::stated` for the accounts a text names, as the list is applied |
 
 #### Bytes, text and numbers
 
