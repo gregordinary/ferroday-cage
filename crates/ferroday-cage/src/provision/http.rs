@@ -3,7 +3,8 @@
 //! It speaks just enough HTTP to retrieve static files from a distribution
 //! mirror over plain `http://` — a single `GET` for the resource's own bytes,
 //! content-length or chunked bodies, capped redirects, connect and read
-//! timeouts — with no dependency beyond `std::net`. Authenticity of what it fetches comes from the archive
+//! timeouts — over the standard library's sockets, with no HTTP or TLS library
+//! beneath it. Authenticity of what it fetches comes from the archive
 //! signature, verified above this layer, not from the transport; a consumer
 //! who needs HTTPS or a proxy supplies their own [`Fetch`]. `file://` URLs
 //! read a local path, which serves local mirrors and the test suite.
@@ -67,7 +68,9 @@ pub struct HttpFetch {
     max_redirects: u32,
     cross_host_redirects: bool,
     concurrency: usize,
-    /// The connection the last request left open, held for the next one.
+    /// The connections earlier requests left open, held for the next ones, the
+    /// one used last at the end. At most [`concurrency`](Self::concurrency) of
+    /// them.
     ///
     /// A bootstrap fetches a few hundred resources from one host, so a
     /// connection per resource is a few hundred DNS lookups, handshakes and
@@ -77,10 +80,11 @@ pub struct HttpFetch {
     /// what tells it where a response ends without waiting for the socket to
     /// close.
     ///
-    /// One connection rather than a pool: `fetch` takes `&mut self` and so
-    /// runs one request at a time, and [`fetch_all`](Fetch::fetch_all) gives
-    /// each of its workers a fetcher of its own.
-    idle: Option<Kept>,
+    /// [`fetch`](Fetch::fetch) takes `&mut self` and so uses one at a time.
+    /// [`fetch_all`](Fetch::fetch_all) hands each of its workers one, and holds
+    /// what they leave open, so the batches a bootstrap downloads in go down
+    /// the same few connections from the first to the last.
+    idle: Vec<Kept>,
 }
 
 /// A connection held open between requests, with the reader the last response
@@ -93,6 +97,11 @@ struct Kept {
 }
 
 impl Kept {
+    /// Whether the connection is one to the server `url` names.
+    fn reaches(&self, url: &HttpUrl) -> bool {
+        self.host.eq_ignore_ascii_case(&url.host) && self.port == url.port
+    }
+
     /// Whether nothing waits to be read on the connection, so that what is read
     /// next is the answer to the next request.
     ///
@@ -131,7 +140,7 @@ impl Clone for HttpFetch {
             max_redirects: self.max_redirects,
             cross_host_redirects: self.cross_host_redirects,
             concurrency: self.concurrency,
-            idle: None,
+            idle: Vec::new(),
         }
     }
 }
@@ -139,7 +148,7 @@ impl Clone for HttpFetch {
 impl Default for HttpFetch {
     fn default() -> Self {
         HttpFetch {
-            idle: None,
+            idle: Vec::new(),
             connect_timeout: Some(Duration::from_secs(30)),
             io_timeout: Some(Duration::from_secs(120)),
             // A whole-request wall-clock ceiling. The per-read timeout alone
@@ -288,9 +297,11 @@ impl Fetch for HttpFetch {
     /// and a hundred small ones does not wait on the large one.
     ///
     /// Each worker carries a fetcher of its own, cloned from this one, and so
-    /// keeps its own connection open across the jobs it takes. This fetcher's
-    /// own connection is not shared with them: one socket carrying two
-    /// interleaved responses is not HTTP.
+    /// keeps its own connection open across the jobs it takes: one socket
+    /// carrying two interleaved responses is not HTTP. A connection this fetcher
+    /// holds open is handed to a worker, and what the workers leave open is held
+    /// for the next call, so one batch after another opens no more connections
+    /// than one does.
     ///
     /// A worker the host will not start a thread for is one fewer at once. The
     /// process's or the service's task limit (`RLIMIT_NPROC`, a cgroup's
@@ -322,22 +333,38 @@ impl Fetch for HttpFetch {
                 .into_iter(),
         );
 
-        thread::scope(|scope| {
-            let mut started = 0;
+        let left_open = thread::scope(|scope| {
+            let mut started = Vec::with_capacity(workers);
             for _ in 0..workers {
                 let queue = &queue;
                 let mut fetcher = self.clone();
-                let worker = thread::Builder::new()
-                    .spawn_scoped(scope, move || take_jobs(&mut fetcher, queue));
-                if worker.is_err() {
-                    break;
+                // One connection is all a worker uses, and so all it keeps.
+                fetcher.concurrency = 1;
+                fetcher.idle.extend(self.idle.pop());
+                let worker = thread::Builder::new().spawn_scoped(scope, move || {
+                    take_jobs(&mut fetcher, queue);
+                    fetcher.idle
+                });
+                match worker {
+                    Ok(worker) => started.push(worker),
+                    Err(_) => break,
                 }
-                started += 1;
             }
-            if started < workers {
+            if started.len() < workers {
                 take_jobs(self, &queue);
             }
+            started
+                .into_iter()
+                .flat_map(|worker| {
+                    worker
+                        .join()
+                        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+                })
+                .collect::<Vec<_>>()
         });
+        for kept in left_open {
+            self.keep(kept);
+        }
 
         outcomes
             .into_iter()
@@ -559,11 +586,7 @@ impl HttpFetch {
     ) -> Result<Step, FetchError> {
         let parsed = parse_http_url(url).map_err(|reason| FetchError::url(url, reason))?;
 
-        let kept = self
-            .idle
-            .take()
-            .filter(|kept| kept.host.eq_ignore_ascii_case(&parsed.host) && kept.port == parsed.port)
-            .filter(Kept::is_quiet);
+        let kept = self.take_idle(&parsed);
         let reused = kept.is_some();
         match self.exchange(url, &parsed, kept, sink, cap, deadline) {
             Err(Exchange::BeforeBody(_)) if reused => self
@@ -571,6 +594,27 @@ impl HttpFetch {
                 .map_err(Exchange::into_error),
             outcome => outcome.map_err(Exchange::into_error),
         }
+    }
+
+    /// The connection to the server `url` names that was used last and that a
+    /// request can go down. One found not to be quiet is let go.
+    fn take_idle(&mut self, url: &HttpUrl) -> Option<Kept> {
+        loop {
+            let at = self.idle.iter().rposition(|kept| kept.reaches(url))?;
+            let kept = self.idle.remove(at);
+            if kept.is_quiet() {
+                return Some(kept);
+            }
+        }
+    }
+
+    /// Holds `kept` open for the next request, letting go of the one that has
+    /// waited longest where there are as many as this fetcher holds.
+    fn keep(&mut self, kept: Kept) {
+        if self.idle.len() >= self.concurrency {
+            self.idle.remove(0);
+        }
+        self.idle.push(kept);
     }
 
     /// One request-and-response over `kept`, or over a fresh connection where
@@ -600,7 +644,7 @@ impl HttpFetch {
         let persistent = framed && !headers.close && status.version >= (1, 1);
         let mut keep = |reader| {
             if persistent {
-                self.idle = Some(Kept {
+                self.keep(Kept {
                     host: parsed.host.clone(),
                     port: parsed.port,
                     reader,

@@ -2066,6 +2066,9 @@ consumer upgrading can skip it.
   in, such as a `Packages.gz` sent with `Content-Encoding: x-gzip`, as Apache
   sends one where `AddEncoding` names the extension. It took the label for a
   coding applied to the transfer and refused the mirror.
+- `HttpFetch` holds the connections of one batch of downloads open for the
+  next. Each batch of sixteen packages opened as many new connections as
+  `HttpFetch::concurrency` allows, where a whole bootstrap now opens that many.
 
 ### Internal
 

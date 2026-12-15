@@ -1785,8 +1785,8 @@ A transport is `Send`, because the provisioner owns it and is itself `Send`.
 [Thread bounds](stability.md#thread-bounds) covers the rule.
 
 The bundled fetcher holds its connection open between requests, as HTTP/1.1 does
-by default. A bootstrap installing a few hundred packages from one host
-therefore pays one handshake rather than a few hundred.
+by default. A bootstrap installs a few hundred packages from one host, and pays
+a handshake for each connection it downloads on. That is four by default.
 
 A bootstrap is nearly all network on a cold cache. The packages it is about to
 install are therefore asked for in batches through `Fetch::fetch_all`, before
@@ -1794,7 +1794,8 @@ the package-by-package wave runs. That method has a default body, one `fetch`
 per job in order. A transport that overrides nothing therefore fetches a batch
 one job after another, as `fetch` alone would.
 
-`HttpFetch` overrides it and runs four at once, each on a connection of its own.
+`HttpFetch` overrides it and runs four at once, each on a connection of its own,
+which it holds open for the next batch.
 `HttpFetch::concurrency` changes how many. The ceiling is deliberately low. An
 archive mirror is usually somebody else's bandwidth, and the win is in
 overlapping latency rather than in saturating a link.

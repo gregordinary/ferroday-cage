@@ -268,7 +268,7 @@ fn an_http_1_0_peer_is_not_held_open() {
     let mut fetcher = HttpFetch::new();
     fetch_repeatedly(&mut fetcher, &served.url, 1, b"first");
     assert!(
-        fetcher.idle.is_none(),
+        fetcher.idle.is_empty(),
         "a peer older than HTTP/1.1 is not held open",
     );
     drop(fetcher);
@@ -500,7 +500,7 @@ fn a_peer_that_says_it_will_close_is_not_held_open() {
             .expect("each fetch answers");
         assert_eq!(out, b"only");
     }
-    assert!(fetcher.idle.is_none(), "a closing peer is not held open");
+    assert!(fetcher.idle.is_empty(), "a closing peer is not held open");
     served.join().expect("the server thread ends");
 }
 
@@ -574,7 +574,7 @@ fn a_request_goes_down_no_connection_its_peer_has_closed() {
     let mut fetcher = HttpFetch::new();
     fetch_repeatedly(&mut fetcher, &url, 1, b"first");
     served.join().expect("the server thread ends");
-    let kept = fetcher.idle.as_ref().expect("the connection was kept");
+    let kept = fetcher.idle.first().expect("the connection was kept");
     ferroday_cage_testkit::fd::readable_by(
         &kept.reader.get_ref().inner,
         Instant::now() + Duration::from_secs(30),
@@ -807,6 +807,55 @@ fn a_batch_fetches_several_at_once() {
 
 /// The marker the task-limit test's child process finds its files by.
 const TASK_LIMITED: &str = "FERRODAY_CAGE_TEST_HTTP_TASK_LIMIT";
+
+#[test]
+fn one_batch_after_another_goes_down_the_same_connections() {
+    // A bootstrap's packages are downloaded in many batches from one host. The
+    // workers of each take up the connections the last left open, and so does a
+    // fetch between two batches.
+    let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .expect("a loopback listener binds");
+    let url = format!("http://{}/x", listener.local_addr().expect("it is bound"));
+    let accepted = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = std::sync::Arc::clone(&accepted);
+    // One thread to a connection, so that each worker of a batch is answered.
+    // The thread that accepts ends with the test's process.
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::spawn(move || {
+                let mut request = BufReader::new(stream.try_clone().expect("the stream clones"));
+                let mut line = String::new();
+                while request.read_line(&mut line).is_ok_and(|read| read > 0) {
+                    if line == "\r\n" && stream.write_all(response).is_err() {
+                        return;
+                    }
+                    line.clear();
+                }
+            });
+        }
+    });
+
+    let mut fetcher = HttpFetch::new().concurrency(3);
+    for _ in 0..4 {
+        let mut bodies = vec![Vec::new(); 12];
+        let mut jobs: Vec<FetchJob<'_>> = bodies
+            .iter_mut()
+            .map(|body| FetchJob::new(FetchRequest::new(&url), body))
+            .collect();
+        for outcome in fetcher.fetch_all(&mut jobs) {
+            outcome.expect("the job is served");
+        }
+        drop(jobs);
+        assert!(bodies.iter().all(|body| body == b"ok"));
+        fetch_repeatedly(&mut fetcher, &url, 2, b"ok");
+        assert!(fetcher.idle.len() <= 3, "{} held", fetcher.idle.len());
+    }
+    let connections = accepted.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(connections <= 3, "{connections} connections were opened");
+}
 
 #[test]
 fn a_batch_the_host_starts_no_thread_for_still_fetches_every_job() {
@@ -1570,7 +1619,7 @@ fn a_malformed_head_fails_the_fetch_and_costs_its_connection() {
         assert!(matches!(err, FetchError::Io { .. }), "{head:?}: {err:?}");
         assert!(err.is_failover(), "{head:?}: {err}");
         assert!(out.is_empty(), "{head:?}");
-        assert!(fetcher.idle.is_none(), "{head:?}");
+        assert!(fetcher.idle.is_empty(), "{head:?}");
         assert_eq!(served.connections(), 1, "{head:?}");
         drop(fetcher);
     }
