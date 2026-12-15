@@ -138,9 +138,9 @@ struct ParentSide {
     stdout: Option<OwnedFd>,
     /// Read end of the captured standard error, when observing.
     stderr: Option<OwnedFd>,
-    /// Write end of the proceed pipe, present only for a gated launch: a
-    /// write releases the gated command, a close abandons it.
-    proceed_write: Option<OwnedFd>,
+    /// Caller end of the proceed gate, present only for a gated launch: a
+    /// byte releases the gated command, a close abandons it.
+    proceed: Option<OwnedFd>,
     /// Caller end of the map gate, present only for a range-mapped launch:
     /// stage A signals ready on it after unsharing, the caller applies the
     /// map against stage A's pid, and the go byte releases the stage.
@@ -165,7 +165,7 @@ struct ParentSide {
 /// [`child::Context`] assembled before the fork, and nothing else of this
 /// module. The stage ends in `execve` or `exit_group`. In the
 /// parent it returns the caller's ends of the channels. A `gated` launch
-/// additionally carries a proceed pipe, whose read end the command stage
+/// additionally carries a proceed gate, whose other end the command stage
 /// blocks on before `execve`; a `terminal` launch additionally carries the
 /// terminal channel, over which the sandbox sends the primary of the
 /// pseudoterminal it allocates for itself.
@@ -228,8 +228,11 @@ fn fork_launch(
     };
     let pipe = || pipe::pipe_with(PipeFlags::CLOEXEC).and_then(pair);
     // Seqpacket keeps each message whole: the pidfd delivery and each control
-    // request on the control socket, ready and go on the map gate, and the
-    // primary on the terminal channel.
+    // request on the control socket, ready and go on the map gate, go on the
+    // proceed gate, and the primary on the terminal channel. Everything the
+    // caller writes to a process of the launch goes over one of them, since a
+    // send on a socket can be told not to raise `SIGPIPE`, whose default action
+    // would end a caller writing to a sandbox that had just died.
     let seqpacket = || {
         rustix::net::socketpair(
             AddressFamily::UNIX,
@@ -269,9 +272,9 @@ fn fork_launch(
     } else {
         (None, None)
     };
-    // The proceed pipe exists only for a gated launch.
+    // The proceed gate exists only for a gated launch.
     let proceed = if gated {
-        Some(pipe().map_err(spawn_error)?)
+        Some(seqpacket().map_err(spawn_error)?)
     } else {
         None
     };
@@ -314,7 +317,7 @@ fn fork_launch(
         null_fd: null.as_fd(),
         capture_stdout_fd: stdout_pipe.as_ref().map(|(_, write)| write.as_fd()),
         capture_stderr_fd: stderr_pipe.as_ref().map(|(_, write)| write.as_fd()),
-        proceed_fd: proceed.as_ref().map(|(read, _)| read.as_fd()),
+        proceed_fd: proceed.as_ref().map(|(_, stage)| stage.as_fd()),
         map_gate_fd: map_gate.as_ref().map(|(_, stage)| stage.as_fd()),
         stdin_fd: plan.stdin.caller_fd(),
         stdout_fd: plan.stdout.caller_fd(),
@@ -359,9 +362,9 @@ fn fork_launch(
                 drop(write);
                 read
             });
-            let proceed_write = proceed.map(|(read, write)| {
-                drop(read);
-                write
+            let proceed = proceed.map(|(caller, stage)| {
+                drop(stage);
+                caller
             });
             let map_gate = map_gate.map(|(caller, stage)| {
                 drop(stage);
@@ -385,7 +388,7 @@ fn fork_launch(
                 status_read,
                 stdout,
                 stderr,
-                proceed_write,
+                proceed,
                 map_gate,
                 terminal,
                 #[cfg(feature = "hardening")]
@@ -709,7 +712,7 @@ pub(crate) fn spawn(
 /// socket for as long as it supervises. Without a PID namespace the stage is
 /// the supervisor, and a command it forked may run on.
 ///
-/// A gated launch's caller drops its proceed pipe first, so that a command held
+/// A gated launch's caller drops its proceed gate first, so that a command held
 /// at the gate is released into failing rather than left waiting there.
 fn give_up(
     stage: &Forked,
@@ -754,7 +757,7 @@ fn ask_to_end(control: &OwnedFd) {
 /// collects it and exits, and so is not killed here: killed, it would leave
 /// the command running with no supervisor at all. A supervisor still busy
 /// with the launch acts on the request once it supervises, and a gated
-/// command reaches that point only once its proceed pipe has closed, which is
+/// command reaches that point only once its proceed gate has closed, which is
 /// why the gated caller drops it first.
 ///
 /// The launch stage is then reaped. Without a PID namespace that is the
@@ -804,8 +807,8 @@ pub(crate) struct PendingLaunch {
     stdout: Option<OwnedFd>,
     /// Read end of the captured standard error, when observing.
     stderr: Option<OwnedFd>,
-    /// Write end of the proceed pipe: a write releases the command.
-    proceed_write: OwnedFd,
+    /// Caller end of the proceed gate: a byte releases the command.
+    proceed: OwnedFd,
     /// The plan launched: whether the sandbox has its own PID namespace, which
     /// decides the reap; its network; and the labels a setup step that fails
     /// after release is named by.
@@ -847,19 +850,19 @@ pub(crate) fn spawn_pending(
     created: &mut Vec<CreatedTarget>,
 ) -> Result<(PendingLaunch, Option<OwnedFd>), Error> {
     let mut parent = start_launch(plan, observe, true, terminal, cgroup_procs, None, progress)?;
-    let proceed_write = parent
-        .proceed_write
+    let proceed = parent
+        .proceed
         .take()
-        .expect("a gated launch carries a proceed pipe");
+        .expect("a gated launch carries a proceed gate");
 
     let (pidfd, pid) = match receive_supervisor(&parent.host_sock, &parent.stage, None) {
         Ok(Publication::Received(pidfd, pid)) => (pidfd, pid),
         // Not in hand. The record says why where a setup step failed, and the
-        // launch is torn down either way. The proceed pipe goes first, so a
-        // command held at its gate, or on its way there, fails at it rather
-        // than waiting on a pipe whose only write end is this function's.
+        // launch is torn down either way. The proceed gate goes first, so a
+        // command held at it, or on its way there, fails at it rather than
+        // waiting on a gate whose only other end is this function's.
         received => {
-            drop(proceed_write);
+            drop(proceed);
             if let Ok(publication) = &received
                 && let Some(foreground) = &mut parent.foreground
             {
@@ -898,7 +901,7 @@ pub(crate) fn spawn_pending(
 
     match read_report(&parent.report_read, created, plan.ops.len(), None) {
         Ok(Report::Held) => {}
-        // With the proceed pipe still open no command has been released, so a
+        // With the proceed gate still shut no command has been released, so a
         // failure is a step before the gate, and the supervisor exits on it.
         Ok(Report::SetupFailed {
             step,
@@ -937,7 +940,7 @@ pub(crate) fn spawn_pending(
             status_read: parent.status_read,
             stdout: parent.stdout,
             stderr: parent.stderr,
-            proceed_write,
+            proceed,
             plan: Arc::clone(plan),
             foreground: parent.foreground,
             #[cfg(feature = "hardening")]
@@ -976,15 +979,22 @@ impl PendingLaunch {
     ///
     /// Once this returns an error, the supervisor has exited.
     pub(crate) fn proceed(self, progress: &mut dyn FnMut(Progress)) -> Result<Launched, Error> {
-        // Release the command: any byte is the go signal. A failed write means
-        // the command process is already gone; the report read below reports
-        // the true outcome.
-        let _ = frame::retry_on_intr!(rustix::io::write(&self.proceed_write, &[PROCEED_BYTE]));
-        drop(self.proceed_write);
+        // Release the command: any byte is the go signal. A failed send means
+        // every process of the launch that held the gate is already gone, the
+        // command among them, and the report read below says why where a setup
+        // step did.
+        let released = frame::write_full(self.proceed.as_fd(), &[PROCEED_BYTE]).is_ok();
+        drop(self.proceed);
 
         // Every created target was reported before the command was held, so a
         // record naming one now is a broken protocol.
         match read_report(&self.report_read, &mut Vec::new(), 0, None) {
+            // The report's end alone is the exec's success. A command that was
+            // gone before its release ended the report too.
+            Ok(Report::ExecSucceeded) if !released => {
+                abort_launch(&self.stage, &self.pidfd);
+                Err(Error::SupervisorLost)
+            }
             Ok(Report::ExecSucceeded) => {
                 progress(Progress::Executing);
                 Ok(Launched {
@@ -1029,6 +1039,17 @@ impl PendingLaunch {
                 Err(err)
             }
         }
+    }
+
+    /// Kills the supervisor and the launch stage, as something outside the
+    /// library would, and returns once both have exited and nothing holds the
+    /// proceed gate. The stage is left to reap.
+    #[cfg(test)]
+    pub(crate) fn kill_outright(&self) {
+        let _ = rustix::process::pidfd_send_signal(&self.pidfd, rustix::process::Signal::KILL);
+        self.stage.kill();
+        let _ = await_exit(self.pidfd.as_fd());
+        let _ = await_exit(self.stage.pidfd());
     }
 
     /// Tears the pending launch down: kills the supervisor, reaps the launch

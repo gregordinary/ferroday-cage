@@ -130,9 +130,9 @@ pub(in crate::mechanism) struct Context<'a> {
     pub(in crate::mechanism) capture_stdout_fd: Option<BorrowedFd<'a>>,
     /// Write end of the captured standard error, when observing.
     pub(in crate::mechanism) capture_stderr_fd: Option<BorrowedFd<'a>>,
-    /// Read end of the proceed pipe, when the launch is gated: the command
-    /// stage blocks on it before `execve` until the caller releases it, the
-    /// window in which a userspace network stack is attached.
+    /// The sandbox's end of the proceed gate, when the launch is gated: the
+    /// command stage blocks on it before `execve` until the caller releases it,
+    /// the window in which a userspace network stack is attached.
     pub(in crate::mechanism) proceed_fd: Option<BorrowedFd<'a>>,
     /// Stage A's end of the map gate, when a delegate writes the map: stage
     /// A signals ready on it after unsharing and blocks until the caller's

@@ -165,6 +165,6 @@ fn drive_map_gate(
     // A failed write means the child is already gone. Whatever it was going to
     // report, it reports through its own channel or not at all; that is not a
     // failure of the gate.
-    let _ = frame::retry_on_intr!(rustix::io::write(gate, &[MAP_GO_BYTE]));
+    let _ = frame::write_full(gate, &[MAP_GO_BYTE]);
     Ok(())
 }

@@ -316,6 +316,10 @@ impl<'obs> Pending<'obs> {
     /// command runs with the standard streams the pending launch was
     /// configured for; the returned [`Running`] waits for, signals, or kills
     /// it.
+    ///
+    /// A sandbox that ended while it was held, killed from outside the library
+    /// or by the kernel's out-of-memory killer, is
+    /// [`Error::SupervisorLost`].
     pub fn proceed(mut self) -> Result<Running<'obs>, Error> {
         // Before the gate opens: a failure here drops the pending launch,
         // which tears it down.
@@ -356,5 +360,67 @@ impl Drop for Pending<'_> {
             inner.abandon();
         }
         // The guard field removes the placeholders as this drops.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Set in the rerun of the test below, which takes `SIGPIPE` at its default
+    /// action, as a caller may.
+    const SIGPIPE_DEFAULT: &str = "FERRODAY_CAGE_TEST_PENDING_SIGPIPE_DEFAULT";
+
+    #[test]
+    fn releasing_a_sandbox_that_has_gone_is_an_error_and_no_signal() {
+        // Rust ignores `SIGPIPE`, and a caller of the library need not, so the
+        // release runs in a process of its own at the signal's default action,
+        // where a write to a sandbox that has gone could end it.
+        if std::env::var_os(SIGPIPE_DEFAULT).is_some() {
+            mechanism::sys::set_disposition(
+                rustix::process::Signal::PIPE,
+                mechanism::sys::Disposition::Default,
+            )
+            .expect("SIGPIPE takes its default action");
+            for pid_namespace in [true, false] {
+                let pending = crate::Cage::builder()
+                    .host_rootfs()
+                    .pid_namespace(pid_namespace)
+                    .command("/bin/true")
+                    .build()
+                    .expect("a valid configuration")
+                    .spawn_pending()
+                    .expect("the launch is held");
+                let inner = pending.inner.as_ref().expect("the launch is in hand");
+                // Every process that holds the gate, as a kill from outside
+                // ends them: the supervisor, and without a PID namespace the
+                // stage beside it.
+                inner.kill_outright();
+                assert!(
+                    matches!(pending.proceed(), Err(Error::SupervisorLost)),
+                    "pid_namespace = {pid_namespace}"
+                );
+            }
+            return;
+        }
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        let output = ferroday_cage_testkit::process::run_bounded(
+            ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                releasing_a_sandbox_that_has_gone_is_an_error_and_no_signal
+            ))
+            .env(SIGPIPE_DEFAULT, "1"),
+            Duration::from_secs(60),
+        );
+        assert!(
+            output.status.success(),
+            "the rerun failed: {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
     }
 }

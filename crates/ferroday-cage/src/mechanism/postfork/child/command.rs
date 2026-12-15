@@ -437,7 +437,7 @@ fn switch_identity(context: &Context<'_>) -> Result<(), Failure> {
 
 /// Blocks at the launch gate until the caller releases the command.
 ///
-/// The caller writes one byte to proceed, or drops the write end to abandon
+/// The caller sends one byte to proceed, or drops its end to abandon
 /// the launch. A byte is the go signal; end-of-file means the caller left
 /// without proceeding, which is reported as a gate failure so the command
 /// never runs unreleased.

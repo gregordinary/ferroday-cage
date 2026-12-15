@@ -190,6 +190,9 @@ pub enum Error {
     /// The sandbox supervisor exited without reporting the command's
     /// outcome.
     ///
+    /// [`Pending::proceed`] reports it too, where the held sandbox is gone
+    /// before its command is released.
+    ///
     /// The supervisor always reports the command's wait status before it
     /// exits; its silent disappearance means it was killed from outside or
     /// exited abnormally, and the command's outcome is unknown. A kill
@@ -197,6 +200,7 @@ pub enum Error {
     /// [`Running::kill`] reaches a supervisor that had not exited, the
     /// outcome is reported as termination by `SIGKILL`.
     ///
+    /// [`Pending::proceed`]: crate::Pending::proceed
     /// [`Running::kill`]: crate::Running::kill
     SupervisorLost,
     /// The sandbox could not be signaled through the handle.

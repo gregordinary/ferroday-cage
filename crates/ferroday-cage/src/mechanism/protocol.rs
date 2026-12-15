@@ -10,7 +10,7 @@
 //!   and [`read_report`] reads up to the one that settles the launch.
 //! - The control socket carries the caller's requests to the supervisor, each
 //!   opening with one of three bytes.
-//! - The terminal and listener channels, the proceed pipe and the map gate
+//! - The terminal and listener channels, the proceed gate and the map gate
 //!   each carry single bytes, whose values are stated here.
 //!
 //! Every multi-byte field is little-endian, and every record is shorter than
@@ -274,7 +274,7 @@ pub(super) const TERMINAL_BYTE: u8 = b'P';
 #[cfg(feature = "hardening")]
 pub(super) const LISTENER_BYTE: u8 = b'L';
 
-/// The go byte written to the proceed pipe to release a gated command. Its
+/// The go byte sent on the proceed gate to release a gated command. Its
 /// value is immaterial; the child treats any byte as the signal to proceed.
 pub(super) const PROCEED_BYTE: u8 = b'G';
 

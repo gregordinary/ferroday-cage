@@ -2097,6 +2097,11 @@ consumer upgrading can skip it.
   run.
 - A wait in a caller that is a child subreaper no longer blocks on an init that
   has exited while another process traces it.
+- `Pending::proceed` on a sandbox that died while it was held returns
+  `Error::SupervisorLost`. The release was written to a pipe, so it raised
+  `SIGPIPE`, which ended a caller that takes the signal at its default action,
+  and a caller that ignores it was handed a `Running` for a command that never
+  ran.
 
 ### Internal
 
