@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use ferroday_cage::provision::Provisioned;
 use ferroday_cage::relay::Signals;
-use ferroday_cage::{Cage, CageBuilder, Error, NetStackBuilder, Network, Overlay};
+use ferroday_cage::{Cage, CageBuilder, Error, NetStackBuilder, Network, Overlay, Stdio};
 
 use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp};
 use crate::events::{EndReason, Event, Fault};
@@ -303,15 +303,14 @@ impl Launch<CageBuilder> {
             }
         }
 
-        // The same of `--share-pid` beside `--serve`: a profile can share the
-        // PID namespace, and the parse saw only the flag.
+        // The same of what `--serve` refuses on the command line: a profile can
+        // share the PID namespace, and state the command and its streams, and
+        // the parse saw only the flags.
         if options.serve.is_some()
-            && options.pid_namespace.is_none()
-            && !builder.get_pid_namespace()
+            && let Some((setting, why)) = beside_a_session(&builder, options.pid_namespace)
         {
             return Err(usage_error(format_args!(
-                "--serve cannot be used with a profile that sets pid-namespace = false: a \
-                 session's sandbox is held by an init of its own"
+                "--serve cannot be used with a profile that sets {setting}: {why}"
             )));
         }
 
@@ -582,6 +581,56 @@ impl Launch<CageBuilder> {
             Err(fault) => fail(Diagnostic(fault)),
         }
     }
+}
+
+/// What a profile states that `--serve` leaves nothing to state, and why, as
+/// the refusal names them, or `None` where `builder`, loaded from the profile
+/// alone, states nothing of the kind.
+///
+/// The parse refuses the same on the command line. `isolated` is what the
+/// flags say of the PID namespace, which wins over the profile's.
+///
+/// A stream a profile states as `inherit` reads as one it does not state, so
+/// it is not refused: the disposition is the default.
+fn beside_a_session(
+    builder: &CageBuilder,
+    isolated: Option<bool>,
+) -> Option<(&'static str, &'static str)> {
+    let streams = "each exec request states its own streams";
+    [
+        (
+            isolated.is_none() && !builder.get_pid_namespace(),
+            "pid-namespace = false",
+            "a session's sandbox is held by an init of its own",
+        ),
+        (
+            builder.get_command().is_some(),
+            "command",
+            "each exec request names its own",
+        ),
+        (
+            !builder.get_args().is_empty(),
+            "args",
+            "each exec request names its own",
+        ),
+        (
+            !matches!(builder.get_stdin(), Stdio::Inherit),
+            "stdin",
+            streams,
+        ),
+        (
+            !matches!(builder.get_stdout(), Stdio::Inherit),
+            "stdout",
+            streams,
+        ),
+        (
+            !matches!(builder.get_stderr(), Stdio::Inherit),
+            "stderr",
+            streams,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(stated, setting, why)| stated.then_some((setting, why)))
 }
 
 /// Refuses the command `builder` would run where its build would, without the

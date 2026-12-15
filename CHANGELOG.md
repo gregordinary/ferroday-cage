@@ -1755,9 +1755,11 @@ consumer upgrading can skip it.
   sending sent is held for a side that does not read it for 100 seconds, and
   the connection is then reset. An idle connection whose two sides live is held,
   half-closed or not.
-- `fcage --serve` with a profile that sets `pid-namespace = false` is a usage
-  error, exit 2, before the socket is bound or anything is provisioned, as
-  `--share-pid` is. It exited 125 once both were done.
+- `fcage --serve` with a profile that sets `pid-namespace = false`, or that
+  states `command`, `args` or a standard stream other than `inherit`, is a
+  usage error, exit 2, before anything is provisioned, as the same is on the
+  command line. The first exited 125 once the root filesystem was provisioned,
+  and the others were ignored.
 - Standard output and standard error that are one file opened apart are each
   written through their own descriptor, unless nothing tells the two apart. In
   `1<> log 2>> log`, standard error overwrote the head of the log rather than

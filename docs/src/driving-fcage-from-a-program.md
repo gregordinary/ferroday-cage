@@ -321,6 +321,10 @@ A session takes a launch's flags, less the ones that have nothing to state:
 | `--restrict` | A restriction is no sandbox for a further command to join |
 | `--print-resolved` | It prints a launch's inputs and starts nothing |
 
+A profile is held to the same. One that sets `pid-namespace = false`, or
+states a `command`, its `args` or a standard stream other than `inherit`, is
+refused as a usage error.
+
 ### The server's events
 
 The server writes what concerns the sandbox as a whole on its own stream, or
