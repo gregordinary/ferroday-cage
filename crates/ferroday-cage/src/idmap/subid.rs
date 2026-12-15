@@ -253,6 +253,7 @@ pub(crate) fn subordinate_ranges(kind: Kind) -> Result<Vec<(u32, u32)>, IdMapErr
 /// from a directory service, the user may well have an allocation, and
 /// adding `/etc/subuid` entries would not help because the files are not
 /// the authority there.
+#[derive(Debug)]
 pub(crate) enum AllocationUnusable {
     /// The query answered, and the answer is that there is no allocation.
     Empty,
@@ -302,7 +303,7 @@ pub(crate) fn allocation(kind: Kind) -> Result<Vec<(u32, u32)>, AllocationUnusab
     keys.push(rustix::process::geteuid().as_raw().to_string());
 
     match query_getsubids(kind, &keys) {
-        Ok(ranges) => return finish(ranges),
+        Ok(answer) => return judge(answer, non_files_subid_modules()),
         Err(GetsubidsUnusable::Absent) => {}
         Err(GetsubidsUnusable::Failed(detail)) => {
             return Err(AllocationUnusable::Unknown(format!(
@@ -320,6 +321,36 @@ pub(crate) fn allocation(kind: Kind) -> Result<Vec<(u32, u32)>, AllocationUnusab
     }
 
     finish(parse_subid_file(kind.file(), &keys))
+}
+
+/// What `getsubids` answered, over every key it was asked of.
+#[derive(Debug, Default)]
+struct Answer {
+    /// The ranges it listed.
+    ranges: Vec<(u32, u32)>,
+    /// What it said where it exited as a failure, on its standard error.
+    refused: Option<String>,
+}
+
+/// The allocation an `answer` of `getsubids` states, `modules` naming the
+/// `subid` sources beyond the files that the host's `nsswitch.conf` lists.
+///
+/// `getsubids` exits alike for an owner with no allocation and for a source it
+/// could not ask. The files are always there to ask, so where they alone are
+/// the source a refusal is the first. Where a directory service is, either can
+/// be, and an administrator told to add entries to the files would be told
+/// wrong, so the answer is not known.
+fn judge(answer: Answer, modules: Option<String>) -> Result<Vec<(u32, u32)>, AllocationUnusable> {
+    match (answer.refused, modules) {
+        (Some(said), Some(modules)) if answer.ranges.is_empty() => {
+            Err(AllocationUnusable::Unknown(format!(
+                "getsubids reported no allocation for the calling user, from the subordinate-id \
+                 source `{modules}` that nsswitch.conf names, and it answers the same where that \
+                 source cannot be reached: {said}"
+            )))
+        }
+        _ => finish(answer.ranges),
+    }
 }
 
 /// Wraps an allocation query result, turning an empty allocation into
@@ -356,11 +387,11 @@ enum GetsubidsUnusable {
 /// caller has, and it is not a question to put to a binary found in whatever
 /// directory the process happens to be in. A lookup that finds nothing is
 /// the tool being absent, which is the case the files may still answer.
-fn query_getsubids(kind: Kind, keys: &[String]) -> Result<Vec<(u32, u32)>, GetsubidsUnusable> {
+fn query_getsubids(kind: Kind, keys: &[String]) -> Result<Answer, GetsubidsUnusable> {
     let Some(getsubids) = crate::host::find_on_path("getsubids") else {
         return Err(GetsubidsUnusable::Absent);
     };
-    let mut ranges = Vec::new();
+    let mut answer = Answer::default();
     for key in keys {
         let space = (kind == Kind::Gid).then(|| "-g".to_string());
         let args: Vec<String> = space.into_iter().chain([key.clone()]).collect();
@@ -371,18 +402,20 @@ fn query_getsubids(kind: Kind, keys: &[String]) -> Result<Vec<(u32, u32)>, Getsu
                 GetsubidsUnusable::Failed(err.to_string())
             }
         })?;
-        // A key with no allocation makes getsubids exit non-zero; that
-        // is an empty answer for this key, not a failure of the tool.
+        // A key with no allocation makes getsubids exit non-zero, and so does
+        // a source it could not ask; `judge` tells what that says.
         if !output.success {
+            let said = String::from_utf8_lossy(&output.stderr);
+            answer.refused = Some(said.trim().to_string());
             continue;
         }
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             let mut fields = line.split_whitespace();
             let (_index, _owner) = (fields.next(), fields.next());
-            ranges.extend(entry(fields.next(), fields.next()));
+            answer.ranges.extend(entry(fields.next(), fields.next()));
         }
     }
-    Ok(ranges)
+    Ok(answer)
 }
 
 /// The `subid` modules `nsswitch.conf` names beyond `files`, joined, or
@@ -870,6 +903,40 @@ mod tests {
         // An empty allocation covers nothing, and a zero-count entry is empty.
         assert!(!maps_outside_range(&[], &range(1, 100_000, 1)));
         assert!(!maps_outside_range(&[(100_000, 0)], &range(1, 100_000, 1)));
+    }
+
+    #[test]
+    fn a_refusal_by_a_directory_service_is_not_an_absent_allocation() {
+        let answer = |ranges: &[(u32, u32)], refused: Option<&str>| Answer {
+            ranges: ranges.to_vec(),
+            refused: refused.map(str::to_string),
+        };
+        let service = || Some("sss".to_string());
+        // One key answered for and the other refused is an allocation, as a
+        // user's name and its uid ordinarily are.
+        let granted = [(100_000, 65_536)];
+        for modules in [None, service()] {
+            let allocation = judge(answer(&granted, Some("Error fetching ranges")), modules);
+            assert!(matches!(allocation, Ok(ranges) if ranges == granted));
+        }
+        // Nothing for any key: no allocation where the files answered, and
+        // unknown where a service was to.
+        assert!(matches!(
+            judge(answer(&[], Some("Error fetching ranges")), None),
+            Err(AllocationUnusable::Empty)
+        ));
+        match judge(answer(&[], Some("Error fetching ranges")), service()) {
+            Err(AllocationUnusable::Unknown(reason)) => {
+                assert!(reason.contains("`sss`"), "{reason}");
+                assert!(reason.ends_with("Error fetching ranges"), "{reason}");
+            }
+            other => panic!("expected an unknown allocation, got {other:?}"),
+        }
+        // An answer of nothing at all is the service's word.
+        assert!(matches!(
+            judge(answer(&[], None), service()),
+            Err(AllocationUnusable::Empty)
+        ));
     }
 
     #[test]

@@ -2112,6 +2112,11 @@ consumer upgrading can skip it.
   `newgidmap` write it without one. `SubidMapper` asked for both allocations
   whatever the map named, so a host with `/etc/subuid` entries and no
   `/etc/subgid` ones refused it.
+- `host::range_map_blocker` and `SubidMapper` no longer report
+  `NoSubordinateAllocation` where `nsswitch.conf` sources subordinate ids from a
+  directory service and `getsubids` answered none. `getsubids` answers the same
+  where it cannot reach that service, so the reason is now
+  `SubordinateAllocationUnknown`, naming the source and what `getsubids` said.
 
 ### Internal
 
