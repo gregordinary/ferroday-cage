@@ -1976,6 +1976,12 @@ consumer upgrading can skip it.
   its hard one, `--no-managed-mounts` beside a managed mount asked for, a bind
   whose source does not exist. It refused the same once the bootstrap was done
   (`ferroday-cage-cli`).
+- The netstack gives the guest what a host peer sent ahead of a reset, and then
+  the reset. A host socket that reported an error was dropped with whatever the
+  peer had sent still queued on it, so a guest whose upload a server refused
+  early, with an HTTP 413 say, read a bare reset where a client on the host
+  reads the answer. An end of stream ahead of the reset is passed on as well. A
+  guest that takes none of it for 100 seconds is reset.
 
 ### Internal
 

@@ -241,6 +241,11 @@ so that the flow moves nothing for 100 seconds. Neither peer is handed an end of
 stream for a connection that did not finish, so a cut-off transfer never reads
 as a complete one.
 
+What a peer sent ahead of its own reset reaches the other before the reset does.
+A server that refuses an upload commonly answers and closes with the rest of the
+upload unread, which resets the connection. The guest reads the answer and then
+the reset, as a client on the host does.
+
 Those caps are per attachment, not per process. The pump and every host socket
 run in the caller's own process. Several attachments in one process therefore
 share one descriptor table and one heap, which the per-guest caps do not

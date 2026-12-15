@@ -21,9 +21,12 @@
 //! side — a failed or refused host connect, a host socket error, a reset from
 //! the guest — aborts the other side, and an abort is a reset on both: the
 //! guest's socket sends one, and the host socket is closed with a zero linger,
-//! so neither peer takes a cut-off stream for a finished one. A flow that has
-//! not established both sides within [`ESTABLISH_DEADLINE`] is aborted, which
-//! bounds what a connection flood can pin.
+//! so neither peer takes a cut-off stream for a finished one. What a side sent
+//! ahead of its reset reaches the other first, in both directions: a server
+//! that answers a request it has not finished reading, and closes, resets a
+//! connection its answer is still queued on (see [`TcpFlow::deliver`]). A flow
+//! that has not established both sides within [`ESTABLISH_DEADLINE`] is
+//! aborted, which bounds what a connection flood can pin.
 //!
 //! Under name rules a flow may be held ([`Hold`]): nothing the guest sends is
 //! forwarded until the server it asks for, a TLS server name or an HTTP host,
@@ -42,14 +45,16 @@
 //!
 //! An established flow whose guest stops reading fills the transmit buffer, so
 //! no forwarding is possible until the guest reads again. Such a flow stays
-//! watched for the host erroring or hanging up. An error is terminal and aborts
-//! the flow at once. A hangup is not: the kernel reports the host's FIN the
-//! moment it arrives, while unread bytes are still queued both in the receive
-//! buffer and in the transmit buffer, so forwarding continues as the buffer
-//! reopens and it is the eventual read of zero — not the hangup — that ends the
-//! stream. A side that has finished sending, the host by its hangup or the
-//! guest by its FIN or a reset, leaves the flow draining what it sent toward
-//! the other, and a draining flow that moves nothing for [`DRAIN_DEADLINE`] is
+//! watched for the host erroring or hanging up. Neither ends the flow where it
+//! is reported, while unread bytes are still queued both in the receive buffer
+//! and in the transmit buffer. The kernel reports the host's FIN the moment it
+//! arrives, so forwarding continues as the buffer reopens and it is the eventual
+//! read of zero — not the hangup — that ends the stream. An error ends what the
+//! guest sends at once, and the flow once the guest has what the host sent ahead
+//! of it. A side that has finished sending, the host by its hangup or a failure
+//! or the guest by its FIN or a reset, leaves the flow draining what it sent
+//! toward the other, and a draining flow that moves nothing for
+//! [`DRAIN_DEADLINE`] is
 //! reclaimed: a guest that never reads behind a host that has finished, and a
 //! host that never reads behind a guest that has. Neither the error watch nor
 //! the drain deadline covers a peer that dies silently on an otherwise idle
@@ -85,6 +90,7 @@ use super::held_stream::{HeldStream, Standing};
 use super::policy::{Hold, Policy, Refused};
 use super::report::FlowRefusal;
 use super::server_name::{self, Protocol};
+use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::netns::socket_for;
 
 /// The most TCP connections of the guest's own opening served at once. A
@@ -191,17 +197,17 @@ const _: () = assert!(KEEP_ALIVE_INTERVAL.as_secs() < IDLE_TIMEOUT.as_secs());
 /// reclaimed.
 ///
 /// A flow is draining once one side has finished sending and what it sent still
-/// waits on the other side: the host has hung up and the guest has yet to take
-/// the bytes behind the hangup, or the guest's FIN or reset has arrived and the
-/// host has yet to take the bytes ahead of it. The finish says nothing on its
-/// own about whether those bytes are wanted: a bulk transfer ending in a prompt
-/// close is exactly that shape, and its tail is still being acknowledged when
-/// the FIN arrives. What it bounds is patience. A peer that never reads holds
-/// the bytes queued toward it indefinitely while answering keep-alive probes,
-/// and a guest answers zero-window probes too, so [`IDLE_TIMEOUT`] never fires;
-/// this deadline is what releases the slot, its buffers, and the host
-/// descriptor. Measured from the last byte moved, by a copy or by the guest
-/// acknowledging what was sent to it, so a flow that is draining, however
+/// waits on the other side: the host has hung up or failed and the guest has yet
+/// to take the bytes ahead of that, or the guest's FIN or reset has arrived and
+/// the host has yet to take the bytes ahead of it. The finish says nothing on
+/// its own about whether those bytes are wanted: a bulk transfer ending in a
+/// prompt close is exactly that shape, and its tail is still being acknowledged
+/// when the FIN arrives. What it bounds is patience. A peer that never reads
+/// holds the bytes queued toward it indefinitely while answering keep-alive
+/// probes, and a guest answers zero-window probes too, so [`IDLE_TIMEOUT`]
+/// never fires; this deadline is what releases the slot, its buffers, and the
+/// host descriptor. Measured from the last byte moved, by a copy or by the
+/// guest acknowledging what was sent to it, so a flow that is draining, however
 /// slowly, is left alone; the budget is the idle timeout's, for one silence
 /// tolerance across the module.
 pub(super) const DRAIN_DEADLINE: Duration = IDLE_TIMEOUT;
@@ -234,7 +240,35 @@ enum Copy {
     /// End of stream.
     Finished,
     /// The descriptor failed.
-    Failed,
+    Failed(Failure),
+}
+
+/// How a failed host side's end is told, once what it sent is read.
+///
+/// The kernel queues what the peer sent ahead of its reset, and gives it to
+/// reads before the error, or before the end of stream where the peer finished
+/// sending first. It gives the error to one call alone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Failure {
+    /// The read past the last byte tells: an end of stream where the peer
+    /// finished sending, and the error otherwise.
+    Unread,
+    /// A send, or the connect's conclusion, took the error, so the read past the
+    /// last byte is an end of stream that the peer never sent.
+    Taken,
+}
+
+impl Failure {
+    /// The failure a call other than a read reported as `errno`.
+    ///
+    /// The kernel fails a connection whose peer had finished sending with
+    /// `EPIPE`, and any other with an error of its own, `ECONNRESET` at a reset.
+    fn reported(errno: Errno) -> Failure {
+        match errno {
+            Errno::PIPE => Failure::Unread,
+            _ => Failure::Taken,
+        }
+    }
 }
 
 /// One guest connection and its host side.
@@ -248,9 +282,9 @@ pub(super) struct TcpFlow {
     /// endpoint the stack connects from for a published one.
     pub(super) destination: IpEndpoint,
     /// The host-side socket, nonblocking from creation. Dropped once both
-    /// half-closes complete, so the descriptor is released the moment the host
-    /// side is done rather than held while the guest socket finishes its own
-    /// close.
+    /// half-closes complete, or once a failed one is read to its end, so the
+    /// descriptor is released the moment the host side is done rather than held
+    /// while the guest socket finishes its own close.
     host: Option<OwnedFd>,
     /// Whether the host connect has completed.
     connected: bool,
@@ -262,6 +296,9 @@ pub(super) struct TcpFlow {
     /// then on — data, then end of stream — so the watch for it is retired
     /// and reads no longer wait on a readability report.
     host_hangup: bool,
+    /// The host side has failed: the flow takes nothing more to it, and ends
+    /// once the guest has what it sent. See [`deliver`](TcpFlow::deliver).
+    failed: Option<Failure>,
     /// The guest's end of stream has been passed on as a host write
     /// shutdown.
     host_shutdown: bool,
@@ -408,6 +445,7 @@ impl TcpFlow {
             events: PollFlags::empty(),
             host_eof: false,
             host_hangup: false,
+            failed: None,
             host_shutdown: false,
             guest_closed: false,
             deadline: now + ESTABLISH_DEADLINE,
@@ -562,12 +600,7 @@ impl TcpFlow {
     /// guest sends is taken and dropped, and the flow ends once the guest's
     /// side has closed behind the answer. Returns whether anything moved.
     fn wind_down(&mut self, socket: &mut tcp::Socket) -> bool {
-        let mut progress = false;
-        while let Ok(taken) = socket.recv(|bytes| (bytes.len(), bytes.len()))
-            && taken > 0
-        {
-            progress = true;
-        }
+        let mut progress = discard_received(socket);
         Self::leave_time_wait(socket);
         if socket.state() == tcp::State::Closed {
             self.dead = true;
@@ -576,8 +609,86 @@ impl TcpFlow {
         progress
     }
 
-    /// The host descriptor, for the pump's poll set. `None` once both
-    /// half-closes have completed and the descriptor has been released.
+    /// Records that the host side has failed. Nothing more goes to it, so what
+    /// the guest sends is held to nothing.
+    fn fail(&mut self, failure: Failure) {
+        self.failed = Some(failure);
+        self.held = None;
+    }
+
+    /// Moves a flow whose host side has failed toward its end: what the host
+    /// sent ahead of the failure goes to the guest, and the reset once the guest
+    /// has acknowledged all of it. Returns whether anything moved.
+    ///
+    /// A server that answers a request early and closes, refusing an upload say,
+    /// resets the connection with its answer still queued, and a client of its
+    /// own reads the answer and then the reset. An abort discards what the
+    /// guest-facing socket has yet to deliver, so the reset waits for it. An end
+    /// of stream ahead of the reset is passed on the same way.
+    ///
+    /// What the guest sends meanwhile is taken and dropped, as the host's kernel
+    /// drops it: a guest that writes its whole request before it reads would
+    /// otherwise wait on a window that never opens. A guest that never takes the
+    /// answer is reclaimed at the [`DRAIN_DEADLINE`], and one that has yet to
+    /// finish its handshake at the [`ESTABLISH_DEADLINE`].
+    fn deliver(&mut self, socket: &mut tcp::Socket, failure: Failure, now: Instant) -> bool {
+        let dropped = discard_received(socket);
+        if self.host_eof {
+            self.host = None;
+        }
+        // Taken before the reads refill the buffer that the guest's
+        // acknowledgement has drained.
+        let mut moved = socket.send_queue() < self.unacknowledged;
+        while let Some(host) = self.host.as_ref() {
+            if !socket.can_send() {
+                // A guest yet to finish its handshake waits for what the host
+                // sent, and for nothing else.
+                if !self.established(socket) && !has_unread(host) {
+                    self.host = None;
+                }
+                break;
+            }
+            let outcome = socket.send(|buf| {
+                match retry_on_intr!(rustix::net::recv(host, &mut buf[..], RecvFlags::empty())) {
+                    Ok((0, _)) => (0, Copy::Finished),
+                    Ok((read, _)) => (read, Copy::Moved(read)),
+                    Err(_) => (0, Copy::Failed(Failure::Taken)),
+                }
+            });
+            match outcome {
+                Ok(Copy::Moved(_)) => moved = true,
+                Ok(Copy::Finished) if failure == Failure::Unread => {
+                    self.host_eof = true;
+                    self.host = None;
+                }
+                Ok(_) => self.host = None,
+                Err(tcp::SendError::InvalidState) => break,
+            }
+        }
+        if self.host_eof && !self.guest_closed {
+            socket.close();
+            self.guest_closed = true;
+            moved = true;
+        }
+        self.unacknowledged = socket.send_queue();
+        self.note_stall(true, moved, now);
+
+        // The states a FIN of the stack's waits for its acknowledgement in.
+        let fin_waits = matches!(
+            socket.state(),
+            tcp::State::FinWait1 | tcp::State::Closing | tcp::State::LastAck
+        );
+        let delivered = self.host.is_none() && socket.send_queue() == 0 && !fin_waits;
+        if delivered {
+            socket.abort();
+        }
+        self.dead = delivered || socket.state() == tcp::State::Closed;
+        dropped || moved || self.dead
+    }
+
+    /// The host descriptor, for the pump's poll set. `None` once it has been
+    /// released: both half-closes have completed, or a failed host side has been
+    /// read to its end.
     pub(super) fn host(&self) -> Option<&OwnedFd> {
         self.host.as_ref()
     }
@@ -631,6 +742,12 @@ impl TcpFlow {
         if self.dead {
             return PollFlags::empty();
         }
+        if self.failed.is_some() {
+            // Everything the host will ever send is queued already, and waits on
+            // the guest. A failed descriptor reports its hangup at every poll it
+            // is in.
+            return PollFlags::empty();
+        }
         if !self.connected {
             // A completing connect reports writability (or an error).
             return PollFlags::OUT;
@@ -681,6 +798,9 @@ impl TcpFlow {
         if self.refused_at.is_some() {
             return self.wind_down(socket);
         }
+        if let Some(failure) = self.failed {
+            return self.deliver(socket, failure, now);
+        }
         let mut progress = self.read_held(socket, policy, now);
         if self.dead || self.refused_at.is_some() {
             return true;
@@ -706,22 +826,23 @@ impl TcpFlow {
                     self.connected = true;
                     progress = true;
                 }
-                Ok(Err(_)) | Err(_) => {
-                    // The destination is unreachable or refused; the guest
-                    // learns through a reset.
-                    socket.abort();
-                    self.dead = true;
-                    return true;
+                Ok(Err(errno)) | Err(errno) => {
+                    // The destination is unreachable or refused, and the guest
+                    // learns through a reset. Or it accepted, answered and reset
+                    // the connection before this pass, and its answer is queued.
+                    self.connected = true;
+                    self.fail(Failure::reported(errno));
                 }
             }
         }
 
-        // A poll error is terminal: the host socket has failed, every read of it
-        // would return that error rather than data, and the guest learns
-        // through a reset.
-        if !self.host_eof && self.events.contains(PollFlags::ERR) {
-            socket.abort();
-            self.dead = true;
+        // A poll error is terminal: the host socket has failed, and nothing more
+        // goes to it. What it sent ahead of the failure is still queued.
+        if !self.host_eof && self.failed.is_none() && self.events.contains(PollFlags::ERR) {
+            self.fail(Failure::Unread);
+        }
+        if let Some(failure) = self.failed {
+            self.deliver(socket, failure, now);
             return true;
         }
         // A hangup is not terminal. It is reported the moment the host's FIN
@@ -742,8 +863,11 @@ impl TcpFlow {
         if self.dead || self.refused_at.is_some() {
             return true;
         }
-        progress |= self.host_to_guest(socket);
-        if self.dead {
+        if self.failed.is_none() {
+            progress |= self.host_to_guest(socket);
+        }
+        if let Some(failure) = self.failed {
+            self.deliver(socket, failure, now);
             return true;
         }
         self.unacknowledged = socket.send_queue();
@@ -979,7 +1103,7 @@ impl TcpFlow {
                 match rustix::net::send(host, buf, SendFlags::NOSIGNAL) {
                     Ok(sent) => (sent, Copy::Moved(sent)),
                     Err(Errno::AGAIN | Errno::INTR) => (0, Copy::Blocked),
-                    Err(_) => (0, Copy::Failed),
+                    Err(errno) => (0, Copy::Failed(Failure::reported(errno))),
                 }
             });
             match outcome {
@@ -996,10 +1120,8 @@ impl TcpFlow {
                         };
                     }
                 }
-                Ok(Copy::Failed) => {
-                    // The host side is gone; reset the guest.
-                    socket.abort();
-                    self.dead = true;
+                Ok(Copy::Failed(failure)) => {
+                    self.fail(failure);
                     return true;
                 }
                 Ok(Copy::Finished) => unreachable!("a socket read does not produce Finished"),
@@ -1051,7 +1173,8 @@ impl TcpFlow {
                         (read, Copy::Moved(read))
                     }
                     Err(Errno::AGAIN | Errno::INTR) => (0, Copy::Blocked),
-                    Err(_) => (0, Copy::Failed),
+                    // The bytes queued ahead of an error are read before it.
+                    Err(_) => (0, Copy::Failed(Failure::Taken)),
                 }
             });
             match outcome {
@@ -1061,10 +1184,8 @@ impl TcpFlow {
                     self.host_eof = true;
                     progress = true;
                 }
-                Ok(Copy::Failed) => {
-                    // The host reset; pass the reset on to the guest.
-                    socket.abort();
-                    self.dead = true;
+                Ok(Copy::Failed(failure)) => {
+                    self.fail(failure);
                     return true;
                 }
                 Err(tcp::SendError::InvalidState) => break,
@@ -1109,6 +1230,27 @@ fn guest_finished(socket: &tcp::Socket) -> bool {
             | tcp::State::Closing
             | tcp::State::TimeWait
             | tcp::State::Closed
+    )
+}
+
+/// Takes whatever `socket` has received and drops it, which opens the window the
+/// guest sees. Returns whether there was any.
+fn discard_received(socket: &mut tcp::Socket) -> bool {
+    let mut any = false;
+    while let Ok(taken) = socket.recv(|bytes| (bytes.len(), bytes.len()))
+        && taken > 0
+    {
+        any = true;
+    }
+    any
+}
+
+/// Whether `host` holds bytes to read, which are left there.
+fn has_unread(host: &OwnedFd) -> bool {
+    let mut byte = [0u8; 1];
+    matches!(
+        retry_on_intr!(rustix::net::recv(host, &mut byte, RecvFlags::PEEK)),
+        Ok((read, _)) if read > 0
     )
 }
 
@@ -1322,10 +1464,11 @@ mod tests {
     }
 
     #[test]
-    fn a_host_error_aborts_the_flow_at_once() {
-        // Unlike a hangup, an error leaves nothing to read: every recv would
-        // return it. The guest learns through a reset rather than waiting out
-        // the drain deadline.
+    fn a_host_error_with_nothing_sent_ahead_of_it_aborts_the_flow_at_once() {
+        // Unlike a hangup, an error carries no end of stream to wait for. With
+        // nothing the host sent left to deliver, the guest learns through a
+        // reset rather than waiting out the drain deadline. The pump's tests
+        // cover what a host sends ahead of its failure.
         let (mut sockets, handle) = listening_socket();
         let (mut flow, _peer) = connected_flow(handle);
         let socket = sockets.get_mut::<tcp::Socket>(handle);

@@ -252,6 +252,190 @@ fn a_host_that_never_reads_behind_a_finished_guest_is_reclaimed() {
     assert!(engine.flows.is_empty(), "the deadline reclaimed the flow");
 }
 
+/// Resets `peer`'s connection, what it sent ahead of that left for the flow's
+/// host socket to read.
+fn reset_peer(peer: std::net::TcpStream) {
+    rustix::net::sockopt::set_socket_linger(&peer, Some(Duration::ZERO))
+        .expect("the linger is settable");
+}
+
+/// A segment from the guest of [`guest_connects`] to the gateway's `port`: its
+/// `payload`, `sent` bytes into its stream, acknowledging up to `ack`.
+fn guest_segment(port: u16, sent: usize, ack: u32, payload: &[u8]) -> Vec<u8> {
+    let seq = (GUEST_ISN + 1).wrapping_add(u32::try_from(sent).expect("a short upload"));
+    let control = TcpControl::None;
+    segment_v4(GUEST, GATEWAY, port, control, seq, Some(ack), payload)
+}
+
+/// What a server sends ahead of its reset reaches the guest before the reset
+/// does, whichever call of the flow's finds the host side failed: the poll, a
+/// send of the guest's bytes, or the conclusion of the connect.
+///
+/// A server that refuses an upload answers, and closes with the rest of the
+/// upload unread, which the kernel makes a reset. A client of its own reads the
+/// answer, and the guest reads it here.
+#[test]
+fn what_a_host_sends_ahead_of_its_reset_reaches_the_guest() {
+    use std::io::Write as _;
+
+    const ANSWER: &[u8] = b"HTTP/1.1 413 Payload Too Large\r\n\r\n";
+
+    /// Where the flow finds the host side failed.
+    #[derive(Debug, PartialEq)]
+    enum Found {
+        Poll,
+        Send,
+        Connect,
+    }
+
+    for found in [Found::Poll, Found::Send, Found::Connect] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+        let port = listener.local_addr().expect("an address").port();
+        let (tap, guest) = tap_pair();
+        let mut engine = engine(tap, mapping(port), Vec::new());
+        let next = guest_connects(&mut engine, &guest, port);
+        let (mut peer, _) = listener.accept().expect("the stack's connect arrives");
+        if found != Found::Connect {
+            engine.flows[0].events = PollFlags::OUT;
+            engine.service();
+        }
+        peer.write_all(ANSWER).expect("the host answers");
+        reset_peer(peer);
+
+        let mut upload = 0;
+        engine.flows[0].events = match found {
+            Found::Poll => PollFlags::IN | PollFlags::ERR | PollFlags::HUP | PollFlags::RDHUP,
+            Found::Connect => PollFlags::OUT | PollFlags::ERR | PollFlags::HUP,
+            Found::Send => {
+                upload = 1000;
+                guest_sends(&mut engine, &guest_segment(port, 0, next, &[b'u'; 1000]));
+                PollFlags::empty()
+            }
+        };
+        engine.service();
+        engine.poll_interface();
+        engine.reap(std::time::Instant::now());
+        let sent = sent_to_guest(&guest);
+        assert_eq!(payload_of(&sent), ANSWER, "{found:?}: {sent:?}");
+        assert!(
+            sent.iter().all(|segment| !segment.rst && !segment.fin),
+            "{found:?}: the answer has yet to be acknowledged: {sent:?}",
+        );
+        assert_eq!(
+            engine.flows[0].interest(engine.sockets.get(engine.flows[0].handle)),
+            PollFlags::empty(),
+            "{found:?}: the failed host side has nothing left to say",
+        );
+
+        // The guest goes on with its upload, which is taken and dropped, and
+        // acknowledges the answer.
+        let ack = next.wrapping_add(u32::try_from(ANSWER.len()).expect("a short answer"));
+        guest_sends(
+            &mut engine,
+            &guest_segment(port, upload, ack, &[b'u'; 1000]),
+        );
+        engine.poll_interface();
+        engine.reap(std::time::Instant::now());
+        let sent = sent_to_guest(&guest);
+        assert!(
+            sent.iter().any(|segment| segment.rst) && sent.iter().all(|segment| !segment.fin),
+            "{found:?}: the reset follows the answer: {sent:?}",
+        );
+        assert!(engine.flows.is_empty(), "{found:?}: the flow is over");
+    }
+}
+
+/// A server that finishes sending and then resets the connection, as one that
+/// closes while the guest still uploads does, has its end of stream passed on
+/// ahead of the reset, whether the poll or a send finds the failure.
+#[test]
+fn an_end_of_stream_ahead_of_a_hosts_reset_reaches_the_guest() {
+    use std::io::Write as _;
+
+    for found_by_send in [false, true] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+        let port = listener.local_addr().expect("an address").port();
+        let (tap, guest) = tap_pair();
+        let mut engine = engine(tap, mapping(port), Vec::new());
+        let next = guest_connects(&mut engine, &guest, port);
+        let (mut peer, _) = listener.accept().expect("the stack's connect arrives");
+        engine.flows[0].events = PollFlags::OUT;
+        engine.service();
+        peer.write_all(b"done").expect("the host answers");
+        peer.shutdown(std::net::Shutdown::Write)
+            .expect("the host finishes");
+        reset_peer(peer);
+
+        let mut upload = 0;
+        if found_by_send {
+            upload = 10;
+            guest_sends(&mut engine, &guest_segment(port, 0, next, &[b'u'; 10]));
+        } else {
+            engine.flows[0].events =
+                PollFlags::IN | PollFlags::ERR | PollFlags::HUP | PollFlags::RDHUP;
+            engine.service();
+        }
+        engine.poll_interface();
+        engine.reap(std::time::Instant::now());
+        let sent = sent_to_guest(&guest);
+        assert_eq!(payload_of(&sent), b"done", "{found_by_send}: {sent:?}");
+        assert!(
+            sent.iter().any(|segment| segment.fin) && sent.iter().all(|segment| !segment.rst),
+            "{found_by_send}: the host's end of stream was passed on: {sent:?}",
+        );
+
+        // The data alone, and then the end of stream with it.
+        for (acknowledged, over) in [(4, false), (5, true)] {
+            let ack = next.wrapping_add(acknowledged);
+            guest_sends(&mut engine, &guest_segment(port, upload, ack, &[]));
+            engine.poll_interface();
+            engine.reap(std::time::Instant::now());
+            assert_eq!(engine.flows.is_empty(), over, "{found_by_send}");
+            assert_eq!(
+                sent_to_guest(&guest).iter().any(|segment| segment.rst),
+                over,
+                "{found_by_send}: the reset waits for the end of stream",
+            );
+        }
+    }
+}
+
+/// A guest that never acknowledges what a failed host sent holds its flow to
+/// the drain deadline and no longer, however much of its own it goes on
+/// sending.
+#[test]
+fn a_guest_that_never_reads_behind_a_failed_host_is_reclaimed() {
+    use std::io::Write as _;
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
+    let port = listener.local_addr().expect("an address").port();
+    let (tap, guest) = tap_pair();
+    let mut engine = engine(tap, mapping(port), Vec::new());
+    let next = guest_connects(&mut engine, &guest, port);
+    let (mut peer, _) = listener.accept().expect("the stack's connect arrives");
+    engine.flows[0].events = PollFlags::OUT;
+    engine.service();
+    peer.write_all(b"never read").expect("the host answers");
+    reset_peer(peer);
+    engine.flows[0].events = PollFlags::IN | PollFlags::ERR | PollFlags::HUP;
+    engine.service();
+    engine.poll_interface();
+
+    for pass in 0..4 {
+        guest_sends(
+            &mut engine,
+            &guest_segment(port, pass * 10, next, &[b'u'; 10]),
+        );
+    }
+    let now = std::time::Instant::now();
+    let left = deadline(&engine, now).expect("the flow is stalled, under the drain deadline");
+    assert!(left <= tcp::DRAIN_DEADLINE, "{left:?}");
+    engine.reap(now + tcp::DRAIN_DEADLINE);
+    assert!(engine.flows.is_empty(), "the deadline reclaimed the flow");
+    let sent = sent_to_guest(&guest);
+    assert!(sent.iter().any(|segment| segment.rst), "{sent:?}");
+}
+
 /// What the host peer of a guest's upload reads: the bytes, then how the
 /// stream ended, `Ok` for an end of stream and the error otherwise.
 ///
