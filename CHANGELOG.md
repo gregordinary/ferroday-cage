@@ -2246,6 +2246,16 @@ consumer upgrading can skip it.
 - A Debian index holding a byte that is not UTF-8, as a maintainer's name in
   another encoding, is read, as apt reads it. The whole index was refused with
   `DebianError::Index`.
+- The Debian layer reads a repository's `binary-all` index beside the
+  architecture's own, where the release offers `all` and does not state
+  `No-Support-for-Architecture-all: Packages`, as apt does. A package of
+  `Architecture: all` a repository publishes there alone was not found, and a
+  repository of such packages alone was refused as not offering the architecture.
+- A Debian index that the release's own mirror does not serve, and another mirror
+  serves from a different state of the archive, is asked for of the next mirror.
+  The digest mismatch ended the run, with a mirror that held the right index never
+  asked. Where none has it, the run fails naming the first mirror whose index
+  differed, by its digest or by running past the length the release states.
 
 ### Internal
 

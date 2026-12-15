@@ -14,8 +14,8 @@ use super::super::document::Carried;
 use super::super::error::ProvisionError;
 use super::super::staging::Staged;
 use super::super::{
-    Fetch, FetchError, Fetched, PackageCache, cache, fetch_bounded, fetch_first, mirror_url,
-    walk_mirrors,
+    Failover, Fetch, FetchError, Fetched, PackageCache, cache, fetch_bounded, fetch_first,
+    mirror_url, walk_mirrors,
 };
 use super::bootstrap::Installable;
 use super::digests::Digests;
@@ -245,8 +245,14 @@ struct Served {
     signing_key: Vec<String>,
 }
 
-/// Fetches, verifies, and decompresses a repository's package index for every
+/// Fetches, verifies, and decompresses a repository's package indexes for every
 /// component, returning the concatenated text ready to merge.
+///
+/// A component has an index for each of the release's
+/// [`index_architectures`](Release::index_architectures): the root's own, and
+/// `binary-all` where the repository keeps its `Architecture: all` packages
+/// there. The release may list either without the other, as apt 2.8.4 accepts,
+/// and one listing neither for a component is refused.
 ///
 /// Components are joined with a blank line between them, because that is what
 /// separates one deb822 paragraph from the next. An index ends with the final
@@ -276,16 +282,23 @@ fn fetch_index(
 ) -> Result<String, DebianError> {
     let mut merged = String::new();
     for component in &repository.components {
-        let text = fetch_component_index(
-            fetcher,
-            repository,
-            architecture,
-            component,
-            release,
-            served,
-            observer,
-        )?;
-        append_component(&mut merged, &text);
+        let mut listed = false;
+        for architecture in release.index_architectures(architecture) {
+            let path = format!("{component}/binary-{architecture}");
+            let Some(text) =
+                fetch_component_index(fetcher, repository, &path, release, served, observer)?
+            else {
+                continue;
+            };
+            listed = true;
+            append_component(&mut merged, &text);
+        }
+        if !listed {
+            return Err(DebianError::Release {
+                subject: served.url.clone(),
+                reason: format!("it lists no index for component {component} on {architecture}"),
+            });
+        }
     }
     Ok(merged)
 }
@@ -308,17 +321,23 @@ fn append_component(merged: &mut String, text: &str) {
     merged.push('\n');
 }
 
-/// Fetches one component's index, walking the repository's mirror list from
-/// the mirror that served the release.
+/// Fetches one index of a component, the one in the directory `path` of the
+/// suite (`main/binary-amd64`), walking the repository's mirror list from the
+/// mirror that served the release. `None` where the release lists no index
+/// there.
 ///
 /// The candidate compressions the release lists a digest for are determined
 /// once, from the release; the mirror walk then tries them in order on each
 /// mirror, advancing to the next mirror when one reports the index missing. A
-/// fetched index is verified against the release digest — a mismatch is fatal,
-/// not a reason to try another mirror — and decompressed.
+/// fetched index is verified against the release digest and decompressed.
 ///
 /// The walk starts at the mirror that served the release and goes on through
 /// the rest in the order they are configured; see [`served_first`] for why.
+/// Bytes that are [not the index](is_another_index) are fatal from that first
+/// mirror, since they are other than the ones its own release records. From
+/// another mirror they say only that the mirror is at another state of the
+/// archive, so the walk goes on, and where no mirror answers, the first such
+/// answer is what is reported.
 ///
 /// Every length the release states for the component is held to
 /// [`MAX_INDEX_BYTES`], and a release stating more is refused before anything
@@ -328,19 +347,18 @@ fn append_component(merged: &mut String, text: &str) {
 /// by its digest first and by its name second, the order apt queues the two
 /// in. A partial mirror or a caching proxy may carry the named index and not
 /// the by-hash copies, and it serves the index all the same. The name is asked
-/// only when the digest path failed to serve: bytes that arrived and do not
-/// match the digest stop the walk there, as they do everywhere else.
+/// only when the digest path failed to serve: bytes that arrived and are not the
+/// index end that mirror's part of the walk there.
 ///
 /// `served` is where `release` came from, as [`fetch_index`] takes it.
 fn fetch_component_index(
     fetcher: &mut dyn Fetch,
     repository: &Repository,
-    architecture: &str,
-    component: &str,
+    path: &str,
     release: &Release,
     served: &Served,
     observer: &mut dyn DebianObserver,
-) -> Result<String, DebianError> {
+) -> Result<Option<String>, DebianError> {
     // Prefer the smallest available index; every candidate is verified against
     // the release digest, so the choice is trust-neutral. Which compressions
     // exist is a property of the release, the same across every mirror. The
@@ -350,17 +368,14 @@ fn fetch_component_index(
     let candidates: Vec<(String, u64, &Digests)> = ["Packages.xz", "Packages.gz", "Packages"]
         .iter()
         .filter_map(|suffix| {
-            let rel = format!("{component}/binary-{architecture}/{suffix}");
+            let rel = format!("{path}/{suffix}");
             release
                 .digest(&rel)
                 .map(|(size, digests)| (rel, size, digests))
         })
         .collect();
     if candidates.is_empty() {
-        return Err(DebianError::Release {
-            subject: served.url.clone(),
-            reason: format!("it lists no index for component {component} on {architecture}"),
-        });
+        return Ok(None);
     }
     // Each length is the release's own statement, and an index is held in
     // memory, so every one the release makes is held to the layer's ceiling
@@ -382,13 +397,13 @@ fn fetch_component_index(
     // compressed length bounds the fetch: a few megabytes of xz may expand into
     // gigabytes, and the digest says nothing about what they expand into.
     let expanded = release
-        .digest(&format!("{component}/binary-{architecture}/Packages"))
+        .digest(&format!("{path}/Packages"))
         .map_or(MAX_INDEX_BYTES, |(size, _)| size);
 
     let suite = &repository.suite;
     // What an exhausted walk reports, as `fetch_first` reports one: the
     // resource below the mirror rather than a URL on any one of them.
-    let unserved = format!("dists/{suite}/{component}/binary-{architecture}/Packages");
+    let unserved = format!("dists/{suite}/{path}/Packages");
     // Three walks, each inside the next: the locations of one encoding (its
     // by-hash path, then its name), the encodings within one mirror, and the
     // mirrors. A walk that ends without an answer has failed over as surely as
@@ -397,7 +412,10 @@ fn fetch_component_index(
     // location list never being empty, the empty candidate list having been
     // refused above, and a repository with no mirror at construction.
     let not_served = || DebianError::Fetch(FetchError::not_found(&unserved));
-    walk_mirrors(
+    // The first answer that is another index, from a mirror other than the
+    // release's own.
+    let mut another = None;
+    let fetched = walk_mirrors(
         &served_first(&repository.mirrors, &served.mirror),
         |mirror| {
             // A mirror boundary: nothing is half-read, so stopping here costs
@@ -406,7 +424,7 @@ fn fetch_component_index(
             if observer.cancelled() {
                 return Err(DebianError::Cancelled);
             }
-            walk_mirrors(
+            let answered = walk_mirrors(
                 &candidates,
                 |(rel, size, digests)| {
                     let mut locations = Vec::with_capacity(2);
@@ -417,11 +435,7 @@ fn fetch_component_index(
                         let (algorithm, digest) = digests.strongest();
                         locations.push(mirror_url(
                             mirror,
-                            &format!(
-                                "dists/{suite}/{component}/binary-{architecture}/by-hash/\
-                                 {algorithm}/{}",
-                                digest.hex()
-                            ),
+                            &format!("dists/{suite}/{path}/by-hash/{algorithm}/{}", digest.hex()),
                         ));
                     }
                     locations.push(mirror_url(mirror, &format!("dists/{suite}/{rel}")));
@@ -437,10 +451,32 @@ fn fetch_component_index(
                     )
                 },
                 not_served,
-            )
+            );
+            match answered {
+                Err(err) if *mirror != served.mirror && is_another_index(&err) => {
+                    another.get_or_insert(err);
+                    Err(not_served())
+                }
+                answered => answered,
+            }
         },
         not_served,
-    )
+    );
+    match (fetched, another) {
+        (Err(unserved), Some(another)) if unserved.is_failover() => Err(another),
+        (fetched, _) => fetched.map(Some),
+    }
+}
+
+/// Whether `err` says a mirror answered for an index with bytes that are not the
+/// index: ones whose digest differs, or more of them than the release states,
+/// which the fetch refuses before there is a digest to take.
+fn is_another_index(err: &DebianError) -> bool {
+    match err {
+        DebianError::Digest { .. } => true,
+        DebianError::Fetch(err) => err.is_wrong_body(),
+        _ => false,
+    }
 }
 
 /// The mirrors an index walk asks, in order: `served`, the mirror that served
@@ -451,10 +487,9 @@ fn fetch_component_index(
 /// backstop publishes the state of its date, and a live mirror today's. A walk
 /// from the first mirror would ask the live mirror for the index of a release
 /// the snapshot served, and the live mirror's index, published under the same
-/// name, is not the one that release records. A digest mismatch ends a walk
-/// rather than advancing it, so the run would fail as though a mirror had
-/// tampered with the index, over a transient failure that had sent the release
-/// to the backstop.
+/// name, is not the one that release records. Asked first, the mirror that
+/// served the release is the one mirror whose wrong answer is evidence of more
+/// than that.
 fn served_first<'m>(mirrors: &'m [String], served: &'m str) -> Vec<&'m str> {
     std::iter::once(served)
         .chain(
@@ -1222,6 +1257,139 @@ mod tests {
 
         assert_eq!(release.date(), Some("Tue, 21 Jul 2026 14:11:47 UTC"));
         assert_eq!(release.valid_until(), Some("Tue, 28 Jul 2026 14:11:47 UTC"));
+    }
+
+    /// A repository's answers, by URL: at each mirror, the release of trixie
+    /// stating `fields` and listing `listed`, and the files served there.
+    fn archive(
+        fields: &str,
+        listed: &[(&str, &str)],
+        served: &[(&str, &str, &str)],
+    ) -> Vec<(String, Vec<u8>)> {
+        let mut release = format!("Suite: trixie\n{fields}Components: main\nSHA256:\n");
+        for (path, text) in listed {
+            let digest = Algorithm::Sha256.hex_of(text.as_bytes());
+            release.push_str(&format!(" {digest} {} {path}\n", text.len()));
+        }
+        let mut bodies = vec![(
+            "https://live.example/debian/dists/trixie/Release".to_string(),
+            release.into_bytes(),
+        )];
+        for (mirror, path, text) in served {
+            bodies.push((
+                format!("https://{mirror}.example/debian/dists/trixie/{path}"),
+                text.as_bytes().to_vec(),
+            ));
+        }
+        bodies
+    }
+
+    /// Which of the names these tests publish a resolution over `bodies` offers,
+    /// from a live mirror with two backstops.
+    fn offered(bodies: Vec<(String, Vec<u8>)>) -> Result<Vec<&'static str>, DebianError> {
+        let available = Debian::builder("trixie")
+            .architecture("amd64")
+            .mirror("https://live.example/debian")
+            .mirror_fallback("https://second.example/debian")
+            .mirror_fallback("https://third.example/debian")
+            .trust_unsigned(true)
+            .fetcher(Canned::new(bodies.into_iter().collect()))
+            .build()
+            .expect("the builder validates")
+            .available()?;
+        Ok(["native", "shared", "wanted", "other"]
+            .into_iter()
+            .filter(|name| available.contains(name))
+            .collect())
+    }
+
+    /// An index of one package.
+    fn index_of(name: &str, architecture: &str) -> String {
+        format!(
+            "Package: {name}\nVersion: 1.0\nArchitecture: {architecture}\n\
+             Filename: pool/{name}.deb\nSize: 1\nSHA256: {}\n",
+            "0".repeat(64),
+        )
+    }
+
+    #[test]
+    fn packages_published_in_binary_all_alone_are_found() {
+        // What apt 2.8.4 offers from the same three releases.
+        let native = index_of("native", "amd64");
+        let shared = index_of("shared", "all");
+        let (own, all) = ("main/binary-amd64/Packages", "main/binary-all/Packages");
+        let both = [(own, native.as_str()), (all, shared.as_str())];
+        let serve = [
+            ("live", own, native.as_str()),
+            ("live", all, shared.as_str()),
+        ];
+
+        let names = offered(archive("Architectures: amd64 all\n", &both, &serve));
+        assert_eq!(names.expect("both are read"), ["native", "shared"]);
+        let names = offered(archive("Architectures: all\n", &both[1..], &serve[1..]));
+        assert_eq!(names.expect("binary-all is enough"), ["shared"]);
+        // Debian's own archive, whose architectures' indexes hold both kinds.
+        let names = offered(archive(
+            "Architectures: amd64 all\nNo-Support-for-Architecture-all: Packages\n",
+            &both,
+            &serve,
+        ));
+        assert_eq!(names.expect("the one index is read"), ["native"]);
+        // A component with neither index is refused, as one with none is.
+        let err = offered(archive("Architectures: amd64 all\n", &[], &[]))
+            .expect_err("the release lists no index");
+        assert!(
+            matches!(&err, DebianError::Release { reason, .. } if reason.contains("component main")),
+            "{err}",
+        );
+    }
+
+    #[test]
+    fn an_index_of_another_archive_state_is_passed_over_and_the_release_s_is_not() {
+        // The mirror that served the release cannot serve the index. The next
+        // is at another state of the archive, whose index of the same name is
+        // not the one the release records, and the one after it is at the same
+        // state.
+        let (path, wanted, other) = (
+            "main/binary-amd64/Packages",
+            index_of("wanted", "amd64"),
+            index_of("other", "amd64"),
+        );
+        // Another state's index is as often the longer of the two, which the
+        // fetch refuses at the length the release states.
+        let longer = format!("{other}\n{wanted}");
+        assert!(other.len() <= wanted.len() && wanted.len() < longer.len());
+        let listed = [(path, wanted.as_str())];
+        let fields = "Architectures: amd64\n";
+        let serve = |served: &[(&str, &str, &str)]| offered(archive(fields, &listed, served));
+        let names = serve(&[("second", path, &other), ("third", path, &wanted)]);
+        assert_eq!(names.expect("the third mirror answers"), ["wanted"]);
+        let names = serve(&[("second", path, &longer), ("third", path, &wanted)]);
+        assert_eq!(names.expect("the third mirror answers"), ["wanted"]);
+
+        // Where none of them has the index the release records, the mismatch is
+        // the report, rather than that the last mirror had none.
+        let err = serve(&[("second", path, &other)]).expect_err("no mirror has it");
+        assert!(
+            matches!(&err, DebianError::Digest { subject, .. } if subject.contains("second.example")),
+            "{err}",
+        );
+        let too_long = |err: &DebianError, mirror: &str| match err {
+            DebianError::Fetch(err) => err.is_wrong_body() && err.to_string().contains(mirror),
+            _ => false,
+        };
+        let err = serve(&[("second", path, &longer)]).expect_err("no mirror has it");
+        assert!(too_long(&err, "second.example"), "{err:?}");
+        // The release's own mirror is held to its release.
+        let err = serve(&[("live", path, &other), ("second", path, &wanted)])
+            .expect_err("the mirror contradicts its own release");
+        assert!(
+            matches!(&err, DebianError::Digest { subject, .. } if subject.contains("live.example")),
+            "{err}",
+        );
+        let err = serve(&[("live", path, &longer), ("second", path, &wanted)])
+            .expect_err("the mirror contradicts its own release");
+        assert!(too_long(&err, "live.example"), "{err:?}");
     }
 
     #[test]

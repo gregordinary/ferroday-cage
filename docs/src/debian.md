@@ -39,15 +39,17 @@ A bootstrap runs in stages:
    carries the digests of every package index: SHA-256, SHA-512, or both.
 2. **The package set.** It fetches each component's `Packages` index and
    verifies it against every digest the release records for it, as apt does,
-   so a mismatch in either refuses the index. A stanza the layer cannot act on
-   is left out and counted, and `DebianEvent::Index` reports how many: one
-   stating its package's name or version outside the alphabet Debian policy
-   gives each, one missing a field a package is fetched by, one stating no
-   SHA-256 or SHA-512 in the shape its algorithm writes, and one whose pool
-   path would leave the mirror. It then resolves the install set: the base
-   system (every essential and required package the primary repository marks,
-   plus `apt`) together with the packages named by `include`, closed over their
-   dependencies, no two of which conflict.
+   so a mismatch in either refuses the index. A repository can keep its
+   `Architecture: all` packages in an index of their own, which is read as well.
+   Debian's does not, and says so in `No-Support-for-Architecture-all:
+   Packages`. A stanza the layer cannot act on is left out and counted, and
+   `DebianEvent::Index` reports how many: one stating its package's name or
+   version outside the alphabet Debian policy gives each, one missing a field a
+   package is fetched by, one stating no SHA-256 or SHA-512 in the shape its
+   algorithm writes, and one whose pool path would leave the mirror. It then
+   resolves the install set: the base system (every essential and required
+   package the primary repository marks, plus `apt`) together with the packages
+   named by `include`, closed over their dependencies, no two of which conflict.
 3. **Download and extract.** It downloads each package, verifies every digest
    its stanza records, and extracts its files into a staging tree with the same
    kernel-enforced containment the tarball provisioner uses. The merged-usr
@@ -392,6 +394,14 @@ let _debian = Debian::builder("trixie")
 # Ok(())
 # }
 ```
+
+An index is asked first of the mirror that served the release, whose bytes are
+held to that release. Another mirror is asked where it cannot serve one, and can
+be at another state of the archive. Its index is then not the one the release
+records, and the next mirror is asked. Where no mirror has the index, the run
+fails naming the first mirror whose index differed. That is
+`DebianError::Digest`, or `DebianError::Fetch` for one longer than the release
+states.
 
 A snapshot's release is expired by design, so a backstop added with
 [`snapshot_fallback`] has its release accepted past its `Valid-Until`, the
@@ -1115,15 +1125,11 @@ written by a later version of the library therefore still reads here as long as
 the `Format` version is unchanged. That version is bumped only for a change an
 older reader would misread, and adding a field is not one.
 
-A field that keeps its name and changes its meaning is, and version 2 is what
-one of them required. In version 1, `Signed-By` named the key that made the
-release signature. In version 2 it names the verifying certificate, and the
-signing key has a field of its own.
-
-A version 1 document is therefore refused rather than read. The fingerprint
-under `Signed-By` answers a different question. A consumer comparing it against
-a recorded one would read the difference as the archive having rotated its key.
-Re-resolving against the same archive writes a version 2 document.
+A field that keeps its name and changes its meaning is, and so is one a reader
+has to act on. The current version is 3. A document of another version is
+refused, since a reader that took such a field at its other meaning would act on
+something the writer did not say. Re-resolving against the
+same archive writes a document of the current version.
 
 Carried on the way in does not mean dropped on the way out. A field this version
 does not know is carried with its stanza and re-emitted after the ones it does.

@@ -72,6 +72,9 @@ pub(crate) struct Release {
     /// `ButAutomaticUpgrades` fields.
     priority: ReleasePriority,
     architectures: Vec<String>,
+    /// Whether the release says its `Architecture: all` packages are in every
+    /// architecture's own index, so that `binary-all` is not read.
+    all_in_each: bool,
     components: Vec<String>,
     valid_until: Option<String>,
     /// The release's own `Date:` field, as written. Read for provenance, held
@@ -172,6 +175,11 @@ impl Release {
             acquire_by_hash: marked("Acquire-By-Hash"),
             priority,
             architectures: document::list(stanza.get("Architectures").as_deref()),
+            // A list of the index kinds it says this of, matched as apt 2.8.4
+            // matches it: `yes` says nothing, and neither does `packages`.
+            all_in_each: document::list(stanza.get("No-Support-for-Architecture-all").as_deref())
+                .iter()
+                .any(|kind| kind == "Packages"),
             components: document::list(stanza.get("Components").as_deref()),
             valid_until: stanza.get("Valid-Until").map(Cow::into_owned),
             date: stanza.get("Date").map(|value| value.trim().to_string()),
@@ -222,7 +230,7 @@ impl Release {
         require_valid_until: bool,
     ) -> Result<(), Refusal> {
         self.check_suite(suite)?;
-        if !self.offers_architecture(architecture) {
+        if self.index_architectures(architecture).next().is_none() {
             return Err(format!(
                 "the suite does not offer architecture {architecture} (offers {})",
                 quoted(&self.architectures),
@@ -277,6 +285,28 @@ impl Release {
                 .architectures
                 .iter()
                 .any(|offered| offered == architecture)
+    }
+
+    /// The architectures whose indexes a root for `architecture` is resolved
+    /// from: its own where the release offers it, and [`ALL`] where the release
+    /// offers that and does not say the packages in it are in every
+    /// architecture's index as well.
+    ///
+    /// A repository may publish its `Architecture: all` packages in `binary-all`
+    /// alone, and one whose packages are all of them list no other architecture.
+    /// Debian's own archive repeats them in each architecture's index and says
+    /// so, in `No-Support-for-Architecture-all: Packages`. All of it as apt
+    /// 2.8.4 was measured to read a release, one that lists no architecture
+    /// included.
+    pub(crate) fn index_architectures<'a>(
+        &self,
+        architecture: &'a str,
+    ) -> impl Iterator<Item = &'a str> {
+        let own = self.offers_architecture(architecture);
+        let apart = architecture != ALL && self.offers_architecture(ALL) && !self.all_in_each;
+        [(own, architecture), (apart, ALL)]
+            .into_iter()
+            .filter_map(|(read, architecture)| read.then_some(architecture))
     }
 
     /// Whether the release offers `component`: one it lists, or any where it
@@ -471,6 +501,10 @@ impl Release {
         self.acquire_by_hash
     }
 }
+
+/// The architecture of a package that runs on every one, and of the index a
+/// repository may keep such packages in.
+const ALL: &str = "all";
 
 /// How far ahead of the system clock a release's `Date` may be: apt's
 /// `Acquire::Max-FutureTime`, whose default is 10 seconds.
@@ -1107,6 +1141,7 @@ SHA256:
 Suite: stable
 Codename: trixie
 Architectures: all amd64 arm64
+No-Support-for-Architecture-all: Packages
 Components: main contrib
 Acquire-By-Hash: yes
 SHA256:
@@ -1347,6 +1382,44 @@ Components: main
                 .check("trixie", "amd64", &["main".to_string()], false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn the_index_of_every_architecture_is_read_where_apt_reads_it() {
+        // Each as apt 2.8.4 reads a release that lists both indexes, for an
+        // amd64 root.
+        for (fields, expected) in [
+            ("Architectures: amd64 all\n", &["amd64", "all"][..]),
+            ("Architectures: all\n", &["all"]),
+            ("Architectures: amd64\n", &["amd64"]),
+            ("", &["amd64", "all"]),
+            (
+                "Architectures: amd64 all\nNo-Support-for-Architecture-all: Packages\n",
+                &["amd64"],
+            ),
+            (
+                "Architectures: amd64 all\nNo-Support-for-Architecture-all: Contents Packages\n",
+                &["amd64"],
+            ),
+            (
+                "Architectures: amd64 all\nNo-Support-for-Architecture-all: yes\n",
+                &["amd64", "all"],
+            ),
+            (
+                "Architectures: all\nNo-Support-for-Architecture-all: Packages\n",
+                &[],
+            ),
+            ("Architectures: arm64\n", &[]),
+        ] {
+            let release = Release::parse(&format!("Suite: s\n{fields}")).unwrap();
+            let read: Vec<&str> = release.index_architectures("amd64").collect();
+            assert_eq!(read, expected, "{fields:?}");
+            assert_eq!(
+                release.check("s", "amd64", &[], false).is_ok(),
+                !expected.is_empty(),
+                "{fields:?}",
+            );
+        }
     }
 
     #[test]
