@@ -44,8 +44,8 @@ pub enum DebianError {
         /// What is wrong with the release.
         reason: String,
     },
-    /// A package index could not be read: it does not decompress, it is not
-    /// text, or it expands past the length the release states for it.
+    /// A package index could not be read: it does not decompress, or it expands
+    /// past the length the release states for it.
     #[non_exhaustive]
     Index {
         /// The URL the index was fetched from.
@@ -54,8 +54,7 @@ pub enum DebianError {
         reason: String,
         /// The decoder's own failure, where the index is a stream it refused.
         /// `None` where nothing beneath the reason failed: an index that
-        /// decodes past its stated length, or decodes to something other than
-        /// text.
+        /// decodes past its stated length.
         source: Option<io::Error>,
     },
     /// A package shipped an entry whose path cannot be represented safely in

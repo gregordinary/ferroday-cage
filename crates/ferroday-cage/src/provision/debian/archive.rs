@@ -725,6 +725,12 @@ pub(super) const MAX_INDEX_BYTES: u64 = 256 * 1024 * 1024;
 /// verified, so nothing here is a host I/O operation. A stream the decoder
 /// refuses carries the decoder's own failure as the error's source; one that
 /// decodes past `limit` has no cause beyond the length.
+///
+/// A byte that is not UTF-8 is read as the replacement character rather than
+/// refused, as apt reads past one: a repository whose maintainer's name is in
+/// another encoding offers its packages all the same. Every field this layer
+/// acts on is held to an ASCII alphabet afterwards, so a stanza with such a byte
+/// in one of those is left out as any malformed one is.
 fn decompress_index(url: &str, bytes: &[u8], limit: u64) -> Result<String, DebianError> {
     let unusable = |reason: &str, source: Option<io::Error>| DebianError::Index {
         subject: url.to_string(),
@@ -741,7 +747,8 @@ fn decompress_index(url: &str, bytes: &[u8], limit: u64) -> Result<String, Debia
                 None,
             ),
         })?;
-    String::from_utf8(text).map_err(|_| unusable("it is not UTF-8 text", None))
+    Ok(String::from_utf8(text)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
 }
 
 /// Packages as an acquisition leaves them, for the tests of what reads one and
@@ -1100,6 +1107,18 @@ mod tests {
                 .as_bytes(),
             &text[..],
         );
+    }
+
+    #[test]
+    fn a_byte_of_another_encoding_costs_no_package() {
+        // A maintainer's name in Latin-1, which apt 2.8.4 reads past.
+        let text = b"Package: one\nMaintainer: J\xf6rg\n\nPackage: two\n";
+        let read = decompress_index("https://mirror.example/Packages", text, MAX_INDEX_BYTES)
+            .expect("the index reads");
+        let named: Vec<_> = crate::provision::document::parse(&read)
+            .filter_map(|stanza| stanza.get("Package"))
+            .collect();
+        assert_eq!(named, ["one", "two"]);
     }
 
     #[test]

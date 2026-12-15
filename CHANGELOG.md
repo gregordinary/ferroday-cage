@@ -2243,6 +2243,9 @@ consumer upgrading can skip it.
   the series alone, where the release lists its components under the path's last
   segment, as Debian's security archive published them. Every such suite was
   refused as another suite's release.
+- A Debian index holding a byte that is not UTF-8, as a maintainer's name in
+  another encoding, is read, as apt reads it. The whole index was refused with
+  `DebianError::Index`.
 
 ### Internal
 
