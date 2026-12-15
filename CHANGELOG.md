@@ -2107,6 +2107,11 @@ consumer upgrading can skip it.
   extents a map may hold, so such a map passed `build` and failed the launch. The
   map a subordinate allocation composes to is cut to what a map file takes by the
   same rule.
+- A range map that names only the caller's own uid or gid in one id space builds
+  without a subordinate allocation for that space, as `newuidmap` and
+  `newgidmap` write it without one. `SubidMapper` asked for both allocations
+  whatever the map named, so a host with `/etc/subuid` entries and no
+  `/etc/subgid` ones refused it.
 
 ### Internal
 

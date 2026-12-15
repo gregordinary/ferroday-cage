@@ -113,21 +113,8 @@ impl IdMapper for SubidMapper {
                 // time with the offending extent named.
                 let euid = rustix::process::geteuid().as_raw();
                 let egid = rustix::process::getegid().as_raw();
-                for (which, own, ranges, alloc) in [
-                    ("uid", euid, uid, subordinate_ranges(Kind::Uid)?),
-                    ("gid", egid, gid, subordinate_ranges(Kind::Gid)?),
-                ] {
-                    for range in ranges {
-                        let is_own = range.count == 1 && range.outside == own;
-                        if !is_own && !maps_outside_range(&alloc, range) {
-                            return Err(IdMapError::unsatisfiable(format!(
-                                "the {which} extent {} {} {} is outside the caller's \
-                                         subordinate allocation",
-                                range.inside, range.outside, range.count,
-                            )));
-                        }
-                    }
-                }
+                check_allocated(Kind::Uid, euid, uid, subordinate_ranges)?;
+                check_allocated(Kind::Gid, egid, gid, subordinate_ranges)?;
                 Ok(ResolvedMap::new(uid.clone(), gid.clone()))
             }
         }
@@ -141,6 +128,39 @@ impl IdMapper for SubidMapper {
         };
         run_helper("newuidmap", &helpers.newuidmap, pid, map.uid())?;
         run_helper("newgidmap", &helpers.newgidmap, pid, map.gid())
+    }
+}
+
+/// Refuses the first extent of `ranges` whose outside ids the caller may not
+/// map: neither its own id `own` alone, nor within what `allocated` answers it
+/// was granted.
+///
+/// The allocation is asked for only where an extent needs one. The helpers map
+/// the caller's own id without an allocation, so a map of that id alone is
+/// theirs to write on a host that grants the caller none.
+fn check_allocated(
+    kind: Kind,
+    own: u32,
+    ranges: &[IdRange],
+    allocated: impl Fn(Kind) -> Result<Vec<(u32, u32)>, IdMapError>,
+) -> Result<(), IdMapError> {
+    let mut beyond_own = ranges
+        .iter()
+        .filter(|range| range.count != 1 || range.outside != own)
+        .peekable();
+    if beyond_own.peek().is_none() {
+        return Ok(());
+    }
+    let allocation = allocated(kind)?;
+    match beyond_own.find(|range| !maps_outside_range(&allocation, range)) {
+        None => Ok(()),
+        Some(range) => Err(IdMapError::unsatisfiable(format!(
+            "the {} extent {} {} {} is outside the caller's subordinate allocation",
+            kind.noun(),
+            range.inside,
+            range.outside,
+            range.count,
+        ))),
     }
 }
 
@@ -850,6 +870,27 @@ mod tests {
         // An empty allocation covers nothing, and a zero-count entry is empty.
         assert!(!maps_outside_range(&[], &range(1, 100_000, 1)));
         assert!(!maps_outside_range(&[(100_000, 0)], &range(1, 100_000, 1)));
+    }
+
+    #[test]
+    fn the_caller_s_own_id_needs_no_allocation() {
+        let none = |kind: Kind| Err(IdMapError::unsatisfiable(format!("no {}", kind.noun())));
+        check_allocated(Kind::Gid, 1000, &[range(0, 1000, 1)], none)
+            .expect("the caller's own id alone asks for no allocation");
+        for beyond in [range(0, 1000, 2), range(0, 1001, 1), range(1, 100_000, 1)] {
+            let refusal = check_allocated(Kind::Gid, 1000, &[range(5, 1000, 1), beyond], none)
+                .expect_err("any other id needs one");
+            assert_eq!(refusal.to_string(), "no gid");
+        }
+        let granted = |_| Ok(vec![(100_000, 10)]);
+        let ranges = [range(0, 1000, 1), range(1, 100_000, 10)];
+        check_allocated(Kind::Uid, 1000, &ranges, granted).expect("both extents are the caller's");
+        let refusal = check_allocated(Kind::Uid, 1000, &[range(0, 100_009, 2)], granted)
+            .expect_err("the extent runs past the allocation");
+        assert!(
+            refusal.to_string().contains("uid extent 0 100009 2"),
+            "{refusal}"
+        );
     }
 
     #[test]
