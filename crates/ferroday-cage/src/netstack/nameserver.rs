@@ -160,12 +160,18 @@ pub(super) fn host_upstream() -> SocketAddr {
 /// The first nameserver `contents`, a `resolv.conf`, names that reads as an
 /// address.
 ///
-/// A `nameserver` line is the keyword, a space or a tab, and the address, and
-/// the C libraries read the address as far as the next whitespace: a byte C's
-/// `isspace` counts, which is `is_ascii_whitespace`'s and a vertical tab. A line that runs the keyword into its value names nothing
-/// to them, so it names nothing here. An address with a scope, `fe80::1%eth0`,
-/// names an interface by name, which this does not resolve, so the line is
-/// passed over for the next, as is one whose address is not text.
+/// A `nameserver` line is the keyword, a space or a tab, and the address. The
+/// address is read as musl reads it, as far as the next byte C's `isspace`
+/// counts, which is `is_ascii_whitespace`'s and a vertical tab. glibc ends it at
+/// a space or a tab alone. In a file whose lines end in a carriage return and a
+/// line feed it reads no address, and asks `127.0.0.1`, where the resolver the
+/// file was written to name is the one worth asking.
+///
+/// A line that runs the keyword into its value names nothing to either, so it
+/// names nothing here. An address with a scope, `fe80::1%eth0`, names an
+/// interface by name, which this does not resolve, so the line is passed over
+/// for the next, as is one whose address is not text, and one in a short form
+/// `inet_aton` expands, `192.0.2` say.
 pub(super) fn first_nameserver(contents: &[u8]) -> Option<IpAddr> {
     let space = |byte: &u8| byte.is_ascii_whitespace() || *byte == b'\x0b';
     contents.split(|&byte| byte == b'\n').find_map(|line| {
@@ -1196,6 +1202,11 @@ mod tests {
         assert_eq!(
             first_nameserver(b"nameserver\t2001:db8::53  # the resolver\n"),
             Some("2001:db8::53".parse().unwrap()),
+        );
+        // As is a carriage return, which musl reads the address up to.
+        assert_eq!(
+            first_nameserver(b"search example.com\r\nnameserver 192.0.2.53\r\n"),
+            Some(IpAddr::from([192, 0, 2, 53])),
         );
         // The keyword run into its value names nothing; a scoped address names
         // an interface this does not look up.
