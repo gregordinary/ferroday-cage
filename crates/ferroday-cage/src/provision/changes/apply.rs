@@ -170,7 +170,8 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// then, in path order, each directory is created and each staged entry is
 /// renamed to its name; then each directory's mode and attributes are set,
 /// deepest first. Each name is checked again just before it is given, as the
-/// plan checked it. Taking a name away moves the change time of the file it
+/// plan checked it, and a name the plan found free is taken only while it is
+/// free. Taking a name away moves the change time of the file it
 /// named, so a file whose other name this apply removed or replaced is held to
 /// being the file the plan found, and, where the apply read its change time
 /// just after, to that time. A
@@ -1267,6 +1268,9 @@ impl Plan<'_> {
                 .opened(parent, change)
                 .map_err(|err| failed(change, err))?;
             // What the name holds now, which a modified file or link replaces.
+            // Nothing holds an added entry's, or a replaced one's by now, and
+            // each is given its name by a call that replaces nothing, so what
+            // took the name since the plan looked stays and is refused.
             let replaced = if change.kind() == ChangeKind::Modified {
                 // A directory's change time moves with every entry written or
                 // removed in it, this apply's own among them, so it is held to
@@ -1277,28 +1281,17 @@ impl Plan<'_> {
                         .map_err(|err| failed(change, err))?,
                 )
             } else {
-                match fs::statat(&dir, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
-                    Err(Errno::NOENT) => None,
-                    Ok(_) => {
-                        return Err(failed(
-                            change,
-                            io::Error::other(refusal(change, ApplyRefusalReason::Occupied)),
-                        ));
-                    }
-                    Err(errno) => return Err(failed(change, errno.into())),
-                }
+                None
             };
-            // Takes the name for the new entry with `op`, recording the file it
-            // held where that keeps another name.
-            let mut take = |op: &mut dyn FnMut() -> Result<(), Errno>| match &replaced {
-                Some(stat) => touched.record(dir.as_fd(), &leaf, stat, op),
-                None => Ok(op()?),
+            let occupied = |errno: Errno| match errno {
+                Errno::EXIST => io::Error::other(refusal(change, ApplyRefusalReason::Occupied)),
+                errno => errno.into(),
             };
             match now {
                 EntryKind::Directory => {
                     if change.kind() != ChangeKind::Modified {
                         fs::mkdirat(&dir, &leaf, Mode::from_raw_mode(0o700))
-                            .map_err(|errno| failed(change, errno.into()))?;
+                            .map_err(|errno| failed(change, occupied(errno)))?;
                     }
                     directories.named.insert(index);
                 }
@@ -1311,20 +1304,27 @@ impl Plan<'_> {
                     let first_dir = self
                         .opened(first_parent, first)
                         .map_err(|err| failed(change, err))?;
-                    take(&mut || {
-                        containment::link_replacing(
-                            first_dir.as_fd(),
-                            &first_leaf,
-                            dir.as_fd(),
-                            &leaf,
-                        )
-                    })
+                    let (from, to) = (first_dir.as_fd(), dir.as_fd());
+                    match &replaced {
+                        Some(stat) => touched.record(to, &leaf, stat, || {
+                            containment::link_replacing(from, &first_leaf, to, &leaf)
+                        }),
+                        None => fs::linkat(from, &first_leaf, to, &leaf, AtFlags::empty())
+                            .map_err(occupied),
+                    }
                     .map_err(|err| failed(change, err))?;
                 }
                 EntryKind::File | EntryKind::Symlink => {
                     let staged_name = &staged.entries[&index];
-                    take(&mut || fs::renameat(&staged.dir, staged_name, &dir, &leaf))
-                        .map_err(|err| failed(change, err))?;
+                    let (from, to) = (staged.dir.as_fd(), dir.as_fd());
+                    match &replaced {
+                        Some(stat) => touched.record(to, &leaf, stat, || {
+                            fs::renameat(from, staged_name, to, &leaf)
+                        }),
+                        None => containment::rename_noreplace(from, staged_name, to, &leaf)
+                            .map_err(occupied),
+                    }
+                    .map_err(|err| failed(change, err))?;
                     if now == EntryKind::File && entry.nlink > 1 {
                         first_of.insert((entry.dev, entry.ino), change);
                     }

@@ -244,42 +244,53 @@ fn a_target_entry_changed_after_the_plan_is_refused_at_the_commit() {
     }
 }
 
+/// An entry the changes add goes in at a name the target did not hold when the
+/// plan was made. One the user takes in between is refused at the commit, and
+/// what the user put there stays, whatever kind of entry was to be added.
 #[test]
 fn a_name_taken_after_the_plan_is_refused_at_the_commit() {
-    // An entry the changes add goes in at a name the target did not hold
-    // when the plan was made. One the user takes in between is refused at
-    // the commit, and what the user put there stays.
-    let (_scratch, overlay, lower, upper) = layers("apply-taken");
-    let since = after_a_tick();
-    write(upper.join("added"), "run\n");
-    let changes = ChangeSet::read(&overlay).unwrap();
-    let apply = changes.apply(&lower).since(since);
-    let plan = apply.plan().unwrap();
-    assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
-    let staged = plan.stage(&upper).unwrap();
-    // The user, between the plan and the commit.
-    write(lower.join("added"), "user\n");
-    match plan.commit(staged, &upper) {
-        Err(ProvisionError::ApplyIncomplete {
-            applied,
-            path,
-            source,
-            ..
-        }) => {
-            assert!(applied.is_empty(), "{applied:?}");
-            assert_eq!(path, Path::new("added"));
-            let refusal = source
-                .get_ref()
-                .and_then(|err| err.downcast_ref::<ApplyRefusal>())
-                .unwrap_or_else(|| panic!("{source:?}"));
-            assert_eq!(refusal.reason(), &ApplyRefusalReason::Occupied);
+    for taken in ["added", "made", "pointing", "second"] {
+        let (_scratch, overlay, lower, upper) = layers("apply-taken");
+        let since = after_a_tick();
+        // One change of each kind that takes a name, the second name of a file
+        // among them, and only the first or the one taken chosen.
+        write(upper.join("added"), "run\n");
+        std::fs::create_dir(upper.join("made")).unwrap();
+        std::os::unix::fs::symlink("added", upper.join("pointing")).unwrap();
+        write(upper.join("first"), "run\n");
+        std::fs::hard_link(upper.join("first"), upper.join("second")).unwrap();
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let apply = changes.apply(&lower).since(since).filter(move |change| {
+            change.path() == Path::new(taken)
+                || (taken == "second" && change.path() == Path::new("first"))
+        });
+        let plan = apply.plan().unwrap();
+        assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
+        let staged = plan.stage(&upper).unwrap();
+        // The user, between the plan and the commit.
+        write(lower.join(taken), "user\n");
+        match plan.commit(staged, &upper) {
+            Err(ProvisionError::ApplyIncomplete {
+                applied,
+                path,
+                source,
+                ..
+            }) => {
+                assert_eq!(applied.len(), usize::from(taken == "second"), "{applied:?}");
+                assert_eq!(path, Path::new(taken));
+                let refusal = source
+                    .get_ref()
+                    .and_then(|err| err.downcast_ref::<ApplyRefusal>())
+                    .unwrap_or_else(|| panic!("{source:?}"));
+                assert_eq!(refusal.reason(), &ApplyRefusalReason::Occupied);
+            }
+            other => panic!("{taken}: {other:?}"),
         }
-        other => panic!("{other:?}"),
+        assert_eq!(
+            std::fs::read_to_string(lower.join(taken)).unwrap(),
+            "user\n"
+        );
     }
-    assert_eq!(
-        std::fs::read_to_string(lower.join("added")).unwrap(),
-        "user\n"
-    );
 }
 
 /// An apply of a fork holds the target to when the run it was forked from
