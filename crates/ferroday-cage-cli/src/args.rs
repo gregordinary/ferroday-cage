@@ -13,7 +13,9 @@ mod values;
 
 pub(crate) use help::usage;
 pub(crate) use seccomp::{Joining, compose_seccomp};
-pub(crate) use values::{AlpineKeys, AlpineRepositorySpec, duration_of_seconds, tree_value};
+pub(crate) use values::{
+    AlpineKeys, AlpineRepositorySpec, DebianRepositorySpec, duration_of_seconds, tree_value,
+};
 
 use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, SocketAddr};
@@ -21,7 +23,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use ferroday_cage::provision::debian::{Priority, Repository};
+use ferroday_cage::provision::debian::Priority;
 use ferroday_cage::{
     Capability, CgroupLimit, DestinationRule, FsAccess, Identity, IdentityMap, LandlockScope,
     Limit, Mount, NetAccess, Network, PresentedIdentity, Resource, SeccompArg, SeccompPolicy,
@@ -141,7 +143,7 @@ pub(crate) struct Options {
     pub(crate) debian_pre_configure_overlay: Option<PathBuf>,
     pub(crate) debian_source_date_epoch: Option<i64>,
     pub(crate) debian_identity_map: Option<IdentityMap>,
-    pub(crate) debian_repositories: Vec<Repository>,
+    pub(crate) debian_repositories: Vec<DebianRepositorySpec>,
     pub(crate) provision_alpine: Option<String>,
     pub(crate) alpine_arch: Option<String>,
     pub(crate) alpine_mirror: Option<String>,

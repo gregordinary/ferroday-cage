@@ -141,11 +141,37 @@ pub(super) fn debian_provisioner(
     if let Some(map) = &options.debian_identity_map {
         builder = builder.identity_map(map.clone());
     }
-    for repository in &options.debian_repositories {
-        builder = builder.repository(repository.clone());
+    for spec in &options.debian_repositories {
+        // As `--debian-keyring`'s is, a keyring this machine cannot supply is a
+        // failure, where a repository spelled wrong is a usage error. A spec
+        // trusted unsigned beside a keyring is the second, and is refused
+        // before the keyring is read.
+        if let Some(keyring) = spec.keyring.as_deref().filter(|_| !spec.trust_unsigned) {
+            readable_keyring(keyring)?;
+        }
+        builder = builder.repository(spec.build().map_err(|error| {
+            usage_error(format_args!(
+                "--debian-repository: {}",
+                ErrorChain::new(&error)
+            ))
+        })?);
     }
 
     builder.build().map_err(fail)
+}
+
+/// Refuses a `--debian-repository`'s `keyring` that does not read as one.
+///
+/// The library reads a repository's keyring as it builds the repository, so one
+/// is built around this alone: its suite and its mirror are coordinates the
+/// keyring knows nothing about, and nothing is fetched.
+fn readable_keyring(keyring: &std::path::Path) -> Result<(), ExitCode> {
+    ferroday_cage::provision::debian::Repository::builder("suite")
+        .mirror("file:///")
+        .keyring(keyring)
+        .build()
+        .map(drop)
+        .map_err(|error| fail(Fault::doing("provision", "--debian-repository", &error)))
 }
 
 /// The Alpine bootstrap the `--alpine-*` flags configure, built.
@@ -334,6 +360,38 @@ mod tests {
 
     use super::*;
     use crate::args::fixture::run_options;
+    use crate::exit::{FAILED, USAGE};
+
+    #[test]
+    fn a_keyring_that_does_not_read_is_a_failure_and_a_repository_spelled_wrong_is_usage() {
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-repository-keyring");
+        let text = dir.join("not-a-keyring");
+        std::fs::write(&text, "not a keyring").expect("the file is written");
+        let code = |spec: &str| {
+            let args = [
+                "--rootfs",
+                "/roots/debian",
+                "--provision-debian",
+                "trixie",
+                "--debian-repository",
+                spec,
+            ];
+            debian_provisioner("trixie", &run_options(&args)).err()
+        };
+        let keyring = |path: &str, rest: &str| code(&format!("suite=a keyring={path} {rest}"));
+        let (failed, usage) = (Some(ExitCode::from(FAILED)), Some(ExitCode::from(USAGE)));
+        for path in ["/nonexistent", text.to_str().expect("a UTF-8 scratch path")] {
+            assert_eq!(keyring(path, "mirror=http://a.invalid"), failed, "{path}");
+        }
+        // Neither reaches a keyring: the two trusts contradict each other, and
+        // a signed repository names none.
+        assert_eq!(
+            keyring("/nonexistent", "mirror=file:///srv trust-unsigned"),
+            usage
+        );
+        assert_eq!(code("suite=a mirror=http://a.invalid"), usage);
+        assert_eq!(code("suite=a mirror=file:///srv trust-unsigned"), None);
+    }
 
     /// Alpine's name for an architecture this host is not.
     fn foreign() -> &'static str {

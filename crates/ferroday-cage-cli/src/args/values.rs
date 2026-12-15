@@ -10,10 +10,10 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ferroday_cage::provision::Protected;
-use ferroday_cage::provision::debian::{Priority, Repository};
+use ferroday_cage::provision::debian::{DebianError, Priority, Repository};
 use ferroday_cage::{
-    Capability, CgroupLimit, DestinationRule, ErrorChain, IdRange, Identity, IdentityMap,
-    LandlockScope, Limit, RawMount, Resource, Stdio,
+    Capability, CgroupLimit, DestinationRule, IdRange, Identity, IdentityMap, LandlockScope, Limit,
+    RawMount, Resource, Stdio,
 };
 
 use super::extend_comma;
@@ -488,6 +488,56 @@ pub(super) fn fetchable_mirror(flag: &str, url: String) -> Result<String, String
     Ok(url)
 }
 
+/// A `--debian-repository` specification, read but not yet built.
+///
+/// Held in this shape because building one reads its keyring, which is this
+/// machine's to supply rather than the command line's to spell, as an
+/// [`AlpineRepositorySpec`]'s keys are.
+#[derive(Debug, Clone)]
+pub(crate) struct DebianRepositorySpec {
+    pub(crate) suite: String,
+    /// The primary mirror, absent where the spec named none, which the library
+    /// refuses.
+    pub(crate) mirror: Option<String>,
+    /// The backstops, in the order they were given.
+    pub(crate) fallbacks: Vec<String>,
+    /// The backstops that serve a past state, tried after the others.
+    pub(crate) snapshots: Vec<String>,
+    pub(crate) components: Vec<String>,
+    pub(crate) keyring: Option<PathBuf>,
+    pub(crate) name: Option<String>,
+    pub(crate) trust_unsigned: bool,
+    pub(crate) allow_stale: bool,
+}
+
+impl DebianRepositorySpec {
+    /// The repository the specification spells, its keyring read.
+    pub(crate) fn build(&self) -> Result<Repository, DebianError> {
+        let mut builder = Repository::builder(&self.suite)
+            .trust_unsigned(self.trust_unsigned)
+            .allow_stale_release(self.allow_stale);
+        if let Some(primary) = &self.mirror {
+            builder = builder.mirror(primary);
+        }
+        for fallback in &self.fallbacks {
+            builder = builder.mirror_fallback(fallback);
+        }
+        for snapshot in &self.snapshots {
+            builder = builder.snapshot_fallback(snapshot);
+        }
+        if !self.components.is_empty() {
+            builder = builder.components(self.components.clone());
+        }
+        if let Some(keyring) = &self.keyring {
+            builder = builder.keyring(keyring);
+        }
+        if let Some(name) = &self.name {
+            builder = builder.name(name);
+        }
+        builder.build()
+    }
+}
+
 /// Parses a `--debian-repository` specification:
 /// `suite=S mirror=URL [mirror-fallback=URL] [snapshot-fallback=URL]
 /// [components=a,b] [keyring=PATH] [name=NAME] [trust-unsigned]
@@ -495,7 +545,7 @@ pub(super) fn fetchable_mirror(flag: &str, url: String) -> Result<String, String
 ///
 /// A `snapshot-fallback=` backstop is tried after every `mirror-fallback=`
 /// one, as `--debian-snapshot-fallback` is after `--debian-mirror-fallback`.
-pub(super) fn parse_repository(spec: &str) -> Result<Repository, String> {
+pub(super) fn parse_repository(spec: &str) -> Result<DebianRepositorySpec, String> {
     let mut suite = None;
     let mut mirrors = MirrorSpec::default();
     let mut snapshots: Vec<String> = Vec::new();
@@ -536,30 +586,17 @@ pub(super) fn parse_repository(spec: &str) -> Result<Repository, String> {
                 .to_string(),
         );
     }
-    let mut builder = Repository::builder(suite)
-        .trust_unsigned(trust_unsigned)
-        .allow_stale_release(allow_stale);
-    if let Some(primary) = primary {
-        builder = builder.mirror(primary);
-    }
-    for fallback in fallbacks {
-        builder = builder.mirror_fallback(fallback);
-    }
-    for snapshot in snapshots {
-        builder = builder.snapshot_fallback(snapshot);
-    }
-    if !components.is_empty() {
-        builder = builder.components(components);
-    }
-    if let Some(keyring) = keyring {
-        builder = builder.keyring(keyring);
-    }
-    if let Some(name) = name {
-        builder = builder.name(name);
-    }
-    builder
-        .build()
-        .map_err(|error| format!("--debian-repository: {}", ErrorChain::new(&error)))
+    Ok(DebianRepositorySpec {
+        suite,
+        mirror: primary,
+        fallbacks,
+        snapshots,
+        components,
+        keyring,
+        name,
+        trust_unsigned,
+        allow_stale,
+    })
 }
 
 /// Where an apk repository's trusted keys come from.
@@ -881,7 +918,9 @@ mod tests {
             "suite=trixie mirror=file:///srv/pool mirror-fallback=file:///srv/snapshot \
              components=main,contrib trust-unsigned name=local",
         )
-        .unwrap();
+        .unwrap()
+        .build()
+        .expect("the library takes it");
         let rendered = format!("{repository:?}");
         assert!(rendered.contains("file:///srv/pool"), "{rendered}");
         assert!(rendered.contains("trust: Unsigned"), "{rendered}");
@@ -894,7 +933,9 @@ mod tests {
             "suite=trixie mirror=file:///srv/live snapshot-fallback=file:///srv/snapshot \
              mirror-fallback=file:///srv/other trust-unsigned",
         )
-        .unwrap();
+        .unwrap()
+        .build()
+        .expect("the library takes it");
         let rendered = format!("{repository:?}");
         assert!(
             rendered.contains(
@@ -929,7 +970,7 @@ mod tests {
         // Bare is the spelling, and it still means what it says.
         let repository = parse_repository("suite=trixie mirror=file:///srv/pool trust-unsigned")
             .expect("the bare field parses");
-        assert!(format!("{repository:?}").contains("trust: Unsigned"));
+        assert!(repository.trust_unsigned && !repository.allow_stale);
     }
 
     #[test]

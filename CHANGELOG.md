@@ -1956,6 +1956,10 @@ consumer upgrading can skip it.
   another architecture without `--alpine-arch` repeating it, as the
   `--debian-*` pair do. `fcage` named the host's architecture to the builder,
   which refused the document (`ferroday-cage-cli`).
+- A `fcage --debian-repository` whose `keyring=` cannot be read, or is no
+  keyring, is a failure, exit 125, as one `--debian-keyring` names is. It was a
+  usage error, exit 2, since the keyring was read as the command line was
+  parsed (`ferroday-cage-cli`).
 
 ### Internal
 
