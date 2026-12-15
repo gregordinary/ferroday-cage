@@ -1499,10 +1499,11 @@ const fn process_program_for(family: Family) -> &'static [SockFilter] {
 /// namespace of the calling user's other processes, and there the filter
 /// refuses the calls the scope does not govern.
 ///
-/// The kernel also lets a process of the same user write another's
-/// `/proc/<pid>/oom_score_adj`, `oom_adj` and `autogroup` without a ptrace
-/// check, raising its out-of-memory priority and demoting its share of the
-/// processor. Those are file writes, which no filter refuses by path: a
+/// The kernel also lets a process of the same user write some of another's
+/// `/proc/<pid>` files without a ptrace check: `oom_score_adj` and `oom_adj`
+/// raise its out-of-memory priority, `autogroup` demotes its share of the
+/// processor, and `coredump_filter` and `clear_refs` are others. Those are file
+/// writes, which no filter refuses by path: a
 /// Landlock domain that governs writing files, and grants none beneath
 /// `/proc`, refuses them.
 ///

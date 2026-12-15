@@ -17,8 +17,10 @@ namespace](how-the-sandbox-is-built.md#the-nested-user-namespace), and that
 ordering is a requirement rather than a detail of the implementation. Entering a
 user namespace has the kernel re-derive the whole credential: the securebits
 return to their defaults, the capability bounding set is refilled, and the
-inheritable and ambient sets are cleared. Anything on this page applied before
-the entry would be undone without a word. What the entry itself establishes —
+inheritable and ambient sets are cleared. The capability drop, applied before
+the entry, would be undone without a word. Landlock, seccomp and
+no-new-privileges survive an entry. They come after it because the first two
+would govern the calls that make it. What the entry itself establishes —
 the locks on the sandbox's mount flags — needs none of this layer, and holds in
 every build.
 
@@ -180,12 +182,17 @@ those calls where it names a process other than the command's own. Behind a PID
 namespace there is no such process to name, and no filter.
 
 Neither a scope nor the process filter covers the files of `/proc/<pid>` that a
-process of the same user writes without a ptrace check.
+process of the same user writes without a ptrace check. Among them,
 `oom_score_adj` and `oom_adj` make a process the out-of-memory killer's first
-choice, and `autogroup` demotes its share of the processor. A Landlock domain that
-governs writing files refuses those writes wherever it grants no write beneath
-`/proc`, which any filesystem grant brings. A command that shares the host's PID
-space with no filesystem grant, or with a write grant over `/proc`, keeps them.
+choice, and `autogroup` demotes its share of the processor. `coredump_filter`
+chooses what its core dump holds, and `clear_refs` resets what the kernel
+records of its memory use.
+
+Any grant of reading, writing or executing makes a Landlock domain that governs
+writing files. It refuses those writes wherever it grants no write beneath
+`/proc`. A grant of `FsAccess::RESOLVE_UNIX` alone
+governs no file. A command that shares the host's PID space without such a
+grant, or with a write grant over `/proc`, keeps them.
 
 Scopes need Landlock ABI 6 (Linux 6.12). Where a namespace also bounds its
 reach, a scope is additive, and an older kernel that offers Landlock narrows it

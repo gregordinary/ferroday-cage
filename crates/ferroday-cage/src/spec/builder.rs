@@ -496,11 +496,12 @@ impl CageBuilder {
     /// governs: lowering the caller's `RLIMIT_CPU` ends it. Under the signal
     /// scope the launch also installs the process filter, which refuses each
     /// where it names a process other than the command's own. It can write
-    /// their `/proc/<pid>/oom_score_adj`, `oom_adj` and `autogroup` as well,
-    /// which no scope or filter governs, and which a Landlock domain governing
-    /// file writes refuses where it grants no write beneath `/proc`. With one, a
-    /// sandbox that keeps the caller's session runs in a process group of its
-    /// own, and the caller's processes are out of its sight.
+    /// the files of their `/proc/<pid>` that the kernel lets their user write
+    /// without a ptrace check as well, `oom_score_adj` and `autogroup` among
+    /// them, which no scope or filter governs, and which a Landlock domain
+    /// governing file writes refuses where it grants no write beneath `/proc`.
+    /// With one, a sandbox that keeps the caller's session runs in a process
+    /// group of its own, and the caller's processes are out of its sight.
     ///
     /// When output is captured, those surviving descendants also govern
     /// capture's endpoint: a descendant holding the command's streams keeps

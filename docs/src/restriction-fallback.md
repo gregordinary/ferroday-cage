@@ -135,22 +135,23 @@ isolation, some host-reaching surfaces remain:
   filter](how-the-sandbox-is-built.md#the-process-filter), which refuses each
   where it names a process other than the command's own. It stays open without
   the scope.
-- **Other processes' out-of-memory priority and autogroup.** It can write the
-  `/proc/<pid>/oom_score_adj`, `oom_adj` and `autogroup` of every process that
-  user owns, which the kernel allows without a ptrace check. Raising a
-  process's `oom_score_adj` makes it the out-of-memory killer's first choice,
-  and `autogroup` demotes its share of the processor. No scope and no filter
-  governs a file write. A Landlock domain that governs writing files, which any
-  filesystem grant gives a restriction, refuses them wherever it grants no
-  write beneath `/proc`. The domain the scopes alone create governs no file, so
-  without a filesystem grant they stay open.
+- **Other processes' files in `/proc`.** For every process that user owns, it can
+  write the files of `/proc/<pid>` that take no ptrace check. Raising a process's
+  `oom_score_adj` makes it the out-of-memory killer's first choice, and
+  `autogroup` demotes its share of the processor. `oom_adj`, `coredump_filter`
+  and `clear_refs` are others. No scope and no filter governs a file write.
+
+  Any grant of reading, writing or executing gives a restriction a Landlock
+  domain that governs writing files. It refuses these wherever it grants no
+  write beneath `/proc`. The domain the scopes alone create governs no file, and
+  nor does one whose only grants are of `FsAccess::RESOLVE_UNIX`.
 
 On a kernel with Landlock ABI 6 (Linux 6.12) or later, a restriction closes
 signals, other processes' limits and scheduling, abstract sockets, and other
-processes' memory and environment. Other processes' out-of-memory priority and
-autogroup it closes only under a filesystem grant that grants no write beneath
-`/proc`. Its default [`landlock_scope`] confines
-signals and abstract-socket connections to the processes the command started,
+processes' memory and environment. Other processes' files in `/proc` it closes
+only under a grant of reading, writing or executing, with none of writing
+beneath `/proc`. Its default [`landlock_scope`] confines signals and
+abstract-socket connections to the processes the command started,
 and the signal scope brings the process filter with it. The scopes also give
 every restriction a Landlock domain, and any domain refuses ptrace access to the
 processes outside it. Name fewer scopes only for a command that needs that
@@ -282,10 +283,11 @@ manager to start one, as `systemd-run --user --scope` does. A restriction with a
 cgroup parent or a limit therefore builds only where its confinement closes
 each of these reaches:
 
-- Its Landlock domain governs file writes, which any filesystem grant gives
-  it, and no grant carrying write access lies at, above, or beneath a mount of
-  the cgroup v2 hierarchy in the caller's mount table. A grant is judged by the
-  path the build resolved it to, which is the path every launch grants.
+- Its Landlock domain governs file writes, as any grant of reading, writing or
+  executing has it do. No grant carrying write access lies at, above, or beneath
+  a mount of the cgroup v2 hierarchy in the caller's mount table. A grant is
+  judged by the path the build resolved it to, which is the path every launch
+  grants.
 - Its seccomp policy lets no call of `clone3` run: it answers it with an
   errno, or kills the thread or the process that makes it. The curated policy
   answers it with `ENOSYS`, which the C library reads as a kernel without

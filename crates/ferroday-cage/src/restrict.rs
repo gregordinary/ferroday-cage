@@ -64,14 +64,17 @@
 //!   own, a thread of its own included; see
 //!   [`LandlockScope::Signal`](crate::LandlockScope::Signal). Without the
 //!   scope the reach stays open.
-//! - **Other processes' out-of-memory priority and autogroup.** The command can
-//!   write the `/proc/<pid>/oom_score_adj`, `oom_adj` and `autogroup` of every
-//!   process the calling user owns, which the kernel allows without a ptrace
-//!   check: a raised `oom_score_adj` makes a process the out-of-memory killer's
-//!   first choice. Neither a scope nor the process filter governs a file write.
-//!   A Landlock domain that governs writing files, which any filesystem grant
-//!   gives, refuses them wherever it grants no write beneath `/proc`; the
-//!   domain the scopes alone create governs no file.
+//! - **Other processes' files in `/proc`.** The command can write the files of
+//!   `/proc/<pid>` that the kernel lets a process's user write without a ptrace
+//!   check, for every process the calling user owns: a raised `oom_score_adj`
+//!   makes one the out-of-memory killer's first choice, and `oom_adj`,
+//!   `autogroup`, `coredump_filter` and `clear_refs` are others. Neither a scope
+//!   nor the process filter governs a file write. A Landlock domain that governs
+//!   writing files, which any grant of reading, writing or executing gives,
+//!   refuses them wherever it grants no write beneath `/proc`; the domain of the
+//!   scopes alone, or of a
+//!   [`FsAccess::RESOLVE_UNIX`](crate::FsAccess::RESOLVE_UNIX) grant alone,
+//!   governs no file.
 //! - **The user's keyrings.** The fresh session keyring every launch joins
 //!   ends possession of the caller's session keys, but the user keyring, the
 //!   user session keyring, and the persistent keyring belong to the user rather
@@ -94,20 +97,20 @@
 //!
 //! On a kernel with Landlock ABI 6 (Linux 6.12) or later, a restriction closes
 //! signals, other processes' limits and scheduling, abstract-socket services,
-//! and same-user `/proc` reading and `ptrace`. Other processes' out-of-memory
-//! priority and autogroup it closes only under a filesystem grant that grants
-//! no write beneath `/proc`. Its default
+//! and same-user `/proc` reading and `ptrace`. Other processes' files in `/proc`
+//! it closes only under a grant of reading, writing or executing, with none of
+//! writing beneath `/proc`. Its default
 //! [`landlock_scope`](RestrictionBuilder::landlock_scope) confines signals and
-//! abstract-socket connections to the processes the command started, the
-//! signal scope brings the process filter with it, and the scopes give every
-//! restriction a Landlock domain, grants or none. From ABI 9 it closes pathname sockets too, through the unix-socket
-//! restriction it applies by default. On an older kernel the defaults it
-//! cannot enforce are dropped and those reaches stay open, and below ABI 6
-//! only a Landlock grant creates a domain; the curated seccomp denylist still
-//! blocks `ptrace` and `process_vm_*`. Scopes and the unix-socket restriction
-//! the caller names are refused there instead, since nothing else would bound
-//! those reaches. The curated denylist also blocks `keyctl`, which is what
-//! closes the keyrings.
+//! abstract-socket connections to the processes the command started, the signal
+//! scope brings the process filter with it, and the scopes give every
+//! restriction a Landlock domain, grants or none. From ABI 9 it closes pathname
+//! sockets too, through the unix-socket restriction it applies by default. On
+//! an older kernel the defaults it cannot enforce are dropped and those reaches
+//! stay open, and below ABI 6 only a Landlock grant creates a domain; the
+//! curated seccomp denylist still blocks `ptrace` and `process_vm_*`. Scopes
+//! and the unix-socket restriction the caller names are refused there instead,
+//! since nothing else would bound those reaches. The curated denylist also
+//! blocks `keyctl`, which is what closes the keyrings.
 //!
 //! **A reachable service manager is unconfined execution.** The user's
 //! service manager and the session bus listen on unix sockets: pathname ones
@@ -481,10 +484,11 @@ impl RestrictionBuilder {
     /// with a cgroup parent or a [`cgroup_limit`](Self::cgroup_limit) therefore
     /// builds only where each of these reaches is closed:
     ///
-    /// - its Landlock domain governs file writes, which a filesystem grant
-    ///   gives it, and no grant carrying [`FsAccess::WRITE`] lies at, above, or
-    ///   beneath a mount of the cgroup v2 hierarchy in this process's mount
-    ///   table, judged through links as the launch resolves the grant;
+    /// - its Landlock domain governs file writes, which a grant of reading,
+    ///   writing or executing gives it, and no grant carrying
+    ///   [`FsAccess::WRITE`] lies at, above, or beneath a mount of the cgroup v2
+    ///   hierarchy in this process's mount table, judged through links as the
+    ///   launch resolves the grant;
     /// - its Landlock domain confines connections to unix sockets, so no
     ///   service manager is in reach: the
     ///   [unix-socket restriction](Self::landlock_resolve_unix) is in force,
