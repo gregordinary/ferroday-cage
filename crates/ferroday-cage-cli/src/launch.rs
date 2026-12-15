@@ -17,7 +17,9 @@ use std::time::Duration;
 
 use ferroday_cage::provision::Provisioned;
 use ferroday_cage::relay::Signals;
-use ferroday_cage::{Cage, CageBuilder, Error, NetStackBuilder, Network, Overlay, Stdio};
+use ferroday_cage::{
+    Cage, CageBuilder, ConfigError, Error, Mount, NetStackBuilder, Network, Overlay, Stdio,
+};
 
 use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp};
 use crate::events::{EndReason, Event, Fault};
@@ -57,11 +59,10 @@ fn stop_with_caller(flag: Option<bool>, profile: Option<bool>) -> bool {
 /// What `fcage` can refuse a launch for without its root filesystem is settled
 /// before a provisioner runs: the provisioner's own configuration, the
 /// profile and its agreement with the flags, the network stack's
-/// configuration, the standard streams, and the command. A mistake in any of
-/// them is then reported at once rather than after a bootstrap that took
-/// minutes, and a refused run provisions nothing. The rest of the sandbox's
-/// configuration is checked when the sandbox is built, over the root the
-/// provisioner published.
+/// configuration, the standard streams, and what a build of the sandbox would
+/// refuse whatever its root holds. A mistake in any of them is then reported at
+/// once rather than after a bootstrap that took minutes, and a refused run
+/// provisions nothing.
 pub(crate) fn run(options: Options) -> ExitCode {
     // First of all, so the run says everything of its own there.
     if let Err(code) = open_event_stream(options.events.as_deref()) {
@@ -245,9 +246,10 @@ impl Launch<CageBuilder> {
     /// The builder only records settings, so composing it before the root is
     /// provisioned changes nothing it does. What is checked here is what would
     /// otherwise surface after a bootstrap: the stack's configuration, the
-    /// profile, the profile against the flags, the standard streams, and the
-    /// command.
+    /// profile, the profile against the flags, the standard streams, and what
+    /// [`settle_without_root`] finds of the rest.
     fn prepare(options: Options) -> Result<Launch<CageBuilder>, ExitCode> {
+        let made = made_by_provisioning(&options);
         let Profile {
             mut builder,
             stack: profile_stack,
@@ -444,7 +446,9 @@ impl Launch<CageBuilder> {
             builder = name_the_stacks_nameserver(builder, stack);
         }
 
-        settle_command(&builder).map_err(|error| Failure::Cage(error).report())?;
+        if let Some(made) = &made {
+            settle_without_root(&builder, made).map_err(|error| Failure::Cage(error).report())?;
+        }
 
         // Every launch hands the sandbox `fcage`'s own standard streams, unless
         // a terminal replaces all three, so each is judged now and any that is a
@@ -647,20 +651,73 @@ fn beside_a_session(
     .find_map(|(stated, setting, why)| stated.then_some((setting, why)))
 }
 
-/// Refuses the command `builder` would run where its build would, without the
-/// root filesystem the build needs.
+/// The host's paths a run makes before its launch is built: the root
+/// filesystem it provisions and the cache the provisioner keeps, or `None` for
+/// a run that provisions nothing.
+fn made_by_provisioning(options: &Options) -> Option<Vec<PathBuf>> {
+    let provisions = options.provision_tar.is_some()
+        || options.provision_debian.is_some()
+        || options.provision_alpine.is_some()
+        || options.provision_gentoo.is_some();
+    provisions.then(|| {
+        [
+            &options.rootfs,
+            &options.debian_cache,
+            &options.alpine_cache,
+            &options.gentoo_cache,
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
+    })
+}
+
+/// Refuses what a build of `builder` would refuse whatever its root holds,
+/// before the root is provisioned.
 ///
-/// The command's rule is the library's: an absolute path, or a bare name that
-/// path lookup finds a `PATH` entry to search. It asks nothing of the root, and
-/// a build checks it before it reads one, so a launch of this command alone over
-/// an empty root, under the same environment and lookup, is refused for it
-/// exactly where the real build would be. An empty root creates nothing on the
-/// host, so building one has no effect outside this process.
+/// The rules are the library's. A build reads its root only to open it, so one
+/// of the same launch over an empty root is refused for everything else exactly
+/// where the real build would be: the command, a resource limit, a toggle that
+/// contradicts another, an identity, a bind's source. An empty root creates
+/// nothing on the host, so building one has no effect outside this process.
+///
+/// A bind whose source lies within `made`, what the provisioning run makes, is
+/// left to the real build, and so is everything past the command for a launch
+/// that mounts an overlay at a path: a build makes the overlay's upper and work
+/// directories, which a run that then fails to provision would leave behind.
+fn settle_without_root(builder: &CageBuilder, made: &[PathBuf]) -> Result<(), Error> {
+    let overlaid = builder
+        .get_mounts()
+        .iter()
+        .any(|mount| matches!(mount, Mount::Overlay(_)));
+    if overlaid {
+        return settle_command(builder);
+    }
+    match builder.clone().empty_rootfs().build() {
+        Err(Error::Config(ConfigError::BindSourceUnusable { path, .. }))
+            if made.iter().any(|made| lies_beneath(&path, made)) =>
+        {
+            Ok(())
+        }
+        settled => settled.map(drop),
+    }
+}
+
+/// Whether `path` is `directory` or lies beneath it, as the two are written,
+/// each against the working directory where it is relative.
+fn lies_beneath(path: &Path, directory: &Path) -> bool {
+    match (std::path::absolute(path), std::path::absolute(directory)) {
+        (Ok(path), Ok(directory)) => path.starts_with(directory),
+        _ => false,
+    }
+}
+
+/// [`settle_without_root`], of the command alone: an absolute path, or a bare
+/// name that path lookup finds a `PATH` entry to search.
 fn settle_command(builder: &CageBuilder) -> Result<(), Error> {
     let Some(command) = builder.get_command() else {
-        // No command at all is the build's own refusal, which it makes the same
-        // way here.
-        return Cage::builder().empty_rootfs().build().map(drop);
+        return Ok(());
     };
     Cage::builder()
         .empty_rootfs()
@@ -1049,6 +1106,25 @@ mod tests {
                 vec!["--path-lookup".to_string(), "--no-base-env".to_string()],
                 "true",
             ),
+            (
+                "limit",
+                vec!["--rlimit".to_string(), "open-files=20:10".to_string()],
+                "/bin/true",
+            ),
+            (
+                "contradiction",
+                vec!["--no-managed-mounts".to_string(), "--dev".to_string()],
+                "/bin/true",
+            ),
+            (
+                "bind source",
+                vec![
+                    "--bind".to_string(),
+                    path(&dir.join("no-such-source")),
+                    "/mnt".to_string(),
+                ],
+                "/bin/true",
+            ),
         ] {
             let rootfs = dir.join(case);
             let mut args = vec![
@@ -1066,6 +1142,32 @@ mod tests {
                 "{case}: the root was provisioned for a launch that was refused",
             );
         }
+    }
+
+    #[test]
+    fn what_a_run_makes_before_its_launch_is_not_missed_before_it() {
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-made-first");
+        let rootfs = dir.join("root");
+        let cache = dir.join("cache");
+        let prepared = |source: &Path| {
+            let path = |path: &Path| path.to_str().expect("a UTF-8 scratch path").to_string();
+            let args = [
+                "--rootfs",
+                &path(&rootfs),
+                "--provision-alpine",
+                "v3.23",
+                "--alpine-cache",
+                &path(&cache),
+                "--bind",
+                &path(source),
+                "/mnt",
+                "/bin/true",
+            ];
+            Launch::prepare(*run_options(&args)).map(drop)
+        };
+        assert_eq!(prepared(&rootfs.join("etc")), Ok(()));
+        assert_eq!(prepared(&cache), Ok(()));
+        assert_eq!(prepared(&dir.join("other")), Err(ExitCode::from(FAILED)));
     }
 
     #[test]

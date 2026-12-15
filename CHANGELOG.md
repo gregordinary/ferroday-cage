@@ -1963,6 +1963,11 @@ consumer upgrading can skip it.
 - `fcage --forward-loopback` reaches a unix socket whose path is longer than a
   socket address's 108 bytes. The path was taken, and every connection the
   command made was then reset (`ferroday-cage-cli`).
+- `fcage` refuses a launch before it provisions the root where a build would
+  refuse it whatever the root holds: a resource limit whose soft value is above
+  its hard one, `--no-managed-mounts` beside a managed mount asked for, a bind
+  whose source does not exist. It refused the same once the bootstrap was done
+  (`ferroday-cage-cli`).
 
 ### Internal
 
