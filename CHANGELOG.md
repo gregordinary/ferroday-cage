@@ -2120,6 +2120,9 @@ consumer upgrading can skip it.
 - `Error::UsernsUnavailable` no longer names the `user.max_user_namespaces`
   sysctl as the blocker. That limit answers `ENOSPC`, which is
   `Error::NamespaceLimitReached`, and never the refusal this error reports.
+- `tools/seccomp-profile.py` reads a rule in moby's older form, which names one
+  syscall under `name`, and refuses a profile with a rule that names none. It
+  left a refusal in that form out of the profile it wrote.
 
 ### Internal
 

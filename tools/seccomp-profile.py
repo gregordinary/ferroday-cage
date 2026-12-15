@@ -20,9 +20,11 @@ whatever the profile's default action: a profile that allows what it does not
 name can still refuse an addition by name, and once the refusal is gone the
 default allows it, so no rule is added. A rule that allows an addition under
 conditions, such as only to a container holding a capability, is left as it
-is, beside the rule that allows it outright. Everything else the profile says is
-unchanged, so the result refuses whatever the runtime's default refuses, except
-these.
+is, beside the rule that allows it outright. A rule in moby's older form, which
+names one syscall under `name`, is read as one whose `names` holds it. Everything
+else the profile says is unchanged, so the result refuses whatever the runtime's
+default refuses, except these. A rule that names its syscalls in neither form is
+no rule this can keep, and the profile is refused.
 
 Usage:
 
@@ -60,6 +62,14 @@ def unconditional(rule: dict) -> bool:
     return not (rule.get("args") or rule.get("includes") or rule.get("excludes"))
 
 
+def named(rule: dict) -> list[str]:
+    """The syscalls a rule names: its `names`, and moby's older `name`."""
+    names = [*(rule.get("names") or []), *([rule["name"]] if rule.get("name") else [])]
+    if not names or not all(isinstance(name, str) for name in names):
+        raise ValueError(f"a rule names no syscall: {json.dumps(rule)}")
+    return names
+
+
 def extend(profile: dict, names: list[str]) -> dict:
     """The profile, with `names` allowed outright.
 
@@ -72,7 +82,7 @@ def extend(profile: dict, names: list[str]) -> dict:
     rules = []
     allowed = set()
     for rule in profile.get("syscalls", []):
-        rule_names = rule.get("names", [])
+        rule_names = named(rule)
         if rule.get("action") == ALLOW:
             if unconditional(rule):
                 allowed.update(rule_names)
@@ -80,7 +90,8 @@ def extend(profile: dict, names: list[str]) -> dict:
             rule_names = [name for name in rule_names if name not in names]
             if not rule_names:
                 continue
-            rule = {**rule, "names": rule_names}
+            rule = {key: value for key, value in rule.items() if key != "name"}
+            rule["names"] = rule_names
         rules.append(rule)
     missing = [name for name in names if name not in allowed]
     if missing and not allowed_by_default:
@@ -159,6 +170,22 @@ CASES = [
             },
         ],
     ),
+    (
+        "rules that name one syscall each, in moby's older form",
+        {
+            "defaultAction": ALLOW,
+            "syscalls": [
+                {"name": "ptrace", "action": "SCMP_ACT_ERRNO", "args": []},
+                {"name": "mount", "action": "SCMP_ACT_ERRNO", "args": []},
+                {"name": "read", "action": ALLOW, "args": []},
+            ],
+        },
+        ["mount", "unshare"],
+        [
+            {"names": ["ptrace"], "action": "SCMP_ACT_ERRNO", "args": []},
+            {"name": "read", "action": ALLOW, "args": []},
+        ],
+    ),
 ]
 
 
@@ -195,7 +222,12 @@ def main(argv: list[str]) -> int:
     if not isinstance(profile, dict) or not isinstance(profile.get("syscalls", []), list):
         print(f"{argv[1]}: not a seccomp profile", file=sys.stderr)
         return 1
-    json.dump(extend(profile, additions()), sys.stdout, indent="\t")
+    try:
+        extended = extend(profile, additions())
+    except ValueError as error:
+        print(f"{argv[1]}: {error}", file=sys.stderr)
+        return 1
+    json.dump(extended, sys.stdout, indent="\t")
     sys.stdout.write("\n")
     return 0
 
