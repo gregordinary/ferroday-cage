@@ -249,7 +249,6 @@ pub(super) fn real_path<C: AsRef<[u8]>>(
 
 /// Puts the names of a symbolic link's `target` before the names `pending`
 /// still to resolve, as path resolution goes on from a link it follows.
-#[cfg(feature = "tarball")]
 pub(super) fn splice(target: &[u8], pending: &mut std::collections::VecDeque<Vec<u8>>) {
     for component in target.split(|byte| *byte == b'/').rev() {
         pending.push_front(component.to_vec());

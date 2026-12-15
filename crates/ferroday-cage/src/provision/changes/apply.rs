@@ -1369,7 +1369,7 @@ fn failed(change: &Change, err: io::Error) -> (PathBuf, io::Error) {
 }
 
 /// Whether `change` creates a directory the target does not hold yet.
-fn creates_dir(change: &Change) -> bool {
+pub(super) fn creates_dir(change: &Change) -> bool {
     change.now() == Some(EntryKind::Directory)
         && matches!(change.kind(), ChangeKind::Added | ChangeKind::Replaced)
 }

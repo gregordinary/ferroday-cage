@@ -1123,15 +1123,23 @@ reads of a repository under other names, in the target and along each change's
 path:
 
 - Any directory git takes for a git directory, whatever its name. It holds a
-  `HEAD`, and either `objects` and `refs` directories or a `commondir` file.
+  `HEAD`, and either `objects` and `refs` or a `commondir`.
+- Any directory the changes would make one of those, whether the run composed it
+  whole or added what the target's lacked. Git run in it obeys the
+  configuration it holds. The refusal names the directory, and each change in it
+  is refused.
 - The git directory a `.git` link or gitfile leads to.
 - Each file the repository's configuration includes, by `include.path` or
   `includeIf`.
 - Each hooks directory a `core.hooksPath` in its configuration names.
+- What a link at the configuration, at the hooks directory, or at a hook in it
+  leads to, such as the script a `.git/hooks/pre-commit` link names.
 
-A path is read from its text, relative to where it is named. An absolute path,
-or one under `~/`, counts where it lies in the target. A git directory outside
-the target is not read, so what its configuration names is not protected.
+A path is resolved as git resolves it, relative to where it is named and through
+the target's own links, and each link on the way is protected too. An absolute
+path, or one under `~/`, counts where it lies in the target. A git directory
+outside the target is not read, so what its configuration names is not
+protected.
 
 The change-time check matters because an overlay hides a lower's later edits
 from the run. Say the user edits a file the run has already copied up. The run

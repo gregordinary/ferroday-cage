@@ -561,8 +561,10 @@ consumer upgrading can skip it.
   Along each change's path, the apply now refuses a change in a directory git
   takes for a git directory, whatever its name, in the git directory a `.git`
   link or gitfile leads to, in a file the repository's configuration includes,
-  and in each directory a `core.hooksPath` names, each where it lies in the
-  target. `Protected::defaults` adds git's user configuration at the top,
+  in each directory a `core.hooksPath` names, and in what a link at any of
+  those or at a hook leads to, each where it lies in the target. It refuses
+  changes that would make a directory one git takes for a git directory, under
+  any name. `Protected::defaults` adds git's user configuration at the top,
   `.gitconfig` and `.config/git`.
 - `fcage` escapes every control character in what it says of its own, on
   standard error and in an event's `text`, and indents every line of a message
