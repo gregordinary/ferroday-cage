@@ -689,6 +689,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Give entries a tree already holds the owner only its identity map can express | `provision::reown::reown`, an `Owed` per entry, `Owner::Host` or `Owner::Tree` |
 | Which identity map, and which delegate, is a tree owned through? | `provision::identity::Ownership` |
 | Which id does a root's `/etc/passwd` or `/etc/group` give a name? | `provision::accounts::ids` |
+| What owner other than root does a package's archive state for an entry, and which ids is it in the root? | `provision::stated::StatedOwner`, by the names first, as dpkg and apk both read it |
 | Write a forked child's own identity map, or take the child into a mapped user namespace of its own | `mechanism::postfork::child::userns::establish_map`, and `child::enter_mapped_namespace` for the whole entry, other namespaces beside it included |
 | Resolve a range identity map into the extents a delegate writes, validated | `idmap::resolve_delegate`, through the configured delegate or the bundled chain |
 | Can a provisioner establish its range map, asked before it downloads anything? | `idmap::establishable` |

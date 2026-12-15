@@ -90,6 +90,8 @@ mod observe;
 mod settings;
 #[cfg(any(feature = "debian", feature = "alpine"))]
 mod shadow;
+#[cfg(any(feature = "debian", feature = "alpine"))]
+mod stated;
 // The overlay upper a layered build installs into, which is a disposal handle
 // rather than anything one userland knows about.
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]

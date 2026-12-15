@@ -1615,7 +1615,9 @@ installs nothing. An extract-only bootstrap runs no script and ignores it.
 Entries land owned by the calling user, which the identity map presents as root
 inside. A tree that has to ship a file owned by some other in-tree id wants
 [`CopyIn`](provisioning.md#copying-a-tree-into-a-rootfs) instead, which lays one
-in through the map.
+in through the map. A layer under a range map has one more such place: a
+directory the base gives another owner and the layer's own packages ship as
+well. The calling user cannot write there.
 
 ## Trust
 
@@ -1833,6 +1835,12 @@ exactly right for a build or run environment consumed back inside
 single-identity sandboxes, which cannot observe the flattening. Its caller-owned
 output also needs no extra host support to copy or delete.
 
+The modes are the packages' own, set-id bits included. So a program its package
+ships setuid or setgid to another id is setuid or setgid to root in this tree.
+`at`, which its package ships setuid to `daemon`, is one. No sandbox honors the
+bit, since a root is mounted `nosuid`. A tree that is deployed where the bit
+is honored wants a range map.
+
 Neutralizing substitutes the `chown` and `chgrp` **commands**, so it covers a
 maintainer script that shells out to one and nothing further. A script that
 changes ownership through a compiled helper reaches the kernel directly and
@@ -1880,8 +1888,11 @@ provision::ensure("/srv/images/trixie", &mut debian)?;
 
 Under the subordinate map the system ids genuinely exist. Every `chown` a
 maintainer script or compiled tool performs happens for real, and no stub or
-override is involved. The tree is a correct Debian system as `dpkg` and
-`base-passwd` define one.
+override is involved. Every file and directory a package ships for another user
+or group carries that owner. A name is read from the root's own accounts, as
+`dpkg` reads it. An id the map does not hold fails the bootstrap with
+`DebianError::Ownership`, which names the entry. The tree is a correct Debian
+system as `dpkg` and `base-passwd` define one.
 
 The map requires the `subid` feature and a host that can establish it. A
 bootstrap that cannot fails before any download, rather than falling back to the

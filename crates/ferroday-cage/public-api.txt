@@ -484,6 +484,7 @@ pub ferroday_cage::provision::debian::DebianError::MalformedEntry::path: alloc::
 #[non_exhaustive] pub ferroday_cage::provision::debian::DebianError::NotConfigured
 pub ferroday_cage::provision::debian::DebianError::NotConfigured::packages: alloc::vec::Vec<alloc::string::String>
 pub ferroday_cage::provision::debian::DebianError::Overlay(ferroday_cage::provision::ProvisionError)
+pub ferroday_cage::provision::debian::DebianError::Ownership(ferroday_cage::provision::ProvisionError)
 #[non_exhaustive] pub ferroday_cage::provision::debian::DebianError::Pin
 pub ferroday_cage::provision::debian::DebianError::Pin::unheld: alloc::vec::Vec<ferroday_cage::provision::debian::UnheldPin>
 #[non_exhaustive] pub ferroday_cage::provision::debian::DebianError::PlanDocument

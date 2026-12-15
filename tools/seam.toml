@@ -43,6 +43,7 @@ userland = [
     "preflight",
     "settings",
     "shadow",
+    "stated",
 ]
 
 # The three formats, which never name each other in code.
@@ -178,7 +179,7 @@ why = "As above, in a cache directory the caller holds."
 
 [[reach]]
 item = "provision::accounts::ACCOUNTS"
-code = 1
+code = 2
 cost = "share"
 why = "The account files a root names users and groups in, which extraction reads too."
 
@@ -190,7 +191,7 @@ why = "An account file that does not read, which `layer_error!` turns into each 
 
 [[reach]]
 item = "provision::accounts::ids"
-code = 2
+code = 4
 tests = 1
 cost = "share"
 why = "A root's own users and groups by name, which extraction reads too."
@@ -251,19 +252,19 @@ why = "Whether a layer's upper and base are apart, which a copy and an export as
 
 [[reach]]
 item = "provision::reown::Owed"
-code = 1
+code = 2
 cost = "share"
-why = "The owner an Alpine bootstrap's entries are owed, which copy-in pays too."
+why = "The owner an Alpine or Debian bootstrap's entries are owed, which copy-in pays too."
 
 [[reach]]
 item = "provision::reown::Owner"
-code = 2
+code = 4
 cost = "share"
 why = "As above."
 
 [[reach]]
 item = "provision::reown::reown"
-code = 1
+code = 2
 cost = "share"
 why = "As above: the re-owning pass itself."
 
@@ -282,13 +283,14 @@ why = "The missing directories above a layered build's upper, made as `ensure` m
 [[reach]]
 item = "provision::extract::Extraction"
 code = 4
+tests = 1
 cost = "share"
 why = "The confined tree writer `Tarball` uses: each layer's package members, and a binary package's database entry."
 
 [[reach]]
 item = "provision::extract::Extraction::new"
 code = 3
-tests = 4
+tests = 5
 cost = "share"
 why = "As above."
 
@@ -307,7 +309,7 @@ why = "The run's cancellation check, which each layer's extraction asks through 
 [[reach]]
 item = "provision::extract::Placement"
 code = 11
-tests = 3
+tests = 5
 cost = "share"
 why = "What that callback answers."
 
@@ -319,7 +321,7 @@ why = "A configure wave's tree laid over a root, by the same rules as an extract
 
 [[reach]]
 item = "provision::identity::Ownership"
-code = 5
+code = 6
 cost = "reroute"
 why = "The identity map and its delegate as one value, which the public `IdentityMap` and `IdMapper` express."
 
@@ -332,7 +334,7 @@ why = "As above."
 [[reach]]
 item = "provision::identity::Ownership::new"
 code = 3
-tests = 1
+tests = 2
 cost = "reroute"
 why = "As above."
 
@@ -387,7 +389,7 @@ why = "As above: what the merged view shows."
 
 [[reach]]
 item = "provision::rooted::Rooted"
-code = 16
+code = 17
 cost = "share"
 why = "Confined reads and writes inside a root, which the launch checks use too. Its methods are called on values, so they are this entry."
 
@@ -406,7 +408,7 @@ why = "As above: whether a name is an overlay whiteout."
 
 [[reach]]
 item = "provision::rooted::Rooted::open"
-code = 17
+code = 18
 tests = 5
 cost = "share"
 why = "As above."
@@ -652,7 +654,7 @@ tests = 2
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
-code = 33
+code = 34
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/accounts.rs"

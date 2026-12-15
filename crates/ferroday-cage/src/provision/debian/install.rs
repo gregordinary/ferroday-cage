@@ -10,10 +10,11 @@ use super::super::error::ProvisionError;
 use super::super::extract::{Extraction, Placement};
 use super::super::identity::Ownership;
 use super::super::rooted::Rooted;
+use super::super::stated::StatedOwner;
 use super::super::{PackageCache, PlanKind, cache};
 use super::archive::{Wanted, acquire_debs, merged_index, private_copy, verify_deb};
 use super::base::{Base, InstalledSet};
-use super::bootstrap::{Installable, StatOverride};
+use super::bootstrap::{Installable, OwedOwners, StatOverride, StatedOwners};
 use super::error::DebianError;
 use super::event::{DebianEvent, DebianObserver};
 use super::index::Package;
@@ -104,7 +105,7 @@ pub(super) fn install(
     )?;
     let private = private_copy(into, cache_dir, &installables)?;
     let installing = private.as_ref().unwrap_or(&archives).path();
-    let statoverride = extract_packages(
+    let LaidDown { statoverride, owed } = extract_packages(
         into,
         base.map(|base| (base.path(), Ownership::new(identity_map, id_mapper))),
         architecture,
@@ -121,6 +122,7 @@ pub(super) fn install(
         archives_host: installing,
         installables: &installables,
         statoverride: &statoverride,
+        owed: &owed,
         identity_map,
         id_mapper,
         env: &env,
@@ -320,10 +322,19 @@ fn report_refusals(
     })
 }
 
-/// Lays every package's files into `staging`, returning the derived
-/// [`StatOverride`]: one record per file a package ships with non-root
-/// ownership. A whole root gets the merged-usr farm first and an empty dpkg
-/// database last.
+/// What the configuration is told of the files [`extract_packages`] laid down.
+struct LaidDown {
+    /// One record per path a package ships with an owner other than root, which
+    /// the single-identity map cannot express.
+    statoverride: StatOverride,
+    /// The same entries, and the owner each is owed under a range map.
+    owed: OwedOwners,
+}
+
+/// Lays every package's files into `staging`, returning what the configuration
+/// is told of those a package ships with an owner other than root
+/// ([`LaidDown`]). A whole root gets the merged-usr farm first and an empty
+/// dpkg database last.
 ///
 /// The statoverride is not written here: dpkg rejects one naming `root` until
 /// `base-passwd` has created `/etc/passwd`, so configuration writes it after
@@ -347,7 +358,7 @@ fn extract_packages(
     installables: &[Installable],
     archives_host: &Path,
     observer: &mut dyn DebianObserver,
-) -> Result<StatOverride, ProvisionError> {
+) -> Result<LaidDown, ProvisionError> {
     let whole = over.is_none();
     if whole {
         create_merged_usr(staging, architecture)?;
@@ -364,6 +375,7 @@ fn extract_packages(
         .over(over)?
         .owned_through(ownership.unwrap_or_default());
     let mut statoverride = StatOverride::default();
+    let mut stated = StatedOwners::default();
     // A statoverride record is one newline-terminated line; a path component
     // carrying an embedded newline would split into a second, forged record
     // (a setuid grant on an unrelated path, say). A conforming .deb never
@@ -412,7 +424,8 @@ fn extract_packages(
             &mut file,
             &mut extraction,
             &mut |entry, components| {
-                if entry.uid() != 0 || entry.gid() != 0 {
+                stated.record(entry, components);
+                if StatedOwner::of(entry).is_some() {
                     if components
                         .iter()
                         .any(|component| component.contains(&b'\n'))
@@ -436,10 +449,15 @@ fn extract_packages(
         }));
     }
     extraction.finalize()?;
+    let open =
+        |root: &Path| Rooted::open(root).map_err(ProvisionError::at("opening the tree", root));
+    let owed = stated
+        .laid(&open(staging)?, over.map(open).transpose()?.as_ref())
+        .map_err(ProvisionError::from)?;
     if whole {
         init_dpkg_database(staging)?;
     }
-    Ok(statoverride)
+    Ok(LaidDown { statoverride, owed })
 }
 
 /// Creates the merged-usr symlink farm for `architecture` in `staging`.
@@ -567,13 +585,13 @@ mod tests {
         ]));
         let install = installables(&archives, &[("first", first), ("second", second)]);
 
-        let overrides = extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent)
+        let laid = extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent)
             .expect("both packages extract");
 
         // One record per path, each carrying the mode of the file that survived
         // — the last entry to describe it, which is the extraction's own rule.
         assert_eq!(
-            overrides.render(),
+            laid.statoverride.render(),
             "root root 755 /usr/bin/tool\nroot root 4755 /usr/sbin/helper\n",
         );
     }

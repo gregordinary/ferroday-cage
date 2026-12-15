@@ -188,6 +188,11 @@ pub enum DebianError {
         /// The underlying error.
         source: io::Error,
     },
+    /// An entry could not be given the owner its package states.
+    ///
+    /// Carries what the child entered into the root's identity map reported,
+    /// such as an id the map has no room for.
+    Ownership(ProvisionError),
 }
 
 layer_error! {
@@ -284,6 +289,9 @@ impl fmt::Display for DebianError {
                 "a Debian bootstrap step failed while {op} {}",
                 path.display()
             ),
+            DebianError::Ownership(_) => {
+                f.write_str("an entry could not be given the owner its package states")
+            }
         }
     }
 }
@@ -299,6 +307,7 @@ impl std::error::Error for DebianError {
             DebianError::Launch(err) => Some(err),
             DebianError::Overlay(err) => Some(err),
             DebianError::Io { source, .. } => Some(source),
+            DebianError::Ownership(err) => Some(err),
             _ => None,
         }
     }

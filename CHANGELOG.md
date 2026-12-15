@@ -2192,6 +2192,16 @@ consumer upgrading can skip it.
   ships or the caller's pre-configure overlay laid among them. A package's is now
   set aside and put back, as the other programs the bootstrap stands in for are,
   and the overlay's is in force for the configure wave and stays.
+- A Debian bootstrap or layer under a range map gives each directory, and each
+  unchanged conffile, a package ships the owner the package states. The
+  extraction lays every file as root of the map before dpkg runs, and dpkg gives
+  a file its package's owner when it lays it again but keeps a directory or a
+  conffile it finds, so `at`'s spool directory was root's, where `atd` runs as
+  `daemon`. `DebianError::Ownership` reports an owner the map does not hold.
+- The Debian layer reads a package's owners by name before id, as dpkg does,
+  when it records the entries the single-identity map flattens to root. An entry
+  naming another user or group beside the id 0 was not recorded, and dpkg failed
+  to give it that owner.
 
 ### Internal
 

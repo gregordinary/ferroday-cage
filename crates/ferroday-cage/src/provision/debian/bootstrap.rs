@@ -9,8 +9,9 @@
 //!
 //! The configured identity map decides how Debian's ownership expectations
 //! are met. Under a range map the system ids are real: every `chown` a
-//! maintainer script or a compiled tool performs genuinely happens, and the
-//! cages need no accompaniment. Under the default single-identity map no id
+//! maintainer script or a compiled tool performs genuinely happens, and all
+//! that is left to the host side is the owner of what the extraction made and
+//! `dpkg` keeps ([`owners`]). Under the default single-identity map no id
 //! but root exists, so the host-side preparation between waves reconciles
 //! the difference — a statoverride seed, ownership stubs, and shadow-file
 //! pre-creation, each documented where it happens — at the cost of
@@ -26,8 +27,10 @@
 //! within the tree — which is what it means to dpkg reading it from inside the
 //! cage — and the write lands there.
 
+mod owners;
 mod sources;
 
+pub(crate) use owners::{OwedOwners, StatedOwners};
 pub(crate) use sources::{PACKAGE_KEYRING_STEM, TRUST_ANCHOR_STEM, keyring_path};
 
 use std::collections::{BTreeMap, HashSet};
@@ -277,6 +280,9 @@ pub(crate) struct Configure<'a> {
     pub(crate) installables: &'a [Installable],
     /// The ownership and mode records dpkg is seeded with.
     pub(crate) statoverride: &'a StatOverride,
+    /// The entries the extraction laid down that a range map gives an owner
+    /// other than root.
+    pub(crate) owed: &'a OwedOwners,
     /// The map the wave's cages run under, deciding whether the
     /// single-identity ownership reconciliation happens at all.
     pub(crate) identity_map: &'a IdentityMap,
@@ -310,6 +316,10 @@ pub(crate) struct Configure<'a> {
 /// `base-passwd` accounts — and lands the increment's state in the disposable
 /// upper, the base untouched. Under the single-identity map its statoverride
 /// carries the base's records as well as the increment's.
+///
+/// Under a range map the entries the waves keep as the extraction made them are
+/// given the owners their packages state ([`OwedOwners::give`]), between the
+/// overlay and the configure wave.
 ///
 /// The [stand-ins](StandIns) are the same for both, over the upper for an
 /// increment: one the increment ships is set aside and put back, and one only
@@ -345,6 +355,7 @@ pub(crate) fn configure(
     let &Configure {
         installables,
         statoverride,
+        owed,
         identity_map,
         source_date_epoch,
         id_mapper,
@@ -420,6 +431,12 @@ pub(crate) fn configure(
     }
 
     if waves {
+        // After the overlay, which the calling user lays and which could not
+        // write beneath a directory given to another id, and before any
+        // remaining postinst runs, which finds the owners dpkg gives.
+        if !single {
+            owed.give(into, &tree, beneath.as_ref(), &ownership)?;
+        }
         run_dpkg("configure", into, rooting, &CONFIGURE_ARGS, wave, observer)?;
 
         // Restore the real programs, revealing a base's again.
@@ -648,6 +665,7 @@ fn run_dpkg(
         // which is what dpkg is told to act on.
         installables: _,
         statoverride: _,
+        owed: _,
         // The scripts read it from `env`; the dates are the caller's to fix.
         source_date_epoch: _,
     } = wave;

@@ -135,10 +135,10 @@ fn an_entry_stating_another_owner_is_laid_down_as_root_and_declared() {
                 "{}{} {}:{} {}:{}",
                 String::from_utf8_lossy(&entry.path),
                 if entry.directory { "/" } else { "" },
-                String::from_utf8_lossy(&entry.uname),
-                String::from_utf8_lossy(&entry.gname),
-                entry.uid,
-                entry.gid,
+                String::from_utf8_lossy(&entry.owner.uname),
+                String::from_utf8_lossy(&entry.owner.gname),
+                entry.owner.uid,
+                entry.owner.gid,
             )
         })
         .collect();
@@ -921,7 +921,7 @@ fn a_package_s_record_states_the_owner_it_does_whoever_the_directory_has() {
             for entry in &subject.declared {
                 assert_eq!(entry.record, at);
                 assert_eq!(entry.path, b"srv/shared");
-                declared.push((subject.name.clone(), entry.uid, entry.laid.is_some()));
+                declared.push((subject.name.clone(), entry.owner.uid, entry.laid.is_some()));
             }
         }
         declared

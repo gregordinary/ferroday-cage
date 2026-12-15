@@ -25,8 +25,9 @@ use crate::mechanism::{COPY_END, COPY_OWN, start_copy_in};
 /// recorded here and given afterwards. Two steps owe one. A layered build
 /// carries a base's directory or link up into its upper, where the base holds
 /// it at the owner its packages and scripts gave it, as the overlay's own
-/// copy-up would have kept. And the Alpine layer gives an entry a package states
-/// another owner for that owner, once the package's pre-install has created it.
+/// copy-up would have kept. And a layer gives an entry a package states another
+/// owner for that owner, once a script may have created the account: after the
+/// package's pre-install for Alpine, after the unpack wave for Debian.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Owed {
     /// Where the entry is, slash-joined from the tree's root, which the in-map
@@ -70,10 +71,11 @@ pub(crate) enum Owner {
     /// the root's own accounts. An id the map does not hold is refused, naming
     /// the entry, since nothing else could give the entry the owner it states.
     #[cfg_attr(
-        not(feature = "alpine"),
+        not(any(feature = "debian", feature = "alpine")),
         allow(
             dead_code,
-            reason = "only the Alpine layer names an owner through the root's own accounts"
+            reason = "only a layer whose packages state their owners names one through the root's \
+                      own accounts"
         )
     )]
     Tree {

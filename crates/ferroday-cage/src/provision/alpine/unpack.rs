@@ -17,6 +17,7 @@ use super::super::extract::{Cancelled, Extraction, Placement};
 use super::super::identity::Ownership;
 use super::super::overlay::{AncestorLink, Merged, merged_lookup};
 use super::super::rooted::Rooted;
+use super::super::stated::StatedOwner;
 use super::super::tar::TarReader;
 use super::super::{cache, digest};
 use super::archive::{Acquired, read_acquired};
@@ -230,23 +231,12 @@ fn holds_directory(tree: &Rooted, below: &Rooted, path: &[u8]) -> Result<bool, P
 
 /// The owner `entry` states, where it is anyone but root, as a [`Declared`]
 /// for the record numbered `at`, not yet read as it was laid down.
-///
-/// An owner is root where its name is `root` or absent and its id is 0, which
-/// is how nearly every entry of every package is owned. The name `root` is not
-/// looked up: a root whose `/etc/passwd` gave it another id would be no root.
 fn stated_owner(at: usize, entry: &Entry, path: &[u8]) -> Option<Declared> {
-    let root = |name: &[u8], id: u32| (name.is_empty() || name == b"root") && id == 0;
-    if root(entry.uname(), entry.uid()) && root(entry.gname(), entry.gid()) {
-        return None;
-    }
     Some(Declared {
         record: at,
         path: path.to_vec(),
         directory: entry.kind() == EntryKind::Directory,
-        uname: entry.uname().to_vec(),
-        gname: entry.gname().to_vec(),
-        uid: entry.uid(),
-        gid: entry.gid(),
+        owner: StatedOwner::of(entry)?,
         laid: None,
     })
 }

@@ -538,7 +538,9 @@ fn full_bootstrap_under_a_range_map_carries_real_ownership() {
     if !common::require::range_map() {
         return;
     }
-    let scratch = common::scratch_dir("debian-full-ranged");
+    // The root holds directories `daemon` owns, which a plain clearing of an
+    // earlier run's tree could not remove.
+    let scratch = common::ranged_scratch("debian-full-ranged");
     let rootfs = scratch.join("rootfs");
     {
         let mut progress = |event: DebianEvent<'_>| {
@@ -549,6 +551,9 @@ fn full_bootstrap_under_a_range_map_carries_real_ownership() {
         };
         let mut debian = Debian::builder("trixie")
             .identity_map(ferroday_cage::IdentityMap::Subordinate)
+            // Ships a directory, a conffile and a set-id program that belong to
+            // `daemon`.
+            .include(["at"])
             .cache_dir(common::download_cache("debian"))
             .build()
             .expect("the builder validates");
@@ -587,11 +592,28 @@ fn full_bootstrap_under_a_range_map_carries_real_ownership() {
         .expect("dpkg runs in the finished rootfs");
     assert!(status.success());
 
-    // Real ownership can put parts of a tree beyond the plain caller — a
-    // directory owned by a mapped non-root id refuses the unlinks inside
-    // it. The base system's directories are root-owned, so this tree may
-    // remove plainly; `provision::remove` covers either case, and the
-    // escalated path itself is exercised by the identity tests.
+    // What dpkg keeps as it finds it has the package's owner all the same: a
+    // directory the extraction made before dpkg ran, and a conffile whose
+    // content is the package's.
+    let owned = ferroday_cage::Cage::builder()
+        .rootfs(&rootfs)
+        .command("/usr/bin/stat")
+        .args(["-c", "%n %U:%G %a"])
+        .args(["/var/spool/cron/atjobs", "/etc/at.deny", "/usr/bin/at"])
+        .identity_map(ferroday_cage::IdentityMap::Subordinate)
+        .build()
+        .expect("the cage builds")
+        .output()
+        .expect("stat runs");
+    assert_eq!(
+        String::from_utf8_lossy(&owned.stdout),
+        "/var/spool/cron/atjobs daemon:daemon 1770\n\
+         /etc/at.deny root:daemon 640\n\
+         /usr/bin/at daemon:daemon 6755\n",
+    );
+
+    // Real ownership puts parts of a tree beyond the plain caller: a directory
+    // owned by a mapped non-root id refuses the unlinks inside it.
     provision::remove(&rootfs).expect("the removal succeeds");
     assert!(!rootfs.exists());
 }

@@ -162,6 +162,9 @@ impl Archive {
         std::fs::create_dir_all(overlay.join("etc")).unwrap();
         std::fs::write(overlay.join("etc/fake.conf"), b"from the overlay\n").unwrap();
         std::fs::write(overlay.join("etc/tool.conf"), b"from the overlay\n").unwrap();
+        // Into a directory its package states another owner for.
+        std::fs::create_dir_all(overlay.join("var/cache/man")).unwrap();
+        std::fs::write(overlay.join("var/cache/man/index"), b"from the overlay\n").unwrap();
         Archive { at, files, overlay }
     }
 
@@ -238,6 +241,8 @@ fn packages(fixture: &Path) -> Vec<Pkg> {
                 "base-files",
                 Tar::new()
                     .file("./etc/fake.conf", 0o644, b"as shipped\n")
+                    .dir_owned("./var/local/", 0o2775, 0, 50)
+                    .dir_owned("./var/cache/man/", 0o755, 6, 12)
                     .file_owned("./usr/bin/helper", 0o2755, 0, 42, b"helper\n"),
             ),
             "",
@@ -269,6 +274,9 @@ fn packages(fixture: &Path) -> Vec<Pkg> {
                 "tool",
                 Tar::new()
                     .file("./usr/bin/tool", 0o755, b"#!/bin/sh\n# tool\n")
+                    // A directory the base holds keeps the base's owner.
+                    .dir_owned("./var/local/", 0o2775, 5, 9)
+                    .dir_owned("./var/spool/tool/", 0o2770, 0, 7)
                     .file_owned("./usr/lib/tool/state", 0o640, 0, 43, b"state\n"),
             ),
         )

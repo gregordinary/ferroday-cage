@@ -88,7 +88,7 @@ dpkg --force-depends --install /fcage-debs/base-files.deb
   /usr/sbin/start-stop-daemon: absent
   /usr/sbin/start-stop-daemon.fcage-real: absent
   /usr/bin/awk -> mawk
-  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|
+  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 755 /var/cache/man|root root 2775 /var/local|
   /var/lib/dpkg/cmethopt: absent
   /etc/shadow: 
   /etc/fake.conf: as shipped|
@@ -104,7 +104,7 @@ dpkg --force-depends --install /fcage-debs/dpkg.deb
   /usr/sbin/start-stop-daemon: absent
   /usr/sbin/start-stop-daemon.fcage-real: absent
   /usr/bin/awk -> mawk
-  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|
+  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 755 /var/cache/man|root root 2775 /var/local|
   /var/lib/dpkg/cmethopt: absent
   /etc/shadow: 
   /etc/fake.conf: as shipped|
@@ -120,7 +120,7 @@ dpkg --force-depends --install /fcage-debs/libc6.deb
   /usr/sbin/start-stop-daemon: absent
   /usr/sbin/start-stop-daemon.fcage-real: absent
   /usr/bin/awk -> mawk
-  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|
+  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 755 /var/cache/man|root root 2775 /var/local|
   /var/lib/dpkg/cmethopt: absent
   /etc/shadow: 
   /etc/fake.conf: as shipped|
@@ -136,7 +136,7 @@ dpkg --force-depends --install /fcage-debs/perl-base.deb
   /usr/sbin/start-stop-daemon: absent
   /usr/sbin/start-stop-daemon.fcage-real: absent
   /usr/bin/awk -> mawk
-  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|
+  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 755 /var/cache/man|root root 2775 /var/local|
   /var/lib/dpkg/cmethopt: absent
   /etc/shadow: 
   /etc/fake.conf: as shipped|
@@ -152,7 +152,7 @@ dpkg --force-depends --install /fcage-debs/mawk.deb
   /usr/sbin/start-stop-daemon: absent
   /usr/sbin/start-stop-daemon.fcage-real: absent
   /usr/bin/awk: absent
-  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|
+  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 755 /var/cache/man|root root 2775 /var/local|
   /var/lib/dpkg/cmethopt: absent
   /etc/shadow: 
   /etc/fake.conf: as shipped|
@@ -168,7 +168,7 @@ dpkg --force-depends --unpack /fcage-debs/apt.deb /fcage-debs/base-files.deb /fc
   /usr/sbin/start-stop-daemon: absent
   /usr/sbin/start-stop-daemon.fcage-real: absent
   /usr/bin/awk: absent
-  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|
+  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 755 /var/cache/man|root root 2775 /var/local|
   /var/lib/dpkg/cmethopt: apt apt|
   /etc/shadow: 
   /etc/fake.conf: as shipped|
@@ -184,7 +184,7 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
   /usr/sbin/start-stop-daemon: #!/bin/sh|echo|echo "Warning: Fake start-stop-daemon called, doing nothing"|
   /usr/sbin/start-stop-daemon.fcage-real: absent
   /usr/bin/awk: absent
-  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|
+  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 755 /var/cache/man|root root 2775 /var/local|
   /var/lib/dpkg/cmethopt: apt apt|
   /etc/shadow: 
   /etc/fake.conf: from the overlay|
@@ -248,13 +248,18 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
 /var directory 755
 /var/cache directory 755
 /var/cache/ldconfig directory 755
+/var/cache/man directory 755
+/var/cache/man/index 644 "from the overlay\n"
 /var/lib directory 755
 /var/lib/dbus directory 755
 /var/lib/dpkg directory 755
 /var/lib/dpkg/available 644 ""
 /var/lib/dpkg/cmethopt 644 "apt apt\n"
 /var/lib/dpkg/info directory 755
-/var/lib/dpkg/statoverride 644 "root root 2755 /usr/bin/helper\n"
+/var/lib/dpkg/statoverride 644 text
+    | root root 2755 /usr/bin/helper
+    | root root 755 /var/cache/man
+    | root root 2775 /var/local
 /var/lib/dpkg/status 644 text
     | Package: apt
     | Status: install ok installed
@@ -293,6 +298,7 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
     | Version: 1.0
     | 
 /var/lib/dpkg/updates directory 755
+/var/local directory 2775
 /var/log directory 755
 -- beside it
 ["overlay", "repo", "rootfs", "rootfs.lock"]
@@ -377,12 +383,15 @@ extracting perl-base
 /usr/share/fake-dpkg/mawk 644 ""
 /usr/share/fake-dpkg/perl-base 644 ""
 /var directory 755
+/var/cache directory 755
+/var/cache/man directory 755
 /var/lib directory 755
 /var/lib/dpkg directory 755
 /var/lib/dpkg/available 644 ""
 /var/lib/dpkg/info directory 755
 /var/lib/dpkg/status 644 ""
 /var/lib/dpkg/updates directory 755
+/var/local directory 2775
 
 == provision::ensure, with the plan resolve answered
 -- told
@@ -465,7 +474,7 @@ dpkg --force-depends --unpack /fcage-debs/daemon.deb /fcage-debs/tool.deb
   /usr/sbin/start-stop-daemon: #!/bin/sh|# the real start-stop-daemon|
   /usr/sbin/start-stop-daemon.fcage-real: absent
   /usr/bin/awk: absent
-  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 640 /usr/lib/tool/state|
+  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 640 /usr/lib/tool/state|root root 755 /var/cache/man|root root 2775 /var/local|root root 2770 /var/spool/tool|
   /var/lib/dpkg/cmethopt: apt apt|
   /etc/shadow: first:!::0:99999:7:::|
   /etc/fake.conf: from the overlay|
@@ -481,7 +490,7 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
   /usr/sbin/start-stop-daemon: #!/bin/sh|echo|echo "Warning: Fake start-stop-daemon called, doing nothing"|
   /usr/sbin/start-stop-daemon.fcage-real: #!/bin/sh|# the real start-stop-daemon|
   /usr/bin/awk: absent
-  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 640 /usr/lib/tool/state|
+  /var/lib/dpkg/statoverride: root root 2755 /usr/bin/helper|root root 640 /usr/lib/tool/state|root root 755 /var/cache/man|root root 2775 /var/local|root root 2770 /var/spool/tool|
   /var/lib/dpkg/cmethopt: apt apt|
   /etc/shadow: first:!::0:99999:7:::|
   /etc/fake.conf: from the overlay|
@@ -518,12 +527,17 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
 /var directory 755
 /var/cache directory 755
 /var/cache/ldconfig directory 755
+/var/cache/man directory 755
+/var/cache/man/index 644 "from the overlay\n"
 /var/lib directory 755
 /var/lib/dbus directory 755
 /var/lib/dpkg directory 755
 /var/lib/dpkg/statoverride 644 text
     | root root 2755 /usr/bin/helper
     | root root 640 /usr/lib/tool/state
+    | root root 755 /var/cache/man
+    | root root 2775 /var/local
+    | root root 2770 /var/spool/tool
 /var/lib/dpkg/status 644 text
     | Package: apt
     | Status: install ok installed
@@ -569,7 +583,10 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
     | Status: install ok installed
     | Version: 1.0
     | 
+/var/local directory 2775
 /var/log directory 755
+/var/spool directory 755
+/var/spool/tool directory 2770
 -- beside it
 [".upper.work", "overlay", "repo", "rootfs", "rootfs.lock", "upper"]
 
@@ -602,3 +619,7 @@ resolved trixie/amd64 from https://archive.invalid/debian:
 /etc directory 755
 /etc/fake.conf 644 "from the overlay\n"
 /etc/tool.conf 644 "from the overlay\n"
+/var directory 755
+/var/cache directory 755
+/var/cache/man directory 755
+/var/cache/man/index 644 "from the overlay\n"

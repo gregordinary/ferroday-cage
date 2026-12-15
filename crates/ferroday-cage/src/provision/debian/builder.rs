@@ -516,7 +516,9 @@ impl DebianBuilder {
     /// back inside single-identity cages: ownership Debian would assign to
     /// system users is quietly flattened to root — reconciled by the
     /// bootstrap's ownership stubs — which such cages cannot observe, and
-    /// the caller-owned output needs no extra host support to manage. A
+    /// the caller-owned output needs no extra host support to manage. The modes
+    /// are kept, so a program shipped setuid or setgid to another id is setuid
+    /// or setgid to root in the finished tree. A
     /// rootfs that is itself the product — deployed, exported, or run under
     /// a range map — wants [`IdentityMap::Subordinate`]: the system ids are
     /// then real, every chown a maintainer script performs genuinely

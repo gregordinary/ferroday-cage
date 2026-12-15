@@ -67,11 +67,13 @@ use super::error::AlpineError;
 use super::event::{AlpineEvent, AlpineObserver};
 use super::installed::{DB_DIR, Database, EXEC_DIR};
 use super::repository::Repository;
+use crate::provision::accounts;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
 use crate::provision::reown::{self, Owed, Owner};
 use crate::provision::rooted::Rooted;
-use crate::provision::{accounts, shadow};
+use crate::provision::shadow;
+use crate::provision::stated::StatedOwner;
 use crate::{IdMapper, IdentityMap, number};
 use trigger::fire_triggers;
 
@@ -270,8 +272,7 @@ fn reown_declared(
     let mut owed = Vec::new();
     let mut recorded = false;
     for entry in declared {
-        let uid = users.get(&entry.uname).copied().unwrap_or(entry.uid);
-        let gid = groups.get(&entry.gname).copied().unwrap_or(entry.gid);
+        let (uid, gid) = entry.owner.ids(&users, &groups);
         if (uid, gid) == (0, 0) {
             continue;
         }
@@ -568,16 +569,8 @@ pub(super) struct Declared {
     pub(super) path: Vec<u8>,
     /// Whether it is a directory, which the database records apart from files.
     pub(super) directory: bool,
-    /// The owning user's name, as the archive records it.
-    pub(super) uname: Vec<u8>,
-    /// The owning group's name.
-    pub(super) gname: Vec<u8>,
-    /// The owning user's id, which stands where the root has no account named
-    /// [`uname`](Self::uname).
-    pub(super) uid: u32,
-    /// The owning group's id, which stands where the root has no group named
-    /// [`gname`](Self::gname).
-    pub(super) gid: u32,
+    /// The owner its package states.
+    pub(super) owner: StatedOwner,
     /// The entry as it was laid down, which is given the owner, or `None` for a
     /// directory whose owner another package states, or a base holds. Its
     /// record states the owner its package does all the same, as apk's does.
@@ -694,10 +687,12 @@ mod tests {
             record: 0,
             path: path.as_bytes().to_vec(),
             directory: false,
-            uname: uname.as_bytes().to_vec(),
-            gname: gname.as_bytes().to_vec(),
-            uid,
-            gid,
+            owner: StatedOwner {
+                uname: uname.as_bytes().to_vec(),
+                gname: gname.as_bytes().to_vec(),
+                uid,
+                gid,
+            },
             laid: Some(Laid::of(&stat)),
         }
     }

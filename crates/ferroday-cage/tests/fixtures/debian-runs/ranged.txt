@@ -219,7 +219,7 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
     | #!/bin/sh
     | # the real chown
 /usr/bin/dpkg 755 the stand-in
-/usr/bin/helper 2755 "helper\n"
+/usr/bin/helper 2755 "helper\n" owned caller:mapped
 /usr/bin/mawk 755 text
     | #!/bin/sh
     | # mawk
@@ -245,6 +245,8 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
 /var directory 755
 /var/cache directory 755
 /var/cache/ldconfig directory 755
+/var/cache/man directory 755 owned mapped:mapped
+/var/cache/man/index 644 "from the overlay\n"
 /var/lib directory 755
 /var/lib/dbus directory 755
 /var/lib/dpkg directory 755
@@ -289,6 +291,7 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
     | Version: 1.0
     | 
 /var/lib/dpkg/updates directory 755
+/var/local directory 2775 owned caller:mapped
 /var/log directory 755
 -- beside it
 ["overlay", "repo", "rootfs", "rootfs.lock"]
@@ -373,12 +376,15 @@ extracting perl-base
 /usr/share/fake-dpkg/mawk 644 ""
 /usr/share/fake-dpkg/perl-base 644 ""
 /var directory 755
+/var/cache directory 755
+/var/cache/man directory 755
 /var/lib directory 755
 /var/lib/dpkg directory 755
 /var/lib/dpkg/available 644 ""
 /var/lib/dpkg/info directory 755
 /var/lib/dpkg/status 644 ""
 /var/lib/dpkg/updates directory 755
+/var/local directory 2775
 
 == provision::ensure, with the plan resolve answered
 -- told
@@ -499,7 +505,7 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
     | # tool
 /usr/lib directory 755
 /usr/lib/tool directory 755
-/usr/lib/tool/state 640 "state\n"
+/usr/lib/tool/state 640 "state\n" owned caller:mapped
 /usr/sbin directory 755
 /usr/sbin/policy-rc.d 755 text
     | #!/bin/sh
@@ -514,6 +520,8 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
 /var directory 755
 /var/cache directory 755
 /var/cache/ldconfig directory 755
+/var/cache/man directory 755 owned mapped:mapped
+/var/cache/man/index 644 "from the overlay\n"
 /var/lib directory 755
 /var/lib/dbus directory 755
 /var/lib/dpkg directory 755
@@ -562,7 +570,10 @@ dpkg --configure --pending --force-configure-any --force-depends --force-confold
     | Status: install ok installed
     | Version: 1.0
     | 
+/var/local directory 2775 owned caller:mapped
 /var/log directory 755
+/var/spool directory 755
+/var/spool/tool directory 2770 owned caller:mapped
 -- beside it
 [".upper.work", "overlay", "repo", "rootfs", "rootfs.lock", "upper"]
 
@@ -595,3 +606,7 @@ resolved trixie/amd64 from https://archive.invalid/debian:
 /etc directory 755
 /etc/fake.conf 644 "from the overlay\n"
 /etc/tool.conf 644 "from the overlay\n"
+/var directory 755
+/var/cache directory 755
+/var/cache/man directory 755 owned mapped:mapped
+/var/cache/man/index 644 "from the overlay\n"

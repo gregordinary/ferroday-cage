@@ -5,6 +5,8 @@ use ferroday_cage_testkit::tar::Tar;
 
 use super::*;
 use crate::provision::debian::repository::fixture::signed_repo;
+#[cfg(feature = "subid")]
+use crate::provision::extract::{Extraction, Placement};
 use crate::provision::rooted::scratch_tree;
 
 /// An increment's upper over a base, each a scratch tree, the base holding
@@ -224,6 +226,7 @@ fn a_cancelled_bootstrap_stops_before_the_next_wave() {
         archives_host: &scratch.join("archives"),
         installables: &[],
         statoverride: &StatOverride::default(),
+        owed: &OwedOwners::default(),
         identity_map: &IdentityMap::Single,
         id_mapper: None,
         env: &[],
@@ -815,4 +818,88 @@ fn a_conffile_the_overlay_replaced_is_kept_by_the_configure_wave() {
     );
     let status = fs::read_to_string(root.join(STATUS)).unwrap();
     assert!(status.contains("Status: install ok installed"), "{status}");
+}
+
+#[cfg(feature = "subid")]
+#[test]
+fn an_entry_dpkg_leaves_as_it_found_is_given_the_owner_its_package_states() {
+    // dpkg lays a file again with its package's owner, and keeps a directory
+    // that exists and a conffile whose content is the package's, both of which
+    // the extraction made as root of the map. The waves run here are the host's
+    // own dpkg, so the two are what dpkg leaves rather than what this suite
+    // expects it to.
+    use std::os::unix::fs::MetadataExt;
+
+    if !host_has_dpkg() || !ferroday_cage_testkit::require::range_map() {
+        return;
+    }
+    let work = ferroday_cage_testkit::scratch::ranged_scratch("stated-owners");
+    let root = root_with_database(&work);
+    let mut data = Tar::new();
+    data.dir("./etc/", 0o755)
+        .file_owned("./etc/at.deny", 0o640, 0, 1, b"nobody\n")
+        .dir("./usr/", 0o755)
+        .file_owned("./usr/at", 0o4755, 1, 1, b"at\n")
+        .dir("./var/", 0o755)
+        .dir_owned("./var/local/", 0o2775, 0, 50)
+        .owner_names("batch", "batch")
+        .dir_owned("./var/spool/", 0o770, 4000, 4000);
+    let package = deb_with_conffiles("/etc/at.deny\n", &mut data);
+
+    // The extraction as a bootstrap makes it, recording what it lays down.
+    let deb = work.join("tool.deb");
+    fs::write(&deb, &package).unwrap();
+    let mut stated = StatedOwners::default();
+    let mut extraction = Extraction::new(&root).unwrap();
+    crate::provision::debian::deb::extract_deb(
+        &deb,
+        &mut fs::File::open(&deb).unwrap(),
+        &mut extraction,
+        &mut |entry, components| {
+            stated.record(entry, components);
+            Ok(Placement::Write)
+        },
+        &mut || false,
+    )
+    .expect("the package extracts");
+    extraction.finalize().unwrap();
+    let tree = open_tree(&root).unwrap();
+    let owed = stated.laid(&tree, None).expect("the entries are read");
+
+    let map = IdentityMap::Subordinate;
+    let deb = deb.to_str().unwrap();
+    host_dpkg(&work, &root, &map, &["--force-depends", "--unpack", deb]);
+    // The account a package's script created, which its own files name.
+    tree.write("etc/passwd", b"root:x:0:0::/:\nbatch:x:300:301::/:\n")
+        .unwrap();
+    tree.write("etc/group", b"root:x:0:\nbatch:x:301:\n")
+        .unwrap();
+    owed.give(&root, &tree, None, &Ownership::new(&map, None))
+        .expect("the owners are given");
+    host_dpkg(&work, &root, &map, &CONFIGURE_ARGS);
+
+    let caller = (
+        rustix::process::geteuid().as_raw(),
+        rustix::process::getegid().as_raw(),
+    );
+    let held = |path: &str| {
+        let meta = fs::symlink_metadata(root.join(path)).unwrap();
+        (
+            meta.uid() == caller.0,
+            meta.gid() == caller.1,
+            meta.mode() & 0o7777,
+        )
+    };
+    assert_eq!(held("etc/at.deny"), (true, false, 0o640), "the conffile");
+    assert_eq!(held("var/local"), (true, false, 0o2775), "the directory");
+    assert_eq!(held("usr/at"), (false, false, 0o4755), "the file");
+    assert_eq!(
+        held("var/spool"),
+        (false, false, 0o770),
+        "a named account's"
+    );
+    // The ids within a map of one range are as far apart on the host as they
+    // are in the tree, so the names are what gave the last its owner.
+    let uid = |path: &str| fs::symlink_metadata(root.join(path)).unwrap().uid();
+    assert_eq!(uid("var/spool") - uid("usr/at"), 300 - 1);
 }
