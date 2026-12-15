@@ -134,6 +134,12 @@ cost = "share"
 why = "An accounts file as the merged view shows it, which the date handling reads as `ids` does."
 
 [[reach]]
+item = "provision::staging::DERIVED_CACHES"
+code = 1
+cost = "share"
+why = "The suffixes of the package caches a killed run leaves beside its tree, which the publication and the removal clear by."
+
+[[reach]]
 item = "provision::staging::PRIVATE_DIR_MODE"
 tests = 1
 cost = "share"

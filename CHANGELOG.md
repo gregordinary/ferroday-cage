@@ -2022,6 +2022,17 @@ consumer upgrading can skip it.
   only printed both. It knows `armel` and `loong64`, and says that an amd64 host
   runs i386 itself. `musl-build` opens only regular files of the output, and an
   artifact with a damaged header no longer ends it in a panic.
+- A publication, and a removal of a published root filesystem, clear everything
+  a killed or failed run left beside the destination. `ensure` and `Provision`
+  delete the package cache such a run kept beside its staging directory, and
+  `remove` and `fcage --remove-rootfs` delete the staging directory and that
+  cache along with the tree, or without one. `Remove::overlay_upper` and `fcage
+  --remove-overlay-upper` delete the cache a killed layered build kept beside
+  its upper. On a host where the bundled delegates cannot establish the
+  subordinate map, every removal that names no delegate of its own goes on under
+  the single-identity map. There, a staging tree holding a directory its mode
+  denied its owner, such as a `/usr/bin` at `0555`, failed every later
+  publication of the destination with `ProvisionError::RemoveUnprivileged`.
 
 ### Internal
 

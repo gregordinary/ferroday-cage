@@ -37,8 +37,9 @@ holds a complete root filesystem, never a partial one:
   the destination meanwhile fails the run and stays as it was. An interrupted
   run leaves no destination for a later caller to trust, and a crash cannot
   leave truncated files behind a completed rename. What a crashed run left
-  beside the destination is deleted first. That is its staging directory, or a
-  tree a removal set aside and did not finish deleting.
+  beside the destination is deleted first. That is its staging directory, the
+  package cache it kept beside that, or a tree a removal set aside and did not
+  finish deleting.
 - Concurrent calls, including from other processes, serialize on a
   `<name>.lock` file beside the destination: exactly one provisions, the
   rest observe the published result. Locking uses `flock`, so the
@@ -51,7 +52,8 @@ The lock file persists after the call, so a later publication of the same
 destination serializes on the same inode. `provision::remove` deletes it along
 with the root filesystem, so create and destroy round-trip cleanly. Removal is
 idempotent, so `remove` also clears the lock a *failed* provision left beside no
-tree at all.
+tree at all. It clears the staging directory and the package cache a killed one
+left as well.
 
 ## Who can reach a root
 
@@ -202,7 +204,10 @@ own.
 
 It is the rootless container runtimes' `unshare rm` pattern as a library call.
 `ensure` uses the same escalation for its own staging cleanup, so a crashed
-range-mapped provisioning run cannot wedge the destination. Removing a path that
+range-mapped provisioning run cannot wedge the destination. On a host where
+those delegates cannot establish the map, the forked process maps the calling
+user alone. That removes a tree holding no other owner, which is every tree such
+a host can make. Removing a path that
 does not exist is not an error. A path that names no tree, an empty one or one
 with no final component such as `.`, is refused.
 
@@ -271,9 +276,7 @@ Remove::new("/var/cache/myapp/work").remove_lock(false).run()?;
 
 Only the caller can tell the two apart. Both are directories, and a containing
 directory with no `.lock` sibling today looks exactly like a published one whose
-lock was already cleared. The library cannot probe for the answer. The tree
-itself is removed identically either way, and the flag governs the sibling file
-alone.
+lock was already cleared. The library cannot probe for the answer.
 
 A removal that takes the lock also holds it while it runs. It waits for a
 publication of the same destination to finish. Before it deletes anything, it
@@ -286,7 +289,14 @@ A removal that fails part-way leaves what it did not delete under that name,
 and the next removal or publication of the destination deletes it. The lock
 file is deleted while it is still held. A publication waiting on it finds that
 the path no longer names the file it locked, and locks the file there now
-instead. A removal that declines the lock deletes the tree where it stands.
+instead.
+
+A removal that declines the lock has none of this. It deletes the tree where it
+stands, and one that fails part-way leaves the rest there. A later publication
+takes any directory at its destination for a published root filesystem. So
+decline the lock only for a directory nothing is published at. What a killed
+publication left beside the path stays as well, since only the lock's holder can
+tell it from work in progress.
 
 ## Exporting a rootfs
 
@@ -995,7 +1005,8 @@ Name the identity map the sandbox ran under. A sandbox's default is the single
 map, while a removal's default is the subordinate one. The removal starts as the
 calling user and escalates through the map only where it is refused. An upper is
 not a published root filesystem, so the removal leaves any `.lock` beside it in
-place. An overlay that names its own work directory removes it with a
+place. The package cache a killed layered build kept beside the upper goes with
+it. An overlay that names its own work directory removes it with a
 `Remove::new` of its own, with `remove_lock(false)`.
 
 Put the upper under a directory the calling user controls, not a world-writable

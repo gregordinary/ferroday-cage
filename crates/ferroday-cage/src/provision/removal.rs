@@ -11,7 +11,9 @@ use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
 use super::error::ProvisionError;
-use super::staging::{lock_exclusive, lock_path, removing_path};
+use super::staging::{
+    derived_caches, lock_exclusive, lock_path, publication_leftovers, removing_path,
+};
 use super::{Delegate, identity};
 
 /// A rootfs removal, configured then run.
@@ -79,9 +81,9 @@ impl Remove {
     /// which every owner in the tree is mapped removes it. The subordinate map
     /// maps every id the bundled delegates hand out, the caller as id 0 and its
     /// whole subordinate allocation, so it reaches a tree a single-mapped
-    /// sandbox wrote as well as a range-mapped one. On a host where no delegate
-    /// can establish it, a tree a single-mapped sandbox wrote is removed by
-    /// naming [`Single`](crate::IdentityMap::Single).
+    /// sandbox wrote as well as a range-mapped one. On a host where the bundled
+    /// delegates cannot establish it, the removal goes on under the
+    /// single-identity map, which removes a tree that holds no other owner.
     ///
     /// The publication lock beside `dest` is removed with the tree, matching
     /// [`remove`]; [`remove_lock(false)`](Self::remove_lock) is how a caller
@@ -106,7 +108,8 @@ impl Remove {
     /// overlay also needs a work directory on the upper's filesystem, which the
     /// library creates as a hidden sibling of the upper and the kernel fills
     /// with a directory of mode `0`. This removes both, so nothing the overlay
-    /// root created outlives it.
+    /// root created outlives it. A layered build that was killed leaves the
+    /// package cache it made beside the upper, and that goes with them.
     ///
     /// Name the identity map the sandbox ran under with
     /// [`identity_map`](Self::identity_map): a sandbox's own default is
@@ -183,16 +186,18 @@ impl Remove {
     /// directory that happens to have no `.lock` sibling today is
     /// indistinguishable from a published one whose lock was already cleared.
     ///
-    /// The tree itself is removed identically either way; this governs the
-    /// sibling file only.
+    /// The lock is also what a removal holds while it runs, so this decides how
+    /// the tree is removed as well. A removal that takes the lock waits for a
+    /// publication of the same destination to finish, and sets the tree aside
+    /// before it deletes any of it, so a publication finds the whole tree at the
+    /// destination or waits for the removal, and neither sees the other half
+    /// done. It also deletes what a killed publication or an earlier removal
+    /// left beside the destination, which only the lock's holder can tell from
+    /// work in progress.
     ///
-    /// The lock is also what a removal holds while it runs. A removal that
-    /// takes the lock waits for a publication of the same destination to
-    /// finish, and sets the tree aside before it deletes any of it, so a
-    /// publication finds the whole tree at the destination or waits for the
-    /// removal, and neither sees the other half done. A removal that declines
-    /// the lock takes no part in that exclusion, and deletes the tree where it
-    /// stands.
+    /// A removal that declines the lock does none of that. It deletes the tree
+    /// where it stands, so one that fails part-way leaves the rest at `dest`,
+    /// and a later [`ensure`] there takes that for a published rootfs.
     ///
     /// [`ensure`]: crate::provision::publish::ensure
     pub fn remove_lock(mut self, remove: bool) -> Remove {
@@ -213,10 +218,15 @@ impl Remove {
             self.id_mapper.as_ref(),
             self.remove_lock,
         )?;
-        match &self.work {
-            Some(work) => remove_dest(work, &self.identity_map, self.id_mapper.as_ref(), false),
-            None => Ok(()),
+        // Both are there for an overlay upper alone.
+        let Some(work) = &self.work else {
+            return Ok(());
+        };
+        remove_dest(work, &self.identity_map, self.id_mapper.as_ref(), false)?;
+        for cache in derived_caches(&self.dest) {
+            remove_dest(&cache, &crate::IdentityMap::Single, None, false)?;
         }
+        Ok(())
     }
 }
 
@@ -232,7 +242,10 @@ impl Remove {
 /// re-enters the same map. A forked process unshares a user namespace, the
 /// bundled delegates establish the subordinate map for it, and the tree is
 /// deleted from inside, where the ids are the caller's own. The rootless
-/// container runtimes' `unshare rm` pattern, as a library call.
+/// container runtimes' `unshare rm` pattern, as a library call. On a host where
+/// those delegates cannot establish it, the process maps the calling user
+/// alone, which is enough for a tree that holds no other owner, such as one
+/// with a directory its own mode denies its owner.
 ///
 /// Both attempts walk the tree iteratively, holding a few descriptors and no
 /// stack per level, and never follow a symbolic link. A tree a sandbox nested
@@ -253,7 +266,9 @@ impl Remove {
 /// meanwhile finds the tree whole, or waits for the removal and provisions
 /// afresh, and never finds part of one. A removal that fails part-way leaves
 /// what it did not delete under that name, and the next removal or publication
-/// of the destination deletes it.
+/// of the destination deletes it. What a killed publication left beside the
+/// destination, its staging directory and the package cache beside that, goes
+/// with the rootfs too, whether or not there is one.
 ///
 /// A destination that was never published through `ensure` has no lock to
 /// remove, and a removal of a destination whose provision failed clears the
@@ -267,9 +282,9 @@ impl Remove {
 ///
 /// [`ProvisionError::RemoveDestInvalid`] for a destination that names no tree,
 /// [`ProvisionError::Io`] for an ordinary removal failure, and
-/// [`ProvisionError::RemoveUnprivileged`] when the tree needs the identity
-/// map and no delegate can establish one — the reason names what the host
-/// is missing.
+/// [`ProvisionError::RemoveUnprivileged`] when the tree holds files of other
+/// owners and no delegate can establish the identity map — the reason names
+/// what the host is missing.
 ///
 /// The escalation resolves the bundled delegate chain for the subordinate
 /// map, which covers a tree written under
@@ -310,18 +325,22 @@ fn remove_dest(
     // tree is refused whether or not something is there.
     removal_leaf(dest)?;
     let removing = removing_path(dest).filter(|_| lock);
+    let left = if lock {
+        publication_leftovers(dest)
+    } else {
+        Vec::new()
+    };
     let held = match lock_path(dest).filter(|_| lock) {
         // Nothing at any of the paths is nothing to remove and no lock to
         // delete, so there is no publication to exclude, and no lock file to
         // create in a directory that may not take one.
         Some(path)
-            if !occupied(dest)?
-                && !occupied(&path)?
-                && !removing
-                    .as_deref()
-                    .map(occupied)
-                    .transpose()?
-                    .unwrap_or(false) =>
+            if !any_occupied(
+                [dest, &path]
+                    .into_iter()
+                    .chain(removing.as_deref())
+                    .chain(left.iter().map(PathBuf::as_path)),
+            )? =>
         {
             return Ok(());
         }
@@ -346,6 +365,13 @@ fn remove_dest(
             }
             if set_aside(dest, &removing)? {
                 remove_tree(&removing, map, mapper)?;
+            }
+            // Last, so that one which cannot be deleted keeps the lock but not
+            // the rootfs.
+            for left in &left {
+                if occupied(left)? {
+                    remove_tree(left, map, mapper)?;
+                }
             }
         }
         _ => match fs::symlink_metadata(dest) {
@@ -397,6 +423,16 @@ fn occupied(path: &Path) -> Result<bool, ProvisionError> {
     }
 }
 
+/// Whether anything is at any of `paths`, as [`occupied`] answers for each.
+fn any_occupied<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<bool, ProvisionError> {
+    for path in paths {
+        if occupied(path)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Removes whatever is at `dest` — a directory tree, a file, a symbolic link —
 /// as the calling user first, escalated through the identity map when
 /// ownership or a directory's own mode refuses that.
@@ -415,6 +451,13 @@ fn occupied(path: &Path) -> Result<bool, ProvisionError> {
 /// directory whose own mode denies the search or write the deletion needs
 /// refuses the caller and yields to the mapped child.
 ///
+/// So where the bundled chain cannot establish a range map, on a host without
+/// the subordinate-id helpers or an allocation, the child enters the single map
+/// instead. Everything such a host can produce is the caller's own, and a tree
+/// that does hold another owner is refused with what the range map lacked. A
+/// `mapper` the caller supplied is the caller's word on how the tree is owned,
+/// and its refusal stands.
+///
 /// Only those refusals, `EACCES` and `EPERM`, escalate. Every other failure is
 /// one the mapped child would meet in the same place — a read-only filesystem,
 /// a mount point in the tree — and is reported as the caller's own, rather than
@@ -429,8 +472,6 @@ pub(crate) fn remove_tree(
     map: &crate::IdentityMap,
     mapper: Option<&Arc<dyn crate::idmap::IdMapper>>,
 ) -> Result<(), ProvisionError> {
-    use std::os::unix::ffi::OsStrExt;
-
     let (parent, leaf) = parent_and_leaf(dest)?;
     let denied = match delete_in_process(parent, &leaf) {
         Ok(()) => return Ok(()),
@@ -438,36 +479,67 @@ pub(crate) fn remove_tree(
         Err(errno) => return Err(ProvisionError::io("removing", dest, errno.into())),
     };
 
-    let unprivileged = |source: io::Error, reason: String| ProvisionError::RemoveUnprivileged {
-        path: dest.to_path_buf(),
-        source,
-        reason,
+    let reason = match delete_mapped(dest, parent, &leaf, map, mapper) {
+        Ok(()) => return Ok(()),
+        Err(Escalation::Failed(err)) => return Err(err),
+        Err(Escalation::Unmapped(reason)) => reason,
     };
+    if mapper.is_none()
+        && !matches!(map, crate::IdentityMap::Single)
+        && delete_mapped(dest, parent, &leaf, &crate::IdentityMap::Single, None).is_ok()
+    {
+        return Ok(());
+    }
+    Err(ProvisionError::RemoveUnprivileged {
+        path: dest.to_path_buf(),
+        source: denied,
+        reason,
+    })
+}
+
+/// How [`delete_mapped`] did not delete its tree.
+enum Escalation {
+    /// No delegate established the map, for this reason, and nothing was tried
+    /// under it.
+    Unmapped(String),
+    /// The removal failed for a reason of its own.
+    Failed(ProvisionError),
+}
+
+/// Deletes `leaf` under the directory at `parent`, which `dest` names, from a
+/// forked child inside `map`: one attempt of [`remove_tree`]'s escalation.
+fn delete_mapped(
+    dest: &Path,
+    parent: &Path,
+    leaf: &std::ffi::CStr,
+    map: &crate::IdentityMap,
+    mapper: Option<&Arc<dyn crate::idmap::IdMapper>>,
+) -> Result<(), Escalation> {
+    use std::os::unix::ffi::OsStrExt;
 
     // The map to re-enter: the single map the child writes itself, or the
     // delegate and extents a range map is applied through.
-    let map_source = match identity::compose_child_map(map, mapper) {
-        Ok(source) => source,
-        Err(reason) => return Err(unprivileged(denied, reason)),
-    };
-    map_source.ensure_writable(dest)?;
+    let map_source = identity::compose_child_map(map, mapper).map_err(Escalation::Unmapped)?;
+    map_source
+        .ensure_writable(dest)
+        .map_err(Escalation::Failed)?;
 
     let parent_c = std::ffi::CString::new(parent.as_os_str().as_bytes())
-        .map_err(ProvisionError::at("removing", dest))?;
+        .map_err(|err| Escalation::Failed(ProvisionError::at("removing", dest)(err)))?;
 
-    crate::mechanism::remove_tree_mapped(&parent_c, &leaf, map_source.child_map()).map_err(
+    crate::mechanism::remove_tree_mapped(&parent_c, leaf, map_source.child_map()).map_err(
         |failure| match failure {
-            crate::mechanism::RemoveFailure::Step { step, errno } => {
-                ProvisionError::io(step.describe(), dest, io::Error::from_raw_os_error(errno))
-            }
+            crate::mechanism::RemoveFailure::Step { step, errno } => Escalation::Failed(
+                ProvisionError::io(step.describe(), dest, io::Error::from_raw_os_error(errno)),
+            ),
             crate::mechanism::RemoveFailure::Map(err) => {
-                unprivileged(denied, crate::failure::ErrorChain::new(&err).to_string())
+                Escalation::Unmapped(crate::failure::ErrorChain::new(&err).to_string())
             }
-            crate::mechanism::RemoveFailure::Malformed => ProvisionError::io(
+            crate::mechanism::RemoveFailure::Malformed => Escalation::Failed(ProvisionError::io(
                 "reading the removal process's outcome",
                 dest,
                 io::Error::from_raw_os_error(Errno::PROTO.raw_os_error()),
-            ),
+            )),
         },
     )
 }
@@ -713,6 +785,36 @@ mod tests {
     }
 
     #[test]
+    fn remove_clears_what_a_killed_publication_left() {
+        // With a rootfs at the destination and without one.
+        let dir = Scratch::for_test("provision", "remove-killed");
+        let dest = dir.join("rootfs");
+        for published in [true, false] {
+            if published {
+                ensure(&dest, &mut Touch).unwrap();
+            }
+            let left = publication_leftovers(&dest);
+            assert_eq!(left[0], dir.join(".rootfs.staging"));
+            for left in &left {
+                fs::create_dir(left).unwrap();
+                fs::write(left.join("part"), b"x").unwrap();
+            }
+            // A removal that declines the lock cannot tell them from work in
+            // progress.
+            if !published {
+                Remove::new(&dest).remove_lock(false).run().unwrap();
+                assert!(left.iter().all(|left| left.exists()));
+            }
+            remove(&dest).expect("the removal succeeds");
+            assert_eq!(
+                fs::read_dir(&dir).unwrap().count(),
+                0,
+                "the removal left something (published: {published})",
+            );
+        }
+    }
+
+    #[test]
     fn a_removal_waits_for_a_publication_in_progress() {
         // `Remove` holds the publication lock, so it cannot delete a rootfs
         // out from under a provisioner still writing it, nor delete the lock
@@ -895,6 +997,9 @@ mod tests {
         fs::set_permissions(work.join("work"), fs::Permissions::from_mode(0o000)).unwrap();
         let lock = dir.join("upper.lock");
         fs::write(&lock, b"someone else's").unwrap();
+        let cache = dir.join("upper.fcage-debs");
+        fs::create_dir(&cache).unwrap();
+        fs::write(cache.join("left.deb"), b"a killed layered build's").unwrap();
 
         Remove::overlay_upper(&upper)
             .identity_map(crate::IdentityMap::Single)
@@ -902,6 +1007,7 @@ mod tests {
             .expect("the upper is removed");
         assert!(!upper.exists(), "the upper survived");
         assert!(!work.exists(), "the work directory survived");
+        assert!(!cache.exists(), "the killed build's cache survived");
         assert_eq!(fs::read(&lock).unwrap(), b"someone else's");
     }
 

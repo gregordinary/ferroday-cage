@@ -53,7 +53,7 @@ use super::error::ProvisionError;
 use super::fetch::Watch;
 use super::removal::remove_tree;
 use super::rooted::Rooted;
-use super::staging::Staged;
+use super::staging::{DERIVED_CACHES, Staged};
 use super::{Failover, Fetch, FetchError, FetchJob, FetchRequest, LimitedWriter, walk_mirrors};
 
 /// The directory a run downloads its packages into, and whether the run owns it.
@@ -68,9 +68,10 @@ use super::{Failover, Fetch, FetchError, FetchJob, FetchRequest, LimitedWriter, 
 /// of the successful path, so a failure disposes of it exactly as a success
 /// does. Every `?` between creating the cache and finishing the bootstrap would
 /// otherwise leave a base system's worth of packages beside a rootfs that was
-/// never published, and nothing later clears it: the publication's own cleanup
-/// removes the staging tree, and [`remove`](super::remove) removes the
-/// destination and its lock, neither of which this is.
+/// never published. A run killed outright drops nothing, so the next
+/// publication of the destination, and a [`remove`](super::remove) of it,
+/// clear what it left, finding it by its suffix, which is one of
+/// [`DERIVED_CACHES`].
 pub(crate) struct PackageCache {
     path: PathBuf,
     owned: bool,
@@ -115,6 +116,10 @@ impl PackageCache {
                 })
             }
             None => {
+                debug_assert!(
+                    DERIVED_CACHES.contains(&suffix),
+                    "a killed run's {suffix} is left for good unless the roster names it",
+                );
                 let path = PackageCache::derived(tree, suffix);
                 create_own(&path)?;
                 Ok(PackageCache { path, owned: true })
@@ -1714,14 +1719,15 @@ mod tests {
 
         let dir = Scratch::new("cache-own");
         let tree = dir.join("tree");
-        let own = PackageCache::derived(&tree, ".cache");
+        let own = PackageCache::derived(&tree, ".fcage-debs");
         // Another user's directory at the predictable name, open to anyone,
         // holding a package of theirs.
         fs::create_dir(&own).unwrap();
         fs::set_permissions(&own, fs::Permissions::from_mode(0o777)).unwrap();
         fs::write(own.join("planted.deb"), b"theirs").unwrap();
         {
-            let cache = PackageCache::beside(&tree, None, ".cache").expect("the cache is made");
+            let cache =
+                PackageCache::beside(&tree, None, ".fcage-debs").expect("the cache is made");
             assert_eq!(cache.path(), own);
             let made = fs::symlink_metadata(&own).unwrap();
             assert!(made.is_dir());
@@ -1735,7 +1741,7 @@ mod tests {
         fs::create_dir(&elsewhere).unwrap();
         fs::write(elsewhere.join("kept"), b"kept").unwrap();
         std::os::unix::fs::symlink(&elsewhere, &own).unwrap();
-        let cache = PackageCache::beside(&tree, None, ".cache").expect("the cache is made");
+        let cache = PackageCache::beside(&tree, None, ".fcage-debs").expect("the cache is made");
         assert!(fs::symlink_metadata(cache.path()).unwrap().is_dir());
         assert_eq!(fs::read(elsewhere.join("kept")).unwrap(), b"kept");
         drop(cache);
@@ -1743,10 +1749,11 @@ mod tests {
         // A cache the caller names is created where it is missing, and its
         // contents are the caller's to keep, as is the directory.
         let named = dir.join("named/cache");
-        let cache = PackageCache::beside(&tree, Some(&named), ".cache").expect("it is created");
+        let cache =
+            PackageCache::beside(&tree, Some(&named), ".fcage-debs").expect("it is created");
         fs::write(named.join("kept.deb"), b"kept").unwrap();
         drop(cache);
-        let cache = PackageCache::beside(&tree, Some(&named), ".cache").expect("it is kept");
+        let cache = PackageCache::beside(&tree, Some(&named), ".fcage-debs").expect("it is kept");
         drop(cache);
         assert_eq!(fs::read(named.join("kept.deb")).unwrap(), b"kept");
         assert_eq!(

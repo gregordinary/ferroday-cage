@@ -12,7 +12,10 @@ use rustix::fs::CWD;
 use super::containment;
 use super::error::ProvisionError;
 use super::removal::remove_tree;
-use super::staging::{create_private_dirs, lock_exclusive, lock_path, removing_path, staging_path};
+use super::staging::{
+    create_private_dirs, lock_exclusive, lock_path, publication_leftovers, removing_path,
+    staging_path,
+};
 use super::{
     Delegate, ObserverCell, ProvisionObserver, ProvisionRequest, Provisioned, Provisioner,
 };
@@ -125,8 +128,8 @@ impl<'obs> Provision<'obs> {
 /// A [`remove`] of `dest` holds the same lock and sets the tree aside before
 /// it deletes any of it, so a publication finds the whole tree at `dest` or
 /// nothing. Under the lock, a publication deletes what a crashed run left
-/// beside `dest`: its staging directory, and a tree a removal set aside and
-/// did not finish deleting.
+/// beside `dest`: its staging directory, the package cache the run made beside
+/// that, and a tree a removal set aside and did not finish deleting.
 ///
 /// The lock, staging directory, and rename all operate on paths beside
 /// `dest`, so `dest` must live under a directory the caller controls — not a
@@ -161,11 +164,12 @@ impl<'obs> Provision<'obs> {
 /// the staging directory is removed and `dest` is left as it was.
 ///
 /// The two cleanups — the failed run's staging tree, and a previous run's stale
-/// one — escalate with [`IdentityMap::Subordinate`](crate::IdentityMap::Subordinate)
-/// and the bundled delegate chain, since nothing here names a map. A tree
-/// provisioned under a caller-supplied mapper, or under an explicit
-/// [`IdentityMap::Ranges`](crate::IdentityMap::Ranges) the bundled chain cannot
-/// reproduce, therefore surfaces as
+/// one — escalate as [`remove`] does, since nothing here names a map: with
+/// [`IdentityMap::Subordinate`](crate::IdentityMap::Subordinate) and the
+/// bundled delegate chain, and as the calling user alone where that chain
+/// cannot establish the map. A tree provisioned under a caller-supplied mapper,
+/// or under an explicit [`IdentityMap::Ranges`](crate::IdentityMap::Ranges) the
+/// bundled chain cannot reproduce, therefore surfaces as
 /// [`ProvisionError::RemoveUnprivileged`] rather than being cleaned; remove it
 /// with [`Remove`] and the same map and delegate that wrote it.
 ///
@@ -222,11 +226,12 @@ fn ensure_inner(
         Err(_) => {}
     }
 
-    // A leftover staging tree is a crashed prior run, and a tree set aside to be
-    // removed is what a removal that failed part-way left; the lock guarantees
-    // neither has a live owner.
-    clear_leftover(&staging)?;
-    clear_leftover(&removing)?;
+    // A leftover staging tree is a crashed prior run, as is a package cache of
+    // its own, and a tree set aside to be removed is what a removal that failed
+    // part-way left; the lock guarantees none has a live owner.
+    for left in publication_leftovers(dest).iter().chain([&removing]) {
+        clear_leftover(left)?;
+    }
     fs::create_dir(&staging).map_err(ProvisionError::at("creating", &staging))?;
 
     // The observer is wrapped in a cell local to this frame, so its lifetime
@@ -473,6 +478,98 @@ mod tests {
         assert!(dest.join("marker").is_file());
         assert!(!dest.join("leftover").exists());
         assert!(!staging.exists());
+    }
+
+    #[test]
+    fn ensure_clears_the_package_caches_a_killed_run_left() {
+        // Whichever layer made them: the next provisioner of a destination
+        // need not be the one that was killed.
+        let dir = Scratch::for_test("provision", "stale-caches");
+        let dest = dir.join("rootfs");
+        let caches = crate::provision::staging::derived_caches(&dir.join(".rootfs.staging"));
+        assert_eq!(caches.len(), 4);
+        for cache in &caches {
+            fs::create_dir(cache).unwrap();
+            fs::write(cache.join("kept.deb"), b"a package").unwrap();
+        }
+        let others = dir.join(".rootfs.staging.mine");
+        fs::create_dir(&others).unwrap();
+        assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
+        for cache in &caches {
+            assert!(!cache.exists(), "{} is left", cache.display());
+        }
+        assert!(others.exists(), "a name no layer gives is left alone");
+    }
+
+    /// Lays out `sealed/held` in `tree`, in a directory its mode denies its
+    /// owner the write a removal needs, and so a tree the calling user cannot
+    /// remove without entering a map.
+    fn seal(tree: &Path) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fs::create_dir(tree.join("sealed")).unwrap();
+        fs::write(tree.join("sealed/held"), b"x").unwrap();
+        fs::set_permissions(tree.join("sealed"), fs::Permissions::from_mode(0o555)).unwrap();
+    }
+
+    /// A provisioner that fails having left a tree [`seal`] laid out.
+    struct SealThenFail;
+
+    impl Provisioner for SealThenFail {
+        fn provision(&mut self, request: &ProvisionRequest<'_>) -> Result<(), ProvisionError> {
+            seal(request.staging());
+            Err(ProvisionError::other("deliberate failure"))
+        }
+    }
+
+    #[test]
+    fn a_failed_run_is_cleaned_up_without_a_subordinate_delegate() {
+        // A host without the subordinate-id helpers cannot establish the map a
+        // cleanup enters first, and everything such a host makes is the calling
+        // user's own. The helpers are looked up on `PATH`, so a child process
+        // with none stands in for that host.
+        if !ferroday_cage_testkit::require::userns()
+            || !ferroday_cage_testkit::require::not_root(
+                "root is refused nothing, so no cleanup escalates",
+            )
+        {
+            return;
+        }
+        const HELPERLESS: &str = "FERRODAY_CAGE_TEST_HELPERLESS";
+        if std::env::var_os(HELPERLESS).is_none() {
+            let child = ferroday_cage_testkit::process::run_bounded(
+                ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
+                    a_failed_run_is_cleaned_up_without_a_subordinate_delegate
+                ))
+                .env(HELPERLESS, "1")
+                .env("PATH", "/nonexistent"),
+                std::time::Duration::from_secs(60),
+            );
+            assert!(
+                child.status.success(),
+                "{}\n{}{}",
+                child.status,
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr),
+            );
+            return;
+        }
+
+        let dir = Scratch::for_test("provision", "helperless");
+        let dest = dir.join("rootfs");
+        let staging = dir.join(".rootfs.staging");
+        let err = ensure(&dest, &mut SealThenFail).unwrap_err();
+        assert!(matches!(err, ProvisionError::Other { .. }), "{err}");
+        assert!(!staging.exists(), "the failed run's staging tree is left");
+
+        // What a killed run left yields as well, and so does a published root.
+        fs::create_dir(&staging).unwrap();
+        seal(&staging);
+        assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
+        seal(&dest);
+        crate::provision::remove(&dest).expect("the rootfs is removed");
+        assert!(!dest.exists());
+        assert!(!dir.join(".rootfs.removing").exists());
     }
 
     #[test]

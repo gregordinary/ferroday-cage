@@ -54,6 +54,53 @@ pub(super) fn removing_path(dest: &Path) -> Option<PathBuf> {
     Some(crate::path::parent_of(dest).join(crate::path::hidden_sibling_name(name, "removing")))
 }
 
+/// What each provisioner that names no package cache appends to the name of the
+/// tree it builds for the cache it makes beside it: Debian's, Alpine's, and
+/// Gentoo's for its stage3 and for its binary packages.
+///
+/// A roster of names rather than whatever a build's features provide, because
+/// the run that left one may have been another program's. `PackageCache::beside`
+/// holds every name a layer gives it to this roster.
+pub(super) const DERIVED_CACHES: [&str; 4] = [
+    ".fcage-debs",
+    ".fcage-apks",
+    ".fcage-stage3",
+    ".fcage-binpkgs",
+];
+
+/// The package caches a run building `tree` can have left beside it, or nothing
+/// for a path with no final component.
+pub(super) fn derived_caches(tree: &Path) -> Vec<PathBuf> {
+    let Some(name) = tree.file_name() else {
+        return Vec::new();
+    };
+    let parent = crate::path::parent_of(tree);
+    DERIVED_CACHES
+        .iter()
+        .map(|suffix| {
+            let mut cache = name.to_os_string();
+            cache.push(suffix);
+            parent.join(cache)
+        })
+        .collect()
+}
+
+/// Everything a publication of `dest` can have left beside it, where the run
+/// was killed or could not clean up after itself: the staging tree, and the
+/// package caches of that tree's own. Empty for a path with no final component.
+///
+/// The publication's lock tells one that is finished from one that is not.
+/// Whoever holds it removes these, the next publication and a removal alike.
+/// A tree a removal set aside is not among them: [`removing_path`] names that.
+pub(super) fn publication_leftovers(dest: &Path) -> Vec<PathBuf> {
+    let Some(staging) = staging_path(dest) else {
+        return Vec::new();
+    };
+    let mut left = derived_caches(&staging);
+    left.insert(0, staging);
+    left
+}
+
 /// The mode of a directory the library creates on the host above a tree a
 /// sandbox writes: a provisioned root, or an overlay upper.
 ///
