@@ -1192,6 +1192,7 @@ pub fn F::progress(&mut self, ferroday_cage::provision::gentoo::GentooEvent<'_>)
 pub fn ferroday_cage::provision::gentoo::installed(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<ferroday_cage::provision::gentoo::Installed, ferroday_cage::provision::gentoo::GentooError>
 #[non_exhaustive] pub enum ferroday_cage::provision::ApplyRefusalReason
 pub ferroday_cage::provision::ApplyRefusalReason::Changed
+pub ferroday_cage::provision::ApplyRefusalReason::Denied
 pub ferroday_cage::provision::ApplyRefusalReason::Link
 pub ferroday_cage::provision::ApplyRefusalReason::LinkLeadsOut(std::path::PathBuf)
 pub ferroday_cage::provision::ApplyRefusalReason::Missing

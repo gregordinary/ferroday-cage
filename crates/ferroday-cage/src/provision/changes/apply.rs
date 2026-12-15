@@ -110,6 +110,11 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 ///   filesystem included: the entry itself, or anything beneath a directory the
 ///   change removes. Before Linux 5.8, which first says which mount an entry is
 ///   reached through, a mount is told by its directory's device alone;
+/// - it removes or replaces a directory the caller may not check and remove
+///   whole, which would leave it half removed: the directory it lies in denies
+///   the caller write, where no chosen change modifies that one; another user's
+///   beneath it does; or one beneath it, the caller's own included, denies the
+///   caller the read and search that say what it holds;
 /// - the reader could not read it whole ([`Change::is_readable`]);
 /// - it writes a symbolic link that leads out of the target, unless
 ///   [`links_leading_out`](Self::links_leading_out) allows one (below).
@@ -172,7 +177,8 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// directory of the caller's that a change modifies, and whose mode denies its
 /// owner, is opened to its owner alone until it is given its own, so the changes
 /// in it are written whichever of the two modes allows it; one no chosen change
-/// modifies keeps its mode, and refuses what goes into it.
+/// modifies keeps its mode, and refuses what goes into it. One a removed
+/// directory holds is opened to its owner too, so that the removal empties it.
 ///
 /// A tree cannot be replaced atomically, so a failure in this second step stops
 /// it. Each directory written by then is still given its mode and attributes,
@@ -357,6 +363,7 @@ impl<'a> Apply<'a> {
             refusals: Vec::new(),
             planned: Vec::new(),
             linked_beneath: HashMap::new(),
+            denying: HashMap::new(),
             protected,
             git_directories,
             links_leading_out: self.links_leading_out,
@@ -463,6 +470,10 @@ pub enum ApplyRefusalReason {
     /// The change writes a symbolic link to this target, which leads out of
     /// the target directory. See [Links that lead out](Apply#links-that-lead-out).
     LinkLeadsOut(PathBuf),
+    /// The change removes or replaces a directory the caller may not check and
+    /// remove whole: the directory it lies in, or one it holds, denies the
+    /// caller.
+    Denied,
 }
 
 impl fmt::Display for ApplyRefusalReason {
@@ -489,6 +500,10 @@ impl fmt::Display for ApplyRefusalReason {
             ApplyRefusalReason::LinkLeadsOut(target) => write!(
                 f,
                 "it is a symbolic link to {target:?}, which leads out of the target"
+            ),
+            ApplyRefusalReason::Denied => f.write_str(
+                "the directory it lies in, or one it holds, denies the caller, so it could not \
+                 be removed whole",
             ),
         }
     }
@@ -517,6 +532,10 @@ struct Plan<'p> {
     /// index, that another chosen change takes away or rewrites under another
     /// name: removing the directory moves their change time.
     linked_beneath: HashMap<usize, Vec<(u64, u64)>>,
+    /// The directories of the caller's a chosen change removes whose mode denies
+    /// their owner, by that change's index: each opened to its owner for the
+    /// removal.
+    denying: HashMap<usize, Vec<PathBuf>>,
     /// The paths the apply refuses to change: the caller's, and with `.git`
     /// among them what a repository's `.git` leads to.
     protected: Vec<Protected>,
@@ -538,6 +557,9 @@ struct Judged {
     /// Each file beneath a directory the change removes that has another name
     /// besides.
     linked_beneath: Vec<(u64, u64)>,
+    /// Each directory of the caller's the change removes, itself included, whose
+    /// mode denies its owner, from the target's top, one above another first.
+    denying: Vec<PathBuf>,
 }
 
 impl Judged {
@@ -662,11 +684,18 @@ impl Plan<'_> {
             .filter(|change| creates_dir(change))
             .map(|change| change.path())
             .collect();
+        let modified: HashSet<&Path> = self
+            .chosen
+            .iter()
+            .filter(|change| modifies_dir(change))
+            .map(|change| change.path())
+            .collect();
         let mut refusals = Vec::new();
         let mut planned = Vec::with_capacity(self.chosen.len());
         let mut linked_beneath = HashMap::new();
+        let mut denying = HashMap::new();
         for (index, change) in self.chosen.iter().enumerate() {
-            let judged = self.judge(change, &created)?;
+            let judged = self.judge(change, &created, &modified)?;
             if let Some(reason) = judged.refusal {
                 refusals.push(ApplyRefusal {
                     path: change.path().to_path_buf(),
@@ -676,6 +705,9 @@ impl Plan<'_> {
             planned.push(judged.held);
             if !judged.linked_beneath.is_empty() {
                 linked_beneath.insert(index, judged.linked_beneath);
+            }
+            if !judged.denying.is_empty() {
+                denying.insert(index, judged.denying);
             }
         }
         // Only a file another chosen change names is held to its time again.
@@ -687,12 +719,19 @@ impl Plan<'_> {
         self.refusals = refusals;
         self.planned = planned;
         self.linked_beneath = linked_beneath;
+        self.denying = denying;
         Ok(())
     }
 
     /// What the plan finds of `change` in the target: why it is refused, if it
-    /// is, and the files it takes away or rewrites.
-    fn judge(&self, change: &Change, created: &HashSet<&Path>) -> Result<Judged, ProvisionError> {
+    /// is, and the files it takes away or rewrites. `created` and `modified` are
+    /// the directories the chosen changes create and modify.
+    fn judge(
+        &self,
+        change: &Change,
+        created: &HashSet<&Path>,
+        modified: &HashSet<&Path>,
+    ) -> Result<Judged, ProvisionError> {
         let kind = change.kind();
         if !change.is_readable() {
             return Ok(Judged::refused(ApplyRefusalReason::Unreadable));
@@ -766,14 +805,16 @@ impl Plan<'_> {
                 Some(ApplyRefusalReason::Missing)
             }
             (_, Some(stat)) if changed_at(&stat) >= self.fence => Some(ApplyRefusalReason::Changed),
-            (kind, Some(stat)) if removes(kind) && file_type(&stat) == FileType::Directory => self
-                .beneath(
-                    dir.as_fd(),
-                    &leaf,
-                    change.path(),
-                    &named,
-                    &mut judged.linked_beneath,
-                )?,
+            (kind, Some(stat)) if removes(kind) && file_type(&stat) == FileType::Directory => {
+                // What the directory holds goes before its own name does, so a
+                // name that cannot be taken away is refused before either.
+                let opened = modified.contains(parent) && is_callers(&fs::fstat(&dir).map_err(io)?);
+                if !opened && denies(dir.as_fd()).map_err(io)? {
+                    Some(ApplyRefusalReason::Denied)
+                } else {
+                    self.beneath(dir.as_fd(), &leaf, change.path(), &mut judged)?
+                }
+            }
             _ => None,
         };
         Ok(judged)
@@ -819,9 +860,11 @@ impl Plan<'_> {
 
     /// Why removing the directory `leaf` of `dir`, at `path`, is refused for
     /// what the target holds beneath it, or `None`: an entry changed after the
-    /// run began, one a protected path covers, or one on another filesystem or
-    /// across a mount. Each file beneath it with another name besides goes in
-    /// `linked`.
+    /// run began, one a protected path covers, one on another filesystem or
+    /// across a mount, or one in a directory that denies the caller reading it,
+    /// or another user's that denies the caller writing it. Each file beneath
+    /// it with another name besides goes in `judged`, and so does each
+    /// directory of the caller's that denies its owner.
     ///
     /// The walk holds open only the directory it is in, and climbs back to the
     /// one above, as the reader's does, so neither a directory's width nor its
@@ -831,22 +874,50 @@ impl Plan<'_> {
         dir: BorrowedFd<'_>,
         leaf: &CStr,
         path: &Path,
-        named: &Path,
-        linked: &mut Vec<(u64, u64)>,
+        judged: &mut Judged,
     ) -> Result<Option<ApplyRefusalReason>, ProvisionError> {
-        let io = |errno: Errno| ProvisionError::io("reading", named, errno.into());
-        let level = |dir: OwnedFd, path: PathBuf| -> Result<Beneath, ProvisionError> {
-            let names = read_names(dir.as_fd(), named)?.into_iter();
-            let stat = fs::fstat(&dir).map_err(io)?;
-            Ok(Beneath {
+        let io = |path: &Path, errno: Errno| {
+            ProvisionError::io("reading", self.target_path.join(path), errno.into())
+        };
+        // The level for a directory the walk enters, or `None` for one the
+        // caller may not list, or that holds something the caller may not
+        // remove.
+        let mut level = |dir: OwnedFd, path: PathBuf| -> Result<Option<Beneath>, ProvisionError> {
+            let names = match read_names(dir.as_fd(), &self.target_path.join(&path)) {
+                Ok(names) => names,
+                Err(ProvisionError::Io { source, .. })
+                    if source.kind() == io::ErrorKind::PermissionDenied =>
+                {
+                    return Ok(None);
+                }
+                Err(err) => return Err(err),
+            };
+            let stat = fs::fstat(&dir).map_err(|errno| io(&path, errno))?;
+            if !names.is_empty() {
+                if is_callers(&stat) {
+                    if stat.st_mode & OWNER != OWNER {
+                        judged.denying.push(path.clone());
+                    }
+                } else if denies(dir.as_fd()).map_err(|errno| io(&path, errno))? {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(Beneath {
                 dir: Some(dir),
                 id: (stat.st_dev, stat.st_ino),
                 path,
-                names,
-            })
+                names: names.into_iter(),
+            }))
         };
-        let top = containment::open_child_dir(dir, leaf, OFlags::RDONLY).map_err(io)?;
-        let mut stack = vec![level(top, path.to_path_buf())?];
+        let top = match containment::open_child_dir(dir, leaf, OFlags::RDONLY) {
+            Ok(top) => top,
+            Err(Errno::ACCESS) => return Ok(Some(ApplyRefusalReason::Denied)),
+            Err(errno) => return Err(io(path, errno)),
+        };
+        let Some(top) = level(top, path.to_path_buf())? else {
+            return Ok(Some(ApplyRefusalReason::Denied));
+        };
+        let mut stack = vec![top];
         while let Some(at) = stack.len().checked_sub(1) {
             let Some(name) = stack[at].names.next() else {
                 let left = stack
@@ -854,10 +925,9 @@ impl Plan<'_> {
                     .expect("the stack holds the directory the walk is in");
                 if let Some(above) = stack.last_mut() {
                     let below = left.dir.expect("the walk holds the directory it is in");
-                    above.dir = Some(
-                        climb(below.as_fd(), above.id, OFlags::RDONLY)
-                            .map_err(ProvisionError::at("reading", named))?,
-                    );
+                    above.dir = Some(climb(below.as_fd(), above.id, OFlags::RDONLY).map_err(
+                        ProvisionError::at("reading", self.target_path.join(&above.path)),
+                    )?);
                 }
                 continue;
             };
@@ -870,7 +940,12 @@ impl Plan<'_> {
             if let Some(protected) = self.protected.iter().find(|p| p.holds(&entry)) {
                 return Ok(Some(ApplyRefusalReason::Protected(protected.clone())));
             }
-            let stat = fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
+            let io = |errno: Errno| io(&entry, errno);
+            let stat = match fs::statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(Errno::ACCESS) => return Ok(Some(ApplyRefusalReason::Denied)),
+                Err(errno) => return Err(io(errno)),
+            };
             if self.is_elsewhere(dir.as_fd(), &name, &stat).map_err(io)? {
                 return Ok(Some(ApplyRefusalReason::OtherFilesystem));
             }
@@ -878,15 +953,21 @@ impl Plan<'_> {
                 return Ok(Some(ApplyRefusalReason::Changed));
             }
             if file_type(&stat) != FileType::Directory && stat.st_nlink > 1 {
-                linked.push((stat.st_dev, stat.st_ino));
+                judged.linked_beneath.push((stat.st_dev, stat.st_ino));
             }
             if file_type(&stat) == FileType::Directory {
-                let child = containment::open_child_dir(dir, &name, OFlags::RDONLY).map_err(io)?;
+                let child = match containment::open_child_dir(dir, &name, OFlags::RDONLY) {
+                    Ok(child) => child,
+                    Err(Errno::ACCESS) => return Ok(Some(ApplyRefusalReason::Denied)),
+                    Err(errno) => return Err(io(errno)),
+                };
                 if self.git_directories && git::is_git_directory(child.as_fd()).map_err(io)? {
                     return Ok(Some(ApplyRefusalReason::Protected(Protected::Path(entry))));
                 }
                 at.dir = None;
-                let next = level(child, entry)?;
+                let Some(next) = level(child, entry)? else {
+                    return Ok(Some(ApplyRefusalReason::Denied));
+                };
                 stack.push(next);
             }
         }
@@ -1039,9 +1120,8 @@ impl Plan<'_> {
     /// directory another user owns is left as it is: the caller reaches it by
     /// the permissions it has as anyone does, and cannot give it a mode.
     fn open_to_owner(&self, directories: &mut Directories) -> Result<(), (PathBuf, io::Error)> {
-        let caller = rustix::process::geteuid().as_raw();
         for (index, change) in self.chosen.iter().enumerate() {
-            if change.kind() != ChangeKind::Modified || change.now() != Some(EntryKind::Directory) {
+            if !modifies_dir(change) {
                 continue;
             }
             let (parent, leaf) =
@@ -1053,7 +1133,7 @@ impl Plan<'_> {
                 .recheck(dir.as_fd(), &leaf, change, None)
                 .map_err(|err| failed(change, err))?;
             let mode = stat.st_mode & 0o7777;
-            if stat.st_uid != caller || mode & OWNER == OWNER {
+            if !is_callers(&stat) || mode & OWNER == OWNER {
                 continue;
             }
             // Held rather than opened: a mode that denies its owner read
@@ -1111,11 +1191,19 @@ impl Plan<'_> {
             let stat = self
                 .recheck(dir.as_fd(), &leaf, change, Some((index, touched)))
                 .map_err(|err| failed(change, err))?;
-            touched
-                .record(dir.as_fd(), &leaf, &stat, || {
-                    delete_tree(dir.as_fd(), &leaf)
-                })
-                .map_err(|err| failed(change, err))?;
+            let opened = self.open_denying(index, change)?;
+            let removed = touched.record(dir.as_fd(), &leaf, &stat, || {
+                delete_tree(dir.as_fd(), &leaf)
+            });
+            if let Err(err) = removed {
+                // What the removal left is no more open than it was.
+                for (path, mode) in opened {
+                    if let Ok(dir) = open_dir(self.target.as_fd(), path, OFlags::PATH) {
+                        let _ = containment::chmod_held(dir.as_fd(), mode);
+                    }
+                }
+                return Err(failed(change, err));
+            }
             if let Some(inodes) = self.linked_beneath.get(&index) {
                 touched.removed_with_directory(inodes);
             }
@@ -1124,6 +1212,33 @@ impl Plan<'_> {
             }
         }
         Ok(())
+    }
+
+    /// Opens to its owner, the caller, each directory `change`, at `index` among
+    /// the chosen, removes whose mode denies its owner, so the removal can empty
+    /// it, and returns each with the mode it had.
+    ///
+    /// The run removed them as its namespace's root, whom a mode does not bind,
+    /// and a removal that met one as its owner would stop there, with whatever
+    /// it had reached by then gone. `provision::remove_tree` re-enters a mapped
+    /// namespace for the same; here the caller owns every one the plan recorded.
+    fn open_denying(
+        &self,
+        index: usize,
+        change: &Change,
+    ) -> Result<Vec<(&Path, Mode)>, (PathBuf, io::Error)> {
+        let mut opened = Vec::new();
+        for path in self.denying.get(&index).into_iter().flatten() {
+            let open = || -> Result<Mode, io::Error> {
+                let dir = open_dir(self.target.as_fd(), path, OFlags::PATH)?;
+                let dir = self.on_target(dir, change)?;
+                let mode = Mode::from_raw_mode(fs::fstat(&dir)?.st_mode & 0o7777);
+                containment::chmod_held(dir.as_fd(), mode | Mode::from_raw_mode(OWNER))?;
+                Ok(mode)
+            };
+            opened.push((path.as_path(), open().map_err(|err| failed(change, err))?));
+        }
+        Ok(opened)
     }
 
     /// Gives each staged entry its name and each directory its place.
@@ -1372,6 +1487,28 @@ fn failed(change: &Change, err: io::Error) -> (PathBuf, io::Error) {
 pub(super) fn creates_dir(change: &Change) -> bool {
     change.now() == Some(EntryKind::Directory)
         && matches!(change.kind(), ChangeKind::Added | ChangeKind::Replaced)
+}
+
+/// Whether `change` modifies a directory the target holds.
+fn modifies_dir(change: &Change) -> bool {
+    change.now() == Some(EntryKind::Directory) && change.kind() == ChangeKind::Modified
+}
+
+/// Whether the entry `stat` describes is the caller's own, who may then give it
+/// a mode.
+fn is_callers(stat: &Stat) -> bool {
+    stat.st_uid == rustix::process::geteuid().as_raw()
+}
+
+/// Whether the directory `dir` denies the caller taking away a name in it,
+/// which takes write and search.
+fn denies(dir: BorrowedFd<'_>) -> Result<bool, Errno> {
+    let access = fs::Access::WRITE_OK | fs::Access::EXEC_OK;
+    match fs::accessat(dir, c".", access, AtFlags::EACCESS) {
+        Ok(()) => Ok(false),
+        Err(Errno::ACCESS | Errno::PERM | Errno::ROFS) => Ok(true),
+        Err(errno) => Err(errno),
+    }
 }
 
 /// The mode an apply gives an entry the upper holds at `mode`: its permission

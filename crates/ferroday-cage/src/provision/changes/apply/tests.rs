@@ -914,6 +914,104 @@ fn a_failure_while_naming_reports_what_was_applied() {
     assert_eq!(names(&lower), ["a-first", "locked"]);
 }
 
+/// A removed or replaced directory is removed whole where it, or one beneath
+/// it, denies its owner write, as a module cache's do: the run removed it as
+/// its namespace's root, whom no mode bound.
+#[test]
+fn a_removed_directory_that_denies_its_owner_goes_whole() {
+    let (_scratch, overlay, lower, upper) = layers("apply-removed-read-only");
+    let set_mode = |path: PathBuf, mode: u32| {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    for top in ["pkg", "swapped"] {
+        for file in ["a", "b", "ro/c", "ro/deeper/d", "z"] {
+            write(lower.join(top).join(file), "lower\n");
+        }
+        for (dir, mode) in [("ro/deeper", 0o500), ("ro", 0o555)] {
+            set_mode(lower.join(top).join(dir), mode);
+        }
+    }
+    set_mode(lower.join("pkg"), 0o555);
+    if !overlay::whiteout(&upper.join("pkg")) {
+        return;
+    }
+    write(upper.join("swapped"), "run\n");
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let outcome = changes.apply(&lower).since(later()).run();
+    for path in [
+        "pkg",
+        "pkg/ro",
+        "pkg/ro/deeper",
+        "swapped/ro",
+        "swapped/ro/deeper",
+    ] {
+        if lower.join(path).is_dir() {
+            set_mode(lower.join(path), 0o755);
+        }
+    }
+    assert_eq!(
+        outcome.unwrap().applied(),
+        ["pkg", "swapped"].map(Path::new)
+    );
+    assert_eq!(names(&lower), ["swapped"]);
+    assert_eq!(std::fs::read(lower.join("swapped")).unwrap(), b"run\n");
+}
+
+/// A directory whose own name the caller cannot take away, or that holds one
+/// the caller cannot look into, is refused before anything in it is removed, and
+/// one whose directory a chosen change opens is not.
+#[test]
+fn a_directory_that_could_not_be_removed_whole_is_refused() {
+    if rustix::process::geteuid().is_root() {
+        ferroday_cage_testkit::require::premise_unmet("root writes into a directory of mode 555");
+        return;
+    }
+    let (_scratch, overlay, lower, upper) = layers("apply-removed-denied");
+    let set_mode = |path: PathBuf, mode: u32| {
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    };
+    for dir in ["kept", "widened"] {
+        write(lower.join(dir).join("sub/file"), "lower\n");
+        std::fs::create_dir(upper.join(dir)).unwrap();
+        if !overlay::whiteout(&upper.join(dir).join("sub")) {
+            return;
+        }
+        set_mode(lower.join(dir), 0o555);
+        set_mode(upper.join(dir), 0o555);
+    }
+    set_mode(upper.join("widened"), 0o755);
+    for (top, mode) in [("shut", 0), ("unsearched", 0o600)] {
+        write(lower.join(top).join("inner/file"), "lower\n");
+        set_mode(lower.join(top).join("inner"), mode);
+        assert!(overlay::whiteout(&upper.join(top)));
+    }
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let refusals = changes.apply(&lower).since(later()).check();
+    let outcome = changes
+        .apply(&lower)
+        .since(later())
+        .filter(|change| change.path().starts_with("widened"))
+        .run();
+    set_mode(lower.join("kept"), 0o755);
+    set_mode(upper.join("kept"), 0o755);
+    for top in ["shut", "unsearched"] {
+        set_mode(lower.join(top).join("inner"), 0o755);
+    }
+    let refusals = refusals.unwrap();
+    let refused: Vec<_> = refusals
+        .iter()
+        .map(|refusal| (refusal.path(), refusal.reason()))
+        .collect();
+    let denied = |path| (Path::new(path), &ApplyRefusalReason::Denied);
+    assert_eq!(
+        refused,
+        [denied("kept/sub"), denied("shut"), denied("unsearched")]
+    );
+    assert_eq!(names(&lower.join("kept/sub")), ["file"]);
+    outcome.unwrap();
+    assert!(names(&lower.join("widened")).is_empty());
+}
+
 /// What a run replaced by an entry an apply does not write stays in the
 /// target, and the report lists it as skipped.
 #[test]

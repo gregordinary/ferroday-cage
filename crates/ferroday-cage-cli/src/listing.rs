@@ -239,6 +239,7 @@ impl Refused {
                 refused.link_target = Some(path_bytes(target));
                 "link-leads-out"
             }
+            ApplyRefusalReason::Denied => "denied",
             _ => "other",
         };
         refused

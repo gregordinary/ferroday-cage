@@ -1108,6 +1108,9 @@ the rest through. A change is refused for one of these reasons:
 - It reaches another filesystem than the target's top, or crosses a mount, a
   bind mount of the same filesystem included. That holds for the entry itself
   and for everything beneath a directory the change removes.
+- It removes or replaces a directory the caller may not check and remove whole.
+  The directory above it denies the caller write, or one beneath it denies the
+  caller reading it or, being another user's, writing it.
 - It writes a symbolic link that leads out of the target. A link is the run's,
   and the next tool to write through it writes where it leads, such as
   `/home/user/.bashrc` or `../../.ssh/authorized_keys`. That is a link whose
@@ -1155,7 +1158,8 @@ Removing one name of a file moves the change time of its other names. A file
 whose other name the apply itself took away is held to being the file the check
 found, not to its time. A directory the changes modify can deny its owner, such
 as one of mode `555` the run widened to write in. The apply opens it to its
-owner alone until it gives the directory the mode the run left.
+owner alone until it gives the directory the mode the run left. It opens one
+beneath a directory the changes remove too, so the removal empties it.
 
 A file keeps its holes, and names that share an inode stay one file. The
 permission bits are carried without the set-id bits, and so are `user.`

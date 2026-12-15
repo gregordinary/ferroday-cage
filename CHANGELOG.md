@@ -728,7 +728,9 @@ consumer upgrading can skip it.
   its directory, or reaches it through a symbolic link, or where it writes a
   symbolic link leading out of the target, absolute or climbing above its top
   (`ApplyRefusalReason::LinkLeadsOut`), which `links_leading_out` allows. It
-  stages every file
+  removes a directory whole, one that holds directories denying their owner
+  write included, and refuses one the caller could remove only in part
+  (`ApplyRefusalReason::Denied`). It stages every file
   and link before giving any its name, carries content with its holes, links,
   permission bits without the set-id bits, and `user.` attributes and access
   control lists, and reports what it wrote and the named pipes, sockets and
