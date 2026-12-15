@@ -124,6 +124,10 @@ const DEFAULT_MIRROR: &str = "http://distfiles.gentoo.org";
 /// correctly signed document long after it stopped being current.
 const DEFAULT_MAX_POINTER_AGE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// What refuses a call that reads the binhost where the caller named none.
+const NO_BINHOST: &str = "no binhost sub-architecture was named; call GentooBuilder::binhost with \
+                          one of the trees the architecture publishes, such as \"x86-64\"";
+
 /// The suffix of the cache a run downloads into when the caller named no
 /// directory of their own.
 const STAGE3_CACHE: &str = ".fcage-stage3";

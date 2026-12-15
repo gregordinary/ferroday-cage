@@ -1336,6 +1336,10 @@ consumer upgrading can skip it.
   database recorded the base and itself, so the first one's files stayed in the
   upper with nothing recording them. Stage each increment into an upper of its
   own, with every package it is to hold.
+- `GentooBuilder::build` refuses an `install` list with no `binhost`, and a
+  `prefer_use` with no `install` list, with `GentooError::Config`. A bootstrap
+  refused the first only once the stage3 was downloaded and extracted, and ignored
+  the second.
 
 ### Fixed
 

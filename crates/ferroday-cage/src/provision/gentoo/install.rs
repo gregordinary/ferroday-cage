@@ -18,7 +18,7 @@ use super::error::GentooError;
 use super::event::GentooEvent;
 use super::installed::{self, Installed, InstalledPackage};
 use super::plan::{Plan, PlannedPackage};
-use super::{Gentoo, GentooObserver, gpkg, index, resolve, stop_if_cancelled, vdb};
+use super::{Gentoo, GentooObserver, NO_BINHOST, gpkg, index, resolve, stop_if_cancelled, vdb};
 
 /// The ceiling on a binary-package index, which declares no size of its own.
 ///
@@ -101,10 +101,7 @@ impl Gentoo {
             return Ok(replay);
         }
         let Some(binhost) = self.binhost.clone() else {
-            return Err(GentooError::config(
-                "no binhost sub-architecture was named; call GentooBuilder::binhost with one of \
-                 the trees the architecture publishes, such as \"x86-64\"",
-            ));
+            return Err(GentooError::config(NO_BINHOST));
         };
         if self.install.is_empty() {
             return Err(GentooError::config(
@@ -143,10 +140,7 @@ impl Gentoo {
         observer: &mut dyn GentooObserver,
     ) -> Result<index::Index, GentooError> {
         let Some(binhost) = self.binhost.clone() else {
-            return Err(GentooError::config(
-                "no binhost sub-architecture was named; call GentooBuilder::binhost with one of \
-                 the trees the architecture publishes, such as \"x86-64\"",
-            ));
+            return Err(GentooError::config(NO_BINHOST));
         };
         let directory = index::directory(&self.architecture, &binhost);
         // The compressed form first and the plain one behind it, each walked

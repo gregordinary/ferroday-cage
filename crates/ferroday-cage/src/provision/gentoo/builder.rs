@@ -13,7 +13,7 @@ use super::error::GentooError;
 use super::keyring::{EMBEDDED_KEYRING, RELEASE_CERTIFICATES};
 use super::plan::Plan;
 use super::stage3::Stage3;
-use super::{DEFAULT_MAX_POINTER_AGE, DEFAULT_MIRROR, Gentoo, atom, resolve};
+use super::{DEFAULT_MAX_POINTER_AGE, DEFAULT_MIRROR, Gentoo, NO_BINHOST, atom, resolve};
 
 impl Gentoo {
     /// Returns a builder for a bootstrap of `architecture` — the tree the
@@ -417,6 +417,20 @@ impl GentooBuilder {
             .map(|text| resolve::Preference::parse(text))
             .collect::<Result<Vec<_>, String>>()
             .map_err(GentooError::config)?;
+        // Both are refused where the resolution would otherwise be the first to
+        // ask: a bootstrap resolves once the stage3, half a gigabyte or more, is
+        // down.
+        if self.plan.is_none() {
+            if !install.is_empty() && self.binhost.is_none() {
+                return Err(GentooError::config(NO_BINHOST));
+            }
+            if install.is_empty() && !prefer_use.is_empty() {
+                return Err(GentooError::config(
+                    "prefer_use() orders the builds of what install() names, and nothing is \
+                     named; call GentooBuilder::install with an atom such as \"dev-vcs/git\"",
+                ));
+            }
+        }
         if let Some(plan) = &self.plan {
             validate_plan(
                 plan,
@@ -708,6 +722,32 @@ mod tests {
             .plan(plan)
             .build()
             .expect("a plan that agrees with the builder on both builds");
+    }
+
+    #[test]
+    fn an_install_list_nothing_could_resolve_is_refused_before_anything_is_fetched() {
+        // A bootstrap resolves once the stage3 is down, so each of these was
+        // half a gigabyte of download before it was an error, and a preference
+        // with nothing to prefer among was no error at all.
+        let err = Gentoo::builder(ARCH)
+            .install(["dev-vcs/git"])
+            .build()
+            .expect_err("an install list with no binhost is refused");
+        assert!(matches!(err, GentooError::Config { .. }), "{err:?}");
+        assert!(err.to_string().contains("GentooBuilder::binhost"), "{err}");
+
+        let err = Gentoo::builder(ARCH)
+            .binhost("x86-64")
+            .prefer_use(["keyring"])
+            .build()
+            .expect_err("a preference with no install list is refused");
+        assert!(matches!(err, GentooError::Config { .. }), "{err:?}");
+        assert!(err.to_string().contains("prefer_use()"), "{err}");
+
+        Gentoo::builder(ARCH)
+            .binhost("x86-64")
+            .build()
+            .expect("a binhost alone is what the read calls want");
     }
 
     #[test]
