@@ -599,6 +599,12 @@ consumer upgrading can skip it.
   is bounded at 32 MiB, each different list held once, and an archive past that
   is refused. The records were held as they came, up to a mebibyte for each
   directory, so an archive of a few kilobytes could take hundreds of megabytes.
+- A Debian run whose cache records the newest release a mirror served for a suite
+  refuses one that states another `Codename`, with `DebianError::Release`. A suite
+  such as `stable` names one series and then the next, and the archive's key signs
+  each, so nothing held a later run to the series an earlier one met. Removing the
+  record the refusal names accepts the change, as apt asks for a change of
+  `Codename` to be accepted.
 
 ### Added
 

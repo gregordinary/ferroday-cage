@@ -337,7 +337,10 @@ impl Release {
     /// plaintext transport) could answer a request for one suite with a
     /// genuine, validly-signed release for another: a silent cross-suite or
     /// downgrade substitution. apt compares the same fields and only warns on
-    /// a mismatch; this refuses one.
+    /// a mismatch; this refuses one. A request for a name that moves from one
+    /// series to the next, `stable`, is bound to the name alone: a release of an
+    /// earlier series signed while it was `stable` states the same `Suite:`.
+    /// [`Newest`] is what holds a later run to the series an earlier one met.
     ///
     /// A Codename names one suite on Debian, where `trixie-security` and
     /// `trixie-updates` carry Codenames of their own, and a whole series on
@@ -522,9 +525,16 @@ const MAX_FUTURE_SECONDS: i64 = 10;
 /// told apart by its URL, so two mirrors an update apart are each held to
 /// their own date.
 ///
+/// The record keeps the release's `Codename` too, and a release stating another
+/// is refused, whatever its date. A suite such as `stable` is a name for one
+/// series after another, and the signature says nothing of which: every release
+/// the key signed as `stable` verifies. apt refuses the same change until it is
+/// accepted, and removing the record accepts it here.
+///
 /// The record is a hidden file in the cache directory, [`NEWEST_PREFIX`] and
-/// the SHA-256 of the mirror and the suite, holding both and the date, as
-/// [`format_rfc5322`] writes it, in the field-and-stanza form. It is read as a
+/// the SHA-256 of the mirror and the suite, holding both, the date, as
+/// [`format_rfc5322`] writes it, and the codename where the release states one,
+/// in the field-and-stanza form. It is read as a
 /// cache entry is, only where no other user could write it. Where one could,
 /// and where the calling user cannot read it, the release is refused rather
 /// than held to nothing: a package another user could write is downloaded
@@ -548,13 +558,21 @@ pub(crate) struct Newest {
     suite: String,
 }
 
+/// What a [`Newest`] record says of the release it was written for.
+struct Recorded {
+    /// The release's date, as a Unix timestamp.
+    date: i64,
+    /// Its `Codename`, where it states one.
+    codename: Option<String>,
+}
+
 /// What a record's name begins with, before the digest of what it records.
 const NEWEST_PREFIX: &str = ".fcage-release.";
 
 /// The name of the lock beside the records.
 const NEWEST_LOCK: &str = ".fcage-release.lock";
 
-/// The most of a record read, past which it is refused: three short fields.
+/// The most of a record read, past which it is refused: four short fields.
 const NEWEST_MAX_BYTES: u64 = 4096;
 
 impl Newest {
@@ -570,11 +588,12 @@ impl Newest {
         }
     }
 
-    /// Holds `release`, which `subject` names, to the date recorded, and
-    /// records its own where it is later.
+    /// Holds `release`, which `subject` names, to the date and the codename
+    /// recorded, and records its own where it is later.
     ///
     /// A release dated before the record is refused, and so is one stating no
-    /// date the record can be held against. One dated as the record is, the
+    /// date the record can be held against, or a codename other than the one
+    /// recorded. One dated as the record is, the
     /// mirror serving the same release again, is accepted. Where nothing is
     /// recorded, the release's date becomes the record, and a release stating
     /// none leaves nothing to record.
@@ -601,7 +620,24 @@ impl Newest {
         }
         let _held = lock_exclusive(&lock).map_err(DebianError::at("locking", &lock))?;
         let recorded = self.read()?;
-        match (recorded, dated) {
+        let codename = release.codename.as_deref();
+        if let Some(Recorded {
+            codename: Some(recorded),
+            ..
+        }) = &recorded
+            && codename != Some(recorded.as_str())
+        {
+            let stated = codename.map_or_else(
+                || "no Codename".to_string(),
+                |codename| format!("the Codename {codename:?}"),
+            );
+            return Err(refuse(format!(
+                "it states {stated}, where this cache records the mirror serving {recorded:?} as \
+                 the suite; remove {} to accept the change",
+                self.path.display(),
+            )));
+        }
+        match (recorded.map(|recorded| recorded.date), dated) {
             (Some(recorded), Some(dated)) if dated < recorded => Err(refuse(format!(
                 "it is dated {:?}, before the {:?} this cache records as the newest release \
                  the mirror served for the suite",
@@ -615,12 +651,15 @@ impl Newest {
             ))),
             (Some(recorded), Some(dated)) if dated == recorded => Ok(()),
             (_, Some(dated)) => {
-                let record = format!(
+                let mut record = format!(
                     "Mirror: {}\nSuite: {}\nDate: {}\n",
                     self.mirror,
                     self.suite,
                     format_rfc5322(dated),
                 );
+                if let Some(codename) = codename {
+                    record.push_str(&format!("Codename: {codename}\n"));
+                }
                 write_atomically(&self.path, record.as_bytes())
                     .map_err(DebianError::at("recording the release date in", &self.path))
             }
@@ -628,8 +667,8 @@ impl Newest {
         }
     }
 
-    /// The date the record holds, or `None` where there is none.
-    fn read(&self) -> Result<Option<i64>, DebianError> {
+    /// What the record holds, or `None` where there is none.
+    fn read(&self) -> Result<Option<Recorded>, DebianError> {
         let unreadable = |err: io::Error| {
             DebianError::at("reading the release date recorded in", &self.path)(err)
         };
@@ -670,7 +709,10 @@ impl Newest {
         let ours = field("Mirror").as_deref() == Some(self.mirror.as_str())
             && field("Suite").as_deref() == Some(self.suite.as_str());
         match field("Date").as_deref().and_then(parse_rfc5322) {
-            Some(date) if ours => Ok(Some(date)),
+            Some(date) if ours => Ok(Some(Recorded {
+                date,
+                codename: field("Codename"),
+            })),
             _ => Err(unreadable(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
@@ -928,6 +970,46 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_suite_that_changes_its_series_is_refused_until_the_record_is_removed() {
+        // `stable` is one series and then the next, and the key signs both. A
+        // change is refused whichever way it goes, as apt refuses one.
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("debian-newest-codename");
+        let cache = scratch.join("cache");
+        let newest = Newest::of(&cache, "http://deb.example/debian", "stable");
+        let stable = |codename: &str, day: u32| {
+            Release::parse(&format!(
+                "Suite: stable\n{codename}Date: Sat, {day} May 2025 10:00:00 UTC\n"
+            ))
+            .unwrap()
+        };
+        newest
+            .hold(&stable("Codename: trixie\n", 10), "first")
+            .unwrap();
+        newest
+            .hold(&stable("Codename: trixie\n", 17), "point release")
+            .unwrap();
+        for other in ["Codename: forky\n", ""] {
+            let Err(DebianError::Release { reason, .. }) = newest.hold(&stable(other, 24), "moved")
+            else {
+                panic!("{other:?} is another series");
+            };
+            assert!(
+                reason.contains("\"trixie\"") && reason.contains(NEWEST_PREFIX),
+                "{reason}"
+            );
+        }
+        let record = std::fs::read_dir(&cache)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .find(|path| *path == newest.path)
+            .expect("the record the refusal names");
+        std::fs::remove_file(record).unwrap();
+        newest
+            .hold(&stable("Codename: forky\n", 24), "accepted")
+            .unwrap();
+    }
 
     /// A release of trixie dated `date`, or stating no date.
     fn dated(date: Option<&str>) -> Release {

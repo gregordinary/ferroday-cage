@@ -163,7 +163,9 @@ release and the packages it names. `Valid-Until` bounds that only where a
 release states one, and Debian's stable suite states none. The record covers
 the releases freshness applies to: a signed repository's, from a mirror that is
 not a snapshot, unless [`allow_stale_release`] is set. A mirror is told apart by
-its URL, so two mirrors an update apart are each held to their own date.
+its URL, so two mirrors an update apart are each held to their own date. The
+record keeps the release's `Codename` beside the date, and a release stating
+another is refused, as [Trust](#trust) describes.
 Without a cache directory the record goes with the run's own cache. Each record
 is a hidden file beside the packages, `.fcage-release.` and a digest of the
 mirror and the suite, and removing it forgets that mirror's date.
@@ -1691,6 +1693,18 @@ archive key signs every suite. So the release is also bound to the request. Its
 `Suite` must equal the requested suite, or its `Codename` must. That stops a
 mirror from answering a request for one suite with a genuine, validly-signed
 release for another. The same comparison in apt only warns on a mismatch.
+
+A suite such as `stable` names one series and then the next. A release of an
+earlier series, signed while it was `stable`, still answers for it. Naming the
+series itself, `trixie`, is what binds the release to one. With a [package
+cache](#the-package-cache), a later run holds `stable` to the series an earlier
+one met. The cache records the release's `Codename`, and a release stating
+another is refused until the record the refusal names is removed.
+
+Debian's security archive published its suites through buster as a path,
+`buster/updates`, in a release that names the series alone. Such a request is
+bound by the series, where the release lists the path's last segment above its
+components, as `updates/main`.
 
 A `Codename` names one suite on Debian, where `trixie-security` carries a
 Codename of its own. On Ubuntu it names a whole series: `noble-updates`,
