@@ -91,11 +91,22 @@ pub const APPARMOR: Requirement = Requirement::named("FERRODAY_CAGE_REQUIRE_APPA
 
 /// AppArmor's restriction of unprivileged user namespaces in force for the
 /// test binary, `kernel.apparmor_restrict_unprivileged_userns` at `1` with no
-/// profile exempting it, and a loaded profile that grants user namespaces,
-/// named by `FERRODAY_CAGE_USERNS_PROFILE`, with `aa-exec` to run a test under
-/// it. CI loads the library's `tests/fixtures/apparmor/grants-userns` for it.
+/// profile exempting it ([`userns_restriction`]), and `aa-exec` to run a test
+/// under a loaded profile. The library's suite needs one that grants user
+/// namespaces, named by `FERRODAY_CAGE_USERNS_PROFILE`, for which CI loads its
+/// `tests/fixtures/apparmor/grants-userns`.
 pub const USERNS_RESTRICTION: Requirement =
     Requirement::named("FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION");
+
+/// An `fcage` installed as the guide's chapter on its AppArmor profile installs
+/// it, for `fcage`'s suite to test in place of the one built with it: named by
+/// `FERRODAY_CAGE_FCAGE`, at a path the profile attaches to, statically linked,
+/// with the profile loaded, and with
+/// `kernel.apparmor_restrict_unprivileged_unconfined` at `1`. The suite's tests
+/// of the profile run only against one, and the host tools they drive are this
+/// facility's too.
+pub const INSTALLED_FCAGE: Requirement =
+    Requirement::named("FERRODAY_CAGE_REQUIRE_INSTALLED_FCAGE");
 
 /// The network suites, which run only when their own variable opts in; see
 /// [`network_suite`].
@@ -270,6 +281,26 @@ pub fn userns() -> bool {
     USERNS.unblocked(
         ferroday_cage::host::userns_blocker(),
         "unprivileged user namespaces are unavailable",
+    )
+}
+
+/// Whether AppArmor's restriction of unprivileged user namespaces applies to
+/// the test binary, as the host probe answers it. It reports no skip: a test
+/// that runs either way asks it, and one that needs the restriction asks
+/// [`userns_restriction`].
+pub fn userns_restricted() -> bool {
+    ferroday_cage::host::userns_blocker()
+        == Some(ferroday_cage::host::UsernsBlocker::ApparmorRestrictsUnprivilegedUserns)
+}
+
+/// Whether a test of AppArmor's restriction of unprivileged user namespaces
+/// runs: the restriction applies to the test binary, or else the skip says it
+/// does not.
+#[track_caller]
+pub fn userns_restriction() -> bool {
+    USERNS_RESTRICTION.holds(
+        userns_restricted(),
+        "AppArmor's restriction of unprivileged user namespaces does not apply to this test binary",
     )
 }
 

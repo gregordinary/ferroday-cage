@@ -71,7 +71,8 @@ CI asserts the security-property suites actually ran:
 | `FERRODAY_CAGE_REQUIRE_CGROUP` | The cgroup suite runs outside a delegated cgroup v2 directory of its own that can hold its sandboxes' cgroups, or the kernel lacks a limit file the suite sets, as `memory.swap.max` is absent with swap accounting off |
 | `FERRODAY_CAGE_REQUIRE_FILESYSTEM` | The scratch directory's filesystem holds no named pipe, POSIX access control list, `user.` attribute or hole in a sparse file, or no second filesystem is mounted at `/dev/shm` |
 | `FERRODAY_CAGE_REQUIRE_APPARMOR` | `FERRODAY_CAGE_APPARMOR_PROFILE` names no loaded AppArmor profile for `tests/apparmor.rs` to run a launch under, as below |
-| `FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION` | AppArmor's restriction of unprivileged user namespaces does not apply to `tests/apparmor.rs`, or `FERRODAY_CAGE_USERNS_PROFILE` names no loaded profile that grants user namespaces, as below |
+| `FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION` | AppArmor's restriction of unprivileged user namespaces does not apply to the test binary of a test that needs it in force, or `FERRODAY_CAGE_USERNS_PROFILE` names no loaded profile that grants user namespaces for `tests/apparmor.rs`, as below |
+| `FERRODAY_CAGE_REQUIRE_INSTALLED_FCAGE` | `FERRODAY_CAGE_FCAGE` names no `fcage` that runs under the AppArmor profile it ships, for `fcage`'s suite to test the profile against, as below |
 | `FERRODAY_CAGE_REQUIRE_NETWORK_TEST` | A network suite was not opted into |
 
 A variable governs every test that needs its facility, including the host tools
@@ -157,6 +158,38 @@ FERRODAY_CAGE_APPARMOR_PROFILE=ferroday-cage-refuses-mounts \
     cargo test --workspace --all-features --test apparmor -- \
     user_namespace_restriction a_mount_the_confining_profile
 ```
+
+`fcage`'s suite runs the binary built with it. `FERRODAY_CAGE_FCAGE` names
+another for it to run in its place, which is how the suite tests `fcage` under
+[the AppArmor profile it
+ships](https://gregordinary.github.io/ferroday-cage/apparmor-profile.html). A
+profile attaches to a program by its path, so the built binary runs under none.
+Install one built from the same tree, as that chapter's steps do. Run the suite
+against it with the restriction lifted, then the profile's own tests with the
+restriction in force:
+
+```sh
+cargo build --release --locked -p ferroday-cage-cli --target x86_64-unknown-linux-musl
+sudo install -o root -g root -m 0755 \
+    target/x86_64-unknown-linux-musl/release/fcage /usr/local/bin/fcage
+/usr/local/bin/fcage --apparmor-profile | sudo tee /etc/apparmor.d/fcage > /dev/null
+sudo apparmor_parser --replace /etc/apparmor.d/fcage
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_unconfined=1
+
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+FERRODAY_CAGE_FCAGE=/usr/local/bin/fcage \
+    cargo test -p ferroday-cage-cli --all-features --test fcage
+sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=1
+FERRODAY_CAGE_FCAGE=/usr/local/bin/fcage \
+    cargo test -p ferroday-cage-cli --all-features --test fcage -- apparmor::
+```
+
+The first run holds every launch the suite makes to the profile. It also tests
+what the profile refuses a command, what it keeps one, and that the installed
+binary names no interpreter. The second tests what shows only where the
+restriction stops the test binary. The profile exempts `fcage` from it, and
+`aa-exec` into the profile exempts no other program. Against the built binary,
+or an installed one no profile attaches to, the profile's tests skip.
 
 ### The network suites
 

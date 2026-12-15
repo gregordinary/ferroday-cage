@@ -1,6 +1,26 @@
-//! Integration tests for `fcage --apparmor-profile`.
+//! Integration tests for the AppArmor profile `fcage` ships: that
+//! `--apparmor-profile` prints it, and what it grants, refuses and holds once
+//! installed.
+//!
+//! The second part runs only against an installed `fcage`, which
+//! `FERRODAY_CAGE_FCAGE` names: one the guide's chapter on the profile
+//! installs, at a path the profile attaches to, with the profile loaded. It is
+//! held to what that chapter says of it. Two of its tests run only where
+//! AppArmor's restriction of unprivileged user namespaces applies to the test
+//! binary, which the rest of the suite needs lifted, so they run in a run of
+//! their own.
+//!
+//! A test of what a command may do runs the command on a root of the sandbox's
+//! own that holds the host's `/usr`, and without the mount filter. A sandbox
+//! over the host's root runs under Landlock, and the mount filter refuses a
+//! mount and a namespace by seccomp, so with either the refusal would not be
+//! the profile's to make.
 
-use crate::common::fcage;
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+use crate::common::{self, PATIENCE, fcage, fcage_path, require};
 
 /// The profile is printed as the repository holds it, to the byte, so the
 /// file a host installs from its `fcage` compares equal to the release's.
@@ -15,5 +35,331 @@ fn the_apparmor_profile_is_printed_as_the_repository_holds_it() {
         output.stdout == held,
         "{}",
         String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+/// The profile's name, which is the label `fcage` runs under.
+const PROFILE: &str = "fcage";
+
+/// The label of a command `fcage` runs: the profile and its child together.
+const COMMAND_LABEL: &str = "fcage//&fcage//command";
+
+/// A root of the sandbox's own holding the host's `/usr`, read-only, with the
+/// links a merged `/usr` has at the root, and no mount filter.
+const USERLAND: &[&str] = &[
+    "--empty-rootfs",
+    "--ro-bind",
+    "/usr",
+    "/usr",
+    "--symlink",
+    "usr/bin",
+    "/bin",
+    "--symlink",
+    "usr/lib",
+    "/lib",
+    "--symlink",
+    "usr/lib64",
+    "/lib64",
+    "--symlink",
+    "usr/sbin",
+    "/sbin",
+    "--no-mount-filter",
+];
+
+/// Whether the `fcage` under test runs under the profile it ships, in enforce
+/// mode, as its host report says. Where it does not, the skip says what the
+/// report names instead.
+#[track_caller]
+fn installed() -> bool {
+    let confinement = &host_report()["confinement"];
+    require::INSTALLED_FCAGE.holds(
+        confinement["profile"] == PROFILE && confinement["mode"] == "enforce",
+        format_args!(
+            "{} runs under no AppArmor profile named {PROFILE:?} in enforce mode: {confinement}",
+            fcage_path()
+        ),
+    )
+}
+
+/// What the `fcage` under test reports of the host.
+fn host_report() -> Value {
+    let output = fcage(&["--host-report", "--json"]);
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).expect("the host report is JSON")
+}
+
+/// Whether the host has every one of `tools`, which a test of the installed
+/// `fcage` drives.
+#[track_caller]
+fn tools(tools: &[&str]) -> bool {
+    tools.iter().all(|tool| {
+        require::INSTALLED_FCAGE.holds(
+            std::path::Path::new(tool).exists(),
+            format_args!("no {tool} on this host"),
+        )
+    })
+}
+
+/// Runs `script` as the command of `binary`, on the root [`USERLAND`] builds
+/// with `settings` besides, and returns what the script exited with and
+/// everything the run printed.
+///
+/// The shell that runs the script reports its status on a line of its own, so
+/// a status is the script's and never a launch's that failed.
+fn exit_of(binary: &str, settings: &[&str], script: &str) -> (i32, String) {
+    let output = common::run_bounded(
+        Command::new(binary)
+            .args(USERLAND)
+            .args(settings)
+            .args(["--", "/bin/sh", "-c"])
+            .arg(format!("{script}\necho \"exited $?\""))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    let printed = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let status = printed
+        .lines()
+        .find_map(|line| line.strip_prefix("exited ")?.parse().ok())
+        .unwrap_or_else(|| panic!("{binary} did not run the script: {script}\n{printed}"));
+    (status, printed)
+}
+
+/// Asserts that the profile refuses a command what `script` does: the script
+/// fails under the `fcage` under test, saying `refusal`.
+///
+/// Where the test binary can build a sandbox itself, the script must also
+/// succeed under the built `fcage`, which no profile attaches to. A script the
+/// sandbox refuses for a reason of its own would otherwise pass for one the
+/// profile refuses.
+#[track_caller]
+fn assert_refused(script: &str, refusal: &str) {
+    let (status, printed) = exit_of(fcage_path(), &[], script);
+    assert_ne!(status, 0, "the profile allowed: {script}\n{printed}");
+    assert!(printed.contains(refusal), "{script}\n{printed}");
+    if ferroday_cage::host::userns_blocker().is_none() {
+        let (status, printed) = exit_of(common::BUILT, &[], script);
+        assert_eq!(
+            status, 0,
+            "the script fails without the profile too: {script}\n{printed}"
+        );
+    }
+}
+
+/// An installed `fcage` reports the profile it runs under and a usable user
+/// namespace, and its command runs under the profile and its child together,
+/// as the guide's chapter prints both.
+#[test]
+fn a_command_of_the_installed_fcage_runs_under_both_profiles() {
+    if !installed() {
+        return;
+    }
+    let report = host_report();
+    assert_eq!(report["user-namespaces"]["available"], true, "{report}");
+
+    let output = fcage(&["--host-rootfs", "--", "/bin/cat", "/proc/self/attr/current"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        format!("{COMMAND_LABEL} (enforce)\n"),
+        "{output:?}"
+    );
+}
+
+/// The profile refuses a command `sys_admin`, so the command mounts nothing.
+#[test]
+fn the_profile_refuses_a_command_a_mount() {
+    if !installed() || !tools(&["/usr/bin/mount"]) {
+        return;
+    }
+    assert_refused("/usr/bin/mount -t tmpfs none /tmp", "permission denied");
+}
+
+/// The profile grants a command no user namespace, so the command builds no
+/// sandbox of its own.
+#[test]
+fn the_profile_refuses_a_command_a_user_namespace() {
+    if !installed() || !tools(&["/usr/bin/unshare"]) {
+        return;
+    }
+    assert_refused("/usr/bin/unshare --user /bin/true", "Permission denied");
+}
+
+/// Every other namespace takes `sys_admin`, which the profile refuses a
+/// command.
+#[test]
+fn the_profile_refuses_a_command_a_network_namespace() {
+    if !installed() || !tools(&["/usr/bin/unshare"]) {
+        return;
+    }
+    assert_refused(
+        "/usr/bin/unshare --net /bin/true",
+        "Operation not permitted",
+    );
+}
+
+/// A capability the profile does not name is refused a command as the ones it
+/// denies by name are: `sys_chroot` here, which a change of root directory
+/// takes.
+#[test]
+fn the_profile_refuses_a_command_a_capability_it_does_not_name() {
+    if !installed() || !tools(&["/usr/bin/python3"]) {
+        return;
+    }
+    assert_refused(
+        "/usr/bin/python3 -I -c 'import os; os.chroot(\"/usr\")'",
+        "PermissionError",
+    );
+}
+
+/// Neither of the two profiles a command runs under has a rule to change
+/// profile by, so the command reaches neither the unconfined label nor the
+/// profile `fcage` itself runs under alone.
+#[test]
+fn the_profile_refuses_a_command_another_profile() {
+    if !installed() || !tools(&["/usr/bin/aa-exec"]) {
+        return;
+    }
+    for profile in ["unconfined", PROFILE] {
+        assert_refused(
+            &format!("/usr/bin/aa-exec -p {profile} -- /bin/true"),
+            "insufficient permissions to change to the profile",
+        );
+    }
+}
+
+/// A command keeps `dac_override`: as the sandbox's root it reads a file of its
+/// own whatever the file's mode.
+#[test]
+fn the_profile_keeps_a_command_past_the_mode_of_its_own_file() {
+    if !installed() {
+        return;
+    }
+    let (status, printed) = exit_of(
+        fcage_path(),
+        &[],
+        "echo kept > /tmp/file && chmod 000 /tmp/file && cat /tmp/file",
+    );
+    assert_eq!((status, printed.as_str()), (0, "kept\nexited 0\n"));
+}
+
+/// Under a range map a command keeps what a root userland owns files and
+/// switches identities with: `chown`, and `setuid` and `setgid`. The map
+/// itself is the shadow suite's helpers' to write, which the profile runs as
+/// they run without it.
+#[test]
+fn the_profile_keeps_a_range_mapped_command_its_files_and_identities() {
+    if !installed() || !tools(&["/usr/bin/setpriv"]) || !require::range_map() {
+        return;
+    }
+    let subordinate = &["--identity-map", "subordinate"];
+    let (status, printed) = exit_of(
+        fcage_path(),
+        subordinate,
+        "touch /tmp/file && chown 1:1 /tmp/file && stat -c %u:%g /tmp/file",
+    );
+    assert_eq!((status, printed.as_str()), (0, "1:1\nexited 0\n"));
+    let (status, printed) = exit_of(
+        fcage_path(),
+        subordinate,
+        "/usr/bin/setpriv --reuid 1 --regid 1 --clear-groups /usr/bin/id -u",
+    );
+    assert_eq!((status, printed.as_str()), (0, "1\nexited 0\n"));
+}
+
+/// The installed `fcage` names no ELF interpreter, so the kernel runs no
+/// loader for it, and the loader's variables, `LD_PRELOAD` among them, bring no
+/// code of a user's own under the profile.
+///
+/// The `musl-build` example reads the same header for the report it prints.
+/// An example stands alone, so this reads it again: the program headers of a
+/// 64-bit little-endian ELF file, for one of type `PT_INTERP`.
+#[test]
+fn the_installed_fcage_names_no_interpreter() {
+    if !installed() {
+        return;
+    }
+    const PT_INTERP: u64 = 3;
+    let elf = std::fs::read(fcage_path()).expect("the installed fcage is readable");
+    assert_eq!(elf[..6], [0x7f, b'E', b'L', b'F', 2, 1], "{}", fcage_path());
+    let field = |offset: usize, width: usize| {
+        let mut value = [0u8; 8];
+        value[..width].copy_from_slice(&elf[offset..offset + width]);
+        u64::from_le_bytes(value) as usize
+    };
+    // e_phoff, e_phentsize and e_phnum, then each header's p_type.
+    let (table, entry_size, entries) = (field(0x20, 8), field(0x36, 2), field(0x38, 2));
+    assert!(entries > 0, "{} has no program headers", fcage_path());
+    for entry in 0..entries {
+        assert_ne!(
+            field(table + entry * entry_size, 4) as u64,
+            PT_INTERP,
+            "{} names an interpreter",
+            fcage_path()
+        );
+    }
+}
+
+/// Where AppArmor's restriction of unprivileged user namespaces stops the test
+/// binary, as it stops every program no profile exempts, the installed `fcage`
+/// launches: its profile is what exempts it.
+#[test]
+fn the_installed_fcage_launches_where_the_restriction_stops_other_programs() {
+    if !installed() || !require::userns_restriction() {
+        return;
+    }
+    let output = fcage(&["--host-rootfs", "--", "/bin/echo", "the command ran"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "the command ran\n");
+}
+
+/// `aa-exec` does not bring a user's own program under the profile's grant.
+/// Under `kernel.apparmor_restrict_unprivileged_unconfined`, which the guide's
+/// steps set, it gives the program the profile and the unconfined label
+/// together, and the restriction applies to that as it does to the unconfined
+/// label alone: the program maps no identity in a user namespace it creates.
+#[test]
+fn aa_exec_into_the_profile_leaves_the_restriction_in_force() {
+    let needed = ["/usr/bin/aa-exec", "/usr/bin/unshare"];
+    if !installed() || !tools(&needed) || !require::userns_restriction() {
+        return;
+    }
+    let under_the_profile = |command: &[&str]| {
+        common::run_bounded(
+            Command::new("/usr/bin/aa-exec")
+                .args(["-p", PROFILE, "--"])
+                .args(command)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped()),
+            PATIENCE,
+        )
+    };
+    let output = under_the_profile(&["/bin/cat", "/proc/self/attr/current"]);
+    assert!(output.status.success(), "{output:?}");
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let label = printed
+        .trim_end()
+        .strip_suffix(" (enforce)")
+        .unwrap_or_else(|| panic!("aa-exec gave no label in enforce mode: {printed}"));
+    let mut stack: Vec<&str> = label.split("//&").collect();
+    stack.sort_unstable();
+    assert_eq!(
+        stack,
+        [PROFILE, "unconfined"],
+        "aa-exec gave the profile alone, or another label: is \
+         kernel.apparmor_restrict_unprivileged_unconfined set to 1?"
+    );
+
+    let output = under_the_profile(&["/usr/bin/unshare", "--user", "--map-root-user", "/bin/true"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("Operation not permitted"),
+        "{output:?}"
     );
 }

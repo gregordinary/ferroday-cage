@@ -106,12 +106,6 @@ fn reported(stdout: &str, key: &str) -> String {
         .to_string()
 }
 
-/// Whether AppArmor's restriction of unprivileged user namespaces applies to
-/// this test binary, as the host probe answers it.
-fn restricted() -> bool {
-    host::userns_blocker() == Some(UsernsBlocker::ApparmorRestrictsUnprivilegedUserns)
-}
-
 /// A launch under a profile that refuses one of its mounts fails naming the
 /// profile and its mode, in place of a bare `EACCES` at the step.
 ///
@@ -125,7 +119,7 @@ fn a_mount_the_confining_profile_refuses_names_the_profile() {
         common::require::APPARMOR.skip(format!("{PROFILE} names no loaded AppArmor profile"));
         return;
     };
-    if !restricted() && !common::require::userns() {
+    if !common::require::userns_restricted() && !common::require::userns() {
         return;
     }
     let stdout = probe_under(&profile);
@@ -161,11 +155,7 @@ fn a_mount_the_confining_profile_refuses_names_the_profile() {
 /// that uses a capability in the user namespace it created.
 #[test]
 fn a_launch_the_user_namespace_restriction_stops_names_it() {
-    if !restricted() {
-        common::require::USERNS_RESTRICTION.skip(
-            "AppArmor's restriction of unprivileged user namespaces does not apply to this test \
-             binary",
-        );
+    if !common::require::userns_restriction() {
         return;
     }
     let error = common::host_userland()
@@ -206,11 +196,7 @@ fn a_profile_granting_user_namespaces_lifts_the_user_namespace_restriction() {
     };
     // Where the restriction does not apply to this test binary, nothing shows
     // what a profile lifts.
-    if !restricted() {
-        common::require::USERNS_RESTRICTION.skip(
-            "AppArmor's restriction of unprivileged user namespaces does not apply to this test \
-             binary",
-        );
+    if !common::require::userns_restriction() {
         return;
     }
     let stdout = probe_under(&profile);
