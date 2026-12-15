@@ -18,12 +18,22 @@ env:
 permissions:
   contents: read
 
+# Every job has a time limit a few times what it takes, with room for a build
+# that finds no cache. A test that hangs then fails its job in minutes rather
+# than holding a runner for the six hours GitHub allows one.
+#
+# Every cargo call that takes `--locked` has it, so a lockfile a manifest has
+# moved past fails the job. Cargo would otherwise resolve afresh, and test
+# versions nobody committed. The two that go without strip the dev-dependencies
+# from the manifest first, which the lockfile then no longer matches, though
+# every version in it still holds.
 jobs:
   guards:
     name: Guards
     # The repository's guards read the source and build nothing, so in a job
     # of their own they fail in seconds rather than after the build.
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,6 +76,7 @@ jobs:
   checks:
     name: Format, lint, test, docs
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -75,7 +86,7 @@ jobs:
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Enable the sandbox facilities
         uses: ./.github/actions/sandbox-facilities
         with:
@@ -84,7 +95,7 @@ jobs:
         # Each REQUIRE turns a test's explicit skip into a failure, so a run
         # where a security-property suite silently skipped must not pass. They
         # assume the capable runner provisioned above.
-        run: cargo test --workspace --all-features
+        run: cargo test --locked --workspace --all-features
         env:
           FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
           FERRODAY_CAGE_REQUIRE_USERNS: '1'
@@ -124,7 +135,7 @@ jobs:
             sleep 1
           done
           systemd-run --user --scope --quiet -p Delegate=yes -- cat /proc/self/cgroup
-          cargo test --workspace --all-features --test cgroup
+          cargo test --locked --workspace --all-features --test cgroup
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: systemd-run --user --scope --quiet -p Delegate=yes --
           FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
@@ -143,7 +154,7 @@ jobs:
         # and mount filters there too, so the suites that need no feature run
         # against it, with the examples' tests and the doc examples, whose
         # reduced-feature stubs nothing else compiles.
-        run: cargo test -p ferroday-cage --features serde
+        run: cargo test --locked -p ferroday-cage --features serde
         env:
           FERRODAY_CAGE_REQUIRE_USERNS: '1'
           FERRODAY_CAGE_REQUIRE_SECCOMP: '1'
@@ -159,18 +170,23 @@ jobs:
         # restriction. aa-exec moves an unconfined process into a profile only
         # where kernel.apparmor_restrict_unprivileged_unconfined is 0; at 1 the
         # profile is stacked on the unconfined label instead, so it is set to 0.
+        # A name the filter takes and no test has would pass having run nothing,
+        # so the three tests are counted first.
         run: |
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=1
           sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_unconfined=0
           sudo apparmor_parser --replace crates/ferroday-cage/tests/fixtures/apparmor/grants-userns
-          cargo test --workspace --all-features --test apparmor -- user_namespace_restriction a_mount_the_confining_profile
+          tests=(user_namespace_restriction a_mount_the_confining_profile)
+          listed=$(cargo test --locked --workspace --all-features --test apparmor -- --list "${tests[@]}" | grep -c ': test$')
+          [ "$listed" -eq 3 ] || { echo "::error::$listed tests are named by ${tests[*]}, not 3"; exit 1; }
+          cargo test --locked --workspace --all-features --test apparmor -- "${tests[@]}"
         env:
           FERRODAY_CAGE_USERNS_PROFILE: ferroday-cage-grants-userns
           FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION: '1'
           FERRODAY_CAGE_APPARMOR_PROFILE: ferroday-cage-refuses-mounts
           FERRODAY_CAGE_REQUIRE_APPARMOR: '1'
       - name: Documentation (warning-clean)
-        run: cargo doc --workspace --all-features --no-deps
+        run: cargo doc --locked --workspace --all-features --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
       - name: Documentation (default features, warning-clean)
@@ -179,13 +195,14 @@ jobs:
         # one above. Scoped to the library: `--workspace` would build the CLI,
         # which enables every feature, and unification would then document the
         # library with them all on — the opposite of what this step tests.
-        run: cargo doc -p ferroday-cage --no-deps
+        run: cargo doc --locked -p ferroday-cage --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
 
   features:
     name: Feature combinations
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -201,7 +218,7 @@ jobs:
         # gets from a bare dependency line. Nothing else in CI covers it: every
         # other step is a workspace build, where the CLI's feature selection
         # unifies onto the library.
-        run: cargo check -p ferroday-cage --no-default-features
+        run: cargo check --locked -p ferroday-cage --no-default-features
       - name: Check the featureless build's targets
         # The same selection with the tests and examples. The testkit enables
         # none of this crate's features, so the library is still built with
@@ -209,7 +226,7 @@ jobs:
         # featureless half of a partly gated test such as
         # tests/debug_rendering.rs is compiled here and nowhere else. A test or
         # example that reaches for a feature without declaring it fails here.
-        run: cargo check -p ferroday-cage --no-default-features --all-targets
+        run: cargo check --locked -p ferroday-cage --no-default-features --all-targets
       - name: Check the feature powerset
         # Depth 2 keeps the matrix small while covering the pairwise
         # interactions that actually break — `serde` without `hardening` is the
@@ -240,7 +257,7 @@ jobs:
         # each combination here is exactly the one named.
         env:
           RUSTFLAGS: -D warnings
-        run: cargo hack check -p ferroday-cage --feature-powerset --depth 2 --all-targets
+        run: cargo hack check --locked -p ferroday-cage --feature-powerset --depth 2 --all-targets
       - name: Document the feature powerset
         # The same matrix over rustdoc, because a doc link is resolved against
         # the items a combination actually compiles. A link from shared code to
@@ -256,6 +273,7 @@ jobs:
   api:
     name: Public API surface
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -289,6 +307,7 @@ jobs:
   semver:
     name: Semver
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -352,6 +371,7 @@ jobs:
   deny:
     name: License and advisory policy
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -368,6 +388,7 @@ jobs:
   fuzz:
     name: Fuzz targets build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -382,12 +403,17 @@ jobs:
         # Building, not running: a fuzzing run is not a pass or fail a pull
         # request can wait on. What this catches is a target left behind by a
         # change to the reader it drives.
+        # cargo-fuzz takes no `--locked`, so its lockfile is held to its manifest
+        # ahead of the build.
         working-directory: fuzz
-        run: cargo "+$NIGHTLY" fuzz build --target "$FUZZ_TARGET"
+        run: |
+          cargo "+$NIGHTLY" metadata --locked --format-version 1 > /dev/null
+          cargo "+$NIGHTLY" fuzz build --target "$FUZZ_TARGET"
 
   msrv:
     name: MSRV
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -403,11 +429,12 @@ jobs:
         with:
           toolchain: '1.91'
       - name: Check
-        run: cargo +1.91 check --workspace --all-targets --all-features
+        run: cargo +1.91 check --locked --workspace --all-targets --all-features
 
   targets:
     name: Architectures (${{ matrix.target }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       # Each architecture reports on its own, so one break does not hide
       # another's.
@@ -434,7 +461,7 @@ jobs:
         # i386 never gained, and so can a lint, where a C type's width is the
         # target's. Checking needs only the target's standard library and no
         # linker, so nothing here runs.
-        run: cargo clippy --workspace --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets --all-features --target ${{ matrix.target }} -- -D warnings
 
   arm64:
     name: Test on aarch64
@@ -446,6 +473,7 @@ jobs:
     # are provisioned as the checks job provisions them, and a skip among them
     # is listed rather than failed.
     runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -457,7 +485,7 @@ jobs:
       - name: Enable the sandbox facilities
         uses: ./.github/actions/sandbox-facilities
       - name: Test
-        run: cargo test --workspace --all-features
+        run: cargo test --locked --workspace --all-features
         env:
           FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
           FERRODAY_CAGE_REQUIRE_USERNS: '1'
@@ -475,6 +503,7 @@ jobs:
     # "Running inside a container" chapter says of it: the diagnosis a default
     # launch fails with, and each remedy the chapter gives.
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
       # The default profile the generated one is built from: moby's, at a
       # release of its profiles repository, held to the digest that release
@@ -579,6 +608,7 @@ jobs:
   book:
     name: Guide
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       MDBOOK_VERSION: 0.5.4
       # The release asset's own digest, as GitHub records it for the release.
@@ -612,7 +642,7 @@ jobs:
       - name: Build the API documentation
         # The link check below resolves the guide's docs.rs URLs against this
         # output, so it has to exist first.
-        run: cargo doc --workspace --all-features --no-deps
+        run: cargo doc --locked --workspace --all-features --no-deps
       - name: Check the guide's links
         # mdBook cannot check the guide's API links: they are absolute docs.rs
         # URLs, so to mdBook they are external and a renamed method leaves a
@@ -643,6 +673,7 @@ jobs:
       && github.ref == 'refs/heads/main'
     needs: book
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       # `pages` to publish, `id-token` for the deployment's OIDC exchange.
       pages: write

@@ -50,10 +50,12 @@ if [ -f "$tarball" ]; then
     exit 0
 fi
 
+# Four megabytes. A mirror that stops answering fails the test that asked for
+# the fixture, within two minutes, rather than holding the run.
 if command -v curl >/dev/null 2>&1; then
-    curl -fsSL -o "$tarball.part" "$url"
+    curl -fsSL --connect-timeout 20 --max-time 120 -o "$tarball.part" "$url"
 else
-    wget -qO "$tarball.part" "$url"
+    timeout 120 wget -qO "$tarball.part" "$url"
 fi
 
 echo "$sha256  $tarball.part" | sha256sum -c - >/dev/null
