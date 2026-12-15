@@ -250,7 +250,8 @@ impl CageBuilder {
     ///   costing the caller a processor.
     /// - **The policy must allow `sendmsg`.** The command's stage hands the
     ///   filter's listener to the caller with one, under the filter it has
-    ///   just installed. A policy that refuses it is refused at build with
+    ///   just installed. A policy that refuses it, or decides it by the
+    ///   message's address, is refused at build with
     ///   [`ConfigError::SeccompReportsUndelivered`](crate::ConfigError::SeccompReportsUndelivered).
     ///   The curated roster allows it, and an allowlist names it.
     /// - **A caller that exits.** Its thread ends with it, and every call the

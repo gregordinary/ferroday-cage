@@ -144,7 +144,7 @@ pub(super) fn apply_post_switch(
 /// through (`seccomp::hands_over`). One it refused would hold the stage on a
 /// notification only the listener it holds could answer; it is reported as
 /// `EDEADLK` instead. The build refused every policy that lets no such
-/// `sendmsg` through, so this catches only a rule on its arguments.
+/// `sendmsg` through, so this catches only a rule on the channel's number.
 ///
 /// Every call after the hand-over that the filter refuses is the caller's to
 /// answer: a refused `execve` fails the launch at its own step, with the

@@ -160,6 +160,33 @@ pub(crate) fn answer(program: &[SockFilter], call: &Call) -> Option<u32> {
     execute(program, call)
 }
 
+/// What `program` answers `call` whatever the arguments numbered in `unstated`
+/// hold, from the first as 0, and wherever the call is made from; `None` where
+/// the answer rests on any of them, and for a program [`accepted`] refuses.
+///
+/// For a caller that knows some of a call's registers and not the rest. The
+/// answer rests on one where a test on the way to it reads a value the register
+/// went into, and where the value returned does. A test that would answer alike
+/// for everything the register could hold counts all the same.
+#[cfg(feature = "hardening")]
+pub(crate) fn answer_whatever(
+    program: &[SockFilter],
+    call: &Call,
+    unstated: &[u32],
+) -> Option<u32> {
+    if !accepted(program) {
+        return None;
+    }
+    // Each is two of `seccomp_data`'s words: the address is the second pair,
+    // and the arguments follow it.
+    let pair = |at: u32| 0b11u16.checked_shl(at.saturating_mul(2)).unwrap_or(0);
+    let mut words = pair(1);
+    for &arg in unstated {
+        words |= pair(arg.saturating_add(2));
+    }
+    execute_over(program, call, words)
+}
+
 /// Runs `program` over `call` without asking [`accepted`] first, for a
 /// caller that has asked it once of a program it runs many calls over. A
 /// program the verifier would refuse answers `None` only where the call
@@ -170,16 +197,28 @@ pub(crate) fn answer(program: &[SockFilter], call: &Call) -> Option<u32> {
 /// bits. Every jump goes forward, so the run ends within the program's
 /// length.
 pub(in crate::mechanism) fn execute(program: &[SockFilter], call: &Call) -> Option<u32> {
+    execute_over(program, call, 0)
+}
+
+/// [`execute`], where the words of `seccomp_data` set in `unstated`, the first
+/// at its low bit, hold what nothing here knows: `None` as well where the
+/// answer rests on one, as [`answer_whatever`] states.
+fn execute_over(program: &[SockFilter], call: &Call, unstated: u16) -> Option<u32> {
     let data = call.data();
     let mut accumulator = 0u32;
     let mut index = 0u32;
     let mut scratch = [0u32; 16];
+    // Whether an unstated word went into what each of them holds.
+    let mut accumulator_unstated = false;
+    let mut index_unstated = false;
+    let mut scratch_unstated = 0u16;
     let mut next = 0usize;
     loop {
         let insn = *program.get(next)?;
         next = next.checked_add(1)?;
         let k = insn.k;
         let operand = if insn.code & more::X != 0 { index } else { k };
+        let operand_unstated = insn.code & more::X != 0 && index_unstated;
         let branch = |taken: bool| usize::from(if taken { insn.jt } else { insn.jf });
         match insn.code {
             bpf::LD_W_ABS => {
@@ -188,20 +227,38 @@ pub(in crate::mechanism) fn execute(program: &[SockFilter], call: &Call) -> Opti
                 }
                 let word = data.get(k as usize..)?.first_chunk::<4>()?;
                 accumulator = u32::from_ne_bytes(*word);
+                accumulator_unstated = holds(unstated, k / 4);
             }
-            more::LD_W_LEN => accumulator = DATA_LEN,
-            more::LDX_W_LEN => index = DATA_LEN,
-            more::LD_IMM => accumulator = k,
-            more::LDX_IMM => index = k,
-            more::LD_MEM => accumulator = *scratch.get(k as usize)?,
-            more::LDX_MEM => index = *scratch.get(k as usize)?,
-            more::ST => *scratch.get_mut(k as usize)? = accumulator,
-            more::STX => *scratch.get_mut(k as usize)? = index,
-            more::TAX => index = accumulator,
-            more::TXA => accumulator = index,
+            more::LD_W_LEN => (accumulator, accumulator_unstated) = (DATA_LEN, false),
+            more::LDX_W_LEN => (index, index_unstated) = (DATA_LEN, false),
+            more::LD_IMM => (accumulator, accumulator_unstated) = (k, false),
+            more::LDX_IMM => (index, index_unstated) = (k, false),
+            more::LD_MEM => {
+                accumulator = *scratch.get(k as usize)?;
+                accumulator_unstated = holds(scratch_unstated, k);
+            }
+            more::LDX_MEM => {
+                index = *scratch.get(k as usize)?;
+                index_unstated = holds(scratch_unstated, k);
+            }
+            more::ST => {
+                *scratch.get_mut(k as usize)? = accumulator;
+                scratch_unstated = marked(scratch_unstated, k, accumulator_unstated);
+            }
+            more::STX => {
+                *scratch.get_mut(k as usize)? = index;
+                scratch_unstated = marked(scratch_unstated, k, index_unstated);
+            }
+            more::TAX => (index, index_unstated) = (accumulator, accumulator_unstated),
+            more::TXA => (accumulator, accumulator_unstated) = (index, index_unstated),
             more::ALU_NEG => accumulator = accumulator.wrapping_neg(),
             // `ALU | op | source`, an opcode of one byte.
             code if code < 0x100 && code & 0x07 == more::ALU => {
+                // A zero divisor ends the program, so the division tests it.
+                if code & 0xf0 == more::DIV && operand_unstated {
+                    return None;
+                }
+                accumulator_unstated |= operand_unstated;
                 accumulator = match code & 0xf0 {
                     more::ADD => accumulator.wrapping_add(operand),
                     more::SUB => accumulator.wrapping_sub(operand),
@@ -226,6 +283,9 @@ pub(in crate::mechanism) fn execute(program: &[SockFilter], call: &Call) -> Opti
             bpf::JMP_JA => next = next.checked_add(k as usize)?,
             // `JMP | test | source`.
             code if code < 0x100 && code & 0x07 == more::JMP => {
+                if accumulator_unstated || operand_unstated {
+                    return None;
+                }
                 let taken = match code & 0xf0 {
                     more::JEQ => accumulator == operand,
                     more::JGT => accumulator > operand,
@@ -236,10 +296,22 @@ pub(in crate::mechanism) fn execute(program: &[SockFilter], call: &Call) -> Opti
                 next = next.checked_add(branch(taken))?;
             }
             bpf::RET_K => return Some(k),
+            bpf::RET_A if accumulator_unstated => return None,
             bpf::RET_A => return Some(accumulator),
             _ => return None,
         }
     }
+}
+
+/// Whether `set` has the bit numbered `word`.
+fn holds(set: u16, word: u32) -> bool {
+    set & 1u16.checked_shl(word).unwrap_or(0) != 0
+}
+
+/// `set` with the bit numbered `word` set as `to` says.
+fn marked(set: u16, word: u32, to: bool) -> u16 {
+    let bit = 1u16.checked_shl(word).unwrap_or(0);
+    if to { set | bit } else { set & !bit }
 }
 
 /// [`answer`], for a test that holds a program the kernel accepts: a
@@ -405,6 +477,73 @@ mod tests {
             stmt(bpf::RET_K, 2),
         ];
         assert_eq!(answered(&skipped), Some(2));
+    }
+
+    #[cfg(feature = "hardening")]
+    #[test]
+    fn an_answer_that_rests_on_an_unstated_word_is_none() {
+        use bpf::more::{ADD, ALU, DIV, LD_IMM, LD_MEM, LDX_MEM, ST, TAX, TXA, X};
+        let ret_a = stmt(bpf::RET_A, 0);
+        let whatever = |program: &[SockFilter]| answer_whatever(program, &CALL, &[1, 5]);
+        // The words of the second argument, the sixth and the address are
+        // unstated; those of every other argument and the number are not.
+        for (offset, stated) in [
+            (0, true),
+            (4, true),
+            (8, false),
+            (12, false),
+            (16, true),
+            (24, false),
+            (28, false),
+            (32, true),
+            (40, true),
+            (48, true),
+            (56, false),
+            (60, false),
+        ] {
+            let loaded = [stmt(bpf::LD_W_ABS, offset), ret_a];
+            assert_eq!(whatever(&loaded).is_some(), stated, "offset {offset}");
+        }
+        // Loaded and dropped, it decides nothing.
+        let unread = [
+            stmt(bpf::LD_W_ABS, 24),
+            stmt(LD_IMM, 3),
+            stmt(bpf::RET_A, 0),
+        ];
+        assert_eq!(whatever(&unread), Some(3));
+        // Through a register, a scratch word and a sum it still does.
+        let carried = [
+            stmt(bpf::LD_W_ABS, 24),
+            stmt(ST, 2),
+            stmt(LD_IMM, 1),
+            stmt(LDX_MEM, 2),
+            stmt(ALU | ADD | X, 0),
+            stmt(TAX, 0),
+            stmt(TXA, 0),
+            jump(bpf::JMP_JEQ_K, 0, 0, 0),
+            stmt(bpf::RET_K, 1),
+        ];
+        assert_eq!(whatever(&carried), None);
+        assert_eq!(answered(&carried), Some(1));
+        // A scratch word stored over holds what was stored last.
+        let restored = [
+            stmt(bpf::LD_W_ABS, 24),
+            stmt(ST, 2),
+            stmt(LD_IMM, 9),
+            stmt(ST, 2),
+            stmt(LD_MEM, 2),
+            ret_a,
+        ];
+        assert_eq!(whatever(&restored), Some(9));
+        // A division by one ends the program where it is zero.
+        let divided = [
+            stmt(bpf::LD_W_ABS, 24),
+            stmt(TAX, 0),
+            stmt(LD_IMM, 9),
+            stmt(ALU | DIV | X, 0),
+            stmt(bpf::RET_K, 1),
+        ];
+        assert_eq!(whatever(&divided), None);
     }
 
     #[test]

@@ -56,10 +56,10 @@ pub(in crate::hardening) fn compile_seccomp(
 /// Refuses a program the kernel's verifier refuses, whose answers the listener
 /// could not give; a program whose refusals no rewrite reaches (one returning
 /// a computed value); and a policy that refuses the `sendmsg` the command stage
-/// hands the listener over with whatever its arguments, which would hold the
-/// stage in a notification nobody could answer. A rule refusing it for some
-/// arguments only passes here, and the command stage makes the same check
-/// against its own call before it installs the filter.
+/// hands the listener over with, or judges it by an argument the stage does not
+/// state, which could hold the stage in a notification nobody could answer. A
+/// rule refusing it on some descriptors only passes here, and the command stage
+/// makes the same check against its own channel before it installs the filter.
 pub(in crate::hardening) fn reporting(
     answers: Vec<SockFilter>,
 ) -> Result<(Vec<SockFilter>, ReportedFilter), ConfigError> {
@@ -482,6 +482,22 @@ mod tests {
             lowered(Some(SeccompPolicy::Rules(on_stdout))),
             Err(ConfigError::SeccompReportsUndelivered)
         ));
+        // A rule on an argument the launch does not state, which decides the
+        // hand-over by where the message lies, or by what a register was left
+        // holding. One on the flags, which it states, lets its own through.
+        let nosignal = libc::MSG_NOSIGNAL as u64;
+        for (arg, admitted) in [(1, false), (2, true), (3, false), (4, false), (5, false)] {
+            let denied = SeccompRules::denying([libc::SYS_ptrace])
+                .rule(libc::SYS_sendmsg, [SeccompArg::ne_qword(arg, nosignal)]);
+            let lowered = lowered(Some(SeccompPolicy::Rules(denied)));
+            match admitted {
+                true => assert!(lowered.is_ok(), "argument {arg}"),
+                false => assert!(
+                    matches!(lowered, Err(ConfigError::SeccompReportsUndelivered)),
+                    "argument {arg}"
+                ),
+            }
+        }
         // A denylist naming it, and a deny-everything program.
         assert!(matches!(
             lowered(Some(SeccompPolicy::Rules(SeccompRules::denying([

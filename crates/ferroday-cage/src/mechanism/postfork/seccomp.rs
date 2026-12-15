@@ -125,9 +125,14 @@ pub(crate) fn install_listening(program: &[SockFilter]) -> Result<OwnedFd, Errno
 /// made after the filter is installed, since the install is what makes the
 /// listener. A filter that refused it would hold the stage in a notification
 /// no one could answer: the only listener is the one the stage was sending.
-/// Only an answer that runs the call passes, allow or log. The message's
-/// address is on the stage's stack, which no rule names, so it is taken as
-/// zero.
+/// Only an answer that runs the call passes, allow or log.
+///
+/// The stage states two of the call's arguments, the channel and the flags. The
+/// message's address is wherever the stage's stack is, the three registers
+/// `sendmsg` does not take hold whatever they last did, and the call is made
+/// from wherever the library was loaded. A filter that reads any of them on the
+/// way to its answer does not pass, since what it would answer the real call
+/// cannot be said beforehand.
 ///
 /// [`frame::send_with_fd`]: crate::mechanism::frame::send_with_fd
 #[cfg(feature = "hardening")]
@@ -138,7 +143,7 @@ pub(crate) fn hands_over(program: &[SockFilter], arch: u32, channel: RawFd) -> b
         Sysno::sendmsg.id() as u32,
         &[channel as u64, 0, flags],
     );
-    eval::answer(program, &call)
+    eval::answer_whatever(program, &call, &[1, 3, 4, 5])
         .is_some_and(|ret| matches!(ret & RET_ACTION_FULL, RET_ALLOW | RET_LOG))
 }
 
@@ -217,5 +222,22 @@ mod tests {
         assert!(!hands_over(&program, arch, 9));
         assert!(hands_over(&program, arch, 10));
         assert!(hands_over(&program, arch, 11));
+        // A filter that reads a half of an argument the stage does not state,
+        // the message's address among them, or the call's own address, passes
+        // none, whatever it answers. The two the stage states decide.
+        for (offset, decided) in [(8, false), (16, true), (24, false), (28, false)]
+            .into_iter()
+            .chain([(32, true), (40, false), (48, false), (60, false)])
+        {
+            let program = [
+                stmt(bpf::LD_W_ABS, bpf::OFF_NR),
+                jump(bpf::JMP_JEQ_K, sendmsg, 0, 3),
+                stmt(bpf::LD_W_ABS, offset),
+                jump(bpf::JMP_JEQ_K, 0, 1, 1),
+                stmt(bpf::RET_K, RET_USER_NOTIF),
+                stmt(bpf::RET_K, RET_ALLOW),
+            ];
+            assert_eq!(hands_over(&program, arch, 9), decided, "offset {offset}");
+        }
     }
 }

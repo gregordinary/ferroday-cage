@@ -769,7 +769,9 @@ rendered as text.
     /// other answers before it runs, so none can be turned into a report.
     SeccompReportsUnrewritable,
     /// A seccomp policy's refusals were to be reported, and the policy refuses
-    /// the `sendmsg` that hands the reports' listener to the caller.
+    /// the `sendmsg` that hands the reports' listener to the caller, or decides
+    /// it by an argument the launch does not state: the message's address, or
+    /// one `sendmsg` does not take.
     ///
     /// The command stage installs the filter, which makes the listener, and
     /// then sends it; a filter refusing the send would hold the stage waiting
@@ -888,8 +890,9 @@ impl fmt::Display for ConfigError {
                  so its refusals cannot be reported",
             ),
             ConfigError::SeccompReportsUndelivered => f.write_str(
-                "seccomp reports are on, and the policy refuses sendmsg, which hands the \
-                 reports' listener to the caller; allow sendmsg, or turn the reports off",
+                "seccomp reports are on, and the policy refuses the sendmsg that hands the \
+                 reports' listener to the caller, or decides it by an argument the launch does \
+                 not state; allow sendmsg whatever its arguments, or turn the reports off",
             ),
             ConfigError::StartWithoutPidNamespace => f.write_str(
                 "a sandbox started with no command of its own needs a PID namespace, whose init \

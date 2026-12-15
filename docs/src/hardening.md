@@ -484,8 +484,9 @@ What the reports cost and require:
 - **`sendmsg`.** The command's stage installs the filter, which makes the
   listener, and hands the listener to the caller with one `sendmsg` under the
   filter it has just installed. A policy that refuses it would hold the stage
-  forever, so the build refuses that policy. The curated roster allows it, and
-  an allowlist names it.
+  forever, so the build refuses that policy. It also refuses one that decides
+  the call by an argument the launch does not state, such as the message's
+  address. The curated roster allows it, and an allowlist names it.
 - **One listener a process.** A process may be under one filter with a listener.
   A caller already under one, as a runtime that intercepts syscalls installs,
   fails to launch with [`Error::SeccompListenerHeld`].

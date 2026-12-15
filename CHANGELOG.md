@@ -812,7 +812,8 @@ consumer upgrading can skip it.
   hands over the reports, each a `SeccompReport` naming the syscall, its
   arguments, the thread and its program, and the errno. A call answered
   `ENOSYS` is not reported. A policy must allow `sendmsg` for its refusals to
-  be reported; one that does not is refused at build with
+  be reported; one that does not, or that decides it by an argument the launch
+  does not state, such as the message's address, is refused at build with
   `ConfigError::SeccompReportsUndelivered`, reports without a policy with
   `ConfigError::SeccompReportsUnfiltered`, and a precompiled program returning
   a computed value with `ConfigError::SeccompReportsUnrewritable`. The command
