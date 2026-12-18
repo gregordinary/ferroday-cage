@@ -1830,6 +1830,53 @@ mod tests {
         settles_once(&interrupted);
     }
 
+    /// A ClientHello's body of `length` bytes naming `example.com`, filled
+    /// out by a padding extension (RFC 7685).
+    fn padded_body(length: usize) -> Vec<u8> {
+        let named = (0, server_names(&[(HOST_NAME, b"example.com")]));
+        let base = hello_body(Some(&[named.clone(), (21, Vec::new())])).len();
+        let body = hello_body(Some(&[named, (21, vec![0; length - base])]));
+        assert_eq!(body.len(), length);
+        body
+    }
+
+    #[test]
+    fn a_hello_not_whole_within_16_kib_of_the_stream_is_refused() {
+        let message = |length: usize| {
+            let body = padded_body(length);
+            let mut message = vec![CLIENT_HELLO];
+            message.extend_from_slice(&u32::try_from(body.len()).unwrap().to_be_bytes()[1..]);
+            message.extend_from_slice(&body);
+            message
+        };
+        let refused = unreadable(Protocol::Tls, "it is not whole within 16 KiB");
+        // In one record, the most of a body the bound holds is read, and a
+        // byte more is refused, though TLS allows the record.
+        let most = MAX_HEAD - RECORD_HEADER - HANDSHAKE_HEADER;
+        let fits = records(&message(most), MAX_FRAGMENT);
+        assert_eq!(fits.len(), MAX_HEAD);
+        assert_eq!(read(&fits), hello_to(Some("example.com")));
+        let over = records(&message(most + 1), MAX_FRAGMENT);
+        assert!(over.len() - RECORD_HEADER <= MAX_FRAGMENT);
+        assert_eq!(read(&over), refused);
+        // A ClientHello well within the bound, whose records' headers carry
+        // the stream past it, is refused where it reaches the bound, and read
+        // in records that keep it within.
+        let split = records(&message(14_000), 7);
+        assert!(message(14_000).len() < MAX_HEAD && split.len() > MAX_HEAD);
+        let mut reader = HeadReader::of_stream();
+        for cut in (1_000..MAX_HEAD).step_by(1_000) {
+            assert_eq!(reader.read(&split[..cut]), Reading::Incomplete, "at {cut}");
+        }
+        assert_eq!(reader.read(&split), refused);
+        assert_eq!(read(&split[..MAX_HEAD]), refused);
+        assert_eq!(read(&split[..MAX_HEAD - 1]), Reading::Incomplete);
+        assert_eq!(
+            read(&records(&message(14_000), 1_000)),
+            hello_to(Some("example.com"))
+        );
+    }
+
     #[test]
     fn a_request_asks_for_its_host() {
         for (request, hosts) in [

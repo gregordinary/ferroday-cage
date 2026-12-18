@@ -759,6 +759,29 @@ fn a_later_head_left_unfinished_is_reset() {
 }
 
 #[test]
+fn a_trailer_left_unfinished_is_reset_at_its_deadline() {
+    // A line of a request's framing is held to the deadline a head is: here
+    // a trailer begun behind a chunked body's last chunk, once everything
+    // ahead of it is carried.
+    let (mut engine, reports, guest, mut held) = held_to_example();
+    let carried = b"PUT / HTTP/1.1\r\nHost: example.com\r\nTransfer-Encoding: chunked\r\n\r\n\
+        4\r\nbody\r\n0\r\n";
+    held.guest_sends(&mut engine, TcpControl::Psh, carried);
+    assert_eq!(held.host_receives(), (carried.to_vec(), PeerEnd::Open));
+    held.guest_sends(&mut engine, TcpControl::Psh, b"X-Trailer: y");
+    let began = std::time::Instant::now();
+    engine.reap(began + tcp::FIRST_BYTES_DEADLINE - Duration::from_secs(1));
+    assert_eq!(engine.flows.len(), 1, "the deadline has not fallen due");
+    engine.reap(began + tcp::FIRST_BYTES_DEADLINE);
+    held.assert_reset(
+        &mut engine,
+        &guest,
+        &reports,
+        FlowRefusal::ServerNameUnfinished,
+    );
+}
+
+#[test]
 fn a_connect_is_carried_as_it_stands_once_the_host_accepts_it() {
     let (mut engine, reports, guest, mut held) = held_to_example();
     held.guest_sends(&mut engine, TcpControl::Psh, TUNNEL);
