@@ -2305,6 +2305,11 @@ consumer upgrading can skip it.
   not install. A package taken for a dependency and dropped again for a clash
   also drops what it alone needed, and a clash one of those had stated stayed
   among the refusals. apt installs the same request.
+- The network stack's nameserver answers SERVFAIL to an upstream response
+  that does not repeat the guest's question: one that states no question,
+  several, another, or one that does not read. It relayed such a response
+  unread, so its records reached the guest without a deny name rule being
+  asked of the aliases they passed through.
 
 ### Internal
 

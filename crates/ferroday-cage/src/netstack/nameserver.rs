@@ -67,6 +67,10 @@
 //! back, so the guest's first connection to an address finds its name there.
 //! A pin names a flow's destination in its report, and is what a name rule
 //! admits a flow by.
+//!
+//! A response that does not repeat the guest's question is no answer to it,
+//! and glibc's resolver discards one. It is answered SERVFAIL in its place, so
+//! no record whose question is not known reaches the guest past the rules.
 
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -781,7 +785,14 @@ impl Nameserver {
                 continue;
             };
             dns::restore_header(&query, &mut answer);
-            let read = dns::read_answer(&query, &answer);
+            // A response that does not repeat the question is no answer to
+            // it: what its records are records of is not known, so no rule
+            // was shown them and nothing is pinned from them. The guest is told
+            // the resolution failed, as it is where the upstream gave none.
+            let Some(read) = dns::read_answer(&query, &answer) else {
+                self.deliver(origin, dns::failure(&query, Rcode::ServerFailure));
+                continue;
+            };
             // An answer that passes through more than was read may pass
             // through a name a deny rule matches, which no rule was shown. It
             // is no answer to give under one. The guest is told the resolution
@@ -1849,6 +1860,29 @@ mod tests {
             assert_eq!(message[6..8], [0, 0], "no records");
             assert!(message.ends_with(b"alias edge.tracker.example"));
             assert_eq!(reports.len(), 1, "{reports:?}");
+        }
+    }
+
+    #[test]
+    fn a_response_that_does_not_repeat_the_question_is_answered_servfail() {
+        // The records of an answer through an alias a deny rule matches, after
+        // a header that states no question, each owner written out.
+        let mut answer = answer_to(&query_under(9), 0)[..12].to_vec();
+        answer[4..8].copy_from_slice(&[0, 0, 0, 2]);
+        answer.extend_from_slice(b"\x07example\x03com\x00");
+        answer.extend_from_slice(&[0, 5, 0, 1, 0, 0, 0, 60, 0, 22]);
+        answer.extend_from_slice(b"\x04edge\x07tracker\x07example\x00");
+        answer.extend_from_slice(b"\x04edge\x07tracker\x07example\x00");
+        answer.extend_from_slice(&[0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 198, 51, 100, 7]);
+        for deny in ["*.tracker.example", "192.0.2.0/24"] {
+            for stream in [false, true] {
+                let (message, reports, names, aliases) = answered(deny, stream, answer.clone());
+                assert_eq!(message[..2], [0, 9], "under the query's id");
+                assert_eq!(message[3] & 0x0f, Rcode::ServerFailure as u8);
+                assert_eq!(message[6..8], [0, 0], "no records");
+                assert!(reports.is_empty(), "{reports:?}");
+                assert!(names.is_empty() && aliases.is_empty(), "nothing is pinned");
+            }
         }
     }
 

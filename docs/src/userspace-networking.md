@@ -455,6 +455,9 @@ the guest asks for:
   shown. Its aliases run past sixteen, or a record or an alias in it does not
   read. Under a deny name rule its question is answered SERVFAIL, or sent to TCP
   where the resolver cut the answer to fit a datagram.
+- A response that does not repeat the question, holding none, several, or
+  another, is no answer to it, and glibc discards one. Under any rules or none,
+  its question is answered SERVFAIL.
 
 No allow rule is asked of an alias. A name's aliases are its zone's to choose,
 and an allow rule's grant is of the names the guest asks for.

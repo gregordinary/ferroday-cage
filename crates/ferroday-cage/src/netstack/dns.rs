@@ -473,7 +473,7 @@ pub(super) const MAX_ALIASES: usize = 16;
 
 /// What an answer gives for the name its question asks about, as
 /// [`read_answer`] reads it.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct Answer {
     /// The aliases the answer passes through, each in the spelling the
     /// [module](self) describes, in the order it passes through them: at most
@@ -511,11 +511,14 @@ pub(super) struct Answer {
 /// whose owner is not on the chain gives nothing: an answer record for another
 /// name, and every record of the authority and additional sections, which are
 /// not read. A DNAME record gives nothing itself, since the answer it is part of
-/// holds the CNAME record it stands for (RFC 6672, section 3.1). The answer must
-/// repeat the query's question, its name in any case; anything else gives
-/// nothing. One that states an error gives no address, and the aliases it passed
-/// through all the same: a name that does not exist can be the end of a chain
-/// (RFC 6604, section 3).
+/// holds the CNAME record it stands for (RFC 6672, section 3.1). One that states
+/// an error gives no address, and the aliases it passed through all the same: a
+/// name that does not exist can be the end of a chain (RFC 6604, section 3).
+///
+/// `None` where `answer` does not repeat the query's question, its name in any
+/// case: it holds no question, or several, or another, or one that does not
+/// read. What its records are records of is then not known, and glibc's
+/// resolver discards such a reply rather than take it for the answer.
 ///
 /// A record that does not read ends the answer section, and the records before
 /// it stand, since they reach the guest as they are. Such an answer, one with a
@@ -525,20 +528,16 @@ pub(super) struct Answer {
 /// match one.
 ///
 /// That `answer` is a response, and to this query, is [`answers`]'s to settle.
-pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
-    let Some(header) = answer.get(..HEADER) else {
-        return Answer::default();
-    };
+pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Option<Answer> {
+    let header = answer.get(..HEADER)?;
     if u16::from_be_bytes([header[4], header[5]]) != 1 {
-        return Answer::default();
+        return None;
     }
     let succeeded = header[3] & 0x0f == Rcode::NoError as u8;
     let asked = query.name();
-    let Some((name, question)) = name_text(answer, HEADER) else {
-        return Answer::default();
-    };
+    let (name, question) = name_text(answer, HEADER)?;
     if name != asked || answer.get(question..question + 4) != Some(query.type_and_class()) {
-        return Answer::default();
+        return None;
     }
     let mut aliases = Vec::new();
     let mut addresses = Vec::new();
@@ -597,7 +596,7 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
         }
         read += 1;
     }
-    Answer {
+    Some(Answer {
         cut_short,
         addresses: addresses
             .into_iter()
@@ -606,7 +605,7 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
             .collect(),
         // The chain starts at the name asked about, which is no alias.
         aliases: chain.into_iter().skip(1).map(Arc::from).collect(),
-    }
+    })
 }
 
 /// A reply the nameserver writes itself to a message `read_query` refused with
@@ -865,7 +864,9 @@ pub(super) fn exercise(message: &[u8]) {
 /// gives to the bounds [`Answer`] states.
 #[cfg(any(test, fuzzing))]
 fn exercise_answer(query: &Query<'_>, message: &[u8]) {
-    let answer = read_answer(query, message);
+    let Some(answer) = read_answer(query, message) else {
+        return;
+    };
     assert!(answer.aliases.len() <= MAX_ALIASES);
     for (index, alias) in answer.aliases.iter().enumerate() {
         assert!(!alias.is_empty() && alias.is_ascii() && !alias.contains(char::is_control));
@@ -1442,6 +1443,7 @@ mod tests {
 
     fn addresses(query: &[u8], answer: &[u8]) -> Vec<String> {
         read_answer(&read_query(query).unwrap(), answer)
+            .expect("an answer to the question")
             .addresses
             .iter()
             .map(ToString::to_string)
@@ -1450,6 +1452,7 @@ mod tests {
 
     fn aliases(query: &[u8], answer: &[u8]) -> Vec<String> {
         read_answer(&read_query(query).unwrap(), answer)
+            .expect("an answer to the question")
             .aliases
             .iter()
             .map(ToString::to_string)
@@ -1601,7 +1604,9 @@ mod tests {
     #[test]
     fn an_answer_that_passes_through_more_than_was_read_is_cut_short() {
         let asked = query("www.example.com");
-        let read = |answer: &[u8]| read_answer(&read_query(&asked).unwrap(), answer);
+        let read = |answer: &[u8]| {
+            read_answer(&read_query(&asked).unwrap(), answer).expect("an answer to the question")
+        };
         // A chain of exactly the bound is read whole, and one alias more is
         // not: the last name is one no rule was shown.
         let name = |at: usize| match at {
@@ -1727,16 +1732,38 @@ mod tests {
     #[test]
     fn an_answer_that_is_not_to_the_question_gives_nothing() {
         let asked = query("example.com");
+        let read = read_query(&asked).unwrap();
         let record = [a("example.com", [192, 0, 2, 1])];
-        // An error, a question for another name, and one of another type.
+        // An error answers the question with no address.
         assert!(addresses(&asked, &answer_with(&asked, 3, &record)).is_empty());
+        // A question for another name, and one of another type, are no
+        // answer to the question.
         let other = query("example.net");
         let mut answer = answer_with(&other, 0, &[a("example.net", [192, 0, 2, 1])]);
         answer[..2].copy_from_slice(&[0x12, 0x34]);
-        assert!(addresses(&asked, &answer).is_empty());
+        assert_eq!(read_answer(&read, &answer), None);
         let mut typed = query("example.com");
         typed[HEADER + 14] = 28;
-        assert!(addresses(&asked, &answer_with(&typed, 0, &record)).is_empty());
+        assert_eq!(read_answer(&read, &answer_with(&typed, 0, &record)), None);
+        // Nor are a response that repeats no question, one that repeats two,
+        // and one whose question does not read, whatever records follow.
+        let answer = answer_with(&asked, 0, &record);
+        let question_end = read.question_end;
+        let mut none = answer[..HEADER].to_vec();
+        none[5] = 0;
+        none.extend_from_slice(&answer[question_end..]);
+        let mut twice = answer.clone();
+        twice[5] = 2;
+        let mut unreadable = answer.clone();
+        unreadable[HEADER] = 0x40;
+        for answer in [none, twice, unreadable, answer[..HEADER - 1].to_vec()] {
+            assert_eq!(
+                read_answer(&read, &answer),
+                None,
+                "{}",
+                answer.escape_ascii()
+            );
+        }
         // A record of another class.
         let chaos = [(wire("example.com"), TYPE_A, 3, vec![192, 0, 2, 1])];
         assert!(addresses(&asked, &answer_with(&asked, 0, &chaos)).is_empty());
