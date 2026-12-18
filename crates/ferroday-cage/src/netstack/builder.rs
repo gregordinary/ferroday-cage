@@ -313,7 +313,12 @@ impl NetStackBuilder {
     /// [`build`](Self::build) refuses `*`, and a wildcard over the names under
     /// one label such as `*.com`, as an allow rule, since either admits nearly
     /// every name. It refuses an allow name rule where the nameserver is turned
-    /// off, with [`NetStackError::RuleInvalid`].
+    /// off, with [`NetStackError::RuleInvalid`]. The wildcard refusal guards
+    /// against an obvious mistake and does not judge the zone. A wildcard
+    /// admits every name under it, whoever registers or hosts that name, so
+    /// one over a public suffix of more than one label, `*.co.uk`,
+    /// `*.github.io` or a cloud provider's zone of customer names, builds and
+    /// admits every registrant below it.
     ///
     /// ```
     /// use ferroday_cage::{NetStack, Transport};
@@ -555,6 +560,11 @@ fn validate_upstream(upstream: SocketAddr, nameserver: bool) -> Result<(), NetSt
 /// name under one label, which admits nearly every destination, and then any
 /// name rule where the stack's nameserver is off, which resolves the names it
 /// admits addresses by.
+///
+/// The first refusal guards against an obvious mistake, and judges a
+/// wildcard's shape rather than its zone
+/// ([`DestinationRule::is_broad_wildcard`]). A wildcard over a public suffix
+/// of more than one label builds.
 fn validate_rules(allow: &[DestinationRule], nameserver: bool) -> Result<(), NetStackError> {
     for rule in allow {
         if rule.is_broad_wildcard() {

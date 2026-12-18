@@ -533,12 +533,19 @@ on a flow the stack [reads](#server-names).
 
 [`build`][`NetStackBuilder::build`] refuses `*`, and a wildcard over the names
 under one label such as `*.com`, as an allow rule, since either admits nearly
-every name. It refuses an allow name rule where the nameserver is turned off,
+every name. The refusal guards against an obvious mistake and judges the
+wildcard's shape, not its zone. An allow wildcard admits every name under it,
+whoever registers or hosts that name. A wildcard over a public suffix of more
+than one label builds and admits every registrant below it. `*.co.uk`,
+`*.github.io` and one over a cloud provider's zone of customer names are all
+such wildcards.
+
+`build` also refuses an allow name rule where the nameserver is turned off,
 since nothing then resolves the names it admits by. Both refusals are
 [`NetStackError::RuleInvalid`]. A deny name rule builds without the nameserver,
-and refuses the servers flows ask for. Parsing refuses a name
-whose last label is a number, such as `2130706433` or `127.1`, since some
-resolvers read such a name as an address.
+and refuses the servers flows ask for. Parsing refuses a name whose last label
+is a number, such as `2130706433` or `127.1`, since some resolvers read such a
+name as an address.
 
 #### Server names
 

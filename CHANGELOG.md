@@ -670,6 +670,13 @@ consumer upgrading can skip it.
   `/dev/vhost-vsock` and `/dev/kvm` among them; the host's `/dev` is still in
   view, and none of its devices opens. A command that needs one is given it by
   a bind. The managed `/dev`, and a device the caller binds, work as before.
+- The networking chapter and `NetStackBuilder::allow`'s documentation say that
+  the refusal of `*` and of a wildcard over one label, such as `*.com`, as an
+  allow rule judges the wildcard's shape and not its zone. An allow wildcard
+  admits every name under it, whoever registers or hosts that name, so one over
+  a public suffix of more than one label, such as `*.co.uk`, `*.github.io` or a
+  cloud provider's zone of customer names, builds and admits every registrant
+  below it.
 
 ### Added
 

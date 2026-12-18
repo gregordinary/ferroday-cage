@@ -218,6 +218,10 @@ impl DestinationRule {
 
     /// Whether the rule is a wildcard over every name, or over every name
     /// below a single label: `*`, or `*.com`.
+    ///
+    /// The test is of the rule's shape alone, and does not judge the zone: a
+    /// wildcard over a public suffix of more than one label, `*.co.uk` or
+    /// `*.github.io`, is not broad by it.
     pub(in crate::netstack) fn is_broad_wildcard(&self) -> bool {
         matches!(&self.target, Target::Below(base) if !base.contains('.'))
     }
