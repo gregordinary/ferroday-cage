@@ -677,6 +677,13 @@ consumer upgrading can skip it.
   a public suffix of more than one label, such as `*.co.uk`, `*.github.io` or a
   cloud provider's zone of customer names, builds and admits every registrant
   below it.
+- Under name rules the network stack refuses, as a server name it cannot read,
+  first bytes that begin with an alert record of a major version below `0x10`.
+  It carried them unread, while Go's `crypto/tls` and rustls pass over a
+  warning alert ahead of the ClientHello and serve the name the ClientHello
+  behind it carries, so a guest could reach a site the name rules refuse
+  through such a front end at an admitted address. The flow is answered with
+  the alert `decode_error`, as other first bytes the stack does not read are.
 
 ### Added
 

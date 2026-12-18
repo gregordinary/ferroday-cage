@@ -7,12 +7,12 @@
 //! the rules as the name the guest resolved is. A [`HeadReader`] reads the bytes
 //! the guest has sent so far, the stream from its start, as one of three things:
 //!
-//! - **TLS**: a handshake record, `0x16` and then a major version below
-//!   `0x10`, as a lenient server reads one. Handshake records of major version
-//!   3 are read until the ClientHello they carry is whole, and its server name
-//!   extension is taken. Only the stream's first ClientHello is read: the
-//!   second a client sends after a server's HelloRetryRequest is carried
-//!   unread.
+//! - **TLS**: a handshake record, `0x16`, or an alert record, `0x15`, and then
+//!   a major version below `0x10`, as a lenient server reads one
+//!   ([`FIRST_RECORD_TLS`]). Handshake records of major version 3 are read
+//!   until the ClientHello they carry is whole, and its server name extension
+//!   is taken. Only the stream's first ClientHello is read: the second a client
+//!   sends after a server's HelloRetryRequest is carried unread.
 //! - **HTTP/1**: a request line that names an HTTP version, or one of two words
 //!   without, as HTTP/0.9 writes one ([`is_request_line`]). The head is read to
 //!   the empty line that ends it, and the host of the target, where it
@@ -32,15 +32,15 @@
 //! [`MAX_HEAD`] bytes of the stream or of a later head. Where a lenient reader
 //! could take a different server from the bytes than the server does, this one
 //! refuses them instead: a ClientHello naming more than one server or carrying
-//! Encrypted Client Hello, a record of another kind inside one or of a version
-//! no client writes, a request line opened by whitespace, spaced by anything
-//! but spaces and tabs, or holding a control byte, a carriage return that ends
-//! no line, a header folded onto a further line, two `Host` headers, a target
-//! with user information in it, and a host written as anything but a host name
-//! or an address. So it does where a server could take the body of a request,
-//! or the protocol after it, for something else than the stack does; see
-//! [`HttpHead`]. The stack answers those as it answers a server the rules
-//! refuse.
+//! Encrypted Client Hello, an alert ahead of one, a record of another kind
+//! inside one or of a version no client writes, a request line opened by
+//! whitespace, spaced by anything but spaces and tabs, or holding a control
+//! byte, a carriage return that ends no line, a header folded onto a further
+//! line, two `Host` headers, a target with user information in it, and a host
+//! written as anything but a host name or an address. So it does where a server
+//! could take the body of a request, or the protocol after it, for something
+//! else than the stack does; see [`HttpHead`]. The stack answers those as it
+//! answers a server the rules refuse.
 //!
 //! A reading, once it is more than [`Reading::Incomplete`], does not change as
 //! more of the stream arrives, so the stack decides a head once. Nor is a byte
@@ -74,6 +74,17 @@ const _: () = assert!(MAX_HEAD == 16 * 1024);
 /// The TLS record types the reader reads or writes (RFC 8446, section 5.1).
 const RECORD_ALERT: u8 = 21;
 const RECORD_HANDSHAKE: u8 = 22;
+
+/// The types of a stream's first record that a server reads the stream as TLS
+/// by: a handshake record, and an alert.
+///
+/// Before any version is agreed, Go's `crypto/tls` and rustls pass over an
+/// alert of warning level, Go's server up to 16 in a row, and read the
+/// ClientHello behind it. No client sends an alert ahead of its ClientHello,
+/// so one is refused. A first record of any other type, a change of cipher
+/// spec, application data or a heartbeat, is refused by Go's server, by rustls
+/// and by OpenSSL's, and begins no TLS here.
+const FIRST_RECORD_TLS: [u8; 2] = [RECORD_HANDSHAKE, RECORD_ALERT];
 
 /// A TLS record's header: its type, its version, and its length.
 const RECORD_HEADER: usize = 5;
@@ -261,7 +272,7 @@ impl HeadReader {
             return Reading::Incomplete;
         }
         let head = self.protocol.get_or_insert_with(|| match bytes {
-            [RECORD_HANDSHAKE, ..] => Head::Tls(TlsHello::default()),
+            [first, ..] if FIRST_RECORD_TLS.contains(first) => Head::Tls(TlsHello::default()),
             _ => Head::Http(HttpHead::default()),
         });
         let (protocol, reading) = match head {
@@ -377,7 +388,8 @@ impl<'a> Cursor<'a> {
 /// A first record of a major version from 3 up to [`FIRST_MAJOR_NOT_TLS`] is
 /// still TLS to a lenient server, which reads the server name from it, so it
 /// is refused rather than carried unread. Only one at or above that bound is
-/// not TLS.
+/// not TLS. So is a first record that is an alert ([`FIRST_RECORD_TLS`]),
+/// which a lenient server passes over to read the ClientHello behind it.
 #[derive(Debug, Default)]
 struct TlsHello {
     /// Where the next record starts.
@@ -387,7 +399,8 @@ struct TlsHello {
 }
 
 impl TlsHello {
-    /// Reads on through `bytes`, which begin a handshake record.
+    /// Reads on through `bytes`, which begin a record of a type in
+    /// [`FIRST_RECORD_TLS`].
     fn read(&mut self, bytes: &[u8]) -> Reading {
         let unreadable = |reason| Reading::Unreadable {
             protocol: Protocol::Tls,
@@ -415,12 +428,20 @@ impl TlsHello {
             let header = &bytes[at..bytes.len().min(at + RECORD_HEADER)];
             match header {
                 [] => return Reading::Incomplete,
-                [kind, ..] if *kind != RECORD_HANDSHAKE => {
-                    return unreadable("a record of another kind interrupts its ClientHello");
-                }
-                // A first byte of 0x16 alone does not make a stream TLS.
+                // A first byte that begins a record alone does not make a
+                // stream TLS.
                 [_, major, ..] if *major >= FIRST_MAJOR_NOT_TLS && at == 0 => {
                     return Reading::Other;
+                }
+                [_] if at == 0 => return Reading::Incomplete,
+                [RECORD_ALERT, ..] if at == 0 => {
+                    return unreadable(
+                        "its first record is an alert, which no client sends ahead of its \
+                         ClientHello",
+                    );
+                }
+                [kind, ..] if *kind != RECORD_HANDSHAKE => {
+                    return unreadable("a record of another kind interrupts its ClientHello");
                 }
                 [_, major, ..] if *major != MAJOR_TLS && at == 0 => {
                     return unreadable("its first record is of a version no client writes");
@@ -1239,7 +1260,9 @@ pub(super) fn exercise_http_head(bytes: &[u8]) {
             read_bytes.escape_ascii()
         );
     }
-    if bytes.first() != Some(&RECORD_HANDSHAKE)
+    if !bytes
+        .first()
+        .is_some_and(|first| FIRST_RECORD_TLS.contains(first))
         && !bytes.contains(&b'\r')
         && bytes.len() < MAX_HEAD / 2
     {
@@ -1311,11 +1334,11 @@ fn a_server_may_read_a_request(bytes: &[u8]) -> bool {
 /// Whether some server may read `bytes` as the start of a TLS handshake, stated
 /// apart from [`read_tls`]'s walk so a fuzz target can hold one to the other:
 /// Go's `crypto/tls` reads a first record as one where its type is a
-/// handshake's and its version is below `0x1000`, and the stack reads nothing
-/// as an alert first.
+/// handshake's or an alert's and its version is below `0x1000`, and reads the
+/// ClientHello behind an alert of warning level.
 #[cfg(any(test, fuzzing))]
 fn a_server_may_read_a_client_hello(bytes: &[u8]) -> bool {
-    matches!(bytes, [RECORD_HANDSHAKE, major, ..] if *major < FIRST_MAJOR_NOT_TLS)
+    matches!(bytes, [RECORD_HANDSHAKE | RECORD_ALERT, major, ..] if *major < FIRST_MAJOR_NOT_TLS)
 }
 
 /// `message` in handshake records of at most `size` bytes each.
@@ -1452,6 +1475,60 @@ mod tests {
             )
         );
         settles_once(&rewritten);
+    }
+
+    #[test]
+    fn a_hello_behind_an_alert_is_refused() {
+        // Go's server and rustls pass over a warning alert ahead of the
+        // ClientHello and read the server name behind it, so the stack does
+        // not carry the stream unread. Go's passes over one of any version
+        // below 0x1000, and no client sends one at all.
+        let (_, hello) = FIXTURES[1];
+        let refused = unreadable(
+            Protocol::Tls,
+            "its first record is an alert, which no client sends ahead of its ClientHello",
+        );
+        for alert in [
+            &[RECORD_ALERT, 3, 1, 0, 2, 1, 90][..],
+            &[
+                RECORD_ALERT,
+                3,
+                3,
+                0,
+                2,
+                1,
+                112,
+                RECORD_ALERT,
+                3,
+                3,
+                0,
+                2,
+                1,
+                90,
+            ],
+            &[RECORD_ALERT, 3, 3, 0, 2, ALERT_FATAL, ALERT_DECODE_ERROR],
+            &[RECORD_ALERT, 0, 0, 0, 2, 1, 0],
+        ] {
+            let bytes = [alert, hello].concat();
+            assert_eq!(read(&bytes), refused, "{}", alert.escape_ascii());
+            settles_once(&bytes);
+        }
+        // As with a handshake record, a first byte of 0x15 alone does not make
+        // the stream TLS, and a major version a server takes for TLS's does.
+        assert_eq!(read(&[RECORD_ALERT]), Reading::Incomplete);
+        for major in 0..=u8::MAX {
+            let reading = read(&[RECORD_ALERT, major]);
+            match a_server_may_read_a_client_hello(&[RECORD_ALERT, major]) {
+                true => assert_eq!(reading, refused, "major {major}"),
+                false => assert_eq!(reading, Reading::Other, "major {major}"),
+            }
+        }
+        // Go's server, rustls and OpenSSL's refuse a first record of any other
+        // type, a change of cipher spec, application data or a heartbeat.
+        for kind in [20, 23, 24] {
+            let bytes = [&[kind, 3, 3, 0, 1, 1][..], hello].concat();
+            assert_eq!(read(&bytes), Reading::Other, "type {kind}");
+        }
     }
 
     #[test]

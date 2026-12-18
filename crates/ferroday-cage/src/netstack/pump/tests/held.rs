@@ -247,6 +247,39 @@ fn a_server_name_the_rules_refuse_is_answered_in_its_protocol() {
 }
 
 #[test]
+fn a_hello_behind_an_alert_is_refused_and_nothing_reaches_the_host() {
+    // The rules admit `named.example` alone, and the ClientHello names
+    // `example.com`. Go's server passes over the warning alert ahead of it
+    // and reads the server name it carries.
+    let (tap, guest) = tap_pair();
+    let plan = ruled(&["named.example"], &[], None);
+    let (mut engine, reports) = reporting_engine(tap, plan, Vec::new());
+    let mut held = HeldFlow::open(&mut engine, &guest, Hold::AllowRules);
+    let first_bytes = [&[0x15, 3, 1, 0, 2, 1, 90][..], SHORT_HELLO].concat();
+    held.guest_sends(&mut engine, TcpControl::Psh, &first_bytes);
+    engine.flows[0].events = PollFlags::OUT;
+    engine.service();
+
+    let sent = held.guest_receives(&mut engine, &guest);
+    assert_eq!(payload_of(&sent), b"\x15\x03\x03\x00\x02\x02\x32");
+    assert!(sent.iter().any(|segment| segment.fin), "{sent:?}");
+    assert_eq!(held.host_receives(), (Vec::new(), PeerEnd::Reset));
+    assert_eq!(
+        reported(&reports),
+        [NetStackReport::refused(
+            Transport::Tcp,
+            from_guest(GUEST_PORT),
+            to(PINNED, 443),
+            Some("named.example"),
+            FlowRefusal::ServerNameUnreadable {
+                reason: "its first record is an alert, which no client sends ahead of its \
+                         ClientHello",
+            },
+        )]
+    );
+}
+
+#[test]
 fn a_server_that_speaks_first_is_heard_while_the_flow_is_held() {
     use std::io::Write as _;
 

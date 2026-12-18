@@ -555,9 +555,9 @@ the server a TCP flow's first bytes ask for before it forwards anything the
 guest sent:
 
 - **TLS**: the server name of the ClientHello, read across as many records as it
-  spans. First bytes are TLS where they begin a handshake record of a version a
-  server reads as TLS's, as Go's reads any below `0x1000`. Only the flow's
-  first ClientHello is read.
+  spans. First bytes are TLS where they begin a handshake record or an alert, of
+  any version below `0x1000`, as Go's server reads them. Only the flow's first
+  ClientHello is read.
 - **HTTP/1**: the `Host` header, and the host of an absolute or a `CONNECT`
   target, of [each request](#http-connections) on the connection.
 - **Anything else** is carried as it stands. Its address was admitted when the
@@ -610,6 +610,8 @@ from than the stack would:
 
 - A ClientHello naming two servers, or one whose first record carries a
   version other than TLS's, which no client writes and Go's server still reads.
+- An alert ahead of the ClientHello. Go's server and rustls pass over a warning
+  alert there and read the ClientHello behind it. No client sends one.
 - A ClientHello carrying Encrypted Client Hello, or Encrypted SNI before it. A
   server holding the key serves the name encrypted inside, which the stack
   cannot read. A browser without a key commonly sends a GREASE extension in its
