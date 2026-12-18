@@ -178,7 +178,9 @@ impl NetStack {
     /// attachment's nameserver resolved to it, and this asks of no attachment,
     /// so it answers by the address rules: a destination a name rule alone
     /// would admit answers `false`, and one a name rule alone would refuse
-    /// answers as the address rules have it.
+    /// answers as the address rules have it. An `@local` rule matches the
+    /// private ranges here, and not the host's own networks, which an
+    /// attachment reads as it attaches.
     ///
     /// ```
     /// use ferroday_cage::{NetStack, Transport};
@@ -271,7 +273,7 @@ impl NetStack {
     /// would reach a TCP service past it.
     ///
     /// Where a destination rule decides by the host's own networks, an allow
-    /// name rule among them, attaching reads them from the kernel over
+    /// name rule or an `@local` rule, attaching reads them from the kernel over
     /// rtnetlink, in the calling thread's network namespace, and fails with
     /// [`NetStackError::OwnNetworks`] where it cannot read them all.
     ///

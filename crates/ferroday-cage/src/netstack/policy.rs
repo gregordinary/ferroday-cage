@@ -51,14 +51,14 @@ pub(super) struct Policy {
     pub(super) own: Vec<(IpAddr, u8)>,
 }
 
-/// The private ranges a name rule does not admit an address in: RFC 1918's
-/// three, the shared address space of RFC 6598, and IPv6's unique local
-/// addresses. Beside them, the blocks no global route reaches that a network
-/// can route within itself: IETF protocol assignments (`192.0.0.0/24`, RFC
-/// 6890), the benchmarking block (`198.18.0.0/15`, RFC 2544), the reserved
-/// `240.0.0.0/4`, and IPv6's site-local addresses (`fec0::/10`), deprecated
-/// by RFC 3879 and still routed where a site kept them. The IANA registries
-/// mark each not globally reachable.
+/// The private ranges a name rule does not admit an address in, and `@local`
+/// matches: RFC 1918's three, the shared address space of RFC 6598, and IPv6's
+/// unique local addresses. Beside them, the blocks no global route reaches that
+/// a network can route within itself: IETF protocol assignments
+/// (`192.0.0.0/24`, RFC 6890), the benchmarking block (`198.18.0.0/15`, RFC
+/// 2544), the reserved `240.0.0.0/4`, and IPv6's site-local addresses
+/// (`fec0::/10`), deprecated by RFC 3879 and still routed where a site kept
+/// them. The IANA registries mark each not globally reachable.
 ///
 /// The documentation blocks are not among them: no network numbers its hosts
 /// from one.
@@ -85,9 +85,23 @@ impl Policy {
 
     /// Whether a rule decides by the host's own networks, which an attachment
     /// then reads ([`own`](super::own)): an allow name rule, which admits no
-    /// address on them.
+    /// address on them, and an `@local` rule, allow or deny, which matches
+    /// them.
     pub(super) fn reads_own_networks(&self) -> bool {
         self.allow.iter().any(DestinationRule::is_name)
+            || self
+                .allow
+                .iter()
+                .chain(&self.deny)
+                .any(DestinationRule::is_local)
+    }
+
+    /// Whether `address` is local: in a [private range](PRIVATE), or on one of
+    /// the host's own networks, as itself or as the IPv4 address it reaches
+    /// through NAT64's well-known prefix ([`prefix::holds`]). An allow name
+    /// rule admits no local address, and `@local` matches every one.
+    pub(super) fn is_local(&self, address: IpAddr) -> bool {
+        prefix::holds(&PRIVATE, address) || prefix::holds(&self.own, address)
     }
 
     /// Whether any deny rule is a name rule, so an alias an answer passes
@@ -176,6 +190,9 @@ impl Policy {
     /// the policy has an allow name rule: the guest learned the address
     /// elsewhere.
     ///
+    /// An `@local` rule is an address rule over every [local](Self::is_local)
+    /// address.
+    ///
     /// An address under NAT64's well-known prefix is matched as itself and as
     /// the IPv4 address it embeds, since a translator carries the flow to that
     /// address ([`prefix::nat64_embedded`]). An IPv4 rule therefore covers the
@@ -190,9 +207,11 @@ impl Policy {
         aliases: impl Iterator<Item = &'a Arc<str>> + Clone,
     ) -> (Result<FlowAdmission, FlowRefusal>, Option<&'a Arc<str>>) {
         let embedded = prefix::translated(address);
+        let local = |address| self.is_local(address);
         let by_address = |rule: &DestinationRule| {
-            rule.matches_address(transport, address, port)
-                || embedded.is_some_and(|embedded| rule.matches_address(transport, embedded, port))
+            rule.matches_address(transport, address, port, local)
+                || embedded
+                    .is_some_and(|embedded| rule.matches_address(transport, embedded, port, local))
         };
         let by_name = |rule: &DestinationRule| names.clone().find(|name| rule.matches_name(name));
         for rule in &self.deny {
@@ -226,7 +245,7 @@ impl Policy {
             let rule = rule.clone();
             let refusal = if transport == Transport::Udp {
                 FlowRefusal::NameOverUdp { rule }
-            } else if prefix::holds(&PRIVATE, address) || prefix::holds(&self.own, address) {
+            } else if self.is_local(address) {
                 FlowRefusal::PrivateBehindName { rule }
             } else {
                 return (Ok(FlowAdmission::Allowed { rule }), Some(name));
@@ -605,6 +624,96 @@ mod tests {
                     .0
                     .is_ok(),
                 "{elsewhere}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_matches_the_private_ranges_and_the_host_s_own_networks() {
+        let own = vec![
+            ("2001:db8:1:2::".parse().unwrap(), 64),
+            ("203.0.113.0".parse().unwrap(), 24),
+        ];
+        // Everything but the local network.
+        let mut outward = rules(&[], &["@local"]);
+        outward.own = own.clone();
+        for local in [
+            "192.168.1.1",
+            "10.0.0.1",
+            "fd12::1",
+            "2001:db8:1:2::77",
+            "203.0.113.9",
+            "64:ff9b::203.0.113.9",
+            "64:ff9b::10.1.2.3",
+        ] {
+            for transport in [Transport::Tcp, Transport::Udp] {
+                assert_eq!(
+                    outward.decide_unnamed(transport, ip(local), 443),
+                    Err(FlowRefusal::Denied {
+                        rule: rule("@local")
+                    }),
+                    "{local}"
+                );
+            }
+        }
+        for elsewhere in ["198.51.100.7", "2001:db8:1:3::77", "64:ff9b::198.51.100.7"] {
+            assert_eq!(
+                outward.decide_unnamed(Transport::Tcp, ip(elsewhere), 443),
+                Ok(FlowAdmission::Default),
+                "{elsewhere}"
+            );
+        }
+        // The local network's SSH alone.
+        let mut inward = rules(&["tcp:@local:22"], &[]);
+        inward.own = own;
+        let ssh = inward.decide_unnamed(Transport::Tcp, ip("2001:db8:1:2::77"), 22);
+        assert_eq!(
+            ssh,
+            Ok(FlowAdmission::Allowed {
+                rule: rule("tcp:@local:22")
+            })
+        );
+        for (transport, address, port) in [
+            (Transport::Tcp, "2001:db8:1:2::77", 80),
+            (Transport::Udp, "192.168.1.1", 22),
+            (Transport::Tcp, "198.51.100.7", 22),
+        ] {
+            assert_eq!(
+                inward.decide_unnamed(transport, ip(address), port),
+                Err(FlowRefusal::NotAllowed),
+                "{address}"
+            );
+        }
+        // An exact grant, as an address rule's is: what the flow sends is
+        // held to no rule.
+        assert_eq!(inward.hold(&ssh.unwrap(), 22), None);
+        // Where the host's networks were not read, the private ranges alone
+        // are local, as they are to `NetStack::forwards`.
+        let bare = rules(&[], &["@local"]);
+        assert!(
+            bare.decide_unnamed(Transport::Tcp, ip("203.0.113.9"), 443)
+                .is_ok()
+        );
+        assert!(
+            bare.decide_unnamed(Transport::Tcp, ip("192.168.1.1"), 443)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn only_a_rule_that_decides_by_the_host_s_networks_has_them_read() {
+        for (allow, deny, reads) in [
+            (&["example.com"][..], &[][..], true),
+            (&["*.example.com:443"], &[], true),
+            (&["@local"], &[], true),
+            (&[], &["tcp:@local:22"], true),
+            (&["192.0.2.0/24"], &["example.com"], false),
+            (&[], &[], false),
+        ] {
+            assert_eq!(
+                rules(allow, deny).reads_own_networks(),
+                reads,
+                "{allow:?} {deny:?}"
             );
         }
     }

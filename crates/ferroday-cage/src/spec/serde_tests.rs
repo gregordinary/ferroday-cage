@@ -24,8 +24,8 @@ fn a_text_value_of_the_wrong_type_names_what_was_expected() {
     #[cfg(feature = "netstack")]
     assert_eq!(
         expected(crate::DestinationRule::deserialize(wrong()).unwrap_err()),
-        "invalid type: integer `7`, expected a destination rule: an address, a network or \
-             a name, with optional ports"
+        "invalid type: integer `7`, expected a destination rule: an address, a network, \
+             `@local` or a name, with optional ports"
     );
     #[cfg(feature = "hardening")]
     for (refusal, letters) in [

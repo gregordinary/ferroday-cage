@@ -186,7 +186,7 @@ pub enum NetStackError {
     },
     /// The host's own networks could not be read when the stack attached,
     /// and a destination rule decides by them: an allow name rule, which
-    /// admits no address on them.
+    /// admits no address on them, or an `@local` rule, which matches them.
     ///
     /// They are asked of the kernel over rtnetlink, in the network namespace
     /// of the thread that attaches the stack. A rule would admit an address

@@ -349,6 +349,7 @@ the text `fcage` and the stack's profile format take as well:
 | `192.0.2.0/24`, `2001:db8::/32` | every address in the network |
 | `example.com` | the name, by way of the stack's [nameserver](#names) |
 | `*.example.com` | every name below `example.com`, at any depth, and not `example.com` itself |
+| `@local` | every address in a private range or on one of the host's own networks |
 | `RULE:443`, `RULE:80,443`, `RULE:8000-8999` | the rule, on those ports alone |
 | `tcp:RULE`, `udp:RULE` | the rule, over that transport alone |
 
@@ -357,6 +358,13 @@ Unbracketed, its colons are its own and it carries no ports. An address rule
 covers TCP and UDP unless a transport says otherwise. A name rule admits TCP
 alone, so `udp:` does not qualify one. A name is compared without regard to
 case.
+
+`@local` is the local network, which no fixed address can name. It is the
+private ranges and the host's own networks that an allow name rule admits no
+address on, as [names](#names) lists them. The stack reads the host's networks
+as it attaches. A LAN numbered from a global IPv6 prefix and the host's own
+public addresses are therefore among them. It is an address rule like any other,
+with transports and ports. `local` alone is a name.
 
 The rules decide a destination together:
 
@@ -378,10 +386,10 @@ let mirror = NetStack::builder()
 assert!(mirror.forwards(Transport::Tcp, "203.0.113.9:443".parse()?));
 assert!(!mirror.forwards(Transport::Tcp, "198.51.100.1:443".parse()?));
 
-// Everything but the local network.
+// Everything but the local network: the private ranges and the host's own
+// networks.
 let outward = NetStack::builder()
-    .deny("192.168.0.0/16".parse()?)
-    .deny("fc00::/7".parse()?)
+    .deny("@local".parse()?)
     .build()?;
 assert!(outward.forwards(Transport::Udp, "198.51.100.1:53".parse()?));
 assert!(!outward.forwards(Transport::Tcp, "192.168.1.1:80".parse()?));
@@ -490,7 +498,8 @@ The stack asks the kernel for the host's own networks over rtnetlink, in the
 network namespace of the thread that attaches it. An attachment that cannot read
 them all fails with [`NetStackError::OwnNetworks`] rather than leave one out. A
 service whose address families are restricted needs `AF_NETLINK` among them for
-an allow name rule.
+an allow name rule or an `@local` rule. An `@local` rule matches these networks
+and the private ranges.
 
 A flow is held to the names pinned as it opens: a TCP flow at its connection
 attempt, and a UDP flow at its first datagram. It keeps that decision while it

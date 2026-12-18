@@ -860,6 +860,39 @@ fn a_deny_rule_refuses_what_an_allow_rule_admits_and_alone_admits_the_rest() {
     }
 }
 
+/// The host's own address is local, whether a private range holds it or only
+/// the host's own networks, which the stack reads as it attaches.
+#[test]
+fn local_matches_the_host_s_own_address() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    let Some(host) = routable() else {
+        return;
+    };
+    let connect = |port| format!("echo ping | /usr/bin/nc -w 3 {host} {port}");
+
+    let (port, received) = banner_listener_on(host, b"refused\n");
+    let stack = ruled(NetStack::builder(), &[], &["@local".to_string()]);
+    let (ok, stdout, reports) = run_reporting(rootfs, &stack, &connect(port));
+    assert!(!ok && !stdout.contains("refused"), "{stdout}");
+    assert!(never_reached(&received));
+    assert_eq!(reports, [tcp((host, port), "denied by @local")]);
+
+    let (port, received) = banner_listener_on(host, b"admitted\n");
+    let allow = format!("tcp:@local:{port}");
+    let stack = ruled(NetStack::builder(), std::slice::from_ref(&allow), &[]);
+    let (ok, stdout, reports) = run_reporting(rootfs, &stack, &connect(port));
+    assert!(ok && stdout.contains("admitted"), "{stdout}");
+    assert_eq!(reports, [tcp((host, port), format!("allowed by {allow}"))]);
+    received
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the host's server heard from the guest");
+}
+
 #[test]
 fn a_transport_rule_carries_its_own_transport_alone() {
     let Some(rootfs) = common::fixture_rootfs() else {
@@ -1648,9 +1681,9 @@ fn attach_refuses_rules_the_host_s_own_networks_cannot_be_read_for() {
 }
 
 /// Not a test of its own: with [`NO_NETLINK_PROBE`] set, attaches stacks where
-/// no netlink socket can be opened, and reports the refusal of the one whose
-/// allow name rule needs the host's own networks. Without the variable it
-/// does nothing.
+/// no netlink socket can be opened, and reports the refusal of those whose
+/// rules need the host's own networks, an allow name rule and an `@local`
+/// rule. Without the variable it does nothing.
 #[cfg(all(feature = "hardening", target_pointer_width = "64"))]
 #[test]
 fn probe_attach_where_netlink_is_refused() {
@@ -1680,15 +1713,17 @@ fn probe_attach_where_netlink_is_refused() {
         .expect("a stack whose rules need none of the host's networks attaches")
         .stop()
         .expect("the stack stops cleanly");
-    let err = attach("example.com").expect_err("an allow name rule needs the host's networks");
-    assert!(
-        matches!(
-            &err,
-            NetStackError::OwnNetworks { source: Some(source), .. }
-                if source.raw_os_error() == Some(libc::EPERM)
-        ),
-        "{err:?}",
-    );
+    for rule in ["example.com", "tcp:@local:22"] {
+        let err = attach(rule).expect_err("the rule needs the host's networks");
+        assert!(
+            matches!(
+                &err,
+                NetStackError::OwnNetworks { source: Some(source), .. }
+                    if source.raw_os_error() == Some(libc::EPERM)
+            ),
+            "{rule}: {err:?}",
+        );
+    }
     println!("probe refused");
 }
 

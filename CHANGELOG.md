@@ -634,6 +634,14 @@ consumer upgrading can skip it.
 
 ### Added
 
+- A destination rule `@local` matches the local network: every address in
+  the private ranges an allow name rule admits no address in, and on the
+  host's own networks, which the stack reads from the host as it attaches. It
+  takes transports and ports as an address rule does, in the builder, the
+  stack's profile format and `fcage`, so `--netstack-deny @local` carries
+  everything but the local network, a LAN numbered from a global IPv6 prefix
+  and the host's own public addresses included. `NetStack::forwards`, which
+  asks of no attachment, matches it to the private ranges alone.
 - `fcage` ships an AppArmor profile for a host that restricts unprivileged
   user namespaces to programs a profile exempts, as Ubuntu 23.10 and later do.
   It exempts `fcage` and holds every command it runs to a child profile, which

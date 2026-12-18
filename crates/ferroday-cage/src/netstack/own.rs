@@ -3,12 +3,13 @@
 //!
 //! A name anyone can register can be resolved to an address on the host's own
 //! network, so an allow name rule admits none there, as it admits none in a
-//! private range ([`Policy::decide`](super::policy::Policy::decide)). The
-//! private ranges are fixed; these are read from the host when a stack whose
-//! rules decide by them attaches, so they cover a LAN numbered from global
-//! addresses, and the host's own public addresses, where a service bound to
-//! every address answers. They are a snapshot: a network the host joins later
-//! is not among them.
+//! private range ([`Policy::decide`](super::policy::Policy::decide)), and an
+//! `@local` rule matches them as it matches the private ranges. The private
+//! ranges are fixed; these are read from the host when a stack whose rules
+//! decide by them attaches, so they cover a LAN numbered from global addresses,
+//! and the host's own public addresses, where a service bound to every address
+//! answers. They are a snapshot: a network the host joins later is not among
+//! them.
 //!
 //! They are asked of the kernel over rtnetlink, from the thread that attaches
 //! the stack, so they are those of the network namespace the stack's own

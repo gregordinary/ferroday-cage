@@ -52,6 +52,7 @@ impl fmt::Display for Transport {
 /// | `example.com` | the name |
 /// | `*.example.com` | every name below `example.com`, at any depth, and not `example.com` itself |
 /// | `*` | every name |
+/// | `@local` | every address in a private range or on one of the host's own networks |
 /// | `RULE:443`, `RULE:80,443`, `RULE:8000-8999` | the rule, on those ports alone |
 /// | `tcp:RULE`, `udp:RULE` | the rule, over that transport alone |
 ///
@@ -60,6 +61,12 @@ impl fmt::Display for Transport {
 /// a port's. Unbracketed it carries no ports, so `2001:db8::1:443` is one
 /// address. An address rule covers TCP and UDP unless a transport says
 /// otherwise. A name rule admits TCP alone, so `udp:` does not qualify one.
+///
+/// `@local` is the local network, which no fixed address can name: the
+/// private ranges a name rule admits no address in, and the networks the host
+/// is on, which the stack reads from the host as it attaches. It is an address
+/// rule like any other, with transports and ports, written in any case and
+/// written back as `@local`. `local` alone is a name.
 ///
 /// A name rule matches the names the guest asks the stack's nameserver about,
 /// and a flow to an address the nameserver resolved such a name to; see
@@ -85,6 +92,8 @@ impl fmt::Display for Transport {
 /// assert_eq!(rule.to_string(), "tcp:[2001:db8::/32]:443,8000-8999");
 /// let rule: DestinationRule = "192.0.2.7/32".parse().unwrap();
 /// assert_eq!(rule.to_string(), "192.0.2.7");
+/// let rule: DestinationRule = "TCP:@Local:22".parse().unwrap();
+/// assert_eq!(rule.to_string(), "tcp:@local:22");
 /// assert!("udp:example.com".parse::<DestinationRule>().is_err());
 /// assert!("127.1".parse::<DestinationRule>().is_err());
 /// ```
@@ -117,7 +126,13 @@ enum Target {
         /// The prefix length, at most the family's width.
         prefix_len: u8,
     },
+    /// Every address the policy holds local: in a private range, or on one of
+    /// the host's own networks ([`Policy::is_local`](super::Policy::is_local)).
+    Local,
 }
+
+/// How `@local` is spelled, in lower case.
+const LOCAL: &str = "@local";
 
 /// A range of ports, both ends included and neither 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -140,16 +155,27 @@ impl DestinationRule {
     }
 
     /// Whether the rule matches a flow over `transport` to `address` on
-    /// `port` by its address. A name rule matches no address.
-    pub(super) fn matches_address(&self, transport: Transport, address: IpAddr, port: u16) -> bool {
-        let Target::Network {
-            network,
-            prefix_len,
-        } = self.target
-        else {
+    /// `port` by its address: a network rule where its network holds the
+    /// address, and `@local` where `local` says the address is local. A name
+    /// rule matches no address.
+    pub(super) fn matches_address(
+        &self,
+        transport: Transport,
+        address: IpAddr,
+        port: u16,
+        local: impl FnOnce(IpAddr) -> bool,
+    ) -> bool {
+        if !self.covers(transport, port) {
             return false;
-        };
-        self.covers(transport, port) && prefix::contains(network, prefix_len, address)
+        }
+        match self.target {
+            Target::Network {
+                network,
+                prefix_len,
+            } => prefix::contains(network, prefix_len, address),
+            Target::Local => local(address),
+            Target::Name(_) | Target::Below(_) => false,
+        }
     }
 
     /// Whether the rule matches `name`, a name's text as the stack's nameserver
@@ -169,13 +195,18 @@ impl DestinationRule {
             Target::Below(base) => name
                 .strip_suffix(&**base)
                 .is_some_and(|above| above.len() > 1 && above.ends_with('.')),
-            Target::Network { .. } => false,
+            Target::Network { .. } | Target::Local => false,
         }
     }
 
     /// Whether the rule matches names rather than addresses.
     pub(in crate::netstack) fn is_name(&self) -> bool {
         matches!(self.target, Target::Name(_) | Target::Below(_))
+    }
+
+    /// Whether the rule is `@local`, which matches by the host's own networks.
+    pub(in crate::netstack) fn is_local(&self) -> bool {
+        matches!(self.target, Target::Local)
     }
 
     /// Whether the rule is a wildcard over every name, or over every name
@@ -267,8 +298,14 @@ fn split_ports(text: &str) -> Result<(&str, Option<&str>), &'static str> {
 }
 
 /// Parses a rule's target: a network, an address, a bracketed IPv6 one of
-/// either, or a name.
+/// either, `@local`, or a name.
 fn parse_target(text: &str) -> Result<Target, &'static str> {
+    if text.eq_ignore_ascii_case(LOCAL) {
+        return Ok(Target::Local);
+    }
+    if text.starts_with('@') {
+        return Err("`@local` is the one target spelled with `@`");
+    }
     if let Some(inner) = text.strip_prefix('[') {
         let inner = inner.strip_suffix(']').unwrap_or(inner);
         return match parse_network(inner) {
@@ -436,6 +473,7 @@ impl fmt::Display for DestinationRule {
             }
             Target::Below(base) if base.is_empty() => f.write_str("*")?,
             Target::Below(base) => write!(f, "*.{base}")?,
+            Target::Local => f.write_str(LOCAL)?,
             Target::Network {
                 network,
                 prefix_len,
@@ -462,7 +500,7 @@ impl fmt::Display for DestinationRule {
 
 serde_text!(
     DestinationRule,
-    "a destination rule: an address, a network or a name, with optional ports"
+    "a destination rule: an address, a network, `@local` or a name, with optional ports"
 );
 
 /// The error from parsing a [`DestinationRule`] outside its grammar.
@@ -565,6 +603,9 @@ mod tests {
             "tcp:2001:db8::/32",
             "udp:[2001:db8::53]:53",
             "tcp:*:443",
+            "@local",
+            "tcp:@local:22,8000-8999",
+            "udp:@local",
         ] {
             assert_eq!(rule(text).to_string(), text, "{text}");
         }
@@ -585,6 +626,8 @@ mod tests {
             ("[2001:db8::1]", "2001:db8::1"),
             ("[2001:db8::/32]", "2001:db8::/32"),
             ("example.com:443-443", "example.com:443"),
+            ("@LOCAL", "@local"),
+            ("Tcp:@Local:22", "tcp:@local:22"),
         ] {
             let parsed = rule(given);
             assert_eq!(parsed.to_string(), written, "{given}");
@@ -734,6 +777,10 @@ mod tests {
                 "only an IPv6 address or network is bracketed",
             ),
             ("[2001:db8::1", "an opening `[` has no closing `]`"),
+            ("@lan", "`@local` is the one target spelled with `@`"),
+            ("@local.", "`@local` is the one target spelled with `@`"),
+            ("@", "`@local` is the one target spelled with `@`"),
+            ("[@local]", "only an IPv6 address or network is bracketed"),
             (
                 "[2001:db8::1]443",
                 "only `:PORTS` may follow a bracketed address",
@@ -783,6 +830,23 @@ mod tests {
         assert!(rule("com").is_name());
         assert!(rule("*").is_name());
         assert!(!rule("192.0.2.1").is_name());
+        assert!(!rule("@local").is_name() && rule("@local").is_local());
+        // `local` alone is a name like any other.
+        assert!(rule("local").is_name() && !rule("local").is_local());
+    }
+
+    #[test]
+    fn local_matches_what_the_policy_holds_local_on_its_ports() {
+        let local = |address: IpAddr| address == IpAddr::from([192, 0, 2, 7]);
+        let any = rule("@local");
+        assert!(any.matches_address(Transport::Tcp, "192.0.2.7".parse().unwrap(), 80, local));
+        assert!(any.matches_address(Transport::Udp, "192.0.2.7".parse().unwrap(), 53, local));
+        assert!(!any.matches_address(Transport::Tcp, "192.0.2.8".parse().unwrap(), 80, local));
+        let ruled = rule("tcp:@local:22");
+        assert!(ruled.matches_address(Transport::Tcp, "192.0.2.7".parse().unwrap(), 22, local));
+        assert!(!ruled.matches_address(Transport::Tcp, "192.0.2.7".parse().unwrap(), 80, local));
+        assert!(!ruled.matches_address(Transport::Udp, "192.0.2.7".parse().unwrap(), 22, local));
+        assert!(!any.matches_name("local"));
     }
 
     #[test]
@@ -837,6 +901,8 @@ mod tests {
             "127.1",
             "tcé:example.com",
             "",
+            "TCP:@Local:22",
+            "@lan",
         ] {
             exercise(text.as_bytes());
         }
