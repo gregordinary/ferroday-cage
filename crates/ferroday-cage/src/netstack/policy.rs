@@ -196,8 +196,13 @@ impl Policy {
     /// An address under NAT64's well-known prefix is matched as itself and as
     /// the IPv4 address it embeds, since a translator carries the flow to that
     /// address ([`prefix::nat64_embedded`]). An IPv4 rule therefore covers the
-    /// address's translated spelling as well, and a deny rule cannot be passed
-    /// by way of the translator.
+    /// address's spelling under that prefix as well, and a deny rule written
+    /// for IPv4 cannot be passed by way of a translator on it. No other prefix
+    /// says in the address that it embeds one: an IPv4 rule does not cover an
+    /// address under a network-specific prefix such as `64:ff9b:1::/48`, under
+    /// 6to4's `2002::/16`, or in the translated form `::ffff:0:a.b.c.d`. A
+    /// caller whose host reaches IPv4 through one of those names its prefix in
+    /// a rule of its own.
     pub(super) fn decide<'a>(
         &self,
         transport: Transport,

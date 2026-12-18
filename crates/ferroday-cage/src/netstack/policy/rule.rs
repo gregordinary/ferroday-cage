@@ -83,7 +83,11 @@ impl fmt::Display for Transport {
 /// label, and a name not in its ASCII form, which for an internationalized name
 /// is its `xn--` spelling. It refuses a name whose last label is a number,
 /// `2130706433`, `127.1` or `0x7f`, since a resolver may read such a name as an
-/// address.
+/// address. It refuses a network inside NAT64's well-known prefix,
+/// `64:ff9b::/96`, and longer than it, such as `64:ff9b::192.0.2.7`: that names
+/// IPv4 addresses in a translator's spelling, and the IPv4 rule, `192.0.2.7`,
+/// covers both spellings. The prefix itself names every translated destination,
+/// and is a rule like any other network.
 ///
 /// ```
 /// use ferroday_cage::DestinationRule;
@@ -96,6 +100,7 @@ impl fmt::Display for Transport {
 /// assert_eq!(rule.to_string(), "tcp:@local:22");
 /// assert!("udp:example.com".parse::<DestinationRule>().is_err());
 /// assert!("127.1".parse::<DestinationRule>().is_err());
+/// assert!("64:ff9b::192.0.2.7".parse::<DestinationRule>().is_err());
 /// ```
 // A rule's parts are shared rather than owned, so a clone costs no allocation:
 // the stack clones the rule that decides a flow into the flow's report, and it
@@ -355,10 +360,35 @@ fn parse_network(text: &str) -> Option<Result<Target, &'static str>> {
             "the address has bits set past its prefix, so it names no network",
         ));
     }
+    if let Some(reason) = ipv4_spelled_as_ipv6(network, prefix_len) {
+        return Some(Err(reason));
+    }
     Some(Ok(Target::Network {
         network,
         prefix_len,
     }))
+}
+
+/// The reason to refuse `network`/`prefix_len` where it names IPv4 addresses
+/// in an IPv6 spelling, or `None` where it does not.
+///
+/// A rule written so reads as a rule for the IPv4 addresses and would not
+/// match them. Under NAT64's well-known prefix, a network longer than the
+/// prefix names the IPv4 addresses a translator reaches, and an IPv4 rule
+/// already covers that spelling ([`prefix::translated`]), where this one would
+/// not cover the IPv4 literal. The prefix itself, or a network around it,
+/// names the translated destinations as a whole, and stays.
+fn ipv4_spelled_as_ipv6(network: IpAddr, prefix_len: u8) -> Option<&'static str> {
+    let IpAddr::V6(v6) = network else {
+        return None;
+    };
+    if prefix_len > 96 && prefix::nat64_embedded(v6).is_some() {
+        return Some(
+            "it names IPv4 addresses under NAT64's prefix, `64:ff9b::/96`; the IPv4 network \
+             written as such covers that spelling too",
+        );
+    }
+    None
 }
 
 /// Parses a name, or a wildcard over the names below one, lowering its case
@@ -606,6 +636,9 @@ mod tests {
             "@local",
             "tcp:@local:22,8000-8999",
             "udp:@local",
+            "64:ff9b::/96",
+            "64:ff9b::/64",
+            "64:ff9b:1::c000:207",
         ] {
             assert_eq!(rule(text).to_string(), text, "{text}");
         }
@@ -784,6 +817,21 @@ mod tests {
             (
                 "[2001:db8::1]443",
                 "only `:PORTS` may follow a bracketed address",
+            ),
+            (
+                "64:ff9b::192.0.2.7",
+                "it names IPv4 addresses under NAT64's prefix, `64:ff9b::/96`; the IPv4 network \
+                 written as such covers that spelling too",
+            ),
+            (
+                "tcp:[64:ff9b::c000:200/120]:443",
+                "it names IPv4 addresses under NAT64's prefix, `64:ff9b::/96`; the IPv4 network \
+                 written as such covers that spelling too",
+            ),
+            (
+                "64:ff9b::/97",
+                "it names IPv4 addresses under NAT64's prefix, `64:ff9b::/96`; the IPv4 network \
+                 written as such covers that spelling too",
             ),
             (
                 "2001:db8::zz",

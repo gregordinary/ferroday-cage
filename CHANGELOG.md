@@ -631,6 +631,15 @@ consumer upgrading can skip it.
   authority records, or sets the TC bit, is answered FORMERR and not relayed:
   a resolver can drop one unanswered, which held the exchange open for its
   five seconds.
+- **Breaking.** A destination rule for a network inside NAT64's well-known
+  prefix and longer than it, such as `64:ff9b::192.0.2.7`, is refused as it is
+  parsed. It named IPv4 addresses in a translator's spelling and covered that
+  spelling alone, so a deny rule written so left the IPv4 address reachable;
+  the IPv4 rule covers both. The prefix itself, `64:ff9b::/96`, and a network
+  around it are rules as before. The networking chapter now says that no other
+  prefix is unfolded: an IPv4 rule does not cover an address under a
+  network-specific prefix such as `64:ff9b:1::/48`, under 6to4, or in the
+  translated form `::ffff:0:a.b.c.d`.
 
 ### Added
 

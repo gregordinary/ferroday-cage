@@ -413,10 +413,17 @@ Some of the stack's behaviour sits outside the rules:
   rule neither widens nor narrows them.
 - A connection to the [nameserver](#dns) is the stack's own too. The rules
   decide the questions it relays instead, as [names](#names) describes.
-- An IPv4 rule covers the address's NAT64 spelling, `64:ff9b::a.b.c.d`, too,
-  since a translator carries a flow there to the IPv4 address. So does a name
-  rule, for a name resolved to the IPv4 address. A deny rule cannot be passed by
-  way of the translator.
+- An IPv4 rule covers the address's spelling under NAT64's well-known prefix,
+  `64:ff9b::a.b.c.d`, too, since a translator carries a flow there to the IPv4
+  address. So does a name rule, for a name resolved to the IPv4 address. A deny
+  rule written for IPv4 cannot be passed by way of a translator on that prefix.
+  A rule written inside the prefix, such as `64:ff9b::192.0.2.7`, is refused as
+  it is parsed, since the IPv4 rule covers both spellings.
+- No other prefix says in the address that it embeds an IPv4 one. An IPv4 rule
+  does not cover an address under a network-specific translation prefix such
+  as `64:ff9b:1::/48`, under 6to4's `2002::/16`, or in the translated form
+  `::ffff:0:a.b.c.d`. Where the host reaches IPv4 through one of those, a rule
+  of the caller's names the prefix itself.
 
 #### Names
 
