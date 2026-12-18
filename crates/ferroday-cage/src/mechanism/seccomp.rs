@@ -244,6 +244,10 @@ pub(crate) const EPROTONOSUPPORT: u16 = 93;
 /// not offer at a level. The generic number, as [`ENOSYS`] is.
 pub(crate) const ENOPROTOOPT: u16 = 92;
 
+/// `ENOTTY`, the error `ioctl` answers for a request the descriptor's device
+/// does not offer. The generic number, as [`ENOSYS`] is.
+pub(crate) const ENOTTY: u16 = 25;
+
 /// `AF_INET`.
 const AF_INET: u32 = 2;
 /// `AF_INET6`.
@@ -302,6 +306,24 @@ const GENERIC_SOCKET: u32 = 198;
 const GENERIC_SOCKETPAIR: u32 = 199;
 /// `setsockopt` in the generic syscall table.
 const GENERIC_SETSOCKOPT: u32 = 208;
+/// `ioctl` on x86_64, which the 64-bit ABI alone calls by this number.
+const X86_64_IOCTL: u32 = 16;
+/// `ioctl` through the x32 ABI, a number of x32's own, with
+/// [`X32_SYSCALL_BIT`] set.
+const X32_IOCTL: u32 = X32_SYSCALL_BIT | 514;
+/// `ioctl` on 32-bit x86.
+const I386_IOCTL: u32 = 54;
+/// `ioctl` on 32-bit arm, under the EABI.
+const ARM_IOCTL: u32 = 54;
+/// `ioctl` in the generic syscall table.
+const GENERIC_IOCTL: u32 = 29;
+/// `VHOST_VSOCK_SET_GUEST_CID`, the request that gives a vhost-vsock device
+/// the context id its guest is addressed by: `_IOW(0xAF, 0x60, __u64)`, in the
+/// request encoding x86, arm and RISC-V share.
+const VHOST_VSOCK_SET_GUEST_CID: u32 = 0x4008_AF60;
+/// `VHOST_VSOCK_SET_RUNNING`, the request that starts and stops a vhost-vsock
+/// device's queues: `_IOW(0xAF, 0x61, int)`.
+const VHOST_VSOCK_SET_RUNNING: u32 = 0x4004_AF61;
 
 /// The three key-management calls, by the numbers one syscall table gives
 /// them.
@@ -360,97 +382,113 @@ pub(super) const fn jump(code: u16, k: u32, jt: u8, jf: u8) -> SockFilter {
 /// every test any of its forms makes; [`Forms::of`] leaves out the tests a form
 /// does not make.
 ///
-/// `setsockopt` is tested before the x32 bit is masked off, since x32 calls it
-/// by a number of its own, and the 64-bit ABI's number through x32 reaches
-/// nothing.
+/// `setsockopt` and `ioctl` are tested before the x32 bit is masked off, since
+/// x32 calls each by a number of its own, and the 64-bit ABI's number through
+/// x32 reaches nothing.
 ///
 /// ```text
 ///   [0]  A = arch
 ///   [1]  x86_64 or x32: to [4]
-///   [2]  32-bit x86: to [12]
+///   [2]  32-bit x86: to [14]
 ///   [3]  any other architecture: kill
 ///   [4]  A = nr
-///   [5]  setsockopt: to [33]            the network rights'
-///   [6]  x32's setsockopt: to [33]      the network rights'
-///   [7]  A &= !__X32_SYSCALL_BIT        an x32 call reads as its 64-bit twin
-///   [8]  socket: to [23]
-///   [9]  socketpair: to [23]
-///   [10] io_uring_setup: to [41]
-///   [11] allow
-///   [12] A = nr
-///   [13] socket: to [23]
-///   [14] socketpair: to [23]
-///   [15] setsockopt: to [33]            the network rights'
-///   [16] socketcall: to [19]
-///   [17] io_uring_setup: to [41]
-///   [18] allow
-///   [19] A = the low half of args[0]    socketcall's call number
-///   [20] SYS_SOCKET: to [38]
-///   [21] SYS_SETSOCKOPT: to [40]        the network rights'
-///   [22] allow
-///   [23] A = the low half of args[0]    the address family
-///   [24] AF_VSOCK: to [38]              a namespace's
-///   [25] AF_SMC: to [38]                the network rights'
-///   [26] AF_INET: to [29]               the network rights'
-///   [27] AF_INET6: to [29]              the network rights'
-///   [28] allow
-///   [29] A = the low half of args[2]    the protocol
-///   [30] IPPROTO_MPTCP: to [39]
-///   [31] IPPROTO_SMC: to [39]
-///   [32] allow
-///   [33] A = the low half of args[1]    setsockopt's level
-///   [34] SOL_TCP: to [35], else to [37]
-///   [35] A = the low half of args[2]    setsockopt's option
-///   [36] TCP_ULP: to [40]
-///   [37] allow
-///   [38] return EAFNOSUPPORT
-///   [39] return EPROTONOSUPPORT
-///   [40] return ENOPROTOOPT
-///   [41] return ENOSYS
+///   [5]  setsockopt: to [36]            the network rights'
+///   [6]  x32's setsockopt: to [36]      the network rights'
+///   [7]  ioctl: to [41]                 a namespace's
+///   [8]  x32's ioctl: to [41]           a namespace's
+///   [9]  A &= !__X32_SYSCALL_BIT        an x32 call reads as its 64-bit twin
+///   [10] socket: to [26]
+///   [11] socketpair: to [26]
+///   [12] io_uring_setup: to [48]
+///   [13] allow
+///   [14] A = nr
+///   [15] socket: to [26]
+///   [16] socketpair: to [26]
+///   [17] setsockopt: to [36]            the network rights'
+///   [18] ioctl: to [41]                 a namespace's
+///   [19] socketcall: to [22]
+///   [20] io_uring_setup: to [48]
+///   [21] allow
+///   [22] A = the low half of args[0]    socketcall's call number
+///   [23] SYS_SOCKET: to [45]
+///   [24] SYS_SETSOCKOPT: to [47]        the network rights'
+///   [25] allow
+///   [26] A = the low half of args[0]    the address family
+///   [27] AF_VSOCK: to [45]              a namespace's
+///   [28] AF_SMC: to [45]                the network rights'
+///   [29] AF_INET: to [32]               the network rights'
+///   [30] AF_INET6: to [32]              the network rights'
+///   [31] allow
+///   [32] A = the low half of args[2]    the protocol
+///   [33] IPPROTO_MPTCP: to [46]
+///   [34] IPPROTO_SMC: to [46]
+///   [35] allow
+///   [36] A = the low half of args[1]    setsockopt's level
+///   [37] SOL_TCP: to [38], else to [40]
+///   [38] A = the low half of args[2]    setsockopt's option
+///   [39] TCP_ULP: to [47]
+///   [40] allow
+///   [41] A = the low half of args[1]    ioctl's request
+///   [42] VHOST_VSOCK_SET_GUEST_CID: to [49]
+///   [43] VHOST_VSOCK_SET_RUNNING: to [49]
+///   [44] allow
+///   [45] return EAFNOSUPPORT
+///   [46] return EPROTONOSUPPORT
+///   [47] return ENOPROTOOPT
+///   [48] return ENOSYS
+///   [49] return ENOTTY
 /// ```
-const X86_NETWORK_FILTER: [SockFilter; 42] = [
+const X86_NETWORK_FILTER: [SockFilter; 50] = [
     stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
     jump(bpf::JMP_JEQ_K, AUDIT_ARCH_X86_64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_I386, 9, 0),
+    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_I386, 11, 0),
     stmt(bpf::RET_K, RET_KILL_PROCESS),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, X86_64_SETSOCKOPT, 27, 0),
-    jump(bpf::JMP_JEQ_K, X32_SETSOCKOPT, 26, 0),
+    jump(bpf::JMP_JEQ_K, X86_64_SETSOCKOPT, 30, 0),
+    jump(bpf::JMP_JEQ_K, X32_SETSOCKOPT, 29, 0),
+    jump(bpf::JMP_JEQ_K, X86_64_IOCTL, 33, 0),
+    jump(bpf::JMP_JEQ_K, X32_IOCTL, 32, 0),
     stmt(bpf::ALU_AND_K, !X32_SYSCALL_BIT),
-    jump(bpf::JMP_JEQ_K, X86_64_SOCKET, 14, 0),
-    jump(bpf::JMP_JEQ_K, X86_64_SOCKETPAIR, 13, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 30, 0),
+    jump(bpf::JMP_JEQ_K, X86_64_SOCKET, 15, 0),
+    jump(bpf::JMP_JEQ_K, X86_64_SOCKETPAIR, 14, 0),
+    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 35, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, I386_SOCKET, 9, 0),
-    jump(bpf::JMP_JEQ_K, I386_SOCKETPAIR, 8, 0),
-    jump(bpf::JMP_JEQ_K, I386_SETSOCKOPT, 17, 0),
+    jump(bpf::JMP_JEQ_K, I386_SOCKET, 10, 0),
+    jump(bpf::JMP_JEQ_K, I386_SOCKETPAIR, 9, 0),
+    jump(bpf::JMP_JEQ_K, I386_SETSOCKOPT, 18, 0),
+    jump(bpf::JMP_JEQ_K, I386_IOCTL, 22, 0),
     jump(bpf::JMP_JEQ_K, I386_SOCKETCALL, 2, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 23, 0),
+    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 27, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, SYS_SOCKET, 17, 0),
-    jump(bpf::JMP_JEQ_K, SYS_SETSOCKOPT, 18, 0),
+    jump(bpf::JMP_JEQ_K, SYS_SOCKET, 21, 0),
+    jump(bpf::JMP_JEQ_K, SYS_SETSOCKOPT, 22, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, AF_VSOCK, 13, 0),
-    jump(bpf::JMP_JEQ_K, AF_SMC, 12, 0),
+    jump(bpf::JMP_JEQ_K, AF_VSOCK, 17, 0),
+    jump(bpf::JMP_JEQ_K, AF_SMC, 16, 0),
     jump(bpf::JMP_JEQ_K, AF_INET, 2, 0),
     jump(bpf::JMP_JEQ_K, AF_INET6, 1, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 8, 0),
-    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 7, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 12, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 11, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
     jump(bpf::JMP_JEQ_K, SOL_TCP, 0, 2),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, TCP_ULP, 3, 0),
+    jump(bpf::JMP_JEQ_K, TCP_ULP, 7, 0),
+    stmt(bpf::RET_K, RET_ALLOW),
+    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
+    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_GUEST_CID, 6, 0),
+    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_RUNNING, 5, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::RET_K, ret_errno(EAFNOSUPPORT)),
     stmt(bpf::RET_K, ret_errno(EPROTONOSUPPORT)),
     stmt(bpf::RET_K, ret_errno(ENOPROTOOPT)),
     stmt(bpf::RET_K, ret_errno(ENOSYS)),
+    stmt(bpf::RET_K, ret_errno(ENOTTY)),
 ];
 
 /// The network filter for an arm kernel, aarch64 and 32-bit arm natively or
@@ -465,76 +503,90 @@ const X86_NETWORK_FILTER: [SockFilter; 42] = [
 /// ```text
 ///   [0]  A = arch
 ///   [1]  aarch64: to [4]
-///   [2]  32-bit arm: to [10]
+///   [2]  32-bit arm: to [11]
 ///   [3]  any other architecture: kill
 ///   [4]  A = nr
-///   [5]  socket: to [16]
-///   [6]  socketpair: to [16]
-///   [7]  setsockopt: to [26]            the network rights'
-///   [8]  io_uring_setup: to [34]
-///   [9]  allow
-///   [10] A = nr
-///   [11] socket: to [16]
-///   [12] socketpair: to [16]
-///   [13] setsockopt: to [26]            the network rights'
-///   [14] io_uring_setup: to [34]
-///   [15] allow
-///   [16] A = the low half of args[0]    the address family
-///   [17] AF_VSOCK: to [31]              a namespace's
-///   [18] AF_SMC: to [31]                the network rights'
-///   [19] AF_INET: to [22]               the network rights'
-///   [20] AF_INET6: to [22]              the network rights'
-///   [21] allow
-///   [22] A = the low half of args[2]    the protocol
-///   [23] IPPROTO_MPTCP: to [32]
-///   [24] IPPROTO_SMC: to [32]
-///   [25] allow
-///   [26] A = the low half of args[1]    setsockopt's level
-///   [27] SOL_TCP: to [28], else to [30]
-///   [28] A = the low half of args[2]    setsockopt's option
-///   [29] TCP_ULP: to [33]
-///   [30] allow
-///   [31] return EAFNOSUPPORT
-///   [32] return EPROTONOSUPPORT
-///   [33] return ENOPROTOOPT
-///   [34] return ENOSYS
+///   [5]  socket: to [18]
+///   [6]  socketpair: to [18]
+///   [7]  setsockopt: to [28]            the network rights'
+///   [8]  ioctl: to [33]                 a namespace's
+///   [9]  io_uring_setup: to [40]
+///   [10] allow
+///   [11] A = nr
+///   [12] socket: to [18]
+///   [13] socketpair: to [18]
+///   [14] setsockopt: to [28]            the network rights'
+///   [15] ioctl: to [33]                 a namespace's
+///   [16] io_uring_setup: to [40]
+///   [17] allow
+///   [18] A = the low half of args[0]    the address family
+///   [19] AF_VSOCK: to [37]              a namespace's
+///   [20] AF_SMC: to [37]                the network rights'
+///   [21] AF_INET: to [24]               the network rights'
+///   [22] AF_INET6: to [24]              the network rights'
+///   [23] allow
+///   [24] A = the low half of args[2]    the protocol
+///   [25] IPPROTO_MPTCP: to [38]
+///   [26] IPPROTO_SMC: to [38]
+///   [27] allow
+///   [28] A = the low half of args[1]    setsockopt's level
+///   [29] SOL_TCP: to [30], else to [32]
+///   [30] A = the low half of args[2]    setsockopt's option
+///   [31] TCP_ULP: to [39]
+///   [32] allow
+///   [33] A = the low half of args[1]    ioctl's request
+///   [34] VHOST_VSOCK_SET_GUEST_CID: to [41]
+///   [35] VHOST_VSOCK_SET_RUNNING: to [41]
+///   [36] allow
+///   [37] return EAFNOSUPPORT
+///   [38] return EPROTONOSUPPORT
+///   [39] return ENOPROTOOPT
+///   [40] return ENOSYS
+///   [41] return ENOTTY
 /// ```
-const ARM_NETWORK_FILTER: [SockFilter; 35] = [
+const ARM_NETWORK_FILTER: [SockFilter; 42] = [
     stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
     jump(bpf::JMP_JEQ_K, AUDIT_ARCH_AARCH64, 2, 0),
-    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_ARM, 7, 0),
+    jump(bpf::JMP_JEQ_K, AUDIT_ARCH_ARM, 8, 0),
     stmt(bpf::RET_K, RET_KILL_PROCESS),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, GENERIC_SOCKET, 10, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_SOCKETPAIR, 9, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_SETSOCKOPT, 18, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 25, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SOCKET, 12, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SOCKETPAIR, 11, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SETSOCKOPT, 20, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_IOCTL, 24, 0),
+    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 30, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, ARM_SOCKET, 4, 0),
-    jump(bpf::JMP_JEQ_K, ARM_SOCKETPAIR, 3, 0),
-    jump(bpf::JMP_JEQ_K, ARM_SETSOCKOPT, 12, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 19, 0),
+    jump(bpf::JMP_JEQ_K, ARM_SOCKET, 5, 0),
+    jump(bpf::JMP_JEQ_K, ARM_SOCKETPAIR, 4, 0),
+    jump(bpf::JMP_JEQ_K, ARM_SETSOCKOPT, 13, 0),
+    jump(bpf::JMP_JEQ_K, ARM_IOCTL, 17, 0),
+    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 23, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, AF_VSOCK, 13, 0),
-    jump(bpf::JMP_JEQ_K, AF_SMC, 12, 0),
+    jump(bpf::JMP_JEQ_K, AF_VSOCK, 17, 0),
+    jump(bpf::JMP_JEQ_K, AF_SMC, 16, 0),
     jump(bpf::JMP_JEQ_K, AF_INET, 2, 0),
     jump(bpf::JMP_JEQ_K, AF_INET6, 1, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 8, 0),
-    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 7, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 12, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 11, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
     jump(bpf::JMP_JEQ_K, SOL_TCP, 0, 2),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, TCP_ULP, 3, 0),
+    jump(bpf::JMP_JEQ_K, TCP_ULP, 7, 0),
+    stmt(bpf::RET_K, RET_ALLOW),
+    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
+    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_GUEST_CID, 6, 0),
+    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_RUNNING, 5, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::RET_K, ret_errno(EAFNOSUPPORT)),
     stmt(bpf::RET_K, ret_errno(EPROTONOSUPPORT)),
     stmt(bpf::RET_K, ret_errno(ENOPROTOOPT)),
     stmt(bpf::RET_K, ret_errno(ENOSYS)),
+    stmt(bpf::RET_K, ret_errno(ENOTTY)),
 ];
 
 /// The network filter for a RISC-V kernel, 64-bit and 32-bit through its
@@ -547,61 +599,73 @@ const ARM_NETWORK_FILTER: [SockFilter; 35] = [
 ///   [2]  32-bit: to [4]
 ///   [3]  any other architecture: kill
 ///   [4]  A = nr
-///   [5]  socket: to [10]
-///   [6]  socketpair: to [10]
-///   [7]  setsockopt: to [20]            the network rights'
-///   [8]  io_uring_setup: to [28]
-///   [9]  allow
-///   [10] A = the low half of args[0]    the address family
-///   [11] AF_VSOCK: to [25]              a namespace's
-///   [12] AF_SMC: to [25]                the network rights'
-///   [13] AF_INET: to [16]               the network rights'
-///   [14] AF_INET6: to [16]              the network rights'
-///   [15] allow
-///   [16] A = the low half of args[2]    the protocol
-///   [17] IPPROTO_MPTCP: to [26]
-///   [18] IPPROTO_SMC: to [26]
-///   [19] allow
-///   [20] A = the low half of args[1]    setsockopt's level
-///   [21] SOL_TCP: to [22], else to [24]
-///   [22] A = the low half of args[2]    setsockopt's option
-///   [23] TCP_ULP: to [27]
-///   [24] allow
-///   [25] return EAFNOSUPPORT
-///   [26] return EPROTONOSUPPORT
-///   [27] return ENOPROTOOPT
-///   [28] return ENOSYS
+///   [5]  socket: to [11]
+///   [6]  socketpair: to [11]
+///   [7]  setsockopt: to [21]            the network rights'
+///   [8]  ioctl: to [26]                 a namespace's
+///   [9]  io_uring_setup: to [33]
+///   [10] allow
+///   [11] A = the low half of args[0]    the address family
+///   [12] AF_VSOCK: to [30]              a namespace's
+///   [13] AF_SMC: to [30]                the network rights'
+///   [14] AF_INET: to [17]               the network rights'
+///   [15] AF_INET6: to [17]              the network rights'
+///   [16] allow
+///   [17] A = the low half of args[2]    the protocol
+///   [18] IPPROTO_MPTCP: to [31]
+///   [19] IPPROTO_SMC: to [31]
+///   [20] allow
+///   [21] A = the low half of args[1]    setsockopt's level
+///   [22] SOL_TCP: to [23], else to [25]
+///   [23] A = the low half of args[2]    setsockopt's option
+///   [24] TCP_ULP: to [32]
+///   [25] allow
+///   [26] A = the low half of args[1]    ioctl's request
+///   [27] VHOST_VSOCK_SET_GUEST_CID: to [34]
+///   [28] VHOST_VSOCK_SET_RUNNING: to [34]
+///   [29] allow
+///   [30] return EAFNOSUPPORT
+///   [31] return EPROTONOSUPPORT
+///   [32] return ENOPROTOOPT
+///   [33] return ENOSYS
+///   [34] return ENOTTY
 /// ```
-const RISCV_NETWORK_FILTER: [SockFilter; 29] = [
+const RISCV_NETWORK_FILTER: [SockFilter; 35] = [
     stmt(bpf::LD_W_ABS, bpf::OFF_ARCH),
     jump(bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV64, 2, 0),
     jump(bpf::JMP_JEQ_K, AUDIT_ARCH_RISCV32, 1, 0),
     stmt(bpf::RET_K, RET_KILL_PROCESS),
     stmt(bpf::LD_W_ABS, bpf::OFF_NR),
-    jump(bpf::JMP_JEQ_K, GENERIC_SOCKET, 4, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_SOCKETPAIR, 3, 0),
-    jump(bpf::JMP_JEQ_K, GENERIC_SETSOCKOPT, 12, 0),
-    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 19, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SOCKET, 5, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SOCKETPAIR, 4, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_SETSOCKOPT, 13, 0),
+    jump(bpf::JMP_JEQ_K, GENERIC_IOCTL, 17, 0),
+    jump(bpf::JMP_JEQ_K, IO_URING_SETUP, 23, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG0_LOW),
-    jump(bpf::JMP_JEQ_K, AF_VSOCK, 13, 0),
-    jump(bpf::JMP_JEQ_K, AF_SMC, 12, 0),
+    jump(bpf::JMP_JEQ_K, AF_VSOCK, 17, 0),
+    jump(bpf::JMP_JEQ_K, AF_SMC, 16, 0),
     jump(bpf::JMP_JEQ_K, AF_INET, 2, 0),
     jump(bpf::JMP_JEQ_K, AF_INET6, 1, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 8, 0),
-    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 7, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_MPTCP, 12, 0),
+    jump(bpf::JMP_JEQ_K, IPPROTO_SMC, 11, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
     jump(bpf::JMP_JEQ_K, SOL_TCP, 0, 2),
     stmt(bpf::LD_W_ABS, bpf::OFF_ARG2_LOW),
-    jump(bpf::JMP_JEQ_K, TCP_ULP, 3, 0),
+    jump(bpf::JMP_JEQ_K, TCP_ULP, 7, 0),
+    stmt(bpf::RET_K, RET_ALLOW),
+    stmt(bpf::LD_W_ABS, bpf::OFF_ARG1_LOW),
+    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_GUEST_CID, 6, 0),
+    jump(bpf::JMP_JEQ_K, VHOST_VSOCK_SET_RUNNING, 5, 0),
     stmt(bpf::RET_K, RET_ALLOW),
     stmt(bpf::RET_K, ret_errno(EAFNOSUPPORT)),
     stmt(bpf::RET_K, ret_errno(EPROTONOSUPPORT)),
     stmt(bpf::RET_K, ret_errno(ENOPROTOOPT)),
     stmt(bpf::RET_K, ret_errno(ENOSYS)),
+    stmt(bpf::RET_K, ret_errno(ENOTTY)),
 ];
 
 /// A family's network filter in each form a launch installs it in.
@@ -654,16 +718,22 @@ const fn without<const N: usize>(mut program: [SockFilter; N], tests: &[usize]) 
     program
 }
 
-/// [`X86_NETWORK_FILTER`]'s forms: the test at 24 is a namespace's, and those
-/// at 5, 6, 15, 21 and 25 through 27 the network rights'.
-static X86_NETWORK_FILTERS: Forms<42> =
-    Forms::of(X86_NETWORK_FILTER, &[24], &[5, 6, 15, 21, 25, 26, 27]);
-/// [`ARM_NETWORK_FILTER`]'s forms: the test at 17 is a namespace's, and those
-/// at 7, 13 and 18 through 20 the network rights'.
-static ARM_NETWORK_FILTERS: Forms<35> = Forms::of(ARM_NETWORK_FILTER, &[17], &[7, 13, 18, 19, 20]);
-/// [`RISCV_NETWORK_FILTER`]'s forms: the test at 11 is a namespace's, and those
-/// at 7 and 12 through 14 the network rights'.
-static RISCV_NETWORK_FILTERS: Forms<29> = Forms::of(RISCV_NETWORK_FILTER, &[11], &[7, 12, 13, 14]);
+/// [`X86_NETWORK_FILTER`]'s forms: the tests at 7, 8, 18 and 27 are a
+/// namespace's, and those at 5, 6, 17, 24 and 28 through 30 the network
+/// rights'.
+static X86_NETWORK_FILTERS: Forms<50> = Forms::of(
+    X86_NETWORK_FILTER,
+    &[7, 8, 18, 27],
+    &[5, 6, 17, 24, 28, 29, 30],
+);
+/// [`ARM_NETWORK_FILTER`]'s forms: the tests at 8, 15 and 19 are a
+/// namespace's, and those at 7, 14 and 20 through 22 the network rights'.
+static ARM_NETWORK_FILTERS: Forms<42> =
+    Forms::of(ARM_NETWORK_FILTER, &[8, 15, 19], &[7, 14, 20, 21, 22]);
+/// [`RISCV_NETWORK_FILTER`]'s forms: the tests at 8 and 12 are a namespace's,
+/// and those at 7 and 13 through 15 the network rights'.
+static RISCV_NETWORK_FILTERS: Forms<35> =
+    Forms::of(RISCV_NETWORK_FILTER, &[8, 12], &[7, 13, 14, 15]);
 
 /// The kernel families a build can run on, each with the syscall entry points
 /// its kernel presents.
@@ -723,7 +793,15 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
 ///   services wherever the host runs vsock loopback, from whichever network
 ///   namespace it was created in. `socket` with that family is answered
 ///   `EAFNOSUPPORT`, as a kernel built without vsock answers it, so a program
-///   that probes for vsock reads it as absent.
+///   that probes for vsock reads it as absent. The host's vhost-vsock device,
+///   where a bind of `/dev/vhost-vsock` brings it into view, reaches the same
+///   services with no socket at all: a process that opens it plays a virtual
+///   machine's driver, and the host's kernel carries the connections its queues
+///   hold. `ioctl` with `VHOST_VSOCK_SET_GUEST_CID`, which gives the device the
+///   address its guest is reached at, or `VHOST_VSOCK_SET_RUNNING`, which
+///   starts its queues, is answered `ENOTTY`, as a device without the request
+///   answers it, so no connection passes through the device. The other vhost
+///   devices' requests, and the device's own that only set it up, carry on.
 /// - **MPTCP and SMC**, past the network rights. A Multipath TCP socket,
 ///   `IPPROTO_MPTCP` in `AF_INET` or `AF_INET6`, and an SMC socket, `AF_SMC`
 ///   or `IPPROTO_SMC` in those two families, are not TCP sockets, so no right
@@ -767,10 +845,11 @@ fn network_program_for(family: Family, filter: NetworkFilter) -> &'static [SockF
 ///   `socketcall` is out of reach, as [`ARM_NETWORK_FILTER`] states, and no
 ///   other architecture has the call.
 ///
-/// Only the low 32 bits of a family, a protocol, a level or an option are
-/// compared: `socket`, `socketpair` and `setsockopt` take `int`s and the kernel
-/// discards the rest, so a family with high bits set is still `AF_VSOCK` to the
-/// kernel, and is refused.
+/// Only the low 32 bits of a family, a protocol, a level, an option or a
+/// request are compared: `socket`, `socketpair` and `setsockopt` take `int`s,
+/// and `ioctl` an `unsigned int` request, and the kernel discards the rest, so
+/// a family with high bits set is still `AF_VSOCK` to the kernel, and is
+/// refused.
 ///
 /// Every entry point a kernel of the build's family presents is checked: the
 /// 64-bit ABI, x32 under x86_64's audit architecture, and the 32-bit compat
@@ -881,6 +960,30 @@ const fn protocol_socket(syscall: &'static str, family: u32, protocol: u32) -> R
 const VSOCK_SOCKET: Refusal = family_socket("socket", AF_VSOCK);
 /// `socketpair` creating `AF_VSOCK` sockets.
 const VSOCK_SOCKETPAIR: Refusal = family_socket("socketpair", AF_VSOCK);
+/// `ioctl` with `request`, one a vhost-vsock device needs to carry a
+/// connection, which the kernel answers as a request the device does not
+/// offer.
+const fn vhost_vsock_ioctl(request: u32) -> Refusal {
+    Refusal {
+        syscall: "ioctl",
+        first_argument: None,
+        second_argument: Some(request),
+        third_argument: None,
+        errno: ENOTTY,
+    }
+}
+/// `ioctl` giving a vhost-vsock device its guest's context id.
+const VHOST_VSOCK_CID: Refusal = vhost_vsock_ioctl(VHOST_VSOCK_SET_GUEST_CID);
+/// `ioctl` starting a vhost-vsock device's queues.
+const VHOST_VSOCK_RUNNING: Refusal = vhost_vsock_ioctl(VHOST_VSOCK_SET_RUNNING);
+/// What a namespace's form refuses of vsock: a socket, a pair, and a
+/// vhost-vsock device's context id and start.
+const VSOCK: [Refusal; 4] = [
+    VSOCK_SOCKET,
+    VSOCK_SOCKETPAIR,
+    VHOST_VSOCK_CID,
+    VHOST_VSOCK_RUNNING,
+];
 /// `socket` creating an `AF_SMC` socket.
 const SMC_SOCKET: Refusal = family_socket("socket", AF_SMC);
 /// `socketpair` creating `AF_SMC` sockets.
@@ -973,7 +1076,8 @@ const fn joined<const A: usize, const B: usize, const N: usize>(
 
 /// What `family`'s form of `filter` refuses: the socket creation a form
 /// refuses, in the order its program tests for it, `socket`'s before
-/// `socketpair`'s, then the upper-layer protocol at each entry point that sets
+/// `socketpair`'s, and a namespace's form's vhost-vsock requests after its
+/// vsock sockets, then the upper-layer protocol at each entry point that sets
 /// it, and then the sockets out of a filter's sight.
 fn network_refusals_for(family: Family, filter: NetworkFilter) -> &'static [Refusal] {
     use NetworkFilter::{Namespace, NamespaceAndRights, Rights};
@@ -990,19 +1094,16 @@ fn network_refusals_for(family: Family, filter: NetworkFilter) -> &'static [Refu
     /// sockets.
     const RIGHTS_REST: [Refusal; 2] = [ULP_SETSOCKOPT, RING_SETUP];
     static X86_RIGHTS: [Refusal; 14] = joined(RIGHTS_SOCKETS, X86_RIGHTS_REST);
-    static X86_BOTH: [Refusal; 16] = joined([VSOCK_SOCKET, VSOCK_SOCKETPAIR], X86_RIGHTS);
+    static X86_NAMESPACE: [Refusal; 6] = joined(VSOCK, [RING_SETUP, SOCKETCALL_SOCKET]);
+    static X86_BOTH: [Refusal; 18] = joined(VSOCK, X86_RIGHTS);
+    static NAMESPACE: [Refusal; 5] = joined(VSOCK, [RING_SETUP]);
     static RIGHTS: [Refusal; 12] = joined(RIGHTS_SOCKETS, RIGHTS_REST);
-    static BOTH: [Refusal; 14] = joined([VSOCK_SOCKET, VSOCK_SOCKETPAIR], RIGHTS);
+    static BOTH: [Refusal; 16] = joined(VSOCK, RIGHTS);
     match (family, filter) {
-        (Family::X86, Namespace) => &[
-            VSOCK_SOCKET,
-            VSOCK_SOCKETPAIR,
-            RING_SETUP,
-            SOCKETCALL_SOCKET,
-        ],
+        (Family::X86, Namespace) => &X86_NAMESPACE,
         (Family::X86, Rights) => &X86_RIGHTS,
         (Family::X86, NamespaceAndRights) => &X86_BOTH,
-        (Family::Arm | Family::RiscV, Namespace) => &[VSOCK_SOCKET, VSOCK_SOCKETPAIR, RING_SETUP],
+        (Family::Arm | Family::RiscV, Namespace) => &NAMESPACE,
         (Family::Arm | Family::RiscV, Rights) => &RIGHTS,
         (Family::Arm | Family::RiscV, NamespaceAndRights) => &BOTH,
     }
@@ -1750,7 +1851,7 @@ mod tests {
     /// numbers the kernel's table gives them, which the `syscalls` crate's
     /// x86_64 table does not hold. The x86_64 number of such a call reaches
     /// nothing through x32.
-    const X32_OWN: [(&str, u32); 1] = [("setsockopt", 541)];
+    const X32_OWN: [(&str, u32); 2] = [("setsockopt", 541), ("ioctl", 514)];
 
     /// Every entry point each family's kernel presents.
     fn entry_points(family: Family) -> Vec<EntryPoint> {
@@ -1904,6 +2005,80 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_entry_point_refuses_the_vhost_vsock_device_where_a_namespace_is() {
+        // `ioctl(fd, request, argument)`: the device's context id and its
+        // start are refused wherever vsock is, with high bits set on the
+        // request too, which the kernel reads as an unsigned int.
+        let (cid, running) = (
+            u64::from(VHOST_VSOCK_SET_GUEST_CID),
+            u64::from(VHOST_VSOCK_SET_RUNNING),
+        );
+        for family in FAMILIES {
+            for filter in FILTERS {
+                let program = network_program_for(family, filter);
+                let expected = if closes_vsock(filter) {
+                    ret_errno(ENOTTY)
+                } else {
+                    RET_ALLOW
+                };
+                for entry in entry_points(family) {
+                    let ioctl = entry.call("ioctl");
+                    for request in [cid, running, 1 << 32 | cid, u64::MAX << 32 | running] {
+                        let call = Call::new(entry.arch, ioctl, &[3, request, 0x0804_8000]);
+                        assert_eq!(
+                            run(program, &call),
+                            expected,
+                            "{filter:?}, {entry:?}, request {request:#x}"
+                        );
+                    }
+                    // The device's other requests, which set it up and carry
+                    // nothing: VHOST_SET_OWNER, VHOST_GET_FEATURES and
+                    // VHOST_SET_MEM_TABLE. vhost-net's VHOST_NET_SET_BACKEND,
+                    // the requests either side of the two refused, a
+                    // terminal's TCGETS and FIONREAD.
+                    for request in [
+                        0xAF01,
+                        0x8008_AF00,
+                        0x4008_AF03,
+                        0x4008_AF30,
+                        0x4008_AF5F,
+                        0x4004_AF60,
+                        0x4008_AF61,
+                        0x4004_AF62,
+                        0x5401,
+                        0x541B,
+                    ] {
+                        let call = Call::new(entry.arch, ioctl, &[3, request, 0x0804_8000]);
+                        assert_eq!(
+                            run(program, &call),
+                            RET_ALLOW,
+                            "{filter:?}, {entry:?}, request {request:#x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_vhost_vsock_requests_are_the_kernels() {
+        // `_IOW(VHOST_VIRTIO, 0x60, __u64)` and `_IOW(VHOST_VIRTIO, 0x61, int)`,
+        // as `linux/vhost.h` defines them, encoded by rustix for the host. The
+        // host is of a family the filters are written for, and x86, arm and
+        // RISC-V share the encoding. Widened to compare, since the opcode's
+        // type is the C library's.
+        use rustix::ioctl::opcode::write;
+        assert_eq!(
+            i128::from(write::<u64>(0xAF, 0x60)),
+            i128::from(VHOST_VSOCK_SET_GUEST_CID)
+        );
+        assert_eq!(
+            i128::from(write::<libc::c_int>(0xAF, 0x61)),
+            i128::from(VHOST_VSOCK_SET_RUNNING)
+        );
     }
 
     #[test]
@@ -2062,7 +2237,8 @@ mod tests {
     /// names, and those either side of each, are paired with the families a
     /// refusal reads one under and their neighbours. Second arguments covering
     /// the level a refusal names, and those beside it, are paired with third
-    /// arguments covering the option it names and those beside that. A refusal
+    /// arguments covering the option it names and those beside that, and
+    /// cover the requests a refusal names and those beside them too. A refusal
     /// the list omits therefore fails as surely as one the program does not
     /// make.
     fn assert_refuses_exactly(family: Family, program: &[SockFilter], refusals: &[Refusal]) {
@@ -2090,7 +2266,27 @@ mod tests {
             u64::MAX,
         ];
         let paired = [1, 2, 3, 9, 10, 11, 43, 1 << 32 | 2, u64::MAX << 32 | 10];
-        let seconds = [0, 1, 5, 6, 7, 41, 1 << 32 | 6, u64::MAX << 32 | 6];
+        let (cid, running) = (
+            u64::from(VHOST_VSOCK_SET_GUEST_CID),
+            u64::from(VHOST_VSOCK_SET_RUNNING),
+        );
+        let seconds = [
+            0,
+            1,
+            5,
+            6,
+            7,
+            41,
+            1 << 32 | 6,
+            u64::MAX << 32 | 6,
+            cid - 1,
+            cid,
+            cid + 1,
+            running,
+            running + 1,
+            1 << 32 | cid,
+            u64::MAX << 32 | running,
+        ];
         let options = [1, 6, 30, 31, 32, 1 << 32 | 31, u64::MAX << 32 | 31];
         let pointer = 0x0804_8000;
         let arguments: Vec<[u64; 3]> = firsts
@@ -2469,6 +2665,7 @@ mod tests {
         #[cfg(target_arch = "x86_64")]
         {
             assert_eq!(Ok(X86_64_SOCKET), u32::try_from(libc::SYS_socket));
+            assert_eq!(Ok(X86_64_IOCTL), u32::try_from(libc::SYS_ioctl));
             let calls = X86_64_PROCESS_CALLS;
             for (number, named) in [
                 (calls.prlimit64, libc::SYS_prlimit64),
@@ -2488,11 +2685,18 @@ mod tests {
         {
             assert_eq!(Ok(I386_SOCKET), u32::try_from(libc::SYS_socket));
             assert_eq!(Ok(I386_SOCKETCALL), u32::try_from(libc::SYS_socketcall));
+            assert_eq!(Ok(I386_IOCTL), u32::try_from(libc::SYS_ioctl));
         }
         #[cfg(target_arch = "arm")]
-        assert_eq!(Ok(ARM_SOCKET), u32::try_from(libc::SYS_socket));
+        {
+            assert_eq!(Ok(ARM_SOCKET), u32::try_from(libc::SYS_socket));
+            assert_eq!(Ok(ARM_IOCTL), u32::try_from(libc::SYS_ioctl));
+        }
         #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-        assert_eq!(Ok(GENERIC_SOCKET), u32::try_from(libc::SYS_socket));
+        {
+            assert_eq!(Ok(GENERIC_SOCKET), u32::try_from(libc::SYS_socket));
+            assert_eq!(Ok(GENERIC_IOCTL), u32::try_from(libc::SYS_ioctl));
+        }
     }
 
     #[test]
@@ -2504,6 +2708,7 @@ mod tests {
             i32::from(EPROTONOSUPPORT),
             Errno::PROTONOSUPPORT.raw_os_error()
         );
+        assert_eq!(i32::from(ENOTTY), Errno::NOTTY.raw_os_error());
     }
 
     #[cfg(feature = "hardening")]

@@ -1,7 +1,8 @@
 //! Integration tests for the network filter, which a sandbox with a network
 //! namespace of its own carries, and a command held to Landlock's network
 //! rights. It refuses the routes out that a network namespace does not cover,
-//! vsock, and the sockets the network rights do not govern that reach a TCP
+//! vsock, by a socket or through a vhost-vsock device, and the sockets the
+//! network rights do not govern that reach a TCP
 //! service, Multipath TCP and SMC, an upper-layer protocol attached to a TCP
 //! socket among them, beside the routes that create sockets out of a filter's
 //! sight: io_uring, and on x86 the socket creation `socketcall` hides.
@@ -40,6 +41,15 @@ const AF_SMC: libc::c_int = 43;
 /// `IPPROTO_SMC`, an SMC socket created in `AF_INET` or `AF_INET6`, which libc
 /// does not name.
 const IPPROTO_SMC: libc::c_int = 256;
+
+/// `VHOST_VSOCK_SET_GUEST_CID` and `VHOST_VSOCK_SET_RUNNING`, the requests
+/// that give a vhost-vsock device its guest's context id and start its queues,
+/// as `linux/vhost.h` defines them. libc names neither.
+const VHOST_VSOCK_SET_GUEST_CID: u32 = 0x4008_AF60;
+const VHOST_VSOCK_SET_RUNNING: u32 = 0x4004_AF61;
+
+/// `FIONREAD`, a request the network filter leaves to the kernel.
+const FIONREAD: u32 = 0x541B;
 
 /// What a route reported: success, or the errno it failed with.
 type Outcome = Result<(), i32>;
@@ -181,6 +191,27 @@ fn connect_loopback(protocol: libc::c_int, port: u16) -> Outcome {
     outcome
 }
 
+/// Makes `ioctl` with `request` on a descriptor that is not open, with an
+/// argument that points at an 8-byte word, returning what the call returned.
+// `allow` rather than `expect`: widening an unsigned int to an unsigned long is
+// the identity on a 32-bit target, where the conversion lint fires, and on no
+// other.
+#[allow(clippy::useless_conversion)]
+fn closed_ioctl(request: u32) -> libc::c_long {
+    let mut word = 0u64;
+    // SAFETY: ioctl on descriptor -1 is refused before the kernel reads the
+    // argument, which points at a word of the size both requests read in any
+    // case.
+    unsafe {
+        libc::syscall(
+            libc::SYS_ioctl,
+            -1,
+            libc::c_ulong::from(request),
+            &raw mut word,
+        )
+    }
+}
+
 // `allow` rather than `expect`: widening an int to a long is the identity on a
 // 32-bit target, where the conversion lint fires, and on no other.
 #[test]
@@ -197,6 +228,11 @@ fn probe_native() {
         socket(1 << 32 | libc::c_long::from(libc::AF_VSOCK)),
     );
     report_outcome("vsock-pair", socket_pair(libc::AF_VSOCK));
+    // A descriptor that is not open: the kernel answers EBADF before it reads
+    // the request, so a refusal of the request is the filter's.
+    report("vhost-vsock-cid", closed_ioctl(VHOST_VSOCK_SET_GUEST_CID));
+    report("vhost-vsock-running", closed_ioctl(VHOST_VSOCK_SET_RUNNING));
+    report("ioctl", closed_ioctl(FIONREAD));
     report("unix", socket(libc::AF_UNIX.into()));
     report("inet", socket(libc::AF_INET.into()));
     let mut params = [0u8; 120];
@@ -599,9 +635,31 @@ fn an_isolated_network_refuses_vsock_and_io_uring() {
             Err(libc::ENOSYS),
             "{network:?}"
         );
+        // A vhost-vsock device is given no guest and is not started, and
+        // every other request reaches the kernel.
+        for (route, request) in [
+            ("vhost-vsock-cid", VHOST_VSOCK_SET_GUEST_CID),
+            ("vhost-vsock-running", VHOST_VSOCK_SET_RUNNING),
+        ] {
+            assert_eq!(outcome(&filtered, route), Err(libc::ENOTTY), "{network:?}");
+            assert_eq!(
+                outcome(&filtered, route),
+                Err(recorded_errno(
+                    recorded.as_ref(),
+                    "ioctl",
+                    [None, Some(request), None]
+                )),
+                "{network:?}"
+            );
+        }
+        assert_eq!(outcome(&filtered, "ioctl"), Err(libc::EBADF), "{network:?}");
         // Every other family is the namespace's to govern, and is created.
         assert_eq!(outcome(&filtered, "unix"), Ok(()), "{network:?}");
         assert_eq!(outcome(&filtered, "inet"), Ok(()), "{network:?}");
+    }
+    // Unfiltered, the kernel refuses the descriptor before it reads a request.
+    for route in ["vhost-vsock-cid", "vhost-vsock-running", "ioctl"] {
+        assert_eq!(outcome(&host, route), Err(libc::EBADF), "{route}");
     }
     // Where the host's own kernel refuses the same calls, the refusals above
     // are not evidence of the filter. Say so rather than pass quietly.

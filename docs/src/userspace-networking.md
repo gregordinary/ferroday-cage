@@ -707,6 +707,10 @@ other ways out, which the stack never sees:
 - A [listener on the sandbox's loopback](#a-listener-on-the-sandboxs-loopback),
   the gateway's loopback mapping, and a published port. Each is a grant of the
   caller's own.
+- A device node a bind brings into view. A bound `/dev/vhost-vsock` would
+  carry connections to the host's vsock services, and the [network
+  filter](how-the-sandbox-is-built.md#the-network-filter) refuses the requests
+  that let it.
 
 The stack decides by address, by name, and by each server a flow asks for. It
 does not open TLS, so it holds no rule on a path, a method or a

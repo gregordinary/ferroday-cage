@@ -495,6 +495,16 @@ fn the_record_renders_as_a_provenance_document() {
              errno = 97\n\
              \n\
              [[network-filter.refusals]]\n\
+             syscall = \"ioctl\"\n\
+             second-argument = 1074311008\n\
+             errno = 25\n\
+             \n\
+             [[network-filter.refusals]]\n\
+             syscall = \"ioctl\"\n\
+             second-argument = 1074048865\n\
+             errno = 25\n\
+             \n\
+             [[network-filter.refusals]]\n\
              syscall = \"io_uring_setup\"\n\
              errno = 38\n\
              \n"
@@ -637,11 +647,21 @@ fn refusal(
 }
 
 /// What the network filter refuses past a network namespace, the
-/// sockets out of a filter's sight aside: a vsock socket, and a pair.
+/// sockets out of a filter's sight aside: a vsock socket, a pair, and the
+/// requests that give a vhost-vsock device its guest's context id and
+/// start its queues, `VHOST_VSOCK_SET_GUEST_CID` and
+/// `VHOST_VSOCK_SET_RUNNING`.
 fn past_a_namespace() -> Vec<ResolvedSyscallRefusal> {
-    ["socket", "socketpair"]
+    let mut refusals = ["socket", "socketpair"]
         .map(|syscall| refusal(syscall, Some(libc::AF_VSOCK), None, libc::EAFNOSUPPORT))
-        .to_vec()
+        .to_vec();
+    for request in [0x4008_AF60, 0x4004_AF61] {
+        refusals.push(ResolvedSyscallRefusal {
+            second_argument: Some(request),
+            ..refusal("ioctl", None, None, libc::ENOTTY)
+        });
+    }
+    refusals
 }
 
 /// What the network filter refuses past the network rights, the sockets

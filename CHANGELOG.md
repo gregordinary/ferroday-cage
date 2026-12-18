@@ -656,6 +656,13 @@ consumer upgrading can skip it.
   registries, and that a flow sending none is held to its address alone. They
   said a flow's TLS server name must be one of them, which a ClientHello
   without one, or bytes that are neither TLS nor HTTP, did not have to meet.
+- The network filter a sandbox with a network namespace of its own carries
+  refuses `ioctl` with `VHOST_VSOCK_SET_GUEST_CID` or
+  `VHOST_VSOCK_SET_RUNNING`, with `ENOTTY`. Where a bind brought the host's
+  `/dev/vhost-vsock` into view, a command could drive the device as a virtual
+  machine's driver does and reach the host's vsock services without creating
+  an `AF_VSOCK` socket, past the network stack and its rules. The provenance
+  record's `network-filter` lists the two refusals.
 
 ### Added
 

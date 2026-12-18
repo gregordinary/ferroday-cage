@@ -287,7 +287,8 @@ enters none.
 
 Under `Network::Isolated` and `Network::None`, the sandbox has a network
 namespace of its own. The namespace governs every address family that routes
-through it, and vsock does not pass through a network namespace at all.
+through it. Vsock passes through no network namespace at all, by a socket or by
+the host's vhost-vsock device where a bind brings `/dev/vhost-vsock` into view.
 Bluetooth and NFC are not divided among namespaces either, and the kernel
 answers `EAFNOSUPPORT` to a socket of either in any but the host's, so the
 filter has nothing to refuse there.
@@ -307,6 +308,7 @@ The filter refuses what the boundaries a launch has leave open:
 | Route | Why the boundary misses it | Where | Answer |
 | --- | --- | --- | --- |
 | `socket` with `AF_VSOCK` | vsock reaches the hypervisor's host from a virtual machine guest, and the host's own services where the host runs vsock loopback, whatever the namespace | A namespace | `EAFNOSUPPORT` |
+| `ioctl` with `VHOST_VSOCK_SET_GUEST_CID` or `VHOST_VSOCK_SET_RUNNING` | A process that opens `/dev/vhost-vsock` plays a virtual machine's driver, and the device carries its connections to the host's vsock services with no socket created. Without its guest's context id and its start it carries none | A namespace | `ENOTTY` |
 | `socket` with `AF_SMC` | An SMC socket falls back to TCP | A grant | `EAFNOSUPPORT` |
 | `socket` with `AF_INET` or `AF_INET6` and `IPPROTO_MPTCP` or `IPPROTO_SMC` | A Multipath TCP socket falls back to TCP, and so does an SMC one created this way | A grant | `EPROTONOSUPPORT` |
 | `socketpair`, with any of the families and protocols above | No such pair connects anywhere, but creating one loads its family's module, so the call is held to `socket`'s tests | As for `socket` | As for `socket` |
@@ -324,8 +326,9 @@ upper-layer protocol to a TCP socket is refused, kernel TLS's `tls` with SMC's. 
 TLS library that asks for kernel TLS where the kernel refuses it does TLS itself,
 as OpenSSL and GnuTLS do.
 
-The filter compares only the low 32 bits of a socket's family and protocol, and
-of an option's level and name. The kernel reads each as an `int`. A family with
+The filter compares only the low 32 bits of a socket's family and protocol, of
+an option's level and name, and of an `ioctl`'s request. The kernel reads each
+as an `int` or an `unsigned int`. A family with
 high bits set is still `AF_VSOCK`, and is refused. The filter checks every entry
 point the host's kernel presents: the 64-bit ABI, x32, and the 32-bit compat
 layer. A syscall under any other architecture kills the process, and no kernel

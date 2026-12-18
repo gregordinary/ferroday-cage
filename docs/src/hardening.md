@@ -409,11 +409,12 @@ the architecture first, as every program the library compiles does.
 at all.
 
 A sandbox with a network namespace of its own already carries a filter of the
-launch's own. It refuses vsock, io_uring, and socket creation through x86's
-`socketcall`. Under a network grant it also refuses Multipath TCP and SMC
-sockets and a TCP socket's upper-layer protocol, as [The network
-filter](how-the-sandbox-is-built.md#the-network-filter) describes. A
-restriction or a host-network sandbox carries it under a network grant.
+launch's own. It refuses vsock, by a socket or through a vhost-vsock device,
+io_uring, and socket creation through x86's `socketcall`. Under a network grant
+it also refuses Multipath TCP and SMC sockets and a TCP socket's upper-layer
+protocol, as [The network filter](how-the-sandbox-is-built.md#the-network-filter)
+describes. A restriction or a host-network sandbox carries it under a network
+grant.
 
 A policy here is installed after it. Where both refuse a syscall with an errno,
 the command sees the policy's. Under the curated policy, `io_uring_setup`

@@ -11,6 +11,12 @@
 /// - An `AF_VSOCK` socket is refused with `EAFNOSUPPORT`. From any network
 ///   namespace, vsock reaches the hypervisor's host from a virtual machine
 ///   guest, and the host's own services where the host runs vsock loopback.
+/// - `ioctl` with `VHOST_VSOCK_SET_GUEST_CID` or `VHOST_VSOCK_SET_RUNNING` is
+///   refused with `ENOTTY`. A process that opens the host's
+///   `/dev/vhost-vsock`, where a bind brings it into view, plays a virtual
+///   machine's driver, and the device carries the connections its queues hold
+///   to the host's vsock services. Without its guest's context id and its
+///   start, it carries none.
 /// - `io_uring_setup` is refused with `ENOSYS`. A ring creates sockets of its
 ///   own, which no syscall filter sees.
 /// - On x86, socket creation through `socketcall` is refused with
