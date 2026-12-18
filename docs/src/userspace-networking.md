@@ -619,7 +619,9 @@ from than the stack would:
   browser's TLS is refused on a flow the stack reads.
 - A request line opened by whitespace, spaced by anything but spaces and tabs,
   holding a control byte, or with more words than a method, a target and a
-  version.
+  version. So is one holding a byte outside ASCII that a server decoding the
+  line as Latin-1 reads as a space, `0x85` or `0xa0`. A target written in raw
+  UTF-8 can hold one. Clients percent-encode such a target.
 - A line of a method and an absolute target whose third word names no HTTP
   version. A lenient server reads it as a request for the host the target
   names. RTSP's and ICAP's request lines are of this shape, so neither protocol
@@ -672,18 +674,21 @@ stack does not answer it.
 Where a request ends is decided strictly, since a server that finds the end
 elsewhere reads a request the stack did not. The stack refuses:
 
-- A body framed by two headers, by a `Content-Length` that is not a plain number,
-  or by a `Transfer-Encoding` other than `chunked` under HTTP/1.1. Either name
-  written with an underscore is refused too.
+- A body framed by two headers, or by a `Transfer-Encoding` other than `chunked`
+  under HTTP/1.1. So is one framed by a `Content-Length` that is not a plain
+  number or writes a zero before its digits. Either name written with an
+  underscore is refused too.
 - A body under any method but `POST`, `PUT`, `PATCH`, `QUERY`, and the WebDAV
   methods that carry one. Those of WebDAV's versioning, ordering, access
   control, calendar, search and binding extensions are among them. Servers
   commonly answer a `GET`, a `HEAD`, a `DELETE` or an `OPTIONS` without reading
   one.
 - A head that declares a body and ends its lines in a line feed alone.
-- A chunk whose size is not a plain hexadecimal number below 2 GiB, a line of the
-  framing that does not end in a carriage return and a line feed, and a trailer
-  that names a host or frames a body.
+- A chunk whose size is not a hexadecimal number of at most eight digits below
+  2 GiB. So is one whose size is followed by anything but an extension of
+  printable ASCII characters and spaces right behind it.
+- A line of the framing that does not end in a carriage return and a line feed.
+  So is a trailer that names a host or frames a body.
 - Bytes after a request that begin none. A protocol that opens with an HTTP
   request and goes on in one of its own is refused where it does.
 

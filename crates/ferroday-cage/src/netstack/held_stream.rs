@@ -65,6 +65,9 @@ const MAX_CHUNK_LINE: usize = 256;
 const MAX_CHUNK_DIGITS: usize = 8;
 const MAX_CHUNK: u32 = i32::MAX as u32;
 
+/// Written out in [`chunk_size`]'s refusals, as eight digits and 2 GiB.
+const _: () = assert!(MAX_CHUNK_DIGITS == 8 && MAX_CHUNK as u64 + 1 == 2 << 30);
+
 /// Why a request that asks to leave HTTP is refused where the stack could not
 /// find the host's answer to it: behind a request whose answer it does not
 /// read, or on a connection whose host spoke where no answer was due.
@@ -394,7 +397,7 @@ impl BodyReader {
                 let Some(line) = framing_line(bytes, MAX_CHUNK_LINE)? else {
                     return unfinished;
                 };
-                *self = match chunk_size(line).ok_or("a chunk's size is not a plain number")? {
+                *self = match chunk_size(line)? {
                     0 => BodyReader::Trailers(0),
                     size => BodyReader::Chunk(size),
                 };
@@ -453,19 +456,38 @@ fn framing_line(bytes: &[u8], limit: usize) -> Result<Option<&[u8]>, &'static st
     }
 }
 
-/// The size `line` gives its chunk: hexadecimal digits, and at most an
-/// extension behind a semicolon that holds no control byte.
-fn chunk_size(line: &[u8]) -> Option<u32> {
+/// The size `line` gives its chunk, or why it is not read as one: at most
+/// [`MAX_CHUNK_DIGITS`] hexadecimal digits, of no more than [`MAX_CHUNK`], and
+/// at most an extension right behind them, from a semicolon on, of printable
+/// ASCII characters and spaces alone.
+///
+/// HTTP lets a sender write whitespace before an extension's semicolon, zeros
+/// before the digits however many, and a quoted value holding a tab or a byte
+/// outside ASCII (RFC 9112, section 7.1.1). Each is refused here, since servers
+/// differ in what they make of it, and no client measured writes one.
+fn chunk_size(line: &[u8]) -> Result<u32, &'static str> {
     let digits = line.iter().take_while(|b| b.is_ascii_hexdigit()).count();
     let (size, extension) = line.split_at(digits);
-    if digits == 0 || digits > MAX_CHUNK_DIGITS {
-        return None;
+    if digits == 0 {
+        return Err("a chunk's size is not a hexadecimal number");
+    }
+    if digits > MAX_CHUNK_DIGITS {
+        return Err("a chunk's size is written in more than eight digits");
+    }
+    match extension.first() {
+        None | Some(b';') => {}
+        Some(b' ' | b'\t') => return Err("whitespace follows a chunk's size"),
+        Some(_) => return Err("a chunk's size is followed by bytes that begin no extension"),
     }
     let plain = |byte: &u8| *byte == b' ' || byte.is_ascii_graphic();
-    if !(extension.is_empty() || extension.starts_with(b";")) || !extension.iter().all(plain) {
-        return None;
+    if !extension.iter().all(plain) {
+        return Err(
+            "a chunk's extension holds a byte other than a printable ASCII character or a space",
+        );
     }
-    number::digits_in(size, 16).filter(|&size| size <= MAX_CHUNK)
+    number::digits_in(size, 16)
+        .filter(|&size| size <= MAX_CHUNK)
+        .ok_or("a chunk's size is 2 GiB or more")
 }
 
 /// Holds `line`, a trailer's, to the rules of a head's, and to not being a
@@ -1089,7 +1111,10 @@ mod tests {
             );
         }
 
-        const SIZE: &str = "a chunk's size is not a plain number";
+        const HEX: &str = "a chunk's size is not a hexadecimal number";
+        const SPACED: &str = "whitespace follows a chunk's size";
+        const EXTENSION: &str =
+            "a chunk's extension holds a byte other than a printable ASCII character or a space";
         const LINE: &str =
             "a line of its body's framing does not end in a carriage return and a line feed";
         const LONG: &str = "a line of its body's framing is longer than the stack reads";
@@ -1097,18 +1122,28 @@ mod tests {
         let long = format!("5;{}\r\n", "a".repeat(MAX_CHUNK_LINE));
         let trailers = format!("0\r\n{}", "X: y\r\n".repeat(MAX_HEAD / 6 + 1));
         for (framing, forwarded, reason) in [
-            (&b"\r\n"[..], 0, SIZE),
-            (b"x\r\n", 0, SIZE),
-            (b"0x5\r\n", 0, SIZE),
-            (b"+5\r\n", 0, SIZE),
-            (b" 5\r\n", 0, SIZE),
-            (b"5 \r\n", 0, SIZE),
-            (b"5 ;x\r\n", 0, SIZE),
-            (b"5\t\r\n", 0, SIZE),
-            (b"5;\x01\r\n", 0, SIZE),
-            (b"5;\x80\r\n", 0, SIZE),
-            (b"000000005\r\n", 0, SIZE),
-            (b"80000000\r\n", 0, SIZE),
+            (&b"\r\n"[..], 0, HEX),
+            (b"x\r\n", 0, HEX),
+            (b"+5\r\n", 0, HEX),
+            (b" 5\r\n", 0, HEX),
+            (
+                b"0x5\r\n",
+                0,
+                "a chunk's size is followed by bytes that begin no extension",
+            ),
+            (b"5 \r\n", 0, SPACED),
+            (b"5 ;x\r\n", 0, SPACED),
+            (b"5\t\r\n", 0, SPACED),
+            (b"5;\x01\r\n", 0, EXTENSION),
+            (b"5;\x80\r\n", 0, EXTENSION),
+            (b"5;x=\"a\tb\"\r\n", 0, EXTENSION),
+            (b"5;x=\"\xc3\xa9\"\r\n", 0, EXTENSION),
+            (
+                b"000000005\r\n",
+                0,
+                "a chunk's size is written in more than eight digits",
+            ),
+            (b"80000000\r\n", 0, "a chunk's size is 2 GiB or more"),
             (b"5\n", 0, LINE),
             (b"5\rabc", 0, LINE),
             (b"5;a\nb\r\n", 0, LINE),

@@ -794,6 +794,17 @@ impl HttpHead {
         if self.spaced {
             return unreadable("whitespace comes before its request line");
         }
+        // A target written in raw UTF-8, which a client percent-encodes, can
+        // hold one of these, and a server decoding the line as Latin-1 splits
+        // the target there.
+        if line
+            .iter()
+            .any(|&byte| !byte.is_ascii() && is_lenient_space(byte))
+        {
+            return unreadable(
+                "its request line holds a byte outside ASCII that a server may read as a space",
+            );
+        }
         if line
             .iter()
             .any(|&byte| is_lenient_space(byte) && !is_separator(byte))
@@ -1042,10 +1053,10 @@ pub(super) struct Framing {
 impl Framing {
     /// Takes the header `name` with `value`, where it frames the body, or says
     /// why two readers could frame the body differently by it: a second
-    /// `Content-Length` or one that is not a plain number, a transfer coding
-    /// other than one `chunked`, or either name written with an underscore,
-    /// which a server that hands its application variables, as uWSGI does,
-    /// reads as the header itself.
+    /// `Content-Length` or one that is not a [plain number](content_length), a
+    /// transfer coding other than one `chunked`, or either name written with an
+    /// underscore, which a server that hands its application variables, as
+    /// uWSGI does, reads as the header itself.
     pub(super) fn take(&mut self, name: &[u8], value: &[u8]) -> Result<(), &'static str> {
         let named = |header: &[u8]| {
             name.len() == header.len()
@@ -1058,7 +1069,7 @@ impl Framing {
             return Err("a header writes Content-Length or Transfer-Encoding with an underscore");
         }
         if length {
-            let value = content_length(value).ok_or("its Content-Length is not a plain number")?;
+            let value = content_length(value)?;
             if self.length.replace(value).is_some() {
                 return Err("it carries more than one Content-Length header");
             }
@@ -1085,15 +1096,23 @@ impl Framing {
     }
 }
 
-/// The number a `Content-Length` of `value` gives, where it is one: decimal
-/// digits alone, with no zero before them, since a reader may take one as
-/// octal's, and no more than a signed 64-bit number holds.
-fn content_length(value: &[u8]) -> Option<u64> {
-    if value.len() > 1 && value.starts_with(b"0") {
-        return None;
+/// The number a `Content-Length` of `value` gives, or why it is not read as
+/// one: decimal digits alone, with no zero before them, since a reader may take
+/// one as octal's, and no more than a signed 64-bit number holds, past which a
+/// reader may take another number.
+///
+/// HTTP lets a sender write zeros before the digits (RFC 9110, section 8.6),
+/// which this refuses for that reader, and no client measured writes one.
+fn content_length(value: &[u8]) -> Result<u64, &'static str> {
+    if !crate::number::is_digits(value) {
+        return Err("its Content-Length is not a plain number");
     }
-    let length = crate::number::digits::<i64>(value)?;
-    u64::try_from(length).ok()
+    if value.len() > 1 && value.starts_with(b"0") {
+        return Err("its Content-Length writes a zero before its digits");
+    }
+    crate::number::digits::<i64>(value)
+        .and_then(|length| u64::try_from(length).ok())
+        .ok_or("its Content-Length is more than a signed 64-bit number holds")
 }
 
 /// The server a request's `target` names, for a request of `method`: the host
@@ -1989,24 +2008,30 @@ mod tests {
                 reason,
             );
         }
-        for length in [
-            "",
-            "+5",
-            "-5",
-            "5, 5",
-            "5,5",
-            "0x5",
-            "05",
-            "00",
-            "5 5",
-            "5a",
-            "\u{a0}5",
-            "9223372036854775808",
-            "18446744073709551621",
+        for (length, reason) in [
+            ("", "its Content-Length is not a plain number"),
+            ("+5", "its Content-Length is not a plain number"),
+            ("-5", "its Content-Length is not a plain number"),
+            ("5, 5", "its Content-Length is not a plain number"),
+            ("5,5", "its Content-Length is not a plain number"),
+            ("0x5", "its Content-Length is not a plain number"),
+            ("5 5", "its Content-Length is not a plain number"),
+            ("5a", "its Content-Length is not a plain number"),
+            ("\u{a0}5", "its Content-Length is not a plain number"),
+            ("05", "its Content-Length writes a zero before its digits"),
+            ("00", "its Content-Length writes a zero before its digits"),
+            (
+                "9223372036854775808",
+                "its Content-Length is more than a signed 64-bit number holds",
+            ),
+            (
+                "18446744073709551621",
+                "its Content-Length is more than a signed 64-bit number holds",
+            ),
         ] {
             refused(
                 format!("POST / HTTP/1.1\r\nContent-Length: {length}\r\n\r\n").as_bytes(),
-                "its Content-Length is not a plain number",
+                reason,
             );
         }
         for coding in [
@@ -2272,11 +2297,21 @@ mod tests {
             ),
             (
                 b"GET /\x85HTTP/1.1\r\n\r\n",
-                "its request line spaces its words with more than spaces and tabs",
+                "its request line holds a byte outside ASCII that a server may read as a space",
             ),
             (
                 b"GET\xa0/\xa0HTTP/1.1\r\nHost: b.example\r\n\r\n",
-                "its request line spaces its words with more than spaces and tabs",
+                "its request line holds a byte outside ASCII that a server may read as a space",
+            ),
+            // A target in raw UTF-8: `\u{e0}` and `\u{c5}` are written with
+            // `0xa0` and `0x85`, and other letters are read as written.
+            (
+                b"GET /caf\xc3\xa0 HTTP/1.1\r\nHost: b.example\r\n\r\n",
+                "its request line holds a byte outside ASCII that a server may read as a space",
+            ),
+            (
+                b"GET /\xc3\x85 HTTP/1.1\r\nHost: b.example\r\n\r\n",
+                "its request line holds a byte outside ASCII that a server may read as a space",
             ),
             // A server ending lines at a bare carriage return reads a request
             // line, and here a Host header, that the line feed's reading does
@@ -2337,6 +2372,9 @@ mod tests {
             );
             settles_once(request);
         }
+        // A target in raw UTF-8 that holds neither byte is read.
+        let request = b"GET /caf\xc3\xa9 HTTP/1.1\r\nHost: b.example\r\n\r\n";
+        assert_eq!(read(request), asks(&["b.example"], request.len(), NEXT));
     }
 
     #[test]

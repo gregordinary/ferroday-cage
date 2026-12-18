@@ -1447,6 +1447,14 @@ consumer upgrading can skip it.
   `prefer_use` with no `install` list, with `GentooError::Config`. A bootstrap
   refused the first only once the stage3 was downloaded and extracted, and
   ignored the second.
+- Under name rules a request the network stack refuses for its framing or its
+  request line is reported with a reason that says what was refused: a
+  `Content-Length` that writes a zero before its digits or is more than a
+  signed 64-bit number holds, a chunk's size of more than eight digits or of
+  2 GiB or more, whitespace behind a chunk's size, a chunk's extension holding
+  a byte other than printable ASCII or a space, and a request line holding a
+  byte outside ASCII that a server may read as a space. Each was reported as a
+  number that is not plain or as words spaced with more than spaces and tabs.
 
 ### Fixed
 
