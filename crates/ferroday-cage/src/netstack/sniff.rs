@@ -9,12 +9,16 @@
 //! the flows' sockets, and that switch also makes it answer address resolution
 //! and ICMP echo for the whole address space. Address resolution is an ARP
 //! request in IPv4 and a neighbor solicitation in IPv6. Those requests and an
-//! echo request are the only frames whose answer is the interface's own, so
-//! classifying them is what keeps `any_ip` a receive rule rather than a claim
-//! of ownership. And TCP and UDP are carried only from the guest's own
-//! address, so every segment and datagram reports its source. The classifier
-//! is a pure function over `smoltcp::wire`, with no state and no side effects;
-//! it reports what a frame is, and [`pump`](super::pump) decides.
+//! echo request are the only frames the interface answers as the address they
+//! name, so classifying them is what keeps `any_ip` a receive rule rather than
+//! a claim of ownership. Its error replies are not held so: a packet of a
+//! protocol the stack does not carry draws ICMP protocol-unreachable, or in
+//! IPv6 a parameter problem, from whatever destination it names. That tells
+//! the guest no more than that the stack does not carry the protocol, and
+//! nothing reaches past the tap for it. And TCP and UDP are carried only from
+//! the guest's own address, so every segment and datagram reports its source.
+//! The classifier is a pure function over `smoltcp::wire`, with no state and no
+//! side effects; it reports what a frame is, and [`pump`](super::pump) decides.
 //!
 //! Only cleanly parsed, unfragmented frames classify. A packet whose version is
 //! not its ethertype's, which the interface discards on reading it, classifies

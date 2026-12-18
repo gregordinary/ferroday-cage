@@ -802,13 +802,20 @@ allowlist starts from.
 ### What answers, and what checks reachability
 
 The stack holds the gateway's address in each family, and the nameserver's where
-it serves one, and answers for those and nothing else. That is narrower than it
-sounds, because the interface accepts
-packets for every destination so that routed traffic reaches its sockets, and
-accepting a packet and answering for its address are the same question to the
-underlying stack. The pump asks the narrower one instead: an address-resolution
-request or an ICMP echo request naming an address the stack does not hold is
-dropped before the interface can answer it.
+it serves one. It answers address resolution and ICMP echo for those and no
+other. That is narrower than it sounds, because the interface accepts packets
+for every destination so that routed traffic reaches its sockets, and accepting
+a packet and answering for its address are the same question to the underlying
+stack. The pump asks the narrower one instead: an address-resolution request or
+an ICMP echo request naming an address the stack does not hold is dropped before
+the interface can answer it.
+
+The interface's error replies are not held to those addresses. A packet of a
+protocol the stack does not carry, such as SCTP, is answered with ICMP
+protocol-unreachable, or in IPv6 with a parameter problem. The answer comes in
+the name of whatever destination the packet was sent to, so the guest's
+connection fails at once. Nothing leaves the host for it, and nothing is
+reported.
 
 The stack answers ICMP echo for the addresses it holds, and a sandboxed command
 cannot send one. `ping` needs a raw socket or an ICMP datagram socket, and the command holds

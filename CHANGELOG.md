@@ -2362,6 +2362,12 @@ consumer upgrading can skip it.
   blocks are not globally reachable, and a network can number hosts of its
   own from them, so a name anyone can register reached them as it would a
   private range.
+- The networking chapter no longer says the stack answers for its own
+  addresses and nothing else. It answers address resolution and ICMP echo for
+  them alone, while the interface answers a packet of a protocol the stack does
+  not carry, such as SCTP, with ICMP protocol-unreachable, or in IPv6 a
+  parameter problem, in the name of whatever destination the packet named.
+  Nothing leaves the host for such a packet.
 
 ### Internal
 
