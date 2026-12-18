@@ -27,6 +27,20 @@ consumer upgrading can skip it.
 
 ### Security
 
+- **Breaking.** A network stack with an allow name rule reads the host's own
+  networks, which such a rule admits no address on, from the kernel over
+  rtnetlink: every address and the routes of every table, IPv4's and IPv6's,
+  in the network namespace of the thread that attaches it. An attachment that
+  cannot read them all fails with the new `NetStackError::OwnNetworks`. The
+  stack read IPv6's addresses and every route from `/proc/net`, which shows
+  the namespace of the process's first thread, and a file it could not read, a
+  netlink socket it could not open, an answer that ended early, or a host past
+  the bound on what it read left networks out with nothing reported. A name
+  the guest could have resolved to the host's own address, or to a LAN's global
+  prefix, was then admitted. A service whose address families are restricted,
+  as systemd's `RestrictAddressFamilies` restricts them, needs `AF_NETLINK`
+  among them for an allow name rule. An IPv4 network only a routing table other
+  than main reaches is now among the host's own.
 - A further command's launch, through `Running::exec`, `exec_with` or
   `exec_terminal`, fails at `SetupStep::JoinSandbox` with `ETIMEDOUT` where the
   command has not reached its exec ten seconds after its fork, and kills the

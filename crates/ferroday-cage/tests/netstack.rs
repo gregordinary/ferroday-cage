@@ -1597,6 +1597,101 @@ const EDGE: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 9);
 const STRAY: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 10);
 const PRIVATE: Ipv4Addr = Ipv4Addr::new(10, 255, 255, 1);
 
+/// Set inside a restriction to make [`probe_attach_where_netlink_is_refused`]
+/// probe rather than return.
+#[cfg(all(feature = "hardening", target_pointer_width = "64"))]
+const NO_NETLINK_PROBE: &str = "FERRODAY_CAGE_TEST_NETSTACK_NO_NETLINK";
+
+/// An attachment whose rules decide by the host's own networks is refused
+/// where they cannot be read, and one whose rules do not attaches.
+///
+/// The probe is this test binary run again under a restriction whose seccomp
+/// policy refuses a netlink socket, as a service whose address families are
+/// restricted is refused one. The restriction's unix-socket restriction is
+/// turned off: it is a filesystem right, under which the kernel refuses the
+/// probe's sandbox its mounts. A 64-bit ABI's alone: there `socket` is a call
+/// of its own, which a rule names, where 32-bit x86 can make one through
+/// `socketcall`.
+#[cfg(all(feature = "hardening", target_pointer_width = "64"))]
+#[test]
+fn attach_refuses_rules_the_host_s_own_networks_cannot_be_read_for() {
+    use ferroday_cage::{Restriction, SeccompArg, SeccompPolicy, SeccompRules};
+
+    let Some(_) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::seccomp() || !common::require::tun() {
+        return;
+    }
+    let netlink = u64::try_from(libc::AF_NETLINK).expect("a family is positive");
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let output = Restriction::builder()
+        .command(&exe)
+        .args(common::rerun_args(&common::test_name!(
+            probe_attach_where_netlink_is_refused
+        )))
+        .env(NO_NETLINK_PROBE, "1")
+        .landlock_resolve_unix(false)
+        .seccomp(SeccompPolicy::Rules(
+            SeccompRules::denying([]).rule(libc::SYS_socket, [SeccompArg::eq_dword(0, netlink)]),
+        ))
+        .build()
+        .expect("a valid restriction configuration")
+        .output()
+        .expect("the probe runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("probe refused"),
+        "the probe did not report the refusal:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr),
+    );
+}
+
+/// Not a test of its own: with [`NO_NETLINK_PROBE`] set, attaches stacks where
+/// no netlink socket can be opened, and reports the refusal of the one whose
+/// allow name rule needs the host's own networks. Without the variable it
+/// does nothing.
+#[cfg(all(feature = "hardening", target_pointer_width = "64"))]
+#[test]
+fn probe_attach_where_netlink_is_refused() {
+    if std::env::var_os(NO_NETLINK_PROBE).is_none() {
+        return;
+    }
+    let rootfs =
+        common::fixture_rootfs().expect("the parent runs the probe only where sandboxes launch");
+    let attach = |rule: &str| {
+        let pending = Cage::builder()
+            .rootfs(rootfs)
+            .command("/bin/true")
+            .build()
+            .expect("a valid sandbox configuration")
+            .spawn_pending()
+            .expect("the pending sandbox launches");
+        let attached = NetStack::builder()
+            .allow(rule.parse().expect("a destination rule"))
+            .build()
+            .expect("a valid stack configuration")
+            .attach(&pending);
+        drop(pending);
+        attached
+    };
+    // Address rules decide by nothing the host lists.
+    attach("192.0.2.0/24")
+        .expect("a stack whose rules need none of the host's networks attaches")
+        .stop()
+        .expect("the stack stops cleanly");
+    let err = attach("example.com").expect_err("an allow name rule needs the host's networks");
+    assert!(
+        matches!(
+            &err,
+            NetStackError::OwnNetworks { source: Some(source), .. }
+                if source.raw_os_error() == Some(libc::EPERM)
+        ),
+        "{err:?}",
+    );
+    println!("probe refused");
+}
+
 /// The stand-in resolver the name-rule tests ask, with records of a second's
 /// life.
 fn naming_resolver() -> Resolver {

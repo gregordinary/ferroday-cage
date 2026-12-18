@@ -4,55 +4,61 @@
 //! A name anyone can register can be resolved to an address on the host's own
 //! network, so an allow name rule admits none there, as it admits none in a
 //! private range ([`Policy::decide`](super::policy::Policy::decide)). The
-//! private ranges are fixed; these are read from the host when a stack
-//! attaches, so they cover a LAN numbered from global addresses, and the
-//! host's own public addresses, where a service bound to every address
-//! answers. They are a snapshot: a network the host joins later is not among
-//! them.
+//! private ranges are fixed; these are read from the host when a stack whose
+//! rules decide by them attaches, so they cover a LAN numbered from global
+//! addresses, and the host's own public addresses, where a service bound to
+//! every address answers. They are a snapshot: a network the host joins later
+//! is not among them.
 //!
-//! IPv4's addresses are read over rtnetlink (`RTM_GETADDR`), since the kernel
-//! lists them in no file, and IPv6's from `/proc/net/if_inet6`. Each address is
-//! taken whatever routes it has: a public `/32` reached through an `onlink`
-//! gateway, one added with `noprefixroute`, and one whose routes are in a table
-//! other than main. The routes `/proc/net/route` and `/proc/net/ipv6_route` list
-//! with no gateway, the default route aside, add the networks no address's
-//! prefix makes: a LAN whose router advertises its prefix as on-link while
-//! DHCPv6 gives each address alone, as a `/128`, among them. The files say all
-//! that is asked of a route here, so no route is asked for over rtnetlink.
-//! IPv4's file lists the main table alone, so a network that only another
-//! table's route reaches is not among them. IPv6's lists every table. Loopback
-//! and link-local addresses are refused under every rule and are left out here.
+//! They are asked of the kernel over rtnetlink, from the thread that attaches
+//! the stack, so they are those of the network namespace the stack's own
+//! sockets reach the host's networks from: every address (`RTM_GETADDR`) and
+//! the routes of every table (`RTM_GETROUTE`), of IPv4 and of IPv6. `/proc/net`
+//! is no source for them: its files show the namespace of the process's first
+//! thread, and a service's procfs can hide them.
+//!
+//! Each address is taken whatever routes it has: a public `/32` reached through
+//! an `onlink` gateway, one added with `noprefixroute`, and one whose routes
+//! are in a table other than main. A route that reaches a network directly,
+//! through no gateway, adds the networks no address's prefix makes: a LAN whose
+//! router advertises its prefix as on-link while DHCPv6 gives each address
+//! alone, as a `/128`, among them. So does a route to an address the host
+//! answers at itself, its own or an anycast one, since `local` can give the
+//! host a whole block to answer for, which no interface's address shows. A
+//! route that refuses what it matches, a blackhole, an unreachable or
+//! prohibited network or a `throw`, reaches nothing. A multipath route reaches
+//! a network directly where one of its nexthops names no gateway. A route held
+//! in a nexthop object names the object and not its gateway where the kernel
+//! answers without its compatibility mode, and is taken as reaching its
+//! network directly. A network taken that is not the host's has a name rule
+//! refuse what it could have admitted, where one left out would have it admit
+//! what it must refuse. Loopback, link-local and multicast networks are
+//! refused under every rule and are left out here.
+//!
+//! The reading succeeds whole or fails. A network left unread is one a rule
+//! would admit an address on where it must refuse, so a socket that cannot be
+//! opened, an answer the kernel ends with an error, one that does not read, one
+//! that changes as it is read, and one past a bound ([`MAX_ANSWER_BYTES`],
+//! [`MAX_NETWORKS`]) fail the attachment with [`NetStackError::OwnNetworks`].
 
-use std::io::Read as _;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::IpAddr;
 
 use rustix::io::Errno;
 use rustix::net::netlink::SocketAddrNetlink;
 use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketFlags, SocketType};
 
-use super::prefix;
+use super::{NetStackError, prefix};
 use crate::mechanism::frame::retry_on_intr;
-use crate::number;
 
-/// The most of one of the three files, or of the kernel's answer listing the
-/// IPv4 addresses, that is read. A host's on-link routes and addresses take a
-/// line or a message each, of about a hundred bytes; a router holding a full
-/// table lists its routes with a gateway, which this leaves out, and reading
-/// past this would read them.
-///
-/// The files are the kernel's, which are otherwise read whole, and what is
-/// read of them is cut here rather than refused past the bound. A host holding
-/// a full routing table lists more than a hundred megabytes in them, and a file
-/// refused would contribute no network at all, where one cut contributes those
-/// listed before the cut.
-const MAX_FILE_BYTES: u64 = 1 << 20;
+/// The most of the kernel's answer to one request that is read. A host's
+/// addresses and the routes of its tables take a message each, of about a
+/// hundred bytes, so a host lists a few thousand within the bound. A router
+/// holding a full table lists more than a hundred megabytes of routes, and its
+/// attachment fails: it is no host a name rule can be held to.
+const MAX_ANSWER_BYTES: u64 = 1 << 20;
 
-/// The most networks kept, past which the rest of a file, or of the kernel's
-/// answer, is not read.
+/// The most networks taken, past which the attachment fails.
 const MAX_NETWORKS: usize = 1024;
-
-/// The scope `/proc/net/if_inet6` gives a global address.
-const SCOPE_GLOBAL: u32 = 0;
 
 /// The shortest prefix taken for that of a network the host is on. The
 /// registries are given IPv4's address space a `/8` at a time, and IPv6's a
@@ -66,471 +72,960 @@ const SCOPE_GLOBAL: u32 = 0;
 const MIN_PREFIX_V4: u8 = 8;
 const MIN_PREFIX_V6: u8 = 12;
 
-/// The flags `/proc/net/ipv6_route` gives a route (`linux/route.h`,
-/// `linux/ipv6_route.h`) through a gateway, and one to an address the host
-/// answers at itself.
-const RTF_GATEWAY: u32 = 0x0002;
-const RTF_LOCAL: u32 = 0x8000_0000;
+/// How many times the whole reading is begun again where the kernel's tables
+/// change while it is read, before the attachment fails.
+const ATTEMPTS: usize = 3;
 
-/// The name of the loopback device, which the kernel gives it in every network
-/// namespace.
-const LOOPBACK_DEVICE: &str = "lo";
-
-/// What `/proc/net/route` gives as the device of a route with none.
-const NO_DEVICE: &str = "*";
-
-/// What rtnetlink's dump of the IPv4 addresses is asked and answered with
-/// (`linux/netlink.h`, `linux/rtnetlink.h`, `linux/if_addr.h`): the sizes of a
-/// message's header, of `struct ifaddrmsg` and of an attribute's header, the
-/// message types and flags of the request and its answer, and the two
-/// attributes that carry an address. Every field is in the host's byte order.
+/// What rtnetlink is asked and answered with (`linux/netlink.h`,
+/// `linux/rtnetlink.h`, `linux/if_addr.h`): the sizes of a message's header,
+/// of `struct ifaddrmsg`, `struct rtmsg`, `struct rtnexthop` and an
+/// attribute's header, the message types and flags of a request and its
+/// answer, and the attributes read. Every field is in the host's byte order.
 const NLMSG_HEADER: usize = 16;
 const IFADDRMSG: usize = 8;
+const RTMSG: usize = 12;
+const RTNEXTHOP: usize = 8;
 const RTA_HEADER: usize = 4;
 const NLMSG_ERROR: u16 = 2;
 const NLMSG_DONE: u16 = 3;
 const RTM_NEWADDR: u16 = 20;
 const RTM_GETADDR: u16 = 22;
+const RTM_NEWROUTE: u16 = 24;
+const RTM_GETROUTE: u16 = 26;
 const NLM_F_REQUEST: u16 = 0x1;
+const NLM_F_DUMP_INTR: u16 = 0x10;
 const NLM_F_DUMP: u16 = 0x300;
 const IFA_ADDRESS: u16 = 1;
 const IFA_LOCAL: u16 = 2;
+const RTA_DST: u16 = 1;
+const RTA_GATEWAY: u16 = 5;
+const RTA_MULTIPATH: u16 = 9;
+const RTA_VIA: u16 = 18;
 
-/// The sequence number the request carries, which every message answering it
-/// repeats.
-const SEQUENCE: u32 = 1;
+/// The bits of an attribute's type that name it, past the two that flag a
+/// nested attribute and one in network byte order.
+const NLA_TYPE_MASK: u16 = 0x3fff;
+
+/// The route types (`rtm_type`) that reach a network: an ordinary route, and
+/// one to an address the host answers at itself, its own or an anycast one.
+/// Every other type refuses what it matches, or is broadcast or multicast.
+const RTN_UNICAST: u8 = 1;
+const RTN_LOCAL: u8 = 2;
+const RTN_ANYCAST: u8 = 4;
 
 /// The largest datagram a part of the kernel's answer comes in. The kernel
 /// sizes each part of a dump to what the reader's last read could take, up to
 /// 32 KiB, so a buffer of that size takes any part whole.
 const MAX_DATAGRAM: usize = 32 * 1024;
 
+/// One of the four answers read: which messages are asked for, of which
+/// family, and what the reading of them is called where it fails.
+#[derive(Clone, Copy, Debug)]
+struct Dump {
+    /// What the answer lists, as the attachment's failure names it.
+    what: &'static str,
+    /// The request's message type.
+    request: u16,
+    /// The type of the messages answering it.
+    answer: u16,
+    /// The address family asked for.
+    family: AddressFamily,
+}
+
+/// The answers read, the addresses first.
+const DUMPS: [Dump; 4] = [
+    Dump {
+        what: "IPv4 addresses",
+        request: RTM_GETADDR,
+        answer: RTM_NEWADDR,
+        family: AddressFamily::INET,
+    },
+    Dump {
+        what: "IPv6 addresses",
+        request: RTM_GETADDR,
+        answer: RTM_NEWADDR,
+        family: AddressFamily::INET6,
+    },
+    Dump {
+        what: "IPv4 routes",
+        request: RTM_GETROUTE,
+        answer: RTM_NEWROUTE,
+        family: AddressFamily::INET,
+    },
+    Dump {
+        what: "IPv6 routes",
+        request: RTM_GETROUTE,
+        answer: RTM_NEWROUTE,
+        family: AddressFamily::INET6,
+    },
+];
+
+/// Why an answer was not read whole, before the attachment's failure names
+/// the answer.
+#[derive(Debug, PartialEq, Eq)]
+enum Unread {
+    /// A call failed: the step it was, and its error.
+    Call(&'static str, Errno),
+    /// The kernel ended its answer with an error in place of its last message.
+    Kernel(Errno),
+    /// The kernel's tables changed while the answer was written.
+    Changed,
+    /// The answer does not read, or passes a bound: what is wrong with it.
+    Answer(&'static str),
+}
+
 /// The host's own networks, as networks and their prefix lengths, read now.
-/// A file that cannot be read, or an rtnetlink socket the caller cannot open
-/// or the kernel does not answer, contributes none.
 ///
-/// The addresses come first, so the bound on how many are kept leaves routes
-/// out before them.
-pub(super) fn networks() -> Vec<(IpAddr, u8)> {
-    // Read as bytes, since an interface's name, which a line can hold, is any
-    // bytes but whitespace, a colon and a slash.
-    let read = |path: &str| {
-        let mut bytes = Vec::new();
-        std::fs::File::open(path)
-            .and_then(|file| file.take(MAX_FILE_BYTES).read_to_end(&mut bytes))
-            .map(|_| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default()
+/// A reading the kernel's tables change under is begun again, up to
+/// [`ATTEMPTS`] times.
+pub(super) fn networks() -> Result<Vec<(IpAddr, u8)>, NetStackError> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match read_networks() {
+            Err((_, Unread::Changed)) if attempt < ATTEMPTS => continue,
+            Ok(networks) => return Ok(networks),
+            Err((what, unread)) => return Err(failure(what, unread)),
+        }
+    }
+}
+
+/// The attachment's failure for an answer listing `what` that was not read.
+fn failure(what: &'static str, unread: Unread) -> NetStackError {
+    let (reason, source) = match unread {
+        Unread::Call(step, errno) => (step, Some(errno.into())),
+        Unread::Kernel(errno) => ("the kernel answered with an error", Some(errno.into())),
+        Unread::Changed => ("the kernel's tables changed while they were read", None),
+        Unread::Answer(reason) => (reason, None),
     };
-    let mut networks = addresses_v4();
-    networks.extend(addresses_v6(&read("/proc/net/if_inet6")));
-    networks.extend(routes_v4(&read("/proc/net/route")));
-    networks.extend(routes_v6(&read("/proc/net/ipv6_route")));
-    networks.truncate(MAX_NETWORKS);
-    networks
+    NetStackError::OwnNetworks {
+        what,
+        reason,
+        source,
+    }
 }
 
-/// The networks of the IPv4 addresses the host's interfaces hold, asked of
-/// the kernel over rtnetlink.
-///
-/// An answer that ends early, or that cannot be read on, contributes what it
-/// held so far. A datagram any sender but the kernel sent is passed over:
-/// another process can address a netlink socket by its port.
-fn addresses_v4() -> Vec<(IpAddr, u8)> {
-    let mut networks = Vec::new();
-    let _ = dump_addresses_v4(&mut networks);
-    networks.truncate(MAX_NETWORKS);
-    networks
-}
-
-/// Asks the kernel for every IPv4 address and reads its answer into
-/// `networks`, until the answer ends or [`MAX_FILE_BYTES`] of it have been
-/// read.
+/// Asks the kernel for each of [`DUMPS`] on one socket, in turn, and reads
+/// every network they give, or names the answer that was not read and why.
 ///
 /// The socket does not block. The kernel writes the first part of its answer
 /// while it takes the request, and each further part while the read of the one
-/// before it takes that, so a read that would wait finds an answer that has
-/// ended, or one that will not come, and ends the reading rather than holding
-/// the attachment on it.
-fn dump_addresses_v4(networks: &mut Vec<(IpAddr, u8)>) -> Result<(), Errno> {
+/// before it takes that, so a read that would wait finds an answer that will
+/// not come, and fails rather than holding the attachment on it. A datagram
+/// any sender but the kernel sent is passed over: another process can address
+/// a netlink socket by its port. So is a message answering another request.
+fn read_networks() -> Result<Vec<(IpAddr, u8)>, (&'static str, Unread)> {
     let socket = rustix::net::socket_with(
         AddressFamily::NETLINK,
         SocketType::RAW,
         SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
         None,
-    )?;
+    )
+    .map_err(|errno| {
+        (
+            "addresses and routes",
+            Unread::Call("a netlink socket could not be opened", errno),
+        )
+    })?;
     let kernel = SocketAddrNetlink::new(0, 0);
-    retry_on_intr!(rustix::net::sendto(
-        &socket,
-        &address_request(),
-        SendFlags::empty(),
-        &kernel
-    ))?;
+    let mut networks = Vec::new();
     let mut datagram = vec![0; MAX_DATAGRAM];
-    let mut read = 0;
-    while read < MAX_FILE_BYTES && networks.len() < MAX_NETWORKS {
-        let (taken, length, sender) = retry_on_intr!(rustix::net::recvfrom(
+    for (dump, sequence) in DUMPS.iter().zip(1..) {
+        let refused = |unread| (dump.what, unread);
+        retry_on_intr!(rustix::net::sendto(
             &socket,
-            &mut datagram[..],
-            RecvFlags::TRUNC
-        ))?;
-        read += u64::try_from(length).unwrap_or(u64::MAX);
-        if length > taken {
-            break;
-        }
-        let from_kernel = sender
-            .and_then(|sender| SocketAddrNetlink::try_from(sender).ok())
-            .is_some_and(|sender| sender.pid() == 0);
-        if from_kernel && read_addresses(&datagram[..taken], networks) {
-            break;
+            &request(dump, sequence),
+            SendFlags::empty(),
+            &kernel
+        ))
+        .map_err(|errno| refused(Unread::Call("the request could not be sent", errno)))?;
+        let mut read = 0;
+        loop {
+            let (taken, length, sender) = retry_on_intr!(rustix::net::recvfrom(
+                &socket,
+                &mut datagram[..],
+                RecvFlags::TRUNC
+            ))
+            .map_err(|errno| match errno {
+                Errno::AGAIN => refused(Unread::Answer("the answer ended before its last part")),
+                errno => refused(Unread::Call("the answer could not be received", errno)),
+            })?;
+            read += u64::try_from(length).unwrap_or(u64::MAX);
+            if read > MAX_ANSWER_BYTES {
+                return Err(refused(Unread::Answer("the answer is longer than 1 MiB")));
+            }
+            if length > taken {
+                return Err(refused(Unread::Answer(
+                    "a part of the answer is longer than 32 KiB",
+                )));
+            }
+            let from_kernel = sender
+                .and_then(|sender| SocketAddrNetlink::try_from(sender).ok())
+                .is_some_and(|sender| sender.pid() == 0);
+            if from_kernel
+                && read_part(&datagram[..taken], dump, sequence, &mut networks).map_err(refused)?
+            {
+                break;
+            }
         }
     }
-    Ok(())
+    Ok(networks)
 }
 
-/// The request for a dump of every IPv4 address: a message header, then a
-/// `struct ifaddrmsg` naming the family alone.
-fn address_request() -> [u8; NLMSG_HEADER + IFADDRMSG] {
-    let mut request = [0; NLMSG_HEADER + IFADDRMSG];
+/// The request for every message of `dump`, numbered `sequence`: a message
+/// header, then a `struct ifaddrmsg` or a `struct rtmsg` naming the family
+/// alone, which asks for every table's routes.
+fn request(dump: &Dump, sequence: u32) -> Vec<u8> {
+    let body = match dump.request {
+        RTM_GETROUTE => RTMSG,
+        _ => IFADDRMSG,
+    };
+    let mut request = vec![0; NLMSG_HEADER + body];
     let length = u32::try_from(request.len()).expect("the request is a few bytes long");
     request[0..4].copy_from_slice(&length.to_ne_bytes());
-    request[4..6].copy_from_slice(&RTM_GETADDR.to_ne_bytes());
+    request[4..6].copy_from_slice(&dump.request.to_ne_bytes());
     request[6..8].copy_from_slice(&(NLM_F_REQUEST | NLM_F_DUMP).to_ne_bytes());
-    request[8..12].copy_from_slice(&SEQUENCE.to_ne_bytes());
+    request[8..12].copy_from_slice(&sequence.to_ne_bytes());
     // The sender's port, zero, lets the kernel fill in the socket's own.
-    request[NLMSG_HEADER] = address_family_inet();
+    request[NLMSG_HEADER] = family_byte(dump.family);
     request
 }
 
-/// `AF_INET`, as the one byte `struct ifaddrmsg` holds a family in.
-fn address_family_inet() -> u8 {
-    u8::try_from(AddressFamily::INET.as_raw()).expect("AF_INET fits a byte")
+/// An address family, as the one byte `struct ifaddrmsg` and `struct rtmsg`
+/// hold one in.
+fn family_byte(family: AddressFamily) -> u8 {
+    u8::try_from(family.as_raw()).expect("an address family fits a byte")
 }
 
-/// Reads one datagram of the kernel's answer to [`address_request`], adding
-/// to `networks` each address an `RTM_NEWADDR` message names, and returns
-/// whether the answer has ended: with its last message, with an error in
-/// place of one, or with a message this does not read to its end.
+/// Reads one datagram of the kernel's answer to the request `sequence` for
+/// `dump`, adding to `networks` what each of its messages gives, and returns
+/// whether the answer has ended with its last message.
 ///
-/// Each address contributes the network its prefix length makes of it, and
-/// its local address alone where that network does not hold it: on a
-/// point-to-point link, the address a message names is the peer's. A prefix
-/// length shorter than [a network's](MIN_PREFIX_V4) is taken as no network. A
-/// message answering another request than [`SEQUENCE`] is passed over.
-fn read_addresses(datagram: &[u8], networks: &mut Vec<(IpAddr, u8)>) -> bool {
+/// An answer that ends with an error in place of its last message, that
+/// carries a message flagged as written while the kernel's tables changed, or
+/// one this does not read to its end, is not read.
+fn read_part(
+    datagram: &[u8],
+    dump: &Dump,
+    sequence: u32,
+    networks: &mut Vec<(IpAddr, u8)>,
+) -> Result<bool, Unread> {
     let mut rest = datagram;
     while !rest.is_empty() {
-        let Some(header) = rest.get(..NLMSG_HEADER) else {
-            return true;
-        };
+        let header = rest
+            .get(..NLMSG_HEADER)
+            .ok_or(Unread::Answer("a message is cut short"))?;
         let length = u32::from_ne_bytes([header[0], header[1], header[2], header[3]]);
         let length = usize::try_from(length).unwrap_or(usize::MAX);
         let kind = u16::from_ne_bytes([header[4], header[5]]);
-        let sequence = u32::from_ne_bytes([header[8], header[9], header[10], header[11]]);
-        let Some(payload) = rest.get(NLMSG_HEADER..length) else {
-            return true;
-        };
-        if sequence == SEQUENCE {
+        let flags = u16::from_ne_bytes([header[6], header[7]]);
+        let answers = u32::from_ne_bytes([header[8], header[9], header[10], header[11]]);
+        let payload = rest
+            .get(NLMSG_HEADER..length)
+            .ok_or(Unread::Answer("a message is cut short"))?;
+        if answers == sequence {
+            if flags & NLM_F_DUMP_INTR != 0 {
+                return Err(Unread::Changed);
+            }
             match kind {
-                NLMSG_DONE | NLMSG_ERROR => return true,
-                RTM_NEWADDR if !read_address(payload, networks) => return true,
-                _ => {}
+                NLMSG_DONE | NLMSG_ERROR => {
+                    // Both carry the answer's error, negated, or none.
+                    let error = payload
+                        .first_chunk::<4>()
+                        .map(|error| i32::from_ne_bytes(*error))
+                        .ok_or(Unread::Answer("a message is cut short"))?;
+                    return match error {
+                        0 if kind == NLMSG_DONE => Ok(true),
+                        ..0 => Err(Unread::Kernel(Errno::from_raw_os_error(
+                            error.saturating_neg(),
+                        ))),
+                        _ => Err(Unread::Answer("the answer ends without its last message")),
+                    };
+                }
+                kind if kind == dump.answer => match kind {
+                    RTM_NEWADDR => read_address(payload, networks)?,
+                    _ => read_route(payload, networks)?,
+                },
+                _ => return Err(Unread::Answer("a message is of a type not asked for")),
+            }
+            if networks.len() > MAX_NETWORKS {
+                return Err(Unread::Answer("the host's networks number more than 1024"));
             }
         }
         rest = rest.get(aligned(length)..).unwrap_or_default();
     }
-    false
+    Ok(false)
+}
+
+/// The attributes of a message, from `bytes`: each one's type and data, in
+/// order.
+fn attributes(mut bytes: &[u8]) -> impl Iterator<Item = Result<(u16, &[u8]), Unread>> {
+    std::iter::from_fn(move || {
+        if bytes.is_empty() {
+            return None;
+        }
+        let read = bytes
+            .get(..RTA_HEADER)
+            .and_then(|header| {
+                let length = usize::from(u16::from_ne_bytes([header[0], header[1]]));
+                let kind = u16::from_ne_bytes([header[2], header[3]]) & NLA_TYPE_MASK;
+                let data = bytes.get(RTA_HEADER..length)?;
+                Some((length, kind, data))
+            })
+            .map(|(length, kind, data)| {
+                bytes = bytes.get(aligned(length)..).unwrap_or_default();
+                (kind, data)
+            })
+            .ok_or(Unread::Answer("an attribute runs past its message"));
+        if read.is_err() {
+            bytes = &[];
+        }
+        Some(read)
+    })
+}
+
+/// The address `data` holds, of `family`'s width: four bytes for IPv4 and
+/// sixteen for IPv6.
+fn address(family: u8, data: &[u8]) -> Result<IpAddr, Unread> {
+    let wrong = Unread::Answer("an address is not of its family's width");
+    match family {
+        family if family == family_byte(AddressFamily::INET) => <[u8; 4]>::try_from(data)
+            .map(IpAddr::from)
+            .map_err(|_| wrong),
+        _ => <[u8; 16]>::try_from(data)
+            .map(IpAddr::from)
+            .map_err(|_| wrong),
+    }
+}
+
+/// The shortest prefix a network of `family` is taken with, and the family's
+/// width, for a family this reads.
+fn prefix_bounds(family: u8) -> Option<(u8, u8)> {
+    match family {
+        family if family == family_byte(AddressFamily::INET) => Some((MIN_PREFIX_V4, 32)),
+        family if family == family_byte(AddressFamily::INET6) => Some((MIN_PREFIX_V6, 128)),
+        _ => None,
+    }
+}
+
+/// Whether a network or an address is one the host's own networks can hold:
+/// not loopback, link-local or multicast, which every rule refuses.
+fn ownable(address: &IpAddr) -> bool {
+    let link_local = match address {
+        IpAddr::V4(address) => address.is_link_local(),
+        IpAddr::V6(address) => address.is_unicast_link_local(),
+    };
+    !address.is_loopback() && !address.is_multicast() && !link_local
 }
 
 /// Adds to `networks` what one `RTM_NEWADDR` message's `payload` names, a
-/// `struct ifaddrmsg` and then its attributes, and returns whether it read to
-/// its end. A message for another family than IPv4 adds nothing.
-fn read_address(payload: &[u8], networks: &mut Vec<(IpAddr, u8)>) -> bool {
-    let Some((head, mut attributes)) = payload.split_at_checked(IFADDRMSG) else {
-        return false;
-    };
+/// `struct ifaddrmsg` and then its attributes. A message for a family this
+/// does not read adds nothing.
+///
+/// Each address contributes the network its prefix length makes of it, and
+/// its local address alone where that network does not hold it: on a
+/// point-to-point link, the address a message names is the peer's. A prefix
+/// length shorter than [a network's](MIN_PREFIX_V4) gives the address alone.
+fn read_address(payload: &[u8], networks: &mut Vec<(IpAddr, u8)>) -> Result<(), Unread> {
+    let (head, attributes_bytes) = payload
+        .split_at_checked(IFADDRMSG)
+        .ok_or(Unread::Answer("a message is cut short"))?;
     let (family, prefix_len) = (head[0], head[1]);
-    let (mut address, mut local) = (None, None);
-    while let Some(header) = attributes.get(..RTA_HEADER) {
-        let length = usize::from(u16::from_ne_bytes([header[0], header[1]]));
-        let kind = u16::from_ne_bytes([header[2], header[3]]);
-        let Some(data) = attributes.get(RTA_HEADER..length) else {
-            return false;
-        };
-        let value = <[u8; 4]>::try_from(data).ok().map(Ipv4Addr::from);
-        match kind {
-            IFA_ADDRESS => address = value,
-            IFA_LOCAL => local = value,
+    let (mut peer, mut local) = (None, None);
+    for attribute in attributes(attributes_bytes) {
+        match attribute? {
+            (IFA_ADDRESS, data) => peer = Some(address(family, data)?),
+            (IFA_LOCAL, data) => local = Some(address(family, data)?),
             _ => {}
         }
-        attributes = attributes.get(aligned(length)..).unwrap_or_default();
     }
-    if family != address_family_inet() || prefix_len > 32 {
-        return true;
+    let Some((shortest, width)) = prefix_bounds(family) else {
+        return Ok(());
+    };
+    if prefix_len > width {
+        return Err(Unread::Answer("a prefix is longer than its family's width"));
     }
-    let own = |address: &Ipv4Addr| !address.is_loopback() && !address.is_link_local();
-    let network = address
-        .filter(own)
-        .filter(|_| prefix_len >= MIN_PREFIX_V4)
-        .map(|address| (IpAddr::V4(address), prefix_len));
-    let local = local
-        .or(address)
-        .filter(own)
-        .map(IpAddr::V4)
-        .filter(|&local| {
-            !network.is_some_and(|(network, len)| prefix::contains(network, len, local))
-        });
+    let network = peer
+        .filter(ownable)
+        .filter(|_| prefix_len >= shortest)
+        .map(|peer| (peer, prefix_len));
+    let local = local.or(peer).filter(ownable).filter(|&local| {
+        !network.is_some_and(|(network, len)| prefix::contains(network, len, local))
+    });
     networks.extend(network);
-    networks.extend(local.map(|local| (local, 32)));
-    true
+    networks.extend(local.map(|local| (local, width)));
+    Ok(())
 }
 
-/// `length` rounded up to the four-byte boundary netlink aligns each message
-/// and each attribute to.
+/// Adds to `networks` the network one `RTM_NEWROUTE` message's `payload`
+/// reaches directly, a `struct rtmsg` and then its attributes, where it
+/// reaches one: a route with no gateway, other than [the
+/// default](MIN_PREFIX_V4), of a type that reaches a network.
+fn read_route(payload: &[u8], networks: &mut Vec<(IpAddr, u8)>) -> Result<(), Unread> {
+    let (head, attributes_bytes) = payload
+        .split_at_checked(RTMSG)
+        .ok_or(Unread::Answer("a message is cut short"))?;
+    let (family, prefix_len, kind) = (head[0], head[1], head[7]);
+    let (mut destination, mut gateway, mut nexthops) = (None, false, None);
+    for attribute in attributes(attributes_bytes) {
+        match attribute? {
+            (RTA_DST, data) => destination = Some(address(family, data)?),
+            (RTA_GATEWAY | RTA_VIA, _) => gateway = true,
+            (RTA_MULTIPATH, data) => nexthops = Some(some_nexthop_is_direct(data)?),
+            _ => {}
+        }
+    }
+    let Some((shortest, width)) = prefix_bounds(family) else {
+        return Ok(());
+    };
+    if prefix_len > width {
+        return Err(Unread::Answer("a prefix is longer than its family's width"));
+    }
+    let reaches = matches!(kind, RTN_UNICAST | RTN_LOCAL | RTN_ANYCAST);
+    let direct = !gateway && nexthops.unwrap_or(true);
+    if !reaches || !direct || prefix_len < shortest {
+        return Ok(());
+    }
+    let network = destination.ok_or(Unread::Answer("a route names no destination"))?;
+    if ownable(&network) {
+        networks.push((network, prefix_len));
+    }
+    Ok(())
+}
+
+/// Whether one of the nexthops an `RTA_MULTIPATH` attribute's `data` lists,
+/// each a `struct rtnexthop` and then its attributes, names no gateway.
+fn some_nexthop_is_direct(mut data: &[u8]) -> Result<bool, Unread> {
+    let mut direct = false;
+    while !data.is_empty() {
+        let length = data
+            .first_chunk::<2>()
+            .map(|length| usize::from(u16::from_ne_bytes(*length)))
+            .ok_or(Unread::Answer("a nexthop is cut short"))?;
+        let attributes_bytes = data
+            .get(RTNEXTHOP..length)
+            .ok_or(Unread::Answer("a nexthop is cut short"))?;
+        let mut gateway = false;
+        for attribute in attributes(attributes_bytes) {
+            if matches!(attribute?, (RTA_GATEWAY | RTA_VIA, _)) {
+                gateway = true;
+            }
+        }
+        direct |= !gateway;
+        data = data.get(aligned(length)..).unwrap_or_default();
+    }
+    Ok(direct)
+}
+
+/// `length` rounded up to the four-byte boundary netlink aligns each message,
+/// each attribute and each nexthop to.
 fn aligned(length: usize) -> usize {
     length.saturating_add(3) & !3
 }
 
-/// The networks `/proc/net/route`'s `text` routes to directly: a route with no
-/// gateway, other than [the default](MIN_PREFIX_V4), over a device. A route
-/// that refuses what it matches is listed over none, and reaches no network.
-///
-/// The kernel prints each address as the hexadecimal of the 32-bit value it
-/// holds in network order, so its native-order bytes are the address's.
-fn routes_v4(text: &str) -> Vec<(IpAddr, u8)> {
-    let hex = |field: &str| number::digits_in::<u32>(field, 16);
-    text.lines()
-        .skip(1)
-        .filter_map(|line| {
-            // The kernel keeps ASCII whitespace out of an interface's name, the
-            // first field, and no other.
-            let fields: Vec<&str> = line.split_ascii_whitespace().collect();
-            let device = *fields.first()?;
-            let (destination, gateway, mask) = (
-                hex(fields.get(1)?)?,
-                hex(fields.get(2)?)?,
-                hex(fields.get(7)?)?,
-            );
-            let mask = Ipv4Addr::from(mask.to_ne_bytes());
-            let prefix_len = u8::try_from(u32::from(mask).leading_ones()).ok()?;
-            let direct = gateway == 0 && device != NO_DEVICE;
-            (direct && prefix_len >= MIN_PREFIX_V4).then(|| {
-                let network = IpAddr::V4(Ipv4Addr::from(destination.to_ne_bytes()));
-                (network, prefix_len)
-            })
-        })
-        .filter(|&(network, _)| !network.is_loopback())
-        .take(MAX_NETWORKS)
-        .collect()
-}
-
-/// The networks `/proc/net/if_inet6`'s `text` gives the host's global
-/// addresses: each address with the prefix length it is configured with, or
-/// alone where that is shorter than [a network's](MIN_PREFIX_V6).
-fn addresses_v6(text: &str) -> Vec<(IpAddr, u8)> {
-    text.lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let address: u128 = number::digits_in(fields.first()?, 16)?;
-            let prefix_len: u8 = number::digits_in(fields.get(2)?, 16)?;
-            let scope: u32 = number::digits_in(fields.get(3)?, 16)?;
-            let network_len = match prefix_len {
-                ..MIN_PREFIX_V6 => 128,
-                _ => prefix_len,
-            };
-            (scope == SCOPE_GLOBAL && prefix_len <= 128)
-                .then_some((IpAddr::V6(Ipv6Addr::from(address)), network_len))
-        })
-        .take(MAX_NETWORKS)
-        .collect()
-}
-
-/// The networks `/proc/net/ipv6_route`'s `text` routes to directly: a route
-/// with no gateway, other than [the default](MIN_PREFIX_V6).
-///
-/// The file lists the routes of every table, those the kernel keeps for the
-/// host's own addresses among them. A route to an address the host answers at,
-/// its own or an anycast one, is taken as any other is: `local` can give the
-/// host a whole block to answer for, which no interface's address shows. Any
-/// other route over the loopback device is one that refuses what it matches,
-/// a blackhole or an unreachable network, which the kernel lists there and
-/// which reaches nothing. Such a route is commonly a site's aggregate, around
-/// networks other routes reach through a gateway.
-fn routes_v6(text: &str) -> Vec<(IpAddr, u8)> {
-    text.lines()
-        .filter_map(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            let network: u128 = number::digits_in(fields.first()?, 16)?;
-            let prefix_len: u8 = number::digits_in(fields.get(1)?, 16)?;
-            let flags: u32 = number::digits_in(fields.get(8)?, 16)?;
-            let device = *fields.get(9)?;
-            let network = Ipv6Addr::from(network);
-            let direct =
-                flags & RTF_GATEWAY == 0 && (device != LOOPBACK_DEVICE || flags & RTF_LOCAL != 0);
-            let unicast = !network.is_loopback()
-                && !network.is_multicast()
-                && !network.is_unicast_link_local();
-            (direct && unicast && (MIN_PREFIX_V6..=128).contains(&prefix_len))
-                .then_some((IpAddr::V6(network), prefix_len))
-        })
-        .take(MAX_NETWORKS)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
+    use std::net::Ipv4Addr;
+
     use ferroday_cage_testkit::require;
 
     use super::*;
     use crate::netstack::prefix::holds;
 
-    // The text is as a little-endian host's kernel prints it.
-    #[cfg(target_endian = "little")]
-    #[test]
-    fn the_directly_routed_networks_are_read_and_the_rest_left_out() {
-        // A default route through a gateway, the LAN it reaches directly, a
-        // docker bridge, a route through another gateway, and loopback. A
-        // tunnel's default route in its two halves, a `/8` through a tunnel
-        // whose name holds a space that is not ASCII, a blackhole, and an
-        // unreachable network.
-        let routes = "\
-Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
-eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0
-eth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0
-docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
-eth0\t00000A0A\t0201A8C0\t0003\t0\t0\t0\t0000FFFF\t0\t0\t0
-lo\t0000007F\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0
-tun0\t00000000\t00000000\t0001\t0\t0\t0\t00000080\t0\t0\t0
-tun0\t00000080\t00000000\t0001\t0\t0\t0\t00000080\t0\t0\t0
-tun\u{2003}0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0
-*\t006433C6\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0
-*\t006533C6\t00000000\t0201\t0\t0\t0\t00FFFFFF\t0\t0\t0
-";
-        assert_eq!(
-            routes_v4(routes),
-            [
-                ("192.168.1.0".parse().unwrap(), 24),
-                ("172.17.0.0".parse().unwrap(), 16),
-                ("10.0.0.0".parse().unwrap(), 8),
-            ]
-        );
+    /// The answer to the request numbered `SEQUENCE`, which the tests read.
+    const SEQUENCE: u32 = 7;
+
+    const V4: Dump = DUMPS[0];
+    const V6: Dump = DUMPS[1];
+    const ROUTES_V4: Dump = DUMPS[2];
+    const ROUTES_V6: Dump = DUMPS[3];
+
+    /// A netlink message of type `kind` with `flags`, answering the request
+    /// `sequence` numbers, around `payload`, padded as the kernel pads one.
+    fn flagged(kind: u16, flags: u16, sequence: u32, payload: &[u8]) -> Vec<u8> {
+        let length = u32::try_from(NLMSG_HEADER + payload.len()).unwrap();
+        let mut message = length.to_ne_bytes().to_vec();
+        message.extend_from_slice(&kind.to_ne_bytes());
+        message.extend_from_slice(&flags.to_ne_bytes());
+        message.extend_from_slice(&sequence.to_ne_bytes());
+        message.extend_from_slice(&4242u32.to_ne_bytes());
+        message.extend_from_slice(payload);
+        message.resize(aligned(message.len()), 0);
+        message
     }
 
-    #[test]
-    fn a_global_address_gives_its_network_and_a_link_local_one_none() {
-        let addresses = "\
-00000000000000000000000000000001 01 80 10 80       lo
-20010db8000100020000000000000005 02 40 00 80     eth0
-fe800000000000000000000000000005 02 40 20 80     eth0
-";
-        assert_eq!(
-            addresses_v6(addresses),
-            [("2001:db8:1:2::5".parse().unwrap(), 64)]
-        );
-        let networks = addresses_v6(addresses);
-        assert!(holds(&networks, "2001:db8:1:2::77".parse().unwrap()));
-        assert!(!holds(&networks, "2001:db8:1:3::5".parse().unwrap()));
+    /// A message of a dump's answer: flagged as a part of one.
+    fn message(kind: u16, sequence: u32, payload: &[u8]) -> Vec<u8> {
+        flagged(kind, 0x2, sequence, payload)
     }
 
-    #[test]
-    fn an_address_s_prefix_too_wide_for_a_network_gives_the_address_alone() {
-        let addresses = "\
-20010db8001600000000000000000001 03 00 00 82       v1
-20010db8001700000000000000000001 04 0b 00 80       v2
-20010db8001800000000000000000001 05 0c 00 80       v3
-";
-        assert_eq!(
-            addresses_v6(addresses),
-            [
-                network("2001:db8:16::1", 128),
-                network("2001:db8:17::1", 128),
-                network("2001:db8:18::1", 12),
-            ]
-        );
+    /// The message ending an answer, carrying `error`, negated, or none.
+    fn done(error: i32) -> Vec<u8> {
+        message(NLMSG_DONE, SEQUENCE, &error.to_ne_bytes())
     }
 
-    /// The lines as a kernel printed them for routes made over a dummy device
-    /// `d0` and a tunnel `t0`.
-    #[test]
-    fn the_ipv6_networks_the_host_reaches_directly_are_read_and_the_rest_left_out() {
-        let none = "00000000000000000000000000000000";
-        let line = |network: &str, len: &str, gateway: &str, flags: &str, device: &str| {
-            format!(
-                "{network} {len} {none} 00 {gateway} 00000400 00000001 00000000 {flags} {device:>8}\n"
-            )
-        };
-        let direct = |network: &str, len: &str, flags: &str, device: &str| {
-            line(network, len, none, flags, device)
-        };
-        // A LAN whose router advertises its prefix as on-link, with the host's
-        // own /128 on it and that address's entry in the local table; a network
-        // of a nexthop object's; the far end of a point-to-point link; a block
-        // `local` has the host answer for; and an anycast address of the host's
-        // own.
-        let own = [
-            direct("20010db8000100020000000000000000", "40", "00000001", "d0"),
-            direct("20010db8000100020000000000000005", "80", "80200001", "d0"),
-            direct("20010db8000b00000000000000000000", "30", "00000001", "d0"),
-            direct("20010db8001700000000000000000002", "80", "00000001", "t0"),
-            direct("20010db8001200000000000000000000", "30", "80000001", "lo"),
-            direct("20010db8001900000000000000000000", "80", "00300001", "d0"),
-        ];
-        assert_eq!(
-            routes_v6(&own.concat()),
-            [
-                network("2001:db8:1:2::", 64),
-                network("2001:db8:1:2::5", 128),
-                network("2001:db8:b::", 48),
-                network("2001:db8:17::2", 128),
-                network("2001:db8:12::", 48),
-                network("2001:db8:19::", 128),
-            ]
-        );
-        let gateway = "fe800000000000000000000000000001";
-        for left_out in [
-            // Through a gateway.
-            line(
-                "20010db8000900000000000000000000",
-                "30",
-                gateway,
-                "00000003",
-                "d0",
-            ),
-            // The default route through a tunnel, and the parts of one.
-            direct(none, "00", "00000001", "t0"),
-            direct(none, "01", "00000001", "t0"),
-            direct("20000000000000000000000000000000", "04", "00000001", "t0"),
-            // A blackhole, one held in a nexthop object, and the kernel's own
-            // entry for what nothing routes.
-            direct("20010db8000e00000000000000000000", "30", "00200200", "lo"),
-            direct("20010db8000d00000000000000000000", "30", "00000001", "lo"),
-            direct(none, "00", "00200200", "lo"),
-            // Loopback, link-local and multicast, refused under every rule.
-            direct("00000000000000000000000000000001", "80", "80200001", "lo"),
-            direct("fe800000000000000000000000000000", "40", "00000001", "d0"),
-            direct("ff000000000000000000000000000000", "08", "00000001", "d0"),
-            // Lines that do not read.
-            "20010db8001a00000000000000000000 40\n".to_string(),
-            direct("20010db8001b00000000000000000000", "90", "00000001", "d0"),
-        ] {
-            assert_eq!(routes_v6(&left_out), [], "{left_out}");
+    /// An attribute of type `kind` around `data`, padded.
+    fn attribute(kind: u16, data: &[u8]) -> Vec<u8> {
+        let mut attribute = u16::try_from(RTA_HEADER + data.len())
+            .unwrap()
+            .to_ne_bytes()
+            .to_vec();
+        attribute.extend_from_slice(&kind.to_ne_bytes());
+        attribute.extend_from_slice(data);
+        attribute.resize(aligned(attribute.len()), 0);
+        attribute
+    }
+
+    /// An address's bytes, as an attribute holds it.
+    fn octets(text: &str) -> Vec<u8> {
+        match text.parse::<IpAddr>().unwrap() {
+            IpAddr::V4(address) => address.octets().to_vec(),
+            IpAddr::V6(address) => address.octets().to_vec(),
         }
     }
 
+    /// The family byte of an address's text.
+    fn family_of(text: &str) -> u8 {
+        match text.parse::<IpAddr>().unwrap() {
+            IpAddr::V4(_) => family_byte(AddressFamily::INET),
+            IpAddr::V6(_) => family_byte(AddressFamily::INET6),
+        }
+    }
+
+    /// An `RTM_NEWADDR` message's payload: an address of `prefix_len` on
+    /// interface 2, of the family of the first of `attributes`, each a type
+    /// and an address.
+    fn address_payload(prefix_len: u8, attributes: &[(u16, &str)]) -> Vec<u8> {
+        let mut payload = vec![family_of(attributes[0].1), prefix_len, 0, 0];
+        payload.extend_from_slice(&2u32.to_ne_bytes());
+        for (kind, value) in attributes {
+            payload.extend(attribute(*kind, &octets(value)));
+        }
+        payload
+    }
+
+    /// How a route in a test reaches what it routes.
+    enum Reach<'a> {
+        /// Over a device alone.
+        Device,
+        /// Through a gateway of the route's family.
+        Gateway(&'a str),
+        /// Through a gateway of another family (`RTA_VIA`).
+        OtherFamily,
+        /// Through nexthops, each through the gateway given or over a device
+        /// alone.
+        Multipath(&'a [Option<&'a str>]),
+        /// Through a nexthop object the answer names alone.
+        Object,
+    }
+
+    /// An `RTM_NEWROUTE` message's payload: a route of type `kind` to
+    /// `destination`/`prefix_len`, in table 254, reached as `reach` says. A
+    /// destination of the unspecified address is written as none, as the
+    /// kernel writes a default route.
+    fn route_payload(destination: &str, prefix_len: u8, kind: u8, reach: Reach<'_>) -> Vec<u8> {
+        let mut payload = vec![family_of(destination), prefix_len, 0, 0, 254, 4, 0, kind];
+        payload.extend_from_slice(&0u32.to_ne_bytes());
+        if !destination.parse::<IpAddr>().unwrap().is_unspecified() {
+            payload.extend(attribute(RTA_DST, &octets(destination)));
+        }
+        let interface = attribute(4, &2u32.to_ne_bytes());
+        match reach {
+            Reach::Device => payload.extend(interface),
+            Reach::Gateway(gateway) => {
+                payload.extend(attribute(RTA_GATEWAY, &octets(gateway)));
+                payload.extend(interface);
+            }
+            Reach::OtherFamily => {
+                let mut via = u16::from(family_byte(AddressFamily::INET6))
+                    .to_ne_bytes()
+                    .to_vec();
+                via.extend(octets("fe80::1"));
+                payload.extend(attribute(RTA_VIA, &via));
+                payload.extend(interface);
+            }
+            Reach::Multipath(hops) => {
+                let mut nexthops = Vec::new();
+                for hop in hops {
+                    let gateway = hop.map(|gateway| attribute(RTA_GATEWAY, &octets(gateway)));
+                    let length = RTNEXTHOP + gateway.as_ref().map_or(0, Vec::len);
+                    nexthops.extend_from_slice(&u16::try_from(length).unwrap().to_ne_bytes());
+                    nexthops.extend_from_slice(&[0, 0]);
+                    nexthops.extend_from_slice(&2u32.to_ne_bytes());
+                    nexthops.extend(gateway.unwrap_or_default());
+                }
+                payload.extend(attribute(RTA_MULTIPATH, &nexthops));
+            }
+            Reach::Object => payload.extend(attribute(30, &9u32.to_ne_bytes())),
+        }
+        payload
+    }
+
+    /// Reads `messages`, then the answer's end, as one datagram of `dump`'s
+    /// answer.
+    fn read(dump: &Dump, messages: &[Vec<u8>]) -> Result<Vec<(IpAddr, u8)>, Unread> {
+        let mut datagram = messages.concat();
+        datagram.extend(done(0));
+        let mut networks = Vec::new();
+        assert!(read_part(&datagram, dump, SEQUENCE, &mut networks)?);
+        Ok(networks)
+    }
+
+    fn address(prefix_len: u8, attributes: &[(u16, &str)]) -> Vec<u8> {
+        message(
+            RTM_NEWADDR,
+            SEQUENCE,
+            &address_payload(prefix_len, attributes),
+        )
+    }
+
+    fn route(destination: &str, prefix_len: u8, kind: u8, reach: Reach<'_>) -> Vec<u8> {
+        message(
+            RTM_NEWROUTE,
+            SEQUENCE,
+            &route_payload(destination, prefix_len, kind, reach),
+        )
+    }
+
+    fn network(text: &str, prefix_len: u8) -> (IpAddr, u8) {
+        (text.parse().unwrap(), prefix_len)
+    }
+
+    #[test]
+    fn each_ipv4_address_gives_itself_and_its_network() {
+        // A public /32 reached through an `onlink` gateway, an address added
+        // with `noprefixroute`, the two ends of a point-to-point link, an
+        // address whose prefix is too wide for a network, and loopback and
+        // link-local addresses, which are left out.
+        let mut messages = Vec::new();
+        for (prefix_len, attributes) in [
+            (
+                32,
+                &[(IFA_ADDRESS, "203.0.113.5"), (IFA_LOCAL, "203.0.113.5")][..],
+            ),
+            (
+                24,
+                &[(IFA_LOCAL, "198.51.100.7"), (IFA_ADDRESS, "198.51.100.7")],
+            ),
+            (32, &[(IFA_LOCAL, "192.0.2.1"), (IFA_ADDRESS, "192.0.2.2")]),
+            (1, &[(IFA_ADDRESS, "192.0.2.9"), (IFA_LOCAL, "192.0.2.9")]),
+            (8, &[(IFA_ADDRESS, "127.0.0.1"), (IFA_LOCAL, "127.0.0.1")]),
+            (
+                16,
+                &[(IFA_ADDRESS, "169.254.7.7"), (IFA_LOCAL, "169.254.7.7")],
+            ),
+        ] {
+            messages.push(address(prefix_len, attributes));
+        }
+        // A message answering another request is passed over.
+        messages.push(message(
+            RTM_NEWADDR,
+            SEQUENCE + 1,
+            &address_payload(32, &[(IFA_ADDRESS, "233.252.0.1")]),
+        ));
+        let networks = read(&V4, &messages).unwrap();
+        assert_eq!(
+            networks,
+            [
+                network("203.0.113.5", 32),
+                network("198.51.100.7", 24),
+                network("192.0.2.2", 32),
+                network("192.0.2.1", 32),
+                network("192.0.2.9", 32),
+            ]
+        );
+        assert!(holds(&networks, "198.51.100.200".parse().unwrap()));
+        assert!(!holds(&networks, "203.0.113.6".parse().unwrap()));
+    }
+
+    #[test]
+    fn each_ipv6_address_gives_itself_and_its_network() {
+        // A global address and a unique local one, each with its prefix; one
+        // whose prefix is too wide for a network, and one just narrow enough;
+        // a point-to-point link's two ends; and loopback and link-local
+        // addresses, which are left out.
+        let networks = read(
+            &V6,
+            &[
+                address(64, &[(IFA_ADDRESS, "2001:db8:1:2::5")]),
+                address(48, &[(IFA_ADDRESS, "fd12:3456:789a::1")]),
+                address(11, &[(IFA_ADDRESS, "2001:db8:17::1")]),
+                address(12, &[(IFA_ADDRESS, "2001:db8:18::1")]),
+                address(
+                    128,
+                    &[
+                        (IFA_ADDRESS, "2001:db8:20::2"),
+                        (IFA_LOCAL, "2001:db8:20::1"),
+                    ],
+                ),
+                address(128, &[(IFA_ADDRESS, "::1")]),
+                address(64, &[(IFA_ADDRESS, "fe80::5")]),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            networks,
+            [
+                network("2001:db8:1:2::5", 64),
+                network("fd12:3456:789a::1", 48),
+                network("2001:db8:17::1", 128),
+                network("2001:db8:18::1", 12),
+                network("2001:db8:20::2", 128),
+                network("2001:db8:20::1", 128),
+            ]
+        );
+        assert!(holds(&networks, "2001:db8:1:2::77".parse().unwrap()));
+        assert!(!holds(&networks, "fd12:3456:789b::1".parse().unwrap()));
+    }
+
+    #[test]
+    fn the_routes_that_reach_a_network_directly_are_read_and_the_rest_left_out() {
+        // A LAN over a device; a /32 a table other than main reaches; a
+        // multipath route one of whose nexthops is direct; a network a nexthop
+        // object reaches, whose gateway the answer does not name; a block
+        // `local` has the host answer for; and an anycast address.
+        for (dump, own, reached) in [
+            (
+                &ROUTES_V4,
+                vec![
+                    route("192.0.2.0", 24, RTN_UNICAST, Reach::Device),
+                    route("198.51.100.9", 32, RTN_UNICAST, Reach::Device),
+                    route(
+                        "203.0.113.0",
+                        25,
+                        RTN_UNICAST,
+                        Reach::Multipath(&[Some("192.0.2.1"), None]),
+                    ),
+                    route("203.0.113.128", 25, RTN_UNICAST, Reach::Object),
+                    route("198.18.0.0", 15, RTN_LOCAL, Reach::Device),
+                    route("10.0.0.0", 8, RTN_ANYCAST, Reach::Device),
+                ],
+                [
+                    network("192.0.2.0", 24),
+                    network("198.51.100.9", 32),
+                    network("203.0.113.0", 25),
+                    network("203.0.113.128", 25),
+                    network("198.18.0.0", 15),
+                    network("10.0.0.0", 8),
+                ],
+            ),
+            (
+                &ROUTES_V6,
+                vec![
+                    route("2001:db8:1:2::", 64, RTN_UNICAST, Reach::Device),
+                    route("2001:db8:17::2", 128, RTN_UNICAST, Reach::Device),
+                    route(
+                        "2001:db8:b::",
+                        48,
+                        RTN_UNICAST,
+                        Reach::Multipath(&[None, Some("fe80::1")]),
+                    ),
+                    route("2001:db8:c::", 48, RTN_UNICAST, Reach::Object),
+                    route("2001:db8:12::", 48, RTN_LOCAL, Reach::Device),
+                    route("2001:db8:19::", 128, RTN_ANYCAST, Reach::Device),
+                ],
+                [
+                    network("2001:db8:1:2::", 64),
+                    network("2001:db8:17::2", 128),
+                    network("2001:db8:b::", 48),
+                    network("2001:db8:c::", 48),
+                    network("2001:db8:12::", 48),
+                    network("2001:db8:19::", 128),
+                ],
+            ),
+        ] {
+            assert_eq!(read(dump, &own).unwrap(), reached);
+        }
+        let (blackhole, unreachable, prohibit, throw) = (6, 7, 8, 9);
+        let (broadcast, multicast) = (3, 5);
+        for (dump, left_out) in [
+            // Through a gateway, of the route's family or of another, and
+            // through nexthops that all name one.
+            (
+                &ROUTES_V4,
+                route("192.0.2.0", 24, RTN_UNICAST, Reach::Gateway("198.51.100.1")),
+            ),
+            (
+                &ROUTES_V4,
+                route("192.0.2.0", 24, RTN_UNICAST, Reach::OtherFamily),
+            ),
+            (
+                &ROUTES_V6,
+                route(
+                    "2001:db8:9::",
+                    48,
+                    RTN_UNICAST,
+                    Reach::Multipath(&[Some("fe80::1"), Some("fe80::2")]),
+                ),
+            ),
+            // The default route over a tunnel, and the parts of one.
+            (&ROUTES_V4, route("0.0.0.0", 0, RTN_UNICAST, Reach::Device)),
+            (
+                &ROUTES_V4,
+                route("128.0.0.0", 1, RTN_UNICAST, Reach::Device),
+            ),
+            (&ROUTES_V4, route("10.0.0.0", 7, RTN_UNICAST, Reach::Device)),
+            (&ROUTES_V6, route("::", 0, RTN_UNICAST, Reach::Device)),
+            (&ROUTES_V6, route("2000::", 4, RTN_UNICAST, Reach::Device)),
+            // Routes that refuse what they match, and broadcast and multicast
+            // ones.
+            (&ROUTES_V4, route("192.0.2.0", 24, blackhole, Reach::Device)),
+            (
+                &ROUTES_V6,
+                route("2001:db8:e::", 48, unreachable, Reach::Device),
+            ),
+            (
+                &ROUTES_V6,
+                route("2001:db8:e::", 48, prohibit, Reach::Device),
+            ),
+            (&ROUTES_V4, route("192.0.2.0", 24, throw, Reach::Device)),
+            (
+                &ROUTES_V4,
+                route("192.0.2.255", 32, broadcast, Reach::Device),
+            ),
+            (&ROUTES_V6, route("ff00::", 8, multicast, Reach::Device)),
+            // Loopback, link-local and multicast networks, refused under
+            // every rule.
+            (&ROUTES_V4, route("127.0.0.0", 8, RTN_LOCAL, Reach::Device)),
+            (&ROUTES_V6, route("::1", 128, RTN_LOCAL, Reach::Device)),
+            (
+                &ROUTES_V4,
+                route("169.254.0.0", 16, RTN_UNICAST, Reach::Device),
+            ),
+            (&ROUTES_V6, route("fe80::", 64, RTN_UNICAST, Reach::Device)),
+            (&ROUTES_V6, route("ff02::", 16, RTN_UNICAST, Reach::Device)),
+        ] {
+            assert_eq!(read(dump, &[left_out]).unwrap(), [], "{dump:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_that_does_not_read_is_not_read_at_all() {
+        let whole = address(32, &[(IFA_ADDRESS, "203.0.113.5")]);
+        // A message shorter than its header says, or than a header, an
+        // attribute running past its message, an address of the wrong width,
+        // and a prefix longer than its family's.
+        let mut overlong = whole.clone();
+        overlong[0] += 4;
+        let mut attribute = whole.clone();
+        attribute[NLMSG_HEADER + IFADDRMSG] = 12;
+        let mut wide = whole.clone();
+        wide[NLMSG_HEADER + IFADDRMSG] = 7;
+        let mut prefix = whole.clone();
+        prefix[NLMSG_HEADER + 1] = 33;
+        for datagram in [
+            &whole[..whole.len() - 1],
+            &whole[..8],
+            &overlong,
+            &attribute,
+            &wide,
+            &prefix,
+        ] {
+            let mut networks = Vec::new();
+            assert!(matches!(
+                read_part(datagram, &V4, SEQUENCE, &mut networks),
+                Err(Unread::Answer(_))
+            ));
+        }
+        // A route naming no destination but the default's prefix, and a
+        // nexthop running past its attribute.
+        let mut nameless = route_payload("192.0.2.0", 24, RTN_UNICAST, Reach::Device);
+        nameless.drain(RTMSG..RTMSG + 8);
+        let mut hop = route_payload("192.0.2.0", 24, RTN_UNICAST, Reach::Multipath(&[None]));
+        let at = hop.len() - RTNEXTHOP;
+        hop[at] = 12;
+        for payload in [nameless, hop] {
+            assert!(matches!(
+                read(&ROUTES_V4, &[message(RTM_NEWROUTE, SEQUENCE, &payload)]),
+                Err(Unread::Answer(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn an_answer_ends_with_its_last_message_and_fails_with_an_error() {
+        let one = address(32, &[(IFA_ADDRESS, "203.0.113.5")]);
+        // An answer goes on until its last message.
+        let mut networks = Vec::new();
+        assert_eq!(read_part(&one, &V4, SEQUENCE, &mut networks), Ok(false));
+        assert_eq!(networks, [network("203.0.113.5", 32)]);
+        // The kernel's error, in place of the last message or in it.
+        for end in [
+            message(NLMSG_ERROR, SEQUENCE, &(-1i32).to_ne_bytes()),
+            done(-16),
+        ] {
+            let mut networks = Vec::new();
+            assert!(matches!(
+                read_part(&[one.clone(), end].concat(), &V4, SEQUENCE, &mut networks),
+                Err(Unread::Kernel(_))
+            ));
+        }
+        // An acknowledgement in place of the last message, and a message of a
+        // type not asked for.
+        for end in [
+            message(NLMSG_ERROR, SEQUENCE, &0i32.to_ne_bytes()),
+            message(RTM_NEWROUTE, SEQUENCE, &[0; RTMSG]),
+        ] {
+            let mut networks = Vec::new();
+            assert!(matches!(
+                read_part(&end, &V4, SEQUENCE, &mut networks),
+                Err(Unread::Answer(_))
+            ));
+        }
+        // A message the kernel wrote while its tables changed.
+        let changed = flagged(
+            RTM_NEWADDR,
+            0x2 | NLM_F_DUMP_INTR,
+            SEQUENCE,
+            &address_payload(32, &[(IFA_ADDRESS, "203.0.113.5")]),
+        );
+        assert_eq!(
+            read_part(&changed, &V4, SEQUENCE, &mut Vec::new()),
+            Err(Unread::Changed)
+        );
+        // Each is named for the answer it ended.
+        let failure = failure(V4.what, Unread::Kernel(Errno::PERM));
+        assert!(failure.to_string().contains("IPv4 addresses"), "{failure}");
+        assert!(std::error::Error::source(&failure).is_some());
+    }
+
+    #[test]
+    fn networks_past_the_bound_are_not_read() {
+        let messages: Vec<_> = (0..=MAX_NETWORKS)
+            .map(|at| {
+                let at = u32::try_from(at).unwrap();
+                let address = Ipv4Addr::from(u32::from(Ipv4Addr::new(198, 18, 0, 0)) + at);
+                route(&address.to_string(), 32, RTN_UNICAST, Reach::Device)
+            })
+            .collect();
+        assert_eq!(
+            read(&ROUTES_V4, &messages[..MAX_NETWORKS]).map(|networks| networks.len()),
+            Ok(MAX_NETWORKS)
+        );
+        assert!(matches!(
+            read(&ROUTES_V4, &messages),
+            Err(Unread::Answer(_))
+        ));
+    }
+
     /// Set, in a rerun of
-    /// [`the_kernel_lists_the_ipv6_networks_the_host_reaches_directly`], to
-    /// make the rerun's namespace the host it reads.
-    const IPV6_ROUTES: &str = "FERRODAY_CAGE_TEST_IPV6_ROUTES";
+    /// [`the_kernel_lists_the_networks_the_host_reaches_directly`], to make the
+    /// rerun's namespace the host it reads.
+    const ROUTES: &str = "FERRODAY_CAGE_TEST_OWN_ROUTES";
 
     /// The rerun's host is a network namespace of its own, with a tunnel
-    /// device whose name is not UTF-8, the address DHCPv6 gives a host, and the
-    /// routes beside it.
+    /// device whose name is not UTF-8, an IPv4 address of its own, the address
+    /// DHCPv6 gives a host, and the routes beside them, in the main table and
+    /// another.
     #[test]
-    fn the_kernel_lists_the_ipv6_networks_the_host_reaches_directly() {
+    fn the_kernel_lists_the_networks_the_host_reaches_directly() {
         use std::process::{Command, Stdio};
 
-        if std::env::var_os(IPV6_ROUTES).is_some() {
-            let networks = networks();
+        if std::env::var_os(ROUTES).is_some() {
+            let networks = networks().expect("the host's networks read");
             for (own, what) in [
+                ("192.0.2.5", "the host's own IPv4 address"),
+                ("198.51.100.77", "a network another table reaches"),
                 ("2001:db8:1:2::5", "the host's own address"),
                 ("2001:db8:1:2::77", "a peer on the on-link prefix"),
                 ("2001:db8:12::9", "a block the host answers for"),
@@ -541,9 +1036,11 @@ fe800000000000000000000000000005 02 40 20 80     eth0
                 );
             }
             for (elsewhere, what) in [
+                ("203.0.113.9", "an IPv4 network through a gateway"),
                 ("2001:db8:9::9", "a network through a gateway"),
                 ("2001:db8:e::9", "a blackhole"),
                 ("2a00::1", "the tunnel's default route"),
+                ("127.0.0.1", "loopback"),
             ] {
                 assert!(
                     !holds(&networks, elsewhere.parse().unwrap()),
@@ -573,6 +1070,9 @@ fe800000000000000000000000000005 02 40 20 80     eth0
             ip link set lo up
             ip tuntap add dev $tun mode tun
             ip link set $tun up
+            ip address add 192.0.2.5/32 dev $tun
+            ip route add 198.51.100.0/24 dev $tun table 7
+            ip route add 203.0.113.0/24 via 192.0.2.1 dev $tun onlink
             ip -6 address add 2001:db8:1:2::5/128 dev $tun nodad
             ip -6 route add 2001:db8:1:2::/64 dev $tun
             ip -6 route add 2001:db8:9::/48 via 2001:db8:1:2::1 dev $tun
@@ -588,10 +1088,10 @@ fe800000000000000000000000000005 02 40 20 80     eth0
             .arg(std::env::current_exe().expect("the test binary has a path"))
             .args(ferroday_cage_testkit::process::rerun_args(
                 &ferroday_cage_testkit::test_name!(
-                    the_kernel_lists_the_ipv6_networks_the_host_reaches_directly
+                    the_kernel_lists_the_networks_the_host_reaches_directly
                 ),
             ))
-            .env(IPV6_ROUTES, "1")
+            .env(ROUTES, "1")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -607,142 +1107,16 @@ fe800000000000000000000000000005 02 40 20 80     eth0
         );
     }
 
-    /// A netlink message of type `kind`, answering the request `sequence`
-    /// numbers, around `payload`, padded as the kernel pads one.
-    fn message(kind: u16, sequence: u32, payload: &[u8]) -> Vec<u8> {
-        let length = u32::try_from(NLMSG_HEADER + payload.len()).unwrap();
-        let mut message = length.to_ne_bytes().to_vec();
-        message.extend_from_slice(&kind.to_ne_bytes());
-        message.extend_from_slice(&2u16.to_ne_bytes());
-        message.extend_from_slice(&sequence.to_ne_bytes());
-        message.extend_from_slice(&4242u32.to_ne_bytes());
-        message.extend_from_slice(payload);
-        message.resize(aligned(message.len()), 0);
-        message
-    }
-
-    /// An `RTM_NEWADDR` message's payload: an IPv4 address of `prefix_len`
-    /// on interface 2, and `attributes`, each a type and an address.
-    fn address(prefix_len: u8, attributes: &[(u16, &str)]) -> Vec<u8> {
-        let mut payload = vec![address_family_inet(), prefix_len, 0, 0];
-        payload.extend_from_slice(&2u32.to_ne_bytes());
-        for (kind, value) in attributes {
-            let value: Ipv4Addr = value.parse().unwrap();
-            payload.extend_from_slice(&8u16.to_ne_bytes());
-            payload.extend_from_slice(&kind.to_ne_bytes());
-            payload.extend_from_slice(&value.octets());
-        }
-        payload
-    }
-
-    fn network(text: &str, prefix_len: u8) -> (IpAddr, u8) {
-        (text.parse().unwrap(), prefix_len)
-    }
-
-    #[test]
-    fn each_ipv4_address_gives_itself_and_its_network() {
-        // A public /32 reached through an `onlink` gateway, an address added
-        // with `noprefixroute`, the two ends of a point-to-point link, an
-        // address whose prefix is too wide for a network, and loopback and
-        // link-local addresses, which are left out.
-        let mut datagram = Vec::new();
-        for (prefix_len, attributes) in [
-            (
-                32,
-                &[(IFA_ADDRESS, "203.0.113.5"), (IFA_LOCAL, "203.0.113.5")][..],
-            ),
-            (
-                24,
-                &[(IFA_LOCAL, "198.51.100.7"), (IFA_ADDRESS, "198.51.100.7")],
-            ),
-            (32, &[(IFA_LOCAL, "192.0.2.1"), (IFA_ADDRESS, "192.0.2.2")]),
-            (1, &[(IFA_ADDRESS, "192.0.2.9"), (IFA_LOCAL, "192.0.2.9")]),
-            (8, &[(IFA_ADDRESS, "127.0.0.1"), (IFA_LOCAL, "127.0.0.1")]),
-            (
-                16,
-                &[(IFA_ADDRESS, "169.254.7.7"), (IFA_LOCAL, "169.254.7.7")],
-            ),
-        ] {
-            datagram.extend(message(
-                RTM_NEWADDR,
-                SEQUENCE,
-                &address(prefix_len, attributes),
-            ));
-        }
-        // A message answering another request is passed over.
-        datagram.extend(message(
-            RTM_NEWADDR,
-            SEQUENCE + 1,
-            &address(32, &[(IFA_ADDRESS, "233.252.0.1")]),
-        ));
-        let mut networks = Vec::new();
-        assert!(
-            !read_addresses(&datagram, &mut networks),
-            "the answer goes on"
-        );
-        assert_eq!(
-            networks,
-            [
-                network("203.0.113.5", 32),
-                network("198.51.100.7", 24),
-                network("192.0.2.2", 32),
-                network("192.0.2.1", 32),
-                network("192.0.2.9", 32),
-            ]
-        );
-        assert!(holds(&networks, "198.51.100.200".parse().unwrap()));
-        assert!(!holds(&networks, "203.0.113.6".parse().unwrap()));
-        // The answer ends with its last message, or with an error in place of
-        // one, and what follows either is not read.
-        for end in [NLMSG_DONE, NLMSG_ERROR] {
-            let mut datagram = message(end, SEQUENCE, &0i32.to_ne_bytes());
-            datagram.extend(message(
-                RTM_NEWADDR,
-                SEQUENCE,
-                &address(32, &[(IFA_ADDRESS, "233.252.0.1")]),
-            ));
-            let mut networks = Vec::new();
-            assert!(read_addresses(&datagram, &mut networks));
-            assert_eq!(networks, []);
-        }
-    }
-
-    #[test]
-    fn an_answer_that_does_not_read_to_its_end_ends_where_it_stops() {
-        let whole = message(
-            RTM_NEWADDR,
-            SEQUENCE,
-            &address(32, &[(IFA_ADDRESS, "203.0.113.5")]),
-        );
-        // A message shorter than its header says, or than a header, and an
-        // attribute running past its message.
-        let mut overlong = whole.clone();
-        overlong[0] += 4;
-        let mut attribute = whole.clone();
-        attribute[NLMSG_HEADER + IFADDRMSG] = 12;
-        for datagram in [
-            &whole[..whole.len() - 1],
-            &whole[..8],
-            &overlong,
-            &attribute,
-        ] {
-            let mut networks = Vec::new();
-            assert!(read_addresses(datagram, &mut networks));
-            assert_eq!(networks, []);
-        }
-    }
-
     #[test]
     fn the_kernel_lists_the_address_the_host_connects_from() {
         let Some(own) = require::routable_v4() else {
             return;
         };
-        let addresses = addresses_v4();
-        assert!(holds(&addresses, IpAddr::V4(own)), "{own} in {addresses:?}");
+        let networks = networks().expect("the host's networks read");
+        assert!(holds(&networks, IpAddr::V4(own)), "{own} in {networks:?}");
         assert!(
-            !holds(&addresses, IpAddr::V4(Ipv4Addr::LOCALHOST)),
-            "{addresses:?}"
+            !holds(&networks, IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            "{networks:?}"
         );
-        assert!(holds(&networks(), IpAddr::V4(own)));
     }
 }

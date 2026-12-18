@@ -672,7 +672,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Write a file beside its destination and publish it by rename | `provision::Staged`, or `provision::write_atomically` for bytes in hand |
 | Hold what an untrusted producer writes to a ceiling | `provision::LimitedWriter` |
 | Keep what a command writes within a bound, without failing it for writing more | `observer::Capped`, which keeps each stream's beginning and end as an `Excerpt`, where `LimitedWriter` refuses a producer past its ceiling |
-| Read a small file of the host's: whole, or held to a bound? | Whole, where the kernel or root writes it: `std::fs::read`, or `host::mount_table` for the mount table. Held to a bound and refused past it, never cut, where a caller, a mirror or a sandbox can shape it: `Rooted::read` in a tree, and `provision::read_within` for any other reader. The network stack's view of the host's own networks is the one exception: it cuts the kernel's route and address files at a bound, and `netstack::own`'s `MAX_FILE_BYTES` says why |
+| Read a small file of the host's: whole, or held to a bound? | Whole, where the kernel or root writes it: `std::fs::read`, or `host::mount_table` for the mount table. Held to a bound and refused past it, never cut, where a caller, a mirror or a sandbox can shape it: `Rooted::read` in a tree, and `provision::read_within` for any other reader |
 | Read a reader to its end, held to a bound and refused past it rather than cut | `provision::read_within`, which leaves the refusal's words to its caller |
 | Fill a buffer from a reader, short only at the end of its input | `provision::compress::read_fully` |
 

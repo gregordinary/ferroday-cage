@@ -270,6 +270,11 @@ impl NetStack {
     /// sandbox's network filter refuses the Multipath TCP and SMC sockets that
     /// would reach a TCP service past it.
     ///
+    /// Where a destination rule decides by the host's own networks, an allow
+    /// name rule among them, attaching reads them from the kernel over
+    /// rtnetlink, in the calling thread's network namespace, and fails with
+    /// [`NetStackError::OwnNetworks`] where it cannot read them all.
+    ///
     /// When the configuration enables IPv6, the guest address is usable
     /// immediately where the stack could disable duplicate address detection
     /// (it tries, through the sandbox's `net.ipv6.conf` sysctls); where it
@@ -302,6 +307,14 @@ impl NetStack {
             .collect::<Result<Vec<_>, _>>()?;
         let published = listeners.iter().map(|listener| listener.bound).collect();
 
+        // The host's own networks, where a rule decides by them, as they stand
+        // now. Read before the tap exists, so a failure to read them leaves
+        // nothing to tear down.
+        let own = match self.plan.policy.reads_own_networks() {
+            true => own::networks()?,
+            false => Vec::new(),
+        };
+
         let namespaces =
             pending
                 .namespaces()
@@ -317,9 +330,7 @@ impl NetStack {
         let running = Arc::new(AtomicBool::new(true));
         let running_pump = Arc::clone(&running);
         let mut plan = self.plan.clone();
-        // The host's own networks too, which a name rule admits no address on,
-        // as they stand now.
-        plan.policy.own = own::networks();
+        plan.policy.own = own;
         // The host's resolver is read now, on the caller's thread, so the
         // pump does no file I/O and a stack attached later reads the host's
         // configuration as it stands then.

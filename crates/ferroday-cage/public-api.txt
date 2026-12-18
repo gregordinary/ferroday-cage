@@ -2382,6 +2382,10 @@ pub ferroday_cage::NetStackError::MtuInvalid::mtu: u16
 pub ferroday_cage::NetStackError::NamespaceJoin::source: core::option::Option<core::io::error::Error>
 pub ferroday_cage::NetStackError::NamespaceJoin::which: &'static str
 pub ferroday_cage::NetStackError::NoProtocols
+#[non_exhaustive] pub ferroday_cage::NetStackError::OwnNetworks
+pub ferroday_cage::NetStackError::OwnNetworks::reason: &'static str
+pub ferroday_cage::NetStackError::OwnNetworks::source: core::option::Option<core::io::error::Error>
+pub ferroday_cage::NetStackError::OwnNetworks::what: &'static str
 #[non_exhaustive] pub ferroday_cage::NetStackError::PrefixInvalid
 pub ferroday_cage::NetStackError::PrefixInvalid::network: core::net::ip_addr::IpAddr
 pub ferroday_cage::NetStackError::PrefixInvalid::prefix_len: u8

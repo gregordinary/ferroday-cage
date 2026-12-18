@@ -184,6 +184,26 @@ pub enum NetStackError {
         /// What makes it unusable.
         reason: &'static str,
     },
+    /// The host's own networks could not be read when the stack attached,
+    /// and a destination rule decides by them: an allow name rule, which
+    /// admits no address on them.
+    ///
+    /// They are asked of the kernel over rtnetlink, in the network namespace
+    /// of the thread that attaches the stack. A rule would admit an address
+    /// on a network left unread, so an attachment that cannot read them all
+    /// fails rather than leave one out. A service whose address families are
+    /// restricted, as systemd's `RestrictAddressFamilies` restricts them, needs
+    /// `AF_NETLINK` among them for such a rule.
+    #[non_exhaustive]
+    OwnNetworks {
+        /// What the answer that was not read lists: the IPv4 or IPv6
+        /// addresses or routes.
+        what: &'static str,
+        /// Why it was not read.
+        reason: &'static str,
+        /// The underlying error, absent where the failure carried none.
+        source: Option<io::Error>,
+    },
 }
 
 impl fmt::Display for NetStackError {
@@ -279,6 +299,10 @@ impl fmt::Display for NetStackError {
             NetStackError::RuleInvalid { rule, reason } => {
                 write!(f, "cannot use the destination rule {rule}: {reason}")
             }
+            NetStackError::OwnNetworks { what, reason, .. } => write!(
+                f,
+                "could not read the host's {what}, which the destination rules decide by: {reason}"
+            ),
         }
     }
 }
@@ -296,11 +320,11 @@ impl std::error::Error for NetStackError {
     /// the panic is the failure, and its message went to the panic hook.
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            NetStackError::NamespaceJoin { source, .. } | NetStackError::Pump { source, .. } => {
-                source
-                    .as_ref()
-                    .map(|source| source as &(dyn std::error::Error + 'static))
-            }
+            NetStackError::NamespaceJoin { source, .. }
+            | NetStackError::Pump { source, .. }
+            | NetStackError::OwnNetworks { source, .. } => source
+                .as_ref()
+                .map(|source| source as &(dyn std::error::Error + 'static)),
             NetStackError::TapOpen { source }
             | NetStackError::TapCreate { source, .. }
             | NetStackError::TapConfigure { source, .. }

@@ -44,8 +44,10 @@ pub(super) struct Policy {
     pub(super) allow: Vec<DestinationRule>,
     /// The rules that refuse, in the order given.
     pub(super) deny: Vec<DestinationRule>,
-    /// The host's own networks, read when the stack attaches, which a name
-    /// rule admits no address on; see [`own`](super::own).
+    /// The host's own networks, which a name rule admits no address on, read
+    /// when the stack attaches where a rule decides by them
+    /// ([`reads_own_networks`](Self::reads_own_networks)); see
+    /// [`own`](super::own).
     pub(super) own: Vec<(IpAddr, u8)>,
 }
 
@@ -79,6 +81,13 @@ impl Policy {
             .iter()
             .chain(&self.deny)
             .any(DestinationRule::is_name)
+    }
+
+    /// Whether a rule decides by the host's own networks, which an attachment
+    /// then reads ([`own`](super::own)): an allow name rule, which admits no
+    /// address on them.
+    pub(super) fn reads_own_networks(&self) -> bool {
+        self.allow.iter().any(DestinationRule::is_name)
     }
 
     /// Whether any deny rule is a name rule, so an alias an answer passes

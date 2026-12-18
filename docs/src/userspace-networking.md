@@ -474,18 +474,23 @@ A flow is then held to the names pinned at its address:
   can register can be resolved to the host's own network, and a wildcard over
   such names would otherwise reach it.
 - It admits no address on the host's own networks either, as they stand when
-  the stack attaches: each address the host's interfaces hold, with the
-  network its prefix makes of it, and each network the host's main routing
-  table reaches without a gateway, or any of its tables over IPv6. That covers a
-  LAN numbered from global addresses, whether its prefix is an address's or a
-  router's advertisement, and the host's own public address, where a service
-  bound to every address answers, whatever routes it has. A tunnel's default
-  route is no network of the host's, whole or in the halves some tunnels give
-  it in. An IPv4 network only a routing table other than main reaches, and a
-  network the host joins later, are not among them.
+  the stack attaches. Each address the host's interfaces hold counts, with the
+  network its prefix makes of it. So does each network any of the host's routing
+  tables reaches without a gateway. That covers a LAN numbered from global
+  addresses, whether its prefix is an address's or a router's advertisement, and
+  the host's own public address, where a service bound to every address answers,
+  whatever routes it has. A tunnel's default route is no network of the host's,
+  whole or in the halves some tunnels give it in. A network the host joins later
+  is not among them.
 - A deny name rule refuses a flow on its ports to an address pinned to a name it
   matches, or reached through an alias it matches. It refuses both transports,
   unless `tcp:` qualifies it.
+
+The stack asks the kernel for the host's own networks over rtnetlink, in the
+network namespace of the thread that attaches it. An attachment that cannot read
+them all fails with [`NetStackError::OwnNetworks`] rather than leave one out. A
+service whose address families are restricted needs `AF_NETLINK` among them for
+an allow name rule.
 
 A flow is held to the names pinned as it opens: a TCP flow at its connection
 attempt, and a UDP flow at its first datagram. It keeps that decision while it
@@ -1132,6 +1137,7 @@ outside the sandbox and is not filtered.
 [`NetStackBuilder::build`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.build
 [`DestinationRule`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.DestinationRule.html
 [`NetStackError::RuleInvalid`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.NetStackError.html#variant.RuleInvalid
+[`NetStackError::OwnNetworks`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.NetStackError.html#variant.OwnNetworks
 [`NetStackHandle::published`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackHandle.html#method.published
 [`NetStackHandle`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackHandle.html
 [`NetStackHandle::stop`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackHandle.html#method.stop
