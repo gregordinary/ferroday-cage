@@ -62,15 +62,19 @@ use super::report::FlowRefusal;
 ///
 /// The clients measured send a ClientHello of 400 to 1,600 bytes, the largest
 /// carrying a post-quantum key share, and a request head is commonly well
-/// under a kilobyte. The bound is the most one TLS record carries, and a
-/// quarter of the receive buffer the guest's bytes wait in while they are
-/// read.
+/// under a kilobyte. The bound is a quarter of the receive buffer the guest's
+/// bytes wait in while they are read, and as many bytes as one TLS record's
+/// fragment may hold ([`MAX_FRAGMENT`]). It counts the stream's bytes, the
+/// records' headers among them, so a ClientHello that fills a record of the
+/// longest fragment, five bytes more with its header, is refused. That is ten
+/// times the longest a client measured sends.
 pub(super) const MAX_HEAD: usize = 16 * 1024;
 
 /// Written out as 16 KiB in the refusals below, in
 /// `FlowRefusal::ServerNameUnreadable`'s documentation, and in the guide's
-/// userspace-networking chapter.
-const _: () = assert!(MAX_HEAD == 16 * 1024);
+/// userspace-networking chapter. A record of the longest fragment, header and
+/// all, is past it.
+const _: () = assert!(MAX_HEAD == 16 * 1024 && RECORD_HEADER + MAX_FRAGMENT > MAX_HEAD);
 
 /// The TLS record types the reader reads or writes (RFC 8446, section 5.1).
 const RECORD_ALERT: u8 = 21;

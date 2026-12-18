@@ -586,7 +586,8 @@ seconds, or the flow is reset. So must one that has begun a line of a request's
 framing, a chunk's size or a trailer. One that sends nothing is held to no
 deadline. Nor do the ten seconds run while bytes the stack let through ahead of
 the unfinished ones wait for the host to take them. A ClientHello not whole
-within the stream's first 16 KiB, or a request head within 16 KiB, is refused.
+within the stream's first 16 KiB, its records' headers counted, or a request
+head within 16 KiB, is refused.
 
 A refusal of the first bytes is answered in the flow's own protocol, and the
 flow is then closed:
