@@ -3,7 +3,7 @@
 //! addresses and names it matches.
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -87,7 +87,9 @@ impl fmt::Display for Transport {
 /// `64:ff9b::/96`, and longer than it, such as `64:ff9b::192.0.2.7`: that names
 /// IPv4 addresses in a translator's spelling, and the IPv4 rule, `192.0.2.7`,
 /// covers both spellings. The prefix itself names every translated destination,
-/// and is a rule like any other network.
+/// and is a rule like any other network. It refuses a network of IPv4 addresses
+/// in their mapped form, `::ffff:192.0.2.7`, which the stack refuses as a
+/// destination under every rule, so the rule would match nothing.
 ///
 /// ```
 /// use ferroday_cage::DestinationRule;
@@ -377,7 +379,10 @@ fn parse_network(text: &str) -> Option<Result<Target, &'static str>> {
 /// prefix names the IPv4 addresses a translator reaches, and an IPv4 rule
 /// already covers that spelling ([`prefix::translated`]), where this one would
 /// not cover the IPv4 literal. The prefix itself, or a network around it,
-/// names the translated destinations as a whole, and stays.
+/// names the translated destinations as a whole, and stays. The mapped form,
+/// `::ffff:a.b.c.d`, is a destination the stack refuses under every rule
+/// ([`host_target`](super::host_target)), so a rule in it would match nothing,
+/// the IPv4 address it spells included.
 fn ipv4_spelled_as_ipv6(network: IpAddr, prefix_len: u8) -> Option<&'static str> {
     let IpAddr::V6(v6) = network else {
         return None;
@@ -386,6 +391,13 @@ fn ipv4_spelled_as_ipv6(network: IpAddr, prefix_len: u8) -> Option<&'static str>
         return Some(
             "it names IPv4 addresses under NAT64's prefix, `64:ff9b::/96`; the IPv4 network \
              written as such covers that spelling too",
+        );
+    }
+    let mapped = IpAddr::V6(Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0, 0));
+    if prefix_len >= 96 && prefix::contains(mapped, 96, network) {
+        return Some(
+            "it names IPv4 addresses in their mapped form, `::ffff:a.b.c.d`, which no flow is \
+             carried to; the IPv4 network written as such is the rule",
         );
     }
     None
@@ -832,6 +844,21 @@ mod tests {
                 "64:ff9b::/97",
                 "it names IPv4 addresses under NAT64's prefix, `64:ff9b::/96`; the IPv4 network \
                  written as such covers that spelling too",
+            ),
+            (
+                "::ffff:192.0.2.7",
+                "it names IPv4 addresses in their mapped form, `::ffff:a.b.c.d`, which no flow \
+                 is carried to; the IPv4 network written as such is the rule",
+            ),
+            (
+                "[::ffff:192.0.2.1]:443",
+                "it names IPv4 addresses in their mapped form, `::ffff:a.b.c.d`, which no flow \
+                 is carried to; the IPv4 network written as such is the rule",
+            ),
+            (
+                "::ffff:0:0/96",
+                "it names IPv4 addresses in their mapped form, `::ffff:a.b.c.d`, which no flow \
+                 is carried to; the IPv4 network written as such is the rule",
             ),
             (
                 "2001:db8::zz",

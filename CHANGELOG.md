@@ -640,6 +640,11 @@ consumer upgrading can skip it.
   prefix is unfolded: an IPv4 rule does not cover an address under a
   network-specific prefix such as `64:ff9b:1::/48`, under 6to4, or in the
   translated form `::ffff:0:a.b.c.d`.
+- **Breaking.** A destination rule for IPv4 addresses in IPv6's mapped form,
+  such as `[::ffff:192.0.2.1]:443`, is refused as it is parsed. The stack
+  refuses that form as a destination under every rule, so the rule matched
+  nothing, the IPv4 address it spells included, and a deny rule written so
+  refused nothing.
 
 ### Added
 

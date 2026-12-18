@@ -359,6 +359,10 @@ covers TCP and UDP unless a transport says otherwise. A name rule admits TCP
 alone, so `udp:` does not qualify one. A name is compared without regard to
 case.
 
+A rule in IPv6's mapped form, such as `::ffff:192.0.2.7`, is refused as it is
+parsed. The stack refuses that form as a destination under every rule, so the
+rule would match nothing. The IPv4 rule is the one to write.
+
 `@local` is the local network, which no fixed address can name. It is the
 private ranges and the host's own networks that an allow name rule admits no
 address on, as [names](#names) lists them. The stack reads the host's networks
