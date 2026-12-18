@@ -707,8 +707,10 @@ other ways out, which the stack never sees:
 - A [listener on the sandbox's loopback](#a-listener-on-the-sandboxs-loopback),
   the gateway's loopback mapping, and a published port. Each is a grant of the
   caller's own.
-- A device node a bind brings into view. A bound `/dev/vhost-vsock` would
-  carry connections to the host's vsock services, and the [network
+- A device node a bind brings into view. On [the host's own
+  root](how-the-sandbox-is-built.md#the-hosts-own-root) a device opens only
+  where a bind names it. A bound `/dev/vhost-vsock` would carry connections to
+  the host's vsock services, and the [network
   filter](how-the-sandbox-is-built.md#the-network-filter) refuses the requests
   that let it.
 

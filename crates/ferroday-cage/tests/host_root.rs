@@ -193,6 +193,41 @@ fn a_default_hide_is_listed_and_one_taken_back_shows_the_host_s_own() {
 }
 
 #[test]
+fn a_host_device_opens_only_where_a_bind_names_it() {
+    if !common::require::userns() {
+        return;
+    }
+    let write = "echo x > /dev/null && echo null written";
+    // The managed `/dev` binds its devices, and they open.
+    let (ok, printed) = run(Cage::builder().host_rootfs(), write);
+    assert!(ok, "{printed}");
+    assert!(printed.contains("null written"), "{printed}");
+    // Without it the host's `/dev` is in view, and its devices do not open.
+    let unmanaged = || {
+        Cage::builder()
+            .host_rootfs()
+            .managed_mounts(false)
+            .raw_mount(ferroday_cage::RawMount::new("/proc").fstype("proc"))
+    };
+    let (_, printed) = run(
+        unmanaged(),
+        &format!("test -c /dev/null && echo a device; {write}"),
+    );
+    assert!(printed.contains("a device"), "{printed}");
+    assert!(!printed.contains("null written"), "{printed}");
+    assert!(printed.contains("Permission denied"), "{printed}");
+    // A bind names a device, as one file or as a tree of them.
+    for builder in [
+        unmanaged().bind("/dev/null", "/dev/null"),
+        unmanaged().bind_ro("/dev", "/dev"),
+    ] {
+        let (ok, printed) = run(builder, write);
+        assert!(ok, "{printed}");
+        assert!(printed.contains("null written"), "{printed}");
+    }
+}
+
+#[test]
 fn a_path_not_hidden_by_default_is_not_taken_back() {
     for builder in [
         Cage::builder().host_rootfs().reveal("/etc"),

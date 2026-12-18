@@ -85,9 +85,14 @@ impl CageBuilder {
     /// The command sees the host's tree as the host does, every mount in it
     /// included, and can write nowhere in it: the launch clones the host's
     /// mount tree inside the sandbox's own mount namespace and makes every
-    /// mount of the clone read-only and `nosuid`. The managed `/proc`, `/dev`
-    /// and `/tmp` are mounted over the host's, and the caller's mounts go on
-    /// top: a working tree bound writable is where the command writes.
+    /// mount of the clone read-only, `nosuid` and `nodev`. The managed
+    /// `/proc`, `/dev` and `/tmp` are mounted over the host's, and the caller's
+    /// mounts go on top: a working tree bound writable is where the command
+    /// writes. A device node of the host's opens only where a bind names it,
+    /// as the managed `/dev`'s binds do, so with
+    /// [`managed_mounts(false)`](Self::managed_mounts) the host's `/dev` is in
+    /// view and none of its devices opens until a bind of the caller's names
+    /// one.
     ///
     /// The host's tree holds the user's credentials and live sockets, and a
     /// read-only mount does not stop a `connect`. So this root
@@ -1169,7 +1174,10 @@ impl CageBuilder {
     ///
     /// One mount the profile must then declare for itself is a procfs; see
     /// [`mount_proc`](Self::mount_proc) for why, and for the error a profile
-    /// that declares none is refused with.
+    /// that declares none is refused with. On the [host's
+    /// root](Self::host_rootfs), the host's `/dev` is then in view, and none
+    /// of its devices opens: a device the command needs is one the caller
+    /// binds.
     pub fn managed_mounts(mut self, managed: bool) -> Self {
         self.managed_mounts = Some(managed);
         self

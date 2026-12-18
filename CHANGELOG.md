@@ -663,6 +663,13 @@ consumer upgrading can skip it.
   machine's driver does and reach the host's vsock services without creating
   an `AF_VSOCK` socket, past the network stack and its rules. The provenance
   record's `network-filter` lists the two refusals.
+- **Breaking.** The host's own root is mounted `nodev` as well as read-only and
+  `nosuid`, so a device node of the host's opens only where a bind names it.
+  With `managed_mounts(false)`, or the host's `/dev` revealed, every device in
+  the host's `/dev` the user could open worked in the sandbox,
+  `/dev/vhost-vsock` and `/dev/kvm` among them; the host's `/dev` is still in
+  view, and none of its devices opens. A command that needs one is given it by
+  a bind. The managed `/dev`, and a device the caller binds, work as before.
 
 ### Added
 

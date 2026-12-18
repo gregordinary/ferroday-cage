@@ -327,8 +327,9 @@ pub(super) fn mount_empty_root() -> Result<OwnedFd, Errno> {
     Ok(root)
 }
 
-/// Clones the host's mount tree, makes every mount of the clone read-only and
-/// `nosuid`, and attaches it on top of `/`, returning a descriptor of it.
+/// Clones the host's mount tree, makes every mount of the clone read-only,
+/// `nosuid` and `nodev`, and attaches it on top of `/`, returning a descriptor
+/// of it.
 ///
 /// The clone is taken in the sandbox's own mount namespace, after the
 /// inherited tree was made private, so nothing done to it reaches the host.
@@ -336,6 +337,13 @@ pub(super) fn mount_empty_root() -> Result<OwnedFd, Errno> {
 /// refuses lifting a restriction, and this only adds them. Attached on top of
 /// `/`, as the empty root is, every host path a bind of the profile names still
 /// resolves on the host until the pivot.
+///
+/// `nodev` has a device node of the host's open only where a bind names it. A
+/// bind's source resolves in the tree beneath the clone, whose mounts keep
+/// their own flags, so the managed `/dev`'s devices and the caller's work as
+/// before, while a device the host's tree holds elsewhere in view does not
+/// open: the host's own `/dev` where the managed one is off, for one, and a
+/// device such as `/dev/vhost-vsock` that reaches past the sandbox's network.
 ///
 /// There is no fallback below Linux 5.12. A remount by path reaches only the
 /// top mount of a tree, and a root whose submounts stayed writable is not the
@@ -348,7 +356,11 @@ pub(super) fn mount_host_root() -> Result<OwnedFd, Errno> {
             | mount::OpenTreeFlags::OPEN_TREE_CLOEXEC
             | mount::OpenTreeFlags::AT_RECURSIVE,
     )?;
-    mount_setattr(tree.as_fd(), MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID, true)?;
+    mount_setattr(
+        tree.as_fd(),
+        MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV,
+        true,
+    )?;
     attach_over_root(tree.as_fd())?;
     Ok(tree)
 }
@@ -421,6 +433,9 @@ const MOUNT_ATTR_RDONLY: u64 = 0x0000_0001;
 /// `MOUNT_ATTR_NOSUID`: with `mount_setattr`, ignore set-user-ID and set-group-ID
 /// bits and file capabilities on the mount.
 const MOUNT_ATTR_NOSUID: u64 = 0x0000_0002;
+/// `MOUNT_ATTR_NODEV`: with `mount_setattr`, refuse opening a device node
+/// through the mount.
+const MOUNT_ATTR_NODEV: u64 = 0x0000_0004;
 /// `AT_RECURSIVE`: apply a `mount_setattr` change to the whole mount subtree.
 const AT_RECURSIVE: usize = 0x8000;
 /// `AT_EMPTY_PATH`: operate on the mount the descriptor itself names.

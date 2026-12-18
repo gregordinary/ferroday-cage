@@ -760,12 +760,19 @@ write elsewhere is a mount of its own: a bind, or a tmpfs added as a raw mount.
 [`host_rootfs`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.host_rootfs)
 roots the sandbox on the host's own filesystem, the layout most agent sandboxes
 are built on. Inside the sandbox's own mount namespace the launch clones the
-host's mount tree, every mount in it included, makes every mount of the clone
-read-only and `nosuid`, and attaches the clone on top of the inherited root, as
-the empty root is attached. The managed `/proc`, `/dev` and `/tmp` are mounted
-over the host's, and the caller's mounts go on top. A working tree bound
+host's mount tree, every mount in it included. It makes every mount of the clone
+read-only, `nosuid` and `nodev`, and attaches the clone over the inherited root,
+as the empty root is attached. The managed `/proc`, `/dev` and `/tmp` are
+mounted over the host's, and the caller's mounts go on top. A working tree bound
 writable is where the command writes, and nowhere else is writable but the
 managed `/tmp`.
+
+A device node of the host's opens only where a bind names it. A bind takes its
+source from the host's tree as the namespace holds it, not from the clone. The
+managed `/dev`'s devices and any the caller binds therefore work. A device left
+in view by the clone alone does not open. The host's own `/dev` is left in view
+that way where the managed one is off. One such device, `/dev/vhost-vsock`,
+would otherwise reach the host's vsock services past the sandbox's network.
 
 The host's tree holds the user's credentials and live sockets, and a read-only
 mount does not stop a `connect` to a socket. So this root hides `/home`,
