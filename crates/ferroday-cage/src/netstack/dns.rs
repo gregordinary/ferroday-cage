@@ -7,10 +7,12 @@
 //! to answer one it does not relay. Of an answer it reads the address records
 //! that answer the question, following its aliases, which is what ties an
 //! address to the name the guest asked for, and the aliases themselves, which
-//! the deny rules hold an answer to. It writes the answers it gives
-//! itself: a refusal, a failure, a name refused under the rules, a question
-//! answered with no records, and the truncated answer that stands in for one
-//! too long for a datagram and sends the guest's resolver to TCP.
+//! the deny rules hold an answer to. Of a query it relays it writes two parts
+//! anew, the transaction id and the CD bit, and gives the answer the guest's
+//! back ([`upstream_query`]). It writes the answers it gives itself: a
+//! refusal, a failure, a name refused under the rules, a question answered
+//! with no records, and the truncated answer that stands in for one too long
+//! for a datagram and sends the guest's resolver to TCP.
 //!
 //! What it reads comes from the guest, or from the servers the host's resolver
 //! asked on the guest's behalf, and is read in the caller's process. Each read
@@ -120,6 +122,9 @@ const TC: u8 = 0x02;
 const RD: u8 = 0x01;
 /// Fourth byte: the server offers recursion.
 const RA: u8 = 0x80;
+/// Fourth byte: the client asks the server to check no DNSSEC signature, which
+/// a response repeats from its query (RFC 4035, section 3.2.2).
+const CD: u8 = 0x10;
 
 /// Why a message is not a query the nameserver relays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,18 +181,17 @@ impl<'a> Query<'a> {
     /// Whether the query carries an OPT record, which says its resolver reads
     /// EDNS (RFC 6891), and so the options a reply carries in one.
     ///
-    /// A record past the question that does not read ends the search, and the
-    /// query is taken to carry none.
+    /// The additional section is the one a query holds records in
+    /// ([`read_query`]), and it follows the question. A record there that does
+    /// not read ends the search, and the query is taken to carry none.
     pub(super) fn has_opt(&self) -> bool {
-        let count =
-            |at: usize| usize::from(u16::from_be_bytes([self.message[at], self.message[at + 1]]));
-        let before = count(6) + count(8);
+        let additional = u16::from_be_bytes([self.message[10], self.message[11]]);
         let mut at = self.question_end;
-        for index in 0..before + count(10) {
+        for _ in 0..additional {
             let Some(record) = read_record(self.message, at) else {
                 return false;
             };
-            if index >= before && record.kind == TYPE_OPT {
+            if record.kind == TYPE_OPT {
                 return true;
             }
             at = record.end;
@@ -237,8 +241,13 @@ pub(super) fn type_mnemonic(record_type: u16) -> Option<&'static str> {
 /// name is the message's first, so it holds no compression pointer, which would
 /// stand for a name before it: one into its own labels can run on past the
 /// question, and a reply of the nameserver's own, which repeats the query no
-/// further, would ask about another name. Everything after the question, the
-/// OPT record among it, is relayed as it stands.
+/// further, would ask about another name.
+///
+/// It must also carry no record in its answer or authority section, and not
+/// say it was truncated. A query has neither, and some resolvers drop one that
+/// does without a reply, which would hold its exchange open until the deadline
+/// gives it up. Everything after the question, the OPT record among it, is
+/// relayed as it stands.
 pub(super) fn read_query(message: &[u8]) -> Result<Query<'_>, Refusal> {
     let header = message.get(..HEADER).ok_or(Refusal::Unanswerable)?;
     if header[2] & QR != 0 {
@@ -248,6 +257,10 @@ pub(super) fn read_query(message: &[u8]) -> Result<Query<'_>, Refusal> {
         return Err(Refusal::Answer(Rcode::NotImplemented));
     }
     if message.len() > MAX_QUERY || u16::from_be_bytes([header[4], header[5]]) != 1 {
+        return Err(Refusal::Answer(Rcode::FormatError));
+    }
+    // The answer and authority counts, and the TC bit.
+    if header[6..10] != [0; 4] || header[2] & TC != 0 {
         return Err(Refusal::Answer(Rcode::FormatError));
     }
     let name_end =
@@ -468,7 +481,9 @@ pub(super) struct Answer {
     /// answer passes through them whatever its response code.
     pub(super) aliases: Vec<Arc<str>>,
     /// The addresses it gives the name asked about, through its aliases or
-    /// without one. An answer that states an error gives none.
+    /// without one, in records of the type the question asks for. An answer
+    /// that states an error gives none, and so does one to a question for
+    /// neither A nor AAAA records.
     pub(super) addresses: Vec<IpAddr>,
     /// Whether the answer passes through more than was read: its chain goes on
     /// past [`MAX_ALIASES`], a record of its answer section did not read, so
@@ -479,7 +494,13 @@ pub(super) struct Answer {
 
 /// What `answer` gives for the name `query` asks about: the aliases its answer
 /// section passes through, and each address record there on the chain they
-/// make.
+/// make that is of the type the question asks for.
+///
+/// A resolver answers a question for A records with A records, and one for
+/// AAAA records with AAAA records, beside the aliases on the way, so an
+/// address record of another type is no answer to the question and gives
+/// nothing. A question for some other type, which a resolver can take longer
+/// to answer, then pins no address.
 ///
 /// The chain starts at the name the guest asked about, and each CNAME record
 /// whose owner is on it adds its target, so an answer that reaches its addresses
@@ -534,7 +555,7 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Answer {
         }
         let data = &answer[record.data.clone()];
         match record.kind {
-            TYPE_A | TYPE_AAAA if succeeded => {
+            TYPE_A | TYPE_AAAA if succeeded && record.kind == query.record_type() => {
                 let address = match record.kind {
                     TYPE_A => <[u8; 4]>::try_from(data).ok().map(IpAddr::from),
                     _ => <[u8; 16]>::try_from(data).ok().map(IpAddr::from),
@@ -717,13 +738,47 @@ fn set_counts(reply: &mut [u8]) {
     reply[6..HEADER].fill(0);
 }
 
+/// The message that goes upstream for `query`: the guest's, under the
+/// transaction id `id` and with the CD bit clear.
+///
+/// The id is the stack's own, drawn for this query alone. A datagram socket
+/// connected to the resolver takes only datagrams from the resolver's address
+/// and port, which a sender that can reach the host can forge, so the id and
+/// the socket's port are all that tell the answer from a forgery (RFC 5452).
+/// The guest knows the id it chose, and an answer it had forged under that id
+/// would pin its addresses to a name the rules admit.
+///
+/// The CD bit asks a resolver that checks DNSSEC signatures to give an answer
+/// that fails the check all the same, so it is cleared, and the addresses
+/// pinned are those such a resolver vouches for. Everything else goes as the
+/// guest sent it. [`restore_header`] gives the answer the guest's id and CD bit
+/// back.
+pub(super) fn upstream_query(query: &Query<'_>, id: u16) -> Vec<u8> {
+    let mut message = query.message.to_vec();
+    message[..2].copy_from_slice(&id.to_be_bytes());
+    message[3] &= !CD;
+    message
+}
+
+/// Gives `answer`, the upstream's response to the [`upstream_query`] of
+/// `query`, the guest's transaction id and CD bit back, which a response
+/// repeats from its query. A message shorter than a header, which
+/// [`answers`] takes for no response, is left as it is.
+pub(super) fn restore_header(query: &Query<'_>, answer: &mut [u8]) {
+    let Some(header) = answer.get_mut(..HEADER) else {
+        return;
+    };
+    header[..2].copy_from_slice(&query.id().to_be_bytes());
+    header[3] = (header[3] & !CD) | (query.message[3] & CD);
+}
+
 /// Whether `message` is the response to the query sent under transaction id
 /// `id`: a header with that id and the QR bit set.
 ///
 /// Each query goes upstream on a socket of its own, connected to the resolver,
-/// so nothing but that resolver can answer on it. The id is checked as any
-/// resolver's client checks it, which keeps a stray datagram from standing in
-/// for the answer.
+/// under an id of the stack's own ([`upstream_query`]). A datagram from the
+/// resolver's address under another id is a stray or a forgery, and stands in
+/// for no answer.
 pub(super) fn answers(message: &[u8], id: u16) -> bool {
     message.get(..HEADER).is_some_and(|header| {
         header[2] & QR != 0 && u16::from_be_bytes([header[0], header[1]]) == id
@@ -733,12 +788,13 @@ pub(super) fn answers(message: &[u8], id: u16) -> bool {
 /// Runs every reader and writer here over `message`, for a fuzz target: none
 /// may panic, and what each returns holds to the shape its caller relies on.
 ///
-/// A query is also read as the answer to itself, and a response as the answer
-/// to the query its own header and question make, so the answer reader meets
-/// the input whichever way its QR bit falls.
+/// A query is also read as the answer to itself, and any other message as the
+/// answer to the query its own header and question make, so the answer reader
+/// meets the input whichever way its flags and counts fall.
 #[cfg(any(test, fuzzing))]
 pub(super) fn exercise(message: &[u8]) {
-    match read_query(message) {
+    let read = read_query(message);
+    match read {
         Ok(query) => {
             assert!(query.question_end > HEADER && query.question_end <= message.len());
             let name = query.name();
@@ -769,21 +825,37 @@ pub(super) fn exercise(message: &[u8]) {
             assert_eq!(reply.len() > query.question_end, opt);
             assert!(answers(&reply, query.id()) && is_truncated(&reply));
             exercise_answer(&query, message);
+            // The query as it goes upstream, under another id, and that
+            // message as its own answer, given the guest's header back.
+            let id = query.id() ^ 0xa5a5;
+            let sent = upstream_query(&query, id);
+            let relayed = read_query(&sent).expect("the upstream query reads as the guest's did");
+            assert_eq!((relayed.id(), relayed.name()), (id, name));
+            assert_eq!(sent[3] & CD, 0);
+            assert_eq!(sent[2..3], message[2..3]);
+            assert_eq!(sent[4..], message[4..]);
+            let mut answer = sent;
+            answer[2] |= QR;
+            assert!(answers(&answer, id));
+            restore_header(&query, &mut answer);
+            assert!(answers(&answer, query.id()));
+            assert_eq!(answer[3], message[3]);
         }
         Err(Refusal::Unanswerable) => {
             assert!(message.len() < HEADER || message[2] & QR != 0);
-            if message.len() >= HEADER {
-                let mut asked = message[..message.len().min(MAX_QUERY)].to_vec();
-                asked[2] &= !QR;
-                if let Ok(query) = read_query(&asked) {
-                    exercise_answer(&query, message);
-                }
-            }
         }
         Err(Refusal::Answer(rcode)) => {
             let reply = refusal(message, rcode).expect("an answered refusal has a header");
             assert_eq!(reply.len(), HEADER);
             assert_eq!(reply[..2], message[..2]);
+        }
+    }
+    if read.is_err() && message.len() >= HEADER {
+        let mut asked = message[..message.len().min(MAX_QUERY)].to_vec();
+        asked[2] &= !(QR | TC);
+        asked[6..10].fill(0);
+        if let Ok(query) = read_query(&asked) {
+            exercise_answer(&query, message);
         }
     }
     let _ = answers(message, 0);
@@ -884,6 +956,63 @@ mod tests {
                 "{count} questions",
             );
         }
+    }
+
+    #[test]
+    fn a_query_with_answer_or_authority_records_or_cut_short_is_a_format_error() {
+        // A record in the answer section, one in the authority section, and
+        // the TC bit, each after the question as a resolver would find them.
+        let record = [0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 1];
+        for (at, bit) in [(7, 0), (9, 0), (0, TC)] {
+            let mut message = query("example.com");
+            if at > 0 {
+                message[at] = 1;
+                message.extend_from_slice(&record);
+            }
+            message[2] |= bit;
+            assert_eq!(
+                read_query(&message).unwrap_err(),
+                Refusal::Answer(Rcode::FormatError),
+                "{}",
+                message.escape_ascii(),
+            );
+        }
+        // An additional record is a query's own, as its OPT record is.
+        let mut message = query("example.com");
+        message[11] = 1;
+        message.extend_from_slice(&record);
+        assert!(read_query(&message).is_ok());
+    }
+
+    #[test]
+    fn a_query_goes_upstream_under_the_stacks_id_and_with_no_cd_bit() {
+        // The guest's query, its CD bit set beside RD and an OPT record after
+        // its question.
+        let mut message = with_opt(query("example.com"));
+        message[3] |= CD;
+        let guest = read_query(&message).unwrap();
+        let sent = upstream_query(&guest, 0xbeef);
+        assert_eq!(sent[..4], [0xbe, 0xef, RD, 0]);
+        assert_eq!(sent[4..], message[4..], "the rest as the guest sent it");
+
+        // The upstream's answer repeats the stack's id and its CD bit, clear,
+        // and comes back under the guest's.
+        let mut answer = sent.clone();
+        answer[2] |= QR;
+        answer[3] |= RA | 0x20;
+        assert!(answers(&answer, 0xbeef) && !answers(&answer, 0x1234));
+        restore_header(&guest, &mut answer);
+        assert_eq!(answer[..4], [0x12, 0x34, QR | RD, RA | 0x20 | CD]);
+        assert_eq!(answer[4..], message[4..]);
+        assert!(answers(&answer, guest.id()));
+        // A guest that sets no CD bit gets none back.
+        let message = query("example.com");
+        let guest = read_query(&message).unwrap();
+        let mut answer = upstream_query(&guest, 0xbeef);
+        answer[2] |= QR;
+        answer[3] |= CD;
+        restore_header(&guest, &mut answer);
+        assert_eq!(answer[..4], [0x12, 0x34, QR | RD, 0]);
     }
 
     #[test]
@@ -1130,11 +1259,14 @@ mod tests {
         assert!(!read.has_opt());
         let message = with_opt(message);
         assert!(read_query(&message).unwrap().has_opt());
-        // An OPT record anywhere but the additional section is not the query's.
+        // An OPT record in the answer section makes no query.
         let mut misplaced = message.clone();
         misplaced[7] = 1;
         misplaced[11] = 0;
-        assert!(!read_query(&misplaced).unwrap().has_opt());
+        assert_eq!(
+            read_query(&misplaced).unwrap_err(),
+            Refusal::Answer(Rcode::FormatError)
+        );
         // A record that does not read ends the search.
         let mut cut = with_opt(query("example.com"));
         cut.truncate(cut.len() - 3);
@@ -1337,16 +1469,40 @@ mod tests {
         );
         assert_eq!(addresses(&asked, &answer), ["192.0.2.1", "192.0.2.2"]);
         // A record of an address's length the type does not take gives nothing.
-        let answer = answer_with(
-            &asked,
-            0,
-            &[
-                (wire("example.com"), TYPE_A, CLASS_IN, vec![192, 0, 2, 1, 0]),
-                aaaa("example.com", "2001:db8::1"),
-                (wire("example.com"), TYPE_AAAA, CLASS_IN, vec![192, 0, 2, 3]),
-            ],
+        let records = [
+            (wire("example.com"), TYPE_A, CLASS_IN, vec![192, 0, 2, 1, 0]),
+            a("example.com", [192, 0, 2, 4]),
+            aaaa("example.com", "2001:db8::1"),
+            (wire("example.com"), TYPE_AAAA, CLASS_IN, vec![192, 0, 2, 3]),
+        ];
+        assert_eq!(
+            addresses(&asked, &answer_with(&asked, 0, &records)),
+            ["192.0.2.4"]
         );
-        assert_eq!(addresses(&asked, &answer), ["2001:db8::1"]);
+        let mut asked_v6 = asked.clone();
+        asked_v6[HEADER + 14] = 28;
+        assert_eq!(
+            addresses(&asked_v6, &answer_with(&asked_v6, 0, &records)),
+            ["2001:db8::1"]
+        );
+    }
+
+    #[test]
+    fn an_address_record_of_another_type_than_the_question_asks_for_gives_nothing() {
+        // An AAAA record answering a question for A records, an A record
+        // answering one for AAAA records, and both answering a question for
+        // a type no resolver holds.
+        let records = [
+            a("example.com", [192, 0, 2, 1]),
+            aaaa("example.com", "2001:db8::1"),
+        ];
+        for (asked_type, given) in [(1, ["192.0.2.1"]), (28, ["2001:db8::1"])] {
+            let mut asked = query("example.com");
+            asked[HEADER + 14] = asked_type;
+            assert_eq!(addresses(&asked, &answer_with(&asked, 0, &records)), given);
+        }
+        let asked = ferroday_cage_testkit::dns::query(0x1234, "example.com", 0x1234);
+        assert!(addresses(&asked, &answer_with(&asked, 0, &records)).is_empty());
     }
 
     #[test]

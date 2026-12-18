@@ -605,6 +605,18 @@ consumer upgrading can skip it.
   key signs each, so nothing held a later run to the series an earlier one met.
   Removing the record the refusal names accepts the change, as apt asks for a
   change of `Codename` to be accepted.
+- The network stack's nameserver sends each query upstream under a
+  transaction id it draws for that query, and gives the answer the guest's id
+  back. It sent the guest's own id, so a sender that could deliver datagrams
+  from the resolver's address needed to guess only the query's source port to
+  have a forged answer taken, and the address it gave pinned to a name an
+  allow rule admits. The query goes with its CD bit clear, so a resolver that
+  checks DNSSEC signatures checks them for what is pinned, and the answer
+  carries the guest's CD bit back. An answer pins addresses only of the type
+  its question asks for, A or AAAA, and a query that carries answer or
+  authority records, or sets the TC bit, is answered FORMERR and not relayed:
+  a resolver can drop one unanswered, which held the exchange open for its
+  five seconds.
 
 ### Added
 

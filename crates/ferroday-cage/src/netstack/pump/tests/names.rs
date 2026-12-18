@@ -442,15 +442,16 @@ fn an_exchange_is_served_where_the_poll_reported_it() {
     };
 
     // Two queries over datagrams, and between them one over the connection.
+    // Each goes upstream under an id of the stack's, which the upstream's
+    // answer repeats, and the guest's answer carries the guest's.
     let queries = [1, 2, 3].map(|id| dns::query(id, "ready.example", 1));
     let mut asked = [0u8; 512];
     let mut ask = |engine: &mut Engine, query: &[u8]| {
         guest_sends(engine, &query_frame(5353, query));
-        recv_retrying(&datagrams, &mut asked)
-            .expect("the query went upstream")
-            .1
+        let (len, from) = recv_retrying(&datagrams, &mut asked).expect("the query went upstream");
+        (from, asked[..len].to_vec())
     };
-    let first = ask(&mut engine, &queries[0]);
+    let (first, first_asked) = ask(&mut engine, &queries[0]);
     let query = framed(&queries[1]);
     guest_tells_the_nameserver(&mut engine, TcpControl::Psh, GUEST_ISN + 1, next, &query);
     assert_arrived(&streams);
@@ -463,7 +464,7 @@ fn an_exchange_is_served_where_the_poll_reported_it() {
     engine.service();
     let mut arrived = vec![0u8; query.len()];
     stream.read_exact(&mut arrived).expect("the query is sent");
-    let third = ask(&mut engine, &queries[2]);
+    let (third, third_asked) = ask(&mut engine, &queries[2]);
     engine.poll_interface();
     let _ = datagrams_to_guest(&guest);
 
@@ -471,7 +472,7 @@ fn an_exchange_is_served_where_the_poll_reported_it() {
     // next.
     poll_once(&mut engine);
     datagrams
-        .send_to(&empty_answer(&queries[2]), third)
+        .send_to(&empty_answer(&third_asked), third)
         .expect("the answer goes back");
     assert_answered(&engine, 2);
     assert_eq!(round(&mut engine, &guest), [b""; 0], "served unreported");
@@ -479,7 +480,7 @@ fn an_exchange_is_served_where_the_poll_reported_it() {
     // The next reports that exchange alone.
     poll_once(&mut engine);
     datagrams
-        .send_to(&empty_answer(&queries[0]), first)
+        .send_to(&empty_answer(&first_asked), first)
         .expect("the answer goes back");
     assert_answered(&engine, 0);
     assert_eq!(round(&mut engine, &guest), [empty_answer(&queries[2])]);
@@ -487,7 +488,7 @@ fn an_exchange_is_served_where_the_poll_reported_it() {
     // The stream's answer arrives once a poll has reported the other alone.
     poll_once(&mut engine);
     stream
-        .write_all(&framed(&empty_answer(&queries[1])))
+        .write_all(&framed(&empty_answer(&arrived[2..])))
         .expect("the answer goes back");
     assert_answered(&engine, 1);
     assert_eq!(round(&mut engine, &guest), [empty_answer(&queries[0])]);
@@ -622,5 +623,115 @@ fn a_flow_is_held_to_the_aliases_its_name_resolved_through() {
                 denied(),
             ),
         ]
+    );
+}
+
+/// A UDP socket on the host's loopback bound with `SO_REUSEPORT` to `port`, or
+/// to a free port for 0, which another socket bound the same way can share.
+fn shared_port(port: u16) -> UdpSocket {
+    let socket =
+        rustix::net::socket(AddressFamily::INET, SocketType::DGRAM, None).expect("a host socket");
+    rustix::net::sockopt::set_socket_reuseport(&socket, true).expect("the port can be shared");
+    rustix::net::bind(&socket, &StdSocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+        .expect("a host socket binds");
+    UdpSocket::from(socket)
+}
+
+/// An answer giving `address` to a question for `name`'s A records under
+/// `id`, which knowing the id and the name alone writes.
+fn answer_giving(id: u16, name: &str, address: Ipv4Addr) -> Vec<u8> {
+    let mut answer = dns::query(id, name, 1);
+    answer[2] |= 0x80;
+    answer[3] = 0x80;
+    answer[7] = 1;
+    answer.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4]);
+    answer.extend_from_slice(&address.octets());
+    answer
+}
+
+/// An answer sent from the upstream's own address and port, as any sender can
+/// forge one, under the id the guest chose, pins nothing: the query went
+/// upstream under an id of the stack's, and the upstream's answer under that
+/// id is the one taken, and comes back under the guest's.
+#[test]
+fn an_answer_under_the_guests_own_id_pins_nothing() {
+    let upstream = shared_port(0);
+    let address = upstream.local_addr().expect("an address");
+    let (tap, guest) = tap_pair();
+    let plan = ruled(&["registry.example:443"], &[], None);
+    let (mut engine, reports) = naming_engine(tap, plan, address);
+    guest_sends(&mut engine, &resolve_gateway());
+    let _ = datagrams_to_guest(&guest);
+
+    // The guest asks again under another id where the stack drew the guest's
+    // own for the first query, as it does once in 65,536: an answer under it
+    // is then the upstream's to give.
+    upstream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("a read timeout");
+    let mut asked = [0u8; 512];
+    let (guest_id, id, from) = [0x4141, 0x4242]
+        .into_iter()
+        .find_map(|guest_id| {
+            let frame = query_frame(5353, &dns::query(guest_id, "registry.example", 1));
+            assert!(engine.consider(classify(&frame)));
+            deliver(&mut engine, &frame);
+            let (_, from) = upstream
+                .recv_from(&mut asked)
+                .expect("the query went upstream");
+            let id = u16::from_be_bytes([asked[0], asked[1]]);
+            (id != guest_id).then_some((guest_id, id, from))
+        })
+        .expect("the query goes upstream under an id of the stack's");
+
+    let (planted, resolved) = (
+        Ipv4Addr::new(203, 0, 113, 66),
+        Ipv4Addr::new(198, 51, 100, 1),
+    );
+    shared_port(address.port())
+        .send_to(&answer_giving(guest_id, "registry.example", planted), from)
+        .expect("the forged answer goes");
+    upstream
+        .send_to(&answer_giving(id, "registry.example", resolved), from)
+        .expect("the upstream's answer goes");
+    let mut got = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while got.is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no answer reached the guest"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        poll_once(&mut engine);
+        engine.service();
+        engine.poll_interface();
+        got = datagrams_to_guest(&guest);
+    }
+    assert_eq!(
+        got,
+        [answer_giving(guest_id, "registry.example", resolved)],
+        "the upstream's answer, under the guest's id"
+    );
+    let pins = engine.pins().expect("the nameserver's pins");
+    assert!(
+        pins.names(planted.into()).next().is_none(),
+        "nothing pinned"
+    );
+    assert_eq!(
+        pins.names(resolved.into())
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        ["registry.example"]
+    );
+    engine.consider(classify(&syn_from(GUEST_PORT, to(planted, 443))));
+    assert!(
+        reported(&reports).contains(&NetStackReport::refused(
+            Transport::Tcp,
+            from_guest(GUEST_PORT),
+            to(planted, 443),
+            None,
+            FlowRefusal::NotResolved,
+        )),
+        "the planted address is one the stack resolved no name to"
     );
 }

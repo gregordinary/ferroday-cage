@@ -494,8 +494,13 @@ fn resolve_by(
     let (len, from) = upstream
         .recv_from(&mut asked)
         .expect("the query went upstream");
-    assert_eq!(asked[..len], query[..], "relayed as the guest sent it");
-    let mut answer = query.clone();
+    assert_eq!(
+        asked[2..len],
+        query[2..],
+        "relayed as the guest sent it, under an id of the stack's"
+    );
+    // The answer is to what went upstream, as the upstream's always is.
+    let mut answer = asked[..len].to_vec();
     answer[2] |= 0x80;
     answer[3] = 0x80;
     answer[7] = 1;

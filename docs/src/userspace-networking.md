@@ -428,10 +428,11 @@ the answer carries Extended DNS Error 15, "Blocked", with the reason, which
 `dig` shows.
 
 The nameserver reads each answer it relays. Every address the answer gives the
-asked name, through any aliases on the way, is pinned to that name. A record's
-time to live does not end a pin. Programs hold an address past it, and a content
-network's records often live under a minute. A record in the answer for some
-other name pins nothing.
+asked name, through any aliases on the way, is pinned to that name. A question
+for A records pins the IPv4 addresses its answer gives, one for AAAA records the
+IPv6 ones, and any other question none. A record's time to live does not end a
+pin. Programs hold an address past it, and a content network's records often
+live under a minute. A record in the answer for some other name pins nothing.
 
 The stack holds 4,096 pins, a pin being one name at one address. An answer that
 pins a name again renews its pin. Past the bound, each new pin evicts the one
@@ -923,11 +924,25 @@ the rules refuse itself. The addresses its answers give are what a name rule
 admits a flow by.
 
 Each query goes upstream on a socket of its own, over the transport the guest
-asked on. An answer too long for one packet is answered truncated, which sends
-the guest's resolver to TCP. The nameserver relays at most 64 queries at once,
-each given up after five seconds, and serves at most 16 TCP connections. A
-datagram past those bounds is dropped, and a query on a TCP connection is
-answered with SERVFAIL. So is a query the resolver refuses.
+asked on. It goes under a transaction id the stack draws for it. A datagram from
+the resolver's address under any other id is passed over. The id the guest
+chose, which the guest knows, therefore cannot carry a forged answer.
+
+The query goes with its CD bit clear, so a resolver that checks DNSSEC
+signatures checks them for the answers the stack pins. Its other flags and its
+additional records go as the guest wrote them. So do the EDNS options of its OPT
+record, a Client Subnet option among them, which a resolver can pass to the
+servers it asks. The answer comes back under the guest's id and CD bit.
+
+A query that carries records in its answer or authority section, or sets the
+TC bit, is answered FORMERR and goes no further. No resolver's query carries
+either.
+
+An answer too long for one packet is answered truncated, which sends the
+guest's resolver to TCP. The nameserver relays at most 64 queries at once, each
+given up after five seconds, and serves at most 16 TCP connections. A datagram
+past those bounds is dropped, and a query on a TCP connection is answered with
+SERVFAIL. So is a query the resolver refuses.
 
 [`nameserver(false)`][`NetStackBuilder::nameserver`] turns the nameserver off.
 Host 3 is then refused, as the rest of the guest's subnet is. The sandbox

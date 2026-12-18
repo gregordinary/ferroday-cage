@@ -11,12 +11,16 @@
 //!
 //! It works in messages rather than as a port mapped onto the resolver. A query
 //! is read, relayed, and its answer read back. Each query goes upstream on a
-//! host socket of its own, connected to the resolver, so only that resolver's
-//! answer to that query can arrive there, and it goes as the guest sent it. It
-//! goes over the transport the guest asked on: a datagram for a datagram, a
-//! connection of its own for a query from a TCP connection. A guest's resolver
-//! moves to TCP itself when an answer comes back truncated, as it does from any
-//! resolver.
+//! host socket of its own, connected to the resolver, under a transaction id
+//! the stack draws for it and with its CD bit clear, and otherwise as the guest
+//! sent it ([`dns::upstream_query`]). The connected socket takes datagrams from
+//! the resolver's address alone, which a sender can forge, so the id is what
+//! tells the answer from a forgery, and the guest, which knows the id it chose,
+//! does not know this one. The answer goes back under the guest's id and CD
+//! bit. A query goes over the transport the guest asked on: a datagram for a
+//! datagram, a connection of its own for a query from a TCP connection. A
+//! guest's resolver moves to TCP itself when an answer comes back truncated, as
+//! it does from any resolver.
 //!
 //! One limit is the stack's own. It does not fragment, so a datagram answer
 //! longer than one packet cannot reach the guest, whatever size the guest's
@@ -58,10 +62,11 @@
 //! questions for a name's IPv4 and IPv6 addresses are answered alike.
 //!
 //! Each other answer the upstream gives, under any rules or none, is read for
-//! the addresses it gives the asked name, and each is pinned to that name
-//! ([`Pins`]) before the answer goes back, so the guest's first connection to
-//! an address finds its name there. A pin names a flow's destination in its
-//! report, and is what a name rule admits a flow by.
+//! the addresses it gives the asked name in records of the type asked for, A
+//! or AAAA, and each is pinned to that name ([`Pins`]) before the answer goes
+//! back, so the guest's first connection to an address finds its name there.
+//! A pin names a flow's destination in its report, and is what a name rule
+//! admits a flow by.
 
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -206,13 +211,15 @@ struct Exchange {
     origin: Origin,
     /// The guest's end of the query, which a report names.
     guest: IpEndpoint,
-    /// The query as the guest sent it, which goes upstream as it stands and
-    /// which a reply the nameserver writes itself repeats the question of.
+    /// The query as the guest sent it, which a reply the nameserver writes
+    /// itself repeats the question of, and whose header the answer is given
+    /// back ([`dns::restore_header`]).
     query: Vec<u8>,
     /// The name the query asks about, which the answer's addresses are pinned
     /// to.
     name: Arc<str>,
-    /// The query's transaction id, which its answer carries.
+    /// The transaction id the query went upstream under, the stack's own,
+    /// which its answer carries.
     id: u16,
     /// The socket connected to the upstream, nonblocking.
     host: OwnedFd,
@@ -451,14 +458,15 @@ impl Nameserver {
 
     /// Relays `query`, already read as one and asking about `name`, from the
     /// guest at `guest` by way of `origin`: a socket of its own toward the
-    /// upstream, over the transport `origin` asked on. Answers whether it went
-    /// upstream.
+    /// upstream, over the transport `origin` asked on, and a transaction id of
+    /// its own drawn from the kernel's randomness ([`dns::upstream_query`]).
+    /// Answers whether it went upstream.
     ///
     /// A datagram past [`MAX_EXCHANGES`] is dropped, as a lossy network drops
     /// one, and the guest's resolver asks again. A query on a TCP connection
     /// past it is answered with SERVFAIL instead: its resolver waits on the
     /// connection rather than retrying a lost datagram. So is a query whose
-    /// socket cannot be made.
+    /// socket cannot be made, or whose id cannot be drawn.
     fn relay(
         &mut self,
         origin: Origin,
@@ -477,30 +485,31 @@ impl Nameserver {
         if full && !stream {
             return false;
         }
-        let message = query.message();
-        let opened = if full {
-            Err(Errno::AGAIN)
-        } else if stream {
-            open_stream(self.upstream)
-        } else {
-            open_datagram(self.upstream, message)
-        };
-        let host = match opened {
-            Ok(host) => host,
+        let mut id = [0; 2];
+        let opened = match full {
+            true => Err(Errno::AGAIN),
+            false => crate::host::fill_random(&mut id),
+        }
+        .and_then(|()| {
+            let sent = dns::upstream_query(&query, u16::from_be_bytes(id));
+            let host = match stream {
+                true => open_stream(self.upstream)?,
+                false => open_datagram(self.upstream, &sent)?,
+            };
+            Ok((host, sent))
+        });
+        let (host, sent) = match opened {
+            Ok(opened) => opened,
             Err(_) => {
                 self.deliver(origin, dns::failure(&query, Rcode::ServerFailure));
                 return false;
             }
         };
         let stream = stream.then(|| {
-            let mut out = Vec::with_capacity(2 + message.len());
+            let mut out = Vec::with_capacity(2 + sent.len());
             // The query is at most `dns::MAX_QUERY` bytes, which a prefix holds.
-            out.extend_from_slice(
-                &u16::try_from(message.len())
-                    .unwrap_or(u16::MAX)
-                    .to_be_bytes(),
-            );
-            out.extend_from_slice(message);
+            out.extend_from_slice(&u16::try_from(sent.len()).unwrap_or(u16::MAX).to_be_bytes());
+            out.extend_from_slice(&sent);
             Stream {
                 out,
                 written: 0,
@@ -510,9 +519,9 @@ impl Nameserver {
         self.exchanges.push(Exchange {
             origin,
             guest,
-            query: message.to_vec(),
+            query: query.message().to_vec(),
             name,
-            id: query.id(),
+            id: u16::from_be_bytes(id),
             host,
             stream,
             deadline: now + EXCHANGE_DEADLINE,
@@ -766,11 +775,12 @@ impl Nameserver {
             let Ok(query) = dns::read_query(&exchange.query) else {
                 continue;
             };
-            let Some(answer) = answer else {
+            let Some(mut answer) = answer else {
                 let failure = dns::failure(&query, Rcode::ServerFailure);
                 self.deliver(origin, failure);
                 continue;
             };
+            dns::restore_header(&query, &mut answer);
             let read = dns::read_answer(&query, &answer);
             // An answer that passes through more than was read may pass
             // through a name a deny rule matches, which no rule was shown. It
@@ -1035,10 +1045,11 @@ fn open_stream(upstream: SocketAddr) -> Result<OwnedFd, Errno> {
 /// `id`, at most [`ANSWER_BATCH`] datagrams of it.
 ///
 /// A datagram that is not that answer, one under another id, is passed over:
-/// the socket is connected, so it can only be the upstream's, answering
-/// something it took for this query. A refusal from the upstream's host
-/// (`ECONNREFUSED`, from an ICMP port-unreachable) or any other error fails the
-/// exchange.
+/// the socket is connected, so it came from the upstream's address, as an
+/// answer to something the upstream took for this query or as a forgery of
+/// one, and the id is the stack's own, which no other sender has seen. A
+/// refusal from the upstream's host (`ECONNREFUSED`, from an ICMP
+/// port-unreachable) or any other error fails the exchange.
 fn read_datagram(host: &OwnedFd, id: u16, scratch: &mut [u8]) -> Outcome {
     for _ in 0..ANSWER_BATCH {
         match rustix::net::recv(host, &mut *scratch, RecvFlags::empty()) {
@@ -1475,13 +1486,33 @@ mod tests {
         };
         arrives(upstream.as_fd());
         let mut asked = [0u8; 512];
-        let (_, from) = upstream.recv_from(&mut asked).expect("the query is sent");
+        let (len, from) = upstream.recv_from(&mut asked).expect("the query is sent");
         upstream
-            .send_to(&answer_to(&query, 0), from)
+            .send_to(&answer_to(&asked[..len], 0), from)
             .expect("the answer is sent");
         arrives(nameserver.exchanges[0].host.as_fd());
         assert!(nameserver.serve_exchanges(&Policy::default(), &mut reports));
         assert_eq!(nameserver.outbox.len(), 1, "the answer goes back");
+    }
+
+    #[test]
+    fn an_answer_is_taken_under_the_stacks_id_alone_and_given_the_guests() {
+        let (host, upstream) = upstream_pair(SocketType::DGRAM);
+        let mut nameserver = exchanging(host, true);
+        nameserver.exchanges[0].id = 0x4242;
+        let query = query_under(9);
+        let (mut reports, _reports) = Reporter::new();
+        // An answer under the guest's own id, which a forger would know, and
+        // then the upstream's under the stack's.
+        let mut under_stacks = answer_to(&query, 0);
+        under_stacks[..2].copy_from_slice(&[0x42, 0x42]);
+        for answer in [answer_to(&query, 0), under_stacks] {
+            rustix::net::send(&upstream, &answer, SendFlags::empty()).unwrap();
+        }
+        assert!(nameserver.serve_exchanges(&Policy::default(), &mut reports));
+        let sent = nameserver.outbox.pop_front().expect("an answer goes back");
+        assert_eq!(sent.message, answer_to(&query, 0), "under the guest's id");
+        assert!(nameserver.outbox.is_empty(), "the forgery is passed over");
     }
 
     #[test]
