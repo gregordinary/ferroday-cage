@@ -676,8 +676,10 @@ elsewhere reads a request the stack did not. The stack refuses:
   or by a `Transfer-Encoding` other than `chunked` under HTTP/1.1. Either name
   written with an underscore is refused too.
 - A body under any method but `POST`, `PUT`, `PATCH`, `QUERY`, and the WebDAV
-  methods that carry one. Servers commonly answer a `GET`, a `HEAD`, a `DELETE`
-  or an `OPTIONS` without reading one.
+  methods that carry one. Those of WebDAV's versioning, ordering, access
+  control, calendar, search and binding extensions are among them. Servers
+  commonly answer a `GET`, a `HEAD`, a `DELETE` or an `OPTIONS` without reading
+  one.
 - A head that declares a body and ends its lines in a line feed alone.
 - A chunk whose size is not a plain hexadecimal number below 2 GiB, a line of the
   framing that does not end in a carriage return and a line feed, and a trailer

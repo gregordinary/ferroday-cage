@@ -986,23 +986,43 @@ pub(super) fn header(line: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
 /// reads the body, leaves the same gap, which a stack that carries bodies
 /// cannot close.
 fn carries_content(method: &[u8]) -> bool {
-    const METHODS: [&[u8]; 12] = [
-        b"POST",
-        b"PUT",
-        b"PATCH",
-        b"QUERY",
-        // WebDAV's, and its extensions' (RFC 4918, 3253, 3744, 4791, 5323).
-        b"PROPFIND",
-        b"PROPPATCH",
-        b"MKCOL",
-        b"LOCK",
-        b"REPORT",
-        b"ACL",
-        b"MKCALENDAR",
-        b"SEARCH",
-    ];
-    METHODS.contains(&method)
+    METHODS_WITH_CONTENT.contains(&method)
 }
+
+/// The methods [`carries_content`] admits a body under: HTTP's own, and
+/// WebDAV's and its extensions' whose request may carry one.
+const METHODS_WITH_CONTENT: [&[u8]; 25] = [
+    b"POST",
+    b"PUT",
+    b"PATCH",
+    b"QUERY",
+    // WebDAV (RFC 4918).
+    b"PROPFIND",
+    b"PROPPATCH",
+    b"MKCOL",
+    b"LOCK",
+    // Versioning (RFC 3253): a body is required under the first four, and
+    // allowed under the rest.
+    b"REPORT",
+    b"MERGE",
+    b"UPDATE",
+    b"LABEL",
+    b"CHECKOUT",
+    b"CHECKIN",
+    b"VERSION-CONTROL",
+    b"MKWORKSPACE",
+    b"MKACTIVITY",
+    b"BASELINE-CONTROL",
+    // Ordered collections (RFC 3648), access control (RFC 3744), calendars
+    // (RFC 4791), search (RFC 5323) and bindings (RFC 5842).
+    b"ORDERPATCH",
+    b"ACL",
+    b"MKCALENDAR",
+    b"SEARCH",
+    b"BIND",
+    b"REBIND",
+    b"UNBIND",
+];
 
 /// The headers that frame an HTTP/1 message's body, as far as they have been
 /// read.
@@ -1890,6 +1910,52 @@ mod tests {
             more.extend_from_slice(b"GET / HTTP/1.1\r\nHost: b.example\r\n\r\n");
             assert_eq!(read(&more), whole, "{}", head.escape_ascii());
             settles_once(&more);
+        }
+    }
+
+    #[test]
+    fn a_body_is_read_under_each_method_that_carries_one() {
+        // HTTP's own, and WebDAV's and its extensions'. Subversion commits
+        // over plain HTTP with MKACTIVITY, CHECKOUT and MERGE, each carrying
+        // a body.
+        for method in [
+            "POST",
+            "PUT",
+            "PATCH",
+            "QUERY",
+            "PROPFIND",
+            "PROPPATCH",
+            "MKCOL",
+            "LOCK",
+            "REPORT",
+            "MERGE",
+            "UPDATE",
+            "LABEL",
+            "CHECKOUT",
+            "CHECKIN",
+            "VERSION-CONTROL",
+            "MKWORKSPACE",
+            "MKACTIVITY",
+            "BASELINE-CONTROL",
+            "ORDERPATCH",
+            "ACL",
+            "MKCALENDAR",
+            "SEARCH",
+            "BIND",
+            "REBIND",
+            "UNBIND",
+        ] {
+            for (framing, body) in [
+                ("Content-Length: 10", Body::Length(10)),
+                ("Transfer-Encoding: chunked", Body::Chunked),
+            ] {
+                let head = format!("{method} /x HTTP/1.1\r\nHost: a.example\r\n{framing}\r\n\r\n");
+                assert_eq!(
+                    read(head.as_bytes()),
+                    asks(&["a.example"], head.len(), Follows::Body(body)),
+                    "{head}"
+                );
+            }
         }
     }
 

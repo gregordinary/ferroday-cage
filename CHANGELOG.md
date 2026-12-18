@@ -2396,6 +2396,13 @@ consumer upgrading can skip it.
   not carry, such as SCTP, with ICMP protocol-unreachable, or in IPv6 a
   parameter problem, in the name of whatever destination the packet named.
   Nothing leaves the host for such a packet.
+- Under name rules the network stack reads a request with a body under the
+  WebDAV methods of versioning (RFC 3253), ordered collections (RFC 3648) and
+  bindings (RFC 5842) that carry one: `MERGE`, `UPDATE`, `LABEL`, `CHECKOUT`,
+  `CHECKIN`, `VERSION-CONTROL`, `MKWORKSPACE`, `MKACTIVITY`,
+  `BASELINE-CONTROL`, `ORDERPATCH`, `BIND`, `REBIND` and `UNBIND`. It refused
+  each as a body under a method a server may answer without reading one, so a
+  Subversion commit over plain HTTP was refused.
 
 ### Internal
 
