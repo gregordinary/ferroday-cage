@@ -1455,6 +1455,11 @@ consumer upgrading can skip it.
   a byte other than printable ASCII or a space, and a request line holding a
   byte outside ASCII that a server may read as a space. Each was reported as a
   number that is not plain or as words spaced with more than spaces and tabs.
+- Under name rules the network stack refuses, as a server name it cannot read,
+  a ClientHello whose server name is an IPv4 or IPv6 address, which RFC 6066
+  does not let a client send. It read the address as a name, so a flow an
+  allow name rule admitted was refused even where the address was the flow's
+  own destination, and one held to deny rules alone was carried.
 
 ### Fixed
 

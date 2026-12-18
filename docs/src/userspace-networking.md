@@ -610,6 +610,8 @@ from than the stack would:
 
 - A ClientHello naming two servers, or one whose first record carries a
   version other than TLS's, which no client writes and Go's server still reads.
+- A ClientHello whose server name is an address, which RFC 6066 does not let a
+  client send.
 - An alert ahead of the ClientHello. Go's server and rustls pass over a warning
   alert there and read the ClientHello behind it. No client sends one.
 - A ClientHello carrying Encrypted Client Hello, or Encrypted SNI before it. A

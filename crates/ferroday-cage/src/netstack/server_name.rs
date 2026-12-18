@@ -36,11 +36,12 @@
 //! inside one or of a version no client writes, a request line opened by
 //! whitespace, spaced by anything but spaces and tabs, or holding a control
 //! byte, a carriage return that ends no line, a header folded onto a further
-//! line, two `Host` headers, a target with user information in it, and a host
-//! written as anything but a host name or an address. So it does where a server
-//! could take the body of a request, or the protocol after it, for something
-//! else than the stack does; see [`HttpHead`]. The stack answers those as it
-//! answers a server the rules refuse.
+//! line, two `Host` headers, a target with user information in it, a host
+//! written as anything but a host name or an address, and a server name written
+//! as an address. So it does where a server could take the body of a request,
+//! or the protocol after it, for something else than the stack does; see
+//! [`HttpHead`]. The stack answers those as it answers a server the rules
+//! refuse.
 //!
 //! A reading, once it is more than [`Reading::Incomplete`], does not change as
 //! more of the stream arrives, so the stack decides a head once. Nor is a byte
@@ -472,7 +473,10 @@ impl TlsHello {
 /// The body must read to its end. Its server name extension must hold exactly
 /// one name, a host name, as RFC 6066 has a client send. A list of several, or
 /// of a kind other than a host name, is refused: servers differ on which of
-/// several they take, and on whether they pass over a kind they do not know. A
+/// several they take, and on whether they pass over a kind they do not know. So
+/// is an address written as the name, which RFC 6066 forbids and no client
+/// measured sends. Read as a name, it would be held to the name rules, where an
+/// HTTP host that writes an address is held to the flow's own destination. A
 /// ClientHello that [encrypts](encrypts_client_hello) the one its server reads
 /// is refused, real or GREASE.
 fn server_name(body: &[u8]) -> Result<Option<Host>, &'static str> {
@@ -517,6 +521,13 @@ fn server_name(body: &[u8]) -> Result<Option<Host>, &'static str> {
         let name = list.vector16().ok_or(NOT_ONE)?;
         if !list.is_empty() {
             return Err(NOT_ONE);
+        }
+        let address = std::str::from_utf8(name)
+            .ok()
+            .map(|text| text.strip_suffix('.').unwrap_or(text))
+            .is_some_and(|text| text.parse::<IpAddr>().is_ok());
+        if address {
+            return Err("its server name is an address, which RFC 6066 does not let a client send");
         }
         let name = dns::host_name_text(name).ok_or("its server name is not a host name")?;
         named = Some(Host::Name(name));
@@ -1678,6 +1689,18 @@ mod tests {
             (
                 vec![named(&[(HOST_NAME, b"")])],
                 "its server name is not a host name",
+            ),
+            (
+                vec![named(&[(HOST_NAME, b"192.0.2.7")])],
+                "its server name is an address, which RFC 6066 does not let a client send",
+            ),
+            (
+                vec![named(&[(HOST_NAME, b"192.0.2.7.")])],
+                "its server name is an address, which RFC 6066 does not let a client send",
+            ),
+            (
+                vec![named(&[(HOST_NAME, b"2001:db8::7")])],
+                "its server name is an address, which RFC 6066 does not let a client send",
             ),
         ] {
             assert_eq!(
