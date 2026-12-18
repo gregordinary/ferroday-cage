@@ -37,9 +37,9 @@ path-lookup = true
 # The network stack --netstack attaches, which carries connections to these
 # registries alone, each by its name on port 443. The stack's nameserver
 # answers no other name, a connection reaches only an address it resolved for
-# one of them, and a TLS server name must be one of them too. fcage prints
-# each connection and lookup the stack refuses. Without --netstack the table
-# is unused.
+# one of them, and a server name the connection sends must be one of them too.
+# fcage prints each connection and lookup the stack refuses. Without --netstack
+# the table is unused.
 [netstack]
 allow = [
   # crates.io: the sparse index, and the crate files.

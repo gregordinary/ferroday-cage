@@ -30,8 +30,8 @@ const HOME: &str = "/tmp";
 /// - Go: the module proxy, and the checksum database `go` verifies against.
 ///
 /// A name rule admits a TCP flow only to an address the stack's own nameserver
-/// resolved for one of these names, and only where the TLS server name the
-/// flow sends is one of them too.
+/// resolved for one of these names, and a server name the flow sends must be
+/// one of them too. A flow that sends none is held to the address alone.
 const REGISTRIES: &[&str] = &[
     "index.crates.io:443",
     "static.crates.io:443",

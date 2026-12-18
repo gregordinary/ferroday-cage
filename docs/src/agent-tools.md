@@ -477,10 +477,12 @@ printer.join().expect("the printer finishes once the stack stops");
 
 The stack's [nameserver](userspace-networking.md#dns) answers these names and
 no other, and pins each address it resolves for one to that name. A TCP flow to
-port 443 reaches a pinned address alone. Its TLS server name must be one of the
-names too, since a content network serves many sites at one address. A UDP flow
-is refused, so a QUIC client falls back to TCP. [Names](userspace-networking.md#names)
-and [Server names](userspace-networking.md#server-names) set out each rule.
+port 443 reaches a pinned address alone. A server name the flow sends must be
+one of the names too, since a content network serves many sites at one address.
+A flow that sends none, in a ClientHello without one or in bytes that are
+neither TLS nor HTTP, is held to its address alone. A UDP flow is refused, so a
+QUIC client falls back to TCP. [Names](userspace-networking.md#names) and
+[Server names](userspace-networking.md#server-names) set out each rule.
 
 Everything else is refused. The stack reports each refusal, and the example
 prints it on standard error:

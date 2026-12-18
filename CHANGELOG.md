@@ -651,6 +651,11 @@ consumer upgrading can skip it.
   the command on the host's network with none of the rules. Under a network of
   the sandbox's own the table still goes unused with a note, since the command
   then reaches nothing past its loopback.
+- The agent-tools chapter, the example's profile and its `REGISTRIES`
+  documentation say that a server name a flow sends must be one of the
+  registries, and that a flow sending none is held to its address alone. They
+  said a flow's TLS server name must be one of them, which a ClientHello
+  without one, or bytes that are neither TLS nor HTTP, did not have to meet.
 
 ### Added
 
