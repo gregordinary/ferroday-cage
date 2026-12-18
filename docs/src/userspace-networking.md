@@ -648,6 +648,10 @@ reaches:
 - A server that answers a request without reading the body it declares, and
   keeps the connection, can take that body for the next request. The stack
   carries the body unread.
+- On plain HTTP the stack reads the server from the `Host` header and the
+  target. A server, or a proxy in front of one, can route by `X-Forwarded-Host`
+  or by `Forwarded: host=`. One that does takes the site from a header the stack
+  does not read.
 - A request is recognized by its method, a token as HTTP has it. A server that
   takes any word as a method, as Python's `wsgiref` does, reads a request from
   bytes the stack carries as another protocol's. So does one that takes any line
@@ -698,10 +702,14 @@ elsewhere reads a request the stack did not. The stack refuses:
 Two requests can take a connection out of HTTP. What the guest sends after either
 waits on the server's answer:
 
-- **`CONNECT`**, to an HTTP proxy. Its target's host is held to the rules. A `2xx`
-  answer opens the tunnel, which is carried as it stands, unless it opens with
-  an HTTP request. That is read, and those after it, since a server that is no
-  proxy can answer a `CONNECT` as it answers any request.
+- **`CONNECT`**, to an HTTP proxy. Its target's host is held to the rules on the
+  flow's own port, the proxy's, as every server a flow asks for is. It is not
+  held on the port the target names. So `deny example.com:443` does not refuse a
+  tunnel to `example.com:443` through a proxy on port 3128, and
+  `allow example.com:443` does not admit one. A `2xx` answer opens the tunnel,
+  which is carried as it stands, unless it opens with an HTTP request. That is
+  read, and those after it, since a server that is no proxy can answer a
+  `CONNECT` as it answers any request.
 - **`Upgrade: websocket`**, on a `GET`. A `101` answer begins the WebSocket, which
   is carried as it stands.
 
