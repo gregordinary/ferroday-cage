@@ -1354,7 +1354,7 @@ pub(super) fn exercise_http_head(bytes: &[u8]) {
 }
 
 /// Whether some server may read `bytes` as an HTTP request, stated apart from
-/// [`read_http`]'s walk so a fuzz target can hold one to the other: after any
+/// [`HttpHead`]'s walk so a fuzz target can hold one to the other: after any
 /// line feeds and lenient whitespace, a method token and lenient whitespace,
 /// on a first line whose words are a request line's, whole or cut at a carriage
 /// return. The first line must have ended, since a server reads no request
@@ -1386,7 +1386,7 @@ fn a_server_may_read_a_request(bytes: &[u8]) -> bool {
 }
 
 /// Whether some server may read `bytes` as the start of a TLS handshake, stated
-/// apart from [`read_tls`]'s walk so a fuzz target can hold one to the other:
+/// apart from [`TlsHello`]'s walk so a fuzz target can hold one to the other:
 /// Go's `crypto/tls` reads a first record as one where its type is a
 /// handshake's or an alert's and its version is below `0x1000`, and reads the
 /// ClientHello behind an alert of warning level.
