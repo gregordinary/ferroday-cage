@@ -645,6 +645,12 @@ consumer upgrading can skip it.
   refuses that form as a destination under every rule, so the rule matched
   nothing, the IPv4 address it spells included, and a deny rule written so
   refused nothing.
+- **Breaking.** `fcage` refuses a run whose profile's `[netstack]` table holds
+  destination rules where the sandbox's network is the host's, through
+  `--share-net` or the profile's `network = "host"`. It printed a note and ran
+  the command on the host's network with none of the rules. Under a network of
+  the sandbox's own the table still goes unused with a note, since the command
+  then reaches nothing past its loopback.
 
 ### Added
 

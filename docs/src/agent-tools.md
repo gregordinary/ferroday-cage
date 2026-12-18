@@ -625,7 +625,8 @@ its bounds.
 The profile's `[netstack]` table holds the registries' rules. `--netstack`
 attaches the stack it configures, as `--registries` does, and `fcage` writes
 each refusal the stack reports on standard error. Without `--netstack` the
-table is unused, and `fcage` says so:
+table is unused, and `fcage` says so. With `--share-net` as well, `fcage`
+refuses the run, since no rule holds on the host's network:
 
 ```sh
 fcage --profile crates/ferroday-cage/examples/agent-tools.toml --netstack \

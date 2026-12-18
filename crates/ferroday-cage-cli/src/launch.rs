@@ -282,6 +282,32 @@ impl Launch<CageBuilder> {
             stack_settings = Some(composed.clone());
             Some(composed.build().map_err(fail)?)
         } else {
+            // A profile's destination rules bound only the stack's flows. On
+            // a network of the sandbox's own, without the stack, the command
+            // reaches nothing past its loopback, so leaving them unused costs
+            // nothing but a note. On the host's network it reaches whatever
+            // the host does, and no rule would hold.
+            let holds_rules = profile_stack
+                .as_ref()
+                .is_some_and(|stack| !stack.get_allow().is_empty() || !stack.get_deny().is_empty());
+            if holds_rules {
+                let refusal = match (options.network, builder.get_network()) {
+                    (Some(Network::Host), _) => Some(format!(
+                        "--share-net cannot be used with a profile whose {} holds destination \
+                         rules: no rule holds on the host's network",
+                        profile_format.netstack(),
+                    )),
+                    (None, Network::Host) => Some(format!(
+                        "a profile that sets network = \"host\" cannot hold destination rules \
+                         in its {}: no rule holds on the host's network",
+                        profile_format.netstack(),
+                    )),
+                    _ => None,
+                };
+                if let Some(refusal) = refusal {
+                    return Err(usage_error(format_args!("{refusal}")));
+                }
+            }
             if profile_stack.is_some() {
                 output::say(format_args!(
                     "fcage: the profile's {} is not used: no --netstack attaches the stack it \
@@ -1247,6 +1273,59 @@ mod tests {
             profile,
             "--isolate-net",
             "--netstack",
+            "/bin/true"
+        ]));
+    }
+
+    #[test]
+    fn a_profiles_rules_are_refused_where_the_network_is_the_hosts() {
+        // Without the stack a profile's rules bound nothing. On a network of
+        // the sandbox's own the command reaches nothing past its loopback, so
+        // they go unused with a note; on the host's it reaches whatever the
+        // host does.
+        let dir = ferroday_cage_testkit::scratch::scratch_dir("fcage-rules-on-the-host-network");
+        let profile = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).expect("the profile is written");
+            path.to_str().expect("a UTF-8 scratch path").to_string()
+        };
+        let allowing = profile(
+            "allowing.toml",
+            "rootfs = \"/tmp\"\n[netstack]\nallow = [\"example.com:443\"]\n",
+        );
+        let denying = profile(
+            "denying.toml",
+            "rootfs = \"/tmp\"\n[netstack]\ndeny = [\"192.0.2.0/24\"]\n",
+        );
+        let hosted = profile(
+            "hosted.toml",
+            "rootfs = \"/tmp\"\nnetwork = \"host\"\n[netstack]\ndeny = [\"192.0.2.0/24\"]\n",
+        );
+        let unruled = profile(
+            "unruled.toml",
+            "rootfs = \"/tmp\"\n[netstack]\nmtu = 1400\n",
+        );
+        let prepared = |args: &[&str]| Launch::prepare(*run_options(args)).is_ok();
+        for ruled in [&allowing, &denying] {
+            assert!(prepared(&["--profile", ruled, "/bin/true"]), "{ruled}");
+            assert!(
+                !prepared(&["--profile", ruled, "--share-net", "/bin/true"]),
+                "{ruled}"
+            );
+        }
+        assert!(!prepared(&["--profile", &hosted, "/bin/true"]));
+        // The command line's network is the one the launch has.
+        assert!(prepared(&[
+            "--profile",
+            &hosted,
+            "--isolate-net",
+            "/bin/true"
+        ]));
+        // A table that holds no rule bounds nothing on any network.
+        assert!(prepared(&[
+            "--profile",
+            &unruled,
+            "--share-net",
             "/bin/true"
         ]));
     }

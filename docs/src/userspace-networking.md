@@ -1018,6 +1018,10 @@ therefore live in the profile beside the sandbox it bounds:
 allow = ["index.crates.io:443", "static.crates.io:443"]
 ```
 
+Without `--netstack` the table is unused, and `fcage` says so. A run whose
+table holds destination rules is refused where its network is the host's, with
+`--share-net` or `network = "host"`, since no rule holds there.
+
 `--netstack-upstream ADDRESS` has the nameserver ask another resolver, on port 53
 or on the port of an `ADDRESS:PORT`, and `--netstack-no-nameserver` turns the
 nameserver off. `--netstack-allow RULE` and `--netstack-deny RULE` give the
