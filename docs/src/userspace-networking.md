@@ -468,9 +468,11 @@ A flow is then held to the names pinned at its address:
   matches.
 - It admits no UDP flow there. A QUIC client falls back to TCP.
 - It admits no address in a private range: `10.0.0.0/8`, `172.16.0.0/12`,
-  `192.168.0.0/16`, `100.64.0.0/10` and `fc00::/7`. A name anyone can register
-  can be resolved to the host's own network, and a wildcard over such names
-  would otherwise reach it.
+  `192.168.0.0/16`, `100.64.0.0/10` and `fc00::/7`. Nor does it admit one in a
+  block no global route reaches that a network can route within itself:
+  `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4` and `fec0::/10`. A name anyone
+  can register can be resolved to the host's own network, and a wildcard over
+  such names would otherwise reach it.
 - It admits no address on the host's own networks either, as they stand when
   the stack attaches: each address the host's interfaces hold, with the
   network its prefix makes of it, and each network the host's main routing

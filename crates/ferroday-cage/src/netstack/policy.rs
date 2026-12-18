@@ -51,13 +51,25 @@ pub(super) struct Policy {
 
 /// The private ranges a name rule does not admit an address in: RFC 1918's
 /// three, the shared address space of RFC 6598, and IPv6's unique local
-/// addresses.
-const PRIVATE: [(IpAddr, u8); 5] = [
+/// addresses. Beside them, the blocks no global route reaches that a network
+/// can route within itself: IETF protocol assignments (`192.0.0.0/24`, RFC
+/// 6890), the benchmarking block (`198.18.0.0/15`, RFC 2544), the reserved
+/// `240.0.0.0/4`, and IPv6's site-local addresses (`fec0::/10`), deprecated
+/// by RFC 3879 and still routed where a site kept them. The IANA registries
+/// mark each not globally reachable.
+///
+/// The documentation blocks are not among them: no network numbers its hosts
+/// from one.
+const PRIVATE: [(IpAddr, u8); 9] = [
     (IpAddr::V4(Ipv4Addr::new(10, 0, 0, 0)), 8),
     (IpAddr::V4(Ipv4Addr::new(172, 16, 0, 0)), 12),
     (IpAddr::V4(Ipv4Addr::new(192, 168, 0, 0)), 16),
     (IpAddr::V4(Ipv4Addr::new(100, 64, 0, 0)), 10),
     (IpAddr::V6(Ipv6Addr::new(0xfc00, 0, 0, 0, 0, 0, 0, 0)), 7),
+    (IpAddr::V4(Ipv4Addr::new(192, 0, 0, 0)), 24),
+    (IpAddr::V4(Ipv4Addr::new(198, 18, 0, 0)), 15),
+    (IpAddr::V4(Ipv4Addr::new(240, 0, 0, 0)), 4),
+    (IpAddr::V6(Ipv6Addr::new(0xfec0, 0, 0, 0, 0, 0, 0, 0)), 10),
 ];
 
 impl Policy {
@@ -607,6 +619,11 @@ mod tests {
             "100.64.0.1",
             "fd12::1",
             "64:ff9b::10.1.2.3",
+            "192.0.0.170",
+            "198.19.255.254",
+            "240.0.0.1",
+            "fec0::1",
+            "64:ff9b::198.18.0.1",
         ] {
             assert_eq!(
                 policy
@@ -624,6 +641,9 @@ mod tests {
             "100.128.0.1",
             "fe00::1",
             "64:ff9b::198.51.100.7",
+            "192.0.1.1",
+            "198.17.255.255",
+            "198.20.0.1",
         ] {
             assert!(
                 policy

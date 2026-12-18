@@ -2310,6 +2310,11 @@ consumer upgrading can skip it.
   several, another, or one that does not read. It relayed such a response
   unread, so its records reached the guest without a deny name rule being
   asked of the aliases they passed through.
+- An allow name rule admits no address in `192.0.0.0/24`, `198.18.0.0/15`,
+  `240.0.0.0/4` or `fec0::/10`, as it admits none in a private range. These
+  blocks are not globally reachable, and a network can number hosts of its
+  own from them, so a name anyone can register reached them as it would a
+  private range.
 
 ### Internal
 

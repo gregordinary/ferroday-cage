@@ -455,7 +455,9 @@ pub enum FlowRefusal {
     NotResolved,
     /// An allow name rule matches a name the stack's nameserver resolved to
     /// the destination, whose address is in a private range, `10.0.0.0/8`,
-    /// `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` or `fc00::/7`, or on
+    /// `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` or `fc00::/7`, in a
+    /// block no global route reaches that a network can route within itself,
+    /// `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4` or `fec0::/10`, or on
     /// one of the host's own networks as it stood when the stack attached: one
     /// of its addresses, the network one of them is on, or one its main
     /// routing table, or any over IPv6, reaches directly. A name rule admits no
