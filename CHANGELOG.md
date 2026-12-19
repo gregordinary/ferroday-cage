@@ -716,6 +716,12 @@ consumer upgrading can skip it.
   of unprivileged user namespaces. Each returns a `host::SysctlReading`, which
   tells a sysctl the kernel lacks from one this process may not read: some
   kernels let only root read the first.
+- `fcage --host-report` gives an `apparmor-profile` table: whether `fcage`
+  runs under the profile it ships, whether `/etc/apparmor.d/fcage` is the
+  profile it prints, whether it is statically linked, the `fcage` binaries at
+  the profile's other paths, the two settings above, and a verdict on whether
+  its commands are held and whether a user's other programs are kept off the
+  profile, with the reasons where either does not hold (`ferroday-cage-cli`).
 - The guide gains a chapter, "Driving fcage from a program". It lists the
   event stream's kinds and their members, covers JSON profiles and listings,
   and sets out a session's socket, who can use it, its protocol, its errors

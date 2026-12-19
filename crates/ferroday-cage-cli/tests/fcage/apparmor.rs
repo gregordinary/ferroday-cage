@@ -337,6 +337,74 @@ fn the_installed_fcage_names_no_interpreter() {
     }
 }
 
+/// The installed `fcage` reports its install as the guide's steps leave it: the
+/// profile in force, the installed file the one it prints, a statically linked
+/// binary, and its commands held. Whether a user's other programs are kept off
+/// the profile turns on two settings the steps leave to the host, which the
+/// report weighs as this test reads them.
+#[test]
+fn the_installed_fcage_reports_its_install() {
+    if !installed() {
+        return;
+    }
+    let report = &host_report()["apparmor-profile"];
+    assert_eq!(report["binary"], fcage_path(), "{report}");
+    assert_eq!(report["in-force"], true, "{report}");
+    assert_eq!(report["installed-file"], "current", "{report}");
+    assert_eq!(report["statically-linked"], true, "{report}");
+    assert!(
+        !report["other-installed"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .any(|path| path == fcage_path()),
+        "{report}"
+    );
+    assert_eq!(report["commands-held"]["verdict"], "holds", "{report}");
+
+    use ferroday_cage::host::{self, SysctlReading};
+    let unconfined = host::apparmor_unconfined_restriction();
+    let scope = host::ptrace_scope();
+    assert_eq!(report["ptrace-scope"].as_i64(), scope.value(), "{report}");
+    let open = matches!(scope, SysctlReading::Value(0 | 1) | SysctlReading::Absent)
+        || matches!(unconfined, SysctlReading::Value(0) | SysctlReading::Absent);
+    let expected = if open {
+        "fails"
+    } else if unconfined.value().is_none() {
+        "unknown"
+    } else {
+        "holds"
+    };
+    assert_eq!(
+        report["other-code-kept-off"]["verdict"], expected,
+        "{unconfined:?}, {scope:?}: {report}"
+    );
+}
+
+/// The `fcage` built with the suite runs under no profile, so its report
+/// holds none of its commands, and leaves the install it would weigh to the
+/// installed binary.
+#[test]
+fn a_built_fcage_reports_the_profile_not_in_force() {
+    let output = common::run_bounded(
+        Command::new(common::BUILT)
+            .args(["--host-report", "--json"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).expect("the host report is JSON");
+    let report = &report["apparmor-profile"];
+    assert_eq!(report["in-force"], false, "{report}");
+    assert_eq!(report["commands-held"]["verdict"], "fails", "{report}");
+    assert_eq!(
+        report["other-code-kept-off"]["verdict"], "unknown",
+        "{report}"
+    );
+}
+
 /// Where AppArmor's restriction of unprivileged user namespaces stops the test
 /// binary, as it stops every program no profile exempts, the installed `fcage`
 /// launches: its profile is what exempts it.

@@ -1,0 +1,476 @@
+//! The AppArmor profile `fcage` ships, and what `fcage` can tell of its
+//! install: whether it runs under the profile, whether the installed file is
+//! the one this binary ships, and the host settings on which the profile keeps
+//! other programs off its grant.
+//!
+//! `fcage` cannot list the profiles the kernel holds, which only root may
+//! read, so what it says rests on its own label, the file the install steps
+//! write, and the binaries at the paths the profile attaches to.
+
+use std::os::unix::fs::MetadataExt;
+use std::path::PathBuf;
+
+use ferroday_cage::host::{self, Confinement, SysctlReading};
+
+/// The profile, as the repository holds it.
+///
+/// It is compiled in so that the profile a host loads is the one its `fcage`
+/// was built with: `cargo install` installs a binary and nothing beside it.
+pub(crate) const PROFILE: &str = include_str!("../apparmor/fcage");
+
+/// The profile's name, which is the label `fcage` runs under where the
+/// profile attaches to it.
+const NAME: &str = "fcage";
+
+/// Where the guide's chapter on the profile installs it.
+const INSTALLED_FILE: &str = "/etc/apparmor.d/fcage";
+
+/// The guide's chapter on the profile, as a failure names it.
+const CHAPTER: &str = "the guide's chapter \"An AppArmor profile for fcage\"";
+
+/// The paths the profile attaches to, as its `@{fcage_paths}` line names
+/// them. A site adds a path in a file of its own, which this does not read.
+fn attached_paths() -> impl Iterator<Item = &'static str> {
+    PROFILE
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("@{fcage_paths} = "))
+        .into_iter()
+        .flat_map(str::split_whitespace)
+}
+
+/// What the file at [`INSTALLED_FILE`] holds, against the profile this
+/// binary ships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstalledFile {
+    /// The profile this binary ships, to the byte.
+    Current,
+    /// Something else: the profile of another release, or one changed in
+    /// place, where a site's changes belong in files of their own.
+    Differs,
+    /// No file is there.
+    Missing,
+    /// A file is there that this process may not read.
+    Unreadable,
+}
+
+impl InstalledFile {
+    /// The file the install steps wrote, compared with [`PROFILE`].
+    fn read() -> InstalledFile {
+        match std::fs::read(INSTALLED_FILE) {
+            Ok(held) if held == PROFILE.as_bytes() => InstalledFile::Current,
+            Ok(_) => InstalledFile::Differs,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => InstalledFile::Missing,
+            Err(_) => InstalledFile::Unreadable,
+        }
+    }
+
+    /// The word the host report gives it.
+    fn word(self) -> &'static str {
+        match self {
+            InstalledFile::Current => "current",
+            InstalledFile::Differs => "differs",
+            InstalledFile::Missing => "missing",
+            InstalledFile::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// What a statement the profile makes comes to on this host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// It holds.
+    Holds,
+    /// It does not, for the reasons given, and these include any setting
+    /// that could not be weighed.
+    Fails(Vec<String>),
+    /// Nothing that could be weighed fails it, and the settings given could
+    /// not be.
+    Unknown(Vec<String>),
+}
+
+impl Verdict {
+    /// The verdict over `failures` and `unweighed`, each a reason.
+    fn of(mut failures: Vec<String>, unweighed: Vec<String>) -> Verdict {
+        if !failures.is_empty() {
+            failures.extend(unweighed);
+            Verdict::Fails(failures)
+        } else if !unweighed.is_empty() {
+            Verdict::Unknown(unweighed)
+        } else {
+            Verdict::Holds
+        }
+    }
+
+    /// The word the host report gives it, and its reasons.
+    pub(crate) fn parts(&self) -> (&'static str, &[String]) {
+        match self {
+            Verdict::Holds => ("holds", &[]),
+            Verdict::Fails(reasons) => ("fails", reasons),
+            Verdict::Unknown(reasons) => ("unknown", reasons),
+        }
+    }
+}
+
+/// What `fcage` can tell of the profile's install on this host.
+pub(crate) struct Install {
+    /// The binary this process runs, as the kernel names it.
+    pub(crate) binary: Option<PathBuf>,
+    /// Whether this process runs under the profile, in enforce mode.
+    pub(crate) in_force: bool,
+    /// The policy confining this process where it is not the profile, as
+    /// [`host::confinement`] describes it, where one confines it in a mode
+    /// that refuses.
+    confined_by: Option<String>,
+    /// What the installed file holds.
+    file: InstalledFile,
+    /// Whether this process was started without an ELF interpreter, so that
+    /// the loader's variables brought no code into it.
+    pub(crate) statically_linked: Option<bool>,
+    /// The binaries at the paths the profile attaches to that are not this
+    /// process's.
+    pub(crate) other_installed: Vec<PathBuf>,
+    /// `kernel.apparmor_restrict_unprivileged_unconfined`.
+    unconfined_restriction: SysctlReading,
+    /// `kernel.yama.ptrace_scope`.
+    ptrace_scope: SysctlReading,
+}
+
+impl Install {
+    /// Reads what this process can of the install.
+    pub(crate) fn read() -> Install {
+        let confinement = host::confinement();
+        Install {
+            binary: std::env::current_exe().ok(),
+            in_force: matches!(
+                &confinement,
+                Some(Confinement::AppArmor { profile, mode, .. })
+                    if profile == NAME && mode == "enforce"
+            ),
+            confined_by: confinement.map(|confinement| confinement.to_string()),
+            file: InstalledFile::read(),
+            statically_linked: std::fs::read("/proc/self/auxv")
+                .ok()
+                .and_then(|auxv| loader_base(&auxv))
+                .map(|base| base == 0),
+            other_installed: other_installed(),
+            unconfined_restriction: host::apparmor_unconfined_restriction(),
+            ptrace_scope: host::ptrace_scope(),
+        }
+    }
+
+    /// The word the host report gives the installed file.
+    pub(crate) fn installed_file(&self) -> &'static str {
+        self.file.word()
+    }
+
+    /// The two settings by name, with what each reads as.
+    pub(crate) fn settings(&self) -> [(&'static str, SysctlReading); 2] {
+        [
+            (
+                "apparmor-restrict-unprivileged-unconfined",
+                self.unconfined_restriction,
+            ),
+            ("ptrace-scope", self.ptrace_scope),
+        ]
+    }
+
+    /// Why each setting that was not read was not, by its sysctl's name.
+    pub(crate) fn unread(&self) -> Vec<String> {
+        [
+            (UNCONFINED, self.unconfined_restriction),
+            (PTRACE_SCOPE, self.ptrace_scope),
+        ]
+        .into_iter()
+        .filter_map(|(name, reading)| match reading {
+            SysctlReading::Value(_) => None,
+            SysctlReading::Absent => Some(format!("{name}: the kernel has no such sysctl")),
+            _ => Some(format!("{name}: this process may not read it")),
+        })
+        .collect()
+    }
+
+    /// Whether the commands `fcage` runs are held to the child profile: the
+    /// first of the statements the guide's chapter makes of the profile.
+    pub(crate) fn commands_held(&self) -> Verdict {
+        if self.in_force {
+            return Verdict::Holds;
+        }
+        let reason = match &self.confined_by {
+            None => format!(
+                "fcage runs under no AppArmor profile that refuses; {}",
+                self.remedy()
+            ),
+            Some(confinement) => {
+                format!("fcage runs under {confinement}, not under the profile {NAME:?}")
+            }
+        };
+        Verdict::Fails(vec![reason])
+    }
+
+    /// Whether a user's other programs are kept off the profile's grant: the
+    /// second statement, which holds only where the profile is in force and
+    /// three settings hold besides.
+    pub(crate) fn other_code_kept_off(&self) -> Verdict {
+        if !self.in_force {
+            return Verdict::Unknown(vec![format!(
+                "fcage does not run under the profile {NAME:?}, so the install it would hold is \
+                 not this binary's to weigh"
+            )]);
+        }
+        let mut failures = Vec::new();
+        let mut unweighed = Vec::new();
+        match self.unconfined_restriction {
+            SysctlReading::Value(value) if value >= 1 => {}
+            SysctlReading::Value(value) => failures.push(format!(
+                "{UNCONFINED} is {value}, so any user's program enters the profile through \
+                 aa-exec -p {NAME}; at 1 it is given the profile on the unconfined label, which \
+                 the restriction governs"
+            )),
+            SysctlReading::Absent => failures.push(format!(
+                "the kernel has no {UNCONFINED}, so any user's program enters the profile \
+                 through aa-exec -p {NAME}"
+            )),
+            _ => unweighed.push(format!(
+                "this process may not read {UNCONFINED}; run this report as root to weigh it"
+            )),
+        }
+        match self.ptrace_scope {
+            SysctlReading::Value(value) if value >= 2 => {}
+            SysctlReading::Value(value) => failures.push(format!(
+                "{PTRACE_SCOPE} is {value}, so a user's tracer brings a program it starts \
+                 under the profile; at 2 or higher it cannot"
+            )),
+            SysctlReading::Absent => failures.push(format!(
+                "the kernel has no {PTRACE_SCOPE}, so a user's tracer brings a program it \
+                 starts under the profile"
+            )),
+            _ => unweighed.push(format!("{PTRACE_SCOPE} could not be read")),
+        }
+        match self.statically_linked {
+            Some(true) => {}
+            Some(false) => failures.push(
+                "fcage is dynamically linked, so the loader's variables bring a user's code \
+                 under the profile; install a statically linked fcage"
+                    .to_string(),
+            ),
+            None => unweighed.push(
+                "whether fcage is statically linked could not be read from /proc/self/auxv"
+                    .to_string(),
+            ),
+        }
+        Verdict::of(failures, unweighed)
+    }
+
+    /// What to do where this binary runs under no profile: run the installed
+    /// one, load the profile for this one where it is the installed one, or
+    /// install the profile.
+    fn remedy(&self) -> String {
+        let running = self
+            .binary
+            .as_deref()
+            .and_then(|binary| std::fs::metadata(binary).ok())
+            .map(|found| (found.dev(), found.ino()));
+        if let Some(path) = attached_paths().find(|path| {
+            std::fs::metadata(path)
+                .ok()
+                .is_some_and(|found| Some((found.dev(), found.ino())) == running)
+        }) {
+            return format!(
+                "the profile, which attaches to {path}, is not loaded for it: load it as {CHAPTER} \
+                 says"
+            );
+        }
+        if !self.other_installed.is_empty() {
+            let paths: Vec<String> = self
+                .other_installed
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            return format!(
+                "the fcage at {} is the one the profile attaches to: run that one",
+                paths.join(" or ")
+            );
+        }
+        format!("fcage --apparmor-profile prints the profile it ships, and {CHAPTER} installs it")
+    }
+}
+
+/// `kernel.apparmor_restrict_unprivileged_unconfined`, as a reason names it.
+const UNCONFINED: &str = "kernel.apparmor_restrict_unprivileged_unconfined";
+
+/// Yama's `kernel.yama.ptrace_scope`, as a reason names it.
+const PTRACE_SCOPE: &str = "kernel.yama.ptrace_scope";
+
+/// The binaries at the paths the profile attaches to that are not the one
+/// this process runs, compared by device and inode, so a link to this binary
+/// is this binary.
+fn other_installed() -> Vec<PathBuf> {
+    let running = std::fs::metadata("/proc/self/exe")
+        .ok()
+        .map(|found| (found.dev(), found.ino()));
+    attached_paths()
+        .filter(|path| {
+            std::fs::metadata(path)
+                .ok()
+                .is_some_and(|found| found.is_file() && Some((found.dev(), found.ino())) != running)
+        })
+        .map(PathBuf::from)
+        .collect()
+}
+
+/// The base address the kernel loaded this process's ELF interpreter at, read
+/// from its auxiliary vector: `AT_BASE`, which is 0 where no interpreter ran,
+/// as for a statically linked binary.
+///
+/// The vector is pairs of native words, a type and a value, ended by
+/// `AT_NULL`. `None` where it ends without naming `AT_BASE`, or is cut short.
+fn loader_base(auxv: &[u8]) -> Option<usize> {
+    const AT_NULL: usize = 0;
+    const AT_BASE: usize = 7;
+    const WORD: usize = std::mem::size_of::<usize>();
+    let (words, _) = auxv.as_chunks::<WORD>();
+    for [kind, value] in words.as_chunks::<2>().0 {
+        match usize::from_ne_bytes(*kind) {
+            AT_NULL => return None,
+            AT_BASE => return Some(usize::from_ne_bytes(*value)),
+            _ => {}
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_profile_names_the_paths_it_attaches_to() {
+        assert_eq!(
+            attached_paths().collect::<Vec<_>>(),
+            ["/usr/bin/fcage", "/usr/local/bin/fcage"]
+        );
+    }
+
+    /// The auxiliary vector as the kernel writes it: native-endian pairs, the
+    /// interpreter's base among them, ended by a null pair.
+    fn auxv(pairs: &[(usize, usize)]) -> Vec<u8> {
+        pairs
+            .iter()
+            .flat_map(|&(kind, value)| [kind.to_ne_bytes(), value.to_ne_bytes()])
+            .flatten()
+            .collect()
+    }
+
+    #[test]
+    fn the_loader_base_is_read_from_the_auxiliary_vector() {
+        assert_eq!(
+            loader_base(&auxv(&[(6, 4096), (7, 0x7000), (0, 0)])),
+            Some(0x7000)
+        );
+        assert_eq!(loader_base(&auxv(&[(7, 0), (0, 0)])), Some(0));
+        assert_eq!(loader_base(&auxv(&[(6, 4096), (0, 0), (7, 1)])), None);
+        // A vector cut inside the pair that names the base says nothing of it.
+        let cut = auxv(&[(6, 4096), (7, 0x7000)]);
+        assert_eq!(loader_base(&cut[..cut.len() - 1]), None);
+    }
+
+    /// An install as the guide's steps leave one, with `ptrace_scope` at 2.
+    fn held() -> Install {
+        Install {
+            binary: Some(PathBuf::from("/usr/local/bin/fcage")),
+            in_force: true,
+            confined_by: None,
+            file: InstalledFile::Current,
+            statically_linked: Some(true),
+            other_installed: Vec::new(),
+            unconfined_restriction: SysctlReading::Value(1),
+            ptrace_scope: SysctlReading::Value(2),
+        }
+    }
+
+    #[test]
+    fn an_install_with_every_setting_holds_both_statements() {
+        let install = held();
+        assert_eq!(install.commands_held(), Verdict::Holds);
+        assert_eq!(install.other_code_kept_off(), Verdict::Holds);
+        assert!(install.unread().is_empty());
+    }
+
+    #[test]
+    fn a_setting_that_does_not_hold_fails_the_second_statement() {
+        let install = Install {
+            ptrace_scope: SysctlReading::Value(1),
+            statically_linked: Some(false),
+            ..held()
+        };
+        assert_eq!(install.commands_held(), Verdict::Holds);
+        let Verdict::Fails(reasons) = install.other_code_kept_off() else {
+            panic!("a scope of 1 and a dynamic binary hold the statement");
+        };
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+        assert!(
+            reasons[0].contains("kernel.yama.ptrace_scope is 1"),
+            "{reasons:?}"
+        );
+        assert!(reasons[1].contains("dynamically linked"), "{reasons:?}");
+    }
+
+    /// A setting only root reads leaves the statement unknown where nothing
+    /// else fails it, and is still named where something does.
+    #[test]
+    fn a_setting_only_root_reads_leaves_the_second_statement_unknown() {
+        let install = Install {
+            unconfined_restriction: SysctlReading::Unreadable,
+            ..held()
+        };
+        let Verdict::Unknown(reasons) = install.other_code_kept_off() else {
+            panic!("an unread setting decided the statement");
+        };
+        assert!(
+            reasons[0].contains("run this report as root"),
+            "{reasons:?}"
+        );
+        assert_eq!(
+            install.unread(),
+            ["kernel.apparmor_restrict_unprivileged_unconfined: this process may not read it"]
+        );
+
+        let install = Install {
+            ptrace_scope: SysctlReading::Absent,
+            ..install
+        };
+        let Verdict::Fails(reasons) = install.other_code_kept_off() else {
+            panic!("a kernel without Yama holds the statement");
+        };
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+        assert!(
+            reasons[0].contains("has no kernel.yama.ptrace_scope"),
+            "{reasons:?}"
+        );
+    }
+
+    /// A binary the profile does not attach to holds commands to nothing, and
+    /// the install it would hold is the installed binary's to weigh, which the
+    /// verdict names.
+    #[test]
+    fn a_binary_under_no_profile_holds_neither_statement() {
+        let install = Install {
+            binary: Some(PathBuf::from("/nonexistent/fcage")),
+            in_force: false,
+            statically_linked: Some(false),
+            other_installed: vec![PathBuf::from("/usr/local/bin/fcage")],
+            ..held()
+        };
+        let Verdict::Fails(reasons) = install.commands_held() else {
+            panic!("a binary under no profile holds its commands");
+        };
+        assert!(
+            reasons[0].ends_with(
+                "the fcage at /usr/local/bin/fcage is the one the profile \
+                 attaches to: run that one"
+            ),
+            "{reasons:?}"
+        );
+        assert!(matches!(install.other_code_kept_off(), Verdict::Unknown(_)));
+    }
+}

@@ -98,7 +98,8 @@ three statements, and a report is judged against them:
   `kernel.yama.ptrace_scope` at `2` or higher, and a statically linked
   `fcage`. In scope: a program of the user's own that runs under the profile
   on such a host. Not in scope: one that does on a host without all three,
-  where the profile holds commands and nothing else.
+  where the profile holds commands and nothing else. `fcage --host-report`
+  weighs both of these statements for the binary that prints it.
 - **The kernel surface a launch uses is open to every user who can run
   `fcage`.** A launch mounts filesystems in a user namespace and configures a
   network namespace, on the caller's inputs. A kernel flaw on those paths is

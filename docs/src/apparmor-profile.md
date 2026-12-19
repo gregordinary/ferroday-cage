@@ -111,6 +111,9 @@ $ fcage --host-rootfs -- /bin/cat /proc/self/attr/current
 fcage//&fcage//command (enforce)
 ```
 
+[Checking the install](#checking-the-install) says what the rest of the report
+tells of the install.
+
 ## What the profile grants
 
 The file holds two profiles.
@@ -229,6 +232,53 @@ its users, install `fcage` for a group, here `sandbox`:
 sudo install -o root -g sandbox -m 0750 "$HOME/fcage-build/bin/fcage" /usr/local/bin/fcage
 ```
 
+## Checking the install
+
+`fcage --host-report` gives a table of what `fcage` can tell of the install,
+and a verdict on each of the first two statements above. Run unprivileged on
+Ubuntu 24.04, after the steps above:
+
+```toml
+[apparmor-profile]
+apparmor-restrict-unprivileged-unconfined = 1
+binary = "/usr/local/bin/fcage"
+in-force = true
+installed-file = "current"
+other-installed = []
+ptrace-scope = 1
+statically-linked = true
+
+[apparmor-profile.commands-held]
+verdict = "holds"
+
+[apparmor-profile.other-code-kept-off]
+reasons = ["kernel.yama.ptrace_scope is 1, so a user's tracer brings a program it starts under the profile; at 2 or higher it cannot"]
+verdict = "fails"
+```
+
+| Key | What it says |
+| --- | --- |
+| `binary` | The binary that printed the report |
+| `in-force` | Whether it runs under the profile `fcage`, in enforce mode |
+| `installed-file` | `/etc/apparmor.d/fcage` against the profile this binary prints: `current`, `differs`, `missing` or `unreadable` |
+| `statically-linked` | Whether the binary ran without a loader |
+| `other-installed` | The `fcage` binaries at the paths the profile attaches to that are not this one |
+| `apparmor-restrict-unprivileged-unconfined`, `ptrace-scope` | The two settings, each where it could be read |
+| `unread` | Each setting that could not be read, and why |
+| `commands-held`, `other-code-kept-off` | A `verdict` of `holds`, `fails` or `unknown`, and the `reasons` where it is not `holds` |
+
+A verdict is `unknown` where a setting it needs could not be read and nothing
+read fails it. Ubuntu's kernels let any user read both settings. A kernel that
+lets only root read `apparmor_restrict_unprivileged_unconfined` needs the
+report run as root, `sudo /usr/local/bin/fcage --host-report`, to weigh it.
+
+The report weighs the binary that prints it. A copy the profile does not
+attach to reports the profile not in force, and names the installed one under
+`other-installed`. It leaves the second statement `unknown`. `fcage` cannot
+list the profiles the kernel has loaded, so the installed file stands for the
+loaded profile. A file replaced and not loaded again reads `current`, while
+the old profile stays in force.
+
 ## Changing the profile
 
 An upgrade replaces `/etc/apparmor.d/fcage`, so a site's changes live in files
@@ -279,7 +329,8 @@ installed profile with the binary's own:
 ```
 
 Where they differ, print and load the profile again, as [Installing the
-profile](#installing-the-profile) does.
+profile](#installing-the-profile) does. `fcage --host-report` makes the same
+comparison, and reads `installed-file = "differs"` until then.
 
 ## Removing the profile
 

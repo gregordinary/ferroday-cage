@@ -45,6 +45,7 @@
 //! horizons. `tools/parity.toml` records the whole comparison, setting by
 //! setting, and a check holds it to the code.
 
+mod apparmor;
 mod args;
 mod client;
 mod events;

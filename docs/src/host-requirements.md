@@ -127,6 +127,10 @@ reason = "..."
 available = true
 ```
 
+`apparmor-profile` says what `fcage` can tell of its AppArmor profile's
+install, which [Checking the install](apparmor-profile.md#checking-the-install)
+describes.
+
 ## A fresh procfs
 
 A sandbox with a PID namespace of its own, the default, mounts a procfs for

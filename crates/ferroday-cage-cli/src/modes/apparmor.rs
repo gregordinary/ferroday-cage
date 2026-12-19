@@ -2,13 +2,8 @@
 
 use std::process::ExitCode;
 
+use crate::apparmor::PROFILE;
 use crate::output;
-
-/// The profile, as the repository holds it.
-///
-/// It is compiled in so that the profile a host loads is the one its `fcage`
-/// was built with: `cargo install` installs a binary and nothing beside it.
-const PROFILE: &str = include_str!("../../apparmor/fcage");
 
 /// Prints the AppArmor profile that exempts `fcage` from the restriction of
 /// unprivileged user namespaces and confines the commands it runs:

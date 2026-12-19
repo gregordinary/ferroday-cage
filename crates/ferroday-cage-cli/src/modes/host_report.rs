@@ -3,6 +3,7 @@
 
 use std::process::ExitCode;
 
+use crate::apparmor::Install;
 use crate::args::{Invocation, Options};
 use crate::events::Fault;
 use crate::exit::{Diagnostic, fail};
@@ -104,6 +105,7 @@ impl HostReportRequest {
             }
         }
         report.insert("confinement".to_string(), confinement.into());
+        report.insert("apparmor-profile".to_string(), apparmor_profile().into());
         if json {
             return output::print_json("the host report", &report);
         }
@@ -119,4 +121,60 @@ impl HostReportRequest {
         };
         output::print_stdout("the host report", |out| out.write_all(text.as_bytes()))
     }
+}
+
+/// The `apparmor-profile` table: what `fcage` can tell of its AppArmor
+/// profile's install, the facts and then a verdict on each of the two
+/// statements the guide's chapter on the profile makes of it.
+///
+/// A setting that was not read has no key of its own, and `unread` says why;
+/// a verdict it decides is `unknown` rather than a guess either way.
+fn apparmor_profile() -> toml::Table {
+    let strings = |items: &mut dyn Iterator<Item = String>| -> toml::Value {
+        toml::Value::Array(items.map(toml::Value::String).collect())
+    };
+    let install = Install::read();
+    let mut table = toml::Table::new();
+    if let Some(binary) = &install.binary {
+        table.insert("binary".to_string(), binary.display().to_string().into());
+    }
+    table.insert("in-force".to_string(), install.in_force.into());
+    table.insert(
+        "installed-file".to_string(),
+        install.installed_file().into(),
+    );
+    if let Some(linked) = install.statically_linked {
+        table.insert("statically-linked".to_string(), linked.into());
+    }
+    table.insert(
+        "other-installed".to_string(),
+        strings(
+            &mut install
+                .other_installed
+                .iter()
+                .map(|path| path.display().to_string()),
+        ),
+    );
+    for (key, reading) in install.settings() {
+        if let Some(value) = reading.value() {
+            table.insert(key.to_string(), value.into());
+        }
+    }
+    let unread = install.unread();
+    if !unread.is_empty() {
+        table.insert("unread".to_string(), strings(&mut unread.into_iter()));
+    }
+    for (key, verdict) in [
+        ("commands-held", install.commands_held()),
+        ("other-code-kept-off", install.other_code_kept_off()),
+    ] {
+        let (word, reasons) = verdict.parts();
+        let mut statement = toml::Table::new();
+        statement.insert("verdict".to_string(), word.into());
+        if !reasons.is_empty() {
+            statement.insert("reasons".to_string(), strings(&mut reasons.iter().cloned()));
+        }
+        table.insert(key.to_string(), statement.into());
+    }
+    table
 }
