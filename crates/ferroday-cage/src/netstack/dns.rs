@@ -122,6 +122,9 @@ const TC: u8 = 0x02;
 const RD: u8 = 0x01;
 /// Fourth byte: the server offers recursion.
 const RA: u8 = 0x80;
+/// Fourth byte: the response code's lower four bits. An OPT record holds the
+/// eight above them (RFC 6891, section 6.1.3).
+const RCODE: u8 = 0x0f;
 /// Fourth byte: the client asks the server to check no DNSSEC signature, which
 /// a response repeats from its query (RFC 4035, section 3.2.2).
 const CD: u8 = 0x10;
@@ -186,17 +189,7 @@ impl<'a> Query<'a> {
     /// not read ends the search, and the query is taken to carry none.
     pub(super) fn has_opt(&self) -> bool {
         let additional = u16::from_be_bytes([self.message[10], self.message[11]]);
-        let mut at = self.question_end;
-        for _ in 0..additional {
-            let Some(record) = read_record(self.message, at) else {
-                return false;
-            };
-            if record.kind == TYPE_OPT {
-                return true;
-            }
-            at = record.end;
-        }
-        false
+        opt_record(self.message, self.question_end, additional.into()).is_some()
     }
 }
 
@@ -441,6 +434,9 @@ struct Record {
     kind: u16,
     /// Its class.
     class: u16,
+    /// Its time to live, where an OPT record holds the response code's upper
+    /// eight bits, its EDNS version and its flags instead.
+    ttl: u32,
     /// Where its data starts and ends.
     data: std::ops::Range<usize>,
     /// Where the record ends, which is where the next one starts.
@@ -461,9 +457,26 @@ fn read_record(message: &[u8], at: usize) -> Option<Record> {
         owner: at,
         kind: u16::from_be_bytes([fixed[0], fixed[1]]),
         class: u16::from_be_bytes([fixed[2], fixed[3]]),
+        ttl: u32::from_be_bytes([fixed[4], fixed[5], fixed[6], fixed[7]]),
         data: start..end,
         end,
     })
+}
+
+/// The first OPT record of the `records` that start at `at` in `message`, the
+/// record that says the message's sender reads EDNS (RFC 6891), or `None` where
+/// they hold none. A record that does not read ends the search, since nothing
+/// behind it can be found.
+fn opt_record(message: &[u8], at: usize, records: usize) -> Option<Record> {
+    let mut at = at;
+    for _ in 0..records {
+        let record = read_record(message, at)?;
+        if record.kind == TYPE_OPT {
+            return Some(record);
+        }
+        at = record.end;
+    }
+    None
 }
 
 /// The most aliases an answer's chain is followed through. Resolvers stop
@@ -509,16 +522,22 @@ pub(super) struct Answer {
 /// one several passes through the target of each, since which of them a resolver
 /// follows is its own. A record
 /// whose owner is not on the chain gives nothing: an answer record for another
-/// name, and every record of the authority and additional sections, which are
-/// not read. A DNAME record gives nothing itself, since the answer it is part of
-/// holds the CNAME record it stands for (RFC 6672, section 3.1). One that states
-/// an error gives no address, and the aliases it passed through all the same: a
-/// name that does not exist can be the end of a chain (RFC 6604, section 3).
+/// name, and every record of the authority and additional sections. A DNAME
+/// record gives nothing itself, since the answer it is part of holds the CNAME
+/// record it stands for (RFC 6672, section 3.1). An answer that states an error
+/// gives no address, and the aliases it passed through all the same: a name
+/// that does not exist can be the end of a chain (RFC 6604, section 3). The
+/// error is its response code, the header's four bits and the eight above them
+/// that an OPT record in the additional section holds, where one is read there
+/// (RFC 6891, section 6.1.3): an EDNS error such as BADVERS leaves the header's
+/// four at zero.
 ///
 /// `None` where `answer` does not repeat the query's question, its name in any
 /// case: it holds no question, or several, or another, or one that does not
 /// read. What its records are records of is then not known, and glibc's
-/// resolver discards such a reply rather than take it for the answer.
+/// resolver discards such a reply rather than take it for the answer. So it is
+/// where `answer`'s operation code is not a standard query's, which a response
+/// repeats from its query, and which every query the nameserver relays has.
 ///
 /// A record that does not read ends the answer section, and the records before
 /// it stand, since they reach the guest as they are. Such an answer, one with a
@@ -530,10 +549,9 @@ pub(super) struct Answer {
 /// That `answer` is a response, and to this query, is [`answers`]'s to settle.
 pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Option<Answer> {
     let header = answer.get(..HEADER)?;
-    if u16::from_be_bytes([header[4], header[5]]) != 1 {
+    if header[2] & OPCODE != 0 || u16::from_be_bytes([header[4], header[5]]) != 1 {
         return None;
     }
-    let succeeded = header[3] & 0x0f == Rcode::NoError as u8;
     let asked = query.name();
     let (name, question) = name_text(answer, HEADER)?;
     if name != asked || answer.get(question..question + 4) != Some(query.type_and_class()) {
@@ -543,9 +561,13 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Option<Answer> {
     let mut addresses = Vec::new();
     let mut at = question + 4;
     let mut cut_short = false;
+    // Whether every record of the answer section read, so that `at` is where
+    // the section ends and the records that can hold the OPT record begin.
+    let mut read_through = true;
     for _ in 0..u16::from_be_bytes([header[6], header[7]]) {
         let Some(record) = read_record(answer, at) else {
             cut_short = true;
+            read_through = false;
             break;
         };
         at = record.end;
@@ -554,7 +576,7 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Option<Answer> {
         }
         let data = &answer[record.data.clone()];
         match record.kind {
-            TYPE_A | TYPE_AAAA if succeeded && record.kind == query.record_type() => {
+            TYPE_A | TYPE_AAAA if record.kind == query.record_type() => {
                 let address = match record.kind {
                     TYPE_A => <[u8; 4]>::try_from(data).ok().map(IpAddr::from),
                     _ => <[u8; 16]>::try_from(data).ok().map(IpAddr::from),
@@ -579,6 +601,15 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Option<Answer> {
             }
             _ => {}
         }
+    }
+    let after = usize::from(u16::from_be_bytes([header[8], header[9]]))
+        + usize::from(u16::from_be_bytes([header[10], header[11]]));
+    let upper_rcode = read_through
+        .then(|| opt_record(answer, at, after))
+        .flatten()
+        .map_or(0, |opt| opt.ttl >> 24);
+    if header[3] & RCODE != Rcode::NoError as u8 || upper_rcode != 0 {
+        addresses.clear();
     }
     let mut chain = vec![asked];
     let mut read = 0;
@@ -618,8 +649,7 @@ pub(super) fn read_answer(query: &Query<'_>, answer: &[u8]) -> Option<Answer> {
 pub(super) fn refusal(message: &[u8], rcode: Rcode) -> Option<Vec<u8>> {
     let header = message.get(..HEADER)?;
     let mut reply = header.to_vec();
-    reply[2] = QR | (header[2] & (OPCODE | RD));
-    reply[3] = RA | rcode as u8;
+    [reply[2], reply[3]] = own_flags(header[2], rcode as u8);
     reply[4..HEADER].fill(0);
     Some(reply)
 }
@@ -657,8 +687,7 @@ pub(super) fn no_records(query: &Query<'_>) -> Vec<u8> {
 /// with `blocked` as its text where that is given.
 fn own_reply(query: &Query<'_>, rcode: Rcode, blocked: Option<&str>) -> Vec<u8> {
     let mut reply = query.message[..query.question_end].to_vec();
-    reply[2] = QR | (reply[2] & (OPCODE | RD));
-    reply[3] = RA | rcode as u8;
+    [reply[2], reply[3]] = own_flags(reply[2], rcode as u8);
     set_counts(&mut reply);
     if !query.has_opt() {
         return reply;
@@ -680,6 +709,14 @@ fn own_reply(query: &Query<'_>, rcode: Rcode, blocked: Option<&str>) -> Vec<u8> 
     }
     push_opt(&mut reply, &options);
     reply
+}
+
+/// The two flag bytes of a reply the nameserver writes itself to a message
+/// whose first flag byte is `asked`: a response, with recursion offered,
+/// repeating the message's operation code and its asking for recursion, and
+/// carrying the response code `rcode`, which is four bits.
+fn own_flags(asked: u8, rcode: u8) -> [u8; 2] {
+    [QR | (asked & (OPCODE | RD)), RA | (rcode & RCODE)]
 }
 
 /// Appends an OPT record holding `options` to `reply`, a header and question
@@ -707,17 +744,18 @@ fn length_of(length: usize) -> [u8; 2] {
 
 /// The reply that stands in for `answer` where the guest is to ask again over
 /// TCP, as where it is too long for the datagram it would go back in: `query`'s
-/// header and question, with `answer`'s flags and response code and the TC bit
-/// set, no records, and an OPT record of the nameserver's own where the query
-/// carries one.
+/// header and question, with the flags of a reply of the nameserver's own and
+/// the TC bit set, `answer`'s response code in the header's four bits, no
+/// records, and an OPT record of the nameserver's own where the query carries
+/// one.
 ///
 /// A resolver that receives it asks again over TCP (RFC 1035, section 4.2.1;
 /// RFC 7766). The question is the query's, which is what the guest's resolver
 /// matches its reply to.
 pub(super) fn truncated(query: &Query<'_>, answer: &[u8]) -> Vec<u8> {
     let mut reply = query.message[..query.question_end].to_vec();
-    reply[2] = answer[2] | QR | TC;
-    reply[3] = answer[3];
+    [reply[2], reply[3]] = own_flags(reply[2], answer[3]);
+    reply[2] |= TC;
     set_counts(&mut reply);
     if query.has_opt() {
         push_opt(&mut reply, &[]);
@@ -1811,11 +1849,13 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_reply_keeps_the_answers_flags_and_sets_tc() {
+    fn a_truncated_reply_carries_the_nameservers_flags_and_the_answers_code() {
         let message = query("example.com");
         let read = read_query(&message).unwrap();
         // An answer under the upstream's id: authoritative, recursion offered,
         // authenticated data, NXDOMAIN, one answer record's worth of bytes.
+        // The flags are the upstream's to state of its own answer, which the
+        // truncated reply is not.
         let mut answer = message.clone();
         answer[..2].copy_from_slice(&[0xab, 0xcd]);
         answer[2] = QR | 0x04 | RD;
@@ -1829,8 +1869,8 @@ mod tests {
             [0x12, 0x34],
             "the guest's id, not the upstream's"
         );
-        assert_eq!(reply[2], QR | 0x04 | TC | RD);
-        assert_eq!(reply[3], RA | 0x20 | 3);
+        assert_eq!(reply[2], QR | TC | RD);
+        assert_eq!(reply[3], RA | 3);
         assert_eq!(reply[4..HEADER], [0, 1, 0, 0, 0, 0, 0, 0]);
 
         // A query that carries an OPT record has one in every reply.
@@ -1842,6 +1882,58 @@ mod tests {
             reply[read.question_end..],
             [0, 0, 41, 0x02, 0x00, 0, 0, 0, 0, 0, 0]
         );
+    }
+
+    #[test]
+    fn an_answer_to_another_operation_is_no_answer() {
+        let asked = query("example.com");
+        let mut answer = answer_with(&asked, 0, &[a("example.com", [192, 0, 2, 1])]);
+        assert!(read_answer(&read_query(&asked).unwrap(), &answer).is_some());
+        // An inverse query's operation code, and a status request's.
+        for opcode in [1u8, 2] {
+            answer[2] = (answer[2] & !OPCODE) | (opcode << 3);
+            assert!(
+                read_answer(&read_query(&asked).unwrap(), &answer).is_none(),
+                "operation {opcode}"
+            );
+        }
+    }
+
+    /// `answer` with an authority record and then an OPT record whose TTL is
+    /// `ttl`, the response code's upper bits first.
+    fn with_answer_opt(mut answer: Vec<u8>, ttl: [u8; 4]) -> Vec<u8> {
+        answer[8..HEADER].copy_from_slice(&[0, 1, 0, 1]);
+        answer.extend_from_slice(&wire("example.com"));
+        answer.extend_from_slice(&[0, 2, 0, 1, 0, 0, 0, 60]);
+        let server = wire("ns.example.com");
+        answer.extend_from_slice(&u16::try_from(server.len()).unwrap().to_be_bytes());
+        answer.extend_from_slice(&server);
+        answer.extend_from_slice(&[0, 0, 41, 0x10, 0x00]);
+        answer.extend_from_slice(&ttl);
+        answer.extend_from_slice(&[0, 0]);
+        answer
+    }
+
+    #[test]
+    fn an_answer_stating_an_edns_error_gives_no_address() {
+        let asked = query("www.example.com");
+        let records = [
+            cname("www.example.com", "edge.cdn.example"),
+            a("edge.cdn.example", [198, 51, 100, 7]),
+        ];
+        let answer = answer_with(&asked, 0, &records);
+        // An OPT record with DNSSEC OK set and the response code's upper bits
+        // clear changes nothing.
+        let fine = with_answer_opt(answer.clone(), [0, 0, 0x80, 0]);
+        assert_eq!(addresses(&asked, &fine), ["198.51.100.7"]);
+        // BADVERS and BADCOOKIE, 16 and 23, whose lower four bits are the
+        // header's: 0 and 7.
+        for (upper, lower) in [(1, 0), (1, 7)] {
+            let mut failed = with_answer_opt(answer.clone(), [upper, 0, 0, 0]);
+            failed[3] = RA | lower;
+            assert!(addresses(&asked, &failed).is_empty(), "{upper}, {lower}");
+            assert_eq!(aliases(&asked, &failed), ["edge.cdn.example"]);
+        }
     }
 
     #[test]

@@ -2432,6 +2432,14 @@ consumer upgrading can skip it.
   every later answer behind it, so no question asked over UDP was answered
   again. The nameserver drops a datagram answer to an endpoint the stack cannot
   send to.
+- The network stack's nameserver answers SERVFAIL to an upstream response
+  whose operation code is not a standard query's, and pins no address from an
+  answer whose OPT record states an error in the response code's upper bits,
+  such as BADVERS or BADCOOKIE, beside the four the header holds. It took the
+  addresses of either for an answer's. The truncated reply that sends the
+  guest to TCP carries the flags of a reply of the nameserver's own and the
+  answer's response code, where it carried the upstream's flags, its
+  authoritative-answer and authenticated-data bits among them.
 
 ### Internal
 
