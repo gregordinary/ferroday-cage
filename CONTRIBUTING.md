@@ -282,6 +282,13 @@ clears. It holds the root filesystem fixture and every `scratch_dir` tree.
 together. Without it, the download caches sit in the system temporary
 directory. `ranged_scratch` uses the system temporary directory either way.
 
+A test binary run again under a `Restriction`, or as a sandbox's command, does
+not inherit the variable. Both build the command's environment from scratch. A
+probe there that uses the fixture cache is given it, as
+`.env(common::FIXTURE_DIR, common::cache_dir())`, so it finds the fixture its
+parent provisioned. Without it the probe provisions a second fixture under
+`target`. A CI cache that saves `target` keeps that one without its files.
+
 The library's `tests/common/mod.rs` and `fcage`'s `tests/fcage/common.rs` are
 mostly re-exports of `ferroday-cage-testkit`, a workspace member that is never
 published. It holds the root filesystem fixture, the scratch directories, and
@@ -970,6 +977,7 @@ report name a package and its version bare.
 | Make a scratch tree for a test that leaves nothing to accumulate | the testkit's `scratch::Scratch`, removed when it drops, or from a test suite `common::scratch_dir`, emptied when the next run reuses it, and `common::ranged_scratch` for a tree of subordinate-owned entries |
 | Parse an argument in an example | `examples/common` |
 | Build a fixture a test suite needs | the `ferroday-cage-testkit` crate |
+| Where is the fixture cache, and how does a test binary run again with an environment of its own find its parent's? | `ferroday_cage_testkit::scratch::cache_dir`, and `scratch::FIXTURE_DIR`, the variable that moves it, which a probe a `Restriction` or a sandbox starts is given, set to `cache_dir()` |
 | Hand a provisioner a transport standing in for a mirror, in a unit test | `provision::fetch::fixture`: `Canned`, `Uniform`, `Unreachable` |
 | Stand in for a caller's identity-map delegate in a test: resolve to the caller alone, to a given map or to the ranges asked for, or refuse; refuse to apply; record what was asked | `Scripted`, with `Asked`: `ferroday_cage_testkit::delegate` in an integration suite, `idmap::testing` in a unit test, both from `scripted_delegate!` |
 | Encode a POSIX access control list, set or read an extended attribute, or ask whether a filesystem holds one, in a test | `ferroday_cage_testkit::xattr` |

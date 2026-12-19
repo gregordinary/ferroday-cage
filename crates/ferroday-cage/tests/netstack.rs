@@ -125,6 +125,7 @@ fn attach_refuses_a_network_grant_the_kernel_cannot_enforce() {
             probe_attach_where_landlock_is_absent
         )))
         .env(NO_LANDLOCK_PROBE, "1")
+        .env(common::FIXTURE_DIR, common::cache_dir())
         .landlock_resolve_unix(false)
         .seccomp(SeccompPolicy::Rules(
             SeccompRules::denying([]).errno_for(landlock, enosys),
@@ -1664,6 +1665,7 @@ fn attach_refuses_rules_the_host_s_own_networks_cannot_be_read_for() {
             probe_attach_where_netlink_is_refused
         )))
         .env(NO_NETLINK_PROBE, "1")
+        .env(common::FIXTURE_DIR, common::cache_dir())
         .landlock_resolve_unix(false)
         .seccomp(SeccompPolicy::Rules(
             SeccompRules::denying([]).rule(libc::SYS_socket, [SeccompArg::eq_dword(0, netlink)]),

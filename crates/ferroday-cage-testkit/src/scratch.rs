@@ -20,13 +20,24 @@ use std::path::{Path, PathBuf};
 use ferroday_cage::IdentityMap;
 use ferroday_cage::provision::Remove;
 
-/// The fixture cache directory: `FERRODAY_CAGE_FIXTURE_DIR` when set, otherwise
-/// a directory inside `target` so `cargo clean` clears it.
+/// The environment variable that moves the fixture cache, and the download
+/// caches with it: [`cache_dir`] and [`download_cache`] read it.
+///
+/// A test binary run again under a `Restriction`, or as a sandbox's command,
+/// does not inherit it: both build the command's environment from scratch. A
+/// probe there that uses the fixture cache is given it, as
+/// `.env(FIXTURE_DIR, cache_dir())`, so it finds the cache its parent
+/// provisioned. Without it the probe's [`cache_dir`] falls back to `target`
+/// and provisions a second fixture there.
+pub const FIXTURE_DIR: &str = "FERRODAY_CAGE_FIXTURE_DIR";
+
+/// The fixture cache directory: [`FIXTURE_DIR`] when set, otherwise a
+/// directory inside `target` so `cargo clean` clears it.
 ///
 /// Shared by both crates' suites, so the pinned tarball is downloaded and
 /// extracted once for the whole workspace.
 pub fn cache_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("FERRODAY_CAGE_FIXTURE_DIR") {
+    if let Some(dir) = std::env::var_os(FIXTURE_DIR) {
         return PathBuf::from(dir);
     }
     // The fixture cache sits in the target directory, beside the profile
@@ -48,7 +59,7 @@ pub fn cache_dir() -> PathBuf {
 /// The download cache one network suite keeps across runs, named for the suite:
 /// `download_cache("gentoo")` is where `tests/gentoo.rs` keeps its stage3.
 ///
-/// `FERRODAY_CAGE_FIXTURE_DIR` when set, and otherwise the system temporary
+/// [`FIXTURE_DIR`] when set, and otherwise the system temporary
 /// directory rather than a place under `target`, which is the one thing it does
 /// differently from every other directory here. What these hold is up to half a
 /// gigabyte fetched from a live archive; a `cargo clean` that cost that much to
@@ -64,7 +75,7 @@ pub fn cache_dir() -> PathBuf {
 /// Where the directory cannot be created, or another user holds its name.
 pub fn download_cache(suite: &str) -> PathBuf {
     let name = format!("ferroday-cage-{suite}-cache");
-    let cache = match std::env::var_os("FERRODAY_CAGE_FIXTURE_DIR") {
+    let cache = match std::env::var_os(FIXTURE_DIR) {
         Some(dir) => {
             let dir = PathBuf::from(dir);
             std::fs::create_dir_all(&dir).expect("the fixture cache is creatable");
@@ -90,7 +101,7 @@ fn private_dir(path: &Path) {
     assert!(
         held.is_dir() && own,
         "{} is not a directory of the caller's own; remove it, or name another place with \
-         FERRODAY_CAGE_FIXTURE_DIR",
+         {FIXTURE_DIR}",
         path.display(),
     );
 }

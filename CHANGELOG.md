@@ -2660,6 +2660,12 @@ consumer upgrading can skip it.
   nameserver's upstream reads and writes, its reads of the tap and its accepts
   on a published port. The relays took an interrupted call for one that would
   block, and waited for the next poll to report the socket again.
+- The network stack's two tests that run their probe under a `Restriction`
+  pass it the fixture cache's location, which its environment, built from
+  scratch, lacked. The probe provisioned a second root filesystem fixture
+  under `target` and launched into that one, wherever
+  `FERRODAY_CAGE_FIXTURE_DIR` had moved the cache. The testkit names the
+  variable `scratch::FIXTURE_DIR`.
 
 ## [0.6.0] - 2026-11-13
 
