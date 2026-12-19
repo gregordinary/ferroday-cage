@@ -2416,6 +2416,14 @@ consumer upgrading can skip it.
   `BASELINE-CONTROL`, `ORDERPATCH`, `BIND`, `REBIND` and `UNBIND`. It refused
   each as a body under a method a server may answer without reading one, so a
   Subversion commit over plain HTTP was refused.
+- A TCP connection to the network stack's nameserver holds at most 512 KiB of
+  answers, those waiting for the guest to read them and those still arriving:
+  it reads a query only where the query's answer, at the longest a DNS message
+  can be, fits beside them. It stopped reading queries once 64 KiB of answers
+  waited, and the answers to the eight queries it then had in flight came on
+  top of those, so a guest that sent queries and read no answer held up to
+  576 KiB on one connection. The networking chapter's resource model gains the
+  nameserver.
 
 ### Internal
 

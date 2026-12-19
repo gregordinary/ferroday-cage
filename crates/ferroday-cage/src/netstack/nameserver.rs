@@ -30,12 +30,15 @@
 //!
 //! Everything is bounded: [`MAX_EXCHANGES`] queries in flight, each given up
 //! after [`EXCHANGE_DEADLINE`]; [`MAX_SESSIONS`] guest TCP connections, each
-//! closed after [`SESSION_IDLE`] without a query; and [`dns::MAX_QUERY`] bytes a
-//! query. A datagram past a bound, or given up, is dropped, as a lossy network
-//! would drop it, and the guest's resolver asks again. A query on a TCP
-//! connection is answered with SERVFAIL instead, since its resolver waits on the
-//! connection rather than asking again. A query the resolver refuses is answered
-//! with SERVFAIL too, so the guest learns of it at once.
+//! closed after [`SESSION_IDLE`] with no query and no answer moving, and each
+//! holding at most [`SESSION_HELD`] bytes of answers; and [`dns::MAX_QUERY`]
+//! bytes a query. A datagram past the queries in flight, or given up, is
+//! dropped, as a lossy network would drop it, and the guest's resolver asks
+//! again. A query on a TCP connection is answered with SERVFAIL instead, since
+//! its resolver waits on the connection rather than asking again. Over either
+//! transport, a query the resolver refuses, or one the stack cannot open a
+//! socket toward the resolver for, is answered with SERVFAIL, so the guest
+//! learns of it at once.
 //!
 //! The destination rules decide each question before it is relayed
 //! ([`Policy::decide_question`]). A name they refuse is answered NXDOMAIN, with
@@ -118,16 +121,22 @@ pub(super) const MAX_SESSIONS: usize = 16;
 /// connection.
 pub(super) const SESSION_IDLE: Duration = Duration::from_secs(30);
 
-/// The most queries one guest TCP connection has in flight at once. Past it,
-/// the connection's further queries wait in its receive buffer, and the guest's
+/// The most queries one guest TCP connection has in flight at once, which it
+/// has while none of its answers waits for the guest to read it. Past it, the
+/// connection's further queries wait in its receive buffer, and the guest's
 /// sends then wait on its window.
 const SESSION_IN_FLIGHT: usize = 8;
 
-/// The most answer bytes one guest TCP connection holds that its transmit
-/// buffer has no room for. Past it, the connection's queries are left unread
-/// until the guest reads, so a guest that sends and never reads holds a bounded
-/// amount.
-const SESSION_BACKLOG: usize = 64 * 1024;
+/// The longest answer a guest TCP connection is sent, with its length prefix.
+const FRAMED_ANSWER: usize = 2 + MAX_MESSAGE;
+
+/// The most answer bytes one guest TCP connection holds: those waiting for room
+/// in its transmit buffer, and the longest answer each of its queries in flight
+/// can bring. A query is read only where its own answer at the longest fits
+/// beside them ([`has_room_for_a_query`]), so a guest that sends and never reads
+/// holds this much at most, and one that reads keeps [`SESSION_IN_FLIGHT`]
+/// queries in flight.
+const SESSION_HELD: usize = SESSION_IN_FLIGHT * FRAMED_ANSWER;
 
 /// A guest TCP connection's receive buffer: one query of the longest the
 /// nameserver takes, with its length prefix.
@@ -680,8 +689,7 @@ impl Nameserver {
         let session = &mut self.sessions[index];
         if session.dead
             || session.closing
-            || in_flight >= SESSION_IN_FLIGHT
-            || session.backlog.len() >= SESSION_BACKLOG
+            || !has_room_for_a_query(session.backlog.len(), in_flight)
         {
             return None;
         }
@@ -960,6 +968,17 @@ impl Nameserver {
                 }
         });
     }
+}
+
+/// Whether a guest TCP connection holding `backlog` answer bytes, with
+/// `in_flight` queries upstream, has room for the answer to one more query.
+///
+/// Each query in flight is counted at the longest answer it can bring, so what
+/// the connection holds stays within [`SESSION_HELD`] whatever the answers turn
+/// out to be. Every query read is answered once, by the upstream or by the
+/// nameserver itself, and that answer takes the room its query was read into.
+fn has_room_for_a_query(backlog: usize, in_flight: usize) -> bool {
+    backlog + (in_flight + 1) * FRAMED_ANSWER <= SESSION_HELD
 }
 
 /// The length of the query that a guest TCP connection's receive buffer begins
@@ -1671,6 +1690,41 @@ mod tests {
             0,
             "the query is no longer in flight"
         );
+    }
+
+    #[test]
+    fn a_connection_that_never_reads_holds_no_more_than_its_bound() {
+        // Each query read waits for an answer of the longest kind, which then
+        // waits for a guest that never reads it. Whichever order the reads and
+        // answers come in, what the connection holds stays within its bound.
+        let holds = |backlog: usize, in_flight: usize| backlog + in_flight * FRAMED_ANSWER;
+        for answers_first in [false, true] {
+            let (mut backlog, mut in_flight, mut read) = (0, 0, 0);
+            loop {
+                if answers_first && in_flight > 0 {
+                    in_flight -= 1;
+                    backlog += FRAMED_ANSWER;
+                } else if has_room_for_a_query(backlog, in_flight) {
+                    in_flight += 1;
+                    read += 1;
+                } else if in_flight > 0 {
+                    in_flight -= 1;
+                    backlog += FRAMED_ANSWER;
+                } else {
+                    break;
+                }
+                assert!(holds(backlog, in_flight) <= SESSION_HELD);
+            }
+            assert_eq!(backlog, SESSION_HELD, "it fills to its bound and stops");
+            assert_eq!(read, SESSION_IN_FLIGHT);
+        }
+
+        // A guest that reads its answers keeps its queries in flight.
+        assert!(has_room_for_a_query(0, SESSION_IN_FLIGHT - 1));
+        assert!(!has_room_for_a_query(0, SESSION_IN_FLIGHT));
+        // An answer that waits takes its query's room, and short ones less.
+        assert!(!has_room_for_a_query(1, SESSION_IN_FLIGHT - 1));
+        assert!(has_room_for_a_query(512, SESSION_IN_FLIGHT - 2));
     }
 
     #[test]

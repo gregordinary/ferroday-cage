@@ -257,6 +257,12 @@ The buffers behind those flows bound what an attachment holds in memory:
   [their bound](#names), and more only where they are long. At worst, where a
   deny rule with ports matches the longest aliases each name can have, they take
   65 MiB.
+- A TCP connection to the [nameserver](#dns) holds at most 512 KiB of answers,
+  those waiting for the guest to read them and those still arriving. With 20 KiB
+  of buffers beside each, the nameserver's 16 connections hold 8.3 MiB. Answers
+  to datagrams wait in a queue of 64, one packet each at most: about 94 KB at
+  the default MTU, and 4 MiB at the largest. Each of the 64 queries in flight
+  holds about 8 KiB at most.
 
 Those caps are per attachment, not per process. The pump and every host socket
 run in the caller's own process. Several attachments in one process therefore
