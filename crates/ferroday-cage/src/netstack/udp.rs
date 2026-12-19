@@ -429,6 +429,15 @@ impl UdpTables {
                 if !plan.is_guest(guest.addr) {
                     continue;
                 }
+                // A datagram from port 0 can have no reply: the interface
+                // sends no datagram to port 0. The classifier withholds one,
+                // but a port socket another flow or the nameserver holds open
+                // takes it regardless, since a socket matches on its own port
+                // alone. A flow or a question opened for it would hold its
+                // replies with nowhere to go.
+                if guest.port == 0 {
+                    continue;
+                }
                 // The nameserver's address is on the guest's subnet, which
                 // `host_target` refuses, so a datagram to it opens no flow.
                 if plan.serves(destination) {

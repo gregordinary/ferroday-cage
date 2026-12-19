@@ -110,6 +110,57 @@ fn a_datagram_from_another_source_opens_no_flow_whatever_carries_it() {
     }
 }
 
+#[test]
+fn a_datagram_from_port_0_opens_no_flow_and_asks_no_question() {
+    // Nothing can answer a datagram from port 0, since the interface sends
+    // none there. The classifier withholds one, and a port socket the guest's
+    // own traffic holds open takes one regardless, as it would one behind a
+    // header the classifier did not read.
+    let (peer, port) = udp_peer();
+    let upstream = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a host socket binds");
+    let (tap, _guest) = tap_pair();
+    let (mut engine, _reports) = naming_engine(
+        tap,
+        mapping(port),
+        upstream.local_addr().expect("an address"),
+    );
+
+    // The guest's own datagram and question hold both ports' sockets open.
+    guest_sends(&mut engine, &datagram_from(GUEST_PORT, to(GATEWAY, port)));
+    let mut buffer = [0u8; 512];
+    recv_retrying(&peer, &mut buffer).expect("the guest's datagram arrives");
+    resolve(
+        &mut engine,
+        &upstream,
+        "example.com",
+        Ipv4Addr::new(198, 51, 100, 7),
+    );
+
+    for frame in [
+        datagram_from(0, to(GATEWAY, port)),
+        query_frame(0, &dns::query(0x0909, "example.org", 1)),
+    ] {
+        assert_eq!(classify(&frame), Sniff::Other, "classified from port 0");
+        deliver(&mut engine, &frame);
+    }
+    assert_eq!(engine.udp.flow_count(), 1, "a flow opened from port 0");
+    for (socket, what) in [(&peer, "a datagram"), (&upstream, "a question")] {
+        socket
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .expect("the timeout is settable");
+        match recv_retrying(socket, &mut buffer) {
+            Ok(_) => panic!("{what} from port 0 was carried to the host"),
+            Err(error) => assert!(
+                matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ),
+                "{error}",
+            ),
+        }
+    }
+}
+
 /// A neighbor solicitation from the guest for `target`, sent to its
 /// solicited-node group with the hop limit neighbor discovery requires.
 fn solicit(target: StdIpv6Addr) -> Vec<u8> {

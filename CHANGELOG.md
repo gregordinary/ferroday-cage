@@ -2424,6 +2424,14 @@ consumer upgrading can skip it.
   top of those, so a guest that sent queries and read no answer held up to
   576 KiB on one connection. The networking chapter's resource model gains the
   nameserver.
+- The network stack carries no UDP datagram from port 0, which nothing can
+  answer, since the stack sends no datagram to port 0. A datagram from port 0
+  to a port another flow held open opened a flow of its own, whose replies were
+  dropped. One to the nameserver was relayed, and its answer, which the stack
+  could not send, stayed at the head of the queue of datagram answers with
+  every later answer behind it, so no question asked over UDP was answered
+  again. The nameserver drops a datagram answer to an endpoint the stack cannot
+  send to.
 
 ### Internal
 

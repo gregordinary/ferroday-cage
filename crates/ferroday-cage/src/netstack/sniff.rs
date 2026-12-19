@@ -33,9 +33,10 @@
 //! reply, so nothing behind one reaches a socket or is answered, and such a
 //! packet classifies as [`Sniff::Other`]. So does a TCP segment of port 0 at
 //! either end, or a UDP datagram to port 0, which the interface discards
-//! without an answer, and an ICMP message in the other family's packet, ICMPv6
-//! in IPv4 or ICMP in IPv6, which it answers with an error rather than as
-//! itself. Checksums are not verified here; the interface remains the arbiter
+//! without an answer, a UDP datagram from port 0, which nothing could answer
+//! since the interface sends no datagram to port 0, and an ICMP message in the
+//! other family's packet, ICMPv6 in IPv4 or ICMP in IPv6, which it answers with
+//! an error rather than as itself. Checksums are not verified here; the interface remains the arbiter
 //! of validity, and a listener created for a segment the interface then
 //! discards ends at the poll that discarded it.
 
@@ -203,7 +204,7 @@ fn classify_transport(
             let Ok(datagram) = UdpPacket::new_checked(payload) else {
                 return Sniff::Other;
             };
-            if datagram.dst_port() == 0 {
+            if datagram.src_port() == 0 || datagram.dst_port() == 0 {
                 return Sniff::Other;
             }
             Sniff::Udp {

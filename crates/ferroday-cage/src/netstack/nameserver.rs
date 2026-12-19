@@ -849,7 +849,8 @@ impl Nameserver {
 
     /// Sends the datagram answers waiting in the outbox through the port
     /// socket the nameserver's queries arrived on, as far as its transmit ring
-    /// has room. Returns whether any went.
+    /// has room. Returns whether any left the outbox, sent, or dropped for an
+    /// endpoint no datagram can be sent to.
     pub(super) fn send_datagrams(&mut self, socket: &mut udp::Socket<'_>) -> bool {
         let mut progress = false;
         while socket.can_send() {
@@ -861,13 +862,19 @@ impl Nameserver {
                 local_address: Some(datagram.server.addr),
                 meta: Default::default(),
             };
-            if socket.send_slice(&datagram.message, meta).is_err() {
+            match socket.send_slice(&datagram.message, meta) {
+                Ok(()) => progress = true,
                 // The ring had a metadata slot but not the payload bytes. It
                 // drains on the next interface poll, so the answer waits.
-                self.outbox.push_front(datagram);
-                break;
+                Err(udp::SendError::BufferFull) => {
+                    self.outbox.push_front(datagram);
+                    break;
+                }
+                // An endpoint no datagram can be sent to never becomes one,
+                // and an answer kept for it would hold up every answer behind
+                // it.
+                Err(udp::SendError::Unaddressable) => progress = true,
             }
-            progress = true;
         }
         progress
     }
@@ -1725,6 +1732,31 @@ mod tests {
         // An answer that waits takes its query's room, and short ones less.
         assert!(!has_room_for_a_query(1, SESSION_IN_FLIGHT - 1));
         assert!(has_room_for_a_query(512, SESSION_IN_FLIGHT - 2));
+    }
+
+    #[test]
+    fn an_answer_no_datagram_can_carry_holds_up_none_behind_it() {
+        let mut socket = udp::Socket::new(
+            udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0; 4096]),
+            udp::PacketBuffer::new(vec![udp::PacketMetadata::EMPTY; 4], vec![0; 4096]),
+        );
+        socket.bind(PORT).expect("the port binds");
+        let mut nameserver = Nameserver::new("127.0.0.1:53".parse().unwrap(), 1500);
+        let answer = answer_to(&query_under(7), 0);
+        for port in [0, 40000] {
+            nameserver.outbox.push_back(Datagram {
+                guest: guest(port),
+                server: server(),
+                message: answer.clone(),
+            });
+        }
+        assert!(nameserver.send_datagrams(&mut socket));
+        assert!(!nameserver.has_datagrams(), "an answer still waits");
+        assert_eq!(
+            socket.send_queue(),
+            answer.len(),
+            "the answer behind it went, and it did not"
+        );
     }
 
     #[test]
