@@ -87,6 +87,20 @@ runs:
         tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/bin" cargo-fuzz
         echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
         echo "FUZZ_TARGET=$(rustc "+$NIGHTLY" -vV | sed -n 's/^host: //p')" >> "$GITHUB_ENV"
+    - name: Keep the test fixtures out of the cache
+      # The cache saves the target directory, where the suites keep their
+      # root filesystem fixture and scratch trees unless
+      # FERRODAY_CAGE_FIXTURE_DIR moves them. Its cleaning before a save
+      # deletes every regular file in a directory there that is not a build
+      # profile's, and keeps the directories and links. A later run restores
+      # the fixture without its files, takes the directory as provisioned,
+      # and every launch into it fails, `/bin/sh` a link to a file that is
+      # gone. The work directories overlayfs leaves in the scratch trees
+      # cannot be read, and fail the save outright. So the fixtures go to the
+      # runner's temporary directory, which no cache saves.
+      if: inputs.cache == 'true'
+      shell: bash
+      run: echo "FERRODAY_CAGE_FIXTURE_DIR=$RUNNER_TEMP/test-fixtures" >> "$GITHUB_ENV"
     - name: Cache the dependency build
       # Keyed on the lockfile and the job, so a job reuses only its own
       # feature selection's artifacts and a dependency change invalidates
