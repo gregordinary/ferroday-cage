@@ -670,6 +670,10 @@ fn answer_head(bytes: &[u8], switch: Switch) -> Option<AnswerHead> {
         framed &= framing.take(name, value).is_ok();
     }
     match (status, switch) {
+        // What follows the head is the tunnel's, or the new protocol's, whatever
+        // framing the head states: a client ignores the framing of a 2xx answer
+        // to CONNECT (RFC 9110, section 9.3.6), and a 101 answer switches at
+        // the empty line that ends it (section 15.2.2).
         (101, Switch::WebSocket) | (200..=299, Switch::Tunnel) => {
             Some(AnswerHead::Granted { length })
         }
