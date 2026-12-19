@@ -709,6 +709,13 @@ consumer upgrading can skip it.
   links it, `apparmor/template`, with the rules of `fcage`'s profile. The
   guide's chapter on that profile gains "A program that links the library",
   which gives the template and what such a program has to settle for itself.
+- `host::apparmor_unconfined_restriction` and `host::ptrace_scope` read
+  `kernel.apparmor_restrict_unprivileged_unconfined` and Yama's
+  `kernel.yama.ptrace_scope`, the two settings that keep a user's other
+  programs from reaching a profile that exempts a program from the restriction
+  of unprivileged user namespaces. Each returns a `host::SysctlReading`, which
+  tells a sysctl the kernel lacks from one this process may not read: some
+  kernels let only root read the first.
 - The guide gains a chapter, "Driving fcage from a program". It lists the
   event stream's kinds and their members, covers JSON profiles and listings,
   and sets out a session's socket, who can use it, its protocol, its errors

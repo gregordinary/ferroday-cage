@@ -115,6 +115,7 @@ const _: () = assert_send_sync::<ferroday_cage::host::RangeMapBlocker>();
 const _: () = assert_send_sync::<ferroday_cage::host::OverlayBlocker>();
 const _: () = assert_send_sync::<ferroday_cage::host::ProcfsBlocker>();
 const _: () = assert_send_sync::<ferroday_cage::host::Confinement>();
+const _: () = assert_send_sync::<ferroday_cage::host::SysctlReading>();
 
 // ---------------------------------------------------------------------------
 // Provisioning.

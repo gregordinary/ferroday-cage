@@ -9,7 +9,10 @@
 //! and, for the delegated tier, on the shadow suite's helpers.
 //! [`peer_in_own_user_namespace`] asks of the process at the other end of a
 //! unix socket whether it runs in the caller's own user namespace, which no
-//! sandbox's process does.
+//! sandbox's process does. [`apparmor_unconfined_restriction`] and
+//! [`ptrace_scope`] read two settings that decide whether a program's AppArmor
+//! exemption from the restriction of unprivileged user namespaces stays its
+//! own.
 
 use std::ffi::CString;
 use std::fmt;
@@ -107,7 +110,7 @@ pub fn userns_blocker() -> Option<UsernsBlocker> {
     // so a ceiling of one admits the sandbox's and refuses the nested one the
     // command enters. Reporting that here turns a launch-time `ENOSPC` into a
     // condition a caller can check for before it starts.
-    match sysctl_value("/proc/sys/user/max_user_namespaces") {
+    match sysctl("/proc/sys/user/max_user_namespaces").value() {
         Some(0) => return Some(UsernsBlocker::MaxUserNamespacesIsZero),
         Some(1) => return Some(UsernsBlocker::MaxUserNamespacesBelowNesting),
         _ => {}
@@ -136,7 +139,7 @@ pub(crate) fn userns_refusal() -> Option<UsernsBlocker> {
 /// Whether the `kernel.unprivileged_userns_clone` sysctl, where the kernel has
 /// it, refuses an unprivileged process a user namespace.
 fn userns_clone_disabled() -> bool {
-    sysctl_value("/proc/sys/kernel/unprivileged_userns_clone") == Some(0)
+    sysctl("/proc/sys/kernel/unprivileged_userns_clone").value() == Some(0)
 }
 
 /// Whether AppArmor's restriction of unprivileged user namespaces applies to
@@ -157,9 +160,67 @@ fn userns_clone_disabled() -> bool {
 /// not weighed for such a process, and nothing is forked. Nor is it where the
 /// sysctl is not `1`.
 pub(crate) fn apparmor_restricts_userns() -> bool {
-    sysctl_value("/proc/sys/kernel/apparmor_restrict_unprivileged_userns") == Some(1)
+    sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_userns").value() == Some(1)
         && confinement().is_none()
         && crate::mechanism::probe_userns() != crate::mechanism::UsernsProbe::Usable
+}
+
+/// What a sysctl reads as to this process.
+///
+/// A sysctl the running kernel lacks is no setting of the host's, while one
+/// the kernel refuses this process a read of is a setting this process cannot
+/// weigh: the kernel lets only root read some. A caller that weighs a setting
+/// says which of the two it met.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SysctlReading {
+    /// The sysctl's value.
+    Value(i64),
+    /// The running kernel has no such sysctl.
+    Absent,
+    /// The kernel has the sysctl and refuses this process a read of it, or
+    /// what the read returned was not an integer.
+    Unreadable,
+}
+
+impl SysctlReading {
+    /// The sysctl's value, where it was read.
+    pub fn value(self) -> Option<i64> {
+        match self {
+            SysctlReading::Value(value) => Some(value),
+            SysctlReading::Absent | SysctlReading::Unreadable => None,
+        }
+    }
+}
+
+/// What `kernel.apparmor_restrict_unprivileged_unconfined` reads as.
+///
+/// At `1`, a process no AppArmor profile confines that changes into a profile,
+/// as `aa-exec -p` does, is given the profile stacked on the unconfined label
+/// rather than the profile alone, and AppArmor's restriction of unprivileged
+/// user namespaces governs that stack as it governs the unconfined label. A
+/// profile that exempts a program from the restriction, as the one the
+/// crate's AppArmor template makes, is then reached by its path alone. Below
+/// `1`, any user's program enters such a profile by changing into it.
+///
+/// Ubuntu's kernels let any user read this sysctl. Others let only root, and
+/// an unprivileged caller there reads [`SysctlReading::Unreadable`].
+pub fn apparmor_unconfined_restriction() -> SysctlReading {
+    sysctl("/proc/sys/kernel/apparmor_restrict_unprivileged_unconfined")
+}
+
+/// What Yama's `kernel.yama.ptrace_scope` reads as.
+///
+/// At `0` and `1` a process may trace one of its own user's that asks to be
+/// traced, as `PTRACE_TRACEME` asks, and so may stop a program it starts at its
+/// first instruction and write code into it there. A program whose AppArmor
+/// profile exempts it from the restriction of unprivileged user namespaces is
+/// then a way for that code to reach the profile's grant. At `2` only a
+/// process holding `CAP_SYS_PTRACE` traces another, and at `3` none does.
+/// [`SysctlReading::Absent`] is a kernel without Yama, where tracing one's
+/// own processes is allowed as at `0`.
+pub fn ptrace_scope() -> SysctlReading {
+    sysctl("/proc/sys/kernel/yama/ptrace_scope")
 }
 
 /// The supported Landlock ABI version, or `None` when the running kernel
@@ -784,13 +845,23 @@ fn unescape_mount_path(bytes: &[u8]) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_vec(path)))
 }
 
-/// Reads a sysctl file and parses its leading integer value.
+/// Reads a sysctl's file under `/proc/sys`, for the leading integer it holds.
 ///
-/// Returns `None` when the file does not exist, cannot be read, or does not
-/// parse; an absent sysctl is simply not part of this host's configuration.
-fn sysctl_value(path: &str) -> Option<i64> {
-    let contents = std::fs::read_to_string(path).ok()?;
-    contents.split_whitespace().next()?.parse().ok()
+/// A file that does not exist is a sysctl the running kernel lacks. A read the
+/// kernel refuses, as it refuses an unprivileged process one of a sysctl only
+/// root may read, and contents that do not parse are
+/// [`SysctlReading::Unreadable`]. A caller asking only for a value takes
+/// [`SysctlReading::value`], for which both are a setting it cannot weigh.
+fn sysctl(path: &str) -> SysctlReading {
+    match std::fs::read_to_string(path) {
+        Ok(contents) => contents
+            .split_whitespace()
+            .next()
+            .and_then(|value| value.parse().ok())
+            .map_or(SysctlReading::Unreadable, SysctlReading::Value),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => SysctlReading::Absent,
+        Err(_) => SysctlReading::Unreadable,
+    }
 }
 
 /// The ids the kernel presents an owner or a group as to a user namespace whose
@@ -801,7 +872,8 @@ fn sysctl_value(path: &str) -> Option<i64> {
 #[cfg(feature = "tarball")]
 pub(crate) fn overflow_ids() -> (u32, u32) {
     let read = |path| {
-        sysctl_value(path)
+        sysctl(path)
+            .value()
             .and_then(|id| u32::try_from(id).ok())
             .unwrap_or(65534)
     };
@@ -2018,16 +2090,43 @@ mod tests {
     }
 
     #[test]
-    fn sysctl_value_parses_a_leading_integer() {
+    fn a_sysctl_reads_as_its_leading_integer() {
         // max_user_namespaces exists on any modern kernel and holds a
         // non-negative integer.
-        if let Some(value) = sysctl_value("/proc/sys/user/max_user_namespaces") {
+        if let Some(value) = sysctl("/proc/sys/user/max_user_namespaces").value() {
             assert!(value >= 0);
         }
     }
 
     #[test]
-    fn sysctl_value_is_none_for_missing_files() {
-        assert_eq!(sysctl_value("/proc/sys/ferroday/cage/does_not_exist"), None);
+    fn a_sysctl_the_kernel_lacks_is_absent() {
+        assert_eq!(
+            sysctl("/proc/sys/ferroday/cage/does_not_exist"),
+            SysctlReading::Absent
+        );
+    }
+
+    /// A file this process may not read is a setting it cannot weigh, not one
+    /// the kernel lacks, and so is one that holds no integer.
+    #[test]
+    fn a_sysctl_this_process_cannot_read_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = Scratch::new("sysctl");
+        let refused = dir.join("refused");
+        std::fs::write(&refused, "1\n").unwrap();
+        std::fs::set_permissions(&refused, PermissionsExt::from_mode(0o000)).unwrap();
+        // Root reads a file whatever its mode.
+        let expected = if rustix::process::geteuid().is_root() {
+            SysctlReading::Value(1)
+        } else {
+            SysctlReading::Unreadable
+        };
+        assert_eq!(sysctl(refused.to_str().unwrap()), expected);
+
+        let garbled = dir.join("garbled");
+        std::fs::write(&garbled, "one\n").unwrap();
+        assert_eq!(sysctl(garbled.to_str().unwrap()), SysctlReading::Unreadable);
+        assert_eq!(SysctlReading::Unreadable.value(), None);
     }
 }
