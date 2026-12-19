@@ -405,6 +405,55 @@ fn a_built_fcage_reports_the_profile_not_in_force() {
     );
 }
 
+/// An `fcage` that runs as a command of the installed one is under the child
+/// profile, which refuses it the user namespace its launch begins with, and
+/// it names that profile rather than leaving the refusal unattributed.
+#[test]
+fn a_nested_fcage_names_the_profile_that_refused_it() {
+    if !installed() {
+        return;
+    }
+    let (status, printed) = exit_of(
+        fcage_path(),
+        &[],
+        &format!("{} --empty-rootfs -- /bin/true", fcage_path()),
+    );
+    assert_eq!(status, 125, "{printed}");
+    assert!(
+        printed.contains(
+            "this fcage runs as a command of an installed fcage, and the AppArmor profile \
+             fcage//command refuses a command a user namespace of its own"
+        ),
+        "{printed}"
+    );
+}
+
+/// Where the restriction stops the `fcage` built with the suite, the failure
+/// names the installed one, which its profile exempts.
+#[test]
+fn the_built_fcage_names_the_installed_one_where_the_restriction_stops_it() {
+    if !installed() || !require::userns_restriction() {
+        return;
+    }
+    let output = common::run_bounded(
+        Command::new(common::BUILT)
+            .args(["--host-rootfs", "--", "/bin/true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+        PATIENCE,
+    );
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains(&format!(
+            "the fcage at {} is the one the profile attaches to: run that one",
+            fcage_path()
+        )),
+        "{stderr}"
+    );
+}
+
 /// Where AppArmor's restriction of unprivileged user namespaces stops the test
 /// binary, as it stops every program no profile exempts, the installed `fcage`
 /// launches: its profile is what exempts it.

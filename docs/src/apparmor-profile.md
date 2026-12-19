@@ -16,7 +16,9 @@ Under `kernel.apparmor_restrict_unprivileged_userns = 1`, a program no profile
 exempts still creates a user namespace, and holds no capability in it. A
 launch fails at its first step that uses one, with `Error::UsernsUnavailable`.
 [How a blocked host surfaces](host-requirements.md#how-a-blocked-host-surfaces)
-describes the report.
+describes the report. `fcage` adds what to do. Where an `fcage` is installed
+at a path the profile attaches to, it says to run that one. Where it is that
+one, it says to load the profile, and elsewhere to install it.
 
 There are three remedies, and each keeps less of the restriction than the one
 before it:
@@ -181,7 +183,9 @@ A command is held to `fcage//command` wherever the profile is installed,
 whatever else the host sets. It is confined from its exec, and every program
 it executes stays under both profiles. The profile gives it no rule to change
 profile by. It cannot trace `fcage`'s own processes, or read their memory
-through `/proc`, since they run in a user namespace above its own.
+through `/proc`, since they run in a user namespace above its own. An `fcage` run as a command fails
+to launch, refused a user namespace, and names `fcage//command` as what refused
+it.
 
 The condition is the launch's to keep. A command that reaches a service that
 starts programs on request can have one started outside the profile. The

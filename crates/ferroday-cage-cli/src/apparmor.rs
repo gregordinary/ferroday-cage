@@ -10,7 +10,8 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
-use ferroday_cage::host::{self, Confinement, SysctlReading};
+use ferroday_cage::Error;
+use ferroday_cage::host::{self, Confinement, SysctlReading, UsernsBlocker};
 
 /// The profile, as the repository holds it.
 ///
@@ -21,6 +22,9 @@ pub(crate) const PROFILE: &str = include_str!("../apparmor/fcage");
 /// The profile's name, which is the label `fcage` runs under where the
 /// profile attaches to it.
 const NAME: &str = "fcage";
+
+/// The child profile every command runs under, stacked on [`NAME`].
+const COMMAND: &str = "fcage//command";
 
 /// Where the guide's chapter on the profile installs it.
 const INSTALLED_FILE: &str = "/etc/apparmor.d/fcage";
@@ -337,6 +341,35 @@ fn loader_base(auxv: &[u8]) -> Option<usize> {
         }
     }
     None
+}
+
+/// What a failure of the library's adds where the profile is what decides it,
+/// for the message `fcage` gives: the installed `fcage`, or the profile, where
+/// AppArmor's restriction of unprivileged user namespaces stopped a launch,
+/// and the child profile where a command of an installed `fcage` is itself an
+/// `fcage` whose launch was refused a user namespace.
+pub(crate) fn advice(error: &Error) -> Option<String> {
+    match error {
+        Error::UsernsUnavailable {
+            blocker: Some(UsernsBlocker::ApparmorRestrictsUnprivilegedUserns),
+            ..
+        } => Some(Install::read().remedy()),
+        Error::UsernsUnavailable { blocker: None, .. } if under_command_profile() => Some(format!(
+            "this fcage runs as a command of an installed fcage, and the AppArmor profile \
+             {COMMAND} refuses a command a user namespace of its own"
+        )),
+        _ => None,
+    }
+}
+
+/// Whether this process runs under the child profile, on its own or in a
+/// stack, as a command of an installed `fcage` does.
+fn under_command_profile() -> bool {
+    matches!(
+        host::confinement(),
+        Some(Confinement::AppArmor { profile, .. })
+            if profile.split("//&").any(|member| member == COMMAND)
+    )
 }
 
 #[cfg(test)]

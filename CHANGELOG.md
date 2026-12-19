@@ -722,6 +722,11 @@ consumer upgrading can skip it.
   the profile's other paths, the two settings above, and a verdict on whether
   its commands are held and whether a user's other programs are kept off the
   profile, with the reasons where either does not hold (`ferroday-cage-cli`).
+- Where AppArmor's restriction of unprivileged user namespaces stops a launch,
+  `fcage` says to run the `fcage` installed at a path its profile attaches to,
+  to load the profile, or to install it. An `fcage` run as a command of an
+  installed one names the profile `fcage//command` as what refused its user
+  namespace (`ferroday-cage-cli`).
 - The guide gains a chapter, "Driving fcage from a program". It lists the
   event stream's kinds and their members, covers JSON profiles and listings,
   and sets out a session's socket, who can use it, its protocol, its errors

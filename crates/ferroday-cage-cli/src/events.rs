@@ -433,11 +433,19 @@ impl Fault {
     }
 
     /// A failure of the library's, by its variant, its step, and its errno.
+    ///
+    /// Where the AppArmor profile `fcage` ships decides the failure, the
+    /// message ends with what to do about it, which the library cannot know:
+    /// [`apparmor::advice`](crate::apparmor::advice).
     pub fn of_cage(error: &Error) -> Fault {
-        Fault {
+        let mut fault = Fault {
             step: step_of(error),
             ..Fault::of(error_kind(error), error)
+        };
+        if let Some(advice) = crate::apparmor::advice(error) {
+            fault.message = format!("{}; {advice}", fault.message);
         }
+        fault
     }
 }
 
