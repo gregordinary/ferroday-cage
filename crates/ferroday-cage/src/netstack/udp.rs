@@ -57,6 +57,7 @@ use super::pins::Pins;
 use super::plan::Plan;
 use super::policy::{Carried, Refused, Transport, host_target};
 use super::report::{FlowRefusal, NetStackReport, Reporter};
+use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::netns::socket_for;
 
 /// The most guest UDP flows tracked at once. A datagram that would open a
@@ -516,7 +517,11 @@ impl UdpTables {
                 // datagram — a legitimate keep-alive in several protocols —
                 // and, more to the point, keeps the replies queued behind it
                 // from waiting on an unrelated wakeup.
-                match rustix::net::recv(&flow.host, &mut scratch[..], RecvFlags::empty()) {
+                match retry_on_intr!(rustix::net::recv(
+                    &flow.host,
+                    &mut scratch[..],
+                    RecvFlags::empty()
+                )) {
                     Ok((len, _)) => {
                         progress = true;
                         flow.last_active = now;
@@ -546,7 +551,7 @@ impl UdpTables {
                         }
                     }
                     // Nothing more to read until a poll reports it.
-                    Err(Errno::AGAIN | Errno::INTR) => {
+                    Err(Errno::AGAIN) => {
                         flow.ready = false;
                         break;
                     }

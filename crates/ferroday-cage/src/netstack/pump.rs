@@ -73,6 +73,7 @@ use super::sniff::{self, Sniff};
 use super::tcp::{self, TcpFlow};
 use super::udp::UdpTables;
 use super::{Listener, PumpExit};
+use crate::mechanism::frame::retry_on_intr;
 use published::PublishedPorts;
 
 /// The most frames ingested from the tap per loop iteration, so servicing
@@ -298,6 +299,8 @@ impl Engine {
 
             match rustix::event::poll(&mut fds, timeout.as_ref()) {
                 Ok(_) => {}
+                // Not retried in place: the iteration starts again, and takes
+                // its timeout afresh from the deadlines.
                 Err(Errno::INTR) => continue,
                 Err(errno) => {
                     return PumpExit::Failed {
@@ -469,7 +472,7 @@ impl Engine {
     /// not affected.
     fn ingest_tap(&mut self) -> Result<(), PumpExit> {
         for _ in 0..READ_BATCH {
-            match self.device.read_frame(&mut self.read_buf) {
+            match retry_on_intr!(self.device.read_frame(&mut self.read_buf)) {
                 Ok(0) => {
                     return Err(PumpExit::Failed {
                         op: "reading the tap device",
@@ -493,7 +496,6 @@ impl Engine {
                     self.device.enqueue(frame);
                 }
                 Err(Errno::AGAIN) => break,
-                Err(Errno::INTR) => continue,
                 Err(errno) => {
                     return Err(PumpExit::Failed {
                         op: "reading the tap device",
@@ -655,13 +657,13 @@ impl Engine {
     /// connection the peer abandoned before it was accepted is passed over.
     fn accept(&mut self, index: usize) {
         for _ in 0..ACCEPT_BATCH {
-            let accepted = match rustix::net::accept_with(
+            let accepted = match retry_on_intr!(rustix::net::accept_with(
                 self.published.listener(index),
                 SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
-            ) {
+            )) {
                 Ok(accepted) => accepted,
                 Err(Errno::AGAIN) => return,
-                Err(Errno::INTR | Errno::CONNABORTED) => continue,
+                Err(Errno::CONNABORTED) => continue,
                 Err(_) => {
                     self.published.back_off(index);
                     return;

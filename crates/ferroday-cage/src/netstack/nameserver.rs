@@ -93,6 +93,7 @@ use super::pins::Pins;
 use super::policy::Policy;
 use super::report::{NetStackReport, Reporter};
 use super::udp::deliverable;
+use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::netns::socket_for;
 
 /// The port the nameserver answers on, and the one it asks its upstream on
@@ -1089,7 +1090,7 @@ fn open_stream(upstream: SocketAddr) -> Result<OwnedFd, Errno> {
 /// port-unreachable) or any other error fails the exchange.
 fn read_datagram(host: &OwnedFd, id: u16, scratch: &mut [u8]) -> Outcome {
     for _ in 0..ANSWER_BATCH {
-        match rustix::net::recv(host, &mut *scratch, RecvFlags::empty()) {
+        match retry_on_intr!(rustix::net::recv(host, &mut *scratch, RecvFlags::empty())) {
             Ok((len, _)) => {
                 let answer = &scratch[..len.min(scratch.len())];
                 if dns::answers(answer, id) {
@@ -1097,7 +1098,6 @@ fn read_datagram(host: &OwnedFd, id: u16, scratch: &mut [u8]) -> Outcome {
                 }
             }
             Err(Errno::AGAIN) => return Outcome::Waiting { moved: false },
-            Err(Errno::INTR) => {}
             Err(_) => return Outcome::Failed,
         }
     }
@@ -1113,13 +1113,16 @@ fn read_datagram(host: &OwnedFd, id: u16, scratch: &mut [u8]) -> Outcome {
 fn advance_stream(host: &OwnedFd, stream: &mut Stream, id: u16, scratch: &mut [u8]) -> Outcome {
     let mut moved = false;
     while stream.written < stream.out.len() {
-        match rustix::net::send(host, &stream.out[stream.written..], SendFlags::NOSIGNAL) {
+        match retry_on_intr!(rustix::net::send(
+            host,
+            &stream.out[stream.written..],
+            SendFlags::NOSIGNAL
+        )) {
             Ok(sent) => {
                 stream.written += sent;
                 moved = true;
             }
             Err(Errno::AGAIN) => return Outcome::Waiting { moved },
-            Err(Errno::INTR) => {}
             Err(_) => return Outcome::Failed,
         }
     }
@@ -1141,7 +1144,11 @@ fn advance_stream(host: &OwnedFd, stream: &mut Stream, id: u16, scratch: &mut [u
             };
         }
         let room = (wanted - stream.inbound.len()).min(scratch.len());
-        match rustix::net::recv(host, &mut scratch[..room], RecvFlags::empty()) {
+        match retry_on_intr!(rustix::net::recv(
+            host,
+            &mut scratch[..room],
+            RecvFlags::empty()
+        )) {
             // An end of stream before the answer is whole.
             Ok((0, _)) => return Outcome::Failed,
             Ok((len, _)) => {
@@ -1149,7 +1156,6 @@ fn advance_stream(host: &OwnedFd, stream: &mut Stream, id: u16, scratch: &mut [u
                 moved = true;
             }
             Err(Errno::AGAIN) => return Outcome::Waiting { moved },
-            Err(Errno::INTR) => {}
             Err(_) => return Outcome::Failed,
         }
     }

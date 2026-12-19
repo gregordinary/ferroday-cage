@@ -1108,9 +1108,9 @@ impl TcpFlow {
                 if buf.is_empty() {
                     return (0, Copy::Blocked);
                 }
-                match rustix::net::send(host, buf, SendFlags::NOSIGNAL) {
+                match retry_on_intr!(rustix::net::send(host, buf, SendFlags::NOSIGNAL)) {
                     Ok(sent) => (sent, Copy::Moved(sent)),
-                    Err(Errno::AGAIN | Errno::INTR) => (0, Copy::Blocked),
+                    Err(Errno::AGAIN) => (0, Copy::Blocked),
                     Err(errno) => (0, Copy::Failed(Failure::reported(errno))),
                 }
             });
@@ -1171,7 +1171,7 @@ impl TcpFlow {
                 }
             };
             let outcome = socket.send(|buf| {
-                match rustix::net::recv(host, &mut buf[..], RecvFlags::empty()) {
+                match retry_on_intr!(rustix::net::recv(host, &mut buf[..], RecvFlags::empty())) {
                     Ok((0, _)) => {
                         observe(&[]);
                         (0, Copy::Finished)
@@ -1180,7 +1180,7 @@ impl TcpFlow {
                         observe(&buf[..read]);
                         (read, Copy::Moved(read))
                     }
-                    Err(Errno::AGAIN | Errno::INTR) => (0, Copy::Blocked),
+                    Err(Errno::AGAIN) => (0, Copy::Blocked),
                     // The bytes queued ahead of an error are read before it.
                     Err(_) => (0, Copy::Failed(Failure::Taken)),
                 }

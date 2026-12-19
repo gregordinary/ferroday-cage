@@ -2637,6 +2637,11 @@ consumer upgrading can skip it.
 - The published library crate leaves out the integration tests, which cannot
   build from it: they use the workspace's test fixtures crate, which is never
   published. Its examples stay, and build from it.
+- The network stack retries a call a signal interrupted through
+  `mechanism::frame::retry_on_intr!` in its UDP and TCP relays, its
+  nameserver's upstream reads and writes, its reads of the tap and its accepts
+  on a published port. The relays took an interrupted call for one that would
+  block, and waited for the next poll to report the socket again.
 
 ## [0.6.0] - 2026-11-13
 
