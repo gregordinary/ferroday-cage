@@ -74,6 +74,20 @@ fn fixture<T, E: Error + 'static>(
                 ferroday_cage::ErrorChain::new(&err)
             );
         }
+        // Provisioning takes a directory already at the path as the root it
+        // published, whole. A tool that deletes the files beneath a directory
+        // and keeps its directories and links, as a build cache cleaning
+        // `target` does, leaves one that passes for it, and every launch into
+        // it fails to find its command. `/bin/sh` and the fixture's other tools
+        // are links to its one program, so its absence names the cause here.
+        let program = rootfs.join("bin/busybox");
+        assert!(
+            std::fs::symlink_metadata(&program).is_ok_and(|meta| meta.is_file()),
+            "the fixture rootfs at {} has lost its files, {} among them; remove the \
+             directory, and the next run provisions it again",
+            rootfs.display(),
+            program.display(),
+        );
         rootfs
     })
 }
