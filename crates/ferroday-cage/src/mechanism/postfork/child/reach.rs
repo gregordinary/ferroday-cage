@@ -14,6 +14,13 @@
 //! made read-only or mounted over through a link lands where the command finds
 //! it, and nowhere else. The build reads the profile the same way, over the
 //! trees it is made from, in `spec::landing`.
+//!
+//! One kind of link leads the two apart however it is followed: a procfs's
+//! `self`, and `thread-self`, `mounts` and `net`, which lead through it,
+//! resolve to the entry of the process that reads them. The setup runs in the
+//! sandbox's init, so a path through one leads it to the init's entry, where
+//! the command finds its own. [`Profile::reach`] refuses such a path rather
+//! than land a mount where the command does not look.
 
 use std::ffi::CStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -81,7 +88,9 @@ impl Profile<'_> {
     /// it: an absolute one from the sandbox's root, and a `..` past the mount's
     /// root into the directory the mount stands in.
     ///
-    /// A magic link is refused with `ELOOP`, as [`open_in_root`] refuses one.
+    /// A magic link is refused with `ELOOP`, as [`open_in_root`] refuses one,
+    /// and so is a path that a link leads into a procfs (see
+    /// [`led_into_procfs`]).
     pub(super) fn reach(
         &self,
         before: usize,
@@ -89,10 +98,14 @@ impl Profile<'_> {
         oflags: OFlags,
         own: Own,
     ) -> Result<Reached, Errno> {
-        match self.look(before, path, oflags, own)? {
-            Look::Reached(reached) => Ok(reached),
-            Look::Leaves { .. } => self.follow(before, path, oflags, own),
+        let reached = match self.look(before, path, oflags, own)? {
+            Look::Reached(reached) => reached,
+            Look::Leaves { .. } => self.follow(before, path, oflags, own)?,
+        };
+        if led_into_procfs(self.root, path, reached.fd.as_fd())? {
+            return Err(Errno::LOOP);
         }
+        Ok(reached)
     }
 
     /// Looks `path` up once, beneath the mount it lies in.
@@ -234,6 +247,45 @@ impl Profile<'_> {
             }
             Ok(Look::Leaves { .. }) | Err(_) => Ok(false),
         }
+    }
+}
+
+/// Whether `reached`, what the profile's `path` leads to, is an entry of a
+/// procfs that a symbolic link led to, rather than one `path` names by itself.
+///
+/// A procfs resolves `self`, and `thread-self`, `mounts` and `net`, which lead
+/// through it, to the entry of the process that reads them. The setup runs in
+/// the sandbox's init, so a path through one of them leads it to the init's
+/// own entry, and a mount there covers that entry and leaves the command's as
+/// it was: a hide of `/proc/self/mountinfo` would hide nothing of the
+/// command's. Every other link of a procfs is a magic link, which the walk
+/// refuses already. So `path` is looked up again from the root with no link
+/// followed at all, and only where that lands on `reached` is the entry one the
+/// command finds at `path` too. A link of a tree that names an entry of a procfs
+/// by its number is refused with the others, which is the price of telling them
+/// apart without walking the path a name at a time.
+///
+/// The question costs one `fstatfs` for a target outside every procfs.
+fn led_into_procfs(
+    root: BorrowedFd<'_>,
+    path: &CStr,
+    reached: BorrowedFd<'_>,
+) -> Result<bool, Errno> {
+    if fs::fstatfs(reached)?.f_type != fs::PROC_SUPER_MAGIC {
+        return Ok(false);
+    }
+    let named = resolve::openat2(
+        root,
+        path,
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::IN_ROOT | ResolveFlags::NO_SYMLINKS,
+    );
+    match named {
+        Ok(named) => Ok(!Identity::of(named.as_fd())?.is(Identity::of(reached)?)),
+        // Not there by its own name: a link was on the way. Any failure is
+        // read so, since `ENOENT` would let a hide hide nothing.
+        Err(_) => Ok(true),
     }
 }
 

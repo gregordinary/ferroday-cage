@@ -742,6 +742,53 @@ fn a_hide_inside_a_bind_that_finds_nothing_the_build_found_fails_the_launch() {
 }
 
 #[test]
+fn a_target_a_link_leads_into_a_procfs_fails_the_launch() {
+    // A procfs's `self` leads the sandbox's init, which lays the mounts out,
+    // to its own entry, and the command to another. A link the build reads is
+    // refused at build; one put in a bound tree since is the launch's to
+    // refuse, and the launch fails at the target rather than hide the init's
+    // entry and leave the command's in view.
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let tree = common::scratch_dir("hide-own-entry");
+    let cage = Cage::builder()
+        .rootfs(rootfs)
+        .bind(&tree, "/work")
+        .hide("/work/mounts")
+        .command("/bin/true")
+        .build()
+        .expect("a valid sandbox configuration");
+    std::os::unix::fs::symlink("/proc/self/mounts", tree.join("mounts")).unwrap();
+    match cage.run().unwrap_err() {
+        Error::Setup {
+            step,
+            source,
+            detail: Some(detail),
+            ..
+        } => {
+            assert_eq!(step, SetupStep::OpenMountTarget);
+            assert_eq!(source.raw_os_error(), Some(Errno::LOOP.raw_os_error()));
+            assert!(detail.contains("/work/mounts"), "{detail}");
+        }
+        other => panic!("expected a detailed Setup error, got {other:?}"),
+    }
+
+    // An entry named by its process id is the init's to both, and is hidden.
+    let output = Cage::builder()
+        .rootfs(rootfs)
+        .hide("/proc/1/cmdline")
+        .command("/bin/sh")
+        .args(["-c", "wc -c < /proc/1/cmdline"])
+        .build()
+        .expect("a valid sandbox configuration")
+        .output()
+        .expect("the sandbox launches");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "0");
+}
+
+#[test]
 fn a_raw_mount_reaches_the_kernel_verbatim() {
     let Some(rootfs) = common::scratch_rootfs("raw-mount-target") else {
         return;

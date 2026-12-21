@@ -201,6 +201,19 @@ Hiding the one hides the other, and making it read-only or mounting over it
 works alike. A target whose links lead to the root itself fails the launch at
 opening it.
 
+A procfs's `self` is the one link the two cannot follow alike. It leads to the
+entry of the process that reads it, as `thread-self`, `mounts` and `net` do
+through it, so the init would land a target there on its own entry while the
+command reads its own. A hide of `/proc/self/mountinfo` would hide nothing of
+the command's, and no mount can cover the command's entry, whose process id the
+setup does not know. A target that runs through one of them is refused: at
+build, with `ConfigError::MountTargetOwnProcess`, where the profile's path or a
+link the build can read says so, as the `/etc/mtab` many roots link to
+`../proc/mounts` does; and otherwise at launch, which fails at opening the
+target with `ELOOP` wherever a link leads a target into a procfs. An entry named
+by its process id, such as `/proc/1/cmdline`, is the same entry for both, and is
+taken.
+
 The build follows the same links, over the trees as they stand then, for what it
 decides from where a target leads: which mounts need [the mount
 filter](#the-mount-filter), what the host's own root must already hold, and which

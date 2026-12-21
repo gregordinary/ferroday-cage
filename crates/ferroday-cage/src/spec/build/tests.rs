@@ -892,7 +892,7 @@ fn a_hide_through_a_link_is_required_where_the_link_leads_to_an_entry() {
         ("/work/config/gone", "absolute-gone"),
         ("../beside/x", "climbing"),
         ("../beside/gone", "climbing-gone"),
-        ("/proc/self/environ", "unread"),
+        ("/proc/sys/kernel/hostname", "unread"),
     ] {
         std::os::unix::fs::symlink(target, bound.join(name)).unwrap();
     }
@@ -919,6 +919,69 @@ fn a_hide_through_a_link_is_required_where_the_link_leads_to_an_entry() {
             ],
         ),
         [true, false, true, false, false],
+    );
+}
+
+/// A procfs resolves `self`, and the links that lead through it, to the
+/// entry of the process that reads it, so a target through one would be the
+/// init's own entry and not the command's. The build refuses one wherever the
+/// profile's path says so, under a fresh procfs and a bound one alike, and
+/// wherever a link it reads leads there. An entry named by its process id, and
+/// a name that only starts like one of them, is taken.
+#[test]
+fn a_target_through_a_procfs_self_is_refused() {
+    let tree = Scratch::new("own-entry-links");
+    std::fs::write(tree.join("file"), b"").unwrap();
+    std::os::unix::fs::symlink("../proc/mounts", tree.join("mtab")).unwrap();
+    std::os::unix::fs::symlink("/proc/self/environ", tree.join("environ")).unwrap();
+    let refused = |builder: CageBuilder| match builder.build() {
+        Err(Error::Config(ConfigError::MountTargetOwnProcess { target })) => Some(target),
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => None,
+    };
+    let named = |target: &str| Some(PathBuf::from(target));
+    for pid_namespace in [true, false] {
+        let sh = || sh_in("/tmp").pid_namespace(pid_namespace);
+        for target in [
+            "/proc/self",
+            "/proc/self/mountinfo",
+            "/proc/thread-self/environ",
+            "/proc/mounts",
+            "/proc/net/dev",
+        ] {
+            assert_eq!(refused(sh().hide(target)), named(target), "{target}");
+            assert_eq!(refused(sh().read_only(target)), named(target), "{target}");
+        }
+        let file = tree.join("file");
+        let bound = sh().bind_ro(&file, "/proc/self/attr/x");
+        assert_eq!(refused(bound), named("/proc/self/attr/x"));
+        let linked = sh().symlink("/x", "/proc/self/x");
+        assert_eq!(refused(linked), named("/proc/self/x"));
+        for taken in [
+            "/proc/1/cmdline",
+            "/proc/sys/kernel",
+            "/proc/selfish",
+            "/proc/netx",
+        ] {
+            assert_eq!(refused(sh().hide(taken)), None, "{taken}");
+        }
+    }
+    // A tmpfs over the procfs's place holds no `self`, and a procfs elsewhere
+    // has one of its own.
+    let tmpfs = RawMount::new("/proc").source("tmpfs").fstype("tmpfs");
+    let procfs = RawMount::new("/proc2").source("proc").fstype("proc");
+    let covered = sh_in("/tmp").raw_mount(tmpfs).raw_mount(procfs);
+    assert_eq!(refused(covered.clone().hide("/proc/self/x")), None);
+    assert_eq!(
+        refused(covered.hide("/proc2/self/x")),
+        named("/proc2/self/x")
+    );
+    // A link the build reads in a tree it binds, to a fresh procfs.
+    let linked = || sh_in("/tmp").bind(&*tree, "/work");
+    assert_eq!(refused(linked().hide("/work/mtab")), named("/work/mtab"));
+    assert_eq!(
+        refused(linked().hide("/work/environ")),
+        named("/work/environ")
     );
 }
 

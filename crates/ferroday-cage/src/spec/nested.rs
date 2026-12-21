@@ -254,6 +254,13 @@ fn procfs_op_target(op: &MountOp, needs_fresh: bool, writable: Writable) -> Opti
     }
 }
 
+/// Whether `op` brings the root of a procfs into view, of any kind and
+/// read-only too: the procfs whose `self` a mount target beneath it would run
+/// through. See [`lowering::refuse_own_entry_targets`](super::lowering::refuse_own_entry_targets).
+pub(super) fn brings_procfs_root(op: &MountOp) -> bool {
+    procfs_op_target(op, false, Writable::Ignored).is_some()
+}
+
 /// The inode number of a procfs's root directory, `PROC_ROOT_INO`, which every
 /// procfs instance gives its root and nothing else in it.
 const PROC_ROOT_INO: u64 = 1;

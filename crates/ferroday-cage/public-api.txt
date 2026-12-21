@@ -2051,6 +2051,8 @@ pub ferroday_cage::ConfigError::MountTargetInvalid::path: std::path::PathBuf
 #[non_exhaustive] pub ferroday_cage::ConfigError::MountTargetMissing
 pub ferroday_cage::ConfigError::MountTargetMissing::source: core::io::error::Error
 pub ferroday_cage::ConfigError::MountTargetMissing::target: std::path::PathBuf
+#[non_exhaustive] pub ferroday_cage::ConfigError::MountTargetOwnProcess
+pub ferroday_cage::ConfigError::MountTargetOwnProcess::target: std::path::PathBuf
 #[non_exhaustive] pub ferroday_cage::ConfigError::NameserverInvalid
 pub ferroday_cage::ConfigError::NameserverInvalid::nameserver: core::net::ip_addr::IpAddr
 pub ferroday_cage::ConfigError::NameserverInvalid::reason: &'static str

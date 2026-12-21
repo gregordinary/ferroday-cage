@@ -12,7 +12,7 @@ use rustix::thread::UnshareFlags;
 
 use super::host_root::{HOST_ROOT_HIDDEN, HOST_ROOT_REPLACED, settle_host_root_targets};
 use super::landing::Landings;
-use super::lowering::{Lowering, require_found_hides, rests_on_a_name};
+use super::lowering::{Lowering, refuse_own_entry_targets, require_found_hides, rests_on_a_name};
 use super::mount::{Hide, Mount};
 use super::nested::build_nested_plan;
 use super::network::Network;
@@ -121,7 +121,8 @@ impl CageBuilder {
             self.create_overlays(canonical.as_deref(), &lowering.overlays)?;
         let root = self.plan_root(canonical.as_deref(), root_overlay)?;
         // Where each of the profile's paths leads, read once the whole profile
-        // is known and for everything that follows from it: a hide inside a
+        // is known and for everything that follows from it: a target that runs
+        // through a procfs's `self` is refused; a hide inside a
         // bound directory that leads to an entry now must find one at launch;
         // every mount target the launch has to create in a layer of the
         // caller's is taken away once the sandbox is gone, since a file the
@@ -129,6 +130,7 @@ impl CageBuilder {
         // mount that rests on a name the command can change keeps the command
         // in its mount namespace.
         let landings = Landings::read(&lowering.ops, &root);
+        refuse_own_entry_targets(&lowering.ops, &landings)?;
         require_found_hides(&mut lowering.ops, &landings);
         let managed_placeholders = created_file_targets(&lowering.ops, &landings);
         let mount_filter =

@@ -715,6 +715,17 @@ consumer upgrading can skip it.
   refused too. The top directory a build creates is given its mode through a
   descriptor that follows no link, where a link put at its name since its
   creation was followed.
+- **Breaking.** A mount target whose path runs through a procfs's `self`, or
+  through `thread-self`, `mounts` or `net`, which lead through it, is refused.
+  The sandbox's init lays the mounts out, and a procfs resolves `self` for the
+  process that reads it, so a hide of `/proc/self/mountinfo` hid the init's
+  entry and left the command's in view, and so did a hide of the `/etc/mtab`
+  many roots link to `../proc/mounts`. The build refuses one with the new
+  `ConfigError::MountTargetOwnProcess` where the profile's path or a link the
+  build reads leads there. A launch refuses one a link leads into a procfs
+  otherwise, failing at `SetupStep::OpenMountTarget` with `ELOOP`. An entry
+  named by its process id, such as `/proc/1/cmdline`, is the init's to both,
+  and is taken as before.
 
 ### Added
 

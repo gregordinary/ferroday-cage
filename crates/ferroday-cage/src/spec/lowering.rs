@@ -12,8 +12,11 @@ use rustix::mount::{MountAttrFlags, MountFlags};
 
 use super::landing::Landings;
 use super::mount::{Bind, Hide, Mount, OverlayMount, RawMount, ReadOnly, Symlink};
+use super::nested::brings_procfs_root;
 use super::overlay::{Place, ResolvedOverlay, resolve_overlay};
-use super::target::{covers, rel_cstring, sandbox_path_components, sandbox_target};
+use super::target::{
+    covers, join_target, rel_cstring, sandbox_path, sandbox_path_components, sandbox_target,
+};
 use crate::command::{cstring, embedded_nul};
 use crate::error::{ConfigError, Error};
 use crate::mechanism::{
@@ -603,6 +606,58 @@ impl Lowering {
         );
         Ok(())
     }
+}
+
+/// The names at a procfs's root that lead to the entry of the process reading
+/// them: `self`, and the links that lead through it. The kernel has made the
+/// last two links to `self/mounts` and `self/net` since before any kernel the
+/// crate runs on.
+const OWN_ENTRY_NAMES: [&[u8]; 4] = [b"self", b"thread-self", b"mounts", b"net"];
+
+/// Refuses an op whose target, or the directory a link is made in, lies in a
+/// procfs through one of [`OWN_ENTRY_NAMES`], with
+/// [`ConfigError::MountTargetOwnProcess`].
+///
+/// The path is judged as the profile names it, and as [`Landings`] places it,
+/// past the links the trees hold at the build: the root's `/etc/mtab` is a
+/// link to `../proc/mounts` in many. Each is judged against the mount it lies
+/// in by name once the ops before it are in place, looked through a path made
+/// read-only, which shows the tree it found. A link the build cannot see, in a
+/// tree changed since or a procfs of the host's bound in, is the launch's to
+/// refuse; see `Profile::reach`.
+pub(super) fn refuse_own_entry_targets(
+    ops: &[MountOp],
+    landings: &Landings,
+) -> Result<(), ConfigError> {
+    let through_own_entry = |rest: &CStr| {
+        let names = path::tree_components(rest.to_bytes(), path::LeadingSlash::Refused);
+        let first = names.ok().and_then(|names| names.first().copied());
+        first.is_some_and(|name| OWN_ENTRY_NAMES.contains(&name))
+    };
+    for (at, op) in ops.iter().enumerate() {
+        let path = op.action.anchored_path();
+        let named = latest_cover(&ops[..at], path, |cover| {
+            !matches!(cover.op.action, MountAction::ReadOnly { .. })
+        })
+        .is_some_and(|cover| brings_procfs_root(cover.op) && through_own_entry(cover.rest));
+        let placed = landings.found(at).is_some_and(|found| {
+            found
+                .within()
+                .and_then(|within| ops.get(within))
+                .is_some_and(brings_procfs_root)
+                && through_own_entry(found.rest())
+        });
+        if named || placed {
+            let target = match &op.action {
+                MountAction::Symlink { parent, leaf, .. } => join_target(parent, leaf),
+                _ => path.to_owned(),
+            };
+            return Err(ConfigError::MountTargetOwnProcess {
+                target: sandbox_path(&target),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Marks each hide the launch must find something at: one whose path lies

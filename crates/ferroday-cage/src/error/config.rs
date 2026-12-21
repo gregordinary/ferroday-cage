@@ -858,6 +858,22 @@ rendered as text.
         /// The least soft limit the launch builds with.
         needed: u64,
     },
+    /// A mount target's path runs through a procfs's `self`, or through
+    /// `thread-self`, `mounts` or `net`, which lead through it.
+    ///
+    /// A procfs resolves each of them to the entry of the process that reads
+    /// it. The sandbox's init lays the mounts out, so the target would be the
+    /// init's own entry, and the command, which reads its own, would find it
+    /// as it was: a hide of `/proc/self/mountinfo` would hide nothing of the
+    /// command's. No mount covers an entry of the command's own, whose process
+    /// id the setup does not know. A target a symbolic link of a tree leads
+    /// into a procfs is refused at launch instead, with `ELOOP` at
+    /// [`SetupStep::OpenMountTarget`](crate::SetupStep::OpenMountTarget).
+    #[non_exhaustive]
+    MountTargetOwnProcess {
+        /// The target, as an absolute path inside the sandbox.
+        target: PathBuf,
+    },
 }
 
 /// Names the overlay mounted at `target` in the sandbox, or an overlay root.
@@ -1263,6 +1279,12 @@ impl fmt::Display for ConfigError {
                 "the open-files soft limit {limit} leaves no room for the listener a seccomp \
                  policy's reports arrive on, which the launch opens under it; raise it to \
                  {needed} or more, or leave the reports off",
+            ),
+            ConfigError::MountTargetOwnProcess { target } => write!(
+                f,
+                "the mount target {target:?} runs through a procfs's self, which leads the \
+                 sandbox's init to its own entry and the command to another; no mount covers \
+                 the command's own entry",
             ),
             ConfigError::CgroupHierarchyInView { view, mount } => {
                 f.write_str("the sandbox's command could leave its cgroup: ")?;

@@ -269,7 +269,10 @@ impl Symlink {
 /// symbolic link at the path, or in a directory above it, is followed as the
 /// command follows it, out of the directory bound into the sandbox that holds it
 /// where it leads out, and what the command finds there is hidden. An `.env`
-/// that is a link to `/work/config/env` hides that file.
+/// that is a link to `/work/config/env` hides that file. A path through a
+/// procfs's `self`, which leads the sandbox's init and the command to different
+/// entries, is refused (see
+/// [`ConfigError::MountTargetOwnProcess`](crate::ConfigError::MountTargetOwnProcess)).
 ///
 /// A path inside a directory bound into the sandbox is the exception. Where
 /// the path leads to an entry when the sandbox is built, a
@@ -346,9 +349,12 @@ impl Hide {
 /// [`SetupStep::OpenMountTarget`](crate::SetupStep::OpenMountTarget): a path
 /// left writable because it was missing is one the command could create. A
 /// symbolic link at the path, or in a directory above it, is followed as the
-/// command follows it, as every mount target's is. What is held is where the
-/// link leads: the link itself is an entry the command can replace, so a name
-/// reached through one holds only as long as the link does.
+/// command follows it, as every mount target's is, and a path through a
+/// procfs's `self` is refused (see
+/// [`ConfigError::MountTargetOwnProcess`](crate::ConfigError::MountTargetOwnProcess)).
+/// What is held is where the link leads: the link itself is an entry the
+/// command can replace, so a name reached through one holds only as long as the
+/// link does.
 ///
 /// [`CageBuilder::bind_ro`]: crate::spec::CageBuilder::bind_ro
 /// [`CageBuilder::mount_filter`]: crate::spec::CageBuilder::mount_filter
