@@ -1558,6 +1558,12 @@ consumer upgrading can skip it.
   was refused. A primary key self-signed over SHA-1 before then already
   signed, and GnuPG accepts both. A binding or counter-signature made over
   SHA-1 since that date is refused, as before.
+- **Breaking.** A sandbox takes at most 4,096 of the caller's mounts, hides,
+  paths made read-only and links, and the build refuses more with the new
+  `ConfigError::TooManyMounts`. The build and the launch place each against
+  those before it, so their cost grew with the square of the count, and a
+  profile nothing vouches for, such as a `RestrictedProfile` of 16 MiB through
+  `fcage`, could make either take hours.
 
 ### Fixed
 

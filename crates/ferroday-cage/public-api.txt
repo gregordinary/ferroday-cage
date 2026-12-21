@@ -2149,6 +2149,9 @@ pub ferroday_cage::ConfigError::SymlinkInHostRoot::target: std::path::PathBuf
 #[non_exhaustive] pub ferroday_cage::ConfigError::SymlinkTargetInvalid
 pub ferroday_cage::ConfigError::SymlinkTargetInvalid::path: std::path::PathBuf
 pub ferroday_cage::ConfigError::SymlinkTargetInvalid::target: std::path::PathBuf
+#[non_exhaustive] pub ferroday_cage::ConfigError::TooManyMounts
+pub ferroday_cage::ConfigError::TooManyMounts::count: usize
+pub ferroday_cage::ConfigError::TooManyMounts::max: usize
 #[non_exhaustive] pub ferroday_cage::ConfigError::TooManyNameservers
 pub ferroday_cage::ConfigError::TooManyNameservers::count: usize
 pub ferroday_cage::ConfigError::TooManyNameservers::max: usize

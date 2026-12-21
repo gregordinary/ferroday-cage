@@ -13,7 +13,7 @@ use crate::idmap::testing::Scripted;
 use crate::limits::{Limit, Resource};
 use crate::mechanism::{self, Arrival, ManagedTarget, MountAction, NestedMap};
 use crate::spec::fixture::{allocation, open_null, placed_file, sh_in};
-use crate::spec::mount::{Overlay, RawMount};
+use crate::spec::mount::{Hide, Mount, Overlay, RawMount};
 use crate::spec::overlay::fixture::overlap_scratch;
 use crate::spec::stdio::Stdio;
 
@@ -4083,4 +4083,25 @@ fn a_sandbox_s_views_of_the_host_are_its_root_and_what_it_binds() {
     // An empty root shows nothing of the host but what is bound into it.
     let empty = views(Cage::builder().empty_rootfs().command("/bin/sh"));
     assert!(devices(&empty), "{empty:?}");
+}
+
+/// A sandbox takes as many mounts, hides, paths made read-only and links of
+/// its caller's as the bound, and refuses one more: the build and the launch
+/// place each against those before it.
+#[test]
+fn a_sandbox_takes_at_most_the_bound_of_mounts() {
+    let hides = |count: usize| {
+        let named = (0..count).map(|at| Mount::Hide(Hide::new(format!("/nowhere/{at}"))));
+        sh_in("/tmp").mounts(named)
+    };
+    hides(MAX_MOUNTS).build().expect("the bound itself builds");
+    let err = hides(MAX_MOUNTS + 1).build().unwrap_err();
+    assert!(
+        matches!(
+            err,
+            Error::Config(ConfigError::TooManyMounts { count, max })
+                if count == MAX_MOUNTS + 1 && max == MAX_MOUNTS
+        ),
+        "{err:?}"
+    );
 }

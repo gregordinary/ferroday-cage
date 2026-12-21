@@ -874,6 +874,19 @@ rendered as text.
         /// The target, as an absolute path inside the sandbox.
         target: PathBuf,
     },
+    /// The sandbox names more mounts, hides, paths made read-only and links
+    /// than it takes.
+    ///
+    /// The build and the launch place each against those before it, so their
+    /// cost grows with the square of the count, and a profile nothing vouches
+    /// for chooses it. The bound is far above what a sandbox needs.
+    #[non_exhaustive]
+    TooManyMounts {
+        /// How many the sandbox names.
+        count: usize,
+        /// The most it takes.
+        max: usize,
+    },
 }
 
 /// Names the overlay mounted at `target` in the sandbox, or an overlay root.
@@ -1279,6 +1292,11 @@ impl fmt::Display for ConfigError {
                 "the open-files soft limit {limit} leaves no room for the listener a seccomp \
                  policy's reports arrive on, which the launch opens under it; raise it to \
                  {needed} or more, or leave the reports off",
+            ),
+            ConfigError::TooManyMounts { count, max } => write!(
+                f,
+                "{count} mounts, hides, read-only paths and links are named, and a sandbox \
+                 takes {max} at most",
             ),
             ConfigError::MountTargetOwnProcess { target } => write!(
                 f,

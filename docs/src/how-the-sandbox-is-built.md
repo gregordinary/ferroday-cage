@@ -608,7 +608,10 @@ The caller's own mounts apply after the managed profile, in configuration
 order, with one exception: the managed `resolv.conf` comes after them, ahead
 only of a path the caller makes read-only at it or above it, which takes the
 file in.
-Binds, raw mounts (see [Profiles](profiles.md) for the escape hatch), and
+A sandbox takes at most 4,096 of the caller's mounts, hides, paths made
+read-only and links, and the build refuses more with
+`ConfigError::TooManyMounts`: the build and the launch place each against those
+before it, so their cost grows with the square of the count. Binds, raw mounts (see [Profiles](profiles.md) for the escape hatch), and
 symbolic links share one sequence rather than being applied kind by kind. A
 mount that covers a path an earlier one established can then be ordered
 deliberately. A raw tmpfs followed by the binds that populate it yields a

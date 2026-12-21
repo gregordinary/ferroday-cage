@@ -38,6 +38,17 @@ use crate::placeholder::created_file_targets;
 /// and musl both stop at three (`MAXNS`).
 const MAX_NAMESERVERS: usize = 3;
 
+/// The most mounts, hides, paths made read-only and links a sandbox takes of
+/// its caller.
+///
+/// The build places each against those before it, where they come to rest and
+/// what each path leads to, and so does the launch, which can allocate nothing
+/// to index them by. Both grow with the square of the count, and a profile
+/// nothing vouches for chooses the count: in a debug build four thousand hides
+/// took about a second to build and as long again to launch, and twice as many
+/// took four times as long. A sandbox needs a few dozen.
+pub(crate) const MAX_MOUNTS: usize = 4096;
+
 /// The build: the configuration checked and frozen into a [`Cage`].
 impl CageBuilder {
     /// Validates the configuration and freezes it into a [`Cage`].
@@ -191,7 +202,7 @@ impl CageBuilder {
     /// Refuses a configuration that contradicts itself, reading nothing from
     /// the host: a managed mount asked for with the profile declined, and
     /// nameservers with no `resolv.conf` to go in, more of them than are read,
-    /// or one that names no server.
+    /// or one that names no server, and more mounts than a sandbox takes.
     fn check_contradictions(&self) -> Result<(), ConfigError> {
         // Opting out of the managed mounts while explicitly asking for one of
         // them is a contradiction. Refuse it rather than let either side win
@@ -218,6 +229,12 @@ impl CageBuilder {
         // declined, and the servers for it named.
         if self.resolv_conf == Some(false) && !self.nameservers.is_empty() {
             return Err(ConfigError::ResolvConfContradiction);
+        }
+        if self.mounts.len() > MAX_MOUNTS {
+            return Err(ConfigError::TooManyMounts {
+                count: self.mounts.len(),
+                max: MAX_MOUNTS,
+            });
         }
         if self.nameservers.len() > MAX_NAMESERVERS {
             return Err(ConfigError::TooManyNameservers {
