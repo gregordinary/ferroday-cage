@@ -694,6 +694,35 @@ impl Rooted {
         }
     }
 
+    /// Removes the directory `relative` and the files it holds, where there is
+    /// one at the name: the shape a package database entry has, which a merge
+    /// that stopped part way can leave beside where the entry belongs.
+    ///
+    /// Nothing is followed: the directory is opened `O_NOFOLLOW` from its
+    /// parent, and each name in it is unlinked through that descriptor. A
+    /// directory inside it is refused, `EISDIR`, rather than walked, since no
+    /// entry holds one; and so is anything at `relative` that is not a
+    /// directory, `ENOTDIR`. An absent name, or an absent parent, is nothing to
+    /// remove.
+    #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
+    pub(crate) fn remove_dir_of_files(&self, relative: impl AsRef<Path>) -> io::Result<()> {
+        let (parent, leaf) = match self.parent_of(relative.as_ref(), Parents::Require) {
+            Ok(found) => found,
+            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
+            Err(errno) => return Err(errno.into()),
+        };
+        let dir = match containment::open_child_dir(&parent, &leaf, OFlags::RDONLY) {
+            Ok(dir) => dir,
+            Err(Errno::NOENT) => return Ok(()),
+            Err(errno) => return Err(errno.into()),
+        };
+        for entry in containment::dir_entries(dir.as_fd())? {
+            rustix::fs::unlinkat(&dir, entry?.file_name(), AtFlags::empty())?;
+        }
+        rustix::fs::unlinkat(&parent, &leaf, AtFlags::REMOVEDIR)?;
+        Ok(())
+    }
+
     /// Whether `stat` describes an empty regular file — the shape a launch's
     /// mount-point placeholder has, and keeps, for its whole life.
     pub(crate) fn is_empty_file(stat: &Stat) -> bool {

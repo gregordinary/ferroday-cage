@@ -84,14 +84,15 @@ const CHOST_FILE: &str = "CHOST";
 /// grammar.
 const RUNTIME_DEPENDENCY_FILES: [&str; 2] = ["RDEPEND", "PDEPEND"];
 
-/// The prefix portage gives an entry it is part way through merging.
+/// The prefix portage gives an entry it is part way through merging, and this
+/// layer's merge does too ([`vdb::merge`](super::vdb::merge)).
 ///
 /// An interrupted merge leaves one behind, and it describes a package that is
 /// not installed. It is skipped rather than read or refused, and is not
 /// counted among the entries [`Installed::skipped`] counts: the marker is
 /// portage's own and says exactly what the directory is, and a root that has
 /// one is a root a merge was interrupted in rather than a malformed one.
-const MERGING_PREFIX: &str = "-MERGING-";
+pub(super) const MERGING_PREFIX: &str = "-MERGING-";
 
 /// The most reading one root's package database may cost, in bytes.
 ///

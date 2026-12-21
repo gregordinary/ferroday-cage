@@ -2717,6 +2717,13 @@ consumer upgrading can skip it.
   carries, its slot, flags, dependencies or path, is left out as the index is
   read, as one folded over several lines is. It was resolved to, and the plan
   recording the resolution was then refused.
+- A Gentoo merge writes a package's database entry under portage's
+  `-MERGING-` name and renames it into place once whole, removing one an
+  earlier merge stopped part way through, as portage does. It wrote the entry
+  in place, file by file, so a merge stopped part way into a layered build's
+  kept upper left an entry without its `SLOT`, which failed every later read of
+  the root, or without its `CONTENTS`, which the next resolution took for an
+  installed package.
 
 ### Internal
 

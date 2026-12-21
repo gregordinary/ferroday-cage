@@ -77,6 +77,7 @@ use std::path::Path;
 
 use super::error::GentooError;
 use super::gpkg::{IMAGE_DIR, Package};
+use super::installed::MERGING_PREFIX;
 use super::plan::PlannedPackage;
 use crate::path;
 use crate::provision::extract::{Cancelled, Extraction, Placement};
@@ -204,7 +205,8 @@ pub(super) fn merge(
     counter: u64,
     cancelled: &mut Cancelled<'_>,
 ) -> Result<Vec<String>, ProvisionError> {
-    let entry = entry_dir(planned);
+    let entry = entry_dir(planned, "");
+    let merging = entry_dir(planned, MERGING_PREFIX);
     let lower = over
         .map(|over| Rooted::open(over).map_err(GentooError::at("opening", over)))
         .transpose()?;
@@ -216,6 +218,19 @@ pub(super) fn merge(
     // the image rather than before: an entry that named files the root does not
     // have would be worse than no entry, and a failure part way through an
     // extraction leaves the staging tree that `provision::ensure` removes.
+    //
+    // The entry is written under portage's `-MERGING-` name and renamed into
+    // place whole, as portage writes one, so a merge that stops part way into a
+    // tree that is kept, a layered build's upper, leaves a directory every
+    // reader passes over rather than an entry missing its `SLOT`, which fails
+    // every later read of the root, or its `CONTENTS`, which reads as installed.
+    // One such a stopped merge left is removed first, as portage removes it.
+    rooted
+        .remove_dir_of_files(&merging)
+        .map_err(GentooError::at(
+            "removing an interrupted merge's entry",
+            root,
+        ))?;
     for (name, bytes) in package.metadata_files() {
         // A metadata file is a name from inside a verified container, and it
         // becomes a leaf of a path. The container's reader has already held it
@@ -229,16 +244,16 @@ pub(super) fn merge(
             .into());
         }
         rooted
-            .write(format!("{entry}/{name}"), bytes)
+            .write(format!("{merging}/{name}"), bytes)
             .map_err(GentooError::at("writing a package database entry", root))?;
     }
     rooted
-        .write(format!("{entry}/{CONTENTS_FILE}"), contents.as_bytes())
+        .write(format!("{merging}/{CONTENTS_FILE}"), contents.as_bytes())
         .map_err(GentooError::at("writing a package database entry", root))?;
     // Newline-terminated, as portage writes it, where COUNTER is not.
     rooted
         .write(
-            format!("{entry}/{BINPKGMD5_FILE}"),
+            format!("{merging}/{BINPKGMD5_FILE}"),
             format!("{}\n", package.md5()).as_bytes(),
         )
         .map_err(GentooError::at("writing a package database entry", root))?;
@@ -246,10 +261,14 @@ pub(super) fn merge(
     // one-line file it writes carries one.
     rooted
         .write(
-            format!("{entry}/{COUNTER_FILE}"),
+            format!("{merging}/{COUNTER_FILE}"),
             counter.to_string().as_bytes(),
         )
         .map_err(GentooError::at("writing a package database entry", root))?;
+    rooted.rename(&merging, &entry).map_err(GentooError::at(
+        "registering a package database entry",
+        root,
+    ))?;
     // And the root's own counter advances with it, so the next merge -- this
     // layer's or portage's own, inside the finished sandbox -- takes the next
     // ordinal rather than reissuing this one.
@@ -272,7 +291,11 @@ pub(super) fn merge(
 /// `PF` is the package's name and version with no category and no build id,
 /// which is exactly what portage names an entry directory. The plan holds the
 /// two halves separately, so the entry directory is the pair rejoined.
-fn entry_dir(planned: &PlannedPackage) -> String {
+///
+/// `prefix` goes before `PF`: none for the entry, and portage's
+/// [`MERGING_PREFIX`] for the name the entry is written under before it is
+/// renamed into place, in the same category.
+fn entry_dir(planned: &PlannedPackage, prefix: &str) -> String {
     // Both halves passed `PlannedPackage::unusable` on the way in: the name is a
     // package the atom grammar admits, so it is one category and one name with
     // neither able to be `.`, `..`, or carry a separator, and the version parses
@@ -281,7 +304,7 @@ fn entry_dir(planned: &PlannedPackage) -> String {
         .name
         .split_once('/')
         .expect("a planned package names a category and a name");
-    format!("{DB_DIR}/{category}/{name}-{}", planned.version)
+    format!("{DB_DIR}/{category}/{prefix}{name}-{}", planned.version)
 }
 
 /// Extracts the container's image into the root, recording what it laid down
@@ -654,6 +677,41 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(dir.join("root").join(ROOT_COUNTER)).expect("the counter"),
             "42",
+        );
+    }
+
+    #[test]
+    fn the_entry_is_written_apart_and_renamed_into_place() {
+        // A merge that stopped part way left an entry under portage's
+        // `-MERGING-` name, holding a file this build does not ship. It is
+        // removed before the entry is written there, and the entry is renamed
+        // into place whole, so nothing of the stopped merge reaches it.
+        let stale = "root/var/db/pkg/sys-libs/-MERGING-zlib-1.3.2";
+        let (dir, merged) = merging_into("merging", 1, Built::ordinary(), |root| {
+            let stale = root.join("var/db/pkg/sys-libs/-MERGING-zlib-1.3.2");
+            std::fs::create_dir_all(&stale).unwrap();
+            std::fs::write(stale.join("PDEPEND"), b"dev-libs/stale\n").unwrap();
+        });
+        merged.expect("the package merges");
+        assert!(
+            !dir.join(stale).exists(),
+            "the stopped merge's entry is gone"
+        );
+        assert!(entry(&dir).join("SLOT").is_file());
+        assert!(!entry(&dir).join("PDEPEND").exists());
+
+        // One holding a directory is no entry a merge left, and is refused
+        // rather than walked.
+        let (_dir, merged) = merging_into("merging-nested", 1, Built::ordinary(), |root| {
+            let stale = root.join("var/db/pkg/sys-libs/-MERGING-zlib-1.3.2");
+            std::fs::create_dir_all(stale.join("nested")).unwrap();
+        });
+        let err = merged.expect_err("a directory in the stopped merge's entry");
+        assert!(
+            crate::ErrorChain::new(&err)
+                .to_string()
+                .contains("interrupted merge"),
+            "{err:?}"
         );
     }
 
