@@ -101,6 +101,10 @@ pub(in crate::mechanism) fn removal_child(
 /// one inside the tree is unlinked like any other entry. An entry that is
 /// already gone — `leaf` itself, or a name another process removed while a
 /// pass was reading its directory — is the outcome asked for, not a failure.
+/// So is the start itself gone: a writer that moves everything out of it and
+/// removes it, which it can only do once it is empty, has removed the tree the
+/// walk was removing, and nothing can be made in a removed directory, so the
+/// walk ends there. What the writer moved out is no longer the tree's.
 pub(crate) fn delete_tree(parent: BorrowedFd<'_>, leaf: &CStr) -> Result<(), Errno> {
     // A plain entry (file or symlink) needs no walk at all. Linux reports the
     // attempt to unlink a directory as EISDIR; POSIX permits EPERM, so accept
@@ -148,8 +152,10 @@ pub(crate) fn delete_tree(parent: BorrowedFd<'_>, leaf: &CStr) -> Result<(), Err
                         Err(Errno::NOENT) => continue,
                         Err(errno) => return Err(errno),
                     };
-                    empty_into(child.as_fd(), start.as_fd(), &mut hoisted)?;
-                    changed = true;
+                    match empty_into(child.as_fd(), start.as_fd(), &mut hoisted)? {
+                        Emptied::Empty => changed = true,
+                        Emptied::StartGone => return Ok(()),
+                    }
                 }
             }
         }
@@ -163,10 +169,25 @@ pub(crate) fn delete_tree(parent: BorrowedFd<'_>, leaf: &CStr) -> Result<(), Err
     }
 }
 
+/// What [`empty_into`] found once it stopped.
+#[derive(Debug, PartialEq, Eq)]
+enum Emptied {
+    /// A pass over the directory found nothing left in it.
+    Empty,
+    /// The start is gone, so nothing more can be renamed up into it, and the
+    /// walk is over; see [`delete_tree`].
+    StartGone,
+}
+
 /// Empties `dir`, a directory in `start`: unlinks every entry it can, and
 /// renames each non-empty directory in it up into `start`, for the walk to
-/// empty from there. Returns once a pass over `dir` finds nothing left.
-fn empty_into(dir: BorrowedFd<'_>, start: BorrowedFd<'_>, hoisted: &mut u32) -> Result<(), Errno> {
+/// empty from there. Returns once a pass over `dir` finds nothing left, or
+/// once `start` is found gone.
+fn empty_into(
+    dir: BorrowedFd<'_>,
+    start: BorrowedFd<'_>,
+    hoisted: &mut u32,
+) -> Result<Emptied, Errno> {
     loop {
         fs::seek(dir, SeekFrom::Start(0))?;
         let mut changed = false;
@@ -181,14 +202,14 @@ fn empty_into(dir: BorrowedFd<'_>, start: BorrowedFd<'_>, hoisted: &mut u32) -> 
             match remove_entry(dir, name)? {
                 Removal::Removed => changed = true,
                 Removal::Gone => {}
-                Removal::NotEmpty => {
-                    hoist(dir, name, start, hoisted)?;
-                    changed = true;
-                }
+                Removal::NotEmpty => match hoist(dir, name, start, hoisted)? {
+                    Hoisted::Moved | Hoisted::Gone => changed = true,
+                    Hoisted::StartGone => return Ok(Emptied::StartGone),
+                },
             }
         }
         if !changed {
-            return Ok(());
+            return Ok(Emptied::Empty);
         }
     }
 }
@@ -225,18 +246,35 @@ fn remove_entry(dir: BorrowedFd<'_>, name: &CStr) -> Result<Removal, Errno> {
     }
 }
 
+/// What [`hoist`] did with a directory.
+#[derive(Debug, PartialEq, Eq)]
+enum Hoisted {
+    /// It is in the start now, under a name of the walk's own.
+    Moved,
+    /// Something else removed it first; nothing is owed here.
+    Gone,
+    /// The start is gone, and nothing can be renamed into it.
+    StartGone,
+}
+
 /// Renames the directory `name` in `dir` up into `start`, under the first name
 /// of the walk's own that `start` does not hold.
 ///
 /// The names count up from `hoisted`, which keeps the count across the walk. A
 /// name already taken, by an entry of the tree or by a concurrent writer, is
 /// passed over: [`containment::rename_noreplace`] refuses it.
+///
+/// `ENOENT` names either end of the rename: the directory removed meanwhile,
+/// or the start, which the kernel answers the same for, since nothing can be
+/// made in a directory that has been removed. Asking after the directory tells
+/// the two apart, and a walk that took the second for the first would try the
+/// same rename for ever.
 fn hoist(
     dir: BorrowedFd<'_>,
     name: &CStr,
     start: BorrowedFd<'_>,
     hoisted: &mut u32,
-) -> Result<(), Errno> {
+) -> Result<Hoisted, Errno> {
     loop {
         *hoisted = hoisted.wrapping_add(1);
         let mut new = StackBuf::<HOIST_NAME_LEN>::new();
@@ -244,9 +282,14 @@ fn hoist(
         new.push_decimal(*hoisted);
         let new = new.as_cstr();
         match containment::rename_noreplace(dir, name, start, new) {
-            Ok(()) => return Ok(()),
-            // Removed meanwhile: nothing left to hoist.
-            Err(Errno::NOENT) => return Ok(()),
+            Ok(()) => return Ok(Hoisted::Moved),
+            Err(Errno::NOENT) => {
+                return match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
+                    Err(Errno::NOENT) => Ok(Hoisted::Gone),
+                    Ok(_) => Ok(Hoisted::StartGone),
+                    Err(errno) => Err(errno),
+                };
+            }
             Err(Errno::EXIST | Errno::NOTEMPTY | Errno::NOTDIR | Errno::ISDIR) => continue,
             Err(errno) => return Err(errno),
         }
@@ -362,6 +405,44 @@ mod tests {
                 "round {round}: the walk reached beside the tree ({removed:?})",
             );
         }
+    }
+
+    /// A writer that moves a directory of the tree out and then removes the
+    /// start, which it can once the start is empty, leaves the walk a directory
+    /// to empty and no start to rename its own directories up into. The walk
+    /// ends there: the start is gone, the outcome asked for, and what the
+    /// writer moved out is no longer the tree's.
+    #[test]
+    fn a_start_removed_under_the_walk_ends_it() {
+        let dir = Scratch::new("remove-start-gone");
+        let (tree, outside) = (dir.join("tree"), dir.join("outside"));
+        std::fs::create_dir_all(tree.join("moved/inner/deeper")).unwrap();
+        std::fs::write(tree.join("moved/inner/deeper/file"), b"").unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let open = |path: &std::path::Path| {
+            rustix::fs::open(
+                path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .unwrap()
+        };
+        // The walk holds the start, and a directory it opened from it on
+        // finding that directory not empty.
+        let (start, moved) = (open(&tree), open(&tree.join("moved")));
+        std::fs::rename(tree.join("moved"), outside.join("moved")).unwrap();
+        std::fs::remove_dir(&tree).unwrap();
+
+        let (sender, received) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut hoisted = 0;
+            let _ = sender.send(empty_into(moved.as_fd(), start.as_fd(), &mut hoisted));
+        });
+        let emptied = received
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the walk renamed into the removed start without end");
+        assert_eq!(emptied, Ok(Emptied::StartGone));
+        assert!(outside.join("moved/inner/deeper/file").exists());
     }
 
     /// What a mount shows is not the tree's: a removal given a mount point, or

@@ -2622,6 +2622,12 @@ consumer upgrading can skip it.
   network stack's TCP egress, and that the stack's destination rules bound its
   UDP. It said the rule bounded egress, while Landlock's network rights cover
   TCP alone and the stack carries UDP to every port its rules admit.
+- A removal of a tree, `provision::remove_tree` and `Remove` among them, ends
+  where a writer moves the tree's directories out of it and removes its top. It
+  took the top's removal for a directory removed meanwhile, and renamed into
+  the removed top again for as long as the writer left a directory it had not
+  emptied, so the removal, and a change set's apply or fork over it, never
+  returned.
 
 ### Internal
 
