@@ -759,9 +759,9 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "file-acl"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c6321c3a1166288a4e0d5205f84f2059dd302b8e944c90e4eaf58936e5e0ab43"
+checksum = "05611d5d0e41b152dbd460fb7b90db09e0e994ee4a2e7f92504a277f3db22e33"
 
 [[package]]
 name = "flate2"
