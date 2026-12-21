@@ -448,8 +448,11 @@ pub(super) fn dir_entries(
 /// `security.apparmor`. The integrity subsystem records a measurement or a
 /// signature as `security.ima` and `security.evm`. Overlayfs keeps its own
 /// bookkeeping on an upper's files as `user.overlay.*` and `trusted.overlay.*`.
-/// None of it is the tree's. It describes the host the tree sat on and that
-/// host's policy, and it differs between two hosts holding the same tree.
+/// Btrfs lists a property of how it stores a file, such as
+/// `btrfs.compression`, among its attributes, and gives a new file the one its
+/// directory holds. None of it is the tree's. It describes the host the tree
+/// sat on and that host's policy, and it differs between two hosts holding the
+/// same tree.
 ///
 /// The one answer to the question. An export leaves these out of the archive,
 /// so one tree's archive is the same from any host; a copy into a root leaves
@@ -470,6 +473,7 @@ pub(super) fn host_assigned_xattr(name: &[u8]) -> bool {
     ) || name.starts_with(b"security.SMACK64")
         || name.starts_with(b"user.overlay.")
         || name.starts_with(b"trusted.overlay.")
+        || name.starts_with(b"btrfs.")
 }
 
 /// The path that names the entry `held` is a descriptor of: its `proc` entry,
@@ -775,5 +779,39 @@ mod tests {
         )
         .unwrap();
         assert_eq!(real_path(fd.as_fd(), &[b"l"]), Ok(vec![b"d".to_vec()]));
+    }
+
+    #[test]
+    fn the_attributes_the_host_assigns_are_told_from_the_trees() {
+        for host in [
+            &b"security.selinux"[..],
+            b"security.SMACK64EXEC",
+            b"security.apparmor",
+            b"security.ima",
+            b"security.evm",
+            b"user.overlay.opaque",
+            b"trusted.overlay.origin",
+            b"btrfs.compression",
+        ] {
+            assert!(
+                host_assigned_xattr(host),
+                "{}",
+                String::from_utf8_lossy(host)
+            );
+        }
+        for tree in [
+            &b"user.comment"[..],
+            b"user.pax.flags",
+            b"security.capability",
+            b"system.posix_acl_access",
+            b"system.posix_acl_default",
+            b"trusted.md5",
+        ] {
+            assert!(
+                !host_assigned_xattr(tree),
+                "{}",
+                String::from_utf8_lossy(tree)
+            );
+        }
     }
 }

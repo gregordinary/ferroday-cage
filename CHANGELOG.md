@@ -2516,6 +2516,12 @@ consumer upgrading can skip it.
   the host lacks as the cause.
 - Extraction gives an entry the fraction of a second a pax `mtime` record
   states, as GNU `tar` keeps it. It cut every time to the second.
+- An export, a copy into a root, a layered build's carry of a base's
+  directory and a change set leave out the properties Btrfs stores a file by,
+  such as `btrfs.compression`, as attributes the host assigns. Btrfs lists
+  them among a file's extended attributes and gives a new file the one its
+  directory holds, so an export of one tree from a Btrfs host carried them and
+  differed from the same tree's from another host.
 
 ### Internal
 

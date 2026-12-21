@@ -457,9 +457,11 @@ missing.
 
 The attributes the host assigns rather than the tree carries are left out.
 Those are a security module's labels, such as `security.selinux`, the integrity
-subsystem's `security.ima` and `security.evm`, and overlayfs's own `overlay.*`
-bookkeeping. They describe the host the tree sat on, and they differ between two
-hosts holding the same tree.
+subsystem's `security.ima` and `security.evm`, overlayfs's own `overlay.*`
+bookkeeping, and the properties Btrfs stores a file by, such as
+`btrfs.compression`, which a new file takes from its directory. They describe
+the host the tree sat on, and they differ between two hosts holding the same
+tree.
 
 Each attribute is a `SCHILY.xattr.` pax record, its name written as its bytes.
 An attribute no record writes so that every tar reader reads it back alike
