@@ -11,8 +11,6 @@
 //! it with the filter and without, so a route the host's kernel closes is told
 //! apart from one the filter does.
 
-#![allow(unsafe_code)]
-
 mod common;
 
 use std::collections::BTreeMap;
@@ -172,6 +170,7 @@ const NEW_USER_AND_MOUNT: libc::c_long = NEW_USER | NEW_MOUNT;
 
 /// Makes the syscall `number` with `args`, zeroes after them, and returns what
 /// it returned or the errno it failed with.
+#[expect(unsafe_code)]
 fn call(number: libc::c_long, args: &[libc::c_long]) -> Result<libc::c_long, i32> {
     let mut all = [0; 6];
     all[..args.len()].copy_from_slice(args);
@@ -224,6 +223,7 @@ fn child_of_clone3(flags: u64) -> Result<(), i32> {
 }
 
 /// Returns in the child, and in the parent waits for it and ends as it did.
+#[expect(unsafe_code)]
 fn in_child(child: libc::c_long) -> Result<(), i32> {
     if child == 0 {
         return Ok(());
@@ -275,6 +275,7 @@ fn detach(target: &CStr) -> Result<(), i32> {
 
 /// Takes `route` in a process of its own, and then replaces `entry` of the tree
 /// from a descriptor opened before it, reporting the errno that stopped either.
+#[expect(unsafe_code)]
 fn attempt(entry: &str, route: Route) -> Outcome {
     let gone = CString::new(format!("{entry}.gone")).expect("no NUL");
     let entry = CString::new(entry).expect("no NUL");

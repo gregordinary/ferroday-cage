@@ -523,10 +523,10 @@ therefore replaces the crate page with that line's metadata.
   open the descriptor those signals arrive on, and a provisioning run's
   `Interrupt` blocks `SIGINT` there the same way. `fcage` has none. The only other
   `unsafe` is in test code that drives the kernel directly: `tests/keyring.rs`,
-  `tests/relay.rs`, `tests/network_filter.rs`, `tests/process.rs`,
-  `tests/cgroup.rs`, the two tests in `tests/hardening.rs` that run under a
-  seccomp filter of their own, and the testkit's pseudoterminal harness and its
-  closing of a probe's standard descriptors.
+  `tests/relay.rs`, `tests/network_filter.rs`, `tests/mount_filter.rs`,
+  `tests/process.rs`, `tests/cgroup.rs`, the two tests in `tests/hardening.rs`
+  that run under a seccomp filter of their own, and the testkit's
+  pseudoterminal harness and its closing of a probe's standard descriptors.
 - **Every `unsafe` block states its invariant.** Every crate in the workspace
   denies `unsafe` by default. Each block that needs it carries a `SAFETY:`
   comment stating the invariant it relies on, which
