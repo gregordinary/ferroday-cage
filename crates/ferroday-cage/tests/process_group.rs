@@ -27,7 +27,10 @@ use rustix::process::{Pid, WaitOptions};
 const ROLE: &str = "FERRODAY_CAGE_TEST_GROUP_ROLE";
 
 /// What the caller launches and how it stands: `interrupt`, `suspend`,
-/// `suspend-subreaper`, `inner-job`, `pipeline`, `pipe`, `exec`, where the
+/// `suspend-subreaper`, `inner-job`, `inner-job-dropped`, where the caller
+/// drops the handle while the job runs, `inner-pipeline-dropped`, where the
+/// job is a pipeline whose first command has ended, `pipeline`, `pipe`,
+/// `exec`, where the
 /// command is a further command run in a sandbox the caller started off the
 /// terminal, or `start`, where it is a further command run in a sandbox
 /// started with no command of its own.
@@ -52,9 +55,15 @@ fn script(scenario: &str) -> &'static str {
         "pipeline" => {
             "trap '' USR1 TERM; kill -USR1 0; kill -TERM 0; echo signalled >&2; exec sleep 30"
         }
-        "inner-job" => {
+        "inner-job" | "inner-job-dropped" => {
             "trap '' USR1 TERM; kill -USR1 0; kill -TERM 0; set -m; \
              sh -c 'echo ready; exec sleep 30'; exit 0"
+        }
+        // The pipeline's first command leads its group, says it is ready, and
+        // ends, while the group lives on in the second.
+        "inner-pipeline-dropped" => {
+            "trap '' USR1 TERM; kill -USR1 0; kill -TERM 0; set -m; \
+             sh -c 'echo ready >&2' | sleep 30; exit 0"
         }
         _ => "trap '' USR1 TERM; kill -USR1 0; kill -TERM 0; echo ready; exec sleep 30",
     }
@@ -177,7 +186,11 @@ fn helper_caller() {
     // Tied to the caller, so a run that fails and ends the caller does not
     // leave the sandbox behind. In `exec` the sandbox's own command keeps it
     // running off the terminal, and the scenario's command is a further one,
-    // on the caller's standard streams.
+    // on the caller's standard streams. Where the caller drops its handle, the
+    // tie, which a drop severs, would end the sandbox as the handle goes, so
+    // the caller kills it itself.
+    let dropped = scenario.ends_with("-dropped");
+    let tied = !dropped;
     let sandbox = match scenario.as_str() {
         "exec" => Some(
             Cage::builder()
@@ -218,7 +231,7 @@ fn helper_caller() {
             .rootfs(rootfs)
             .command("/bin/sh")
             .args(["-c", script(&scenario)])
-            .stop_with_caller(true)
+            .stop_with_caller(tied)
             .build()
             .expect("a valid sandbox configuration")
             .spawn()
@@ -234,6 +247,40 @@ fn helper_caller() {
     std::io::Write::write_all(&mut std::io::stderr(), launched.as_bytes())
         .expect("the line is written");
     println!("launched");
+    if dropped {
+        // The handle goes while the job a shell inside the sandbox runs holds
+        // the terminal, a live group of the sandbox's other than its own.
+        let init = Pid::from_raw(i32::try_from(running.pid()).expect("a pid fits"))
+            .expect("the init's pid is positive");
+        common::wait::until(
+            Duration::from_secs(10),
+            "the job inside the sandbox never took the terminal",
+            || {
+                rustix::termios::tcgetpgrp(rustix::stdio::stdin())
+                    .is_ok_and(|holder| holder != rustix::process::getpgrp() && holder != init)
+            },
+        );
+        if scenario == "inner-pipeline-dropped" {
+            // The group's leader, the pipeline's first command, is gone and
+            // reaped, so the group is the sandbox's by the member left alone.
+            let holder = rustix::termios::tcgetpgrp(rustix::stdio::stdin())
+                .expect("the terminal names its foreground group");
+            let leader = format!("/proc/{}", holder.as_raw_nonzero());
+            common::wait::until(
+                Duration::from_secs(10),
+                "the pipeline's first command was never reaped",
+                || !std::path::Path::new(&leader).exists(),
+            );
+        }
+        let kill = running.kill_handle().expect("a kill handle is made");
+        drop(running);
+        let foreground = in_foreground();
+        kill.kill().expect("the sandbox is killed");
+        let _ = sibling.kill();
+        let _ = sibling.wait();
+        println!("caller-dropped foreground={foreground}");
+        return;
+    }
     let status = running.wait().expect("the outcome is collected");
     let sibling_alive = sibling
         .try_wait()
@@ -453,6 +500,44 @@ fn the_terminal_comes_back_from_a_job_a_shell_inside_ran() {
         seen.contains("caller-report code=None signal=Some(2) sibling-alive=true foreground=true"),
         "{seen}"
     );
+    assert!(seen.contains("shell-report caller=exited(0)"), "{seen}");
+}
+
+#[test]
+fn a_dropped_handle_takes_the_terminal_back_from_a_job_inside() {
+    if common::fixture_rootfs().is_none() {
+        return;
+    }
+    // A shell with job control inside the sandbox gives a job of its own the
+    // terminal, a group other than the sandbox's own, and the caller drops its
+    // handle while the job runs. The terminal comes back to the caller then,
+    // where it would stay with the job, and with the caller in the background
+    // of its own terminal once the sandbox ended. The shell gives the job the
+    // terminal before the job writes a word, and the caller drops its handle
+    // as soon as the job holds it, so the job's `ready` may never be written.
+    let seen = session(
+        "inner-job-dropped",
+        &[
+            Step::Expect("caller-launched"),
+            Step::Expect("caller-dropped"),
+        ],
+    );
+    assert!(seen.contains("caller-dropped foreground=true"), "{seen}");
+    assert!(seen.contains("shell-report caller=exited(0)"), "{seen}");
+
+    // The job's group outlives its leader, as a pipeline's does once its first
+    // command ends, and is told for the sandbox's by the member left. The
+    // caller drops its handle only once the leader, which writes `ready`, has
+    // ended and been reaped.
+    let seen = session(
+        "inner-pipeline-dropped",
+        &[
+            Step::Expect("caller-launched"),
+            Step::Expect("caller-dropped"),
+        ],
+    );
+    assert!(seen.contains("ready"), "{seen}");
+    assert!(seen.contains("caller-dropped foreground=true"), "{seen}");
     assert!(seen.contains("shell-report caller=exited(0)"), "{seen}");
 }
 

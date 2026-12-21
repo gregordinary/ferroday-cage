@@ -286,7 +286,8 @@ responds to its own signals is application policy. The defined behavior:
   for itself. A capturing launch, such as `Cage::output`, never takes
   the terminal from its caller.
 - **The foreground comes back to the caller.** The wait that collects the
-  outcome gives it back, and so does dropping the handle. A sandbox still
+  outcome gives it back, and so does dropping the handle, from the sandbox's
+  group or from a job a shell inside the sandbox gave it to. A sandbox still
   running then is in the background of the terminal. A read of the terminal
   there fails or stops the reader, and a `^C` reaches the caller's group again.
   A `^Z` typed while the sandbox holds the terminal does nothing, as [the

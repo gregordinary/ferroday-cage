@@ -2637,6 +2637,12 @@ consumer upgrading can skip it.
 - A copy into a root that fails to open a directory the root already holds, or
   to remove an entry in the way of a directory, says so. It said it was opening
   a directory just created, or creating one.
+- Dropping the handle of a sandbox that holds the caller's terminal gives the
+  terminal back from a job a shell with job control inside the sandbox gave it
+  to, a group of the sandbox's PID namespace other than the sandbox's own. It
+  gave it back only from the sandbox's own group or one with no process left,
+  so a drop while such a job ran left the caller in the background of its own
+  terminal for good.
 
 ### Internal
 
