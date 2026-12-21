@@ -1694,6 +1694,151 @@ fn probe_mount_table() {
     println!("table done");
 }
 
+/// Set, in a rerun of [`probe_grant_alias`], to the scratch directory the
+/// probe lays its mounts out in.
+#[cfg(feature = "hardening")]
+const GRANT_ALIAS_PROBE: &str = "FERRODAY_CAGE_TEST_GRANT_ALIAS";
+
+/// A restriction's write grant is judged by the inode its path opens, since
+/// that is what Landlock binds a rule to, and it allows an access wherever a
+/// directory on a file's own walk up to the root carries a rule. A grant on a
+/// second name for the directory a mount of the cgroup v2 hierarchy stands in,
+/// or for the directory the mount covers, reaches the cgroup's files as the
+/// first name does, and is refused alike. A directory beside them is not.
+///
+/// The probe runs in a user, a mount and a cgroup namespace of its own, as the
+/// host's `unshare` makes them. It mounts a tmpfs, the hierarchy on a directory
+/// in it, and the directory holding that mount a second time elsewhere, without
+/// the mount, then reports how a restriction with a cgroup builds under a write
+/// grant on each name.
+#[cfg(feature = "hardening")]
+#[test]
+fn a_write_grant_on_a_second_name_for_the_hierarchy_s_place_is_refused() {
+    use std::process::{Command, Stdio};
+
+    if !common::require::userns() {
+        return;
+    }
+    let scratch = common::scratch_dir("cgroup-grant-alias");
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let mut command = Command::new("unshare");
+    command
+        .args(["--user", "--map-root-user", "--mount", "--cgroup", "--"])
+        .arg(&exe)
+        .args(common::rerun_args(&common::test_name!(probe_grant_alias)))
+        .env(GRANT_ALIAS_PROBE, &scratch)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = common::run_bounded(&mut command, Duration::from_secs(60));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("alias done"),
+        "the probe failed: {:?}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    let mut steps = stdout
+        .lines()
+        .filter_map(|line| line.strip_prefix("alias "))
+        .filter_map(|line| line.split_once(' '))
+        .map(|(step, outcome)| (step.to_string(), outcome.to_string()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    match steps.remove("mounted").as_deref() {
+        Some("ok") => {}
+        refused => {
+            common::require::USERNS.skip(format!(
+                "a user namespace's root cannot lay the probe's mounts out here: {refused:?}"
+            ));
+            return;
+        }
+    }
+    for step in ["named", "second-name", "covered"] {
+        assert_eq!(
+            steps.get(step).map(String::as_str),
+            Some("granted"),
+            "{step}: {steps:?}"
+        );
+    }
+    assert_ne!(
+        steps.get("beside").map(String::as_str),
+        Some("granted"),
+        "{steps:?}"
+    );
+}
+
+/// The probe [`a_write_grant_on_a_second_name_for_the_hierarchy_s_place_is_refused`]
+/// reruns: lays out its mounts beneath the directory [`GRANT_ALIAS_PROBE`]
+/// names, then reports how a restriction builds under a write grant on each
+/// name: `granted` where the build refuses it for the grant.
+#[cfg(feature = "hardening")]
+#[test]
+fn probe_grant_alias() {
+    use ferroday_cage::{
+        CgroupReach, ConfigError, FsAccess, Restriction, SeccompPolicy, SeccompRules,
+    };
+    use rustix::mount::{MountFlags, mount, mount_bind};
+
+    let Some(scratch) = std::env::var_os(GRANT_ALIAS_PROBE).map(PathBuf::from) else {
+        return;
+    };
+    // The harness has begun a line of its own naming the test.
+    println!();
+    let tmpfs = scratch.join("tmpfs");
+    let place = tmpfs.join("place");
+    let second = scratch.join("second");
+    let laid_out = (|| -> std::io::Result<()> {
+        std::fs::create_dir(&tmpfs)?;
+        std::fs::create_dir(&second)?;
+        mount("none", &tmpfs, "tmpfs", MountFlags::empty(), None)?;
+        for dir in ["hierarchy", "beside"] {
+            std::fs::create_dir_all(place.join(dir))?;
+        }
+        mount(
+            "cgroup2",
+            place.join("hierarchy"),
+            "cgroup2",
+            MountFlags::empty(),
+            None,
+        )?;
+        // Not recursive: the second name shows the directory without the mount.
+        mount_bind(&place, &second)?;
+        Ok(())
+    })();
+    match laid_out {
+        Ok(()) => println!("alias mounted ok"),
+        Err(err) => {
+            println!("alias mounted {err}");
+            println!("alias done");
+            return;
+        }
+    }
+    for (step, grant) in [
+        ("named", place.clone()),
+        ("second-name", second.clone()),
+        ("covered", second.join("hierarchy")),
+        ("beside", second.join("beside")),
+    ] {
+        let built = Restriction::builder()
+            .command("/bin/true")
+            .landlock_fs(FsAccess::READ | FsAccess::EXECUTE, "/")
+            .landlock_fs(FsAccess::WRITE, &grant)
+            .seccomp(SeccompPolicy::Rules(SeccompRules::curated()))
+            .cgroup_parent(place.join("hierarchy"))
+            .build();
+        let outcome = match built {
+            Err(Error::Config(ConfigError::RestrictionCgroupReachable {
+                reach: CgroupReach::WriteGranted { .. },
+                ..
+            })) => "granted".to_string(),
+            Err(err) => format!("{err:?}").replace(' ', "_"),
+            Ok(_) => "builds".to_string(),
+        };
+        println!("alias {step} {outcome}");
+    }
+    println!("alias done");
+}
+
 /// Set, in a rerun of [`probe_own_cgroup`], to the cgroup the probe moves
 /// itself into before it asks [`host::own_cgroup`] where it runs.
 const OWN_CGROUP_PROBE: &str = "FERRODAY_CAGE_TEST_OWN_CGROUP";

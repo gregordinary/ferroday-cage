@@ -325,8 +325,10 @@ pub enum CgroupReach {
     /// The restriction's Landlock domain does not govern writing files, which
     /// takes a filesystem grant, so it refuses no write to the cgroup's files.
     WritesUngoverned,
-    /// A filesystem grant carrying write access lies at, above, or beneath a
-    /// mount of the cgroup v2 hierarchy, so it grants writing the cgroup's
+    /// A filesystem grant carrying write access reaches the cgroup v2
+    /// hierarchy's files: by device and inode, it opens one of the
+    /// hierarchy's files or directories, a mount of it, a directory above
+    /// one, or the directory one covers, so it grants writing the cgroup's
     /// files.
     #[non_exhaustive]
     WriteGranted {
@@ -371,8 +373,9 @@ impl fmt::Display for CgroupReach {
             ),
             CgroupReach::WriteGranted { grant, mount } => write!(
                 f,
-                "the Landlock grant on {} allows writing at, above, or beneath {}, where the \
-                 cgroup v2 hierarchy is mounted",
+                "the Landlock grant on {} allows writing the files of the cgroup v2 \
+                 hierarchy mounted at {}, since the directory it opens is that mount's, lies \
+                 above or beneath it, or is the one it covers",
                 grant.display(),
                 mount.display(),
             ),
@@ -409,13 +412,93 @@ impl fmt::Display for CgroupReach {
 /// hierarchy, or one that lies in it. `None` where `path` and the hierarchy are
 /// apart.
 ///
-/// What a restriction's filesystem grant and what a sandbox's view of the host
-/// are both judged by: either reaches the hierarchy's files where it reaches a
-/// mount of it.
+/// What a sandbox's view of the host is judged by. A sandbox shows the mounts
+/// it binds, submounts included, so what it reaches of the hierarchy is a mount
+/// of it in view, and a path names that. A restriction's grant is a different
+/// question, which [`hierarchy_granted`] answers.
 pub(crate) fn hierarchy_reached<'m>(path: &Path, mounts: &'m [PathBuf]) -> Option<&'m PathBuf> {
     mounts
         .iter()
         .find(|mount| path.starts_with(mount) || mount.starts_with(path))
+}
+
+/// The first of `mounts`, mount points of the cgroup v2 hierarchy, whose files
+/// a Landlock rule on `grant` covers, or `None` where it covers none of them.
+///
+/// The second answer beside [`hierarchy_reached`], by device and inode rather
+/// than by path, because Landlock binds a rule to the inode its path opens and
+/// allows an access wherever a directory on the file's own walk up to the root
+/// carries one. A grant therefore reaches the hierarchy where it is:
+///
+/// - a cgroup v2 filesystem's file or directory, under whatever name it is
+///   mounted;
+/// - a mount of the hierarchy, a directory beneath one, or a directory above
+///   one, up to the root, as `..` climbs from it
+///   ([`lies_within`](crate::provision::containment::lies_within) both ways);
+/// - the directory a mount of the hierarchy covers, which `..` steps past: one
+///   of the mount's own name in the directory the mount stands in.
+///
+/// A second name for any of them, such as a bind of `/` or `/sys` without its
+/// submounts, or a second mount of the root filesystem, is the same inode, and
+/// reaches the hierarchy as the first does. A grant or a mount the build cannot
+/// open and ask is taken to reach it. The grant is opened as every launch
+/// opens it, following no link.
+#[cfg(feature = "hardening")]
+pub(crate) fn hierarchy_granted<'m>(grant: &Path, mounts: &'m [PathBuf]) -> Option<&'m PathBuf> {
+    use crate::provision::containment::lies_within;
+
+    let first = mounts.first()?;
+    let open = |path: &Path| -> Result<OwnedFd, Errno> {
+        let path = CString::new(path.as_os_str().as_bytes()).map_err(|_| Errno::INVAL)?;
+        crate::mechanism::resolve::openat2(
+            rustix::fs::CWD,
+            &path,
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+            rustix::fs::ResolveFlags::NO_SYMLINKS,
+        )
+    };
+    let up = |dir: BorrowedFd<'_>| {
+        rustix::fs::openat(
+            dir,
+            c"..",
+            OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .and_then(rustix::fs::fstat)
+    };
+    let Ok(granted) = open(grant) else {
+        return Some(first);
+    };
+    match rustix::fs::fstatfs(&granted) {
+        Ok(stat) if stat.f_type != CGROUP2_SUPER_MAGIC => {}
+        _ => return Some(first),
+    }
+    // A rule on anything but a directory covers that entry alone.
+    match rustix::fs::fstat(&granted) {
+        Ok(stat) if rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir() => {}
+        Ok(_) => return None,
+        Err(_) => return Some(first),
+    }
+    let grant_above = up(granted.as_fd());
+    mounts.iter().find(|mount| {
+        let Ok(at) = open(mount) else {
+            return true;
+        };
+        let either_within = lies_within(at.as_fd(), granted.as_fd())
+            .and_then(|above| Ok(above || lies_within(granted.as_fd(), at.as_fd())?));
+        if either_within.unwrap_or(true) {
+            return true;
+        }
+        let covered = grant.file_name().is_some() && grant.file_name() == mount.file_name();
+        covered
+            && match (&grant_above, up(at.as_fd())) {
+                (Ok(grant), Ok(mount)) => {
+                    (grant.st_dev, grant.st_ino) == (mount.st_dev, mount.st_ino)
+                }
+                _ => true,
+            }
+    })
 }
 
 /// Whether `policy` lets no call of `clone3` run, which closes the route into

@@ -745,6 +745,13 @@ consumer upgrading can skip it.
   admit, on every kernel, and the user's POSIX message queues where no grant of
   reading, writing or executing governs files. The chapter gives a seccomp
   policy that refuses their calls beside the curated roster.
+- A restriction with a cgroup judges each write grant by the device and inode
+  its path opens, which is what Landlock binds a rule to, and refuses one that
+  reaches the cgroup v2 hierarchy's files under another name: a bind of `/` or
+  of `/sys` without its submounts, a second mount of the root filesystem, or the
+  directory a mount of the hierarchy covers. It judged a grant by its path
+  alone, so a write grant on such a name built, and its command could raise its
+  cgroup's limits and leave its cgroup.
 
 ### Added
 

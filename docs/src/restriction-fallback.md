@@ -337,10 +337,15 @@ cgroup parent or a limit therefore builds only where its confinement closes
 each of these reaches:
 
 - Its Landlock domain governs file writes, as any grant of reading, writing or
-  executing has it do. No grant carrying write access lies at, above, or beneath
-  a mount of the cgroup v2 hierarchy in the caller's mount table. A grant is
-  judged by the path the build resolved it to, which is the path every launch
-  grants.
+  executing has it do. No grant carrying write access reaches the cgroup v2
+  hierarchy's files. Landlock binds a rule to the inode its path opens, and
+  allows an access wherever a directory on a file's own walk to the root carries
+  one, so a grant is judged by device and inode: it reaches the hierarchy where
+  it opens a file or directory of it, a mount of it in the caller's mount table,
+  a directory above one, or the directory one covers, by whatever name. A bind
+  of `/` or of `/sys` without its submounts names the same directories, and a
+  grant there is refused as a grant on `/` is. A grant is judged at the path
+  the build resolved it to, which is the path every launch grants.
 - Its seccomp policy lets no call of `clone3` run: it answers it with an
   errno, or kills the thread or the process that makes it. The curated policy
   answers it with `ENOSYS`, which the C library reads as a kernel without

@@ -501,9 +501,13 @@ impl RestrictionBuilder {
     ///
     /// - its Landlock domain governs file writes, which a grant of reading,
     ///   writing or executing gives it, and no grant carrying
-    ///   [`FsAccess::WRITE`] lies at, above, or beneath a mount of the cgroup v2
-    ///   hierarchy in this process's mount table, judged through links as the
-    ///   launch resolves the grant;
+    ///   [`FsAccess::WRITE`] reaches the cgroup v2 hierarchy's files. A grant
+    ///   reaches them where the directory it opens is one of the hierarchy's,
+    ///   a mount of it in this process's mount table, a directory above one,
+    ///   or the directory one covers, by device and inode, since Landlock
+    ///   binds a rule to an inode: a bind of `/` without its submounts reaches
+    ///   them as `/` does. The grant is judged through links as the launch
+    ///   resolves it;
     /// - its Landlock domain confines connections to unix sockets, so no
     ///   service manager is in reach: the
     ///   [unix-socket restriction](Self::landlock_resolve_unix) is in force,
@@ -1163,8 +1167,9 @@ fn freeze_grants(
 /// limits or leave the cgroup, naming the [`CgroupReach`] it would have.
 ///
 /// The command could write the cgroup's files unless its Landlock domain
-/// governs file writes and grants none at, above, or beneath a mount of the
-/// cgroup v2 hierarchy. It could start a process in another cgroup unless its
+/// governs file writes and grants no write that reaches the cgroup v2
+/// hierarchy, as [`crate::cgroup::hierarchy_granted`] judges one by device and
+/// inode. It could start a process in another cgroup unless its
 /// seccomp policy lets no call of `clone3` run, and unless its Landlock domain
 /// keeps it from every unix socket a process outside it created, through which
 /// a service manager starts one: the unix-socket restriction in force, with no
@@ -1197,7 +1202,7 @@ fn ensure_cgroup_held(
             continue;
         }
         let grant = Path::new(OsStr::from_bytes(rule.path.to_bytes()));
-        if let Some(mount) = crate::cgroup::hierarchy_reached(grant, mounts) {
+        if let Some(mount) = crate::cgroup::hierarchy_granted(grant, mounts) {
             return refused(CgroupReach::WriteGranted {
                 grant: grant.to_path_buf(),
                 mount: mount.clone(),
@@ -1227,6 +1232,8 @@ fn ensure_cgroup_held(
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
     use crate::{SeccompAction, SeccompArg, SeccompRules};
 
@@ -1774,10 +1781,40 @@ mod tests {
         assert_eq!(plan.hardening.keep_caps, Some(0));
     }
 
+    /// A tree standing in for the host's, holding a directory the cgroup v2
+    /// hierarchy is taken to be mounted at, `sys/fs/cgroup`, with a cgroup
+    /// beneath it and siblings beside it, and a working tree apart: the reach
+    /// judges a grant by device and inode, so every path a test names exists.
+    struct Host {
+        scratch: Scratch,
+    }
+
+    impl Host {
+        fn new() -> Host {
+            let scratch = Scratch::new("restriction-cgroup-reach");
+            for dir in [
+                "sys/fs/cgroup/user.slice/x.scope",
+                "sys/fs/bpf",
+                "sys/fs/cgroupx",
+                "home/user/work",
+                "home/user/cgroup",
+            ] {
+                std::fs::create_dir_all(scratch.join(dir)).unwrap();
+            }
+            Host { scratch }
+        }
+
+        /// The path `relative` names in the tree.
+        fn at(&self, relative: &str) -> std::path::PathBuf {
+            self.scratch.join(relative)
+        }
+    }
+
     /// The reach `builder`'s Landlock grants and seccomp policy leave a
-    /// command to a cgroup beneath `/sys/fs/cgroup`, with every grant's path
+    /// command to a cgroup beneath `host`'s hierarchy, with every grant's path
     /// frozen as `resolve` reads it.
     fn reach(
+        host: &Host,
         builder: RestrictionBuilder,
         resolve: impl Fn(&Path) -> std::path::PathBuf,
     ) -> Option<CgroupReach> {
@@ -1785,18 +1822,19 @@ mod tests {
             .hardening
             .lower(RESOLVE_UNIX_BY_DEFAULT)
             .expect("a valid request");
-        reach_of(&mut hardening, builder.hardening.seccomp(), resolve)
+        reach_of(host, &mut hardening, builder.hardening.seccomp(), resolve)
     }
 
     /// The reach [`reach`] answers, of `hardening`, a request already lowered,
     /// under `seccomp`.
     fn reach_of(
+        host: &Host,
         hardening: &mut HardeningPlan,
         seccomp: Option<&SeccompPolicy>,
         resolve: impl Fn(&Path) -> std::path::PathBuf,
     ) -> Option<CgroupReach> {
         freeze_grants(hardening, |path| Ok(resolve(path)), None).expect("every grant resolves");
-        let mounts = [std::path::PathBuf::from("/sys/fs/cgroup")];
+        let mounts = [host.at("sys/fs/cgroup")];
         match ensure_cgroup_held(hardening, seccomp, Some(&mounts)) {
             Ok(()) => None,
             Err(ConfigError::RestrictionCgroupReachable { reach }) => Some(reach),
@@ -1809,34 +1847,47 @@ mod tests {
         path.to_path_buf()
     }
 
-    /// A restriction granted read and execute on the system and write on a
-    /// working tree, under `policy`.
-    fn confined(policy: SeccompPolicy) -> RestrictionBuilder {
+    /// A restriction granted read and execute on the system and write on
+    /// `host`'s working tree, under `policy`.
+    fn confined(host: &Host, policy: SeccompPolicy) -> RestrictionBuilder {
         Restriction::builder()
             .landlock_fs(FsAccess::READ | FsAccess::EXECUTE, "/")
-            .landlock_fs(FsAccess::READ | FsAccess::WRITE, "/home/user/work")
+            .landlock_fs(FsAccess::READ | FsAccess::WRITE, host.at("home/user/work"))
             .seccomp(policy)
     }
 
     #[test]
     fn a_restriction_held_from_its_cgroup_s_files_and_clone3_keeps_its_cgroup() {
+        let host = Host::new();
         let curated = || SeccompPolicy::Rules(SeccompRules::curated());
-        assert_eq!(reach(confined(curated()), as_named), None);
+        assert_eq!(reach(&host, confined(&host, curated()), as_named), None);
         // The roster's errno for clone3 can be the caller's own.
         let enosys = SeccompRules::curated().errno_for(clone3_number(), 38);
         assert_eq!(
-            reach(confined(SeccompPolicy::Rules(enosys)), as_named),
+            reach(
+                &host,
+                confined(&host, SeccompPolicy::Rules(enosys)),
+                as_named
+            ),
             None
         );
         // An allowlist answers what it does not list with its default errno.
         let allowlist = SeccompRules::allowing([clone3_number() - 1]);
         assert_eq!(
-            reach(confined(SeccompPolicy::Rules(allowlist)), as_named),
+            reach(
+                &host,
+                confined(&host, SeccompPolicy::Rules(allowlist)),
+                as_named
+            ),
             None
         );
         let denied = SeccompRules::denying([clone3_number()]);
         assert_eq!(
-            reach(confined(SeccompPolicy::Rules(denied)), as_named),
+            reach(
+                &host,
+                confined(&host, SeccompPolicy::Rules(denied)),
+                as_named
+            ),
             None
         );
         // A kill runs no call either, listed or as the default.
@@ -1845,7 +1896,11 @@ mod tests {
             let unlisted = SeccompRules::allowing([clone3_number() - 1]).default_action(action);
             for rules in [killed, unlisted] {
                 assert_eq!(
-                    reach(confined(SeccompPolicy::Rules(rules)), as_named),
+                    reach(
+                        &host,
+                        confined(&host, SeccompPolicy::Rules(rules)),
+                        as_named
+                    ),
                     None,
                     "{action:?}"
                 );
@@ -1856,17 +1911,22 @@ mod tests {
             .rule(clone3_number(), [SeccompArg::eq_qword(1, 88)])
             .default_action(SeccompAction::KillProcess);
         assert_eq!(
-            reach(confined(SeccompPolicy::Rules(conditional)), as_named),
+            reach(
+                &host,
+                confined(&host, SeccompPolicy::Rules(conditional)),
+                as_named
+            ),
             None
         );
     }
 
     #[test]
     fn a_restriction_whose_landlock_domain_governs_no_write_is_refused_a_cgroup() {
+        let host = Host::new();
         let curated = SeccompPolicy::Rules(SeccompRules::curated());
         let no_grant = Restriction::builder().seccomp(curated.clone());
         assert_eq!(
-            reach(no_grant, as_named),
+            reach(&host, no_grant, as_named),
             Some(CgroupReach::WritesUngoverned)
         );
         // A network grant governs no file.
@@ -1874,52 +1934,73 @@ mod tests {
             .landlock_net(NetAccess::CONNECT, 443)
             .seccomp(curated);
         assert_eq!(
-            reach(network, as_named),
+            reach(&host, network, as_named),
             Some(CgroupReach::WritesUngoverned)
         );
     }
 
     #[test]
     fn a_write_grant_at_above_or_beneath_the_cgroup_mount_is_refused_a_cgroup() {
+        let host = Host::new();
         let curated = || SeccompPolicy::Rules(SeccompRules::curated());
+        let mount = host.at("sys/fs/cgroup");
         for path in [
-            "/",
-            "/sys",
-            "/sys/fs/cgroup",
-            "/sys/fs/cgroup/user.slice/x.scope",
+            std::path::PathBuf::from("/"),
+            host.at("sys"),
+            host.at("sys/fs/cgroup"),
+            host.at("sys/fs/cgroup/user.slice/x.scope"),
         ] {
-            let builder = confined(curated()).landlock_fs(FsAccess::WRITE, path);
+            let builder = confined(&host, curated()).landlock_fs(FsAccess::WRITE, &path);
             assert_eq!(
-                reach(builder, as_named),
+                reach(&host, builder, as_named),
                 Some(CgroupReach::WriteGranted {
-                    grant: path.into(),
-                    mount: "/sys/fs/cgroup".into(),
+                    grant: path.clone(),
+                    mount: mount.clone(),
                 }),
-                "{path}",
+                "{}",
+                path.display(),
             );
         }
         // A sibling of the mount, and a name that only begins like it.
-        for path in ["/sys/fs/bpf", "/sys/fs/cgroupx"] {
-            let builder = confined(curated()).landlock_fs(FsAccess::WRITE, path);
-            assert_eq!(reach(builder, as_named), None, "{path}");
+        for path in [host.at("sys/fs/bpf"), host.at("sys/fs/cgroupx")] {
+            let builder = confined(&host, curated()).landlock_fs(FsAccess::WRITE, &path);
+            assert_eq!(reach(&host, builder, as_named), None, "{}", path.display());
         }
         // A grant reaching the mount through a link.
-        let linked = confined(curated()).landlock_fs(FsAccess::WRITE, "/home/user/cgroup");
-        let through_link = |path: &Path| match path == Path::new("/home/user/cgroup") {
-            true => "/sys/fs/cgroup/user.slice".into(),
+        let named = host.at("home/user/cgroup");
+        let linked = confined(&host, curated()).landlock_fs(FsAccess::WRITE, &named);
+        let leads_to = host.at("sys/fs/cgroup/user.slice");
+        let through_link = |path: &Path| match path == named {
+            true => leads_to.clone(),
             false => path.to_path_buf(),
         };
         assert_eq!(
-            reach(linked, through_link),
+            reach(&host, linked, through_link),
             Some(CgroupReach::WriteGranted {
-                grant: "/sys/fs/cgroup/user.slice".into(),
-                mount: "/sys/fs/cgroup".into(),
+                grant: leads_to.clone(),
+                mount: mount.clone(),
             })
         );
+        // A grant the build cannot open is taken to reach the hierarchy, and
+        // a write grant on a file covers that file alone.
+        let gone = host.at("gone");
+        let unopened = confined(&host, curated()).landlock_fs(FsAccess::WRITE, &gone);
+        assert_eq!(
+            reach(&host, unopened, as_named),
+            Some(CgroupReach::WriteGranted {
+                grant: gone,
+                mount: mount.clone(),
+            })
+        );
+        let file = host.at("sys/fs/file");
+        std::fs::write(&file, b"").unwrap();
+        let on_a_file = confined(&host, curated()).landlock_fs(FsAccess::WRITE, &file);
+        assert_eq!(reach(&host, on_a_file, as_named), None);
     }
 
     #[test]
     fn a_restriction_whose_seccomp_policy_lets_clone3_run_is_refused_a_cgroup() {
+        let host = Host::new();
         let clone3 = clone3_number();
         let flags_on_the_stack =
             SeccompRules::denying([]).rule(clone3, [SeccompArg::eq_qword(1, 88)]);
@@ -1944,7 +2025,7 @@ mod tests {
                 builder = builder.seccomp(policy);
             }
             assert_eq!(
-                reach(builder, as_named),
+                reach(&host, builder, as_named),
                 Some(CgroupReach::Clone3Allowed),
                 "{policy:?}"
             );
@@ -1953,39 +2034,40 @@ mod tests {
 
     #[test]
     fn a_restriction_that_leaves_a_unix_socket_in_reach_is_refused_a_cgroup() {
+        let host = Host::new();
         let curated = || SeccompPolicy::Rules(SeccompRules::curated());
         // The unix-socket restriction turned off, or dropped by a kernel below
         // ABI 9, leaves the user's service manager in reach.
-        let off = confined(curated()).landlock_resolve_unix(false);
+        let off = confined(&host, curated()).landlock_resolve_unix(false);
         assert_eq!(
-            reach(off, as_named),
+            reach(&host, off, as_named),
             Some(CgroupReach::PathnameSocketsUnrestricted)
         );
-        let builder = confined(curated());
+        let builder = confined(&host, curated());
         let mut dropped = settled(builder.clone(), Some(8)).expect("a kernel with Landlock");
         assert_eq!(
-            reach_of(&mut dropped, builder.hardening.seccomp(), as_named),
+            reach_of(&host, &mut dropped, builder.hardening.seccomp(), as_named),
             Some(CgroupReach::PathnameSocketsUnrestricted)
         );
         let mut kept = settled(builder.clone(), Some(9)).expect("a kernel with Landlock");
         assert_eq!(
-            reach_of(&mut kept, builder.hardening.seccomp(), as_named),
+            reach_of(&host, &mut kept, builder.hardening.seccomp(), as_named),
             None
         );
         // A grant opening some sockets, wherever it lies.
         for path in ["/run/user/1000", "/tmp/agent"] {
-            let granted = confined(curated()).landlock_fs(FsAccess::RESOLVE_UNIX, path);
+            let granted = confined(&host, curated()).landlock_fs(FsAccess::RESOLVE_UNIX, path);
             assert_eq!(
-                reach(granted, as_named),
+                reach(&host, granted, as_named),
                 Some(CgroupReach::UnixSocketsGranted { grant: path.into() }),
                 "{path}"
             );
         }
         // Abstract sockets, where a session bus may listen, without their
         // scope.
-        let unscoped = confined(curated()).landlock_scope([LandlockScope::Signal]);
+        let unscoped = confined(&host, curated()).landlock_scope([LandlockScope::Signal]);
         assert_eq!(
-            reach(unscoped, as_named),
+            reach(&host, unscoped, as_named),
             Some(CgroupReach::AbstractSocketsUnscoped)
         );
     }
