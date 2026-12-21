@@ -306,12 +306,14 @@ pub(super) fn settle(
     Ok(())
 }
 
-/// The modification time an archive entry states, to the second, which is as
-/// far as every form of the format states one.
+/// The modification time an archive entry states: whole seconds where only its
+/// header states one, and to the nanosecond where a pax `mtime` record states a
+/// fraction, as GNU `tar` writes and keeps one.
 pub(super) fn stated_time(entry: &Entry) -> Timespec {
+    let stated = entry.mtime();
     Timespec {
-        tv_sec: entry.mtime().secs(),
-        tv_nsec: 0,
+        tv_sec: stated.secs(),
+        tv_nsec: stated.nanos().into(),
     }
 }
 

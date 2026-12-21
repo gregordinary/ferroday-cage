@@ -781,6 +781,39 @@ mod mode_tests {
         assert!(found.file_type().is_fifo());
         assert_eq!(found.mtime(), 1_234_567_890);
     }
+
+    #[test]
+    fn an_entry_takes_the_fraction_of_a_second_its_time_states() {
+        // A pax `mtime` record states a time to the nanosecond, as GNU `tar`
+        // writes one, and a file, a directory and a named pipe each keep it.
+        use ferroday_cage_testkit::tar::pax_record;
+
+        let root = Scratch::for_test("extract", "fractional-time");
+        let mut tar = Tar::new();
+        tar.pax(&pax_record("mtime", "1234567890.5"))
+            .file("file", 0o644, b"x")
+            .pax(&pax_record("mtime", "1234567890.000000007"))
+            .dir("dir", 0o755)
+            .pax(&pax_record("mtime", "1234567890.25"))
+            .fifo("pipe", 0o644);
+        extract_archive(
+            &mut TarReader::in_memory(&tar.finish()[..]),
+            &root,
+            ListDisagreement::Refuse,
+            &mut |_, _| Ok(Placement::Write),
+            &mut || false,
+        )
+        .expect("the archive extracts");
+
+        for (name, nanos) in [("file", 500_000_000), ("dir", 7), ("pipe", 250_000_000)] {
+            let found = std::fs::symlink_metadata(root.join(name)).expect("the entry is laid");
+            assert_eq!(
+                (found.mtime(), found.mtime_nsec()),
+                (1_234_567_890, nanos),
+                "{name}",
+            );
+        }
+    }
 }
 
 // Where a cancellation is heard.

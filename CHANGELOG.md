@@ -2514,6 +2514,8 @@ consumer upgrading can skip it.
   refusal, such as `EBUSY` from a mount in the tree, as `ProvisionError::Io`.
   It was reported as `ProvisionError::RemoveUnprivileged`, naming the delegate
   the host lacks as the cause.
+- Extraction gives an entry the fraction of a second a pax `mtime` record
+  states, as GNU `tar` keeps it. It cut every time to the second.
 
 ### Internal
 
