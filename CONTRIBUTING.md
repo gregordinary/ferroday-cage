@@ -521,12 +521,14 @@ therefore replaces the crate page with that line's metadata.
   library. They are the launch mechanism, the network stack's tap layer, and
   the terminal relay's signals. The relay's signals block the relayed set and
   open the descriptor those signals arrive on, and a provisioning run's
-  `Interrupt` blocks `SIGINT` there the same way. `fcage` has none. The only other
-  `unsafe` is in test code that drives the kernel directly: `tests/keyring.rs`,
-  `tests/relay.rs`, `tests/network_filter.rs`, `tests/mount_filter.rs`,
-  `tests/process.rs`, `tests/cgroup.rs`, the two tests in `tests/hardening.rs`
-  that run under a seccomp filter of their own, and the testkit's
-  pseudoterminal harness and its closing of a probe's standard descriptors.
+  `Interrupt` blocks `SIGINT` there the same way. `fcage` has none.
+
+  The only other `unsafe` is in test code that drives the kernel directly. Six
+  suites hold it: `tests/keyring.rs`, `tests/relay.rs`,
+  `tests/network_filter.rs`, `tests/mount_filter.rs`, `tests/process.rs` and
+  `tests/cgroup.rs`. So do the two tests in `tests/hardening.rs` that run under
+  a seccomp filter of their own. The testkit holds it in its pseudoterminal
+  harness and in its closing of a probe's standard descriptors.
 - **Every `unsafe` block states its invariant.** Every crate in the workspace
   denies `unsafe` by default. Each block that needs it carries a `SAFETY:`
   comment stating the invariant it relies on, which
@@ -694,9 +696,9 @@ subjects, so search all of them before concluding that a question is not asked.
 | What did a run write through an overlay, against what its lowers held? | `provision::ChangeSet::read` |
 | Write a change set into a tree, refusing what the tree changed meanwhile and what a tool would act on | `provision::Apply`, from `ChangeSet::apply`, with `provision::Protected::defaults` the paths it refuses |
 | Is this directory one git takes for a git directory, would changes make it one, and what else of a tree does git read as a repository's own: where a `.git` leads, what its configuration includes, its hooks directory, and what a link at any of them leads to? | `provision::changes::git::is_git_directory`, `git::completed`, and `Git::directory`, which reads a repository's configuration as git does for the settings that name a path |
-| Where does a path of an apply's target lead through the target's own symbolic links, and what do the links inside a directory lead to? | `provision::changes::places::Places::place`, which records each link on the way, and `Places::links_within`; `protect::through_target` asks it of every protected path, and `git` of each path a repository names |
+| Where does a path of an apply's target lead through the target's own symbolic links, and what do the links inside a directory lead to? | `provision::changes::places::Places::place`, which records each link on the way, and `Places::links_within`. `protect::through_target` asks it of every protected path, and `git` of each path a repository names |
 | Is this extended attribute the host's rather than the tree's? | `provision::containment::host_assigned_xattr` |
-| Read an entry's extended attributes, or restate an access control list or a file capability for the other side of an identity map | `provision::xattr::read_all`, and `xattr::read_followed` for a list of a directory the caller may search and not read, through its `/proc` path; `file_acl::Acl::map_ids_partial`, which leaves out an entry the map cannot name (`xattr::narrowed`, a mode, where no list can be given at all), `xattr::capability_mapped` |
+| Read an entry's extended attributes, or restate an access control list or a file capability for the other side of an identity map | `provision::xattr::read_all`, and `xattr::read_followed` for a list of a directory the caller can search but not read, through its `/proc` path. `file_acl::Acl::map_ids_partial` leaves out an entry the map cannot name (`xattr::narrowed`, a mode, where no list can be given at all), and `xattr::capability_mapped` restates a file capability |
 | Is this `security.capability` value one the kernel stores, and what are its effective flag, permitted set and root? | `file_capability::FileCapability::decode`, and `file_capability::NAME` for the attribute's name |
 | Does this extended attribute hold an access control list, and take one off an entry that inherited it | `provision::xattr::is_list`, `xattr::remove_list` |
 | Is this attribute value an access control list the kernel stores and libacl passes, and what is wrong with it if not? Read or write one as the text a `SCHILY.acl.*` record holds | `file_acl::xattr::decode`, its `DecodeError`, and `xattr::encode`; `file_acl::text::parse`, `Parsed::resolve_partial` for a name the root has no account for, and `text::write` |
@@ -788,7 +790,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Which cgroup limit does `NAME=VALUE` spell? | `CgroupLimit`'s `FromStr`, whose names are the keys of a profile's `[cgroup]` table |
 | Where does a mount table mount the cgroup v2 hierarchy? | `host::cgroup2_mounts`, over `host::MountEntry::parse` |
 | Can a restriction's command write its cgroup's files or start a process in another cgroup? | `restrict::ensure_cgroup_held`, which names the `CgroupReach` left open |
-| Does a host path reach the cgroup v2 hierarchy, at, above or beneath a mount of it? | `cgroup::hierarchy_reached`, by path, for a sandbox's view of the host, which shows mounts; `cgroup::hierarchy_granted` for a restriction's Landlock grant, by device and inode, since Landlock binds a rule to an inode |
+| Does a host path reach the cgroup v2 hierarchy, at, above or beneath a mount of it? | `cgroup::hierarchy_reached`, by path, for a sandbox's view of the host, which shows mounts. `cgroup::hierarchy_granted` answers for a restriction's Landlock grant, by device and inode, since Landlock binds a rule to an inode |
 | Can a sandbox's command start a process in a cgroup outside its own? | `spec::build::ensure_cgroup_kept`, over the views `spec::build::host_views` lists, whether the hierarchy is mounted with the nsdelegate option, by `host::MountEntry::has_option`, and `cgroup::clone3_never_runs`, which a restriction's check asks too |
 
 #### Launches, commands and mounts
@@ -991,7 +993,7 @@ report name a package and its version bare.
 | Lay an overlay whiteout into an upper by hand in a test, or read one a run left | `ferroday_cage_testkit::overlay::whiteout`, `overlay::is_whiteout` |
 | What did a run leave in a directory, and with which permission bits, in a test? | `ferroday_cage_testkit::scratch::entries`, the names it holds, sorted, and `scratch::mode_of`, an entry's permission bits without following a link at it |
 | Write a tar archive for a test to read, a pax extended header among its members | `ferroday_cage_testkit::tar::Tar`, with `Tar::pax` for the header and `tar::pax_record` for each record it holds |
-| Compress a document whole with gzip, xz, LZMA or zstd in a test, or state the CRC-32 a fixture carries | `ferroday_cage_testkit::compress`, or `compress::gzip_at` where a test asserts the size; `compress::crc32` |
+| Compress a document whole with gzip, xz, LZMA or zstd in a test, or state the CRC-32 a fixture carries | `ferroday_cage_testkit::compress`, or `compress::gzip_at` where a test asserts the size, and `compress::crc32` for the checksum |
 | Hold a text a test renders of what the code does to the file that records it, or rewrite the file | `ferroday_cage_testkit::record::as_recorded`, which rewrites it under `FERRODAY_CAGE_BLESS` |
 
 #### Tests: running and waiting

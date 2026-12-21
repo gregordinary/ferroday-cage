@@ -163,19 +163,19 @@ release and the packages it names. `Valid-Until` bounds that only where a
 release states one, and Debian's stable suite states none. The record covers
 the releases freshness applies to: a signed repository's, from a mirror that is
 not a snapshot, unless [`allow_stale_release`] is set. A mirror is told apart by
-its URL, so two mirrors an update apart are each held to their own date, and a
+its URL, so two mirrors an update apart are each held to their own date. A
 backstop that has served nothing yet is held to none.
 
 The record keeps the release's `Codename` beside the date, and a release stating
 another is refused, as [Trust](#trust) describes. The series is the
-repository's rather than one mirror's, so a release from any of its mirrors is
-held to the `Codename` the record of every one of them names, and a snapshot
+repository's rather than one mirror's. So a release from any of its mirrors is
+held to the `Codename` the record of every one of them names. A snapshot
 backstop's release is held to it too, though to no date. Failing the primary
 over to a backstop therefore does not reach an earlier series.
 
 Without a cache directory nothing is recorded, and a release is held to its
 `Valid-Until` alone. Each record is a hidden file beside the packages,
-`.fcage-release.` and a digest of the mirror and the suite, and removing it
+named `.fcage-release.` and a digest of the mirror and the suite. Removing it
 forgets that mirror's date and series.
 
 A record another user could write, or one this user cannot read, fails the run
@@ -276,7 +276,7 @@ and leave a root whose packages cannot work. The resolution refuses instead.
 
 A relation is read as apt reads it. A version with no operator before it,
 `bb (2.0)`, is held exactly, as `bb (= 2.0)`. A `Provides` supplies a name at
-the version an `=` states, or at none, and one stating another operator, which
+the version an `=` states, or at none. One stating another operator, which
 Debian Policy does not permit there, supplies nothing.
 
 Every refusal is reported before the run fails, and the failure names all of
@@ -1718,7 +1718,7 @@ A suite such as `stable` names one series and then the next. A release of an
 earlier series, signed while it was `stable`, still answers for it. Naming the
 series itself, `trixie`, is what binds the release to one. With a [package
 cache](#the-package-cache), a later run holds `stable` to the series an earlier
-one met, from whichever of the repository's mirrors serves it, snapshot
+one met. That holds whichever of the repository's mirrors serves it, snapshot
 backstops included. The cache records the release's `Codename`, and a release
 stating another is refused until the records the refusal names are removed.
 
@@ -1988,7 +1988,7 @@ one is executing every target binary.
 The host runs the architecture natively, the architecture is not one a
 `qemu-user` handler covers, or no handler is registered. Or several enabled
 handlers run the architecture's binaries and name different interpreters or
-flags: the kernel runs the one registered last, an order `binfmt_misc` does not
+flags. The kernel runs the one registered last, an order `binfmt_misc` does not
 show. A registered handler that is switched off reports as present and not
 enabled, which is the difference between "turn it on" and "install it".
 

@@ -27,9 +27,10 @@ every build.
 ## Landlock filesystem rules
 
 [`landlock_fs`] grants a set of accesses beneath a path. Configuring a grant of
-reading, writing or executing enrolls the sandbox's filesystem in Landlock:
-from then on the command reads, writes, and executes files, and lists, creates,
-removes, and renames entries, only where a filesystem grant allows it. Each
+reading, writing or executing enrolls the sandbox's filesystem in Landlock.
+From then on the command reads, writes, and executes files only where a
+filesystem grant allows it. The same holds for listing, creating, removing, and
+renaming entries. Each
 kind of grant restricts its own kind, so TCP binds and connects stay as open as
 before unless a [network rule](#landlock-network-rules) governs them. Landlock
 does not govern a file's metadata, as [What this
@@ -81,9 +82,9 @@ supported ABI version, or `None` when Landlock is absent.
 
 [`landlock_net`] grants a set of accesses on a TCP port. The kernel keys network
 rights by port rather than by path, so these are the network counterpart of the
-filesystem rules: a network grant enrolls the sandbox's TCP sockets in
-Landlock, governs both binding and connecting, and leaves the filesystem as
-open as a filesystem grant leaves TCP.
+filesystem rules. A network grant enrolls the sandbox's TCP sockets in Landlock
+and governs both binding and connecting. It leaves the filesystem as open as a
+filesystem grant leaves TCP.
 
 ```rust,no_run
 # use ferroday_cage::{Cage, FsAccess, NetAccess};
@@ -609,12 +610,14 @@ above its hard limit is rejected at build time. Repeating a resource replaces
 the earlier setting.
 
 A command can raise its own soft limit as far as the hard one, as `ulimit -S`
-does, and can lower the hard limit but never raise it. So the hard limit is the
-one that holds a command that does not cooperate, and a limit meant to hold sets
-the two alike, as the example does. A soft limit below the hard one serves a
-command that watches for it: `cpu-time`'s sends `SIGXCPU`, which a command can
-catch or ignore, and its hard limit sends `SIGKILL`. The limits are applied to the command process before a
-seccomp policy is installed, so its filter cannot deny the call that sets them.
+does. It can lower the hard limit but never raise it. So the hard limit is the
+one that holds a command that does not cooperate. A limit meant to hold sets the
+two alike, as the example does. A soft limit below the hard one serves a command
+that watches for it. `cpu-time`'s soft limit sends `SIGXCPU`, which a command
+can catch or ignore, and its hard limit sends `SIGKILL`.
+
+The limits are applied to the command process before a seccomp policy is
+installed, so its filter cannot deny the call that sets them.
 
 The limit on open files is applied after the rest, once the launch has opened its
 own descriptors. A policy whose [refusals are

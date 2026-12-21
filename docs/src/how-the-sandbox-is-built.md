@@ -202,17 +202,19 @@ works alike. A target whose links lead to the root itself fails the launch at
 opening it.
 
 A procfs's `self` is the one link the two cannot follow alike. It leads to the
-entry of the process that reads it, as `thread-self`, `mounts` and `net` do
-through it, so the init would land a target there on its own entry while the
+entry of the process that reads it. So do `thread-self`, `mounts` and `net`,
+through it. The init would therefore land a target on its own entry while the
 command reads its own. A hide of `/proc/self/mountinfo` would hide nothing of
-the command's, and no mount can cover the command's entry, whose process id the
-setup does not know. A target that runs through one of them is refused: at
-build, with `ConfigError::MountTargetOwnProcess`, where the profile's path or a
-link the build can read says so, as the `/etc/mtab` many roots link to
-`../proc/mounts` does; and otherwise at launch, which fails at opening the
-target with `ELOOP` wherever a link leads a target into a procfs. An entry named
-by its process id, such as `/proc/1/cmdline`, is the same entry for both, and is
-taken.
+the command's. No mount can cover the command's entry, since the setup does not
+know its process id.
+
+A target that runs through one of these links is refused. The build refuses it
+with `ConfigError::MountTargetOwnProcess` where the profile's path, or a link
+the build can read, shows it. The `/etc/mtab` that many roots link to
+`../proc/mounts` is such a link. Otherwise the launch refuses it: opening the
+target fails with `ELOOP` wherever a link leads a target into a procfs. An entry
+named by its process id, such as `/proc/1/cmdline`, is the same entry for both,
+and is taken.
 
 The build follows the same links, over the trees as they stand then, for what it
 decides from where a target leads: which mounts need [the mount
@@ -605,13 +607,16 @@ can be disabled:
 - **`/tmp`** is a fresh tmpfs.
 
 The caller's own mounts apply after the managed profile, in configuration
-order, with one exception: the managed `resolv.conf` comes after them, ahead
-only of a path the caller makes read-only at it or above it, which takes the
+order. The managed `resolv.conf` is the one exception: it comes after them. Only
+a path the caller makes read-only at it or above it comes later, and takes the
 file in.
+
 A sandbox takes at most 4,096 of the caller's mounts, hides, paths made
-read-only and links, and the build refuses more with
-`ConfigError::TooManyMounts`: the build and the launch place each against those
-before it, so their cost grows with the square of the count. Binds, raw mounts (see [Profiles](profiles.md) for the escape hatch), and
+read-only and links. The build refuses more with `ConfigError::TooManyMounts`.
+The build and the launch place each against those before it, so their cost
+grows with the square of the count.
+
+Binds, raw mounts (see [Profiles](profiles.md) for the escape hatch), and
 symbolic links share one sequence rather than being applied kind by kind. A
 mount that covers a path an earlier one established can then be ordered
 deliberately. A raw tmpfs followed by the binds that populate it yields a
@@ -681,10 +686,10 @@ On the command line, `--overlay-tree DIR UPPER` overlays a directory at its own
 path. A profile's `kind = "overlay"` mount can name another target, stacked
 lowers, or a work directory.
 
-After the caller's mounts comes the managed `resolv.conf`, ahead only of a path
-made read-only at it or above it, which makes the file read-only with the rest
-of its tree. A mount of the caller's that covers it with another tree stays
-before it, so the file lands in that tree. Where
+After the caller's mounts comes the managed `resolv.conf`. Only a path made
+read-only at it or above it comes later, and it makes the file read-only with
+the rest of its tree. A mount of the caller's that covers it with another tree
+stays before it, so the file lands in that tree. Where
 [`nameservers`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.nameservers)
 names some, it is a file of the sandbox's own, under every network. The file
 holds a `nameserver` line for each, bound read-only from a tmpfs of its own as a
@@ -823,17 +828,17 @@ root and refuses a connection to it. On a kernel below Landlock ABI 9 the
 default is dropped, and such a socket stays connectable.
 
 Nothing is created on the host. A mount target outside every filesystem the
-sandbox mounts must already exist, and `build` refuses one missing from the
-host with `ConfigError::MountTargetMissing`. Inside a hidden directory, the
-managed `/tmp`, or another tmpfs of the sandbox's own, a target is created as on
-any root, where its links lead: a target named through a link of the host's
-into the hidden `/run` is made there, though nothing stands at the link's end.
-A symbolic link of the caller's is made only inside such a filesystem.
+sandbox mounts must already exist, and `build` refuses one missing from the host
+with `ConfigError::MountTargetMissing`. A target inside a hidden directory, the
+managed `/tmp`, or another tmpfs of the sandbox's own is created as on any root.
+It is made where its links lead. A target named through a link of the host's
+into the hidden `/run` is made there, though nothing stands at the link's end. A
+symbolic link of the caller's is made only inside such a filesystem.
 
 With `Network::Host`, the host's `/etc/resolv.conf` is the sandbox's own and no
 `resolv.conf` is bound. A `resolv.conf` that links into `/run` reads through the
 hidden `/run`, and binding the file it links to at its own path brings it back.
-`nameservers` places its file at that path, inside the hidden `/run`, so the
+`nameservers` places its file at that path, inside the hidden `/run`. The
 sandbox reads it through the link, whether or not the host's own file is there.
 
 The clone and its read-only marking need `mount_setattr`, which arrived in Linux

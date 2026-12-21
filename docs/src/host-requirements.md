@@ -110,13 +110,15 @@ namespace.
 TOML, a table for each facility. `--json` prints the same document as JSON. A facility a launch can be refused says whether
 it is `available`, and gives the probe's `reason` where it is not. The report
 also gives the Landlock ABI, this process's cgroup, and the security module's
-confinement. `seccomp-listener` says whether a launch whose seccomp filter's
-refusals are reported can hold the listener it needs, which a filter this
-process already runs under can hold instead. The procfs answer forks a child
-that unshares namespaces of its own and leaves nothing behind. The range-map
-answer creates no namespace: it reads the caller's capabilities and the
-helpers' files, and asks `id` and `getsubids`, or the subordinate files, for
-the caller's allocation.
+confinement.
+
+`seccomp-listener` says whether a launch whose seccomp filter's refusals are
+reported can hold the listener it needs, which a filter this process already
+runs under can hold instead. The procfs answer forks a child that unshares
+namespaces of its own and leaves nothing behind. The range-map answer creates
+no namespace. It reads the caller's capabilities and the helpers' files. It
+asks `id` and `getsubids`, or the subordinate files, for the caller's
+allocation.
 
 ```toml
 [landlock]
@@ -313,5 +315,5 @@ the host runs the target natively, requires a suitable handler only when it does
 not, and reports an actionable error when one is missing; extract-only mode lays
 out the files without running any foreign binary and needs no handler. Where
 several enabled handlers run the target's binaries, every one of them must carry
-the flag: the kernel runs the one registered last, which `binfmt_misc` does not
-show, so a bootstrap is refused where only some do.
+the flag. The kernel runs the one registered last, and `binfmt_misc` does not
+show which that is. So a bootstrap is refused where only some carry it.

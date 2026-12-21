@@ -148,12 +148,14 @@ isolation, some host-reaching surfaces remain:
 - **SysV IPC and POSIX message queues.** A restriction creates no IPC
   namespace, so the command shares the host's. It can attach to, read, write
   and remove every SysV shared memory segment, message queue and semaphore set
-  whose permissions admit the calling user, through `shmget`, `msgget`,
-  `semget` and the calls beside them, and no Landlock right or scope governs
-  them. It can open the user's POSIX message queues with `mq_open` as well,
-  unless its Landlock domain governs files: a grant of reading, writing or
-  executing refuses that open, since a queue lies beneath no path a grant can
-  name. A seccomp policy that refuses the calls closes both, as [the recipe
+  whose permissions admit the calling user. It does so through `shmget`,
+  `msgget`, `semget` and the calls beside them, and no Landlock right or scope
+  governs them.
+
+  It can open the user's POSIX message queues with `mq_open` as well, unless its
+  Landlock domain governs files. A grant of reading, writing or executing
+  refuses that open, since a queue lies beneath no path a grant can name. A
+  seccomp policy that refuses the calls closes both, as [the recipe
   below](#refusing-sysv-ipc-and-posix-message-queues) does.
 
 On a kernel with Landlock ABI 6 (Linux 6.12) or later, a restriction closes
@@ -168,9 +170,9 @@ processes outside it. Name fewer scopes only for a command that needs that
 reach. From ABI 9 it closes pathname sockets as well, through the unix-socket
 restriction it applies by default.
 
-SysV IPC stays open on every kernel, and so do POSIX message queues where no
-grant of reading, writing or executing governs files, since no Landlock right
-or scope reaches either.
+SysV IPC stays open on every kernel, and no Landlock right or scope reaches it.
+POSIX message queues stay open too, wherever no grant of reading, writing or
+executing governs files.
 
 On a kernel below ABI 6 the default scopes are dropped, and signals, other
 processes' limits and scheduling, and abstract sockets stay open; below ABI 9 the default unix-socket restriction is
@@ -182,8 +184,8 @@ names itself are refused there instead, with
 `ConfigError::LandlockResolveUnixUnenforceable`, since nothing else bounds those
 reaches. A default sandbox closes signals, abstract sockets, the pathname
 sockets the caller does not bind in, and other processes' memory and
-environment through its PID, network and mount namespaces, and SysV IPC and
-POSIX message queues through its IPC namespace.
+environment through its PID, network and mount namespaces. Its IPC namespace
+closes SysV IPC and POSIX message queues.
 
 A reachable service manager is unconfined execution. The user's service
 manager and the session bus listen on unix sockets: pathname ones under
@@ -225,7 +227,7 @@ The curated policy leaves SysV IPC and POSIX message queues alone, since a
 sandbox's IPC namespace makes them its own. A restriction whose command needs
 neither refuses them by listing their calls beside the roster. A name the
 host's architecture lacks resolves to no number and is left out, so the one
-list serves every architecture: 32-bit x86 reaches SysV IPC through one call,
+list serves every architecture. On 32-bit x86, SysV IPC goes through one call,
 `ipc`, and 32-bit platforms add `_time64` forms of the timed calls.
 
 ```rust,no_run
@@ -338,13 +340,17 @@ each of these reaches:
 
 - Its Landlock domain governs file writes, as any grant of reading, writing or
   executing has it do. No grant carrying write access reaches the cgroup v2
-  hierarchy's files. Landlock binds a rule to the inode its path opens, and
-  allows an access wherever a directory on a file's own walk to the root carries
-  one, so a grant is judged by device and inode: it reaches the hierarchy where
-  it opens a file or directory of it, a mount of it in the caller's mount table,
-  a directory above one, or the directory one covers, by whatever name. A bind
-  of `/` or of `/sys` without its submounts names the same directories, and a
-  grant there is refused as a grant on `/` is. A grant is judged at the path
+  hierarchy's files.
+
+  Landlock binds a rule to the inode its path opens. It allows an access
+  wherever a directory on a file's own walk to the root carries one. So a grant
+  is judged by device and inode.
+
+  A grant reaches the hierarchy where it opens a file or directory of it, or a
+  mount of it in the caller's mount table. It also reaches it where it opens a
+  directory above such a mount, or the directory one covers, by whatever name.
+  A bind of `/` or of `/sys` without its submounts names the same directories.
+  A grant there is refused as a grant on `/` is. A grant is judged at the path
   the build resolved it to, which is the path every launch grants.
 - Its seccomp policy lets no call of `clone3` run: it answers it with an
   errno, or kills the thread or the process that makes it. The curated policy

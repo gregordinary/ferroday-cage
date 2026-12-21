@@ -273,8 +273,8 @@ atom grammar the resolver already speaks parses it.
 
 **`prefer_use` is a preference.** It reorders the candidates and removes none,
 so an atom some build satisfies stays satisfiable. The build it picks can still
-refuse a request the default pick resolves, since its own dependencies can name
-a package the binhost does not publish or meet a blocker. Over the same four
+refuse a request the default pick resolves. Its own dependencies can name a
+package the binhost does not publish, or meet a blocker. Over the same four
 hundred seeds:
 
 | Preference | Resolves cleanly | Unsatisfiable atoms | Conflicts | p90 closure |
@@ -286,7 +286,7 @@ hundred seeds:
 | `X`, `gtk`, `qt6`, `systemd` | 284/400 | 26 | 110 | 179 |
 
 The unsatisfiable count is 26 in every row: that is the guarantee stated as a
-number. What a *broad* preference does cost is a larger closure, and a larger
+number. What a *broad* preference does cost is a larger closure. A larger
 closure meets more of the archive's own conflicts, so fewer requests resolve
 cleanly. A narrow one costs nothing measurable.
 
@@ -572,13 +572,14 @@ does not touch it. So the way to add packages to a root you already have is a
 layered build: `stage_layer` takes the base and an overlay upper, and
 `resolve_packages` reads what an increment over the base would install. The
 base stays pristine, and the increment lives in an overlay
-upper that the returned handle removes when dropped. A call that fails removes
-an upper it created. An upper that already existed is yours, and a failure
-leaves it in place. It is taken only where it is a directory you own, as a
-launch takes an overlay layer. The base is a root that holds packages, and the
-upper a directory apart from it: `stage_layer` refuses a base that holds none,
-and an upper that is the base, lies inside it or holds it, before it makes
-anything.
+upper that the returned handle removes when dropped.
+
+A call that fails removes an upper it created. An upper that already existed is
+yours, and a failure leaves it in place. It is taken only where it is a
+directory you own, as a launch takes an overlay layer. The base is a root that
+holds packages, and the upper a directory apart from it: `stage_layer` refuses a
+base that holds none, and an upper that is the base, lies inside it or holds it,
+before it makes anything.
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;
@@ -703,8 +704,8 @@ for a build a resolution chooses.
 
 It also decides each download's declared size, which is why the layer keeps a
 ceiling of its own beside it. The index's `SIZE` bounds a fetch, and an
-understated one fails closed: the body runs past the size, and the download is
-refused as a transport failure before anything is written short or digested. An
+understated one fails closed. The body runs past the size, and the download is
+refused as a transport failure. Nothing is written short or digested first. An
 overstated one only relaxes the bound, since a transport caps at
 the smaller of the declared size and its own ceiling. A hundred packages each
 declaring `SIZE: 18446744073709551615` would therefore buy that ceiling a

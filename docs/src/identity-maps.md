@@ -228,7 +228,7 @@ anything:
 - A missing helper, commonly a container runtime installed without its
   recommended packages.
 - A helper stripped of its privilege, or one on a filesystem mounted `nosuid`,
-  which honours neither a setuid bit nor a file capability.
+  which honors neither a setuid bit nor a file capability.
 - A symlinked subordinate file, or an absent allocation.
 
 A file-capability helper needs only the capability its map file asks for,

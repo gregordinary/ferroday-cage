@@ -455,13 +455,13 @@ image's runtime provides its own. When no delegate can establish a range map the
 export fails with `ProvisionError::ExportUnprivileged`, naming what the host is
 missing.
 
-The attributes the host assigns rather than the tree carries are left out.
-Those are a security module's labels, such as `security.selinux`, the integrity
-subsystem's `security.ima` and `security.evm`, overlayfs's own `overlay.*`
-bookkeeping, and the properties Btrfs stores a file by, such as
-`btrfs.compression`, which a new file takes from its directory. They describe
-the host the tree sat on, and they differ between two hosts holding the same
-tree.
+The attributes the host assigns rather than the tree carries are left out. Those
+are a security module's labels, such as `security.selinux`, and the integrity
+subsystem's `security.ima` and `security.evm`. So are overlayfs's own
+`overlay.*` bookkeeping and the properties Btrfs stores a file by. A new file
+takes such a property, `btrfs.compression` for one, from its directory. They
+describe the host the tree sat on, and they differ between two hosts holding the
+same tree.
 
 Each attribute is a `SCHILY.xattr.` pax record, its name written as its bytes.
 An attribute no record writes so that every tar reader reads it back alike
@@ -1098,14 +1098,15 @@ that became a directory, or a named pipe that became a socket.
 
 The list holds only what the merged view shows differently from the lowers. A
 directory the overlay copied up for a change beneath it is not a change. Nor is
-a file rewritten with the bytes it had, or a change of times alone. The upper
-is read by descriptor and never through a symbolic link, since the command
-that wrote it is untrusted. The reader holds the directories of one level at a
-time. An upper nested deeper than the caller's descriptor limit is still read,
-forked and applied whole. A change set holds each change's path, and the paths
-of a nest together grow with the square of its depth. So a directory nested so
-deeply that a path beneath it could pass 8 KiB, twice `PATH_MAX`, is
-listed as incomplete, and what lies beneath it is not listed.
+a file rewritten with the bytes it had, or a change of times alone.
+
+The upper is read by descriptor and never through a symbolic link, since the
+command that wrote it is untrusted. The reader holds the directories of one
+level at a time. An upper nested deeper than the caller's descriptor limit is
+still read, forked and applied whole. A change set holds each change's path, and
+the paths of a nest together grow with the square of its depth. So a directory
+nested so deeply that a path beneath it could pass 8 KiB, twice `PATH_MAX`, is
+listed as incomplete. What lies beneath it is not listed.
 
 An overlay this library mounts records a deletion as a whiteout and nothing
 else. A layer holding another record, such as a renamed directory's redirect,
@@ -1121,20 +1122,23 @@ the rest through. A change is refused for one of these reasons:
 
 - It touches a protected path. By default those are `.git`, `.envrc`, husky's
   `.husky` and mise's `mise.toml` and `mise.local.toml`, with or without a
-  leading dot, at any depth. At the top they are `.vscode`, `.idea`,
-  `.github/workflows`, `.gitlab-ci.yml`, shell startup files, `.ssh`, the user's
-  systemd units, desktop autostart entries and session environment, git's
-  `.gitconfig` and `.config/git`, lefthook's configuration and script
-  directories, pre-commit's `.pre-commit-config.yaml`, mise's other
-  configuration, and the project settings of agent runtimes: `.claude`,
-  `.mcp.json`, `.gemini` and `.cursor`. A tool acts on each before the user runs
-  anything of the project's. `protect` adds a
-  path, and `protected` replaces the set. A name matches without regard to
-  ASCII case, as a case-insensitive directory looks it up, so `.GIT/config`
-  touches `.git`. A path is read from the target's top, its `.` and `..`
-  resolved, so `/.github/workflows` and `./.github/workflows` are one path. A
-  path that names the top or climbs above it, and a name that is not one name,
-  protect everything, so the apply refuses every change and says which.
+  leading dot, at any depth.
+
+  At the top they are `.vscode`, `.idea`, `.github/workflows`, `.gitlab-ci.yml`,
+  shell startup files and `.ssh`. Also at the top are the user's systemd units,
+  desktop autostart entries and session environment, and git's `.gitconfig` and
+  `.config/git`. So are lefthook's configuration and script directories,
+  pre-commit's `.pre-commit-config.yaml`, and mise's other configuration. So
+  are the project settings of agent runtimes: `.claude`, `.mcp.json`, `.gemini`
+  and `.cursor`. A tool acts on each before the user runs anything of the
+  project's.
+
+  `protect` adds a path, and `protected` replaces the set. A name matches
+  without regard to ASCII case, as a case-insensitive directory looks it up, so
+  `.GIT/config` touches `.git`. A path is read from the target's top, its `.`
+  and `..` resolved, so `/.github/workflows` and `./.github/workflows` are one
+  path. A path that names the top or climbs above it, and a name that is not one
+  name, protect everything, so the apply refuses every change and says which.
 - The target changed the path after the run began. That is judged by the
   entry's change time against the upper's birth time, or a time `since` names.
   An upper a fork made is judged by when the run it was forked from began,
@@ -1158,11 +1162,13 @@ the rest through. A change is refused for one of these reasons:
 A run writes through a link, so a change is listed where the link leads. Where
 the target's `.bashrc` is a link to `dotfiles/bashrc`, as a dotfile manager
 makes it, an append to `.bashrc` is a change at `dotfiles/bashrc`. So the apply
-resolves each protected path through the target's own links. It protects the
-place a path leads to and each link on the way, and follows each link inside a
-protected directory, such as a hook in `.husky` that links to a script
-elsewhere. A protected name is looked up in the target's top and in each
-directory on a change's path. A link of that name elsewhere is not followed.
+resolves each protected path through the target's own links.
+
+It protects the place a path leads to and each link on the way. It also follows
+each link inside a protected directory, such as a hook in `.husky` that links to
+a script elsewhere. A protected name is looked up in the target's top and in
+each directory on a change's path. A link of that name elsewhere is not
+followed.
 
 A hook written through a `.git` that is a link to `gitdata` is listed as
 `gitdata/hooks/pre-commit`. Where `.git` is protected, the apply also protects
@@ -1179,11 +1185,11 @@ change's path:
 - Each file the repository's configuration includes, by `include.path` or
   `includeIf`.
 - Each hooks directory a `core.hooksPath` in its configuration names.
-- Each file in the work tree that a program the configuration has git run
-  names, such as `core.fsmonitor = tools/fsmonitor`, which `git status` runs,
-  a filter's `clean`, or a diff driver's `textconv`. Each word of the command
-  is taken for a path from the top of the work tree, so `bash scripts/clean.sh`
-  protects `scripts/clean.sh`.
+- Each file in the work tree that the configuration names as a program for git
+  to run. Examples are `core.fsmonitor = tools/fsmonitor`, which `git status`
+  runs, a filter's `clean`, and a diff driver's `textconv`. Each word of the
+  command is taken for a path from the top of the work tree, so
+  `bash scripts/clean.sh` protects `scripts/clean.sh`.
 - What a link at the configuration, at the hooks directory, or at a hook leads
   to, such as a script a `.git/hooks/pre-commit` link names.
 
@@ -1218,17 +1224,20 @@ beneath a directory the changes remove too, so the removal empties it.
 A file keeps its holes, and names that share an inode stay one file. The
 permission bits are carried without the set-id bits. What the caller's umask
 withholds from the group and from others is withheld here too, unless the
-target's entry gives it already. `user.` attributes and access control lists are
-carried whole, but for a directory's default list. That list gives what is made
-in the directory its permissions in place of the umask, so it is held to the
-umask as a mode is: its entry for others, and its owning group's where it names
-no one. Owners, times and file capabilities are not carried. What is written
-takes the group the kernel gives what is made in its directory, which is the
-directory's own where it has the set-group-ID bit, and a directory keeps that
-bit where the target gave it one. A new entry takes
-no list that a default list in the target would give it. A named pipe, a socket
-or a device is not written. The report lists it as skipped, and what the target
-holds there stays.
+target's entry gives it already.
+
+`user.` attributes and access control lists are carried whole, but for a
+directory's default list. That list gives what is made in the directory its
+permissions in place of the umask. So it is held to the umask as a mode is. The
+umask holds its entry for others, and its owning group's entry where the list
+names no one. A new entry takes no list that a default list in the target would
+give it.
+
+Owners, times and file capabilities are not carried. What is written takes the
+group the kernel gives what is made in its directory. That is the directory's
+own group where it has the set-group-ID bit, and a directory keeps that bit
+where the target gave it one. A named pipe, a socket or a device is not written.
+The report lists it as skipped, and what the target holds there stays.
 
 ### Forking an upper
 
