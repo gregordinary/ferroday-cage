@@ -271,8 +271,8 @@ fn a_launch_ends_as_its_command_did_or_at_its_deadline_however_it_starts() {
         ));
     }
     if common::require::seccomp() {
-        let restricted = ["--restrict", "--seccomp", "curated"];
-        ways.push(("restricted", restricted.to_vec()));
+        let restricted = [common::restrict(), &["--seccomp", "curated"]].concat();
+        ways.push(("restricted", restricted.clone()));
         ways.push((
             "restricted on a terminal",
             [&restricted[..], &["--terminal"]].concat(),
@@ -374,10 +374,10 @@ fn a_restriction_writes_its_seccomp_refusals_however_it_starts() {
         return;
     }
     let command = [unshare, "--user", "true"];
-    assert_refusal_written("plain", &["--restrict"], &command, "unshare");
+    assert_refusal_written("plain", common::restrict(), &command, "unshare");
     assert_refusal_written(
         "terminal",
-        &["--restrict", "--terminal"],
+        &[common::restrict(), &["--terminal"]].concat(),
         &command,
         "unshare",
     );

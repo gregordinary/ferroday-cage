@@ -716,11 +716,13 @@ consumer upgrading can skip it.
   command's own. The shadow suite's `newuidmap` and `newgidmap`, which write a
   range identity map, run under a child of their own, which holds what writing
   one takes and executes nothing; so does a command at either's path in a
-  sandbox's root. `fcage --apparmor-profile` prints the profile as the
-  repository holds it, in `crates/ferroday-cage-cli/apparmor/fcage`. The guide
-  gains a chapter, "An AppArmor profile for fcage", with the steps that install
-  it and what it holds, and `SECURITY.md` states which reports about it are in
-  scope (`ferroday-cage-cli`).
+  sandbox's root. Under the profile, `fcage` runs a restriction only where it
+  gives its command a Landlock domain, which keeps the command from tracing the
+  user's other `fcage` processes. `fcage --apparmor-profile` prints the profile
+  as the repository holds it, in `crates/ferroday-cage-cli/apparmor/fcage`. The
+  guide gains a chapter, "An AppArmor profile for fcage", with the steps that
+  install it and what it holds, and `SECURITY.md` states which reports about it
+  are in scope (`ferroday-cage-cli`).
 - The library's crate holds an AppArmor profile template for a program that
   links it, `apparmor/template`, with the rules of `fcage`'s profile. The
   guide's chapter on that profile gains "A program that links the library",

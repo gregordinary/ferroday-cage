@@ -361,6 +361,12 @@ what the command consumes. The `processes` limit counts every process of the
 calling user's on the host, the caller's own among them, and holds nothing for
 a root caller, whose build refuses one.
 
+Under [the AppArmor profile it ships](apparmor-profile.md#commands), `fcage`
+runs a restriction only with a Landlock domain. A grant gives one, and so do a
+scope and the unix-socket restriction. The domain keeps the command from the
+user's other `fcage` processes, which hold the profile's grant. Below Landlock
+ABI 6, where no scope applies, a restriction there needs a grant.
+
 [`Restriction`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Restriction.html
 [`landlock_fs`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.RestrictionBuilder.html#method.landlock_fs
 [`landlock_net`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.RestrictionBuilder.html#method.landlock_net

@@ -9,6 +9,7 @@ use super::Launch;
 use super::pending::Wanted;
 use super::process::apply_process;
 use super::start::judge_streams;
+use crate::apparmor;
 use crate::args::{Joining, KILL_AFTER, Options, compose_seccomp};
 use crate::events::Fault;
 use crate::exit::{Diagnostic, fail, usage_error};
@@ -24,6 +25,9 @@ pub(super) fn run_restricted(mut options: Options) -> ExitCode {
         Ok(builder) => builder,
         Err(message) => return usage_error(format_args!("{message}")),
     };
+    if let Err(code) = refuse_under_the_profile(&builder) {
+        return code;
+    }
     // As for a sandbox: each stream is judged, and one that is a file is relayed
     // rather than handed over. On a terminal, the restriction's comes from the
     // host's own /dev/ptmx, the one its command sees, so the fallback gets the
@@ -79,6 +83,27 @@ fn restriction_builder(options: &mut Options) -> Result<RestrictionBuilder, Stri
         None,
         std::env::var_os("TERM"),
     ))
+}
+
+/// Refuses a restriction whose command the AppArmor profile `fcage` ships
+/// would leave able to reach the user's other `fcage` processes, where this
+/// `fcage` runs under that profile: one with no Landlock domain, which
+/// [`apparmor::restriction_refusal`] explains.
+///
+/// The restriction is built here to read what its build resolves, and built
+/// again by the launch. One this build refuses is left to the launch, which
+/// reports the refusal as every launch does.
+fn refuse_under_the_profile(builder: &RestrictionBuilder) -> Result<(), ExitCode> {
+    if !apparmor::in_force() {
+        return Ok(());
+    }
+    let Ok(restriction) = builder.clone().build() else {
+        return Ok(());
+    };
+    match apparmor::restriction_refusal(&restriction.resolved_inputs().hardening) {
+        None => Ok(()),
+        Some(refusal) => Err(fail(Diagnostic(Fault::plain("fcage", refusal)))),
+    }
 }
 
 /// Makes `fcage` non-dumpable for the rest of its life, ahead of a restricted

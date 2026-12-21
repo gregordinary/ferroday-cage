@@ -192,10 +192,18 @@ The profile makes three statements, and each has a condition.
 A command is held to `fcage//command` wherever the profile is installed,
 whatever else the host sets. It is confined from its exec, and every program
 it executes stays under both profiles. The profile gives it no rule to change
-profile by. It cannot trace `fcage`'s own processes, or read their memory
-through `/proc`, since they run in a user namespace above its own. An `fcage` run as a command fails
-to launch, refused a user namespace, and names `fcage//command` as what refused
-it.
+profile by. An `fcage` run as a command fails to launch, refused a user
+namespace, and names `fcage//command` as what refused it.
+
+A command cannot trace `fcage`'s own processes, which run under the `fcage`
+profile, or read their memory or their files through `/proc`:
+
+- A sandbox's command runs in a user namespace below theirs.
+- A restricted command, which `--restrict` runs in the host's user namespace
+  beside them, is kept from them by its Landlock domain. Under the profile,
+  `fcage` refuses a restriction that gives its command no domain. Below
+  Landlock ABI 6, where no scope gives one, that is a restriction with no
+  Landlock grant.
 
 A command at the path of one of the shadow suite's helpers is held to
 `fcage//idmap-helper` instead, and executes nothing.
@@ -392,7 +400,7 @@ sudo apparmor_parser --replace /etc/apparmor.d/harness
 What this chapter says of `fcage` under its profile holds for the program
 under this one. The path is a grant, so install the program where only root
 can write. The site's files are `local/harness`, `local/harness-idmap-helper`
-and `local/harness-command`. Three things are the program's own to settle:
+and `local/harness-command`. Four things are the program's own to settle:
 
 - **Every program it executes is a command.** The child profile holds each
   one, whether the library launched it in a sandbox or the program started it
@@ -407,6 +415,13 @@ and `local/harness-command`. Three things are the program's own to settle:
   `LD_PRELOAD` loads a local user's own code into it under the profile, and
   the restriction is lifted for that code. The other two routes close with the
   same host settings.
+- **Restrictions.** A [restriction](restriction-fallback.md)'s command runs
+  in the program's own user namespace, beside the program's processes, which
+  hold the profile's grant. Without a Landlock domain it can trace them, where
+  Yama's `ptrace_scope` allows, and read their files through `/proc`. `fcage`
+  runs a restriction under its profile only with a domain. The program makes
+  the same check: the hardening `Restriction::resolved_inputs` records has a
+  Landlock grant, a scope or the unix-socket restriction, and a Landlock ABI.
 - **The setup's kernel surface.** Whoever can run the program reaches what its
   launches do, on the inputs it takes from them. [The setup's kernel
   surface](#the-setups-kernel-surface) applies as written, and the binary's

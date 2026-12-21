@@ -10,8 +10,8 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
-use ferroday_cage::Error;
 use ferroday_cage::host::{self, Confinement, SysctlReading, UsernsBlocker};
+use ferroday_cage::{Error, LandlockScope, ResolvedHardening};
 
 /// The profile, as the repository holds it.
 ///
@@ -145,11 +145,7 @@ impl Install {
         let confinement = host::confinement();
         Install {
             binary: std::env::current_exe().ok(),
-            in_force: matches!(
-                &confinement,
-                Some(Confinement::AppArmor { profile, mode, .. })
-                    if profile == NAME && mode == "enforce"
-            ),
+            in_force: is_the_profile(confinement.as_ref()),
             confined_by: confinement.map(|confinement| confinement.to_string()),
             file: InstalledFile::read(),
             statically_linked: std::fs::read("/proc/self/auxv")
@@ -297,6 +293,68 @@ impl Install {
         }
         format!("fcage --apparmor-profile prints the profile it ships, and {CHAPTER} installs it")
     }
+}
+
+/// Whether this process runs under the profile, in enforce mode.
+pub(crate) fn in_force() -> bool {
+    is_the_profile(host::confinement().as_ref())
+}
+
+/// Whether `confinement` is the profile, alone and in enforce mode.
+fn is_the_profile(confinement: Option<&Confinement>) -> bool {
+    matches!(
+        confinement,
+        Some(Confinement::AppArmor { profile, mode, .. }) if profile == NAME && mode == "enforce"
+    )
+}
+
+/// Why a restriction is refused under the profile, where it gives its command
+/// no Landlock domain, as `hardening`, what its build resolved, records.
+///
+/// A restricted command runs as the calling user in the host's user
+/// namespace, beside the user's other `fcage` processes: their launches, their
+/// sessions and their clients. Those run under the profile, which grants them
+/// a user namespace and every capability in it. Where the command could trace
+/// one, or write its memory through `/proc`, it would run code under that
+/// grant, and where it could read one's entries in `/proc`, it would reopen
+/// the files that one holds. Yama's `ptrace_scope`, at 1 or higher, refuses
+/// the first against a process that is not the command's descendant, and
+/// nothing on the host refuses the second. A Landlock domain refuses both
+/// against every process outside it, whatever it grants, so `fcage` runs a
+/// restriction under the profile only with one.
+pub(crate) fn restriction_refusal(hardening: &ResolvedHardening) -> Option<String> {
+    let domain = match hardening {
+        ResolvedHardening::Applied {
+            landlock_fs,
+            landlock_net,
+            landlock_resolve_unix,
+            landlock_scope,
+            landlock_abi,
+            ..
+        } => {
+            landlock_abi.is_some()
+                && (!landlock_fs.is_empty()
+                    || !landlock_net.is_empty()
+                    || *landlock_resolve_unix
+                    || *landlock_scope != 0)
+        }
+        _ => false,
+    };
+    (!domain).then(|| {
+        let remedy = if host::landlock_abi().is_none() {
+            "this kernel offers no Landlock, so no restriction runs under the profile"
+        } else if !host::landlock_enforces_scope(LandlockScope::Signal) {
+            "this kernel's Landlock enforces no scope, so give the restriction a Landlock grant"
+        } else {
+            "give the restriction a Landlock grant, or keep a Landlock scope, as \
+             --landlock-scope does by default"
+        };
+        format!(
+            "under the AppArmor profile {NAME:?}, a restriction needs a Landlock domain, which \
+             keeps its command from tracing the user's other fcage processes and reading their \
+             files, and this one has none: {remedy}"
+        )
+    })
 }
 
 /// `kernel.apparmor_restrict_unprivileged_unconfined`, as a reason names it.
@@ -479,6 +537,60 @@ mod tests {
         assert!(
             reasons[0].contains("has no kernel.yama.ptrace_scope"),
             "{reasons:?}"
+        );
+    }
+
+    /// What a restriction built on this host resolves its hardening to, with
+    /// `landlock` adding whatever Landlock settings the case needs, over a
+    /// curated seccomp policy that makes it a restriction without them. `None`
+    /// where the build refuses it.
+    fn resolved(
+        landlock: impl FnOnce(ferroday_cage::RestrictionBuilder) -> ferroday_cage::RestrictionBuilder,
+    ) -> Option<ResolvedHardening> {
+        use ferroday_cage::{Restriction, SeccompPolicy, SeccompRules};
+        let builder = Restriction::builder()
+            .command("/bin/true")
+            .seccomp(SeccompPolicy::Rules(SeccompRules::curated()));
+        let restriction = landlock(builder).build().ok()?;
+        Some(restriction.resolved_inputs().hardening)
+    }
+
+    /// A restriction with no Landlock grant, no scope and no unix-socket
+    /// restriction has no domain, and is refused under the profile on any
+    /// kernel; a grant gives it one wherever the kernel has Landlock, and the
+    /// default scopes give it one wherever the kernel enforces a scope.
+    #[test]
+    fn a_restriction_runs_under_the_profile_only_with_a_landlock_domain() {
+        let abi = host::landlock_abi();
+        let scoped_kernel = host::landlock_enforces_scope(LandlockScope::Signal);
+        let none = resolved(|builder| builder.landlock_scope([]).landlock_resolve_unix(false))
+            .expect("a seccomp policy alone makes a restriction");
+        let refusal = restriction_refusal(&none).expect("no domain is refused");
+        assert!(
+            refusal.contains("a restriction needs a Landlock domain"),
+            "{refusal}"
+        );
+        let remedy = if abi.is_none() {
+            "this kernel offers no Landlock, so no restriction runs under the profile"
+        } else if !scoped_kernel {
+            "this kernel's Landlock enforces no scope, so give the restriction a Landlock grant"
+        } else {
+            "as --landlock-scope does by default"
+        };
+        assert!(refusal.ends_with(remedy), "{refusal}");
+
+        let granted =
+            resolved(|builder| builder.landlock_fs(ferroday_cage::FsAccess::READ, "/usr"));
+        assert_eq!(abi.is_some(), granted.is_some(), "{granted:?}");
+        if let Some(granted) = granted {
+            assert_eq!(restriction_refusal(&granted), None);
+        }
+
+        let scoped = resolved(|builder| builder).expect("the default scopes never refuse");
+        assert_eq!(
+            restriction_refusal(&scoped).is_none(),
+            scoped_kernel,
+            "{scoped:?}"
         );
     }
 

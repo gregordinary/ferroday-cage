@@ -349,6 +349,37 @@ fn a_command_at_the_path_of_a_helper_runs_under_the_helpers_profile() {
     }
 }
 
+/// A restriction runs under the profile only with a Landlock domain, which
+/// keeps its command from tracing the user's other `fcage` processes and
+/// reading their files: those share its user namespace and run under the
+/// profile's grant. One with no grant, no scope and no unix-socket restriction
+/// is refused, and a grant gives it one.
+#[test]
+fn the_installed_fcage_runs_a_restriction_only_with_a_landlock_domain() {
+    if !installed() || !common::require::seccomp() {
+        return;
+    }
+    let unscoped = [
+        "--restrict",
+        "--seccomp",
+        "curated",
+        "--landlock-scope",
+        "",
+        "--no-landlock-resolve-unix",
+    ];
+    let output = fcage(&[&unscoped[..], &["--", "/bin/true"]].concat());
+    assert_eq!(output.status.code(), Some(125), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(
+            "under the AppArmor profile \"fcage\", a restriction needs a Landlock domain"
+        ),
+        "{output:?}"
+    );
+
+    let output = fcage(&[&unscoped[..], &["--landlock-ro", "/", "--", "/bin/true"]].concat());
+    assert!(output.status.success(), "{output:?}");
+}
+
 /// The installed `fcage` names no ELF interpreter, so the kernel runs no
 /// loader for it, and the loader's variables, `LD_PRELOAD` among them, bring no
 /// code of a user's own under the profile.

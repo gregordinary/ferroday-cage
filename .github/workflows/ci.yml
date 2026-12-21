@@ -702,11 +702,11 @@ jobs:
         # fcage launches where the test binary cannot, and that aa-exec into
         # the profile leaves the restriction in force for the program it runs.
         # A filter no test matches would pass having run nothing, so the
-        # module's 18 tests are counted first.
+        # module's 19 tests are counted first.
         run: |
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=1
           listed=$(cargo test --locked -p ferroday-cage-cli --all-features --test fcage -- --list apparmor:: | grep -c ': test$')
-          [ "$listed" -eq 18 ] || { echo "::error::$listed tests are in apparmor::, not 18"; exit 1; }
+          [ "$listed" -eq 19 ] || { echo "::error::$listed tests are in apparmor::, not 19"; exit 1; }
           cargo test --locked -p ferroday-cage-cli --all-features --test fcage -- apparmor::
         env:
           FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log

@@ -89,11 +89,13 @@ three statements, and a report is judged against them:
 
 - **Commands are held to `fcage//command`.** A command at the path of one of the
   shadow suite's helpers, `newuidmap` and `newgidmap`, is held to
-  `fcage//idmap-helper` instead. In scope: a command that leaves its profile,
-  holds a capability that profile refuses, or creates a user namespace of its
-  own. Not in scope: a program a service starts for the command where the launch
-  put that service in the command's reach. The user's service manager and
-  session bus are such services, and a default sandbox hides both.
+  `fcage//idmap-helper` instead. A command `--restrict` runs is a command too,
+  and `fcage` runs a restriction under the profile only with a Landlock domain.
+  In scope: a command that leaves its profile, holds a capability that profile
+  refuses, or creates a user namespace of its own. Not in scope: a program a
+  service starts for the command where the launch put that service in the
+  command's reach. The user's service manager and session bus are such services,
+  and a default sandbox hides both.
 - **The user's other programs are kept off the `fcage` profile only on a
   hardened host.** That is a host with
   `kernel.apparmor_restrict_unprivileged_unconfined` at `1`,
