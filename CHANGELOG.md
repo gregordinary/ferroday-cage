@@ -2554,6 +2554,10 @@ consumer upgrading can skip it.
   group bits are the list's mask, and without the list's named entries: the
   owning group got the mask's permissions, and the users and groups a default
   above it named got entries the base never had.
+- The guide and `CageBuilder::bind`'s documentation say that the managed
+  `resolv.conf` comes after the caller's mounts, ahead only of a path made
+  read-only at it or above it, which takes the file in. They said it was
+  applied last of all.
 
 ### Internal
 

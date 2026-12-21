@@ -331,9 +331,9 @@ impl CageBuilder {
     /// `source` is a host path and must exist at build time; `target` is an
     /// absolute path inside the sandbox. Mounts are applied in the order they
     /// are configured — binds and raw mounts in one sequence — after the
-    /// managed mount profile, save the `resolv.conf` bind of
-    /// [`Network::Host`], which is applied last of all. Submounts of the
-    /// source are included.
+    /// managed mount profile, save the managed `resolv.conf`, which comes after
+    /// them, ahead only of a path made [read-only](Self::read_only) at it or
+    /// above it. Submounts of the source are included.
     ///
     /// A missing target is created inside the rootfs, including missing parent
     /// directories. Those directories are created mode `0755` and persist in

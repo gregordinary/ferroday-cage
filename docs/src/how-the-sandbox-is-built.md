@@ -605,7 +605,9 @@ can be disabled:
 - **`/tmp`** is a fresh tmpfs.
 
 The caller's own mounts apply after the managed profile, in configuration
-order, with one exception: the managed `resolv.conf` is applied last of all.
+order, with one exception: the managed `resolv.conf` comes after them, ahead
+only of a path the caller makes read-only at it or above it, which takes the
+file in.
 Binds, raw mounts (see [Profiles](profiles.md) for the escape hatch), and
 symbolic links share one sequence rather than being applied kind by kind. A
 mount that covers a path an earlier one established can then be ordered
@@ -676,7 +678,10 @@ On the command line, `--overlay-tree DIR UPPER` overlays a directory at its own
 path. A profile's `kind = "overlay"` mount can name another target, stacked
 lowers, or a work directory.
 
-Last comes the managed `resolv.conf`. Where
+After the caller's mounts comes the managed `resolv.conf`, ahead only of a path
+made read-only at it or above it, which makes the file read-only with the rest
+of its tree. A mount of the caller's that covers it with another tree stays
+before it, so the file lands in that tree. Where
 [`nameservers`](https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.CageBuilder.html#method.nameservers)
 names some, it is a file of the sandbox's own, under every network. The file
 holds a `nameserver` line for each, bound read-only from a tmpfs of its own as a
