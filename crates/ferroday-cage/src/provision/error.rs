@@ -23,7 +23,9 @@ pub enum ProvisionError {
     /// The destination path cannot host a rootfs directory.
     ///
     /// The path has no final component, or something that is not a
-    /// directory already exists there.
+    /// directory already exists there, or its name leaves no room for the
+    /// names a publication keeps beside it: a staging tree's is the name with
+    /// 23 bytes more, and no name is longer than 255 bytes.
     #[non_exhaustive]
     DestUnusable {
         /// The destination as it was given.
@@ -397,7 +399,8 @@ impl fmt::Display for ProvisionError {
             }
             ProvisionError::DestUnusable { path } => write!(
                 f,
-                "cannot publish a rootfs at {}: the path has no final component or is not a directory",
+                "cannot publish a rootfs at {}: the path has no final component, is not a \
+                 directory, or has a name too long for the names kept beside it",
                 path.display(),
             ),
             // A path in this variant, and in the entry variants below, may be

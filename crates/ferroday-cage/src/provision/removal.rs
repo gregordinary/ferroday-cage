@@ -218,8 +218,12 @@ impl Remove {
             self.id_mapper.as_ref(),
             self.remove_lock,
         )?;
-        // Both are there for an overlay upper alone.
-        let Some(work) = &self.work else {
+        // Both are there for an overlay upper alone. An upper whose work
+        // directory's name is too long to be has none.
+        let Some(work) = self.work.as_ref().filter(|work| {
+            work.file_name()
+                .is_some_and(|name| name.len() <= crate::mechanism::bounds::NAME_MAX)
+        }) else {
             return Ok(());
         };
         remove_dest(work, &self.identity_map, self.id_mapper.as_ref(), false)?;
@@ -1009,6 +1013,34 @@ mod tests {
         assert!(!work.exists(), "the work directory survived");
         assert!(!cache.exists(), "the killed build's cache survived");
         assert_eq!(fs::read(&lock).unwrap(), b"someone else's");
+    }
+
+    #[test]
+    fn a_destination_whose_siblings_names_are_too_long_is_removed_whole() {
+        // A name of up to 255 bytes leaves some of the names kept beside it,
+        // the lock, the tree a removal sets aside, a publication's staging tree
+        // and its caches, too long to be. Nothing is at such a name, and the
+        // removal takes it so, rather than failing at the first, after the
+        // tree went and before its lock did.
+        let dir = Scratch::for_test("provision", "remove-long-names");
+        for name in [233, 245, 246, 250, 251, 255] {
+            let dest = dir.join("n".repeat(name));
+            fs::create_dir_all(dest.join("etc")).unwrap();
+            fs::write(dest.join("etc/hostname"), b"x").unwrap();
+            remove(&dest).unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(
+                ferroday_cage_testkit::scratch::entries(&dir),
+                Vec::<String>::new(),
+                "{name}: the removal left something",
+            );
+        }
+        let upper = dir.join("u".repeat(252));
+        fs::create_dir(&upper).unwrap();
+        Remove::overlay_upper(&upper)
+            .identity_map(crate::IdentityMap::Single)
+            .run()
+            .expect("an upper with no room for a work directory is removed");
+        assert!(!upper.exists());
     }
 
     #[test]

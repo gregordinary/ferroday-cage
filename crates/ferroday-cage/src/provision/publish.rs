@@ -14,8 +14,8 @@ use super::containment;
 use super::error::ProvisionError;
 use super::removal::remove_tree;
 use super::staging::{
-    TreeTop, create_private_dirs, create_tree_top_at, lock_exclusive, lock_exclusive_unless,
-    lock_path, publication_leftovers, removing_path, staging_path,
+    MAX_PUBLISHED_NAME, TreeTop, create_private_dirs, create_tree_top_at, lock_exclusive,
+    lock_exclusive_unless, lock_path, publication_leftovers, removing_path, staging_path,
 };
 use super::{
     Delegate, ObserverCell, ProvisionObserver, ProvisionRequest, Provisioned, Provisioner,
@@ -165,7 +165,8 @@ impl<'obs> Provision<'obs> {
 /// # Errors
 ///
 /// Returns [`ProvisionError::DestUnusable`] when `dest` cannot host a
-/// rootfs directory, any error of the provisioner itself, and
+/// rootfs directory, its name too long for every name kept beside it among
+/// those it cannot, any error of the provisioner itself, and
 /// [`ProvisionError::Io`] for failures of the publication machinery. When
 /// the provisioner fails, or the tree it built cannot be synced or published,
 /// the staging directory is removed and `dest` is left as it was. One failure
@@ -209,10 +210,17 @@ fn ensure_inner(
     }
 
     // A path with no final component names no directory to publish, and has
-    // no lock beside it.
-    let (Some(lock_path), Some(staging), Some(removing)) =
-        (lock_path(dest), staging_path(dest), removing_path(dest))
-    else {
+    // no lock beside it. A name too long for every name a publication keeps
+    // beside it would fail part-way, at the first of them it reached.
+    let fits = dest
+        .file_name()
+        .is_some_and(|name| name.len() <= MAX_PUBLISHED_NAME);
+    let (true, Some(lock_path), Some(staging), Some(removing)) = (
+        fits,
+        lock_path(dest),
+        staging_path(dest),
+        removing_path(dest),
+    ) else {
         return Err(ProvisionError::DestUnusable {
             path: dest.to_path_buf(),
         });
@@ -442,6 +450,30 @@ mod tests {
         ] {
             assert_eq!(xattr::get(path, list), None, "{} {list}", path.display());
         }
+    }
+
+    #[test]
+    fn ensure_refuses_a_name_too_long_for_the_names_kept_beside_it() {
+        // A staging tree's package cache is the destination's name and 23 bytes
+        // more. A name too long for it is refused before anything is made,
+        // where it would fail part-way at the first sibling it reached.
+        let dir = Scratch::for_test("provision", "long-name");
+        let longest = dir.join("n".repeat(232));
+        assert_eq!(ensure(&longest, &mut Touch).unwrap(), Provisioned::Created);
+        crate::provision::remove(&longest).expect("the tree is removed");
+        for name in [233, 245, 250, 255] {
+            let dest = dir.join("n".repeat(name));
+            let err = ensure(&dest, &mut Touch).unwrap_err();
+            assert!(
+                matches!(err, ProvisionError::DestUnusable { .. }),
+                "{name}: {err}"
+            );
+        }
+        assert_eq!(
+            ferroday_cage_testkit::scratch::entries(&dir),
+            Vec::<String>::new(),
+            "nothing is left beside the destinations",
+        );
     }
 
     #[test]

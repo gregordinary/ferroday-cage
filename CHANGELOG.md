@@ -2501,6 +2501,14 @@ consumer upgrading can skip it.
   guest to TCP carries the flags of a reply of the nameserver's own and the
   answer's response code, where it carried the upstream's flags, its
   authoritative-answer and authenticated-data bits among them.
+- `provision::ensure` refuses a destination whose name is longer than 232
+  bytes with `ProvisionError::DestUnusable` before it makes anything. A
+  staging tree's package cache is the name and 23 bytes more, and no name is
+  longer than 255 bytes, so such a destination failed part-way, at the first
+  name it kept beside the destination that could not be. A removal takes such
+  a name, which nothing can be at, for one that is absent: `provision::remove`
+  of a tree whose name was 233 to 245 bytes long deleted the tree, then failed
+  and left its lock, and every later removal failed the same way.
 
 ### Internal
 

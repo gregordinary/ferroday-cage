@@ -15,6 +15,20 @@ use rustix::io::Errno;
 
 use crate::mechanism::frame;
 
+/// `name` as the final component of a path beside `dest`, in the directory
+/// `dest` is named in, or `None` where `dest` has no final component or `name`
+/// is longer than a filesystem takes a name to be.
+///
+/// Nothing can be at a name that long, so a removal takes such a sibling for
+/// absent, and a publication, which needs every name it keeps beside its
+/// destination, refuses the destination before it begins
+/// ([`MAX_PUBLISHED_NAME`]).
+fn beside(dest: &Path, name: impl FnOnce(&OsStr) -> OsString) -> Option<PathBuf> {
+    let sibling = name(dest.file_name()?);
+    (sibling.len() <= crate::mechanism::bounds::NAME_MAX)
+        .then(|| crate::path::parent_of(dest).join(sibling))
+}
+
 /// The name of the publication lock [`ensure`] keeps beside a destination of
 /// this name: `<name>.lock`.
 ///
@@ -26,34 +40,44 @@ fn lock_name(name: &OsStr) -> OsString {
 }
 
 /// The path of the publication lock beside `dest`, or `None` for a path with no
-/// final component, which [`ensure`] refuses to publish at.
+/// final component, which [`ensure`] refuses to publish at, or one whose lock's
+/// name is too long to be ([`beside`]).
 ///
 /// [`ensure`]: crate::provision::ensure
 pub(super) fn lock_path(dest: &Path) -> Option<PathBuf> {
-    let name = dest.file_name()?;
-    Some(crate::path::parent_of(dest).join(lock_name(name)))
+    beside(dest, lock_name)
 }
 
+/// The role of the tree [`ensure`] stages beside its destination, in the hidden
+/// sibling's name.
+///
+/// [`ensure`]: crate::provision::ensure
+const STAGING_ROLE: &str = "staging";
+
 /// Where [`ensure`] stages the tree it publishes at `dest`, the hidden sibling
-/// `.<name>.staging`, or `None` for a path with no final component.
+/// `.<name>.staging`, or `None` for a path with no final component or a name too
+/// long to have it ([`beside`]).
 ///
 /// [`ensure`]: crate::provision::ensure
 pub(super) fn staging_path(dest: &Path) -> Option<PathBuf> {
-    let name = dest.file_name()?;
-    Some(crate::path::parent_of(dest).join(crate::path::hidden_sibling_name(name, "staging")))
+    beside(dest, |name| {
+        crate::path::hidden_sibling_name(name, STAGING_ROLE)
+    })
 }
 
 /// Where a removal that holds the publication lock sets the tree at `dest`
 /// aside before it deletes it, the hidden sibling `.<name>.removing`, or `None`
-/// for a path with no final component.
+/// for a path with no final component or a name too long to have it
+/// ([`beside`]).
 ///
 /// What a removal that failed part-way left there, [`ensure`] and the next
 /// removal of `dest` delete.
 ///
 /// [`ensure`]: crate::provision::ensure
 pub(super) fn removing_path(dest: &Path) -> Option<PathBuf> {
-    let name = dest.file_name()?;
-    Some(crate::path::parent_of(dest).join(crate::path::hidden_sibling_name(name, "removing")))
+    beside(dest, |name| {
+        crate::path::hidden_sibling_name(name, "removing")
+    })
 }
 
 /// What each provisioner that names no package cache appends to the name of the
@@ -70,22 +94,41 @@ pub(super) const DERIVED_CACHES: [&str; 4] = [
     ".fcage-binpkgs",
 ];
 
-/// The package caches a run building `tree` can have left beside it, or nothing
-/// for a path with no final component.
+/// The package caches a run building `tree` can have left beside it: nothing
+/// for a path with no final component, and none whose name is too long to be
+/// ([`beside`]).
 pub(super) fn derived_caches(tree: &Path) -> Vec<PathBuf> {
-    let Some(name) = tree.file_name() else {
-        return Vec::new();
-    };
-    let parent = crate::path::parent_of(tree);
     DERIVED_CACHES
         .iter()
-        .map(|suffix| {
-            let mut cache = name.to_os_string();
-            cache.push(suffix);
-            parent.join(cache)
+        .filter_map(|suffix| {
+            beside(tree, |name| {
+                let mut cache = name.to_os_string();
+                cache.push(suffix);
+                cache
+            })
         })
         .collect()
 }
+
+/// The longest name a destination [`ensure`] publishes at can have, for every
+/// name it keeps beside it to fit in a directory: the longest of them is a
+/// package cache of the staging tree, `.<name>.staging` followed by the longest
+/// of [`DERIVED_CACHES`]. The lock and the tree a removal sets aside are
+/// shorter.
+///
+/// [`ensure`]: crate::provision::ensure
+pub(super) const MAX_PUBLISHED_NAME: usize = {
+    let mut longest = 0;
+    let mut at = 0;
+    while at < DERIVED_CACHES.len() {
+        if DERIVED_CACHES[at].len() > longest {
+            longest = DERIVED_CACHES[at].len();
+        }
+        at += 1;
+    }
+    // `.`, then `.` and the role.
+    crate::mechanism::bounds::NAME_MAX - 2 - STAGING_ROLE.len() - longest
+};
 
 /// Everything a publication of `dest` can have left beside it, where the run
 /// was killed or could not clean up after itself: the staging tree, and the
@@ -1094,5 +1137,39 @@ mod tests {
                 Ok(TreeTop::Found(Occupant::Unowned))
             ));
         }
+    }
+
+    #[test]
+    fn the_names_kept_beside_a_destination_fit_where_a_publication_takes_it() {
+        // Every name a publication keeps beside a destination of the longest
+        // name it takes fits, and one more byte is a staging tree's cache too
+        // long to be.
+        use crate::mechanism::bounds::NAME_MAX;
+
+        assert_eq!(MAX_PUBLISHED_NAME, 232);
+        let longest = Path::new("/x").join("n".repeat(MAX_PUBLISHED_NAME));
+        let longer = Path::new("/x").join("n".repeat(MAX_PUBLISHED_NAME + 1));
+        assert_eq!(
+            publication_leftovers(&longest).len(),
+            1 + DERIVED_CACHES.len()
+        );
+        for name in publication_leftovers(&longest)
+            .iter()
+            .chain([
+                &lock_path(&longest).unwrap(),
+                &removing_path(&longest).unwrap(),
+            ])
+            .map(|path| path.file_name().unwrap().len())
+        {
+            assert!(name <= NAME_MAX, "{name}");
+        }
+        assert_eq!(publication_leftovers(&longer).len(), DERIVED_CACHES.len());
+
+        // A name too long for a sibling has none, which nothing can hold.
+        let at_most = Path::new("/x").join("n".repeat(NAME_MAX));
+        assert_eq!(lock_path(&at_most), None);
+        assert_eq!(staging_path(&at_most), None);
+        assert_eq!(removing_path(&at_most), None);
+        assert!(derived_caches(&at_most).is_empty());
     }
 }
