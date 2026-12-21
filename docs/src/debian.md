@@ -1760,12 +1760,12 @@ certificate behind it are each Ed25519, or RSA of 2048 to 8192 bits. A signature
 is worth no more than the weaker of the digest it covers and the key material
 that binds it.
 
-A certificate's own signatures rest on the same digests. A subkey's binding and
-its counter-signature always do. One exception is a self-signature over the
-primary key made before 1 February 2023, which is also accepted over SHA-1.
-Archive keys of that age were self-signed over SHA-1 alone, and GnuPG accepts
-them too. From that date, the one from which Sequoia refuses SHA-1 there, the
-self-signature rests on SHA-2 or SHA-3.
+A certificate's own signatures rest on the same digests, with one exception. A
+self-signature over the primary key, a subkey's binding and the subkey's
+counter-signature made before 1 February 2023 are also accepted over SHA-1.
+Archive keys of that age were self-signed, and their subkeys bound, over SHA-1
+alone, and GnuPG accepts them too. From that date, the one from which Sequoia
+refuses SHA-1 in them, each rests on SHA-2 or SHA-3.
 
 It also carries no critical subpacket that cannot be interpreted, which RFC 9580
 requires a verifier meeting one to treat as invalidating. Only the signed part

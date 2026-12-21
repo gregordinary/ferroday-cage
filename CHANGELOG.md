@@ -500,7 +500,7 @@ consumer upgrading can skip it.
   follow a link of the base's that the merged root does not hold. Where the
   marker is there and another id's directory keeps its value from the caller,
   the write is refused.
-- The library requires irongall 0.2.1, with which the Debian and Gentoo layers
+- The library requires irongall 0.2.2, with which the Debian and Gentoo layers
   verify an archive's signed documents. It holds a certificate to more of what
   the certificate says of itself. A statement that says it is not exportable
   grants nothing. One that says it is not revocable is not withdrawn by a
@@ -1478,6 +1478,11 @@ consumer upgrading can skip it.
   does not let a client send. It read the address as a name, so a flow an
   allow name rule admitted was refused even where the address was the flow's
   own destination, and one held to deny rules alone was carried.
+- A Debian or Gentoo signing subkey whose binding, or the counter-signature the
+  binding embeds, was made over SHA-1 before 1 February 2023 signs, where it
+  was refused. A primary key self-signed over SHA-1 before then already
+  signed, and GnuPG accepts both. A binding or counter-signature made over
+  SHA-1 since that date is refused, as before.
 
 ### Fixed
 
