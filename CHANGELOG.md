@@ -2535,6 +2535,14 @@ consumer upgrading can skip it.
   directory's path, so a few hundred kilobytes of compressed archive naming
   hundreds of thousands of directories at paths of kilobytes each held
   hundreds of megabytes.
+- A layered build that writes beneath a base directory the caller may search
+  and not read carries that directory's access control lists up with it, as
+  the overlay's own copy-up does, and its copy inherits none from the upper.
+  The copy carried no list and kept one inherited from a default list above
+  it, so the merged root showed the directory with the base's mode, whose
+  group bits are the list's mask, and without the list's named entries: the
+  owning group got the mask's permissions, and the users and groups a default
+  above it named got entries the base never had.
 
 ### Internal
 

@@ -137,6 +137,28 @@ pub(super) fn read_all(holder: Holder<'_>) -> Result<Named, Errno> {
     Ok(attributes)
 }
 
+/// The value of the attribute `name` of the entry `path` leads to, a link at it
+/// followed, or `None` where the entry carries none, or its filesystem holds
+/// no attributes of its kind.
+///
+/// For an access control list of a directory the caller may search and not
+/// read, which opens for no read of its own: the kernel gives a list to a
+/// caller it would not let read the entry, as it gives no `user.` attribute,
+/// so the entry's `/proc` path, which an `O_PATH` descriptor of it gives
+/// ([`held_path`](super::containment::held_path)), is asked instead.
+#[cfg(feature = "tarball")]
+pub(super) fn read_followed(path: &CStr, name: &CStr) -> Result<Option<Vec<u8>>, Errno> {
+    match read_sized(
+        || rustix::fs::getxattr_query(path, name),
+        |buffer| rustix::fs::getxattr(path, name, buffer),
+    ) {
+        Ok(value) if value.is_empty() => Ok(None),
+        Ok(value) => Ok(Some(value)),
+        Err(Errno::NODATA) => Ok(None),
+        Err(errno) => Err(errno),
+    }
+}
+
 /// Whether the entry `path` leads to, a link at it followed, lists the attribute
 /// `name`.
 ///

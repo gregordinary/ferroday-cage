@@ -460,14 +460,18 @@ fn carry_dir(
 /// the caller's to report, since the copy would grant other access than the
 /// base does.
 ///
-/// A lower directory the caller cannot open for reading cannot be asked for
-/// its attributes at all, unprivileged, and its copy carries none. The walk
-/// through such a directory needs only search permission, so it can carry
-/// one up: a directory another id owns and only that id may list.
+/// A lower directory the caller cannot open for reading is one the walk can
+/// still carry up, since it needs only search permission through it: a
+/// directory another id owns and only that id may list. Its access control
+/// lists are read through its `/proc` path ([`xattr::read_followed`]), which
+/// the kernel answers whoever asks, so its copy holds them, and the mode the
+/// caller gives it, whose group bits are the list's mask, means what the
+/// base's does. A `user.` attribute the kernel gives no one who may not read
+/// the directory, and its copy carries none.
 fn carry_xattrs(below: BorrowedFd<'_>, leaf: &CStr, upper: BorrowedFd<'_>) -> Result<(), Errno> {
     let lower = match open_child_dir(below, leaf, OFlags::RDONLY) {
         Ok(lower) => lower,
-        Err(Errno::ACCESS) => return Ok(()),
+        Err(Errno::ACCESS) => return carry_lists(below, leaf, upper),
         Err(errno) => return Err(errno),
     };
     let mut carried = [false; ACLS.len()];
@@ -491,6 +495,22 @@ fn carry_xattrs(below: BorrowedFd<'_>, leaf: &CStr, upper: BorrowedFd<'_>) -> Re
     for (acl, carried) in ACLS.iter().zip(carried) {
         if !carried {
             xattr::remove_list(upper, acl)?;
+        }
+    }
+    Ok(())
+}
+
+/// Gives the upper's new directory `upper` the access control lists of the
+/// lower's directory `leaf` of `below`, read through its `/proc` path, and
+/// takes off one it inherited where the lower's carries none: the carry of a
+/// directory the caller may search and not read ([`carry_xattrs`]).
+fn carry_lists(below: BorrowedFd<'_>, leaf: &CStr, upper: BorrowedFd<'_>) -> Result<(), Errno> {
+    let lower = open_child_dir(below, leaf, OFlags::PATH)?;
+    let path = held_path(lower.as_fd());
+    for acl in ACLS {
+        match xattr::read_followed(&path, acl)? {
+            Some(value) => rustix::fs::fsetxattr(upper, acl, &value, XattrFlags::empty())?,
+            None => xattr::remove_list(upper, acl)?,
         }
     }
     Ok(())

@@ -832,6 +832,62 @@ fn a_carried_directory_keeps_the_bases_extended_attributes() {
 }
 
 #[test]
+fn a_carried_directory_its_owner_cannot_list_keeps_the_bases_lists_and_no_others() {
+    // The kernel gives a list to a caller that cannot read the directory, so
+    // the copy holds the base's, and the mode whose group bits are its mask
+    // means what the base's does. The copy is made beneath the copy of a
+    // directory with a default list, which it would otherwise inherit.
+    if !ferroday_cage_testkit::require::not_root(
+        "the test needs a caller other than root, whom a directory's mode does not bind",
+    ) {
+        return;
+    }
+    let scratch = Scratch::for_test("extract-layered", "acl-unlisted");
+    let base = scratch.join("base");
+    let hidden = base.join("srv/hidden");
+    fs::create_dir_all(&hidden).unwrap();
+    // user::-wx, group::---, group:4242:rwx, mask::rwx, other::--x.
+    let list = xattr::acl(&[
+        (0x01, 3, NO_ID),
+        (0x04, 0, NO_ID),
+        (0x08, 7, 4242),
+        (0x10, 7, NO_ID),
+        (0x20, 1, NO_ID),
+    ]);
+    if !xattr::set(&hidden, xattr::ACCESS_ACL, &list) {
+        ferroday_cage_testkit::require::FILESYSTEM
+            .skip("this filesystem holds no POSIX access control lists");
+        return;
+    }
+    assert!(xattr::set(
+        &base.join("srv"),
+        xattr::DEFAULT_ACL,
+        &acl(4243)
+    ));
+    let mode = fs::symlink_metadata(&hidden).unwrap().mode() & 0o7777;
+    assert_eq!(mode, 0o371);
+
+    let upper = scratch.join("upper");
+    fs::create_dir(&upper).unwrap();
+    let mut tar = Tar::new();
+    tar.file("srv/hidden/note", 0o644, b"a note\n");
+    let extracted = extract_over(&upper, &base, &tar.finish());
+    let carried = upper.join("srv/hidden");
+    let found = (
+        xattr::get(&carried, "system.posix_acl_access"),
+        xattr::get(&carried, "system.posix_acl_default"),
+        fs::symlink_metadata(&carried).map(|meta| meta.mode() & 0o7777),
+    );
+    for dir in [&hidden, &carried] {
+        let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o755));
+    }
+    extracted.expect("the increment extracts beneath the carried directory");
+    assert_eq!(found.0, Some(list), "the base's list is carried");
+    assert_eq!(found.1, None, "the copy inherits no default");
+    assert_eq!(found.2.unwrap(), mode, "the mode is the base's");
+}
+
+#[test]
 fn a_carried_access_control_list_that_denies_its_owner_writing_still_takes_the_increment() {
     // An access control list's owner entry is the owner's mode. Carried up
     // as the base holds it, a list whose owner entry is `r-x` refuses the
