@@ -121,9 +121,7 @@ const LZMA2_FILTER_ID: u64 = 0x21;
 
 /// A CRC32 over `bytes`, which every xz header carries one of.
 fn crc32(bytes: &[u8]) -> [u8; 4] {
-    let mut crc = flate2::Crc::new();
-    crc.update(bytes);
-    crc.sum().to_le_bytes()
+    ferroday_cage_testkit::compress::crc32(bytes).to_le_bytes()
 }
 
 /// `value` as the format's variable-length integer.

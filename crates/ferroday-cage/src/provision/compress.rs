@@ -12,7 +12,8 @@
 //! [`ZstdReader`] drives one decoder per frame, and compares a frame's
 //! content checksum, where the frame carries one, as the frame ends.
 //! [`GzipReader`] walks gzip's members itself, so the zero padding a writer
-//! leaves after the last one reads as `gzip` reads it.
+//! leaves after the last one reads as `gzip` reads it. A gzip member's framing
+//! is read by [`gzip`], around `miniz_oxide`'s deflate.
 //!
 //! A `.deb`'s `data.tar` may also be LZMA, the `.lzma` format `xz` replaced.
 //! It carries no magic, so it is never sniffed: [`lzma`] decodes a stream that
@@ -49,6 +50,8 @@ use std::rc::Rc;
 use ruzstd::decoding::{FrameDecoder, StreamingDecoder};
 
 use super::read_within;
+
+pub(crate) mod gzip;
 
 /// The number of leading bytes read to sniff the compression format. The
 /// longest magic is xz's six-byte signature.
@@ -369,9 +372,9 @@ impl std::error::Error for Refusal {
 /// and produces nothing never returns from the decoder's own read.
 ///
 /// A failure ends the stream. A decoder read on past one answers whatever its
-/// state makes of the next bytes: `flate2` the end of a member whose checksum
-/// it has just refused, and `lzma-rust2` the stream's own bytes past a block
-/// whose padding it has. So none is read on, and every later read fails.
+/// state makes of the next bytes: `lzma-rust2` the stream's own bytes past a
+/// block whose padding it has refused, for one. So none is read on, and every
+/// later read fails.
 ///
 /// Every decoder [`decoder`] selects is one of these. A layer that needs a
 /// decoder of its own builds it here, so the same two failures arrive the same
@@ -492,21 +495,21 @@ impl<R: Read> Read for Watched<R> {
     }
 }
 
-/// The buffer a gzip stream's compressed bytes are read through, the size
-/// `flate2`'s own readers use.
+/// The buffer a gzip stream's compressed bytes are read through: 32 KiB, so
+/// that a refill hands the decoder enough for many reads of its output.
 const GZIP_BUFFER: usize = 32 * 1024;
 
 /// A gzip reader that decodes every member of a stream, and reads the zero
 /// padding a writer may leave after the last one as `gzip` reads it.
 ///
-/// A member decodes through `flate2`'s single-member decoder, which consumes
-/// no more of `source` than the member holds, so where the member ends is where
-/// the walk looks for what follows. `gzip` reads any run of zero bytes from
-/// there to the end of the stream as padding and says nothing about it, and
-/// `bsdtar` leaves exactly that when it writes a compressed archive through a
-/// pipe: it fills its last ten-kibibyte record with zeros after compressing.
-/// `flate2`'s own multi-member reader takes the first zero for the start of
-/// another member and refuses the stream.
+/// A member decodes through [`gzip::Member`], which consumes no more of
+/// `source` than the member holds, so where the member ends is where the walk
+/// looks for what follows. `gzip` reads any run of zero bytes from there to the
+/// end of the stream as padding and says nothing about it, and `bsdtar` leaves
+/// exactly that when it writes a compressed archive through a pipe: it fills
+/// its last ten-kibibyte record with zeros after compressing. A reader that
+/// took the first zero for the start of another member would refuse the
+/// stream.
 ///
 /// What is accepted is what `gzip` 1.12 accepts without a word, as measured,
 /// and nothing more. Zeros, however many, to the end of the stream are read
@@ -526,9 +529,8 @@ enum Gzip<R: BufRead> {
         /// Whether no member has been read yet, where nothing can be padding.
         first: bool,
     },
-    /// Inside a member. The decoder is far larger than the other states, so it
-    /// is boxed rather than sizing every state by it.
-    Member(Box<flate2::bufread::GzDecoder<R>>),
+    /// Inside a member.
+    Member(gzip::Member<R>),
     /// Every member has been read, and whatever followed them was padding.
     Done,
     /// A failure ended the stream. A read after one fails again rather than
@@ -628,7 +630,7 @@ impl<R: BufRead> Read for GzipReader<R> {
                     else {
                         unreachable!("a member is found between members");
                     };
-                    self.state = Gzip::Member(Box::new(flate2::bufread::GzDecoder::new(source)));
+                    self.state = Gzip::Member(gzip::Member::new(source));
                 }
             }
         }

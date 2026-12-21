@@ -832,9 +832,10 @@ fn a_compressed_stream_its_decoder_refuses_carries_the_decoders_reason() {
     let mut tar = archive();
     tar.file("f", 0o644, &[b'x'; 8192]);
     let mut gz = compress::gzip(&tar.finish());
-    // The deflate data begins after the ten-byte header; a run of ones there
-    // is a block the decoder refuses.
-    gz[12..20].fill(0xff);
+    // The deflate data begins after the ten-byte header, with the first
+    // block's header in its low three bits. A block type of 3 is reserved, and
+    // the decoder refuses it before it decodes anything.
+    gz[10] |= 0x06;
     let err = provision_err("extract-undecodable-gzip", &gz);
     assert!(
         matches!(

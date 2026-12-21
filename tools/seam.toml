@@ -221,6 +221,18 @@ cost = "share"
 why = "The same bound on an apk's gzip segments."
 
 [[reach]]
+item = "provision::compress::gzip::Member::new"
+code = 2
+cost = "share"
+why = "One gzip member, consuming no more of its source than the member holds, which `compress` walks a stream's members with too: an apk's segments."
+
+[[reach]]
+item = "provision::compress::gzip::encode"
+code = 1
+cost = "move"
+why = "A document as one gzip member, the way a Debian pool publishes `Packages.gz`."
+
+[[reach]]
 item = "provision::compress::inflate"
 code = 3
 cost = "move"
@@ -663,6 +675,14 @@ tests = 1
 [[gate]]
 path = "crates/ferroday-cage/src/provision/compress.rs"
 code = 3
+
+[[gate]]
+path = "crates/ferroday-cage/src/provision/compress/gzip.rs"
+code = 1
+
+[[gate]]
+path = "crates/ferroday-cage/src/provision/compress/gzip/tests.rs"
+tests = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/error.rs"

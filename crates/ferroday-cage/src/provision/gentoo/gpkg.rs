@@ -1485,9 +1485,7 @@ mod tests {
         // all the same, so it is read under the budget the kept files are. A
         // few kilobytes of gzip here inflate past it.
         let archive = metadata_beside(&[("padding", vec![0u8; MAX_METADATA_BYTES as usize + 1])]);
-        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        io::Write::write_all(&mut gzip, &archive).expect("gzip accepts it");
-        let compressed = gzip.finish().expect("the member closes");
+        let compressed = ferroday_cage_testkit::compress::gzip_at(&archive, 6);
         assert!((compressed.len() as u64) < MAX_METADATA_BYTES / 64);
         let err = open(
             "metadata-budget",

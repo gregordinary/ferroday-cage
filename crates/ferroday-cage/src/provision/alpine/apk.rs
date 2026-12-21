@@ -24,12 +24,11 @@
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 
-use flate2::bufread::GzDecoder;
-
 use super::error::AlpineError;
 use super::keyring::KeySet;
 use super::sign::Signatures;
 use crate::ErrorChain;
+use crate::provision::compress::gzip;
 use crate::provision::digest::{self, Algorithm};
 use crate::provision::tar::TarReader;
 use crate::provision::{LimitedWriter, ProvisionError};
@@ -87,7 +86,7 @@ impl<R: Read> Segments<R> {
             return Ok(None);
         }
 
-        let mut decoder = GzDecoder::new(Tee {
+        let mut decoder = gzip::Member::new(Tee {
             inner: &mut self.inner,
             sink: raw,
             consumed: 0,
@@ -95,8 +94,8 @@ impl<R: Read> Segments<R> {
         });
         let copied = io::copy(&mut decoder, plain);
 
-        // `flate2`'s buffered decoder stops at the member's trailer and leaves
-        // the reader positioned on the byte after it, which is what makes the
+        // The member decoder stops at the member's trailer and leaves the
+        // reader positioned on the byte after it, which is what makes the
         // boundary exact and the next member readable.
         let tee = decoder.into_inner();
 
@@ -632,7 +631,7 @@ pub(super) fn read_package<R: Read>(
 /// two different failures they are.
 pub(super) fn data_reader<R: Read>(inner: R) -> impl Read {
     crate::provision::compress::guard("the data segment does not decode", inner, |inner| {
-        GzDecoder::new(BufReader::new(inner))
+        gzip::Member::new(BufReader::new(inner))
     })
 }
 

@@ -1219,13 +1219,7 @@ mod tests {
     /// compressed member is inside the wire bound so the decompressed one is
     /// what a refusal answers.
     fn gzipped_control(tar: &[u8]) -> Vec<u8> {
-        use std::io::Write as _;
-        let compressed = {
-            let mut encoder =
-                flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
-            encoder.write_all(tar).expect("the bomb compresses");
-            encoder.finish().expect("the encoder finishes")
-        };
+        let compressed = ferroday_cage_testkit::compress::gzip_at(tar, 9);
         assert!(
             (compressed.len() as u64) < CONTROL_MEMBER_LIMIT,
             "the fixture must be inside the wire bound to test the other one",

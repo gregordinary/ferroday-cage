@@ -42,12 +42,19 @@ syscalls = { version = "0.8", default-features = false }
 # a root carries lists in every build.
 file-acl = "0.1.1"
 serde = { version = "1.0", features = ["derive"], optional = true }
-# gzip. The backend is named rather than left to flate2's default so that it
-# cannot move without this line moving: `miniz_oxide` carries
+# gzip's deflate, decoded and encoded. `miniz_oxide` carries
 # `#![forbid(unsafe_code)]`, which is the property being selected for, and a
-# `tarball` build reaches gzip through this crate alone.
-#
-flate2 = { version = "1.1", optional = true, default-features = false, features = ["rust_backend"] }
+# `tarball` build reaches gzip through this crate alone. It is called directly,
+# and the gzip framing around it is the library's own
+# (`provision::compress::gzip`): a crate that picks among deflate backends by
+# its features, as `flate2` does, picks by the union of what every crate in a
+# build asks of it, so another dependency of a build could move the decoder
+# without this line moving. The CRC-32 the framing needs is computed there too,
+# by tables in safe Rust, rather than by a crate whose fast paths are `unsafe`.
+# The default features are off but for `with-alloc`, which the streaming state
+# needs; `simd` speeds only the Adler-32 of zlib's framing, which gzip does not
+# use.
+miniz_oxide = { version = "0.9", optional = true, default-features = false, features = ["with-alloc"] }
 lzma-rust2 = { version = "0.26", optional = true, default-features = false, features = ["std", "xz"] }
 # `hash` is what computes a frame's content checksum while it decodes, which the
 # reader holds each frame to; named rather than left to the default features so
@@ -102,7 +109,7 @@ smoltcp = { version = "0.14", optional = true, default-features = false, feature
 serde = ["dep:serde"]
 # The tarball rootfs provisioner: tar extraction with gzip, xz, and zstd
 # decoding, all pure Rust.
-tarball = ["dep:flate2", "dep:lzma-rust2", "dep:ruzstd", "dep:ferrotape"]
+tarball = ["dep:miniz_oxide", "dep:lzma-rust2", "dep:ruzstd", "dep:ferrotape"]
 # The Debian userland provisioner: bootstrap a suite/architecture rootfs and
 # install packages, talking to the archive directly. Builds on the tarball
 # extractor for the packages' data members.

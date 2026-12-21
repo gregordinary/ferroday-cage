@@ -2688,6 +2688,15 @@ consumer upgrading can skip it.
   inside such a chunk's header was reported truncated rather than corrupt.
 - Dependencies refreshed within their ranges, in the workspace's lockfile and
   the fuzzing harness's alike.
+- gzip is decoded and encoded through the library's own framing around
+  `miniz_oxide`, which it depends on directly, in place of `flate2`. `flate2`
+  takes its backend from the features every crate in a build asks of it, and
+  the tests' rPGP asks for zlib-rs, so every test build decoded gzip with a
+  decoder no build of the library ships. A build with `tarball` depends on
+  three crates fewer: `flate2`, `crc32fast` and `simd-adler32`. A pool's
+  `Packages.gz` is byte for byte what it was. The tests' gzip fixtures are
+  written by `flate2` over zlib-rs, a deflate other than the one that reads
+  them.
 
 ## [0.6.0] - 2026-11-13
 

@@ -710,6 +710,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Read a field-and-stanza document one stanza at a time, in place, or carry a stanza on whole, or write a plan document and read its header, its required, number and list fields, and the stanzas its packages name by number | `provision::document::parse`, `Stanza::get`, `Stanza::get_each`, `Stanza::text`, `document::header`, `Stanza::required`, `Stanza::number`, `document::list`, `document::Numbered`; a refusal is a `document::Refused` |
 | Which compression does a stream begin with, and what does it decode to? | `provision::compress::decoder`, or `compress::Codec::of` for a document already in memory, and `compress::lzma` for a stream its container names as LZMA, which carries no magic |
 | Decompress a document held in memory, bounded, telling a stream the decoder refuses from one that decodes past the bound | `provision::compress::inflate` |
+| Decode one gzip member, leaving its source on the byte after it, or write a document as one gzip member | `provision::compress::gzip::Member`, which `compress::decoder` walks a stream's members with and an apk's segments are read through, and `gzip::encode` |
 | What time is it, as a Unix timestamp? | `provision::now_epoch` |
 | Name a filesystem entry no concurrent caller can collide with | `host::unique_hex` |
 | Fill a buffer from the kernel's randomness | `host::fill_random` |
@@ -984,7 +985,7 @@ report name a package and its version bare.
 | Lay an overlay whiteout into an upper by hand in a test, or read one a run left | `ferroday_cage_testkit::overlay::whiteout`, `overlay::is_whiteout` |
 | What did a run leave in a directory, and with which permission bits, in a test? | `ferroday_cage_testkit::scratch::entries`, the names it holds, sorted, and `scratch::mode_of`, an entry's permission bits without following a link at it |
 | Write a tar archive for a test to read, a pax extended header among its members | `ferroday_cage_testkit::tar::Tar`, with `Tar::pax` for the header and `tar::pax_record` for each record it holds |
-| Compress a document whole with gzip, xz, LZMA or zstd in a test | `ferroday_cage_testkit::compress`, or an explicit level where a test asserts the size |
+| Compress a document whole with gzip, xz, LZMA or zstd in a test, or state the CRC-32 a fixture carries | `ferroday_cage_testkit::compress`, or `compress::gzip_at` where a test asserts the size; `compress::crc32` |
 | Hold a text a test renders of what the code does to the file that records it, or rewrite the file | `ferroday_cage_testkit::record::as_recorded`, which rewrites it under `FERRODAY_CAGE_BLESS` |
 
 #### Tests: running and waiting

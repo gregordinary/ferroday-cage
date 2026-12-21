@@ -18,9 +18,13 @@ publish = false
 # documentation says which.
 ferroday-cage = { path = "../ferroday-cage", default-features = false }
 sha2 = { version = "0.11", optional = true }
-# The one-shot compressors, at the versions and backends the library reads
-# them with.
-flate2 = { version = "1.1", optional = true, default-features = false, features = ["rust_backend"] }
+# The one-shot compressors. xz and zstd at the versions and backends the
+# library reads them with. gzip through `flate2` over `zlib-rs`: a deflate
+# other than the `miniz_oxide` the library decodes and encodes with, so a gzip
+# fixture is not made by the code that reads it, and the CRC-32 a fixture
+# states is not the library's either. It is also the backend rPGP asks
+# `flate2` for, which a test build of the library unifies onto in any case.
+flate2 = { version = "1.1", optional = true, default-features = false, features = ["zlib-rs"] }
 lzma-rust2 = { version = "0.26", optional = true, default-features = false, features = ["std", "xz", "encoder"] }
 ruzstd = { version = "0.9.1", optional = true, default-features = false, features = ["std"] }
 # The process helpers wait for a child without reaping it and end a bounded run

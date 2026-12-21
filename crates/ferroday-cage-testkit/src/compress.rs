@@ -8,9 +8,21 @@ use std::io::Write;
 
 /// `data` as one gzip member.
 pub fn gzip(data: &[u8]) -> Vec<u8> {
-    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gzip_at(data, 1)
+}
+
+/// `data` as one gzip member, compressed at `level`, zero to nine.
+pub fn gzip_at(data: &[u8], level: u32) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(level));
     encoder.write_all(data).expect("a vector takes the stream");
     encoder.finish().expect("the gzip member closes")
+}
+
+/// The CRC-32 of `data`, the checksum a gzip trailer and an xz header state.
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    crc.sum()
 }
 
 /// `data` as one xz stream.

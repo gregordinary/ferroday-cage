@@ -68,18 +68,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{Seek, Write};
+use std::io::Seek;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::FileType;
-
-use flate2::Compression;
-use flate2::write::GzEncoder;
 
 use super::archive::MAX_INDEX_BYTES;
 use super::error::DebianError;
 use super::{arch, deb, release, version};
 use crate::ErrorChain;
+use crate::provision::compress::gzip;
 use crate::provision::coordinate::Nesting;
 use crate::provision::digest::{self, Algorithm, Digest};
 use crate::provision::document::{self, Stanza};
@@ -635,7 +633,7 @@ fn write_pool<P: AsRef<Path>>(
         text
     };
     let packages_bytes = packages.into_bytes();
-    let packages_gz = gzip(&packages_bytes)?;
+    let packages_gz = gzip::encode(&packages_bytes, INDEX_LEVEL);
 
     // The by-hash copies are what a reader holding an older Release resolves
     // against, so they are written before the Release that supersedes it.
@@ -1672,18 +1670,8 @@ fn build_release(claims: &Claims<'_>, sections: &[Section]) -> String {
     release
 }
 
-/// gzip-compresses bytes, for the `Packages.gz` index.
-fn gzip(bytes: &[u8]) -> Result<Vec<u8>, DebianError> {
-    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
-    encoder
-        .write_all(bytes)
-        .and_then(|()| encoder.finish())
-        .map_err(|source| DebianError::Io {
-            op: "compressing the package index",
-            path: PathBuf::from("Packages.gz"),
-            source,
-        })
-}
+/// The level `Packages.gz` is compressed at: gzip's own default.
+const INDEX_LEVEL: u8 = 6;
 
 /// Reads the index the pool already holds at `rel` as text, returning `None`
 /// when there is none. `path` is its host path, which a failure names.
