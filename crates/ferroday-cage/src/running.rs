@@ -1104,6 +1104,10 @@ struct Started<T> {
 /// is left in the cgroup and the removal of those targets; and otherwise their
 /// guard, which frees them once the process
 /// `supervisor` names has exited.
+///
+/// A panic out of `spawn`, an observer's, is a failed launch too: the launch
+/// ends its processes as the panic leaves it, and here the cgroup's and the
+/// targets follow, before the panic goes on.
 fn start<T>(
     plan: &LaunchPlan,
     spawn: impl FnOnce(
@@ -1118,7 +1122,17 @@ fn start<T>(
         .map(|cgroup| Cgroup::create(cgroup, plan.stop_with_caller))
         .transpose()?;
     let mut created = Vec::new();
-    let spawned = spawn(cgroup.as_ref().map(Cgroup::procs), &mut created);
+    let procs = cgroup.as_ref().map(Cgroup::procs);
+    let spawned =
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(procs, &mut created)))
+        {
+            Ok(spawned) => spawned,
+            Err(panic) => {
+                Cgroup::abandon(cgroup.as_ref());
+                drop(PlaceholderGuard::new(plan, &created, None));
+                std::panic::resume_unwind(panic)
+            }
+        };
     let spawned = spawned.inspect_err(|_| Cgroup::abandon(cgroup.as_ref()));
     let (launched, primary) = guarded(plan, &created, spawned)?;
     let placeholders = PlaceholderGuard::new(plan, &created, Some(supervisor(&launched)));

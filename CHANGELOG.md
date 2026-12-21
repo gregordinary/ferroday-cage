@@ -2643,6 +2643,12 @@ consumer upgrading can skip it.
   gave it back only from the sandbox's own group or one with no process left,
   so a drop while such a job ran left the caller in the background of its own
   terminal for good.
+- An observer whose `progress` panics during a launch ends it: the sandbox's
+  processes are killed and waited for, the launch stage is reaped, and the
+  targets the launch created in the root and its cgroup are removed, before
+  the panic reaches the caller. The panic left the command running out of the
+  caller's reach, the stage a zombie, the targets in the root and the cgroup
+  occupied.
 
 ### Internal
 

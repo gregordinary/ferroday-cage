@@ -121,6 +121,74 @@ fn launch_progress_milestones_arrive_in_order() {
     );
 }
 
+/// An observer that panics at one milestone.
+struct PanicsAt(Progress);
+
+impl Observer for PanicsAt {
+    fn progress(&mut self, event: Progress) {
+        if event == self.0 {
+            panic!("the observer panics at {event:?}");
+        }
+    }
+}
+
+/// An observer that panics fails the launch: by the time the panic reaches the
+/// caller, the sandbox's processes are gone and what the launch created in the
+/// root is removed, at either milestone that follows the fork, of a launch and
+/// of a pending one.
+#[test]
+fn an_observer_that_panics_ends_the_launch() {
+    use std::time::{Duration, Instant};
+
+    let Some(rootfs) = common::scratch_rootfs("observer-panic") else {
+        return;
+    };
+    let source = common::scratch_dir("observer-panic-source").join("file");
+    std::fs::write(&source, b"caller content\n").unwrap();
+    for pending in [false, true] {
+        for milestone in [Progress::Supervised, Progress::Executing] {
+            // The command reads a pipe whose read end only the sandbox holds
+            // once the builder goes, so a write end that finds no reader is
+            // every process of the sandbox gone.
+            let (reader, writer) =
+                rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).unwrap();
+            let cage = Cage::builder()
+                .rootfs(&rootfs)
+                .bind_ro(&source, "/etc/created")
+                .stdin(Stdio::from_fd(reader))
+                .command("/bin/sleep")
+                .arg("30")
+                .build()
+                .expect("a valid sandbox configuration");
+            let mut observer = PanicsAt(milestone);
+            let launched =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match pending {
+                    false => cage.spawn_with(&mut observer).map(drop),
+                    true => cage
+                        .spawn_pending_with(&mut observer)
+                        .and_then(|pending| pending.proceed().map(drop)),
+                }));
+            drop(cage);
+            let case = format!("pending {pending}, {milestone:?}");
+            assert!(
+                launched.is_err(),
+                "{case}: the panic did not reach the caller"
+            );
+            assert!(
+                !rootfs.join("etc/created").exists(),
+                "{case}: the launch left its bind target behind",
+            );
+            assert!(
+                ferroday_cage_testkit::fd::readerless_by(
+                    &writer,
+                    Instant::now() + Duration::from_secs(10)
+                ),
+                "{case}: a process of the sandbox outlived the panic",
+            );
+        }
+    }
+}
+
 #[test]
 fn a_pending_launch_reports_the_gate_before_it_opens_and_the_exec_after() {
     let Some(rootfs) = common::fixture_rootfs() else {

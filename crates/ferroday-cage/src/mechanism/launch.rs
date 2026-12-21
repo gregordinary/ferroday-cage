@@ -570,6 +570,45 @@ fn abort_launch(stage: &Forked, supervisor: &OwnedFd) {
     let _ = await_exit(supervisor.as_fd());
 }
 
+/// Ends a launch as a panic leaves it, through [`abort_launch`], and does
+/// nothing when dropped otherwise.
+///
+/// Held across each call into the caller's observer once the supervisor is in
+/// hand, which is the only code of the caller's a launch runs between its fork
+/// and its return. Everything the launch holds there, the stage, the
+/// supervisor's pidfd and its channels, does nothing when dropped, so an
+/// observer that panicked would leave the command running out of the caller's
+/// reach, the stage unreaped, and what the launch created in the root bound.
+///
+/// Where the setup's report is still unread, it is read once the launch is
+/// gone, for the targets it reports creating, which are free then: the caller
+/// of the launch removes them as the panic passes it.
+struct EndOnUnwind<'a> {
+    stage: &'a Forked,
+    supervisor: &'a OwnedFd,
+    /// The setup's report, where it is unread, the list the targets it
+    /// reports go in, and the number of the plan's ops.
+    report: Option<(&'a OwnedFd, &'a mut Vec<CreatedTarget>, usize)>,
+}
+
+impl Drop for EndOnUnwind<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        abort_launch(self.stage, self.supervisor);
+        if let Some((report, created, ops)) = self.report.take() {
+            let _ = read_report(report, created, ops, None);
+        }
+    }
+}
+
+/// Reports the milestone `event` to `progress` under `ending`.
+fn milestone(progress: &mut dyn FnMut(Progress), event: Progress, ending: EndOnUnwind<'_>) {
+    let _ending = ending;
+    progress(event);
+}
+
 /// Launches the sandbox and blocks until the command is executing.
 ///
 /// Returns once the report pipe settles: end-of-file means every setup step
@@ -610,8 +649,13 @@ pub(crate) fn spawn(
     {
         foreground.lent_to(publication.pid());
     }
-    if let Ok(Publication::Received(..)) = &received {
-        progress(Progress::Supervised);
+    if let Ok(Publication::Received(pidfd, _)) = &received {
+        let ending = EndOnUnwind {
+            stage: &parent.stage,
+            supervisor: pidfd,
+            report: Some((&parent.report_read, &mut *created, plan.ops.len())),
+        };
+        milestone(progress, Progress::Supervised, ending);
     }
     let report = read_report(&parent.report_read, created, plan.ops.len(), deadline);
 
@@ -621,7 +665,12 @@ pub(crate) fn spawn(
         // already waiting on the channel.
         (Ok(Report::ExecSucceeded), Ok(Publication::Received(pidfd, pid))) => {
             let primary = receive_primary(&parent, &pidfd)?;
-            progress(Progress::Executing);
+            let ending = EndOnUnwind {
+                stage: &parent.stage,
+                supervisor: &pidfd,
+                report: None,
+            };
+            milestone(progress, Progress::Executing, ending);
             Ok((
                 Launched {
                     pidfd,
@@ -897,7 +946,12 @@ pub(crate) fn spawn_pending(
     if let Some(foreground) = &mut parent.foreground {
         foreground.lent_to(pid);
     }
-    progress(Progress::Supervised);
+    let ending = EndOnUnwind {
+        stage: &parent.stage,
+        supervisor: &pidfd,
+        report: Some((&parent.report_read, &mut *created, plan.ops.len())),
+    };
+    milestone(progress, Progress::Supervised, ending);
 
     match read_report(&parent.report_read, created, plan.ops.len(), None) {
         Ok(Report::Held) => {}
@@ -996,7 +1050,13 @@ impl PendingLaunch {
                 Err(Error::SupervisorLost)
             }
             Ok(Report::ExecSucceeded) => {
-                progress(Progress::Executing);
+                // Every target was reported before the command was held.
+                let ending = EndOnUnwind {
+                    stage: &self.stage,
+                    supervisor: &self.pidfd,
+                    report: None,
+                };
+                milestone(progress, Progress::Executing, ending);
                 Ok(Launched {
                     pidfd: self.pidfd,
                     pid: self.pid,

@@ -96,6 +96,10 @@ pub trait Observer {
     /// [`stderr`](Self::stderr), a milestone is the library's own progress,
     /// not the command's output, so an observer can drive a launch log or a
     /// progress display without parsing the command's streams.
+    ///
+    /// A panic here fails the launch: the sandbox's processes are killed and
+    /// waited for, and what the launch created in the root is removed, before
+    /// the panic goes on to the caller.
     fn progress(&mut self, event: Progress) {
         let _ = event;
     }
