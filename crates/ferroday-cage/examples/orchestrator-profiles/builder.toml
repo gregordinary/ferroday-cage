@@ -11,10 +11,11 @@ command = "/bin/sh"
 args = ["-c", "echo 'builder group: no command given'; id"]
 path-lookup = true
 
-# A scratch directory the sandbox builds into. Point it at a directory you
-# control and create it first; binding shared, world-writable /tmp would expose
-# its contents to the sandbox and let the sandbox write into everyone's /tmp.
+# A scratch directory the sandbox builds into: a placeholder. Point it at a
+# directory only you can write, and create it first. A name in the shared /tmp
+# is one another local user can make first, or put a link at, and the sandbox
+# would then build in, and write through, what they chose.
 [[mount]]
 kind = "bind"
-source = "/tmp/ferroday-build"
+source = "/srv/build/builder"
 target = "/build"

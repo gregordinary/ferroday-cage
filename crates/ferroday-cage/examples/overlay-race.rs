@@ -53,6 +53,7 @@
 //! of the harness's own, and the root filesystem is only ever a lower.
 
 use std::ffi::OsString;
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -96,9 +97,23 @@ fn main() -> ExitCode {
         Err(reason) => return usage_error(PROGRAM, &reason),
     };
 
+    // Each trial roots a sandbox in what this directory holds, so it is made
+    // here, for this run alone, and only the caller can enter it: `create`
+    // refuses a name already taken, by an earlier run with this process id or
+    // by another user, rather than clearing it and taking what is there, and it
+    // never follows a link at the name.
     let scratch = std::env::temp_dir().join(format!("overlay-race-{}", std::process::id()));
-    let _ = ferroday_cage::provision::remove(&scratch);
+    if let Err(err) = std::fs::DirBuilder::new().mode(0o700).create(&scratch) {
+        return failure(
+            PROGRAM,
+            &format!(
+                "making the directory {}: {err}; remove it, if a run of this program left it",
+                scratch.display()
+            ),
+        );
+    }
     if let Err(err) = lay_out_layers(&scratch) {
+        let _ = ferroday_cage::provision::remove(&scratch);
         return failure(
             PROGRAM,
             &format!("preparing the layers: {}", ErrorChain::new(&err)),

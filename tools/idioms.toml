@@ -521,7 +521,10 @@ count = 1
 why = """\
 `Scratch` is the testkit's, a test's helper, and an example is a consumer of \
 the public API and nothing more. The tree is \
-named for the process and removed through the public API when the run ends, \
+named for the process, and made mode 0700 by a `create` that refuses a name \
+already taken rather than clearing and adopting it, since each trial roots a \
+sandbox in what it holds: a name a neighbour parked first stops the run and \
+gives them nothing. It is removed through the public API when the run ends, \
 whether it succeeds or fails: a sandbox ran in it, and an overlay's work \
 directory is left mode `0` with something inside it, which the caller cannot \
 remove by itself."""
