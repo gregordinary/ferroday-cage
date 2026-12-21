@@ -37,8 +37,8 @@
 //!   build without the flag, and if the archive publishes none the request
 //!   fails and says so.
 //! - `--prefer-use keyring` is a **preference**: it reorders the candidates and
-//!   removes none, so it can never turn a resolvable request into an
-//!   unresolvable one.
+//!   removes none, so it never makes an atom unsatisfiable, though the build it
+//!   picks can bring in dependencies that do not resolve.
 //!
 //! State a flag the install must have the first way and a flag you would rather
 //! it had the second.

@@ -155,8 +155,8 @@ impl GentooBuilder {
     /// removes every build that was not compiled with the flag, and if the
     /// binhost publishes none the atom is unsatisfiable and says so. That is
     /// the difference from [`prefer_use`](Self::prefer_use), which reorders the
-    /// candidates and can never refuse: state a flag the install *must* have
-    /// here, and a flag you would rather it had there.
+    /// candidates and never makes an atom unsatisfiable: state a flag the
+    /// install *must* have here, and a flag you would rather it had there.
     ///
     /// A blocker — an atom written `!` or `!!` — is refused. It says what must
     /// not be installed alongside a package rather than what to install, and
@@ -180,13 +180,16 @@ impl GentooBuilder {
     /// A preference, never a constraint. The archive publishes a version more
     /// than once — up to twenty-four times — and the builds differ in the flags
     /// they were compiled with; this reorders those candidates and removes
-    /// none, so it provably cannot turn a resolvable request into an
-    /// unresolvable one. Measured over four hundred package names, the count of
-    /// unsatisfiable atoms is the same under every preference as under none.
+    /// none, so an atom some build satisfies stays satisfiable. Measured over
+    /// four hundred package names, the count of unsatisfiable atoms is the same
+    /// under every preference as under none.
     ///
-    /// What a broad preference does cost is a larger closure, and a larger
-    /// closure meets more of the archive's own conflicts: preferring `X`,
-    /// `gtk`, `qt6` and `systemd` together doubles them. A narrow one costs
+    /// The build it picks can still refuse a request the default pick
+    /// resolves: its own dependencies can name a package the binhost does not
+    /// publish, or meet a blocker. A broad preference costs a larger closure,
+    /// and a larger closure meets more of the archive's own conflicts:
+    /// preferring `X`, `gtk`, `qt6` and `systemd` together doubles them, and
+    /// clean resolutions fall from 361 of 400 to 284. A narrow one costs
     /// nothing measurable.
     ///
     /// State a flag an install must have in the atom instead, where

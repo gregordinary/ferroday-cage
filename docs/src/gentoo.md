@@ -272,8 +272,10 @@ none the atom is unsatisfiable and the run says so. It costs no extra API: the
 atom grammar the resolver already speaks parses it.
 
 **`prefer_use` is a preference.** It reorders the candidates and removes none,
-so it *provably* cannot turn a resolvable request into an unresolvable one. Over
-the same four hundred seeds:
+so an atom some build satisfies stays satisfiable. The build it picks can still
+refuse a request the default pick resolves, since its own dependencies can name
+a package the binhost does not publish or meet a blocker. Over the same four
+hundred seeds:
 
 | Preference | Resolves cleanly | Unsatisfiable atoms | Conflicts | p90 closure |
 | --- | --- | --- | --- | --- |
@@ -285,8 +287,8 @@ the same four hundred seeds:
 
 The unsatisfiable count is 26 in every row: that is the guarantee stated as a
 number. What a *broad* preference does cost is a larger closure, and a larger
-closure meets more of the archive's own conflicts. The whole cost lands in that
-column. A narrow one costs nothing measurable.
+closure meets more of the archive's own conflicts, so fewer requests resolve
+cleanly. A narrow one costs nothing measurable.
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;

@@ -979,7 +979,9 @@ pub(super) const FLAGS: &[Flag] = &[
             "Prefer builds carrying these space-separated USE flags,",
             "and builds without the ones written '-flag'. A",
             "preference, not a constraint: it reorders the candidate",
-            "builds and cannot make an atom unsatisfiable. Repeatable",
+            "builds and cannot make an atom unsatisfiable, though the",
+            "build it picks can bring in a closure that does not",
+            "resolve. Repeatable",
         ],
         take: Take::One(|options, flag, value| {
             options.gentoo_prefer_use.extend(
