@@ -459,6 +459,8 @@ fn any_occupied<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Result<bool, P
 /// the subordinate-id helpers or an allocation, the child enters the single map
 /// instead. Everything such a host can produce is the caller's own, and a tree
 /// that does hold another owner is refused with what the range map lacked. A
+/// failure there that is no refusal, such as `EBUSY` from a mount in the tree,
+/// is reported as the removal's own. A
 /// `mapper` the caller supplied is the caller's word on how the tree is owned,
 /// and its refusal stands.
 ///
@@ -488,17 +490,38 @@ pub(crate) fn remove_tree(
         Err(Escalation::Failed(err)) => return Err(err),
         Err(Escalation::Unmapped(reason)) => reason,
     };
-    if mapper.is_none()
-        && !matches!(map, crate::IdentityMap::Single)
-        && delete_mapped(dest, parent, &leaf, &crate::IdentityMap::Single, None).is_ok()
-    {
-        return Ok(());
+    if mapper.is_none() && !matches!(map, crate::IdentityMap::Single) {
+        let attempt = delete_mapped(dest, parent, &leaf, &crate::IdentityMap::Single, None);
+        if let Some(answer) = single_map_answer(attempt) {
+            return answer;
+        }
     }
     Err(ProvisionError::RemoveUnprivileged {
         path: dest.to_path_buf(),
         source: denied,
         reason,
     })
+}
+
+/// What the attempt under the single map, made where the range map could not
+/// be established, answers: `None` where the range map's absence is the answer.
+///
+/// The single map reaches the caller's own ids alone, so a tree that holds
+/// another owner's entry refuses it as it refused the caller, with `EACCES` or
+/// `EPERM`, and so does one that cannot be entered at all. Any other failure,
+/// a mount in the tree's way among them, has nothing to do with the map, and is
+/// the removal's own, as it is under the range map.
+fn single_map_answer(attempt: Result<(), Escalation>) -> Option<Result<(), ProvisionError>> {
+    match attempt {
+        Ok(()) => Some(Ok(())),
+        Err(Escalation::Failed(ProvisionError::Io { source, .. }))
+            if source.kind() == io::ErrorKind::PermissionDenied =>
+        {
+            None
+        }
+        Err(Escalation::Failed(err)) => Some(Err(err)),
+        Err(Escalation::Unmapped(_)) => None,
+    }
 }
 
 /// How [`delete_mapped`] did not delete its tree.
@@ -1041,6 +1064,33 @@ mod tests {
             .run()
             .expect("an upper with no room for a work directory is removed");
         assert!(!upper.exists());
+    }
+
+    #[test]
+    fn the_single_maps_own_failure_is_reported_as_itself() {
+        // Where the range map cannot be established, a refusal under the single
+        // map is a tree holding another owner, which the range map's absence
+        // explains; anything else, such as a mount in the tree, is a failure of
+        // the removal's own, and saying no delegate was found would hide it.
+        let failed = |errno: Errno| {
+            Err(Escalation::Failed(ProvisionError::io(
+                "removing",
+                Path::new("/tree"),
+                errno.into(),
+            )))
+        };
+        assert!(matches!(single_map_answer(Ok(())), Some(Ok(()))));
+        for refused in [Errno::ACCESS, Errno::PERM] {
+            assert!(single_map_answer(failed(refused)).is_none(), "{refused}");
+        }
+        assert!(single_map_answer(Err(Escalation::Unmapped("none".into()))).is_none());
+        match single_map_answer(failed(Errno::BUSY)) {
+            Some(Err(ProvisionError::Io { source, .. })) => {
+                assert_eq!(source.raw_os_error(), Some(Errno::BUSY.raw_os_error()));
+            }
+            Some(other) => panic!("{other:?}"),
+            None => panic!("a mount in the way is reported as the range map's absence"),
+        }
     }
 
     #[test]

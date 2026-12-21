@@ -2509,6 +2509,11 @@ consumer upgrading can skip it.
   a name, which nothing can be at, for one that is absent: `provision::remove`
   of a tree whose name was 233 to 245 bytes long deleted the tree, then failed
   and left its lock, and every later removal failed the same way.
+- A removal that falls back to the single-identity map, where the bundled
+  delegates cannot establish a range map, reports a failure there that is no
+  refusal, such as `EBUSY` from a mount in the tree, as `ProvisionError::Io`.
+  It was reported as `ProvisionError::RemoveUnprivileged`, naming the delegate
+  the host lacks as the cause.
 
 ### Internal
 
