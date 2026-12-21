@@ -21,9 +21,10 @@ cost spelled another way:
 - **Userland feature gates outside it.** Each `feature = "debian"`, `"alpine"`
   or `"gentoo"` in the rest of the crate is code that knows the userlands
   exist.
-- **Refused outright:** a layer naming another layer, since the three formats
-  are deliberately not shared; and a glob import across the seam, in either
-  direction, whose names the code then uses bare, where no count can see them.
+- **Refused outright:** a layer naming another layer, by a path or by a glob
+  import of it, since the three formats are deliberately not shared; and a
+  glob import across the seam, in either direction, whose names the code then
+  uses bare, where no count can see them.
 
 This compares the record against the tree and fails on any difference, so a new
 reach is *chosen*, in a diff a reviewer can see, and a reach that goes away is
@@ -341,7 +342,14 @@ def take_census(userland: list[str], layers: list[str]) -> Census:
                     reverse_text[kind][reach.key()] += 1
             for glob in globs:
                 module = tuple(glob.split("::")) if glob != "crate" else ()
-                if (mine is None) != (side(module) is None):
+                theirs = side(module)
+                across = (mine is None) != (theirs is None)
+                # A layer's glob of another layer is refused where a named
+                # reach would be: in code.
+                between = (
+                    kind == "code" and mine in layers and theirs in layers and theirs != mine
+                )
+                if across or between:
                     census.refused.append(f"{relative} imports {glob}::*")
             if mine is None:
                 census.gates.setdefault(relative, Counter())[kind] = gates_in(text)
