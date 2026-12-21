@@ -158,9 +158,10 @@ fn a_udp_flow_the_poll_set_left_out_is_read_once_its_port_has_room() {
 }
 
 /// A poll that reports an error at a host socket, and nothing to read, is
-/// acted on as a reply is: the flow's host side has failed, and the flow ends.
+/// acted on as a reply is: the error is read, which clears it, so no later
+/// poll reports it again. The flow lasts, and its host socket with it.
 #[test]
-fn a_udp_flow_whose_host_socket_reports_an_error_alone_ends() {
+fn a_udp_flow_whose_host_socket_reports_an_error_alone_reads_it_and_lasts() {
     let (peer, port) = udp_peer();
     let (tap, _guest) = tap_pair();
     let mut engine = engine(tap, mapping(port), Vec::new());
@@ -170,5 +171,15 @@ fn a_udp_flow_whose_host_socket_reports_an_error_alone_ends() {
     poll_once(&mut engine);
     engine.service();
     engine.reap(std::time::Instant::now());
-    assert_eq!(engine.udp.flow_count(), 0);
+    assert_eq!(engine.udp.flow_count(), 1);
+    let mut buffer = [0u8; 8];
+    assert_eq!(
+        rustix::net::recv(
+            engine.udp.host(0),
+            &mut buffer,
+            rustix::net::RecvFlags::empty()
+        ),
+        Err(Errno::AGAIN),
+        "the error was read"
+    );
 }

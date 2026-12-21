@@ -2598,6 +2598,10 @@ consumer upgrading can skip it.
   `/etc/resolv.conf` links to a missing file in `/run` met under `nameservers`
   or `fcage --host-rootfs --netstack`, rather than build or launch with the
   file in place.
+- A UDP flow the network stack carries keeps its host socket when the host
+  reports an error on it, the refusal an ICMP message brings back among them.
+  The error ended the flow, so the guest's next datagram opened another, from
+  another source port, and the flow was reported carried again.
 - The userspace-networking chapter says a Landlock network rule bounds the
   network stack's TCP egress, and that the stack's destination rules bound its
   UDP. It said the rule bounded egress, while Landlock's network rights cover

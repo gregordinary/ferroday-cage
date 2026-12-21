@@ -24,6 +24,11 @@
 //! refused flow is reported at its first datagram, and again only once it has
 //! sat idle for [`IDLE_TIMEOUT`], as a carried flow would have expired.
 //!
+//! An error the host socket reports, the refusal an ICMP message brings back
+//! among them, ends nothing: the error is read and cleared, and the flow keeps
+//! its host socket, and the source port the host sees with it, until it sits
+//! idle for [`IDLE_TIMEOUT`].
+//!
 //! The port sockets are indexed by port, and each counts the flows using it,
 //! so a pass costs what its flows and datagrams do: a flow finds its port
 //! socket in logarithmic time, and expiry removes a port socket by its count
@@ -149,10 +154,6 @@ struct UdpFlow {
     /// the pump's last poll and the reads since say; see
     /// [`UdpTables::presume_ready`].
     ready: bool,
-    /// The host socket reported a hard error (a refused destination, say);
-    /// the flow is torn down at the next expiry pass rather than lingering to
-    /// the idle timeout.
-    dead: bool,
 }
 
 /// A UDP flow the stack refused lately, remembered so its refusal is reported
@@ -555,14 +556,14 @@ impl UdpTables {
                         flow.ready = false;
                         break;
                     }
-                    Err(_) => {
-                        // A hard error (a refused destination surfacing as
-                        // ECONNREFUSED, say) means the host side is gone; tear
-                        // the flow down at the next expiry rather than hold it
-                        // to the idle timeout.
-                        flow.dead = true;
-                        break;
-                    }
+                    // An error the socket reports, the refusal an ICMP message
+                    // brought back or an unreachable route, is cleared by the
+                    // read that reports it, and a reply may stand behind it. A
+                    // datagram the guest sends next may well arrive: a service
+                    // that restarts refuses one meanwhile. So the flow keeps
+                    // its host socket, and with it the source port the host
+                    // sees, as the guest's socket keeps its own.
+                    Err(_) => continue,
                 }
             }
         }
@@ -571,22 +572,17 @@ impl UdpTables {
 
     /// The time until the nearest flow must be reaped, for the pump's poll
     /// timeout, so the loop wakes to expire an idle flow rather than reaping it
-    /// lazily on the next unrelated event. A flow already marked dead is due
-    /// immediately; `None` when no flows are live.
+    /// lazily on the next unrelated event; `None` when no flows are live.
     pub(super) fn next_deadline(&self, now: Instant) -> Option<Duration> {
         self.flows
             .iter()
             .map(|flow| {
-                if flow.dead {
-                    Duration::ZERO
-                } else {
-                    IDLE_TIMEOUT.saturating_sub(now.saturating_duration_since(flow.last_active))
-                }
+                IDLE_TIMEOUT.saturating_sub(now.saturating_duration_since(flow.last_active))
             })
             .min()
     }
 
-    /// Reaps every flow idle past [`IDLE_TIMEOUT`] or marked dead, then removes
+    /// Reaps every flow idle past [`IDLE_TIMEOUT`], then removes
     /// any port socket the reaping left with no flows behind it, unless the
     /// port is [kept](Self::keep_port).
     ///
@@ -603,7 +599,7 @@ impl UdpTables {
         } = self;
         refused.retain(|flow| now.saturating_duration_since(flow.last_seen) < IDLE_TIMEOUT);
         flows.retain(|flow| {
-            let live = !flow.dead && now.saturating_duration_since(flow.last_active) < IDLE_TIMEOUT;
+            let live = now.saturating_duration_since(flow.last_active) < IDLE_TIMEOUT;
             if !live && let Some(port) = ports.get_mut(&flow.destination.port) {
                 port.flows -= 1;
             }
@@ -685,7 +681,6 @@ fn forward_out(
         host,
         last_active: now,
         ready: true,
-        dead: false,
     });
     Forwarded::Opened(carried)
 }
@@ -774,7 +769,6 @@ mod tests {
             host,
             last_active: Instant::now(),
             ready: true,
-            dead: false,
         }
     }
 
@@ -838,23 +832,67 @@ mod tests {
     }
 
     #[test]
-    fn a_dead_flow_is_reaped_however_recently_it_was_active() {
-        // The `dead` flag is set when the host side answers a hard error, and
-        // it is due immediately: holding such a flow to the idle timeout would
-        // keep a slot for a peer that is already gone.
+    fn a_flow_keeps_its_host_socket_past_an_error_the_host_reports() {
+        // A destination that refuses a datagram, as a closed port answers with
+        // an ICMP message, reports the refusal at the flow's next read. The
+        // flow carries on through the same host socket, so what the guest
+        // sends next leaves from the same port, and the reply behind the
+        // refusal reaches the guest.
+        let (peer, port) = {
+            let peer = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .expect("a host socket binds");
+            let port = peer.local_addr().expect("an address").port();
+            (peer, port)
+        };
+        let host = connect_host((std::net::Ipv4Addr::LOCALHOST, port).into())
+            .expect("a host socket connects");
+        // Nothing listens on the port for the first datagram.
+        drop(peer);
+        rustix::net::send(&host, b"refused", SendFlags::NOSIGNAL).expect("a send");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(
+            ferroday_cage_testkit::fd::readable_by(&host, deadline),
+            "the refusal arrives"
+        );
+        let source = rustix::net::getsockname(&host).expect("an address");
         let now = Instant::now();
         let mut tables = UdpTables::new(1500);
         let mut sockets = SocketSet::new(Vec::new());
         tables.ensure_port(53, &mut sockets);
-        let (flow_side, _peer) = host_pair();
-        let mut flow = flow_over(flow_side);
-        flow.last_active = now;
-        flow.dead = true;
-        tables.adopt(flow);
+        tables.adopt(flow_over(host));
 
+        tables.host_to_guest(&mut sockets, now);
         tables.expire(&mut sockets, now);
-        assert!(tables.flows.is_empty());
-        assert!(tables.ports.is_empty());
+        assert_eq!(tables.flows.len(), 1, "the flow outlives the refusal");
+        assert_eq!(
+            rustix::net::getsockname(tables.host(0)).expect("an address"),
+            source,
+            "the flow leaves from the port it did"
+        );
+        // The service is back, and the guest's next datagram reaches it.
+        let peer = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, port))
+            .expect("the port binds again");
+        rustix::net::send(tables.host(0), b"again", SendFlags::NOSIGNAL).expect("a send");
+        let mut received = [0u8; 16];
+        peer.set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("a read timeout");
+        let (len, from) = peer.recv_from(&mut received).expect("the datagram arrives");
+        assert_eq!(&received[..len], b"again");
+        peer.send_to(b"reply", from).expect("a reply");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        assert!(ferroday_cage_testkit::fd::readable_by(
+            tables.host(0),
+            deadline
+        ));
+        // As the pump's next poll reports it.
+        tables.note_polled(0, true);
+        assert!(tables.host_to_guest(&mut sockets, now));
+        let socket = sockets.get_mut::<udp::Socket>(tables.port(53));
+        assert_eq!(
+            socket.send_queue(),
+            b"reply".len(),
+            "the reply reached the guest"
+        );
     }
 
     #[test]
@@ -901,7 +939,6 @@ mod tests {
 
         assert!(tables.host_to_guest(&mut sockets, Instant::now()));
         let flow = &tables.flows[0];
-        assert!(!flow.dead, "a bounded drain is not a flow error");
         assert!(
             !drained(flow),
             "the pass drained the whole flood instead of stopping",
