@@ -373,6 +373,63 @@ fn a_forward_carries_the_command_s_connection_to_a_unix_socket() {
 }
 
 #[test]
+fn a_command_cannot_point_a_unix_target_at_another_socket() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    // The target's directory is bound into the sandbox writable, and another
+    // socket of the user's sits outside it, out of the command's view.
+    let work = ferroday_cage_testkit::scratch::Scratch::new("fcage-forward-work");
+    let private = ferroday_cage_testkit::scratch::Scratch::new("fcage-forward-private");
+    let (_work, socket) = short_socket_path(&work, "target.sock");
+    let (_private, secret) = short_socket_path(&private, "secret.sock");
+    let target = UnixListener::bind(&socket).expect("the target socket binds");
+    let other = UnixListener::bind(&secret).expect("the other socket binds");
+    other
+        .set_nonblocking(true)
+        .expect("the other socket is made non-blocking");
+    let answered = answer_one(move || target.accept().map(|(connection, _)| connection));
+
+    // The command connects once, then puts a link to the other socket at the
+    // target's name, and connects again.
+    let mut command = Command::new(fcage_path());
+    command
+        .args(["--rootfs", rootfs.to_str().expect("a UTF-8 fixture path")])
+        .arg("--bind")
+        .arg(&*work)
+        .arg("/work")
+        .args(["--forward-loopback", "4100", &socket])
+        .args([
+            "--",
+            "/bin/sh",
+            "-c",
+            &format!(
+                "echo granted | nc 127.0.0.1 4100; rm /work/target.sock; \
+                 ln -s {secret} /work/target.sock; echo planted | nc -w 2 127.0.0.1 4100; true"
+            ),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = common::run_bounded(&mut command, PATIENCE);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{}: {stderr}", output.status);
+    assert_eq!(
+        answered.join().expect("the target thread finishes"),
+        "granted\n"
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "GRANTED\n");
+    match other.accept() {
+        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+        other => panic!("the socket the link names was reached: {other:?}: {stderr}"),
+    }
+    assert!(
+        stderr.contains("connecting to the target") && stderr.contains("symbolic link"),
+        "the refusal is reported: {stderr}"
+    );
+}
+
+#[test]
 fn a_forward_carries_the_command_s_connection_to_a_tcp_address() {
     let Some(rootfs) = common::fixture_rootfs() else {
         return;

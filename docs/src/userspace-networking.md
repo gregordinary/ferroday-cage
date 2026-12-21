@@ -96,6 +96,18 @@ call. `PORT` is an `ADDRESS:PORT` or a bare port on `127.0.0.1`. `TARGET` is a
 unix socket's absolute path, of any length, or an `ADDRESS:PORT` on the host. The
 flag is repeatable, needs the isolated network, and composes with `--netstack`.
 
+A unix target's directory is opened as the run starts, before the command runs,
+and held until the run ends. Each connection looks the socket's name up in that
+directory and connects to the entry it finds there. A symbolic link at the name
+is not followed, and anything but a socket there fails the connection. A target
+made again in the directory is found. A directory made again at the target's
+path is not: the forward keeps the one it opened.
+
+Keep a unix target, and every directory above it, outside every writable bind.
+A command that can write the target's directory can put another socket at its
+name. `fcage` then connects to that socket on the command's behalf, outside
+every restriction the sandbox has.
+
 Each forward is one thread of `fcage`'s, however many connections the command
 makes. It accepts each connection and carries it to the target, each direction
 ending on its own: a command that shuts down its sending half still receives the

@@ -28,6 +28,23 @@
 //! [`output`](crate::output). The run's end waits for that thread to write what
 //! it holds before `fcage` writes its own last lines.
 //!
+//! # A unix target
+//!
+//! A unix target is reached through its directory, which the forward opens as
+//! it starts, before the command runs, and holds for as long as it runs. Each
+//! connection looks the socket's name up in that directory again, so a target
+//! made again there is found, and connects to the entry the lookup found
+//! through its own descriptor. A symbolic link at the name is not followed, and
+//! anything but a socket there is refused as a failed connect.
+//!
+//! The command may be able to write where the target is named, through a bind
+//! of a tree the target sits in. Holding the directory keeps a directory the
+//! command renames, or replaces by a link, from moving the target, and refusing
+//! a link at the name keeps the command from naming another of the user's
+//! sockets there for `fcage` to connect to on its behalf, which reaches past
+//! every restriction the sandbox has. A directory made again at the target's
+//! path is not followed either: the forward keeps the one it started with.
+//!
 //! # Bounds
 //!
 //! - A forward holds at most [`MAX_CONNECTIONS`] connections at once, counting
@@ -112,25 +129,26 @@
 //! `ECONNRESET`, where a plain close would read as an empty reply. The
 //! listener is always TCP, so the reset always reaches the command.
 
+use std::ffi::OsString;
 use std::fmt;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
-use std::os::fd::{AsRawFd as _, OwnedFd};
-use std::path::PathBuf;
+use std::os::fd::OwnedFd;
+use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use ferroday_cage::{ErrorChain, Pending};
 use rustix::event::{PollFd, PollFlags, Timespec};
-use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use rustix::net::{
-    AddressFamily, RecvFlags, SendFlags, Shutdown, SocketAddrUnix, SocketFlags, SocketType, sockopt,
+    AddressFamily, RecvFlags, SendFlags, Shutdown, SocketFlags, SocketType, sockopt,
 };
 use rustix::pipe::{self, PipeFlags};
 
 use crate::exit::Failure;
 use crate::output::Reporter;
+use crate::session;
 
 /// The most connections one forward holds at once, counting those whose
 /// connection to the target is still being made. A connection accepted past it
@@ -221,6 +239,12 @@ impl Target {
     /// a unix socket, and anything else is an `ADDRESS:PORT`.
     pub(crate) fn parse(flag: &str, value: &str) -> Result<Target, String> {
         if value.starts_with('/') {
+            if session::place(Path::new(value)).is_none() {
+                return Err(format!(
+                    "{flag}: {value} names no socket; give the directory and the socket's name \
+                     in it"
+                ));
+            }
             return Ok(Target::Unix(PathBuf::from(value)));
         }
         value.parse::<SocketAddr>().map(Target::Tcp).map_err(|_| {
@@ -231,13 +255,60 @@ impl Target {
         })
     }
 
+    /// The target as a forward holds it from its start: a unix socket's
+    /// directory opened, and held from here on; see [the module
+    /// documentation](self#a-unix-target).
+    fn hold(self) -> io::Result<Held> {
+        match self {
+            Target::Unix(path) => {
+                let (parent, name) = session::place(&path).ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "the path names no socket")
+                })?;
+                let name = name.to_os_string();
+                let directory = session::open_directory(parent)?;
+                Ok(Held::Unix {
+                    path,
+                    directory,
+                    name,
+                })
+            }
+            Target::Tcp(address) => Ok(Held::Tcp(address)),
+        }
+    }
+}
+
+impl std::fmt::Display for Target {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Target::Unix(path) => write!(f, "{}", path.display()),
+            Target::Tcp(address) => write!(f, "{address}"),
+        }
+    }
+}
+
+/// A target as a running forward holds it.
+enum Held {
+    /// A unix socket, reached through its directory.
+    Unix {
+        /// The path, as `--forward-loopback` named it, for reports.
+        path: PathBuf,
+        /// The directory the socket is named in, opened as the forward started.
+        directory: OwnedFd,
+        /// The socket's name in the directory, looked up for each connection.
+        name: OsString,
+    },
+    /// A TCP address.
+    Tcp(SocketAddr),
+}
+
+impl Held {
     /// Opens a non-blocking socket and starts a connection to the target on
     /// it, without waiting for the connection to be made.
     fn connect(&self) -> io::Result<(OwnedFd, Attempt)> {
         let family = match self {
-            Target::Unix(_) => AddressFamily::UNIX,
-            Target::Tcp(SocketAddr::V4(_)) => AddressFamily::INET,
-            Target::Tcp(SocketAddr::V6(_)) => AddressFamily::INET6,
+            Held::Unix { .. } => AddressFamily::UNIX,
+            Held::Tcp(SocketAddr::V4(_)) => AddressFamily::INET,
+            Held::Tcp(SocketAddr::V6(_)) => AddressFamily::INET6,
         };
         let socket = rustix::net::socket_with(
             family,
@@ -250,23 +321,18 @@ impl Target {
     }
 
     /// Asks `socket` to connect to the target, and says how far that got.
+    ///
+    /// A unix target's name is looked up in its directory for each connect,
+    /// so a target made again there is found.
     fn connect_on(&self, socket: &OwnedFd) -> io::Result<Attempt> {
         let asked = match self {
-            Target::Unix(path) => match SocketAddrUnix::new(path.as_path()) {
-                Ok(address) => rustix::net::connect(socket, &address),
-                // A path longer than a socket's address holds is opened, which
-                // a path of any length is, and the socket reached through the
-                // descriptor. Opened for each connect, as a short path is
-                // looked up for each, so a target made again is found.
-                Err(Errno::NAMETOOLONG) => {
-                    let held =
-                        rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())?;
-                    let through = format!("/proc/self/fd/{}", held.as_raw_fd());
-                    rustix::net::connect(socket, &SocketAddrUnix::new(through)?)
-                }
-                Err(errno) => Err(errno),
-            },
-            Target::Tcp(address) => rustix::net::connect(socket, address),
+            Held::Unix {
+                directory, name, ..
+            } => {
+                let (_entry, address) = session::socket_in(directory, name)?;
+                rustix::net::connect(socket, &address)
+            }
+            Held::Tcp(address) => rustix::net::connect(socket, address),
         };
         match asked {
             Ok(()) => Ok(Attempt::Connected),
@@ -277,11 +343,11 @@ impl Target {
     }
 }
 
-impl std::fmt::Display for Target {
+impl std::fmt::Display for Held {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Target::Unix(path) => write!(f, "{}", path.display()),
-            Target::Tcp(address) => write!(f, "{address}"),
+            Held::Unix { path, .. } => write!(f, "{}", path.display()),
+            Held::Tcp(address) => write!(f, "{address}"),
         }
     }
 }
@@ -370,9 +436,13 @@ impl Forward {
                 .into(),
             )
         };
+        let held = target
+            .clone()
+            .hold()
+            .map_err(|err| own("opening the directory the socket is named in", err))?;
         let (stop_read, stop) = pipe::pipe_with(PipeFlags::CLOEXEC)
             .map_err(|errno| own("creating the stop pipe", errno.into()))?;
-        let relay = Relay::new(listener, stop_read, address, target.clone(), reporter)
+        let relay = Relay::new(listener, stop_read, address, held, reporter)
             .map_err(|err| own("making the listener non-blocking", err))?;
         let thread = std::thread::Builder::new()
             .name("fcage-forward".to_string())
@@ -410,7 +480,7 @@ struct Relay {
     /// The listener's address, for reports.
     address: SocketAddr,
     /// Where each connection goes.
-    target: Target,
+    target: Held,
     /// Where its reports go.
     reporter: Reporter,
     /// Whether the last poll found the listener readable.
@@ -465,7 +535,7 @@ impl Relay {
         listener: TcpListener,
         stop: OwnedFd,
         address: SocketAddr,
-        target: Target,
+        target: Held,
         reporter: Reporter,
     ) -> io::Result<Relay> {
         listener.set_nonblocking(true)?;
@@ -686,7 +756,7 @@ impl Relay {
     fn carry(&mut self, sides: Sides, made: Made) {
         self.connect_failing = false;
         probe_while_idle(&sides.inbound);
-        if let Target::Tcp(_) = self.target {
+        if let Held::Tcp(_) = self.target {
             probe_while_idle(&sides.outbound);
         }
         self.carried.push(Carried::new(sides, made));
@@ -817,7 +887,7 @@ impl Connecting {
     /// Moves the connect along: answers how the connection stands once it is
     /// made, `None` while it is still being made, and the failure that ends it
     /// otherwise, its deadline passing included.
-    fn advance(&mut self, target: &Target, now: Instant) -> io::Result<Option<Made>> {
+    fn advance(&mut self, target: &Held, now: Instant) -> io::Result<Option<Made>> {
         match self.wait {
             // Writability, or an error, means the connect ended; `SO_ERROR`
             // says how. A reset, or an `EPIPE` for a reset behind an end of
@@ -1081,6 +1151,7 @@ mod tests {
     use std::fs::File;
     use std::io::{Read, Write};
     use std::net::TcpStream;
+    use std::os::fd::AsRawFd as _;
     use std::os::unix::net::UnixListener;
 
     use super::*;
@@ -1106,7 +1177,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").expect("the listener binds");
         let address = listener.local_addr().expect("the listener has an address");
         let (stop_read, stop) = pipe::pipe_with(PipeFlags::CLOEXEC).expect("the stop pipe opens");
-        let relay = Relay::new(listener, stop_read, address, Target::Tcp(target), reporter)
+        let relay = Relay::new(listener, stop_read, address, Held::Tcp(target), reporter)
             .expect("the relay is made");
         (relay, address, stop)
     }
@@ -1553,10 +1624,9 @@ mod tests {
         let path = PathBuf::from(format!("/proc/self/fd/{}/target", held.as_raw_fd()));
         let target = UnixListener::bind(&path).expect("the target binds");
         let (mut relay, address, stop, heard) = relay_to(SocketAddr::from(([127, 0, 0, 1], 1)));
-        relay.target = Target::Unix(path);
-        // The descriptor names the directory for as long as the test process
-        // runs, as the relay's target does.
-        std::mem::forget(held);
+        relay.target = Target::Unix(path)
+            .hold()
+            .expect("the target's directory opens");
         (relay, target, address, stop, heard)
     }
 
@@ -1810,17 +1880,97 @@ mod tests {
         let held = File::open(&directory).expect("the directory opens");
         let short = format!("/proc/self/fd/{}/target.sock", held.as_raw_fd());
         let listener = UnixListener::bind(short).expect("the target binds");
-        let target = Target::Unix(directory.join("target.sock"));
+        let target = held_unix(directory.join("target.sock"));
         let (socket, attempt) = target.connect().expect("the target is reached");
         assert_eq!(attempt, Attempt::Connected);
         drop(socket);
         listener.accept().expect("the connection arrives");
         // One that is not there fails as a short path's connect does.
-        let gone = Target::Unix(directory.join("gone.sock"));
+        let gone = held_unix(directory.join("gone.sock"));
         assert_eq!(
             gone.connect().expect_err("nothing is there").kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    /// A unix target at `path`, held as a forward holds it from its start.
+    fn held_unix(path: PathBuf) -> Held {
+        Target::Unix(path)
+            .hold()
+            .expect("the target's directory opens")
+    }
+
+    /// A socket listening at `name` in `directory`, reached through a
+    /// descriptor of the directory, so the path fits an address whatever the
+    /// directory's length.
+    fn listen_in(directory: &Path, name: &str) -> UnixListener {
+        let held = File::open(directory).expect("the directory opens");
+        let listener = UnixListener::bind(format!("/proc/self/fd/{}/{name}", held.as_raw_fd()))
+            .expect("the socket binds");
+        listener
+            .set_nonblocking(true)
+            .expect("the socket is made non-blocking");
+        listener
+    }
+
+    /// Whether a connection waits on `listener`, taking it if so.
+    fn was_reached(listener: &UnixListener) -> bool {
+        match listener.accept() {
+            Ok(_) => true,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => false,
+            Err(err) => panic!("accepting on a test's socket: {err}"),
+        }
+    }
+
+    #[test]
+    fn a_link_at_a_unix_target_s_name_is_not_followed() {
+        // The command can write the target's directory, through a bind, and
+        // puts a link there to another socket of the user's.
+        let writable = ferroday_cage_testkit::scratch::Scratch::new("fcage-forward-planted");
+        let elsewhere = ferroday_cage_testkit::scratch::Scratch::new("fcage-forward-elsewhere");
+        let other = listen_in(&elsewhere, "private.sock");
+        std::os::unix::fs::symlink(elsewhere.join("private.sock"), writable.join("target.sock"))
+            .expect("the link is made");
+        let target = held_unix(writable.join("target.sock"));
+        let refused = target.connect().expect_err("the link is not followed");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
+        assert!(refused.to_string().contains("symbolic link"), "{refused}");
+        assert!(!was_reached(&other), "the socket the link names is reached");
+        // Nor is anything but a socket.
+        std::fs::remove_file(writable.join("target.sock")).expect("the link goes");
+        std::fs::write(writable.join("target.sock"), b"").expect("a file stands there");
+        let refused = target.connect().expect_err("a file is no socket");
+        assert!(refused.to_string().contains("not a socket"), "{refused}");
+    }
+
+    #[test]
+    fn a_unix_target_is_reached_in_the_directory_the_forward_started_with() {
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("fcage-forward-held");
+        let directory = scratch.join("run");
+        std::fs::create_dir(&directory).expect("the directory is made");
+        // Held before its socket exists: a target made after the start is
+        // found, as one made again is.
+        let target = held_unix(directory.join("target.sock"));
+        assert_eq!(
+            target.connect().expect_err("nothing listens yet").kind(),
+            io::ErrorKind::NotFound
+        );
+        let first = listen_in(&directory, "target.sock");
+        target.connect().expect("the target made since is reached");
+        assert!(was_reached(&first), "the connection arrives");
+        // The directory renamed away, and a link to another put at its path:
+        // the forward still reaches the one it started with.
+        std::fs::rename(&directory, scratch.join("moved")).expect("the directory moves");
+        let other = scratch.join("other");
+        std::fs::create_dir(&other).expect("another directory is made");
+        let second = listen_in(&other, "target.sock");
+        std::os::unix::fs::symlink(&other, &directory).expect("the link is made");
+        target.connect().expect("the target is reached");
+        assert!(
+            was_reached(&first),
+            "the held directory's socket is reached"
+        );
+        assert!(!was_reached(&second), "the path's new directory is reached");
     }
 
     #[test]
@@ -1839,5 +1989,7 @@ mod tests {
         );
         let refused = Target::parse("--forward-loopback", "egress.sock").unwrap_err();
         assert!(refused.contains("absolute path"), "{refused}");
+        let refused = Target::parse("--forward-loopback", "/run/").unwrap_err();
+        assert!(refused.contains("names no socket"), "{refused}");
     }
 }

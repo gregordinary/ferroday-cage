@@ -169,11 +169,19 @@ fn run_on_a_terminal(mut call: Call, signals: &Signals) -> ExitCode {
 /// see [`check_server`].
 fn connect(path: &Path) -> Result<UnixStream, Fault> {
     let refused = |what: &str| Fault::plain("fcage", format!("--exec {}: {what}", path.display()));
+    let failed =
+        |err: &io::Error| Fault::doing("fcage", format!("connecting to {}", path.display()), err);
     let (parent, name) = session::place(path)
         .ok_or_else(|| refused("the path names no socket; give the socket a session serves on"))?;
-    let directory = session::open_directory(parent)?;
-    let address = session::address_in(&directory, name)
-        .ok_or_else(|| refused("the socket's name is too long for a unix socket's address"))?;
+    let directory = session::open_directory(parent)
+        .map_err(|err| Fault::doing("fcage", format_args!("opening {}", parent.display()), &err))?;
+    // Held until the connect has been asked.
+    let (_entry, address) = session::socket_in(&directory, name).map_err(|err| {
+        match err.raw_os_error().map(Errno::from_raw_os_error) {
+            Some(Errno::NOENT) => refused("no session serves there"),
+            _ => failed(&err),
+        }
+    })?;
     let socket = rustix::net::socket_with(
         AddressFamily::UNIX,
         SocketType::STREAM,
@@ -188,15 +196,10 @@ fn connect(path: &Path) -> Result<UnixStream, Fault> {
         )
     })?;
     rustix::net::connect(&socket, &address).map_err(|errno| match errno {
-        Errno::NOENT => refused("no session serves there"),
         Errno::CONNREFUSED => {
             refused("nothing listens there: the session has ended or not yet begun")
         }
-        errno => Fault::doing(
-            "fcage",
-            format!("connecting to {}", path.display()),
-            &io::Error::from(errno),
-        ),
+        errno => failed(&io::Error::from(errno)),
     })?;
     let stream = UnixStream::from(socket);
     check_server(path, &stream)?;

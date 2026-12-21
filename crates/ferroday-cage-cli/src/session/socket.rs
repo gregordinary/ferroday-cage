@@ -16,7 +16,7 @@
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsRawFd as _, OwnedFd};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -64,7 +64,9 @@ impl Place {
             ))
         })?;
         let name = name.to_os_string();
-        let directory = open_directory(parent)?;
+        let directory = open_directory(parent).map_err(|err| {
+            Fault::doing("fcage", format_args!("opening {}", parent.display()), &err)
+        })?;
         let held = rustix::fs::fstat(&directory).map_err(|errno| {
             Fault::doing(
                 "fcage",
@@ -273,33 +275,61 @@ pub fn place(path: &Path) -> Option<(&Path, &OsStr)> {
 }
 
 /// Opens the directory a socket is named in, to reach the socket through.
-pub fn open_directory(parent: &Path) -> Result<OwnedFd, Fault> {
-    rustix::fs::open(
+pub fn open_directory(parent: &Path) -> io::Result<OwnedFd> {
+    Ok(rustix::fs::open(
         parent,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
-    )
-    .map_err(|errno| {
-        Fault::doing(
-            "fcage",
-            format_args!("opening {}", parent.display()),
-            &io::Error::from(errno),
-        )
-    })
+    )?)
 }
 
 /// The address of the socket `name` in `directory`, through the directory's
-/// descriptor; `None` where even that is too long for a socket's address.
+/// descriptor, for a bind to create the socket at; `None` where even that is
+/// too long for a socket's address.
 ///
-/// The server binds there and a client connects there, so each acts on the
-/// directory it opened whatever the directory's path names by then, and a path
-/// too long for a socket's address is reached all the same: the address holds
-/// the descriptor's number and the name alone.
+/// The server binds there, so the bind acts on the directory it opened whatever
+/// the directory's path names by then, and a path too long for a socket's
+/// address is bound all the same: the address holds the descriptor's number
+/// and the name alone. A connect goes to a socket that exists, and reaches it
+/// by [`socket_in`] instead.
 pub fn address_in(directory: &OwnedFd, name: &OsStr) -> Option<SocketAddrUnix> {
-    use std::os::fd::AsRawFd as _;
     let mut through = PathBuf::from(format!("/proc/self/fd/{}", directory.as_raw_fd()));
     through.push(name);
     SocketAddrUnix::new(&through).ok()
+}
+
+/// The socket `name` names in `directory`, opened where it stands, and the
+/// address a connect reaches it at; refused where anything but a socket stands
+/// there, a symbolic link included.
+///
+/// The name is looked up once, in the directory held, without following a link
+/// at it, and the address is `/proc/self/fd/N` of the entry that lookup opened.
+/// A connect there reaches that socket and no other, whatever is renamed over
+/// the name or linked at it after the lookup, and a name of any length is
+/// reached, since the address holds the descriptor's number alone. The entry
+/// returned is held until the connect has been asked.
+pub fn socket_in(directory: &OwnedFd, name: &OsStr) -> io::Result<(OwnedFd, SocketAddrUnix)> {
+    let entry = rustix::fs::openat(
+        directory,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let kind = FileType::from_raw_mode(rustix::fs::fstat(&entry)?.st_mode);
+    if kind != FileType::Socket {
+        let shown = Path::new(name).display();
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            match kind {
+                FileType::Symlink => {
+                    format!("{shown} is a symbolic link, which is not followed to a socket")
+                }
+                _ => format!("{shown} is not a socket"),
+            },
+        ));
+    }
+    let address = SocketAddrUnix::new(format!("/proc/self/fd/{}", entry.as_raw_fd()))?;
+    Ok((entry, address))
 }
 
 /// Opens the input `--serve-until-closed` names, whose end ends the session:

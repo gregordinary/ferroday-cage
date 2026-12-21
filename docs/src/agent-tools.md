@@ -617,7 +617,10 @@ repository's. Without the flag, the command could make a repository there for
 the user's git to obey.
 
 `--forward-loopback` carries each connection to the target the service listens
-at on the host, a TCP address or a unix socket. It holds at most 128
+at on the host, a TCP address or a unix socket. Keep a unix target, and every
+directory above it, outside the working tree and every other writable bind. A
+command that can write there can put another socket at the target's name for
+`fcage` to connect to. It holds at most 128
 connections at once, gives the service 30 seconds to take each one, and resets
 every one it holds when the command ends, so a connection the service keeps
 open does not outlast the run. [A listener on the sandbox's

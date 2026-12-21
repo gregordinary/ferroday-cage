@@ -684,6 +684,19 @@ consumer upgrading can skip it.
   behind it carries, so a guest could reach a site the name rules refuse
   through such a front end at an admitted address. The flow is answered with
   the alert `decode_error`, as other first bytes the stack does not read are.
+- **Breaking.** `fcage --forward-loopback` reaches a unix target through its
+  directory, opened as the run starts and held until it ends, and connects to
+  the entry at the target's name there without following a link: a symbolic
+  link at the name, or anything but a socket, fails the connection. It looked
+  the whole path up again for each connection, following every link, outside
+  every restriction the sandbox has. A command that could write a directory on
+  the path, through a bind of the tree the target lies in, could put a link to
+  any socket of the user's at the name, the session bus or the service manager
+  among them, and `fcage` connected to that socket on the command's behalf. A
+  target named by a link to its socket is refused: name the socket itself. A
+  target whose directory does not exist as the run starts fails the run, and
+  one whose path ends in a slash is a usage error. `fcage --exec` reaches a
+  session's socket the same way (`ferroday-cage-cli`).
 
 ### Added
 

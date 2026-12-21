@@ -117,7 +117,7 @@ mod socket;
 mod wire;
 
 pub(crate) use protocol::{Disposition, ExecParams, TerminalParams, line};
-pub(crate) use socket::{Place, address_in, open_directory, open_until_closed, place};
+pub(crate) use socket::{Place, open_directory, open_until_closed, place, socket_in};
 pub(crate) use wire::{Framed, Reader, send_message};
 
 use std::fs::File;
