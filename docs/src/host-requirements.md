@@ -112,8 +112,11 @@ it is `available`, and gives the probe's `reason` where it is not. The report
 also gives the Landlock ABI, this process's cgroup, and the security module's
 confinement. `seccomp-listener` says whether a launch whose seccomp filter's
 refusals are reported can hold the listener it needs, which a filter this
-process already runs under can hold instead. The procfs and range-map answers
-fork a child that unshares namespaces of its own and leaves nothing behind.
+process already runs under can hold instead. The procfs answer forks a child
+that unshares namespaces of its own and leaves nothing behind. The range-map
+answer creates no namespace: it reads the caller's capabilities and the
+helpers' files, and asks `id` and `getsubids`, or the subordinate files, for
+the caller's allocation.
 
 ```toml
 [landlock]
