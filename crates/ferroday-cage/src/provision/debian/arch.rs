@@ -144,11 +144,14 @@ pub(crate) fn preflight_foreign(host: &str, target: &str) -> Result<(), DebianEr
 /// The `qemu-user` interpreter the kernel will execute `architecture` binaries
 /// through, or `None` when no interpreter is involved.
 ///
-/// `None` covers three cases, and all three are the honest answer rather than a
+/// `None` covers four cases, and all four are the honest answer rather than a
 /// failure: the host runs `architecture` natively, so nothing is emulated; the
-/// architecture is not one a `qemu-user` binfmt handler covers; or no handler is
-/// registered for it. A caller folding the interpreter into an artifact
-/// signature wants a missing value there, not an empty string.
+/// architecture is not one a `qemu-user` binfmt handler covers; no handler is
+/// registered for it; or several enabled handlers run its binaries and name
+/// another interpreter or carry other flags. The kernel runs the one registered
+/// last, an order `binfmt_misc` does not show, so naming one of them would be a
+/// guess. A caller folding the interpreter into an artifact signature wants a
+/// missing value there, not an empty string.
 ///
 /// The value comes from the kernel's own registration under
 /// `/proc/sys/fs/binfmt_misc`, which is the path binaries are actually executed

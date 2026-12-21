@@ -21,6 +21,10 @@
 //! same way ([`Registration::runs`]), by the header the target's executables
 //! begin with ([`elf_header`]).
 //!
+//! Where several enabled registrations match, the kernel runs the one
+//! registered last, passing over a disabled one. Its files do not show that
+//! order, so which of several it takes is a question nothing here can answer.
+//!
 //! The registrations live in the kernel, and the `binfmt_misc` filesystem is
 //! only where they are read. A container that has not mounted it still runs
 //! foreign binaries through the host's handlers, so a missing mount is a
@@ -51,6 +55,10 @@ enum Missing {
     /// `binfmt_misc` is switched off host-wide, so no handler runs whatever is
     /// registered.
     Disabled,
+    /// Two enabled handlers run the architecture's binaries, the first carrying
+    /// the fix-binary flag and the second not, and the kernel takes the one
+    /// registered last, which the registrations do not show.
+    Ambiguous(String, String),
 }
 
 /// What `binfmt_misc`'s own status file says, where it could be read.
@@ -109,25 +117,49 @@ fn refusal(host: &str, target: &str, interpreter: &str, missing: Missing) -> Str
              {REGISTRATIONS}/{STATUS} reads disabled (writing 1 to it as root enables it); use \
              extract_only to lay out the root filesystem without running its binaries"
         ),
+        Missing::Ambiguous(fixed, unfixed) => format!(
+            "two binfmt handlers for {target} are enabled, {fixed} with the fix-binary (F) flag \
+             and {unfixed} without it, and the kernel runs whichever was registered last, which \
+             binfmt_misc does not show; a foreign bootstrap needs every enabled handler for \
+             {target} to carry the flag, so disable or remove {unfixed}"
+        ),
     }
 }
 
 /// The registration the kernel runs `interpreter`'s foreign binaries through,
-/// or `None` where none is seen.
-///
-/// Where several match, one a sandbox can use comes first, since the kernel
-/// passes over a disabled one, and the first by name of those alike. The
-/// kernel tries the last registered first, an order its files do not show.
+/// or `None` where none is seen, or where which it is cannot be told.
 #[cfg(feature = "debian")]
 pub(crate) fn handler(interpreter: &str) -> Option<Registration> {
     let header = elf_header(interpreter)?;
-    let mut matching: Vec<Registration> = registrations()
+    chosen(
+        registrations()
+            .into_iter()
+            .filter_map(|(_, registration)| registration)
+            .filter(|registration| registration.runs(&header) == Some(true))
+            .collect(),
+    )
+}
+
+/// Of the registrations that run an architecture's binaries, in the order of
+/// their names, the one the kernel runs them through: the one enabled, since
+/// the kernel passes over a disabled one, or, where none is, the first, which
+/// says what there is to turn on.
+///
+/// `None` where several are enabled and they name another interpreter or carry
+/// other flags. The kernel runs the one registered last, an order its files do
+/// not show, so the answer would be a guess.
+#[cfg(feature = "debian")]
+fn chosen(matching: Vec<Registration>) -> Option<Registration> {
+    let (enabled, disabled): (Vec<Registration>, Vec<Registration>) = matching
         .into_iter()
-        .filter_map(|(_, registration)| registration)
-        .filter(|registration| registration.runs(&header) == Some(true))
-        .collect();
-    matching.sort_by_key(|registration| check(registration).is_err());
-    matching.into_iter().next()
+        .partition(|registration| registration.enabled);
+    let alike = enabled.windows(2).all(|pair| {
+        (&pair[0].interpreter, &pair[0].flags) == (&pair[1].interpreter, &pair[1].flags)
+    });
+    match enabled.is_empty() {
+        true => disabled.into_iter().next(),
+        false => alike.then(|| enabled.into_iter().next()).flatten(),
+    }
 }
 
 /// The preflight's decision, from what `binfmt_misc` reported: its status,
@@ -135,8 +167,13 @@ pub(crate) fn handler(interpreter: &str) -> Option<Registration> {
 /// returns them, and the header the target's executables begin with.
 ///
 /// A status that could not be read decides nothing, and the registrations are
-/// judged as they stand. One that cannot be judged may be the target's, so with
-/// no usable handler in sight it leaves the question open, and the run proceeds.
+/// judged as they stand. The kernel passes over a disabled registration, and
+/// takes the last registered of the enabled ones that match, which their files
+/// do not show: so the target's binaries run where every enabled handler for
+/// them carries the fix-binary flag, and a run is refused where only some do,
+/// since which of them runs cannot be told. One that cannot be judged may be
+/// the target's, so with no usable handler in sight it leaves the question
+/// open, and the run proceeds.
 fn judge(
     interface: Option<Interface>,
     registrations: &[(String, Option<Registration>)],
@@ -151,7 +188,9 @@ fn judge(
         return Ok(());
     };
     let mut open = false;
-    let mut unusable = None;
+    let mut usable = None;
+    let mut unfixed = None;
+    let mut disabled = None;
     for (name, registration) in registrations {
         let judged = registration
             .as_ref()
@@ -160,17 +199,28 @@ fn judge(
             None => open = true,
             Some((_, false)) => {}
             Some((registration, true)) => match check(registration) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    usable.get_or_insert_with(|| name.clone());
+                }
                 Err(reason) => {
-                    unusable.get_or_insert_with(|| Missing::Unusable(name.clone(), reason));
+                    let slot = match registration.enabled {
+                        true => &mut unfixed,
+                        false => &mut disabled,
+                    };
+                    slot.get_or_insert_with(|| (name.clone(), reason));
                 }
             },
         }
     }
-    if open {
-        return Ok(());
+    match (usable, unfixed) {
+        (Some(_), None) => Ok(()),
+        (Some(fixed), Some((unfixed, _))) => Err(Missing::Ambiguous(fixed, unfixed)),
+        (None, _) if open => Ok(()),
+        (None, Some((name, reason))) => Err(Missing::Unusable(name, reason)),
+        (None, None) => Err(disabled.map_or(Missing::Unregistered, |(name, reason)| {
+            Missing::Unusable(name, reason)
+        })),
     }
-    Err(unusable.unwrap_or(Missing::Unregistered))
 }
 
 /// What `binfmt_misc`'s status file says, or `None` where it could not be
@@ -490,13 +540,91 @@ mod tests {
                 "it is disabled"
             )),
         );
+        // A disabled one beside it is passed over, as the kernel passes over it.
+        assert_eq!(
+            judged(vec![
+                ("a", Some(aarch64("disabled", "OC"))),
+                ("b", Some(aarch64("enabled", "F")))
+            ]),
+            Ok(()),
+        );
+    }
+
+    #[test]
+    fn two_enabled_handlers_only_one_of_which_is_fixed_are_refused() {
+        // The kernel runs the one registered last, which binfmt_misc does not
+        // show, so a run through them would succeed or fail by that order.
         assert_eq!(
             judged(vec![
                 ("a", Some(aarch64("enabled", "OC"))),
                 ("b", Some(aarch64("enabled", "F")))
             ]),
+            Err(Missing::Ambiguous("b".to_string(), "a".to_string())),
+        );
+        // Every enabled one fixed is a run either way, and none fixed says what
+        // is wrong with the first.
+        assert_eq!(
+            judged(vec![
+                ("a", Some(aarch64("enabled", "POCF"))),
+                ("b", Some(aarch64("enabled", "F")))
+            ]),
             Ok(()),
         );
+        assert_eq!(
+            judged(vec![
+                ("a", Some(aarch64("enabled", "OC"))),
+                ("b", Some(aarch64("disabled", "F")))
+            ]),
+            Err(Missing::Unusable(
+                "a".to_string(),
+                "it lacks the fix-binary (F) flag"
+            )),
+        );
+        let refusal = refusal(
+            "amd64",
+            "arm64",
+            "aarch64",
+            Missing::Ambiguous("b".to_string(), "a".to_string()),
+        );
+        assert!(refusal.contains("disable or remove a"), "{refusal}");
+    }
+
+    #[cfg(feature = "debian")]
+    #[test]
+    fn the_handler_reported_is_one_the_kernel_is_known_to_run() {
+        let interpreter = |registration: Option<Registration>| {
+            registration.and_then(|registration| registration.interpreter)
+        };
+        let at = |path: &str, state: &str, flags: &str| {
+            parse(&format!(
+                "{state}\ninterpreter {path}\nflags: {flags}\noffset 0\n\
+                 magic 7f454c460201010000000000000000000200b700\n",
+            ))
+        };
+        // The enabled one, past a disabled one ahead of it by name.
+        assert_eq!(
+            interpreter(chosen(vec![
+                at("/a", "disabled", "F"),
+                at("/b", "enabled", "F")
+            ])),
+            Some(PathBuf::from("/b")),
+        );
+        // A disabled one alone says what there is to turn on.
+        assert_eq!(
+            interpreter(chosen(vec![at("/a", "disabled", "F")])),
+            Some(PathBuf::from("/a")),
+        );
+        // Two enabled that agree are one answer; two that do not are none.
+        assert_eq!(
+            interpreter(chosen(vec![
+                at("/a", "enabled", "F"),
+                at("/a", "enabled", "F")
+            ])),
+            Some(PathBuf::from("/a")),
+        );
+        assert!(chosen(vec![at("/a", "enabled", "F"), at("/b", "enabled", "F")]).is_none());
+        assert!(chosen(vec![at("/a", "enabled", "OC"), at("/a", "enabled", "F")]).is_none());
+        assert!(chosen(Vec::new()).is_none());
     }
 
     #[test]

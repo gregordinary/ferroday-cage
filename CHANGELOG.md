@@ -2522,6 +2522,13 @@ consumer upgrading can skip it.
   them among a file's extended attributes and gives a new file the one its
   directory holds, so an export of one tree from a Btrfs host carried them and
   differed from the same tree's from another host.
+- A foreign bootstrap is refused where several enabled `binfmt_misc` handlers
+  run the target's binaries and only some carry the fix-binary flag, naming
+  the one without it. The kernel runs the one registered last, which
+  `binfmt_misc` does not show, and the preflight passed wherever any of them
+  could run the bootstrap. `debian::foreign_interpreter` answers `None` where
+  several enabled handlers name another interpreter or other flags, where it
+  reported the first by name as the one binaries run through.
 
 ### Internal
 

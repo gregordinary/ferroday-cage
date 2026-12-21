@@ -1970,11 +1970,13 @@ reaches the interpreter through the registration, so the two can disagree. A
 build under a harness that strips `PATH` records no interpreter at all, while
 one is executing every target binary.
 
-`None` is returned in three cases, each the honest answer rather than a failure.
+`None` is returned in four cases, each the honest answer rather than a failure.
 The host runs the architecture natively, the architecture is not one a
-`qemu-user` handler covers, or no handler is registered. A registered handler
-that is switched off reports as present and not enabled, which is the difference
-between "turn it on" and "install it".
+`qemu-user` handler covers, or no handler is registered. Or several enabled
+handlers run the architecture's binaries and name different interpreters or
+flags: the kernel runs the one registered last, an order `binfmt_misc` does not
+show. A registered handler that is switched off reports as present and not
+enabled, which is the difference between "turn it on" and "install it".
 
 Two paths are reported because they are two facts. `path` is what the kernel
 recorded, and `resolved` is what it canonicalizes to. On the common Debian

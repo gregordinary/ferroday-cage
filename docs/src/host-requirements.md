@@ -308,4 +308,7 @@ be registered with the fix-binary (`F`) flag — the form that preloads the
 interpreter so nothing is copied into the rootfs. The bootstrap checks whether
 the host runs the target natively, requires a suitable handler only when it does
 not, and reports an actionable error when one is missing; extract-only mode lays
-out the files without running any foreign binary and needs no handler.
+out the files without running any foreign binary and needs no handler. Where
+several enabled handlers run the target's binaries, every one of them must carry
+the flag: the kernel runs the one registered last, which `binfmt_misc` does not
+show, so a bootstrap is refused where only some do.
