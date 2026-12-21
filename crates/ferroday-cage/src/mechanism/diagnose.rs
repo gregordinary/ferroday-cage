@@ -229,8 +229,17 @@ pub(super) fn spawn_error(errno: Errno) -> Error {
     }
 }
 
+/// A failure collecting a running sandbox's outcome, as [`Error::Wait`].
 pub(crate) fn wait_syscall_error(errno: Errno) -> Error {
     Error::Wait {
+        source: errno.into(),
+    }
+}
+
+/// A failure of a channel a launch holds with its own processes while it
+/// starts, as [`Error::LaunchChannel`].
+pub(crate) fn launch_channel_error(errno: Errno) -> Error {
+    Error::LaunchChannel {
         source: errno.into(),
     }
 }

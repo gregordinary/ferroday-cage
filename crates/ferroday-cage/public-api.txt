@@ -2184,6 +2184,8 @@ pub ferroday_cage::Error::IdentityMap(ferroday_cage::IdMapError)
 pub ferroday_cage::Error::KeyQuotaExhausted::source: core::io::error::Error
 #[non_exhaustive] pub ferroday_cage::Error::KillHandle
 pub ferroday_cage::Error::KillHandle::source: core::io::error::Error
+#[non_exhaustive] pub ferroday_cage::Error::LaunchChannel
+pub ferroday_cage::Error::LaunchChannel::source: core::io::error::Error
 #[non_exhaustive] pub ferroday_cage::Error::Listen
 pub ferroday_cage::Error::Listen::address: core::net::socket_addr::SocketAddr
 pub ferroday_cage::Error::Listen::op: &'static str

@@ -15,7 +15,7 @@ use crate::Network;
 use crate::cgroup::Cgroup;
 use crate::error::{Error, ListenRefusal};
 use crate::mechanism::netns::{self, ListenFailure, Namespaces};
-use crate::mechanism::{self, LaunchPlan, wait_syscall_error};
+use crate::mechanism::{self, LaunchPlan, launch_channel_error};
 use crate::observer::Observer;
 use crate::placeholder::PlaceholderGuard;
 use crate::terminal::{Pty, Terminal};
@@ -129,7 +129,7 @@ impl<'obs> Pending<'obs> {
         )?;
         let primary = started
             .primary
-            .ok_or_else(|| wait_syscall_error(Errno::PROTO))?;
+            .ok_or_else(|| launch_channel_error(Errno::PROTO))?;
         Ok((
             Pending {
                 inner: Some(started.launched),

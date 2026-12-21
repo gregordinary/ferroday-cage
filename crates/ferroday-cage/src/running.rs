@@ -18,7 +18,9 @@ use rustix::process::Signal;
 
 use crate::cgroup::Cgroup;
 use crate::error::Error;
-use crate::mechanism::{self, CreatedTarget, LaunchPlan, STATUS_RECORD_LEN, wait_syscall_error};
+use crate::mechanism::{
+    self, CreatedTarget, LaunchPlan, STATUS_RECORD_LEN, launch_channel_error, wait_syscall_error,
+};
 use crate::observer::{Collect, Observer, Output, Progress};
 use crate::placeholder::PlaceholderGuard;
 use crate::poll;
@@ -388,7 +390,7 @@ impl<'obs> Running<'obs> {
         )?;
         let primary = started
             .primary
-            .ok_or_else(|| wait_syscall_error(Errno::PROTO))?;
+            .ok_or_else(|| launch_channel_error(Errno::PROTO))?;
         Ok((
             Running::from_launched(
                 started.launched,

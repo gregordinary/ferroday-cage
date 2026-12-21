@@ -1580,6 +1580,15 @@ consumer upgrading can skip it.
   those before it, so their cost grew with the square of the count, and a
   profile nothing vouches for, such as a `RestrictedProfile` of 16 MiB through
   `fcage`, could make either take hours.
+- A channel a launch holds with its own processes that fails while the launch
+  starts, or carries what the launch never sends, is `Error::LaunchChannel`,
+  "could not communicate with the sandbox's launch": the setup's report, the
+  supervisor's or the pseudoterminal's descriptor, and the identity map's
+  gate. It was `Error::Wait`, which names collecting a running sandbox's
+  outcome, and still does. `fcage` names it `launch-channel`. A kernel whose
+  seccomp notification structures are not the ones a reporting filter's
+  listener reads fails the launch saying so, where it said only that the
+  operation is not supported.
 
 ### Fixed
 

@@ -138,7 +138,7 @@ pub(crate) use copyin::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_OWN, COPY_SYMLINK,
     CopyFailure, start_copy_in,
 };
-pub(crate) use diagnose::wait_syscall_error;
+pub(crate) use diagnose::{launch_channel_error, wait_syscall_error};
 #[cfg(feature = "tarball")]
 pub(crate) use export::{
     DATA_FAILED, ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE,

@@ -268,6 +268,7 @@ mod tests {
             }),
             Box::new(Error::Spawn { source: os_error() }),
             Box::new(Error::Wait { source: os_error() }),
+            Box::new(Error::LaunchChannel { source: os_error() }),
             Box::new(Error::Signal { source: os_error() }),
             Box::new(Error::KillHandle { source: os_error() }),
             Box::new(Error::IdentityMap(IdMapError::map_write(

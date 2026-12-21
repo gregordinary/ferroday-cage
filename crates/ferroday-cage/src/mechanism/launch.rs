@@ -19,7 +19,7 @@ use rustix::pipe::{self, PipeFlags};
 use rustix::process;
 use rustix::process::Signal;
 
-use super::diagnose::{Labels, setup_error, spawn_error, wait_syscall_error};
+use super::diagnose::{Labels, launch_channel_error, setup_error, spawn_error};
 use super::foreground::Foreground;
 use super::gate::{Unreleased, release};
 #[cfg(feature = "hardening")]
@@ -417,7 +417,7 @@ fn receive_primary(parent: &ParentSide, supervisor: &OwnedFd) -> Result<Option<O
             abort_launch(&parent.stage, supervisor);
             Err(match outcome {
                 Err(err) => err,
-                _ => wait_syscall_error(Errno::PROTO),
+                _ => launch_channel_error(Errno::PROTO),
             })
         }
     }
@@ -432,7 +432,7 @@ fn receive_primary(parent: &ParentSide, supervisor: &OwnedFd) -> Result<Option<O
 pub(super) fn receive_tagged(channel: &OwnedFd, tag: u8) -> Result<Option<OwnedFd>, Error> {
     let mut payload = [0u8; 1];
     let (bytes, received) =
-        frame::recv_with_fd(channel.as_fd(), &mut payload).map_err(wait_syscall_error)?;
+        frame::recv_with_fd(channel.as_fd(), &mut payload).map_err(launch_channel_error)?;
     match (bytes, received) {
         (0, _) => Ok(None),
         (1, Some(mut received)) if payload[0] == tag => {
@@ -441,7 +441,7 @@ pub(super) fn receive_tagged(channel: &OwnedFd, tag: u8) -> Result<Option<OwnedF
             let _ = above_stdio(&mut received);
             Ok(Some(received))
         }
-        _ => Err(wait_syscall_error(Errno::PROTO)),
+        _ => Err(launch_channel_error(Errno::PROTO)),
     }
 }
 
@@ -550,7 +550,7 @@ fn unreleased(failure: Unreleased, report: &OwnedFd, labels: Labels<'_>) -> Erro
                 Err(err) => err,
             }
         }
-        Unreleased::Io(errno) => wait_syscall_error(errno),
+        Unreleased::Io(errno) => launch_channel_error(errno),
         // The delegate's error supersedes stage A's report record.
         Unreleased::Map(err) => Error::IdentityMap(err),
     }
@@ -742,7 +742,7 @@ pub(crate) fn spawn(
         // launch down rather than leave it running blind.
         (Ok(Report::Held), received) => {
             give_up(&parent.stage, &parent.host_sock, &received, plan, created);
-            Err(wait_syscall_error(Errno::PROTO))
+            Err(launch_channel_error(Errno::PROTO))
         }
         (Err(err), received) => {
             give_up(&parent.stage, &parent.host_sock, &received, plan, created);
@@ -1092,7 +1092,7 @@ impl PendingLaunch {
             // Read without a deadline, the report never stalls.
             Ok(Report::Held | Report::Stalled) => {
                 abort_launch(&self.stage, &self.pidfd);
-                Err(wait_syscall_error(Errno::PROTO))
+                Err(launch_channel_error(Errno::PROTO))
             }
             Err(err) => {
                 abort_launch(&self.stage, &self.pidfd);
@@ -1211,12 +1211,12 @@ fn receive_supervisor(
             Ok(_) if !fds[0].revents().is_empty() => break,
             Ok(_) => return Err(Error::SupervisorLost),
             Err(Errno::INTR) => {}
-            Err(errno) => return Err(wait_syscall_error(errno)),
+            Err(errno) => return Err(launch_channel_error(errno)),
         }
     }
     let mut payload = [0u8; 4];
     let (bytes, pidfd) =
-        frame::recv_with_fd(sock.as_fd(), &mut payload).map_err(wait_syscall_error)?;
+        frame::recv_with_fd(sock.as_fd(), &mut payload).map_err(launch_channel_error)?;
     if bytes != payload.len() {
         // A short message means the stage died before publishing the
         // supervisor. A descriptor a truncated message still carried is
@@ -1394,12 +1394,12 @@ mod tests {
         });
         assert!(matches!(
             unreleased(Unreleased::ChildLost, &broken, labels),
-            Error::Wait { source } if source.raw_os_error() == Some(Errno::PROTO.raw_os_error())
+            Error::LaunchChannel { source } if source.raw_os_error() == Some(Errno::PROTO.raw_os_error())
         ));
 
         assert!(matches!(
             unreleased(Unreleased::Io(Errno::CONNRESET), &failed(), labels),
-            Error::Wait { source }
+            Error::LaunchChannel { source }
                 if source.raw_os_error() == Some(Errno::CONNRESET.raw_os_error())
         ));
         // The delegate's error supersedes what stage A reported.

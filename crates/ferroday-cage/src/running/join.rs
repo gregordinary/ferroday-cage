@@ -11,7 +11,7 @@ use super::{Readiness, Running, check_capture_composes, check_terminal_composes,
 use crate::cgroup::Cgroup;
 use crate::error::{ConfigError, Error, SetupStep};
 use crate::exec::Exec;
-use crate::mechanism::{self, LaunchPlan, wait_syscall_error};
+use crate::mechanism::{self, LaunchPlan, launch_channel_error};
 use crate::observer::Observer;
 use crate::placeholder::PlaceholderGuard;
 use crate::terminal::{Pty, Terminal};
@@ -217,7 +217,7 @@ impl<'obs> Running<'obs> {
         terminal: &Terminal,
     ) -> Result<(Running<'static>, Pty), Error> {
         let (running, primary) = Running::join(self.joinable()?, exec, None, Some(terminal))?;
-        let primary = primary.ok_or_else(|| wait_syscall_error(Errno::PROTO))?;
+        let primary = primary.ok_or_else(|| launch_channel_error(Errno::PROTO))?;
         Ok((running, Pty::new(primary)))
     }
 

@@ -133,7 +133,10 @@ pub(crate) fn prepare(
     reported: &ReportedFilter,
 ) -> std::io::Result<(Awaiting, Reports<SeccompReport>)> {
     if notification_sizes()? != [80, 24, 64] {
-        return Err(std::io::Error::from(std::io::ErrorKind::Unsupported));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "the kernel's seccomp notification structures are not the ones this build reads",
+        ));
     }
     let (reporter, reports) = Reporter::new();
     let (hand, handed) = std::sync::mpsc::sync_channel::<OwnedFd>(1);

@@ -406,6 +406,19 @@ pub enum Error {
     /// is not refused. A restriction writes no identity map, and launches from
     /// a caller that is not dumpable.
     NotDumpable,
+    /// A channel the launch holds with its own processes failed while the
+    /// launch was starting, or carried what the launch never sends: the
+    /// setup's report, the descriptor of the supervisor or of the sandbox's
+    /// pseudoterminal, or the gate the identity map is established at.
+    ///
+    /// [`Wait`](Self::Wait) is the same failure once the sandbox runs and its
+    /// outcome is being collected.
+    #[non_exhaustive]
+    LaunchChannel {
+        /// The error from the channel, `EPROTO` for a message the launch never
+        /// sends.
+        source: io::Error,
+    },
 }
 
 /// Why [`Pending::listen`](crate::Pending::listen) makes no listener at an
@@ -542,6 +555,9 @@ impl fmt::Display for Error {
             } => write!(f, "sandbox setup failed while {step}"),
             Error::Spawn { .. } => f.write_str("could not spawn the sandbox process"),
             Error::Wait { .. } => f.write_str("could not collect the sandbox process outcome"),
+            Error::LaunchChannel { .. } => {
+                f.write_str("could not communicate with the sandbox's launch")
+            }
             Error::SupervisorLost => {
                 f.write_str("the sandbox supervisor exited without reporting the command's outcome")
             }
@@ -640,6 +656,7 @@ impl std::error::Error for Error {
             | Error::Setup { source, .. }
             | Error::Spawn { source }
             | Error::Wait { source }
+            | Error::LaunchChannel { source }
             | Error::Signal { source }
             | Error::KillHandle { source }
             | Error::Terminal { source }

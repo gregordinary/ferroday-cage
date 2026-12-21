@@ -1036,6 +1036,7 @@ pub fn error_kind(error: &Error) -> &'static str {
         Error::SeccompListenerHeld { .. } => "seccomp-listener-held",
         Error::SandboxEnded => "sandbox-ended",
         Error::NotDumpable => "not-dumpable",
+        Error::LaunchChannel { .. } => "launch-channel",
         _ => "other",
     }
 }

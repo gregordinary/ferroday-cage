@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 
-use super::diagnose::wait_syscall_error;
+use super::diagnose::launch_channel_error;
 use super::frame;
 use crate::error::{Error, SetupStep};
 use crate::poll;
@@ -178,7 +178,7 @@ pub(super) fn read_report(
     deadline: Option<Instant>,
 ) -> Result<Report, Error> {
     let fd = fd.as_fd();
-    let broken = || wait_syscall_error(Errno::PROTO);
+    let broken = || launch_channel_error(Errno::PROTO);
     // Whether the pipe has something to read, a record or its end, before
     // the deadline passes; always, without one.
     let ready = || -> Result<bool, Error> {
@@ -190,7 +190,7 @@ pub(super) fn read_report(
             match rustix::event::poll(&mut fds, Some(&poll::until(deadline))) {
                 Ok(ready) => return Ok(ready > 0),
                 Err(Errno::INTR) => {}
-                Err(errno) => return Err(wait_syscall_error(errno)),
+                Err(errno) => return Err(launch_channel_error(errno)),
             }
         }
     };
@@ -198,7 +198,7 @@ pub(super) fn read_report(
     let rest = |buf: &mut [u8]| match frame::read_full(fd, buf) {
         Ok(()) => Ok(()),
         Err(Errno::PIPE) => Err(broken()),
-        Err(errno) => Err(wait_syscall_error(errno)),
+        Err(errno) => Err(launch_channel_error(errno)),
     };
     let word = |bytes: &[u8]| u32::from_le_bytes(bytes.try_into().expect("slice length is 4"));
     let wide = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().expect("slice length is 8"));
@@ -208,7 +208,7 @@ pub(super) fn read_report(
             return Ok(Report::Stalled);
         }
         let mut tag = [0u8; REPORT_TAG_LEN];
-        match frame::read_full_or_short(fd, &mut tag).map_err(wait_syscall_error)? {
+        match frame::read_full_or_short(fd, &mut tag).map_err(launch_channel_error)? {
             0 => return Ok(Report::ExecSucceeded),
             REPORT_TAG_LEN => {}
             _ => return Err(broken()),
@@ -236,7 +236,7 @@ pub(super) fn read_report(
                     return Ok(Report::Stalled);
                 }
                 let mut beyond = [0u8; 1];
-                if frame::read_full_or_short(fd, &mut beyond).map_err(wait_syscall_error)? != 0 {
+                if frame::read_full_or_short(fd, &mut beyond).map_err(launch_channel_error)? != 0 {
                     return Err(broken());
                 }
                 return Ok(Report::SetupFailed {
