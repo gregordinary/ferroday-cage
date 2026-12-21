@@ -548,15 +548,15 @@ struct Settings {
 }
 
 impl Settings {
-    /// What the configuration file `text` sets, read as git reads one: section
-    /// and key names without regard to case, a value's quotes and escapes, a
-    /// line continued by a backslash, and a comment from `#` or `;` outside
-    /// quotes.
+    /// What the configuration file `text` sets, read as git reads one: past a
+    /// UTF-8 byte order mark at its start, section and key names without regard
+    /// to case, a value's quotes and escapes, a line continued by a backslash,
+    /// and a comment from `#` or `;` outside quotes.
     fn parse(text: &[u8]) -> Settings {
         let mut settings = Settings::default();
         // The section, lowercased, and whether it names a subsection.
         let mut section: (Vec<u8>, bool) = (Vec::new(), false);
-        let mut rest = text;
+        let mut rest = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text);
         while !rest.is_empty() {
             rest = rest.trim_ascii_start();
             match rest.first() {
@@ -995,6 +995,23 @@ mod tests {
         );
     }
 
+    /// A configuration that opens with a byte order mark names its hooks
+    /// directory to git, so what the run writes there is refused.
+    #[test]
+    fn a_configuration_opening_with_a_byte_order_mark_is_read() {
+        let (_scratch, overlay, lower, upper) = layers("apply-git-bom");
+        write(lower.join(".git/HEAD"), "ref: refs/heads/main\n");
+        std::fs::create_dir_all(lower.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(lower.join(".git/refs")).unwrap();
+        write(
+            lower.join(".git/config"),
+            "\u{FEFF}[core]\n\thooksPath = .githooks\n",
+        );
+        let since = after_a_tick();
+        write(upper.join(".githooks/pre-commit"), "run\n");
+        assert_eq!(refused(&overlay, &lower, since, |_| true), [".githooks"]);
+    }
+
     fn parsed(text: &str) -> (Vec<String>, Vec<String>) {
         let settings = Settings::parse(text.as_bytes());
         (
@@ -1052,6 +1069,11 @@ mod tests {
         assert_eq!(
             parsed("# [core]\n; hooksPath = no\n[core]\nbare\nhooksPath = yes   \n"),
             (vec!["yes".into()], vec![])
+        );
+        // A byte order mark at the start is passed over, as git passes it.
+        assert_eq!(
+            parsed("\u{FEFF}[core]\n\thooksPath = .githooks\n"),
+            (vec![".githooks".into()], vec![])
         );
     }
 }
