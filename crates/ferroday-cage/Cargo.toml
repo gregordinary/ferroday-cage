@@ -396,11 +396,12 @@ lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "x
 # The signature tests generate throwaway signing keys and sign documents with
 # them, to exercise the verification path adversarially: irongall verifies but
 # cannot sign. rPGP signs, with the RNG it needs.
-pgp = { version = "0.21", default-features = false }
-rand = "0.8"
+pgp = { version = "0.23", default-features = false }
+rand = "0.10"
 # The Alpine key reader's tests hold it to the `rsa` crate's reading of the same
-# PEM. rPGP depends on it already, so it adds nothing to the test build.
-rsa = { version = "0.9.10", default-features = false, features = ["pem"] }
+# PEM. rPGP depends on it already. Its `encoding` feature, which reads PEM, adds
+# `pkcs1` and `pem-rfc7468` to the test build.
+rsa = { version = "0.10", default-features = false, features = ["encoding"] }
 # The provisioning tests compare a refused archive's reason with ferrotape's
 # own account of the rule it breaks, rather than with a copy of its words.
 ferrotape = "0.1.1"

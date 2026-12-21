@@ -500,7 +500,7 @@ pub(crate) mod fixture {
             .primary_user_id(user_id.to_string())
             .build()
             .expect("valid key params")
-            .generate(rand::thread_rng())
+            .generate(&mut rand::rng())
             .expect("key generation")
     }
 
@@ -510,7 +510,7 @@ pub(crate) mod fixture {
         use pgp::types::Password;
         // A `SignedSecretKey` derefs to the `SecretKey` packet, which is the
         // signer.
-        CleartextSignedMessage::sign(rand::thread_rng(), body, &**key, &Password::empty())
+        CleartextSignedMessage::sign(&mut rand::rng(), body, &**key, &Password::empty())
             .expect("signing")
             .to_armored_string(None.into())
             .expect("armoring")
@@ -564,7 +564,7 @@ mod tests {
     use pgp::composed::{Deserializable, SignedPublicKey};
     use pgp::crypto::hash::HashAlgorithm;
     use pgp::packet::{Signature, SignatureType, SubpacketData};
-    use pgp::types::{Duration, KeyDetails, Timestamp};
+    use pgp::types::{ExpirationDuration, KeyDetails, Timestamp};
 
     use super::*;
     use fixture::keyring_of;
@@ -652,7 +652,7 @@ mod tests {
         params
             .build()
             .expect("valid key params")
-            .generate(rand::thread_rng())
+            .generate(&mut rand::rng())
             .expect("key generation")
     }
 
@@ -669,7 +669,7 @@ mod tests {
     #[cfg(test)]
     fn clearsign_with(signer: &impl pgp::types::SigningKey, body: &str) -> String {
         use pgp::types::Password;
-        CleartextSignedMessage::sign(rand::thread_rng(), body, signer, &Password::empty())
+        CleartextSignedMessage::sign(&mut rand::rng(), body, signer, &Password::empty())
             .expect("signing")
             .to_armored_string(None.into())
             .expect("armoring")
@@ -699,7 +699,7 @@ mod tests {
             .subkey(signing_subkey)
             .build()
             .expect("valid key params")
-            .generate(rand::thread_rng())
+            .generate(&mut rand::rng())
             .expect("key generation")
     }
 
@@ -893,7 +893,7 @@ mod tests {
     ) -> String {
         use pgp::packet::{SignatureConfig, Subpacket};
         use pgp::types::Password;
-        let mut config = SignatureConfig::from_key(rand::thread_rng(), signer, SignatureType::Text)
+        let mut config = SignatureConfig::from_key(&mut rand::rng(), signer, SignatureType::Text)
             .expect("signature config");
         if let Some(hash) = hash {
             config.hash_alg = hash;
@@ -936,7 +936,7 @@ mod tests {
             .primary_user_id(user_id.to_string())
             .build()
             .expect("valid key params")
-            .generate(rand::thread_rng())
+            .generate(&mut rand::rng())
             .expect("key generation")
     }
 
@@ -1001,7 +1001,7 @@ mod tests {
                 .iter()
                 .map(|hash| {
                     let mut config =
-                        SignatureConfig::from_key(rand::thread_rng(), signer, SignatureType::Text)?;
+                        SignatureConfig::from_key(&mut rand::rng(), signer, SignatureType::Text)?;
                     config.hash_alg = *hash;
                     config.hashed_subpackets = vec![
                         Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))?,
@@ -1031,7 +1031,7 @@ mod tests {
             .primary_user_id(user_id.to_string())
             .build()
             .expect("valid key params")
-            .generate(rand::thread_rng())
+            .generate(&mut rand::rng())
             .expect("key generation")
     }
 
@@ -1099,12 +1099,12 @@ mod tests {
             SIGNED_BODY,
             None,
             Some(Timestamp::from_secs(now - 2 * DAY)),
-            &[
-                Subpacket::regular(SubpacketData::SignatureExpirationTime(Duration::from_secs(
-                    DAY,
-                )))
-                .expect("signature-expiration subpacket"),
-            ],
+            &[Subpacket::regular(SubpacketData::SignatureExpirationTime(
+                ExpirationDuration::Expiring {
+                    duration: DAY.try_into().expect("a day is not zero"),
+                },
+            ))
+            .expect("signature-expiration subpacket")],
         );
         let keyring = keyring_of([archive.to_public_key()]);
         assert!(refused_for(
@@ -1141,16 +1141,12 @@ mod tests {
         use pgp::packet::{SignatureConfig, Subpacket};
         use pgp::types::Password;
         CleartextSignedMessage::new_many(body, |text| {
-            let mut config = SignatureConfig::from_key(rand::thread_rng(), signer, typ)?;
+            let mut config = SignatureConfig::from_key(&mut rand::rng(), signer, typ)?;
             config.hashed_subpackets = vec![
                 Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))?,
                 Subpacket::regular(SubpacketData::IssuerFingerprint(signer.fingerprint()))?,
             ];
-            let mut hasher = config.hash_alg.new_hasher()?;
-            config.hash_data_to_sign(&mut hasher, text.as_bytes())?;
-            let length = config.hash_signature_data(&mut hasher)?;
-            hasher.update(&config.trailer(length)?);
-            let digest = hasher.finalize();
+            let digest = digest_as(&config, text)?;
             let signature = signer.sign(&Password::empty(), config.hash_alg, &digest)?;
             Ok(vec![Signature::from_config(
                 config,
@@ -1161,6 +1157,45 @@ mod tests {
         .expect("signing")
         .to_armored_string(None.into())
         .expect("armoring")
+    }
+
+    /// The digest a signature of `config`'s is made over `text`, a cleartext
+    /// document's body as its framework normalizes it: the body hashed as the
+    /// signature's type hashes it, then the signature's own fields and
+    /// trailer, the steps rPGP's own signer takes.
+    #[cfg(test)]
+    fn digest_as(
+        config: &pgp::packet::SignatureConfig,
+        text: &str,
+    ) -> pgp::errors::Result<Vec<u8>> {
+        let mut hasher = config.hash_alg.new_hasher()?;
+        config.hash_data_to_sign(&mut hasher, text.as_bytes())?;
+        let length = config.hash_signature_data(&mut hasher)?;
+        hasher.update(&config.trailer(length)?);
+        Ok(hasher.finalize().into_vec())
+    }
+
+    /// Whether the one signature on the cleartext document `signed` is `key`'s
+    /// over the document's body, whatever the signature's type.
+    ///
+    /// rPGP's own verification refuses a signature over a document unless it
+    /// is a binary or a text signature, so it cannot say whether a standalone
+    /// one is the key's. This holds the signature to the digest its own fields
+    /// state for the body, as [`digest_as`] computes it.
+    #[cfg(test)]
+    fn made_by(key: &pgp::composed::SignedPublicKey, signed: &str) -> bool {
+        use pgp::types::VerifyingKey as _;
+        let (message, _) =
+            CleartextSignedMessage::from_armor(signed.as_bytes()).expect("armored document");
+        let [signature] = message.signatures() else {
+            panic!("the document carries one signature");
+        };
+        let config = signature.config().expect("a signature of a known version");
+        let digest = digest_as(config, &message.signed_text()).expect("hashing the body");
+        let bytes = signature
+            .signature()
+            .expect("a signature of a known version");
+        key.verify(config.hash_alg, &digest, bytes).is_ok()
     }
 
     #[test]
@@ -1175,9 +1210,7 @@ mod tests {
         let refusal = Reason::Unverified;
         for typ in [SignatureType::Binary, SignatureType::Standalone] {
             let signed = clearsign_as(&*archive, SIGNED_BODY, typ);
-            let (message, _) =
-                CleartextSignedMessage::from_armor(signed.as_bytes()).expect("armored document");
-            message.verify(&public).expect("cryptographically valid");
+            assert!(made_by(&public, &signed), "{typ:?}: the archive key's");
             let result = keyring.verify(signed.as_bytes(), false);
             assert!(refused_for(&result, refusal), "{typ:?}");
             // The refusal says why the archive key's signature was never tried,
@@ -1190,17 +1223,16 @@ mod tests {
             );
         }
 
-        // What a standalone signature is worth over a document: rPGP hashes
-        // only the body's first byte for one, so a signature made over one body
-        // verifies another that starts the same way.
+        // What a standalone signature is worth over a document: rPGP makes one
+        // over the body's first byte alone, so a signature made over one body
+        // is as much the archive key's over another that starts the same way.
         let standalone = clearsign_as(&*archive, SIGNED_BODY, SignatureType::Standalone);
         let substituted = standalone.replace("Suite: test", "Suite: evil");
         assert_ne!(substituted, standalone, "the body is replaced");
-        let (message, _) =
-            CleartextSignedMessage::from_armor(substituted.as_bytes()).expect("armored document");
-        message
-            .verify(&public)
-            .expect("rPGP accepts it over a body it was not made over");
+        assert!(
+            made_by(&public, &substituted),
+            "the archive key's over a body it was not made over"
+        );
         assert!(refused_for(
             &keyring.verify(substituted.as_bytes(), false),
             refusal
@@ -1443,7 +1475,7 @@ mod tests {
         use pgp::packet::{SignatureConfig, Subpacket};
         use pgp::types::Password;
         let mut config =
-            SignatureConfig::from_key(rand::thread_rng(), &**key, SignatureType::KeyRevocation)
+            SignatureConfig::from_key(&mut rand::rng(), &**key, SignatureType::KeyRevocation)
                 .expect("signature config");
         config.hashed_subpackets = vec![
             Subpacket::regular(SubpacketData::SignatureCreationTime(Timestamp::now()))

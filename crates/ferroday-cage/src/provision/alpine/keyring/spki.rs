@@ -200,11 +200,11 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), 19, "eighteen Alpine keys and postmarketOS's");
         for pem in keys {
-            let reference = rsa::RsaPublicKey::from_public_key_pem(pem).unwrap();
+            let reference = rsa::PublicKey::from_public_key_pem(pem).unwrap();
             let der = der(pem).unwrap();
             let (modulus, exponent) = components(&der).unwrap();
-            assert_eq!(modulus, reference.n().to_bytes_be());
-            assert_eq!(exponent, reference.e().to_bytes_be());
+            assert_eq!(modulus, &*reference.n_bytes());
+            assert_eq!(exponent, &*reference.e_bytes());
             rsa_public_key(pem).expect("irongall verifies with every bundled key");
         }
     }
