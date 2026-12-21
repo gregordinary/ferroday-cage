@@ -39,11 +39,11 @@ fallback](restriction-fallback.md) confines a command without a user namespace.
 
 ## Installing the profile
 
-The steps install a statically linked `fcage` that only root can write, load
-the profile for it, and set one sysctl. [What the profile
+The steps install an `fcage` linked statically against musl, which only root can
+write, load the profile for it, and set one sysctl. [What the profile
 holds](#what-the-profile-holds) gives the reason for each choice.
 
-Build `fcage` as an ordinary user, linked statically. On x86-64:
+Build `fcage` as an ordinary user, linked statically against musl. On x86-64:
 
 ```sh
 rustup target add x86_64-unknown-linux-musl
@@ -227,12 +227,22 @@ closes each:
 | --- | --- | --- |
 | `aa-exec -p fcage`, or `change_profile`, from a program no profile confines | `kernel.apparmor_restrict_unprivileged_unconfined = 1`. The program then runs under `fcage` and the unconfined label together, and the restriction still applies to it. | Every unprivileged program on the host that no profile confines gets the same from `aa-exec` and `change_profile`. Ubuntu 26.04 sets it, and Ubuntu 24.04 does not. |
 | A tracer that starts `fcage` under `ptrace` and writes code into it before it runs | `kernel.yama.ptrace_scope = 2` or higher | No unprivileged user traces any process, their own included, so `gdb` and `strace` need root. Ubuntu's default is `1`. |
-| `LD_PRELOAD` and the loader's other variables, which a dynamically linked `fcage` honors under the profile | A statically linked `fcage`, which runs no loader | The build step above. In one measurement the network stack moved 5 to 7% less data a second under musl's allocator. |
+| `LD_PRELOAD` and the loader's other variables, which a dynamically linked `fcage` honors under the profile | An `fcage` linked statically against musl, which runs no loader and loads no code at run time | The build step above. In one measurement the network stack moved 5 to 7% less data a second under musl's allocator. |
 
 The install steps close the first and the third. The second is left to the
 administrator, because of what it costs every user of the host. Where
 `ptrace_scope` stays below `2`, a local user can still lift the restriction
 for a program of their own, through a tracer.
+
+A static build against glibc does not close the third route. glibc still loads
+the modules `nsswitch.conf` names when `fcage` looks a mirror's name up. It
+finds them through `LD_LIBRARY_PATH`, which the exec into the profile leaves in
+force.
+
+The paths the profile attaches to keep a user's program off it only while
+root alone can write them. A user who can write one, or a directory above it,
+puts a program of their own there, and it runs under the profile. The install
+steps leave both paths root's alone to write.
 
 The second and third routes are not this profile's alone. They reach other
 profiles that attach to a program by its path, the ones Ubuntu ships among
@@ -267,11 +277,13 @@ Ubuntu 24.04, after the steps above:
 [apparmor-profile]
 apparmor-restrict-unprivileged-unconfined = 1
 binary = "/usr/local/bin/fcage"
+c-library = "musl"
 in-force = true
 installed-file = "current"
 other-installed = []
 ptrace-scope = 1
 statically-linked = true
+writable-by-others = []
 
 [apparmor-profile.commands-held]
 verdict = "holds"
@@ -287,7 +299,9 @@ verdict = "fails"
 | `in-force` | Whether it runs under the profile `fcage`, in enforce mode |
 | `installed-file` | `/etc/apparmor.d/fcage` against the profile this binary prints: `current`, `differs`, `missing` or `unreadable` |
 | `statically-linked` | Whether the binary ran without a loader |
+| `c-library` | The C library the binary is built against: `musl`, `glibc` or `other`. Only musl loads no code at run time |
 | `other-installed` | The `fcage` binaries at the paths the profile attaches to that are not this one |
+| `writable-by-others` | The paths the profile attaches to, and the directories above them, that a user other than root can write |
 | `apparmor-restrict-unprivileged-unconfined`, `ptrace-scope` | The two settings, each where it could be read |
 | `unread` | Each setting that could not be read, and why |
 | `commands-held`, `other-code-kept-off` | A `verdict` of `holds`, `fails` or `unknown`, and the `reasons` where it is not `holds` |
@@ -409,10 +423,10 @@ and `local/harness-command`. Four things are the program's own to settle:
   own, as the shadow suite's helpers have one, holding no more than the helper
   needs. A program at the helper's path in a sandbox's root runs under that
   profile too.
-- **The loader's variables.** A statically linked `fcage` closes the third
-  route of [The user's other programs](#the-users-other-programs). A program
-  that links other libraries is seldom linked statically. Where it is not,
-  `LD_PRELOAD` loads a local user's own code into it under the profile, and
+- **The loader's variables.** An `fcage` linked statically against musl closes
+  the third route of [The user's other programs](#the-users-other-programs). A
+  program that links other libraries is seldom linked statically. Where it is
+  not, `LD_PRELOAD` loads a local user's own code into it under the profile, and
   the restriction is lifted for that code. The other two routes close with the
   same host settings.
 - **Restrictions.** A [restriction](restriction-fallback.md)'s command runs

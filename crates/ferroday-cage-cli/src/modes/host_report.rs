@@ -146,11 +146,21 @@ fn apparmor_profile() -> toml::Table {
     if let Some(linked) = install.statically_linked {
         table.insert("statically-linked".to_string(), linked.into());
     }
+    table.insert("c-library".to_string(), install.c_library.into());
     table.insert(
         "other-installed".to_string(),
         strings(
             &mut install
                 .other_installed
+                .iter()
+                .map(|path| path.display().to_string()),
+        ),
+    );
+    table.insert(
+        "writable-by-others".to_string(),
+        strings(
+            &mut install
+                .writable_by_others
                 .iter()
                 .map(|path| path.display().to_string()),
         ),

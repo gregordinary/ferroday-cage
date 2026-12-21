@@ -734,12 +734,14 @@ consumer upgrading can skip it.
   of unprivileged user namespaces. Each returns a `host::SysctlReading`, which
   tells a sysctl the kernel lacks from one this process may not read: some
   kernels let only root read the first.
-- `fcage --host-report` gives an `apparmor-profile` table: whether `fcage`
-  runs under the profile it ships, whether `/etc/apparmor.d/fcage` is the
-  profile it prints, whether it is statically linked, the `fcage` binaries at
-  the profile's other paths, the two settings above, and a verdict on whether
-  its commands are held and whether a user's other programs are kept off the
-  profile, with the reasons where either does not hold (`ferroday-cage-cli`).
+- `fcage --host-report` gives an `apparmor-profile` table: whether `fcage` runs
+  under the profile it ships, whether `/etc/apparmor.d/fcage` is the profile it
+  prints, whether it is statically linked and against which C library, the
+  `fcage` binaries at the profile's other paths, which of those paths and the
+  directories above them a user other than root can write, the two settings
+  above, and a verdict on whether its commands are held and whether a user's
+  other programs are kept off the profile, with the reasons where either does
+  not hold (`ferroday-cage-cli`).
 - Where AppArmor's restriction of unprivileged user namespaces stops a launch,
   `fcage` says to run the `fcage` installed at a path its profile attaches to,
   to load the profile, or to install it. An `fcage` run as a command of an

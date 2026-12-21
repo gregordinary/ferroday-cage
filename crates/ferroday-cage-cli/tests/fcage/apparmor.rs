@@ -414,8 +414,9 @@ fn the_installed_fcage_names_no_interpreter() {
 }
 
 /// The installed `fcage` reports its install as the guide's steps leave it: the
-/// profile in force, the installed file the one it prints, a statically linked
-/// binary, and its commands held. Whether a user's other programs are kept off
+/// profile in force, the installed file the one it prints, a binary linked
+/// statically against musl at paths only root can write, and its commands
+/// held. Whether a user's other programs are kept off
 /// the profile turns on two settings the steps leave to the host, which the
 /// report weighs as this test reads them.
 #[test]
@@ -428,6 +429,12 @@ fn the_installed_fcage_reports_its_install() {
     assert_eq!(report["in-force"], true, "{report}");
     assert_eq!(report["installed-file"], "current", "{report}");
     assert_eq!(report["statically-linked"], true, "{report}");
+    assert_eq!(report["c-library"], "musl", "{report}");
+    assert_eq!(
+        report["writable-by-others"],
+        serde_json::json!([]),
+        "{report}"
+    );
     assert!(
         !report["other-installed"]
             .as_array()

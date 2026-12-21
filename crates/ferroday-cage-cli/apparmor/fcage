@@ -26,9 +26,9 @@
 # - A user's other programs are kept from running as fcage, with its grant,
 #   only where the host also sets
 #   kernel.apparmor_restrict_unprivileged_unconfined=1 and
-#   kernel.yama.ptrace_scope=2 or higher, and this fcage is statically linked.
-#   Elsewhere a local user can lift the restriction for a program of their
-#   own.
+#   kernel.yama.ptrace_scope=2 or higher, and this fcage is linked statically
+#   against musl. Elsewhere a local user can lift the restriction for a
+#   program of their own.
 # - Any user who can run fcage can have it mount overlayfs, tmpfs and procfs
 #   in a user namespace over directories they name, write file capabilities
 #   there, and configure a network namespace. The restriction no longer keeps

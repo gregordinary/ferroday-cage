@@ -8,7 +8,7 @@
 //! write, and the binaries at the paths the profile attaches to.
 
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ferroday_cage::host::{self, Confinement, SysctlReading, UsernsBlocker};
 use ferroday_cage::{Error, LandlockScope, ResolvedHardening};
@@ -130,9 +130,14 @@ pub(crate) struct Install {
     /// Whether this process was started without an ELF interpreter, so that
     /// the loader's variables brought no code into it.
     pub(crate) statically_linked: Option<bool>,
+    /// The C library this binary is built against, as [`C_LIBRARY`] names it.
+    pub(crate) c_library: &'static str,
     /// The binaries at the paths the profile attaches to that are not this
     /// process's.
     pub(crate) other_installed: Vec<PathBuf>,
+    /// The paths the profile attaches to, and the directories above them, that
+    /// a user other than root can write, as [`writable_by_others`] finds them.
+    pub(crate) writable_by_others: Vec<PathBuf>,
     /// `kernel.apparmor_restrict_unprivileged_unconfined`.
     unconfined_restriction: SysctlReading,
     /// `kernel.yama.ptrace_scope`.
@@ -152,7 +157,9 @@ impl Install {
                 .ok()
                 .and_then(|auxv| loader_base(&auxv))
                 .map(|base| base == 0),
+            c_library: C_LIBRARY,
             other_installed: other_installed(),
+            writable_by_others: writable_by_others(attached_paths().map(Path::new)),
             unconfined_restriction: host::apparmor_unconfined_restriction(),
             ptrace_scope: host::ptrace_scope(),
         }
@@ -208,8 +215,9 @@ impl Install {
     }
 
     /// Whether a user's other programs are kept off the profile's grant: the
-    /// second statement, which holds only where the profile is in force and
-    /// three settings hold besides.
+    /// second statement, which holds only where the profile is in force, the
+    /// paths it attaches to are root's alone to write, and three settings hold
+    /// besides.
     pub(crate) fn other_code_kept_off(&self) -> Verdict {
         if !self.in_force {
             return Verdict::Unknown(vec![format!(
@@ -219,6 +227,18 @@ impl Install {
         }
         let mut failures = Vec::new();
         let mut unweighed = Vec::new();
+        if !self.writable_by_others.is_empty() {
+            let paths: Vec<String> = self
+                .writable_by_others
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect();
+            failures.push(format!(
+                "a user other than root can write {}, and so put a program of their own at a \
+                 path the profile attaches to; make each root's alone to write",
+                paths.join(", ")
+            ));
+        }
         match self.unconfined_restriction {
             SysctlReading::Value(value) if value >= 1 => {}
             SysctlReading::Value(value) => failures.push(format!(
@@ -246,14 +266,27 @@ impl Install {
             )),
             _ => unweighed.push(format!("{PTRACE_SCOPE} could not be read")),
         }
-        match self.statically_linked {
-            Some(true) => {}
-            Some(false) => failures.push(
-                "fcage is dynamically linked, so the loader's variables bring a user's code \
-                 under the profile; install a statically linked fcage"
+        match (self.statically_linked, self.c_library) {
+            (Some(true), "musl") => {}
+            (Some(true), "glibc") => failures.push(
+                "fcage is linked statically against glibc, which still loads the name \
+                 service's modules at a name lookup and finds them through LD_LIBRARY_PATH, so \
+                 that variable brings a user's code under the profile; install an fcage built \
+                 for musl"
                     .to_string(),
             ),
-            None => unweighed.push(
+            (Some(true), _) => failures.push(
+                "fcage is linked statically against a C library other than musl, which this \
+                 report cannot hold to loading no code at run time; install an fcage built for \
+                 musl"
+                    .to_string(),
+            ),
+            (Some(false), _) => failures.push(
+                "fcage is dynamically linked, so the loader's variables bring a user's code \
+                 under the profile; install a statically linked fcage built for musl"
+                    .to_string(),
+            ),
+            (None, _) => unweighed.push(
                 "whether fcage is statically linked could not be read from /proc/self/auxv"
                     .to_string(),
             ),
@@ -362,6 +395,51 @@ const UNCONFINED: &str = "kernel.apparmor_restrict_unprivileged_unconfined";
 
 /// Yama's `kernel.yama.ptrace_scope`, as a reason names it.
 const PTRACE_SCOPE: &str = "kernel.yama.ptrace_scope";
+
+/// The C library this binary is built against: `musl`, `glibc`, or `other`.
+///
+/// It decides whether a statically linked `fcage` loads code at run time. musl
+/// linked statically loads none. glibc linked statically still loads the
+/// modules `nsswitch.conf` names at a name lookup, as `fcage` makes to reach a
+/// mirror, and searches `LD_LIBRARY_PATH` for them: the exec into an attached
+/// profile sets no secure-execution mode, so the variable is honoured.
+pub(crate) const C_LIBRARY: &str = if cfg!(target_env = "musl") {
+    "musl"
+} else if cfg!(target_env = "gnu") {
+    "glibc"
+} else {
+    "other"
+};
+
+/// The entries among `paths`, and the directories above each, that a user
+/// other than root can write: one root does not own, or one whose mode lets its
+/// group or others write. Any of them lets that user put a program of their own
+/// at the path, which then runs under the profile.
+///
+/// A path that does not exist is judged by the directories above it, in which
+/// it could be created. A symbolic link is judged by the directory that holds
+/// it, since its own mode grants nothing and AppArmor attaches a profile to
+/// the path a link leads to, not to the link. An entry this process cannot
+/// examine is left out.
+fn writable_by_others<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        for entry in path
+            .ancestors()
+            .filter(|entry| !entry.as_os_str().is_empty())
+        {
+            let Ok(meta) = std::fs::symlink_metadata(entry) else {
+                continue;
+            };
+            let writable =
+                !meta.file_type().is_symlink() && (meta.uid() != 0 || meta.mode() & 0o022 != 0);
+            if writable && !found.iter().any(|seen| seen == entry) {
+                found.push(entry.to_path_buf());
+            }
+        }
+    }
+    found
+}
 
 /// The binaries at the paths the profile attaches to that are not the one
 /// this process runs, compared by device and inode, so a link to this binary
@@ -473,7 +551,9 @@ mod tests {
             confined_by: None,
             file: InstalledFile::Current,
             statically_linked: Some(true),
+            c_library: "musl",
             other_installed: Vec::new(),
+            writable_by_others: Vec::new(),
             unconfined_restriction: SysctlReading::Value(1),
             ptrace_scope: SysctlReading::Value(2),
         }
@@ -504,6 +584,62 @@ mod tests {
             "{reasons:?}"
         );
         assert!(reasons[1].contains("dynamically linked"), "{reasons:?}");
+    }
+
+    /// A static glibc still loads the name service's modules, so only a static
+    /// musl closes the loader's route; and a path the profile attaches to that
+    /// another user can write opens a route of its own.
+    #[test]
+    fn a_static_glibc_or_a_path_others_write_fails_the_second_statement() {
+        let install = Install {
+            c_library: "glibc",
+            ..held()
+        };
+        let Verdict::Fails(reasons) = install.other_code_kept_off() else {
+            panic!("a static glibc holds the statement");
+        };
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains("LD_LIBRARY_PATH"), "{reasons:?}");
+
+        let install = Install {
+            writable_by_others: vec![PathBuf::from("/usr/local")],
+            ..held()
+        };
+        let Verdict::Fails(reasons) = install.other_code_kept_off() else {
+            panic!("a path another user writes holds the statement");
+        };
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(
+            reasons[0].starts_with("a user other than root can write /usr/local,"),
+            "{reasons:?}"
+        );
+        assert_eq!(install.commands_held(), Verdict::Holds);
+    }
+
+    /// A directory the caller owns is one root does not, and so are those
+    /// beneath it; a path through directories root owns and alone writes is
+    /// none, and a link is judged by the directory that holds it.
+    #[test]
+    fn a_path_is_writable_by_others_where_an_entry_on_it_is() {
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("fcage-apparmor-writable");
+        let dir = scratch.join("bin");
+        std::fs::create_dir(&dir).expect("the directory is made");
+        std::os::unix::fs::symlink("/usr/bin", scratch.join("link")).expect("the link is made");
+        let found = writable_by_others(
+            [dir.join("fcage"), scratch.join("link").join("fcage")]
+                .iter()
+                .map(PathBuf::as_path),
+        );
+        assert!(found.contains(&dir), "{found:?}");
+        assert!(found.contains(&scratch.to_path_buf()), "{found:?}");
+        assert!(!found.contains(&scratch.join("link")), "{found:?}");
+
+        // The chain above the root directory itself is root's on any host the
+        // suite runs on.
+        assert_eq!(
+            writable_by_others(std::iter::once(Path::new("/fcage"))),
+            Vec::<PathBuf>::new()
+        );
     }
 
     /// A setting only root reads leaves the statement unknown where nothing
