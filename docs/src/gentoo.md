@@ -701,8 +701,9 @@ for a build a resolution chooses.
 
 It also decides each download's declared size, which is why the layer keeps a
 ceiling of its own beside it. The index's `SIZE` bounds a fetch, and an
-understated one fails closed: the download stops short and the container fails
-its digest. An overstated one only relaxes the bound, since a transport caps at
+understated one fails closed: the body runs past the size, and the download is
+refused as a transport failure before anything is written short or digested. An
+overstated one only relaxes the bound, since a transport caps at
 the smaller of the declared size and its own ceiling. A hundred packages each
 declaring `SIZE: 18446744073709551615` would therefore buy that ceiling a
 hundred times over before anything was verified.

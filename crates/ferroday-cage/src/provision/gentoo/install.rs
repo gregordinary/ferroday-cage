@@ -51,7 +51,8 @@ const DEFINED_PHASES_FILE: &str = "DEFINED_PHASES";
 /// published for it.
 ///
 /// The index's own `SIZE` bounds the download, and for an understated one that
-/// is enough: the fetch stops short and fails closed. An *overstated* one only
+/// is enough: a body past it is refused as it arrives, so the fetch fails
+/// closed. An *overstated* one only
 /// relaxes the bound, because a transport caps at the smaller of the declared
 /// size and its own ceiling — so an index declaring `SIZE:
 /// 18446744073709551615` for each of a hundred packages buys whatever the
@@ -556,8 +557,9 @@ fn wave_ordinals(
 /// published for it *and* by [`MAX_PACKAGE_BYTES`].
 ///
 /// Both, because the index's number can be wrong in both directions and only
-/// one of them fails closed. Understated, it stops the download short and the
-/// container fails its digest. Overstated, it merely relaxes the bound — a
+/// one of them fails closed. Understated, the body runs past it and the
+/// download is refused as a transport failure, before anything is digested.
+/// Overstated, it merely relaxes the bound — a
 /// transport caps at the smaller of the declared size and its own ceiling — so
 /// a hostile or damaged index buys whatever that ceiling is, once per package.
 /// Nothing signs the index, so this layer keeps a ceiling of its own and the
