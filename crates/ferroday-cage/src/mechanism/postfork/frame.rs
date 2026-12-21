@@ -1,8 +1,9 @@
 //! The framed byte protocol the helper children speak.
 //!
 //! The copy-in and export children each hold one conversation with the caller
-//! over a pipe: little-endian scalars, `u16`-length-prefixed byte strings, tag
-//! bytes, and the bytes of a file. Producer and consumer of each are in
+//! over a stream, a stream socket for the copy and a pipe for the export:
+//! little-endian scalars, `u16`-length-prefixed byte strings, tag bytes, and
+//! the bytes of a file. Producer and consumer of each are in
 //! different modules — one runs post-fork, one on the host — so the primitives
 //! live here and both ends read them from one place.
 //!

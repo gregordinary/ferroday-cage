@@ -19,9 +19,11 @@
 //! privileged, must-be-in-map work — `mkdirat`, `openat`, `symlinkat`,
 //! `mknodat`, `linkat`, `fchownat`, and writing file data — under the post-fork
 //! discipline (no allocation, no locks, no panic, rustix syscalls only), and
-//! constant memory besides the tree's own depth. It never assembles a path,
-//! resolves a symlink, or decides what to copy: those want a heap, and they are
-//! the parent's.
+//! constant memory besides the tree's own depth. It decides nothing about what
+//! to copy, which wants a heap and is the parent's. The one path it assembles is
+//! the trail of directories it has entered, in a buffer of a fixed size, which
+//! the kernel resolves from the root where a directory the root already holds
+//! is an alias of one; see below.
 //!
 //! # Frame protocol
 //!
@@ -96,10 +98,11 @@
 //! an `*at` call on a single component, relative to a directory the walk holds
 //! open, and none follows a symbolic link at its leaf.
 //!
-//! The child reports its outcome as an 8-byte record on the gate — the step it
-//! failed at and the errno — exactly as the removal child does, rather than as
-//! a frame: the data pipe runs the other way, so there is nothing to write a
-//! frame to.
+//! The child reports its outcome on the gate rather than as a frame, since the
+//! stream runs the other way and there is nothing to write a frame to: an
+//! 8-byte record, the step it failed at and the errno, as the removal child's,
+//! followed by the path from the root of the entry it failed on, where it
+//! failed on one.
 
 use std::ffi::CStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -391,7 +394,7 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
     // One seqpacket pair carries the control conversation: ready out and go back
     // for a delegated map, then the outcome record either way. Unlike the
     // export's gate this is always created, since the outcome has nowhere else
-    // to go — the data pipe runs the other way.
+    // to go — the stream runs the other way.
     let (gate_caller, gate_child) = rustix::net::socketpair(
         AddressFamily::UNIX,
         SocketType::SEQPACKET,
@@ -407,7 +410,7 @@ pub(crate) fn start_copy_in(rootfs: &CStr, map: ChildMap<'_>) -> Result<CopyChil
         Err(errno) => Err(spawn_failure(errno)),
         Ok(PidfdFork::Child) => sys::in_child(|| {
             // The fork duplicated the caller's ends into this process. Closing
-            // the write end of its own frame pipe is what lets the child see
+            // the write end of its own frame stream is what lets the child see
             // end of input when the parent is done; holding it would make the
             // read block forever. Closing an owned descriptor is a bare
             // `close`, which the post-fork discipline permits; everything else
