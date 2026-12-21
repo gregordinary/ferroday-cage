@@ -310,20 +310,22 @@ fn enter_dir(
     trail: &mut Trail,
     name: &CStr,
 ) -> Result<(OwnedFd, bool), (CopyStep, Errno)> {
-    let open = || {
+    // The step names which directory failed to open: one this walk just
+    // created, or one the root already held.
+    let open = |step: CopyStep| {
         crate::provision::containment::open_child_dir(current, name, OFlags::RDONLY)
-            .map_err(|errno| (CopyStep::OpenDir, errno))
+            .map_err(|errno| (step, errno))
     };
     let create = || {
         fs::mkdirat(current, name, Mode::from_bits_truncate(0o700))
             .map_err(|errno| (CopyStep::Mkdir, errno))
     };
     match create() {
-        Ok(()) => return Ok((open()?, true)),
+        Ok(()) => return Ok((open(CopyStep::OpenDir)?, true)),
         Err((_, Errno::EXIST)) => {}
         Err(err) => return Err(err),
     }
-    match open() {
+    match open(CopyStep::AdoptDir) {
         Ok(fd) => return Ok((fd, false)),
         // A symbolic link answers ENOTDIR (ELOOP on older kernels), and so does
         // anything else that is not a directory.
@@ -332,17 +334,17 @@ fn enter_dir(
     }
     let path = trail
         .with(name)
-        .map_err(|errno| (CopyStep::OpenDir, errno))?;
+        .map_err(|errno| (CopyStep::AdoptDir, errno))?;
     match containment::open_dir_path(root.as_fd(), path, OFlags::RDONLY, ResolveFlags::IN_ROOT) {
         Ok(fd) => return Ok((fd, false)),
         // Dangling, a link to something that is not a directory, or a loop:
         // not an alias, and replaced like any other entry in the way.
         Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP) => {}
-        Err(errno) => return Err((CopyStep::OpenDir, errno)),
+        Err(errno) => return Err((CopyStep::AdoptDir, errno)),
     }
-    fs::unlinkat(current, name, AtFlags::empty()).map_err(|errno| (CopyStep::Mkdir, errno))?;
+    fs::unlinkat(current, name, AtFlags::empty()).map_err(|errno| (CopyStep::Unlink, errno))?;
     create()?;
-    Ok((open()?, true))
+    Ok((open(CopyStep::OpenDir)?, true))
 }
 
 /// Links `name` under `current` onto the file at `anchor`, a path from the
@@ -899,6 +901,47 @@ mod tests {
             (meta.mode, meta.uid, meta.gid, meta.mtime),
             (0x0001_81A4, 0x0203_0405, 0x0607_0809, 0x0A0B_0C0D_0E0F_1011),
         );
+    }
+
+    /// A directory the root already holds that cannot be entered fails as
+    /// one the root holds, and an entry in a directory's way that cannot be
+    /// removed fails as its removal: neither as a directory just created, nor
+    /// as a creation.
+    #[test]
+    fn entering_a_directory_names_what_failed() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        if rustix::process::geteuid().is_root() {
+            // Root reads and writes past the modes the test sets.
+            return;
+        }
+        let dir = Scratch::new("copyin-enter-steps");
+        std::fs::create_dir_all(dir.join("held/sealed")).unwrap();
+        std::fs::write(dir.join("held/in-the-way"), b"").unwrap();
+        let mode = |path: &str, mode| {
+            std::fs::set_permissions(dir.join(path), std::fs::Permissions::from_mode(mode))
+                .unwrap();
+        };
+        mode("held/sealed", 0o000);
+        mode("held", 0o500);
+        let open = |path: &std::path::Path| {
+            fs::open(
+                path,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .unwrap()
+        };
+        let (root, current) = (open(dir.path()), open(&dir.join("held")));
+        let mut trail = Trail::new();
+        trail.push(c"held");
+
+        let sealed = enter_dir(&root, &current, &mut trail, c"sealed").map(drop);
+        let in_the_way = enter_dir(&root, &current, &mut trail, c"in-the-way").map(drop);
+        mode("held", 0o700);
+        mode("held/sealed", 0o700);
+        assert_eq!(sealed, Err((CopyStep::AdoptDir, Errno::ACCESS)));
+        assert_eq!(in_the_way, Err((CopyStep::Unlink, Errno::ACCESS)));
     }
 
     /// The anchor path is the one thing a frame carries that is not a single

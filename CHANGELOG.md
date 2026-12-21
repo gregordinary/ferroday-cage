@@ -2634,6 +2634,9 @@ consumer upgrading can skip it.
   whole buffer`, naming only the root, since the failure arrived where the
   entry's bytes were due. A file capability rooted at an id the export's
   identity map does not hold is one such failure.
+- A copy into a root that fails to open a directory the root already holds, or
+  to remove an entry in the way of a directory, says so. It said it was opening
+  a directory just created, or creating one.
 
 ### Internal
 

@@ -190,6 +190,13 @@ wire_enum! {
         /// An extended attribute could not be given to an entry the copy
         /// created.
         Xattr = 22 => "giving an entry an extended attribute, which the destination's filesystem may not hold",
+        /// A directory the root already holds at a directory's name, or the
+        /// directory an alias there leads to, could not be opened to be
+        /// entered.
+        AdoptDir = 23 => "opening a directory the root already holds",
+        /// What holds a directory's name, and is neither a directory nor an
+        /// alias of one, could not be removed to make way for it.
+        Unlink = 24 => "removing an entry in the way of a directory",
     }
 }
 
