@@ -1115,6 +1115,59 @@ fn a_mode_is_held_to_the_caller_s_umask() {
     });
 }
 
+/// What an apply writes takes the group the kernel gives what is made in its
+/// directory, the directory's own where it has the set-group-ID bit and the
+/// caller's where it does not, whatever the target's top has; and a directory
+/// keeps the bit the target gave it.
+#[test]
+fn what_is_written_takes_the_group_of_where_it_is_made() {
+    let egid = rustix::process::getegid().as_raw();
+    let Some(group) = rustix::process::getgroups()
+        .unwrap()
+        .into_iter()
+        .map(|gid| gid.as_raw())
+        .find(|&gid| gid != egid)
+    else {
+        ferroday_cage_testkit::require::premise_unmet(
+            "the caller is a member of no group besides its own",
+        );
+        return;
+    };
+    let (_scratch, overlay, lower, upper) = layers("apply-set-group-id");
+    let chown = |path: &Path| {
+        std::os::unix::fs::chown(path, None, Some(group)).unwrap();
+    };
+    // The top and `shared` give what is made in them their group; `plain`,
+    // made in the top, inherited the bit, and was then cleared of it.
+    chown(&lower);
+    std::fs::set_permissions(&lower, PermissionsExt::from_mode(0o2775)).unwrap();
+    for dir in ["shared", "plain"] {
+        std::fs::create_dir(lower.join(dir)).unwrap();
+    }
+    std::fs::set_permissions(lower.join("plain"), PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(lower.join("shared"), PermissionsExt::from_mode(0o2775)).unwrap();
+    let since = after_a_tick();
+    for path in ["shared/file", "shared/new/inner", "plain/file"] {
+        write(upper.join(path), "run\n");
+    }
+    std::os::unix::fs::symlink("file", upper.join("shared/link")).unwrap();
+    std::fs::set_permissions(upper.join("shared"), PermissionsExt::from_mode(0o775)).unwrap();
+    let changes = ChangeSet::read(&overlay).unwrap();
+    changes.apply(&lower).since(since).run().unwrap();
+    let gid = |path: &str| std::fs::symlink_metadata(lower.join(path)).unwrap().gid();
+    for path in [
+        "shared/file",
+        "shared/link",
+        "shared/new",
+        "shared/new/inner",
+    ] {
+        assert_eq!(gid(path), group, "{path}");
+    }
+    assert_eq!(gid("plain/file"), egid);
+    assert_eq!(mode_of(lower.join("shared")) & 0o7777, 0o2775);
+    assert_eq!(mode_of(lower.join("shared/new")) & 0o2000, 0o2000);
+}
+
 /// A sparse file stays sparse.
 #[test]
 fn a_sparse_file_keeps_its_holes() {

@@ -173,7 +173,11 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// The extended attributes in the `user.` namespace and the
 /// access control lists, without those the host assigns, and no list that a
 /// default list in the target would give a new entry. Owners, times and file
-/// capabilities are not carried: what is written is the caller's, written now.
+/// capabilities are not carried: what is written is the caller's, written now,
+/// with the group the kernel gives what is made in its directory, which is the
+/// directory's own where it has the set-group-ID bit. A directory keeps that
+/// bit where the target's has it, or the kernel gave it one made in a directory
+/// that has it; the run's own set-id bits are not carried.
 /// A named pipe, a socket or a device is not written, and the report lists it as
 /// skipped: what the target holds where the run left one stays as it is.
 /// Names that share an inode in the upper are linked in the target where each
@@ -1364,6 +1368,7 @@ impl Plan<'_> {
                 EntryKind::File | EntryKind::Symlink => {
                     let staged_name = &staged.entries[&index];
                     let (from, to) = (staged.dir.as_fd(), dir.as_fd());
+                    group_of_made(from, staged_name, to).map_err(|err| failed(change, err))?;
                     match &replaced {
                         Some(stat) => touched.record(to, &leaf, stat, || {
                             fs::renameat(from, staged_name, to, &leaf)
@@ -1450,7 +1455,10 @@ impl Plan<'_> {
                 _ => (0, 0),
             };
             held_default_list(&mut carried, staged.withheld & !gives_new);
-            let mode = carried_mode(entry.mode, staged.withheld & !gives, &carried);
+            // A directory keeps the set-group-ID bit the target gave it, as the
+            // kernel gives it one made in a directory that has it.
+            let mode =
+                carried_mode(entry.mode, staged.withheld & !gives, &carried) | (had & SET_GROUP_ID);
             fs::fchmod(&dir, Mode::from_raw_mode((had & mode) | OWNER))?;
             align_attributes(&carried, dir.as_fd())?;
             fs::fchmod(&dir, Mode::from_raw_mode(mode))?;
@@ -1559,6 +1567,44 @@ pub(super) fn beneath_created(changes: &[&Change]) -> Vec<bool> {
     beneath
 }
 
+/// The set-group-ID bit of a mode.
+const SET_GROUP_ID: u32 = 0o2000;
+
+/// Gives the entry `name` of `staged`, staged to be named in the directory
+/// `dir`, the group the kernel gives what is made there: the directory's own
+/// where it has the set-group-ID bit, and the caller's otherwise.
+///
+/// Every entry is staged in one directory at the target's top and renamed into
+/// place, and a rename keeps the group the entry was made with, which is the
+/// top's own where the top has the bit and the caller's where it does not. A
+/// group the caller is not a member of is not the caller's to give, and the
+/// entry keeps the one it has, as it would where an unprivileged copy made
+/// it.
+fn group_of_made(
+    staged: BorrowedFd<'_>,
+    name: &CStr,
+    dir: BorrowedFd<'_>,
+) -> Result<(), io::Error> {
+    let there = fs::fstat(dir)?;
+    let group = match there.st_mode & SET_GROUP_ID {
+        0 => rustix::process::getegid().as_raw(),
+        _ => there.st_gid,
+    };
+    if fs::statat(staged, name, AtFlags::SYMLINK_NOFOLLOW)?.st_gid == group {
+        return Ok(());
+    }
+    match fs::chownat(
+        staged,
+        name,
+        None,
+        Some(rustix::fs::Gid::from_raw(group)),
+        AtFlags::SYMLINK_NOFOLLOW,
+    ) {
+        Ok(()) | Err(Errno::PERM) => Ok(()),
+        Err(errno) => Err(errno.into()),
+    }
+}
+
 /// Whether `change` creates a directory the target does not hold yet.
 pub(super) fn creates_dir(change: &Change) -> bool {
     change.now() == Some(EntryKind::Directory)
@@ -1589,9 +1635,9 @@ fn denies(dir: BorrowedFd<'_>) -> Result<bool, Errno> {
 
 /// The mode an apply gives an entry the upper holds at `mode`, with the
 /// attributes `carried`: its permission bits and the sticky bit, without the
-/// set-user-ID and set-group-ID bits, and without `withheld`, what the umask
-/// keeps from the group and from others and the target's entry does not give
-/// them.
+/// set-user-ID and set-group-ID bits the run set, and without `withheld`, what
+/// the umask keeps from the group and from others and the target's entry does
+/// not give them.
 ///
 /// Where the entry carries an access control list, the group's bits are the
 /// list's mask, which says what every user and group it names is given, so they

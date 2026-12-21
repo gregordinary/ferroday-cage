@@ -1222,7 +1222,10 @@ target's entry gives it already. `user.` attributes and access control lists are
 carried whole, but for a directory's default list. That list gives what is made
 in the directory its permissions in place of the umask, so it is held to the
 umask as a mode is: its entry for others, and its owning group's where it names
-no one. Owners, times and file capabilities are not carried. A new entry takes
+no one. Owners, times and file capabilities are not carried. What is written
+takes the group the kernel gives what is made in its directory, which is the
+directory's own where it has the set-group-ID bit, and a directory keeps that
+bit where the target gave it one. A new entry takes
 no list that a default list in the target would give it. A named pipe, a socket
 or a device is not written. The report lists it as skipped, and what the target
 holds there stays.

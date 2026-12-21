@@ -975,7 +975,9 @@ consumer upgrading can skip it.
   and link before giving any its name, carries content with its holes, links,
   permission bits without the set-id bits and what the caller's umask withholds,
   and `user.` attributes and access control lists, a directory's default list
-  held to the umask as a mode is, and reports what it wrote and
+  held to the umask as a mode is, gives what it writes the group the kernel
+  gives what is made where it lands, keeping a set-group-ID directory's group
+  and bit, and reports what it wrote and
   the named pipes, sockets and devices it skipped in an `ApplyReport`. An upper
   changed since it was read is refused with `ProvisionError::SourceChanged`, and
   a failure while naming is `ProvisionError::ApplyIncomplete`, which says what
