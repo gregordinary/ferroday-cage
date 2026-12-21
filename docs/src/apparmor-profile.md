@@ -59,6 +59,17 @@ sudo install -o root -g root -m 0755 "$HOME/fcage-build/bin/fcage" /usr/local/bi
 rm -r "$HOME/fcage-build"
 ```
 
+The directory the binary lands in, and each directory above it, must be root's
+alone to write as well. Most hosts leave them so. A host that lets another user
+write `/usr/local/bin`, as some CI images do, needs it made root's first:
+
+```sh
+sudo chown root:root /usr/local/bin
+sudo chmod 0755 /usr/local/bin
+```
+
+[Checking the install](#checking-the-install) names any such directory.
+
 The profile attaches to `/usr/local/bin/fcage` and `/usr/bin/fcage`, and to no
 other path. A copy anywhere else runs outside the profile and meets the
 restriction. An earlier `cargo install` leaves such a copy in `~/.cargo/bin`,
@@ -242,7 +253,8 @@ force.
 The paths the profile attaches to keep a user's program off it only while
 root alone can write them. A user who can write one, or a directory above it,
 puts a program of their own there, and it runs under the profile. The install
-steps leave both paths root's alone to write.
+steps make the binary root's alone to write. The directories above it must be
+root's alone too, and the host report names any that are not.
 
 The second and third routes are not this profile's alone. They reach other
 profiles that attach to a program by its path, the ones Ubuntu ships among

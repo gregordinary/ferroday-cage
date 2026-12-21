@@ -667,9 +667,13 @@ jobs:
         # published crate's: the binary at a path the profile attaches to,
         # which only root can write, the profile printed by that binary, and
         # the sysctl under which aa-exec gives an unconfined program the
-        # profile and the unconfined label together.
+        # profile and the unconfined label together. The runner's image lets
+        # another user write /usr/local/bin, so the directory is made root's
+        # alone first, as the chapter says to on such a host.
         run: |
           cargo build --release --locked -p ferroday-cage-cli --target x86_64-unknown-linux-musl
+          sudo chown root:root /usr/local/bin
+          sudo chmod 0755 /usr/local/bin
           sudo install -o root -g root -m 0755 \
             target/x86_64-unknown-linux-musl/release/fcage /usr/local/bin/fcage
           /usr/local/bin/fcage --apparmor-profile | sudo tee /etc/apparmor.d/fcage > /dev/null
