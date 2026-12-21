@@ -9,10 +9,11 @@
 //!
 //! A pin withholds records rather than stating a request. A pinned name's other
 //! versions, and other builds of its pinned version, are not offered to the
-//! resolution, so every route to the name — a dependency, a provided name, an
-//! `install_if` condition — reaches the pinned package or nothing. A pin does not
-//! install what it names: a package the resolution does not select stays out,
-//! whatever the pin says of it.
+//! resolution, and neither is a package of another name that provides a pinned
+//! name, unless the pin holds that package too. So every route to the name — a
+//! dependency, a provided name, an `install_if` condition — reaches the pinned
+//! package or nothing. A pin does not install what it names: a package the
+//! resolution does not select stays out, whatever the pin says of it.
 //!
 //! [`Pins::check`] runs over everything the repositories offer before anything
 //! is withheld, so a pin the repositories have moved past is reported with what
@@ -108,18 +109,30 @@ impl Pins {
         self.by_name.get(name.to_str()?)
     }
 
-    /// Whether the resolution is offered `record`: it names a package the pin
-    /// does not name, or it is the pinned version with the pinned control
-    /// segment.
+    /// Whether the resolution is offered `record`: it is the pinned version of
+    /// a pinned name with the pinned control segment, or it names a package the
+    /// pin does not name and provides no name the pin does.
     ///
     /// Two repositories can offer the pinned version over different bytes, and
     /// the one recording the pinned control segment is the package the pin
     /// recorded, wherever it sits in the order.
+    ///
+    /// A package of another name that provides a pinned name could answer a
+    /// dependency on it in place of the pinned package, as one published since
+    /// the pin was taken, providing the name at a later version, would. It is
+    /// withheld unless the pin holds it as well: then its bytes, and so what it
+    /// provides, are the ones the plan recorded.
     pub(super) fn offers(&self, record: &Record) -> bool {
-        self.on(record.name()).is_none_or(|pinned| {
-            pinned.holds(record.version())
-                && index::control_identity(record) == pinned.control_identity
-        })
+        match self.on(record.name()) {
+            Some(pinned) => {
+                pinned.holds(record.version())
+                    && index::control_identity(record) == pinned.control_identity
+            }
+            None => record
+                .provides()
+                .iter()
+                .all(|provided| self.on(provided.name()).is_none()),
+        }
     }
 
     /// Checks that the repositories offer every pinned package at the version
@@ -188,8 +201,9 @@ impl Pins {
     }
 
     /// The pin a refusal is about, where it is one: a requirement on a pinned
-    /// package that the pinned version does not meet, and that a version the
-    /// pin withheld would have.
+    /// package that the pinned version does not meet, and that a record the
+    /// pin withheld would have, another version of the package or a package
+    /// providing its name.
     ///
     /// The refusal is then the pin's rather than the repositories', and it is
     /// reported as [`UnheldReason::Requirement`], naming the requirement as the
@@ -204,9 +218,9 @@ impl Pins {
         if pinned.read.as_ref().is_some_and(|read| entry.admits(read)) {
             return None;
         }
-        let withheld = index.records().any(|record| {
-            record.name() == entry.name() && !self.offers(record) && entry.admits(record.version())
-        });
+        let withheld = index
+            .records()
+            .any(|record| !self.offers(record) && record.answers(entry));
         // The entry's name is a pinned one, so text, and its version is in the
         // grammar: each is written as the bytes it is.
         withheld.then(|| UnheldPin {

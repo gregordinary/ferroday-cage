@@ -2698,6 +2698,12 @@ consumer upgrading can skip it.
   a dependency on any version and the second as providing the name at none, so
   it selected what apt refuses, and dpkg, configuring with `--force-depends`,
   left the dependency unmet without a word.
+- An Alpine `pin` withholds a package of another name that provides a pinned
+  name, unless the pin holds that package as well, and a requirement only such
+  a package meets fails with `AlpineError::Pin`. It was offered, so a package
+  published since the pin was taken, providing the pinned name at a later
+  version, answered a dependency on it in place of the pinned package, and the
+  pinned build no longer matched its plan.
 
 ### Internal
 

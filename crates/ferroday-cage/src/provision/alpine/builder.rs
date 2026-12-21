@@ -243,7 +243,10 @@ impl AlpineBuilder {
     /// A pin withholds records rather than requesting packages: every route to
     /// a pinned name — a dependency, a provided name, and an `install_if`
     /// condition alike — reaches the pinned package or nothing, and a package
-    /// the pin names that the resolution does not select stays out. A name a
+    /// the pin names that the resolution does not select stays out. A package
+    /// of another name that provides a pinned name is withheld too, unless the
+    /// pin holds it as well, so one published since the pin was taken cannot
+    /// answer for the pinned package. A name a
     /// layered build's base carries keeps the base's version, since a layered
     /// build never changes its base.
     ///

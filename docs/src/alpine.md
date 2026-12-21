@@ -324,11 +324,14 @@ chapter is the reference for all of it.
 The layers differ in how a pin holds a version. A Debian pin holds a name on
 each of several routes. An Alpine pin withholds records instead: a pinned name
 is offered to the resolution at its pinned version and with its pinned bytes
-alone, so a dependency, a provided name and an `install_if` condition all reach
-the pinned package or nothing. A pin does not install what it names, so a
+alone, and a package of another name that provides it is withheld unless the
+pin holds that package too. A dependency, a provided name and an `install_if`
+condition therefore all reach the pinned package or nothing, and a package
+published since the pin was taken cannot answer for a pinned one. A pin does
+not install what it names, so a
 package the resolution no longer selects stays out. A name a base layer carries
 keeps the base's version, since a layered build never changes its base. A
-dependency the pinned version does not meet, where a version the pin withholds
+dependency the pinned version does not meet, where a record the pin withholds
 would, fails the resolution with `AlpineError::Pin`, naming the requirement.
 
 A bootstrap installs a plan's packages in the order `apk add` installs them for

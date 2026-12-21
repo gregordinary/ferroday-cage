@@ -565,6 +565,44 @@ mod tests {
     }
 
     #[test]
+    fn a_package_providing_a_pinned_name_does_not_answer_for_it() {
+        // A package published since the pin was taken provides the pinned name
+        // at a later version, as `postmarketos-base` provides `alpine-base`.
+        // Unpinned, it answers a dependency on the name in the pinned
+        // package's place; pinned, the name is the pinned package's alone.
+        let index = |wants: &str| {
+            vec![listing(&[
+                ("app", "1.0-r0", "app", wants),
+                ("foo", "1.0-r0", "foo", ""),
+                ("bar", "1.0-r0", "bar", "p:foo=3.0"),
+            ])]
+        };
+        let unpinned = resolved(index("D:foo"), &["app"], &[], &Pins::none()).expect("resolves");
+        assert_eq!(unpinned, ["bar 1.0-r0 0", "app 1.0-r0 0"], "the premise");
+        let pinned = pins(&[("app", "1.0-r0", "app"), ("foo", "1.0-r0", "foo")]);
+        let installs = resolved(index("D:foo"), &["app"], &[], &pinned).expect("resolves");
+        assert_eq!(installs, ["foo 1.0-r0 0", "app 1.0-r0 0"]);
+
+        // A requirement only the provider meets is the pin's refusal.
+        let err = resolved(index("D:foo>=2"), &["app"], &[], &pinned)
+            .expect_err("the pin holds foo below what app needs");
+        let AlpineError::Pin { unheld } = &err else {
+            panic!("expected a pin refusal, got {err}");
+        };
+        assert_eq!(unheld.len(), 1, "{unheld:?}");
+        assert_eq!(unheld[0].package, "foo");
+
+        // A provider the pin holds as well is the plan's own, and offered.
+        let both = pins(&[
+            ("app", "1.0-r0", "app"),
+            ("foo", "1.0-r0", "foo"),
+            ("bar", "1.0-r0", "bar"),
+        ]);
+        let installs = resolved(index("D:foo"), &["app"], &[], &both).expect("resolves");
+        assert_eq!(installs, ["bar 1.0-r0 0", "app 1.0-r0 0"]);
+    }
+
+    #[test]
     fn a_refusal_names_what_an_index_wrote_with_its_control_characters_escaped() {
         // A dependency's name is held to no alphabet, so the name a refusal
         // quotes is the index's string, whoever signed it.
