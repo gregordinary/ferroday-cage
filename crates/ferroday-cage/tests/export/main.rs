@@ -1236,7 +1236,7 @@ fn gnu_tar_applies_an_exported_access_control_list() {
             })
     };
     if !(tar(&["--show-defaults"]) && tar(&["--acls", "-cf", "/dev/null", "-T", "/dev/null"])) {
-        common::require::premise_unmet("no GNU tar with access control lists on this host");
+        common::require::FILESYSTEM.skip("no GNU tar with access control lists on this host");
         return;
     }
     let mut out = Vec::new();

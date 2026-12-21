@@ -772,7 +772,8 @@ fn a_restriction_refuses_a_pathname_socket_outside_it_by_default() {
         .into_iter()
         .find(|path| Path::new(path).exists())
     else {
-        common::require::premise_unmet("no python3 on this host to make the connection with");
+        common::require::LANDLOCK_RESOLVE_UNIX
+            .skip("no python3 on this host to make the connection with");
         return;
     };
     // A socket of this test's, outside the restriction, as the session bus's
@@ -817,7 +818,8 @@ fn a_restriction_refuses_a_pathname_socket_outside_it_by_default() {
 }
 
 /// Runs `script` under `builder` with python, in `dir`, and says whether it
-/// ended well; `None` where the host has no python to run it with.
+/// ended well; `None` where the host has no python to run it with, which is the
+/// unix-socket restriction's skip, since every caller tests that restriction.
 fn runs_python(
     builder: ferroday_cage::RestrictionBuilder,
     dir: &Path,
@@ -827,7 +829,8 @@ fn runs_python(
         .into_iter()
         .find(|path| Path::new(path).exists())
     else {
-        common::require::premise_unmet("no python3 on this host to make the calls with");
+        common::require::LANDLOCK_RESOLVE_UNIX
+            .skip("no python3 on this host to make the calls with");
         return None;
     };
     Some(
