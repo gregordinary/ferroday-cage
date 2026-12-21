@@ -188,9 +188,9 @@ dependencies = [
 
 [[package]]
 name = "ferrotape"
-version = "0.1.0"
+version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd6fc0c0e7e841889fb2f99b6a010d2040ba682eba22d2b46bb236f2265d8d3e"
+checksum = "895c0307c8e20e654193105aa7fde8d704d2b531cd41554f22d502c7951aeaf6"
 
 [[package]]
 name = "file-acl"

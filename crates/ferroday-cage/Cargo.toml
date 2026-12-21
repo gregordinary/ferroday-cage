@@ -59,7 +59,7 @@ ruzstd = { version = "0.9.1", optional = true, default-features = false, feature
 # provisioner unpacks is read through it, which refuses an archive the reference
 # readers read differently; and an export's headers are encoded by it, so that
 # every tar reader reads them back alike.
-ferrotape = { version = "0.1.0", optional = true }
+ferrotape = { version = "0.1.1", optional = true }
 # The three userland add-ons' signature verification (safe Rust, no
 # dependencies): OpenPGP for the Debian and Gentoo archives' signed documents,
 # and RSA PKCS#1 v1.5 over SHA-1 for an apk index, whose SHA-1 the Alpine layer
@@ -403,4 +403,4 @@ rand = "0.8"
 rsa = { version = "0.9.10", default-features = false, features = ["pem"] }
 # The provisioning tests compare a refused archive's reason with ferrotape's
 # own account of the rule it breaks, rather than with a copy of its words.
-ferrotape = "0.1.0"
+ferrotape = "0.1.1"
