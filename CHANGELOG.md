@@ -1592,6 +1592,13 @@ consumer upgrading can skip it.
   seccomp notification structures are not the ones a reporting filter's
   listener reads fails the launch saying so, where it said only that the
   operation is not supported.
+- The Debian layer decodes a `.deb`'s `control.tar` and `data.tar` members as
+  the compression their names state, as dpkg-deb does, and refuses one whose
+  bytes are another compression, or none where the name states one, with
+  `ProvisionError::Archive`. It decoded each as its bytes began, so a
+  `data.tar.xz` holding a plain tar extracted under `extract_only`, which
+  dpkg-deb refuses. A `.gz` member holding a plain tar, which dpkg-deb's zlib
+  reader passes through, is refused too.
 
 ### Fixed
 

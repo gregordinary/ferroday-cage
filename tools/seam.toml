@@ -198,9 +198,9 @@ why = "A root's own users and groups by name, which extraction reads too."
 
 [[reach]]
 item = "provision::compress::Codec"
-code = 4
+code = 13
 cost = "share"
-why = "The compression a stage3 names, detected from its content as `Tarball` detects it."
+why = "The compression a stage3 names, detected from its content as `Tarball` detects it, and the one a `.deb` member's name states, which its content is held to."
 
 [[reach]]
 item = "provision::compress::Codec::of"
@@ -483,7 +483,7 @@ why = "As above."
 
 [[reach]]
 item = "provision::tar::decoded"
-code = 4
+code = 3
 cost = "share"
 why = "The bounded decoder `Tarball` reads an archive through, its first bytes naming the compression: a `.deb`'s members and a binary package's."
 

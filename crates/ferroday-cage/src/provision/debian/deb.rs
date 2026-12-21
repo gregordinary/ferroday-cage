@@ -20,7 +20,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use super::super::ProvisionError;
-use super::super::compress;
+use super::super::compress::{self, Codec};
 use super::super::extract::{Cancelled, Extraction, OnEntry};
 use super::super::tar::{self, TarReader};
 use crate::number;
@@ -71,17 +71,10 @@ pub(crate) fn extract_deb<R: Read + Seek>(
     on_entry: &mut OnEntry<'_>,
     cancelled: &mut Cancelled<'_>,
 ) -> Result<(), ProvisionError> {
-    let (_, size, suffix) = seek_to_member(path, deb, Member::Data, None)?;
+    let (at, size, suffix) = seek_to_member(path, deb, Member::Data, None)?;
     // Bounded by the member's declared size, so the tar stream ends where the
     // member ends instead of running on into the container's next header.
-    let member = deb.take(size);
-    // An LZMA stream carries no magic, so the member's name is what says it is
-    // one, as it is what dpkg-deb reads every member's compression from.
-    let decoded = if suffix == LZMA_SUFFIX {
-        compress::lzma(member)
-    } else {
-        tar::decoded(member, path)?.1
-    };
+    let decoded = decoded_member(path, at, Member::Data, suffix, deb.take(size))?;
     let mut archive = TarReader::new(decoded, path);
     extraction.extract(&mut archive, on_entry, cancelled)
 }
@@ -124,6 +117,57 @@ impl Member {
 /// The suffix of a member compressed with LZMA, which [`compress::lzma`]
 /// decodes, since the format has no magic to sniff it by.
 const LZMA_SUFFIX: &str = ".lzma";
+
+/// The data of `member`, which begins `at` bytes into the `.deb` at `path` and
+/// whose name carries `suffix`, decoded as the compression the name states.
+///
+/// dpkg-deb reads a member's compression from its name rather than from its
+/// bytes, and refuses one that does not decode as that, as 1.22.6 was
+/// measured: a `data.tar.xz` holding a plain tar, a `data.tar.zst` holding a
+/// gzip stream, and a `data.tar` holding a compressed one, which `tar` refuses
+/// as compressed. The bytes are sniffed here as well, so a member whose bytes
+/// begin another compression than its name states, or one where it states
+/// none, is refused rather than decoded as what it holds. An LZMA stream
+/// carries no magic, so the name is all there is to go by for one.
+///
+/// The one member dpkg-deb reads that this refuses is a `.gz` member holding an
+/// uncompressed tar, which zlib's reader passes through as it stands. No
+/// `dpkg-deb` writes one, and a member is what its name says or nothing.
+fn decoded_member<'r>(
+    path: &Path,
+    at: u64,
+    member: Member,
+    suffix: &str,
+    data: impl Read + 'r,
+) -> Result<Box<dyn Read + 'r>, ProvisionError> {
+    let stated = match suffix {
+        ".gz" => Codec::Gzip,
+        ".xz" => Codec::Xz,
+        ".zst" => Codec::Zstd,
+        LZMA_SUFFIX => return Ok(compress::lzma(data)),
+        _ => Codec::Plain,
+    };
+    let (found, decoded) = tar::decoded(data, path)?;
+    if found != stated {
+        let named = |codec| match codec {
+            Codec::Gzip => "a gzip stream",
+            Codec::Xz => "an xz stream",
+            Codec::Zstd => "a zstd stream",
+            Codec::Plain => "no compression",
+        };
+        return Err(refused(
+            path,
+            at,
+            format!(
+                "the .deb's member {}{suffix} holds {}, where its name states {}",
+                member.stem(),
+                named(found),
+                named(stated),
+            ),
+        ));
+    }
+    Ok(decoded)
+}
 
 /// The most of the `debian-binary` member read for its format version line.
 ///
@@ -419,11 +463,12 @@ pub(crate) fn read_control_from<R: Read + Seek>(
     path: &Path,
     deb: &mut R,
 ) -> Result<String, ProvisionError> {
-    let (at, size, _) = seek_to_member(path, deb, Member::Control, Some(CONTROL_MEMBER_LIMIT))?;
+    let (at, size, suffix) =
+        seek_to_member(path, deb, Member::Control, Some(CONTROL_MEMBER_LIMIT))?;
     let mut member = vec![0u8; size as usize];
     deb.read_exact(&mut member)
         .map_err(ProvisionError::at("reading", path))?;
-    control_from_tar(path, at, &member)
+    control_from_tar(path, at, suffix, &member)
 }
 
 /// Reads the `control` entry out of the `control.tar` member of the `.deb` at
@@ -440,8 +485,13 @@ pub(crate) fn read_control_from<R: Read + Seek>(
 /// `control` and `.//control` are one file. So is `x/control` where `x` is a
 /// link to the directory itself, so a control file beneath a directory, which
 /// no package ships, is refused whatever the directory is.
-fn control_from_tar(path: &Path, at: u64, member: &[u8]) -> Result<String, ProvisionError> {
-    let (_, decoded) = tar::decoded(member, path)?;
+fn control_from_tar(
+    path: &Path,
+    at: u64,
+    suffix: &str,
+    member: &[u8],
+) -> Result<String, ProvisionError> {
+    let decoded = decoded_member(path, at, Member::Control, suffix, member)?;
     // A byte past the ceiling, which is a whole number of the archive's blocks:
     // an archive it cuts ends inside a block, and is refused there, where one
     // cut between two entries could read as ending after the first.
@@ -1028,6 +1078,69 @@ mod tests {
                 "{case}: {reason}"
             );
         }
+    }
+
+    #[test]
+    fn a_member_is_decoded_as_the_compression_its_name_states() {
+        // dpkg-deb 1.22.6 reads a member's compression from its name, and
+        // refuses one whose bytes are another: an xz member holding a plain
+        // tar, a zstd one holding gzip, and a plain one holding gzip, which
+        // `tar` refuses as compressed. Each is refused here too, rather than
+        // decoded as whatever its bytes begin.
+        use ferroday_cage_testkit::compress::{gzip, xz, zstd};
+
+        let data = ferroday_cage_testkit::tar::Tar::new()
+            .file("./file", 0o644, b"hello\n")
+            .finish();
+        let control = control_tar(b"Package: tool\n");
+        let deb = |control_name: &str, control: &[u8], data_name: &str, data: &[u8]| {
+            ferroday_cage_testkit::deb::ar(&[
+                ("debian-binary", b"2.0\n"),
+                (control_name, control),
+                (data_name, data),
+            ])
+        };
+        for (name, member, holds) in [
+            ("data.tar.xz", data.clone(), "holds no compression"),
+            ("data.tar.zst", gzip(&data), "holds a gzip stream"),
+            ("data.tar", gzip(&data), "holds a gzip stream"),
+            ("data.tar.gz", xz(&data), "holds an xz stream"),
+            ("data.tar.gz", data.clone(), "holds no compression"),
+        ] {
+            let reason = extracted(&deb("control.tar", &control, name, &member), "misnamed")
+                .expect_err(name);
+            assert!(
+                reason.contains(&format!("member {name} {holds}")),
+                "{name}: {reason}"
+            );
+        }
+        for (name, member) in [
+            ("data.tar", data.clone()),
+            ("data.tar.gz", gzip(&data)),
+            ("data.tar.xz", xz(&data)),
+            ("data.tar.zst", zstd(&data)),
+        ] {
+            let root = extracted(&deb("control.tar", &control, name, &member), "named")
+                .unwrap_or_else(|reason| panic!("{name}: {reason}"));
+            assert_eq!(std::fs::read(root.join("file")).unwrap(), b"hello\n");
+        }
+
+        let control_of = |name: &str, member: &[u8]| {
+            read_control_from(
+                Path::new("tool.deb"),
+                &mut Cursor::new(deb(name, member, "data.tar", &data)),
+            )
+            .map_err(|err| ErrorChain::new(&err).to_string())
+        };
+        let reason = control_of("control.tar.gz", &control).expect_err("a plain control.tar.gz");
+        assert!(
+            reason.contains("member control.tar.gz holds no compression"),
+            "{reason}"
+        );
+        assert_eq!(
+            control_of("control.tar.xz", &xz(&control)).expect("an xz control member"),
+            "Package: tool\n"
+        );
     }
 
     #[test]
