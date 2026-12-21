@@ -842,6 +842,12 @@ It is reported again only after the guest has sent it nothing for two minutes,
 as an idle flow expires. A TCP flow refused for what it asks for was carried
 when the guest connected, and is reported a second time, refused.
 
+A flow the stack admits and cannot open on the host is not reported. That is one
+to a protocol the host has no route for, say, or one the process has no
+descriptor left for. The guest's attempt is reset, or its datagram dropped, as
+the host's own refusal would have it. [`NetStack::forwards`] answers by the rules, so it
+answers `true` for such a destination.
+
 The pump never waits on the reader. Its queue holds 1024 reports, and a report
 it has no room for is dropped and counted, which
 [`dropped`][`Reports::dropped`] answers. A caller that never takes the

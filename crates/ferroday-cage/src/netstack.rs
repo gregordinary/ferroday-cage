@@ -170,6 +170,12 @@ impl NetStack {
     /// or [`host_loopback_port`](NetStackBuilder::host_loopback_port) admits,
     /// whatever the rules say.
     ///
+    /// It answers by the rules alone. A destination the host has no route to,
+    /// which an attachment admits and cannot open, answers `true`, and an
+    /// attachment reports nothing of a flow to it. Nor does this read what a
+    /// flow asks for: the server names a deny name rule holds a flow's
+    /// ClientHellos and requests to.
+    ///
     /// A caller composing the guest's configuration asks this rather than
     /// restating the rules: one that turns the stack's nameserver off, say, and
     /// gives the guest a resolver of its own to reach through the stack.
