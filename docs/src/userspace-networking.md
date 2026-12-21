@@ -298,11 +298,14 @@ wildcard address, `0.0.0.0` or `::`, answers on the host's own addresses. The
 guest reaches it there, though its loopback address is refused. A caller bounds
 that with [destination rules](#destination-rules).
 
-A [Landlock network rule](hardening.md#landlock-network-rules) bounds egress by
-port from inside the sandbox, and the stack carries nothing past it. Once a
-stack is attached, the rule is that bound rather than an addition to the
-namespace's, so [`attach`][`NetStack::attach`] refuses a sandbox whose rule the
-kernel cannot enforce: below Landlock ABI 4, or without the LSM.
+A [Landlock network rule](hardening.md#landlock-network-rules) bounds TCP
+egress by port from inside the sandbox, and the stack carries no connection
+past it. Once a stack is attached, the rule is that bound rather than an
+addition to the namespace's, so [`attach`][`NetStack::attach`] refuses a sandbox
+whose rule the kernel cannot enforce: below Landlock ABI 4, or without the LSM.
+Landlock's network rights cover TCP alone. The stack carries UDP to every port
+its [destination rules](#destination-rules) admit. Those rules are the bound for
+UDP: an allow list, or a `udp:` rule.
 
 Multicast, broadcast, unspecified, loopback, and link-local destinations are
 always refused. Refusing loopback keeps the sandbox away from services bound to

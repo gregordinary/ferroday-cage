@@ -2598,6 +2598,10 @@ consumer upgrading can skip it.
   `/etc/resolv.conf` links to a missing file in `/run` met under `nameservers`
   or `fcage --host-rootfs --netstack`, rather than build or launch with the
   file in place.
+- The userspace-networking chapter says a Landlock network rule bounds the
+  network stack's TCP egress, and that the stack's destination rules bound its
+  UDP. It said the rule bounded egress, while Landlock's network rights cover
+  TCP alone and the stack carries UDP to every port its rules admit.
 
 ### Internal
 
