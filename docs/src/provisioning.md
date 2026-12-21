@@ -1122,8 +1122,10 @@ the rest through. A change is refused for one of these reasons:
   `.github/workflows`, `.gitlab-ci.yml`, shell startup files, `.ssh`, the user's
   systemd units, desktop autostart entries and session environment, git's
   `.gitconfig` and `.config/git`, lefthook's configuration and script
-  directories, and mise's other configuration. A tool acts on each before the
-  user runs anything of the project's. `protect` adds a
+  directories, pre-commit's `.pre-commit-config.yaml`, mise's other
+  configuration, and the project settings of agent runtimes: `.claude`,
+  `.mcp.json`, `.gemini` and `.cursor`. A tool acts on each before the user runs
+  anything of the project's. `protect` adds a
   path, and `protected` replaces the set. A name matches without regard to
   ASCII case, as a case-insensitive directory looks it up, so `.GIT/config`
   touches `.git`. A path is read from the target's top, its `.` and `..`

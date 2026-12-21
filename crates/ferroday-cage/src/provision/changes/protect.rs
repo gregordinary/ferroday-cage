@@ -152,8 +152,15 @@ impl Protected {
     ///   `.jsonc`), bare, with a leading dot, and under `.config`, and its
     ///   `.lefthook` and `.lefthook-local` script directories, which the hooks
     ///   it installs in git run;
+    /// - pre-commit's `.pre-commit-config.yaml` at the top, which the hook it
+    ///   installs in git reads at the next commit, running each `local` hook it
+    ///   defines; `prek` reads it too;
     /// - `.vscode` and `.idea` at the top: an editor runs the tasks they hold
     ///   on opening the project;
+    /// - an agent runtime's project settings at the top, which define the
+    ///   commands it runs as hooks or as tool servers when it starts in the
+    ///   project: Claude Code's `.claude` and `.mcp.json`, Gemini CLI's
+    ///   `.gemini` and Cursor's `.cursor`;
     /// - `.github/workflows` and `.gitlab-ci.yml` at the top: a service runs
     ///   them with the repository's secrets;
     /// - the shell's startup files at the top, for a tree that is a home
@@ -187,8 +194,13 @@ impl Protected {
             ".config/mise.local.toml",
             ".lefthook",
             ".lefthook-local",
+            ".pre-commit-config.yaml",
             ".vscode",
             ".idea",
+            ".claude",
+            ".mcp.json",
+            ".gemini",
+            ".cursor",
             ".github/workflows",
             ".gitlab-ci.yml",
             ".profile",

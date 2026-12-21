@@ -477,9 +477,9 @@ fn a_protected_path_refuses_the_apply() {
     assert_eq!(refusals[0].path(), Path::new("plain"));
 }
 
-/// The hooks and configuration git's hook managers and mise act on are
-/// protected by default, and a protected name in another case is the
-/// protected name, as a case-insensitive directory looks it up.
+/// The hooks and configuration git's hook managers, mise and agent runtimes
+/// act on are protected by default, and a protected name in another case is
+/// the protected name, as a case-insensitive directory looks it up.
 #[test]
 fn hook_managers_and_other_cases_of_a_protected_name_are_protected() {
     let (_scratch, overlay, lower, upper) = layers("apply-protected-tools");
@@ -492,7 +492,13 @@ fn hook_managers_and_other_cases_of_a_protected_name_are_protected() {
         ".config/lefthook-local.jsonc",
         ".Lefthook.YML",
         ".lefthook/pre-commit/lint",
+        ".pre-commit-config.yaml",
+        ".claude/settings.json",
+        ".mcp.json",
+        ".gemini/settings.json",
+        ".cursor/hooks.json",
         "src/lib.rs",
+        "docs/.claude/notes.md",
     ] {
         write(upper.join(path), "run\n");
     }
@@ -520,15 +526,26 @@ fn hook_managers_and_other_cases_of_a_protected_name_are_protected() {
             protected(".GIT", Protected::name(".git")),
             protected(".GIT/config", Protected::name(".git")),
             protected(".Lefthook.YML", Protected::path(".lefthook.yml")),
+            protected(".claude", Protected::path(".claude")),
+            protected(".claude/settings.json", Protected::path(".claude")),
             protected(
                 ".config/lefthook-local.jsonc",
                 Protected::path(".config/lefthook-local.jsonc"),
             ),
             protected(".config/mise", mise()),
             protected(".config/mise/config.toml", mise()),
+            protected(".cursor", Protected::path(".cursor")),
+            protected(".cursor/hooks.json", Protected::path(".cursor")),
+            protected(".gemini", Protected::path(".gemini")),
+            protected(".gemini/settings.json", Protected::path(".gemini")),
             protected(".lefthook", lefthook()),
             protected(".lefthook/pre-commit", lefthook()),
             protected(".lefthook/pre-commit/lint", lefthook()),
+            protected(".mcp.json", Protected::path(".mcp.json")),
+            protected(
+                ".pre-commit-config.yaml",
+                Protected::path(".pre-commit-config.yaml"),
+            ),
             protected("app/.husky", Protected::name(".husky")),
             protected("app/.husky/pre-commit", Protected::name(".husky")),
             protected("backend/mise.toml", Protected::name("mise.toml")),
