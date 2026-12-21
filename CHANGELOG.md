@@ -726,6 +726,13 @@ consumer upgrading can skip it.
   otherwise, failing at `SetupStep::OpenMountTarget` with `ELOOP`. An entry
   named by its process id, such as `/proc/1/cmdline`, is the init's to both,
   and is taken as before.
+- The guide, the profile chapter, `landlock_fs`' and `landlock_net`'s
+  documentation on both builders, and `fcage --help` say that each kind of
+  Landlock grant restricts its own kind: a filesystem grant of reading, writing
+  or executing denies every path not granted and leaves TCP binds and connects
+  open, and a network grant denies every TCP bind and connect not granted and
+  leaves the filesystem open. They said that configuring any grant denied every
+  path, bind and connect not granted.
 
 ### Added
 

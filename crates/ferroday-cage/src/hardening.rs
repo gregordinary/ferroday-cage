@@ -316,13 +316,13 @@ impl Request {
             } else {
                 0
             };
-        // An empty access set is a trap rather than a no-op: enrolling any
-        // grant denies everything ungranted, while the kernel skips a rule that
-        // permits nothing. A grant of `FsAccess::empty()` therefore denies the
-        // entire filesystem — including the command's own binary, which fails
-        // the launch at `execve` with nothing pointing at the cause — and an
-        // empty network grant denies all TCP. Neither is what naming a path or
-        // a port means, so both are refused here.
+        // An empty access set is a trap rather than a no-op: a grant denies
+        // everything of its own kind no grant allows, while the kernel skips a
+        // rule that permits nothing. A grant of `FsAccess::empty()` therefore
+        // denies the entire filesystem — including the command's own binary,
+        // which fails the launch at `execve` with nothing pointing at the cause
+        // — and an empty network grant denies all TCP. Neither is what naming a
+        // path or a port means, so both are refused here.
         //
         // Each grant also leaves a label behind, filesystem grants first and
         // network grants after them, in the order the command stage adds the

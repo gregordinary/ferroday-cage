@@ -12,14 +12,17 @@ use super::CageBuilder;
 impl CageBuilder {
     /// Grants `access` beneath `path` under a Landlock ruleset.
     ///
-    /// Configuring any grant enrolls the sandbox in Landlock: the command may
-    /// then read, write, and execute files, and list, create, remove, and
-    /// rename entries, only where a grant allows it. `path` is a sandbox path
-    /// (absolute, resolved after the pivot), so grants describe the mounted
-    /// view — the rootfs, the binds, and the `/proc`, `/dev`, and `/tmp` mounts
-    /// alike. A grant may name a single file or device node as well as a
-    /// directory; there it allows only the rights that act on a file, since
-    /// there are no entries to list, create, or remove.
+    /// Configuring a grant of reading, writing or executing enrolls the
+    /// sandbox's filesystem in Landlock: the command may then read, write, and
+    /// execute files, and list, create, remove, and rename entries, only where
+    /// a filesystem grant allows it. Each kind of grant restricts its own kind,
+    /// so TCP binds and connects stay as open as before unless a
+    /// [`landlock_net`](Self::landlock_net) grant governs them. `path` is a
+    /// sandbox path (absolute, resolved after the pivot), so grants describe
+    /// the mounted view — the rootfs, the binds, and the `/proc`, `/dev`, and
+    /// `/tmp` mounts alike. A grant may name a single file or device node as
+    /// well as a directory; there it allows only the rights that act on a file,
+    /// since there are no entries to list, create, or remove.
     ///
     /// Landlock does not govern a file's metadata. `chmod`, `chown`, extended
     /// attributes, timestamps, `stat`, and `chdir` reach any path the command
@@ -55,11 +58,14 @@ impl CageBuilder {
 
     /// Grants network `access` on the TCP `port` under a Landlock ruleset.
     ///
-    /// Configuring any grant — filesystem or network — enrolls the sandbox in
-    /// Landlock. A network grant then governs both TCP bind and connect: the
+    /// Configuring a network grant enrolls the sandbox's TCP sockets in
+    /// Landlock, and governs both TCP bind and connect: the
     /// command may bind a TCP socket only to ports granted [`NetAccess::BIND`]
     /// and connect one only to ports granted [`NetAccess::CONNECT`], and every
-    /// other TCP bind and connect is denied. A grant of `port` `0` for
+    /// other TCP bind and connect is denied. Each kind of grant restricts its
+    /// own kind, so a network grant leaves the filesystem as open as before
+    /// unless a [`landlock_fs`](Self::landlock_fs) grant governs it. A grant of
+    /// `port` `0` for
     /// [`NetAccess::BIND`] permits binding to a kernel-assigned ephemeral port.
     ///
     /// Landlock's network rights govern TCP sockets and no other. Two other
@@ -103,8 +109,9 @@ impl CageBuilder {
     ///
     /// An empty `access` is refused at build with
     /// [`ConfigError::LandlockGrantEmpty`](crate::ConfigError::LandlockGrantEmpty):
-    /// enrolling a grant denies everything ungranted and the kernel skips a rule
-    /// that permits nothing, so it would deny all TCP rather than nothing.
+    /// a network grant denies every TCP bind and connect no grant allows, and
+    /// the kernel skips a rule that permits nothing, so it would deny all TCP
+    /// rather than nothing.
     ///
     /// [`NetAccess::BIND`]: crate::NetAccess::BIND
     /// [`NetAccess::CONNECT`]: crate::NetAccess::CONNECT

@@ -399,9 +399,12 @@ capability.
 An `[[hardening.landlock-fs]]` entry grants an `access` set beneath a `path`, in
 the `r`, `w`, and `x` letters, and `u` for connecting to the unix sockets there.
 An `[[hardening.landlock-net]]` entry grants an `access` set on a TCP `port`, in
-the `b` (bind) and `c` (connect) letters. Enrolling any grant denies every path,
-bind, and connect not granted, except that a grant of `u` alone denies nothing
-else. Paths are sandbox paths, resolved after the pivot, and network rights
+the `b` (bind) and `c` (connect) letters. Each kind of grant restricts its own
+kind: a filesystem entry granting `r`, `w` or `x` denies every path not granted,
+and a network entry every TCP bind and connect not granted. A filesystem entry
+alone leaves TCP as open as before, a network entry alone leaves the filesystem
+open, and a grant of `u` alone denies nothing else. Paths are sandbox paths,
+resolved after the pivot, and network rights
 require Landlock ABI 4. `landlock-scope` lists the scopes, `signal` and
 `abstract-unix-socket`, that confine those reaches to the sandbox's own
 processes. Scopes require Landlock ABI 6.

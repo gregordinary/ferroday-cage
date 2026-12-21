@@ -2354,8 +2354,9 @@ pub(super) const FLAGS: &[Flag] = &[
         placeholder: "PATH",
         help: &[
             "Grant the command read and execute beneath PATH under",
-            "a Landlock ruleset (repeatable; enrolling any grant",
-            "denies all filesystem access not granted)",
+            "a Landlock ruleset (repeatable; a read, write or",
+            "execute grant denies every path not granted, and",
+            "leaves TCP to the network grants)",
         ],
         restriction: true,
         take: Take::One(|options, _flag, value| {

@@ -26,10 +26,13 @@ every build.
 
 ## Landlock filesystem rules
 
-[`landlock_fs`] grants a set of accesses beneath a path. Configuring any grant
-enrolls the sandbox in Landlock: from then on the command reads, writes, and
-executes files, and lists, creates, removes, and renames entries, only where a
-grant allows it. Landlock does not govern a file's metadata, as [What this
+[`landlock_fs`] grants a set of accesses beneath a path. Configuring a grant of
+reading, writing or executing enrolls the sandbox's filesystem in Landlock:
+from then on the command reads, writes, and executes files, and lists, creates,
+removes, and renames entries, only where a filesystem grant allows it. Each
+kind of grant restricts its own kind, so TCP binds and connects stay as open as
+before unless a [network rule](#landlock-network-rules) governs them. Landlock
+does not govern a file's metadata, as [What this
 boundary does not cover](#what-this-boundary-does-not-cover) sets out.
 
 ```rust,no_run
@@ -78,9 +81,9 @@ supported ABI version, or `None` when Landlock is absent.
 
 [`landlock_net`] grants a set of accesses on a TCP port. The kernel keys network
 rights by port rather than by path, so these are the network counterpart of the
-filesystem rules: configuring any grant — filesystem or network — enrolls the
-sandbox in Landlock, and a network grant then governs both binding and
-connecting.
+filesystem rules: a network grant enrolls the sandbox's TCP sockets in
+Landlock, governs both binding and connecting, and leaves the filesystem as
+open as a filesystem grant leaves TCP.
 
 ```rust,no_run
 # use ferroday_cage::{Cage, FsAccess, NetAccess};

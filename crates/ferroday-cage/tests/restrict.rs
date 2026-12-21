@@ -159,9 +159,9 @@ fn landlock_net_gates_a_tcp_connection() {
         connect(port).success(),
         "a granted port must remain connectable",
     );
-    // Enrolling any grant denies everything ungranted, so granting a different
-    // port denies this one. The grant is what is being tested, so the run is
-    // otherwise identical.
+    // A network grant denies every port it does not name, so granting a
+    // different port denies this one. The grant is what is being tested, so the
+    // run is otherwise identical.
     assert!(
         !connect(port.wrapping_add(1).max(1)).success(),
         "an ungranted port must be denied",
@@ -171,9 +171,9 @@ fn landlock_net_gates_a_tcp_connection() {
 #[test]
 fn an_empty_landlock_grant_is_refused() {
     // An empty access set reads as "grant nothing here" and behaves as "deny
-    // the whole class": the enrollment denies everything ungranted, and the
-    // kernel skips a rule that permits nothing. A restriction built that way
-    // fails at `execve` with nothing pointing at the cause, so the build
+    // the whole class": a grant denies everything of its kind ungranted, and
+    // the kernel skips a rule that permits nothing. A restriction built that
+    // way fails at `execve` with nothing pointing at the cause, so the build
     // refuses it instead. No kernel support is needed to decide this.
     let err = Restriction::builder()
         .command("/bin/true")

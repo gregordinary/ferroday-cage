@@ -203,11 +203,11 @@ pub enum ConfigError {
     },
     /// A Landlock grant names no access at all.
     ///
-    /// An empty access set is not "grant nothing here": enrolling any grant
-    /// denies everything ungranted, and the kernel skips a rule that permits
-    /// nothing — so an empty grant is a total denial of the class it belongs
-    /// to. That is never what an author means by naming a path or a port, so
-    /// it is refused rather than silently applied.
+    /// An empty access set is not "grant nothing here": a grant denies
+    /// everything of its own kind that no grant allows, and the kernel skips a
+    /// rule that permits nothing — so an empty grant is a total denial of the
+    /// class it belongs to. That is never what an author means by naming a path
+    /// or a port, so it is refused rather than silently applied.
     #[non_exhaustive]
     LandlockGrantEmpty {
         /// The grant as it was written: the path of a filesystem grant, or
@@ -1022,8 +1022,8 @@ impl fmt::Display for ConfigError {
             ),
             ConfigError::LandlockGrantEmpty { grant } => write!(
                 f,
-                "the Landlock grant on {grant} names no access; enrolling a grant denies \
-                 everything ungranted, so an empty one denies the whole class",
+                "the Landlock grant on {grant} names no access; a grant denies everything \
+                 of its kind no grant allows, so an empty one denies the whole class",
             ),
             ConfigError::LandlockPathInvalid { path } => write!(
                 f,

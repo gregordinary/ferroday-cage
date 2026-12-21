@@ -675,14 +675,18 @@ impl RestrictionBuilder {
     /// Grants `access` beneath the host path `path` under a Landlock
     /// ruleset.
     ///
-    /// Configuring any grant enrolls the command in Landlock: it may then
-    /// read, write, and execute files, and list, create, remove, and rename
-    /// entries, only where a grant allows it. A runnable command therefore
-    /// needs grants covering its own binary and libraries — commonly
-    /// `FsAccess::READ | FsAccess::EXECUTE` on `/usr`, `/bin`, and `/lib` —
-    /// alongside the data paths it works on. A grant may name a single file or
-    /// device node as well as a directory; there it allows only the rights that
-    /// act on a file, since there are no entries to list, create, or remove.
+    /// Configuring a grant of reading, writing or executing enrolls the
+    /// command's filesystem in Landlock: it may then read, write, and execute
+    /// files, and list, create, remove, and rename entries, only where a
+    /// filesystem grant allows it. Each kind of grant restricts its own kind,
+    /// so TCP binds and connects stay as open as before unless a
+    /// [`landlock_net`](Self::landlock_net) grant governs them. A runnable
+    /// command therefore needs grants covering its own binary and libraries —
+    /// commonly `FsAccess::READ | FsAccess::EXECUTE` on `/usr`, `/bin`, and
+    /// `/lib` — alongside the data paths it works on. A grant may name a single
+    /// file or device node as well as a directory; there it allows only the
+    /// rights that act on a file, since there are no entries to list, create,
+    /// or remove.
     ///
     /// The path is resolved at [`build`](Self::build) as the host resolves it,
     /// through symbolic links, so a grant on a merged-`/usr` host's `/lib`
@@ -723,8 +727,10 @@ impl RestrictionBuilder {
 
     /// Grants network `access` on the TCP `port` under a Landlock ruleset.
     ///
-    /// Configuring any grant — filesystem or network — enrolls the command in
-    /// Landlock. A network grant governs TCP bind and connect only: the command
+    /// Configuring a network grant enrolls the command's TCP sockets in
+    /// Landlock, and leaves the filesystem as open as before unless a
+    /// [`landlock_fs`](Self::landlock_fs) grant governs it. A network grant
+    /// governs TCP bind and connect only: the command
     /// may bind a TCP socket only to ports granted [`NetAccess::BIND`] and
     /// connect one only to ports granted [`NetAccess::CONNECT`], and every
     /// other TCP bind and connect is denied. Because a restriction runs on the
