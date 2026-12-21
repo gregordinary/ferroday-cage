@@ -617,7 +617,10 @@ consumer upgrading can skip it.
   refuses one that states another `Codename`, with `DebianError::Release`. A
   suite such as `stable` names one series and then the next, and the archive's
   key signs each, so nothing held a later run to the series an earlier one met.
-  Removing the record the refusal names accepts the change, as apt asks for a
+  The series is held across every mirror of the repository, so a backstop that
+  has served nothing yet, or a snapshot backstop, which is held to no date, is
+  refused a release of another series than a record of any of them names.
+  Removing the records the refusal names accepts the change, as apt asks for a
   change of `Codename` to be accepted.
 - The network stack's nameserver sends each query upstream under a
   transaction id it draws for that query, and gives the answer the guest's id

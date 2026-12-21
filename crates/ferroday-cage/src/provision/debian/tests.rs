@@ -524,6 +524,96 @@ fn a_release_older_than_one_the_cache_recorded_from_its_mirror_is_refused() {
         .expect("a repository that allows a stale release is held to no record");
 }
 
+#[test]
+fn every_mirror_of_a_repository_is_held_to_the_series_its_cache_recorded() {
+    // `stable` states no `Valid-Until`, so a superseded series' release still
+    // verifies. Failing the primary sends a run to a backstop that has served
+    // nothing yet, and the series is the repository's, not one mirror's.
+    use crate::provision::openpgp::fixture;
+
+    let scratch = Scratch::new("debian-series-across-mirrors");
+    let index = index_stanza("base-files", "13.8", "Priority: required");
+    let key = fixture::signing_key("archive <archive@test.invalid>");
+    let keyring = scratch.join("archive.gpg");
+    std::fs::write(&keyring, fixture::binary([key.to_public_key()])).unwrap();
+    let cache = scratch.join("cache");
+    let primary = "https://primary.example/debian";
+    let fallback = "https://fallback.example/debian";
+    let snapshot = "https://snapshot.example/archive/debian/20260101T000000Z";
+    let trixie = ("trixie", "Sat, 17 May 2025 10:00:00 UTC");
+    let bookworm = ("bookworm", "Sat, 10 Jun 2023 10:00:00 UTC");
+    // A run whose one answering mirror is `serving`, with the release of
+    // `series`; the others answer missing, as a mirror failed on the path is.
+    let run = |serving: &str, (codename, date): (&str, &str), backstop: &str| {
+        let release = release_of(
+            "stable",
+            &format!("Codename: {codename}\nDate: {date}\n"),
+            &index,
+        );
+        let fetcher = Canned::new(
+            [
+                (
+                    format!("{serving}/dists/stable/InRelease"),
+                    fixture::clearsign(&key, &release).into_bytes(),
+                ),
+                (
+                    format!("{serving}/dists/stable/main/binary-amd64/Packages"),
+                    index.clone().into_bytes(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        );
+        let builder = Debian::builder("stable")
+            .architecture("amd64")
+            .mirror(primary)
+            .keyring(&keyring)
+            .cache_dir(&cache)
+            .fetcher(fetcher);
+        let builder = if backstop == snapshot {
+            builder.snapshot_fallback(snapshot)
+        } else {
+            builder.mirror_fallback(backstop)
+        };
+        builder
+            .build()
+            .expect("the builder validates")
+            .available()
+            .map(drop)
+    };
+    let refused = |outcome: Result<(), DebianError>| match outcome {
+        Err(DebianError::Release { reason, .. }) => reason,
+        other => panic!("refused as another series: {other:?}"),
+    };
+
+    run(primary, trixie, fallback).expect("the first release is recorded");
+    // The primary fails, and the backstop serves the earlier series: it has
+    // no record of its own, and the primary's names the series.
+    let reason = refused(run(fallback, bookworm, fallback));
+    assert!(
+        reason.contains(primary) && reason.contains("\"trixie\""),
+        "{reason}"
+    );
+    // So does a snapshot backstop, held to no date of its own.
+    let reason = refused(run(snapshot, bookworm, snapshot));
+    assert!(reason.contains("\"trixie\""), "{reason}");
+    // The current series is accepted from either, and the backstop's record
+    // then holds it too.
+    run(fallback, trixie, fallback).expect("the same series from the backstop");
+    run(snapshot, trixie, snapshot).expect("the same series from the snapshot");
+    let reason = refused(run(primary, bookworm, fallback));
+    assert!(
+        reason.contains(primary) && reason.contains(fallback),
+        "every record naming the series is named: {reason}"
+    );
+    // A snapshot's release dates nothing, so it leaves no record.
+    let records = ferroday_cage_testkit::scratch::entries(&cache)
+        .into_iter()
+        .filter(|name| name.starts_with(".fcage-release.") && !name.ends_with(".lock"))
+        .count();
+    assert_eq!(records, 2, "the primary's and the backstop's");
+}
+
 /// Each planned package's name, version, and the archive it came from.
 fn planned(plan: &Plan) -> Vec<(String, String, usize)> {
     plan.packages

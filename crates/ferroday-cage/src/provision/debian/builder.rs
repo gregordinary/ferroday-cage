@@ -210,6 +210,11 @@ impl DebianBuilder {
     /// that states none, as Debian's stable suite does, is bounded from above
     /// alone: any earlier release the key signed passes, as it does from a live
     /// mirror. A URL ending in anything else holds the release to no moment.
+    ///
+    /// With a [`cache_dir`](Self::cache_dir), the release is held to the
+    /// `Codename` the cache records any mirror of the archive serving, as a
+    /// live mirror's is, so a snapshot taken before the suite moved to its
+    /// current series does not answer for it.
     pub fn snapshot_fallback(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
         self.snapshot_fallbacks.push(url.clone());
@@ -576,7 +581,10 @@ impl DebianBuilder {
     /// served for each suite, and a later run refuses a release from that
     /// mirror dated before it with [`DebianError::Release`]. That holds for
     /// every release freshness applies to: a signed repository's, from a mirror
-    /// that is not a snapshot, unless [`allow_stale_release`] is set. Without a
+    /// that is not a snapshot, unless [`allow_stale_release`] is set. The record
+    /// keeps the release's `Codename`, and a release from any mirror of the
+    /// repository, a snapshot backstop among them, that states another series
+    /// than a record of one of them names is refused the same way. Without a
     /// cache directory nothing is recorded, and a mirror can serve any release
     /// the key signed that has not passed its `Valid-Until`. A record that
     /// another user could write, or that this one cannot read, fails the run

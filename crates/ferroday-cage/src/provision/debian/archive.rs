@@ -43,6 +43,8 @@ use crate::provision::openpgp::MAX_SIGNED_DOCUMENT_BYTES;
 /// Where the caller keeps a package cache, `cache_dir`, a release held to
 /// freshness is also held to the newest the cache records its mirror serving
 /// for the suite ([`release::Newest`]), and recorded there where it is newer.
+/// A snapshot backstop's release is held to the series the cache records for
+/// any mirror of the repository, and to no date.
 pub(super) fn merged_index(
     fetcher: &mut dyn Fetch,
     repositories: &[Repository],
@@ -76,10 +78,15 @@ pub(super) fn merged_index(
                 reason,
             })?;
         if let Some(cache) = cache_dir
-            && repository.require_fresh(&served.mirror)
+            && repository.holds_series()
         {
-            release::Newest::of(cache, &served.mirror, &repository.suite)
-                .hold(&release, &served.url)?;
+            let newest = release::Newest::of(cache, &served.mirror, &repository.suite)
+                .among(&repository.mirrors);
+            if repository.require_fresh(&served.mirror) {
+                newest.hold(&release, &served.url)?;
+            } else {
+                newest.hold_series(&release, &served.url)?;
+            }
         }
         let text = fetch_index(
             fetcher,

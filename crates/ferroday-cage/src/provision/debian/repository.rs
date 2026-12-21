@@ -238,13 +238,20 @@ impl Repository {
     }
 
     /// Whether freshness is enforced on the release `mirror` served: the
-    /// repository is signed, accepts no stale release from any mirror, and
-    /// `mirror` is not one of its snapshots. An unsigned repository is never
+    /// repository [holds its series](Self::holds_series), and `mirror` is not
+    /// one of its snapshots. An unsigned repository is never
     /// freshness-checked.
     pub(crate) fn require_fresh(&self, mirror: &str) -> bool {
-        !self.trust_unsigned()
-            && !self.allow_stale
-            && !self.snapshots.iter().any(|snapshot| snapshot == mirror)
+        self.holds_series() && !self.snapshots.iter().any(|snapshot| snapshot == mirror)
+    }
+
+    /// Whether a release any mirror serves is held to the `Codename` a package
+    /// cache records for the repository: it is signed, and accepts no stale
+    /// release from any mirror, so it publishes a live suite. A snapshot
+    /// backstop's release is held to the series too, though not to freshness
+    /// ([`require_fresh`](Self::require_fresh)).
+    pub(crate) fn holds_series(&self) -> bool {
+        !self.trust_unsigned() && !self.allow_stale
     }
 
     /// Rejects a configuration the repository cannot be addressed by, or that
@@ -377,6 +384,11 @@ impl RepositoryBuilder {
     /// that states none, as Debian's stable suite does, is bounded from above
     /// alone: any earlier release the key signed passes, as it does from a live
     /// mirror. A URL ending in anything else holds the release to no moment.
+    ///
+    /// Where the bootstrap keeps a package cache, the release is held to the
+    /// `Codename` the cache records any mirror of the repository serving, as a
+    /// live mirror's is, so a snapshot taken before the suite moved to its
+    /// current series does not answer for it.
     pub fn snapshot_fallback(mut self, url: impl Into<String>) -> Self {
         let url = url.into();
         self.snapshots.push(url.clone());

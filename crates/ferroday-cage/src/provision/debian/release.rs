@@ -523,13 +523,20 @@ const MAX_FUTURE_SECONDS: i64 = 10;
 /// age where the release states a `Valid-Until`, and Debian's stable suite
 /// states none. This bounds it by what the mirror served before. A mirror is
 /// told apart by its URL, so two mirrors an update apart are each held to
-/// their own date.
+/// their own date, and a mirror that has served nothing yet is held to none.
 ///
 /// The record keeps the release's `Codename` too, and a release stating another
 /// is refused, whatever its date. A suite such as `stable` is a name for one
 /// series after another, and the signature says nothing of which: every release
-/// the key signed as `stable` verifies. apt refuses the same change until it is
-/// accepted, and removing the record accepts it here.
+/// the key signed as `stable` verifies. The series is the repository's rather
+/// than one mirror's, and it changes once in years, so mirror lag does not move
+/// it: a release is held to the `Codename` the record of every mirror of its
+/// repository names ([`among`](Self::among)), so failing the primary over to a
+/// backstop that has served nothing yet does not reach an earlier series. A
+/// snapshot backstop is held to the series as well
+/// ([`hold_series`](Self::hold_series)), though not to a date, since a past
+/// state is what it serves. apt refuses the same change until it is accepted,
+/// and removing the records that name the earlier series accepts it here.
 ///
 /// The record is a hidden file in the cache directory, [`NEWEST_PREFIX`] and
 /// the SHA-256 of the mirror and the suite, holding both, the date, as
@@ -550,12 +557,32 @@ const MAX_FUTURE_SECONDS: i64 = 10;
 pub(crate) struct Newest {
     /// The cache directory.
     cache: PathBuf,
-    /// The record's path in it.
-    path: PathBuf,
-    /// The mirror's URL.
-    mirror: String,
     /// The suite.
     suite: String,
+    /// The record of the mirror that served the release.
+    own: Place,
+    /// The records of the repository's other mirrors, whose `Codename` the
+    /// release is held to as well.
+    others: Vec<Place>,
+}
+
+/// Where one mirror's record for a suite is, and the mirror it is of.
+struct Place {
+    /// The mirror's URL.
+    mirror: String,
+    /// The record's path in the cache.
+    path: PathBuf,
+}
+
+impl Place {
+    /// The record `mirror` has for `suite` in the package cache `cache`.
+    fn of(cache: &Path, mirror: &str, suite: &str) -> Place {
+        let key = Algorithm::Sha256.hex_of(format!("{mirror}\n{suite}").as_bytes());
+        Place {
+            mirror: mirror.to_string(),
+            path: cache.join(format!("{NEWEST_PREFIX}{key}")),
+        }
+    }
 }
 
 /// What a [`Newest`] record says of the release it was written for.
@@ -579,65 +606,123 @@ impl Newest {
     /// The record of the newest release `mirror` served for `suite`, in the
     /// package cache `cache`.
     pub(crate) fn of(cache: &Path, mirror: &str, suite: &str) -> Newest {
-        let key = Algorithm::Sha256.hex_of(format!("{mirror}\n{suite}").as_bytes());
         Newest {
             cache: cache.to_path_buf(),
-            path: cache.join(format!("{NEWEST_PREFIX}{key}")),
-            mirror: mirror.to_string(),
             suite: suite.to_string(),
+            own: Place::of(cache, mirror, suite),
+            others: Vec::new(),
         }
+    }
+
+    /// The same record, beside those of `mirrors`, every mirror of the
+    /// repository, whose `Codename` a release is held to as well. The mirror
+    /// the record is of is passed over among them.
+    pub(crate) fn among(mut self, mirrors: &[String]) -> Newest {
+        self.others = mirrors
+            .iter()
+            .filter(|mirror| **mirror != self.own.mirror)
+            .map(|mirror| Place::of(&self.cache, mirror, &self.suite))
+            .collect();
+        self
     }
 
     /// Holds `release`, which `subject` names, to the date and the codename
     /// recorded, and records its own where it is later.
     ///
-    /// A release dated before the record is refused, and so is one stating no
-    /// date the record can be held against, or a codename other than the one
-    /// recorded. One dated as the record is, the
-    /// mirror serving the same release again, is accepted. Where nothing is
-    /// recorded, the release's date becomes the record, and a release stating
-    /// none leaves nothing to record.
+    /// A release dated before the mirror's record is refused, and so is one
+    /// stating no date the record can be held against, or a codename other than
+    /// one the record of any mirror [`among`](Self::among) names. One dated as
+    /// the record is, the mirror serving the same release again, is accepted.
+    /// Where nothing is recorded, the release's date becomes the record, and a
+    /// release stating none leaves nothing to record.
     ///
     /// # Errors
     ///
-    /// [`DebianError::Release`] naming `subject` for a release the record
-    /// refuses, and [`DebianError::Io`] for a record that cannot be read or
+    /// [`DebianError::Release`] naming `subject` for a release the records
+    /// refuse, and [`DebianError::Io`] for a record that cannot be read or
     /// written, one another user could write, or one that does not read as a
-    /// record of this mirror and suite.
+    /// record of its mirror and suite.
     pub(crate) fn hold(&self, release: &Release, subject: &str) -> Result<(), DebianError> {
-        let dated = release.date().and_then(parse_rfc5322);
+        self.held(release, subject, true)
+    }
+
+    /// Holds `release`, which a snapshot backstop served and `subject` names,
+    /// to the codename the record of every mirror [`among`](Self::among)
+    /// names, and to no date, recording nothing.
+    ///
+    /// A snapshot serves a past state of the repository, so its release is
+    /// older than the live mirrors' by design and a date proves nothing. Its
+    /// series is still the repository's: a snapshot taken before the suite
+    /// moved to a later series serves the earlier one, and answering for the
+    /// suite with it is the same step back whoever made it.
+    ///
+    /// # Errors
+    ///
+    /// As [`hold`](Self::hold).
+    pub(crate) fn hold_series(&self, release: &Release, subject: &str) -> Result<(), DebianError> {
+        self.held(release, subject, false)
+    }
+
+    /// [`hold`](Self::hold), recording the release's date where `dated` says
+    /// so, and [`hold_series`](Self::hold_series) where it does not.
+    fn held(&self, release: &Release, subject: &str, dated: bool) -> Result<(), DebianError> {
+        let date = release.date().and_then(parse_rfc5322);
         let refuse = |reason: String| DebianError::Release {
             subject: subject.to_string(),
             reason,
         };
         let lock = self.cache.join(NEWEST_LOCK);
         if !self.cache.is_dir() {
-            if dated.is_none() {
+            // No cache holds no record to be held to, and one is made only for
+            // a record to be written into it.
+            if !dated || date.is_none() {
                 return Ok(());
             }
             cache::create_dir(&self.cache)
                 .map_err(DebianError::at("creating the package cache", &self.cache))?;
         }
         let _held = lock_exclusive(&lock).map_err(DebianError::at("locking", &lock))?;
-        let recorded = self.read()?;
+        let recorded = self.read(&self.own)?;
         let codename = release.codename.as_deref();
-        if let Some(Recorded {
-            codename: Some(recorded),
-            ..
-        }) = &recorded
-            && codename != Some(recorded.as_str())
-        {
+        // Every record of the repository that names another series than the
+        // release states, the mirror's own first.
+        let mut other_series = Vec::new();
+        let mut note = |place, series: Option<String>| {
+            if let Some(series) = series.filter(|series| Some(series.as_str()) != codename) {
+                other_series.push((place, series));
+            }
+        };
+        note(
+            &self.own,
+            recorded.as_ref().and_then(|record| record.codename.clone()),
+        );
+        for place in &self.others {
+            note(place, self.read(place)?.and_then(|record| record.codename));
+        }
+        if !other_series.is_empty() {
             let stated = codename.map_or_else(
                 || "no Codename".to_string(),
                 |codename| format!("the Codename {codename:?}"),
             );
+            let recorded: Vec<String> = other_series
+                .iter()
+                .map(|(place, series)| format!("{} serving {series:?}", place.mirror))
+                .collect();
+            let paths: Vec<String> = other_series
+                .iter()
+                .map(|(place, _)| place.path.display().to_string())
+                .collect();
             return Err(refuse(format!(
-                "it states {stated}, where this cache records the mirror serving {recorded:?} as \
-                 the suite; remove {} to accept the change",
-                self.path.display(),
+                "it states {stated}, where this cache records {} as the suite; remove {} to \
+                 accept the change",
+                recorded.join(", "),
+                paths.join(", "),
             )));
         }
-        match (recorded.map(|recorded| recorded.date), dated) {
+        if !dated {
+            return Ok(());
+        }
+        match (recorded.map(|recorded| recorded.date), date) {
             (Some(recorded), Some(dated)) if dated < recorded => Err(refuse(format!(
                 "it is dated {:?}, before the {:?} this cache records as the newest release \
                  the mirror served for the suite",
@@ -653,26 +738,28 @@ impl Newest {
             (_, Some(dated)) => {
                 let mut record = format!(
                     "Mirror: {}\nSuite: {}\nDate: {}\n",
-                    self.mirror,
+                    self.own.mirror,
                     self.suite,
                     format_rfc5322(dated),
                 );
                 if let Some(codename) = codename {
                     record.push_str(&format!("Codename: {codename}\n"));
                 }
-                write_atomically(&self.path, record.as_bytes())
-                    .map_err(DebianError::at("recording the release date in", &self.path))
+                write_atomically(&self.own.path, record.as_bytes()).map_err(DebianError::at(
+                    "recording the release date in",
+                    &self.own.path,
+                ))
             }
             (None, None) => Ok(()),
         }
     }
 
-    /// What the record holds, or `None` where there is none.
-    fn read(&self) -> Result<Option<Recorded>, DebianError> {
+    /// What the record at `place` holds, or `None` where there is none.
+    fn read(&self, place: &Place) -> Result<Option<Recorded>, DebianError> {
         let unreadable = |err: io::Error| {
-            DebianError::at("reading the release date recorded in", &self.path)(err)
+            DebianError::at("reading the release date recorded in", &place.path)(err)
         };
-        let file = match cache::open_own_entry(&self.path) {
+        let file = match cache::open_own_entry(&place.path) {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {
@@ -706,7 +793,7 @@ impl Newest {
                 .and_then(|stanza| stanza.get(name))
                 .map(|value| value.trim().to_string())
         };
-        let ours = field("Mirror").as_deref() == Some(self.mirror.as_str())
+        let ours = field("Mirror").as_deref() == Some(place.mirror.as_str())
             && field("Suite").as_deref() == Some(self.suite.as_str());
         match field("Date").as_deref().and_then(parse_rfc5322) {
             Some(date) if ours => Ok(Some(Recorded {
@@ -718,7 +805,7 @@ impl Newest {
                 format!(
                     "it is not a record of {:?} for {}; remove it to record the next release \
                      afresh",
-                    self.mirror, self.suite,
+                    place.mirror, self.suite,
                 ),
             ))),
         }
@@ -1003,7 +1090,7 @@ mod tests {
         let record = std::fs::read_dir(&cache)
             .unwrap()
             .map(|entry| entry.unwrap().path())
-            .find(|path| *path == newest.path)
+            .find(|path| *path == newest.own.path)
             .expect("the record the refusal names");
         std::fs::remove_file(record).unwrap();
         newest
@@ -1069,18 +1156,19 @@ mod tests {
             .hold(&date("Sat, 24 May 2025 10:00:00 UTC"), "newer")
             .unwrap();
         let mode = |mode| {
-            std::fs::set_permissions(&newest.path, std::fs::Permissions::from_mode(mode)).unwrap();
+            std::fs::set_permissions(&newest.own.path, std::fs::Permissions::from_mode(mode))
+                .unwrap();
         };
         // Refused with the record named, for a release older than what the
         // record held and for a newer one alike, and the file is left as it is.
         let refused = |released| match newest.hold(&date(released), "replayed") {
             Err(DebianError::Io { path, source, .. }) => {
-                assert_eq!(path, newest.path);
+                assert_eq!(path, newest.own.path);
                 source
             }
             other => panic!("{released}: {other:?}"),
         };
-        let held = std::fs::read(&newest.path).unwrap();
+        let held = std::fs::read(&newest.own.path).unwrap();
         for writable in [0o666, 0o664] {
             mode(writable);
             for released in [
@@ -1091,13 +1179,13 @@ mod tests {
                 assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "{err}");
                 assert!(err.to_string().contains("remove it"), "{err}");
             }
-            assert_eq!(std::fs::read(&newest.path).unwrap(), held);
+            assert_eq!(std::fs::read(&newest.own.path).unwrap(), held);
         }
 
         // A record of the run's own that does not read as one is refused
         // rather than read as no record.
         mode(0o644);
-        std::fs::write(&newest.path, b"Mirror: elsewhere\n").unwrap();
+        std::fs::write(&newest.own.path, b"Mirror: elsewhere\n").unwrap();
         refused("Sat, 31 May 2025 10:00:00 UTC");
 
         // A record is read whole up to the bound, and refused past it, or where
@@ -1108,27 +1196,27 @@ mod tests {
             padded.resize(length, b'\n');
             padded
         };
-        std::fs::write(&newest.path, padded(bound)).unwrap();
+        std::fs::write(&newest.own.path, padded(bound)).unwrap();
         newest
             .hold(&date("Sat, 31 May 2025 10:00:00 UTC"), "at the bound")
             .unwrap();
-        std::fs::write(&newest.path, padded(bound + 1)).unwrap();
+        std::fs::write(&newest.own.path, padded(bound + 1)).unwrap();
         let err = refused("Sat, 31 May 2025 10:00:00 UTC");
         assert_eq!(err.kind(), io::ErrorKind::FileTooLarge, "{err}");
         assert!(err.to_string().contains("remove it"), "{err}");
         let mut binary = held.clone();
         binary.push(0xff);
-        std::fs::write(&newest.path, binary).unwrap();
+        std::fs::write(&newest.own.path, binary).unwrap();
         let err = refused("Sat, 31 May 2025 10:00:00 UTC");
         assert!(err.to_string().contains("remove it"), "{err}");
 
         // Removed, as the refusals say, the next release is recorded, at a mode
         // no other user can write.
-        std::fs::remove_file(&newest.path).unwrap();
+        std::fs::remove_file(&newest.own.path).unwrap();
         newest
             .hold(&date("Sat, 31 May 2025 10:00:00 UTC"), "afresh")
             .unwrap();
-        let mode = std::fs::metadata(&newest.path)
+        let mode = std::fs::metadata(&newest.own.path)
             .unwrap()
             .permissions()
             .mode();
@@ -1144,14 +1232,14 @@ mod tests {
         }
         let scratch = ferroday_cage_testkit::scratch::Scratch::new("debian-newest-unreadable");
         let newest = Newest::of(&scratch, "http://deb.example/debian", "trixie");
-        std::fs::write(&newest.path, b"").unwrap();
-        std::fs::set_permissions(&newest.path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::write(&newest.own.path, b"").unwrap();
+        std::fs::set_permissions(&newest.own.path, std::fs::Permissions::from_mode(0o000)).unwrap();
         let held = newest.hold(&dated(Some("Sat, 24 May 2025 10:00:00 UTC")), "released");
         assert!(
             matches!(
                 &held,
                 Err(DebianError::Io { path, source, .. })
-                    if *path == newest.path && source.kind() == io::ErrorKind::PermissionDenied
+                    if *path == newest.own.path && source.kind() == io::ErrorKind::PermissionDenied
             ),
             "{held:?}",
         );
