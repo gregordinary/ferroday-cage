@@ -9,8 +9,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::os::fd::{AsFd as _, BorrowedFd, OwnedFd};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, TryLockError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
 
 use rustix::process::Pid;
 use rustix::termios::{self, OptionalActions, Termios};
@@ -35,6 +35,9 @@ struct Saved {
     /// The thread that entered raw mode, which is the thread the session runs
     /// on: a panic there ends the session.
     thread: Pid,
+    /// Set by [`restore_terminal`] as it restores the session, for the guard
+    /// that recorded it to read; see [`RawMode::in_force`].
+    restored: Arc<AtomicBool>,
 }
 
 /// The raw session in force, for [`restore_terminal`]: `None` whenever no
@@ -92,8 +95,15 @@ fn session() -> MutexGuard<'static, Option<Saved>> {
 /// would reach the relay as a signal, which terminates the sandbox, rather than
 /// reach the sandbox's own line discipline as a byte. The
 /// network stack's pump is such a thread, and the library catches its panic
-/// and goes on serving. A panic on the main thread that the caller catches is
-/// the one case restored for that ends nothing.
+/// and goes on serving.
+///
+/// Two panics are restored for that need end nothing: one on the main thread
+/// that the caller catches, and one on the session's thread that is caught
+/// before it leaves the session, in a caller's [`Remote`](super::Remote) for
+/// instance. The session's guard sees the restore, and the relay enters raw
+/// mode again at its next wakeup. What the restored line discipline made of a
+/// key typed in between, a `^C` turned into a signal among them, is done by
+/// then.
 ///
 /// Called outside a panic, from an exit path that ends the process, it restores
 /// from any thread.
@@ -137,6 +147,7 @@ pub fn restore_terminal() {
         return;
     }
     let _ = termios::tcsetattr(&saved.fd, OptionalActions::Flush, &saved.original);
+    saved.restored.store(true, Ordering::SeqCst);
     *record = None;
 }
 
@@ -212,8 +223,11 @@ pub(super) struct RawMode<'fd> {
     /// replays. `None` until the first entry, which a session started in the
     /// background defers.
     original: RefCell<Option<Termios>>,
-    /// Whether this guard's raw settings are in force now.
+    /// Whether this guard entered raw mode and has not restored it since.
     raw: Cell<bool>,
+    /// Whether [`restore_terminal`] restored the session this guard recorded,
+    /// shared with the record; see [`in_force`](Self::in_force).
+    restored: Arc<AtomicBool>,
     /// This guard's identity in the process-global record.
     session: u64,
 }
@@ -237,6 +251,7 @@ impl<'fd> RawMode<'fd> {
             fd,
             original: RefCell::new(None),
             raw: Cell::new(false),
+            restored: Arc::new(AtomicBool::new(false)),
             session: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
         };
         guard.enter_in_foreground("putting the caller's terminal into raw mode")?;
@@ -278,6 +293,25 @@ impl<'fd> RawMode<'fd> {
         self.enter_in_foreground("entering raw mode in the foreground again")
     }
 
+    /// Whether this guard's raw settings are in force now: it entered raw
+    /// mode, and neither it nor [`restore_terminal`] has restored the terminal
+    /// since.
+    ///
+    /// The hook restores a session that a panic may end. Where the panic is
+    /// caught and the session goes on, this is what tells the guard its
+    /// settings are gone: the guard enters raw mode again rather than taking
+    /// it for in force, and a restore of its own then replays nothing over
+    /// settings that are the shell's again.
+    fn in_force(&self) -> bool {
+        self.raw.get() && !self.restored.load(Ordering::SeqCst)
+    }
+
+    /// Whether [`restore_terminal`] restored this guard's session while the
+    /// session went on, which the relay answers with [`reenter`](Self::reenter).
+    pub(super) fn restored_meanwhile(&self) -> bool {
+        self.raw.get() && self.restored.load(Ordering::SeqCst)
+    }
+
     /// Puts the terminal into raw mode if this process is in its foreground and
     /// raw mode is not already in force.
     ///
@@ -286,7 +320,7 @@ impl<'fd> RawMode<'fd> {
     /// to undo it. Everything that can fail happens before that, so a failure
     /// here leaves the terminal as it was.
     fn enter_in_foreground(&self, op: &'static str) -> Result<(), RelayError> {
-        if self.raw.get() || !in_foreground(self.fd) {
+        if self.in_force() || !in_foreground(self.fd) {
             return Ok(());
         }
         let saved = self.original.borrow().clone();
@@ -299,13 +333,16 @@ impl<'fd> RawMode<'fd> {
         ))?;
         let mut raw = original.clone();
         raw.make_raw();
+        self.restored.store(false, Ordering::SeqCst);
         *session() = Some(Saved {
             fd: duplicate,
             original,
             session: self.session,
             thread: rustix::thread::gettid(),
+            restored: Arc::clone(&self.restored),
         });
         if let Err(errno) = termios::tcsetattr(self.fd, OptionalActions::Now, &raw) {
+            self.raw.set(false);
             self.retire();
             return Err(RelayError::at(op)(errno));
         }
@@ -325,9 +362,12 @@ impl<'fd> RawMode<'fd> {
     /// Writes the saved settings back, where raw mode is in force.
     ///
     /// The session's record is retired first, so a panic hook that runs from
-    /// here on finds nothing to replay.
+    /// here on finds nothing to replay. A session the hook restored is left as
+    /// it is: the settings are the shell's again, perhaps changed since.
     fn write_original(&self, when: OptionalActions) {
-        if !self.raw.replace(false) {
+        let in_force = self.in_force();
+        self.raw.set(false);
+        if !in_force {
             return;
         }
         self.retire();
@@ -646,6 +686,45 @@ mod tests {
             "the hook left the session's terminal raw",
         );
         drop(raw);
+    }
+
+    /// A session the hook restored for a panic that is then caught goes on.
+    /// Its guard sees the restore: a re-entry puts the terminal into raw mode
+    /// again, where it took raw mode for in force and entered nothing, and the
+    /// guard's own restore replays nothing over settings the shell has set
+    /// since the hook's.
+    #[test]
+    fn a_guard_sees_the_panic_restore_and_enters_raw_mode_again() {
+        let _serial = serially();
+        let (primary, replica) = pair();
+        let cooked = settings(&primary);
+        let raw = RawMode::enter(replica.as_fd()).expect("raw mode is enterable");
+        restore_terminal();
+        assert!(raw.restored_meanwhile());
+
+        raw.reenter().expect("raw mode is re-enterable");
+        assert!(
+            !settings(&primary)
+                .local_modes
+                .intersects(LocalModes::ICANON | LocalModes::ECHO),
+            "the guard took raw mode for in force after the hook restored it",
+        );
+        assert!(!raw.restored_meanwhile());
+        assert!(
+            session()
+                .as_ref()
+                .is_some_and(|saved| saved.session == raw.session),
+            "the re-entry is recorded for the hook"
+        );
+
+        restore_terminal();
+        assert_eq!(settings(&primary).local_modes, cooked.local_modes);
+        shell_turns_echo_off(&primary);
+        drop(raw);
+        assert!(
+            !settings(&primary).local_modes.contains(LocalModes::ECHO),
+            "the guard replayed its settings over the shell's",
+        );
     }
 
     #[test]

@@ -503,6 +503,13 @@ impl<'fd> Relay<'fd> {
             if std::mem::replace(&mut behind, !forward) && forward {
                 self.resume(Some(pty), guard)?;
             }
+            // A panic the panic hook restored the terminal for was caught,
+            // and the session goes on; see `restore_terminal`.
+            if let Some(guard) = guard
+                && guard.restored_meanwhile()
+            {
+                guard.reenter()?;
+            }
             let watch_input = input_open && pending.is_empty() && forward;
             let mut primary_events = PollFlags::IN;
             if !pending.is_empty() {

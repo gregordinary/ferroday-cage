@@ -2658,6 +2658,13 @@ consumer upgrading can skip it.
   the panic reaches the caller. The panic left the command running out of the
   caller's reach, the stage a zombie, the targets in the root and the cgroup
   occupied.
+- A relay session whose terminal `relay::restore_terminal` restored for a panic
+  that was then caught, on the main thread or on the session's own, puts the
+  terminal back into raw mode at its next wakeup. The session's guard took raw
+  mode for still in force, so it never entered it again, a stop and a `fg`
+  included, and a typed `^C` went on reaching the relay as a signal, which ends
+  the sandbox. The guard's own restore no longer replays its settings over the
+  ones the shell set after the hook's.
 
 ### Internal
 

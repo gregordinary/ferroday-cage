@@ -387,6 +387,53 @@ fn a_session_relays_a_typed_line_and_restores_the_terminal() {
     session.assert_restored();
 }
 
+/// A session the panic hook restored the terminal for, and that went on, as
+/// one does where the panic is caught, takes raw mode again at the relay's
+/// next wakeup, and a key typed then reaches the sandbox as a byte.
+#[test]
+fn a_session_the_panic_hook_restored_takes_raw_mode_again() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let cage = Cage::builder()
+        .rootfs(rootfs)
+        .command("/bin/sh")
+        .build()
+        .expect("a valid sandbox configuration");
+
+    let (mut restored, mut raw_again) = (false, false);
+    let session = relayed(
+        Wiring::Terminal { raw: true },
+        (24, 80),
+        None,
+        |terminal| cage.spawn_terminal(terminal),
+        |caller| {
+            caller.send("echo first-$((6 * 7))\n");
+            caller.expect("first-42");
+            // What the hook does for a panic the session outlives.
+            restore_terminal();
+            restored = !pty::is_raw(&caller.settings());
+            // A window change wakes the relay.
+            caller.resize(30, 100);
+            caller.signal(Signal::WINCH);
+            let deadline = Instant::now() + PROMPTLY;
+            while !raw_again && Instant::now() < deadline {
+                caller.settle(Duration::from_millis(50));
+                raw_again = pty::is_raw(&caller.settings());
+            }
+            // The line ends the session in raw mode and in the restored one
+            // alike, so a failure is reported rather than waited on.
+            caller.send("echo second-$((6 * 7)); exit 7\n");
+        },
+    );
+
+    assert!(restored, "the hook restored nothing");
+    assert!(raw_again, "the session never took raw mode again");
+    assert_eq!(session.status().code(), Some(7), "{}", session.seen);
+    assert!(session.seen.contains("second-42"), "{}", session.seen);
+    session.assert_restored();
+}
+
 /// A relay that was not asked for raw mode does not touch the caller's termios,
 /// which is what makes the default posture safe for a library.
 #[test]

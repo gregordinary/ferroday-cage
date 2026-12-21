@@ -561,6 +561,13 @@ thread alone, and the session goes on in raw mode. The network stack's pump is
 such a thread: the library catches its panic, and a `--terminal --netstack`
 session keeps its raw mode through it.
 
+A panic restored for need not end anything: one on the main thread that the
+caller catches, or one on the session's thread caught before it leaves the
+session, in a caller's `Remote` for instance. The session then goes on, and the
+relay puts the terminal back into raw mode at its next wakeup. What the
+restored line discipline made of a key typed in between, a `^C` turned into a
+signal among them, is done by then.
+
 ### What the sandbox's output reaches
 
 The relay copies the sandbox's output to the caller's terminal byte for byte, so
