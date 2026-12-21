@@ -61,9 +61,11 @@ Reviewing what the command wrote:
                         acts on, or a symbolic link leading out of the tree
                         refuses the whole apply. With no command, apply and
                         exit
-  --skip PATH           Leave PATH, relative to the working tree, and what lies
-                        beneath it out of --apply; its changes are discarded
-                        with the rest (repeatable)
+  --skip PATH           Leave PATH, relative to the working tree or an absolute
+                        path inside it, and what lies beneath it out of
+                        --apply; its changes are discarded with the rest. A
+                        PATH that leaves out no change refuses the apply
+                        (repeatable)
   --discard             Discard the overlay's changes. With no command, discard
                         and exit
 

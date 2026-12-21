@@ -937,7 +937,9 @@ consumer upgrading can skip it.
   the command's writes land in `DIR` and the tree is left as it was; it prints
   what changed and what an apply would refuse. `--apply` writes the changes
   into the tree, protecting the library's default paths and the paths git
-  obeys, `--skip` leaves a path out, and `--discard` throws them away. In
+  obeys, `--skip` leaves a path out, from the tree's top or as an absolute
+  path inside it, and refuses the apply where it leaves out no change, and
+  `--discard` throws them away. In
   overlay mode the checked-out branch does not move. The guide's provisioning
   chapter gains "Reviewing what a run wrote", and the agent chapter shows the
   review loop.

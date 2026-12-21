@@ -624,8 +624,14 @@ mod tests {
         };
         assert_eq!(settle(&["--apply"]), Ok(ExitCode::from(1)), "refused");
         assert!(!tree.join("added").exists(), "nothing is written");
+        // A skip that leaves out no change is refused, and so is one outside
+        // the tree, since what it was meant to leave out would be written.
+        for skip in ["envrc", "../.envrc"] {
+            assert!(settle(&["--apply", "--skip", skip]).is_err(), "{skip}");
+            assert!(!tree.join("added").exists(), "{skip}: nothing is written");
+        }
         assert_eq!(
-            settle(&["--apply", "--skip", ".envrc"]),
+            settle(&["--apply", "--skip", "./.envrc"]),
             Ok(ExitCode::SUCCESS)
         );
         assert_eq!(

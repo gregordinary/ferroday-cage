@@ -287,8 +287,10 @@ agent-tools: --apply would refuse ".envrc": it touches the name ".envrc" at any 
 
 `DIR` persists, so further commands with the same `--overlay` add to the same
 changes. `--apply` writes them into the tree and discards them. `--skip PATH`
-leaves a path out of the apply, and `--discard` throws the changes away. Both
-work with no command:
+leaves a path out of the apply, from the tree's top or as an absolute path
+inside it. One that leaves out no change refuses the apply, since what it was
+meant to leave out would otherwise be written. `--discard` throws the changes
+away. Both work with no command:
 
 ```sh
 agent-tools --worktree ~/project --overlay ~/.cache/agent/1 -- make fmt
