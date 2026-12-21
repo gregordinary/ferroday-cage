@@ -93,7 +93,7 @@ why = "The one rule for a name that becomes a single path component: a signing k
 
 [[reach]]
 item = "path::parent_of"
-code = 6
+code = 5
 tests = 1
 cost = "copy"
 why = "The directory a cache entry and a layer's upper are named in."
@@ -281,10 +281,22 @@ cost = "share"
 why = "As above: the re-owning pass itself."
 
 [[reach]]
-item = "provision::staging::create_tree_top"
+item = "provision::staging::Occupant"
+code = 4
+cost = "share"
+why = "What holds a layered build's upper's name, told as a publication's staging tree and a launch's overlay layers are."
+
+[[reach]]
+item = "provision::staging::TreeTop"
+code = 5
+cost = "share"
+why = "As above: whether the call made the upper or found something at its name."
+
+[[reach]]
+item = "provision::staging::create_tree_top_at"
 code = 1
 cost = "share"
-why = "A layered build's upper, made at the mode `ensure` makes a staging directory at."
+why = "A layered build's upper, made as every tree's top the library builds on the host is: at the mode `ensure` makes a staging directory at, and holding no inherited list."
 
 [[reach]]
 item = "provision::staging::create_private_dirs"

@@ -5,7 +5,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, RawMode};
+use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 
 use super::mount::Overlay;
@@ -224,15 +224,6 @@ pub(super) fn create_overlay(
     Ok(())
 }
 
-/// The mode an overlay layer directory the library creates is given.
-///
-/// Stated rather than left to the process umask, for the same reason a mount
-/// point's `DIR_MODE` is: the directory outlives the sandbox on the host, and
-/// whether the layer a build keeps is readable is not a property worth taking
-/// from whatever umask the build happened to run under. A layer directory that
-/// was already there is left at the mode its owner gave it.
-const OVERLAY_DIR_MODE: RawMode = 0o755;
-
 /// Where an overlay layer directory goes: its parent directory, resolved, and
 /// the layer's own name inside it.
 ///
@@ -402,19 +393,28 @@ fn layers_overlap(
 /// makes would land wherever the link pointed, and the caller would read that
 /// back afterwards as the increment its build produced.
 ///
-/// So the leaf is created with `mkdirat` against a descriptor for its parent,
-/// which refuses a name that exists rather than following it, and an `EEXIST` is
-/// adopted only when `fstatat` — with `AT_SYMLINK_NOFOLLOW`, so a link is a link
-/// and not its destination — reports a directory belonging to the calling user.
-/// The same discipline [`host::overlay_blocker`](crate::host::overlay_blocker)
-/// already applies to its throwaway probe entries in the same directory. A
-/// directory this creates is recorded in `created`; an adopted one is not, and
-/// is never removed.
+/// So the leaf is made as the top of a tree the library builds on the host,
+/// [`create_tree_top`](crate::provision::create_tree_top), against a descriptor
+/// for its parent: a name that exists is refused rather than followed, and is
+/// adopted only where, judged without following a link, it is a directory
+/// belonging to the calling user. A layer directory made here is given its
+/// mode through a descriptor, stated rather than left to the process umask,
+/// since the layer outlives the sandbox on the host, and holds no access
+/// control list a default on its parent would have given it, which everything
+/// the sandbox writes into it would inherit. One that was already there keeps
+/// the mode and the lists its owner gave it. The same discipline
+/// [`host::overlay_blocker`](crate::host::overlay_blocker) already applies to
+/// its throwaway probe entries in the same directory. A directory this creates
+/// is recorded in `created`; an adopted one is not, and is never removed.
 fn create_layer_dir(
     layer: OverlayLayer,
     at: &LayerPath,
     created: &mut CreatedDirs,
 ) -> Result<(), Error> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use crate::provision::{Occupant, TreeTop};
+
     let path = at.path();
     let dirfd = rustix::fs::open(
         &at.parent,
@@ -422,32 +422,14 @@ fn create_layer_dir(
         Mode::empty(),
     )
     .map_err(|errno| overlay_unusable(layer, &at.parent, errno))?;
+    let name = std::ffi::CString::new(at.name.as_bytes())
+        .map_err(|_| overlay_unusable(layer, &path, Errno::INVAL))?;
 
-    match rustix::fs::mkdirat(&dirfd, &at.name, Mode::from_raw_mode(OVERLAY_DIR_MODE)) {
-        // The mode is set again, because `mkdir` narrows it by the process
-        // umask and the layer outlives the sandbox on the host: a build under
-        // `umask 077` would otherwise leave a `0700` upper for whatever consumes
-        // it next. Only the directory this call just created is chmod-ed, so an
-        // adopted one keeps the mode its owner gave it — the same rule the
-        // sandbox stage follows for a mount point it creates, and set the same
-        // way, through a descriptor: `O_NOFOLLOW` and `O_DIRECTORY` refuse
-        // whatever replaced the name since the `mkdir`, where a chmod by name
-        // would follow a link put there to the file it names.
-        Ok(()) => {
-            created.record(path.clone());
-            let made =
-                crate::provision::containment::open_child_dir(&dirfd, &at.name, OFlags::RDONLY)
-                    .map_err(|errno| overlay_unusable(layer, &path, errno))?;
-            rustix::fs::fchmod(&made, Mode::from_raw_mode(OVERLAY_DIR_MODE))
-                .map_err(|errno| overlay_unusable(layer, &path, errno))?;
-        }
-        Err(Errno::EXIST) => {
-            let stat = rustix::fs::statat(&dirfd, &at.name, AtFlags::SYMLINK_NOFOLLOW)
-                .map_err(|errno| overlay_unusable(layer, &path, errno))?;
-            let is_dir = FileType::from_raw_mode(stat.st_mode) == FileType::Directory;
-            if !is_dir || stat.st_uid != rustix::process::geteuid().as_raw() {
-                return Err(ConfigError::OverlayDirUnowned { layer, path }.into());
-            }
+    match crate::provision::create_tree_top(std::os::fd::AsFd::as_fd(&dirfd), &name) {
+        Ok(TreeTop::Created) => created.record(path),
+        Ok(TreeTop::Found(Occupant::OwnDirectory)) => {}
+        Ok(TreeTop::Found(Occupant::NotADirectory | Occupant::Unowned)) => {
+            return Err(ConfigError::OverlayDirUnowned { layer, path }.into());
         }
         Err(errno) => return Err(overlay_unusable(layer, &path, errno)),
     }
@@ -719,7 +701,7 @@ mod tests {
         let prepared = prepare_layer(OverlayLayer::Upper, &fresh).unwrap();
         assert_eq!(prepared, std::fs::canonicalize(&fresh).unwrap());
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
-        assert_eq!(mode(&fresh), OVERLAY_DIR_MODE);
+        assert_eq!(mode(&fresh), crate::provision::TREE_TOP_MODE);
         assert_eq!(
             mode(&scratch.join("nested")),
             crate::provision::PRIVATE_DIR_MODE,

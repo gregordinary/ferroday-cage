@@ -1,14 +1,16 @@
 //! What publishing beside a destination takes: the directories above it, made
-//! for their owner alone ([`create_private_dirs`]); the lock beside it
+//! for their owner alone ([`create_private_dirs`]); the top directory of the
+//! tree it builds ([`create_tree_top`]); the lock beside it
 //! ([`lock_exclusive`]); and, for a destination that is a file, the file staged
 //! beside it and published by a rename ([`Staged`], and [`write_atomically`]
 //! for bytes in hand).
 
-use std::ffi::OsString;
+use std::ffi::{CStr, OsStr, OsString};
+use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use rustix::fs::{FlockOperation, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 
 use crate::mechanism::frame;
@@ -17,7 +19,7 @@ use crate::mechanism::frame;
 /// this name: `<name>.lock`.
 ///
 /// [`ensure`]: crate::provision::ensure
-fn lock_name(name: &std::ffi::OsStr) -> OsString {
+fn lock_name(name: &OsStr) -> OsString {
     let mut lock = name.to_os_string();
     lock.push(".lock");
     lock
@@ -132,19 +134,109 @@ pub(crate) fn create_private_dirs(dir: &Path) -> io::Result<()> {
 
 /// The mode the top directory of a tree being built is created at, and so the
 /// root's own where nothing the tree is built from sets one.
-pub(super) const TREE_TOP_MODE: u32 = 0o755;
-
-/// Creates `dir`, the top directory of a root or of an increment about to be
-/// built there, at [`TREE_TOP_MODE`], stated rather than left to the umask: a
-/// sandbox's other ids search the whole root through this directory, and no id
-/// but its owner writes it.
 ///
-/// Fails as `mkdir` does where something holds the name.
-pub(super) fn create_tree_top(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
+/// Stated rather than left to the umask: a sandbox's other ids search the whole
+/// root through this directory, and no id but its owner writes it. The tree
+/// outlives the call on the host, so one made under `umask 077` would otherwise
+/// be `0700` for whatever reads it next.
+pub(crate) const TREE_TOP_MODE: u32 = 0o755;
 
-    fs::create_dir(dir)?;
-    fs::set_permissions(dir, fs::Permissions::from_mode(TREE_TOP_MODE))
+/// What [`create_tree_top`] came to at its name.
+pub(crate) enum TreeTop {
+    /// The call made the directory, empty, at [`TREE_TOP_MODE`] and holding no
+    /// access control list.
+    Created,
+    /// Something held the name already, which the call left as it was.
+    Found(Occupant),
+}
+
+/// What holds the name a tree's top directory was to be created at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Occupant {
+    /// A directory the calling user owns, itself rather than a link to one: the
+    /// one thing already at the name a build may take for its own.
+    OwnDirectory,
+    /// Something other than a directory, a symbolic link included, wherever it
+    /// leads.
+    NotADirectory,
+    /// A directory the calling user does not own, whose owner could change
+    /// what the tree holds while it is built and after.
+    Unowned,
+}
+
+/// Creates `name` in the directory `parent` holds as the top directory of a
+/// tree the library builds on the host: a provisioned root, an increment about
+/// to be staged into an overlay upper, or an overlay layer a launch mounts.
+///
+/// - The directory is made by `mkdirat`, which refuses a name that exists
+///   rather than following it. What holds the name already is said of as an
+///   [`Occupant`], judged without following a link at it, and left alone.
+/// - It holds no access control list. A directory made where its parent has a
+///   default list inherits it as both lists of its own, and every entry made
+///   beneath it inherits the default in turn: a principal of the host's that
+///   the default names would reach every file the tree holds, and an export
+///   would carry lists no archive stated. Both are taken off
+///   ([`xattr::remove_list`](super::xattr::remove_list)) before anything is
+///   made beneath it, the access list ahead of the mode, so that the mode is
+///   set as the directory's own rather than as a list's mask.
+/// - It is given [`TREE_TOP_MODE`] through a descriptor opened without
+///   following a link, so a link put at the name since the `mkdirat` is
+///   refused rather than followed to the directory it names.
+///
+/// Where a step after the `mkdirat` fails, the directory, still empty, is
+/// removed again, so a failure leaves nothing at the name.
+pub(crate) fn create_tree_top(parent: BorrowedFd<'_>, name: &CStr) -> Result<TreeTop, Errno> {
+    match rustix::fs::mkdirat(parent, name, Mode::from_raw_mode(TREE_TOP_MODE)) {
+        Ok(()) => {}
+        Err(Errno::EXIST) => return occupant(parent, name).map(TreeTop::Found),
+        Err(errno) => return Err(errno),
+    }
+    let settled =
+        super::containment::open_child_dir(parent, name, OFlags::RDONLY).and_then(|top| {
+            super::xattr::remove_list(top.as_fd(), super::xattr::ACCESS_ACL)?;
+            super::xattr::remove_list(top.as_fd(), super::xattr::DEFAULT_ACL)?;
+            rustix::fs::fchmod(&top, Mode::from_raw_mode(TREE_TOP_MODE))
+        });
+    match settled {
+        Ok(()) => Ok(TreeTop::Created),
+        Err(errno) => {
+            let _ = rustix::fs::unlinkat(parent, name, AtFlags::REMOVEDIR);
+            Err(errno)
+        }
+    }
+}
+
+/// What holds `name` in the directory `parent` holds, as [`Occupant`] tells
+/// one apart, without following a link at it.
+fn occupant(parent: BorrowedFd<'_>, name: &CStr) -> Result<Occupant, Errno> {
+    let found = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    Ok(
+        if FileType::from_raw_mode(found.st_mode) != FileType::Directory {
+            Occupant::NotADirectory
+        } else if found.st_uid != rustix::process::geteuid().as_raw() {
+            Occupant::Unowned
+        } else {
+            Occupant::OwnDirectory
+        },
+    )
+}
+
+/// [`create_tree_top`] at the path `dir`, in the directory its final
+/// component is named in, which is opened as it is spelled.
+///
+/// A path with no final component, such as `/` or `..`, names no directory to
+/// create, and is refused as `EINVAL`.
+pub(super) fn create_tree_top_at(dir: &Path) -> io::Result<TreeTop> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let name = dir.file_name().ok_or(Errno::INVAL)?;
+    let name = std::ffi::CString::new(name.as_bytes())?;
+    let parent = rustix::fs::open(
+        crate::path::parent_of(dir),
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    Ok(create_tree_top(parent.as_fd(), &name)?)
 }
 
 /// How many times [`lock_exclusive`] takes its lock again after the file it
@@ -921,6 +1013,86 @@ mod tests {
                 "{}",
                 String::from_utf8_lossy(name)
             );
+        }
+    }
+
+    /// A default access control list naming the user 65534, as a host's
+    /// administrator might give a directory that trees are built beneath.
+    fn host_default() -> Vec<u8> {
+        use ferroday_cage_testkit::xattr::{NO_ID, acl};
+
+        acl(&[
+            (0x01, 7, NO_ID),
+            (0x02, 7, 65534),
+            (0x04, 5, NO_ID),
+            (0x10, 7, NO_ID),
+            (0x20, 5, NO_ID),
+        ])
+    }
+
+    #[test]
+    fn a_tree_top_holds_no_list_the_directory_above_it_would_give_it() {
+        // A directory made where its parent has a default list inherits it as
+        // both lists of its own, and everything made beneath it inherits the
+        // default: the tree would hold lists no archive stated.
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use ferroday_cage_testkit::xattr::{self, ACCESS_ACL, DEFAULT_ACL};
+
+        let dir = Scratch::for_test("staging", "tree-top-lists");
+        if !xattr::holds_acls(&dir) {
+            eprintln!("skipped: the scratch filesystem holds no access control lists");
+            return;
+        }
+        assert!(xattr::set(&dir, DEFAULT_ACL, &host_default()));
+        let parent = rustix::fs::open(&*dir, OFlags::PATH | OFlags::DIRECTORY, Mode::empty())
+            .expect("the scratch directory opens");
+
+        assert!(matches!(
+            create_tree_top(parent.as_fd(), c"top"),
+            Ok(TreeTop::Created)
+        ));
+        let top = dir.join("top");
+        assert_eq!(xattr::get(&top, ACCESS_ACL), None);
+        assert_eq!(xattr::get(&top, DEFAULT_ACL), None);
+        let mode = fs::metadata(&top).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, TREE_TOP_MODE, "the mode is the directory's own");
+        fs::create_dir(top.join("beneath")).unwrap();
+        fs::write(top.join("beneath/file"), b"").unwrap();
+        for made in ["beneath", "beneath/file"] {
+            assert_eq!(xattr::get(&top.join(made), ACCESS_ACL), None, "{made}");
+        }
+    }
+
+    #[test]
+    fn a_tree_top_found_at_its_name_is_left_and_told_apart() {
+        let dir = Scratch::for_test("staging", "tree-top-found");
+        let parent = rustix::fs::open(&*dir, OFlags::PATH | OFlags::DIRECTORY, Mode::empty())
+            .expect("the scratch directory opens");
+        fs::create_dir(dir.join("own")).unwrap();
+        fs::create_dir(dir.join("target")).unwrap();
+        std::os::unix::fs::symlink("target", dir.join("link")).unwrap();
+        fs::write(dir.join("file"), b"in the way").unwrap();
+        let found = |name: &CStr| match create_tree_top(parent.as_fd(), name) {
+            Ok(TreeTop::Found(occupant)) => occupant,
+            Ok(TreeTop::Created) => panic!("{name:?} was created over what held it"),
+            Err(errno) => panic!("{name:?}: {errno}"),
+        };
+        assert_eq!(found(c"own"), Occupant::OwnDirectory);
+        assert_eq!(found(c"link"), Occupant::NotADirectory);
+        assert_eq!(found(c"file"), Occupant::NotADirectory);
+        assert!(dir.join("link").is_symlink(), "the link is left");
+        assert_eq!(fs::read(dir.join("file")).unwrap(), b"in the way");
+
+        // A directory another user owns, which only a caller other than root
+        // sees as another's.
+        if ferroday_cage_testkit::require::not_root("root owns the directory it is shown") {
+            let root = rustix::fs::open("/", OFlags::PATH | OFlags::DIRECTORY, Mode::empty())
+                .expect("the root opens");
+            assert!(matches!(
+                create_tree_top(root.as_fd(), c"usr"),
+                Ok(TreeTop::Found(Occupant::Unowned))
+            ));
         }
     }
 }

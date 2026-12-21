@@ -14,8 +14,8 @@ use super::containment;
 use super::error::ProvisionError;
 use super::removal::remove_tree;
 use super::staging::{
-    create_private_dirs, create_tree_top, lock_exclusive, lock_exclusive_unless, lock_path,
-    publication_leftovers, removing_path, staging_path,
+    TreeTop, create_private_dirs, create_tree_top_at, lock_exclusive, lock_exclusive_unless,
+    lock_path, publication_leftovers, removing_path, staging_path,
 };
 use super::{
     Delegate, ObserverCell, ProvisionObserver, ProvisionRequest, Provisioned, Provisioner,
@@ -134,6 +134,9 @@ impl<'obs> Provision<'obs> {
 ///
 /// The staging directory is created at mode `0755`, whatever the caller's
 /// umask, and the rootfs keeps that mode unless the provisioner sets another.
+/// It holds no access control list, whatever default list the directory above
+/// it carries, so nothing the provisioner lays down inherits one: an entry
+/// holds the lists its source states and no others.
 ///
 /// The lock, staging directory, and rename all operate on paths beside
 /// `dest`, so `dest` must live under a directory the caller controls — not a
@@ -246,7 +249,18 @@ fn ensure_inner(
     for left in publication_leftovers(dest).iter().chain([&removing]) {
         clear_leftover(left)?;
     }
-    create_tree_top(&staging).map_err(ProvisionError::at("creating", &staging))?;
+    match create_tree_top_at(&staging).map_err(ProvisionError::at("creating", &staging))? {
+        TreeTop::Created => {}
+        // Taken since the leftovers were cleared, by a process that does not
+        // take the lock.
+        TreeTop::Found(_) => {
+            return Err(ProvisionError::io(
+                "creating",
+                &staging,
+                io::ErrorKind::AlreadyExists.into(),
+            ));
+        }
+    }
 
     // The observer is wrapped in a cell local to this frame, so its lifetime
     // and the staging path's unify — which `RefCell`'s invariance needs.
@@ -397,6 +411,37 @@ mod tests {
         assert_eq!(mode(&dir.join("roots")), PRIVATE_DIR_MODE);
         assert_eq!(mode(&dir.join("roots/alpine")), PRIVATE_DIR_MODE);
         assert_eq!(mode(&dir), 0o755);
+    }
+
+    #[test]
+    fn a_published_tree_holds_no_list_the_directory_above_it_would_give_it() {
+        // Where the directory a tree is published in has a default list, the
+        // staging tree would inherit it, and every entry the provisioner lays
+        // down beneath would inherit it in turn.
+        use ferroday_cage_testkit::xattr::{self, ACCESS_ACL, DEFAULT_ACL, NO_ID, acl};
+
+        let dir = Scratch::for_test("provision", "inherited-lists");
+        if !xattr::holds_acls(&dir) {
+            eprintln!("skipped: the scratch filesystem holds no access control lists");
+            return;
+        }
+        let host_default = acl(&[
+            (0x01, 7, NO_ID),
+            (0x02, 7, 65534),
+            (0x04, 5, NO_ID),
+            (0x10, 7, NO_ID),
+            (0x20, 5, NO_ID),
+        ]);
+        assert!(xattr::set(&dir, DEFAULT_ACL, &host_default));
+        let dest = dir.join("rootfs");
+        assert_eq!(ensure(&dest, &mut Touch).unwrap(), Provisioned::Created);
+        for (path, list) in [
+            (&dest, ACCESS_ACL),
+            (&dest, DEFAULT_ACL),
+            (&dest.join("marker"), ACCESS_ACL),
+        ] {
+            assert_eq!(xattr::get(path, list), None, "{} {list}", path.display());
+        }
     }
 
     #[test]

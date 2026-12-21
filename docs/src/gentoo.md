@@ -572,9 +572,11 @@ layered build: `stage_layer` takes the base and an overlay upper, and
 base stays pristine, and the increment lives in an overlay
 upper that the returned handle removes when dropped. A call that fails removes
 an upper it created. An upper that already existed is yours, and a failure
-leaves it in place. The base is a root that holds packages, and the upper a
-directory apart from it: `stage_layer` refuses a base that holds none, and an
-upper that is the base, lies inside it or holds it, before it makes anything.
+leaves it in place. It is taken only where it is a directory you own, as a
+launch takes an overlay layer. The base is a root that holds packages, and the
+upper a directory apart from it: `stage_layer` refuses a base that holds none,
+and an upper that is the base, lies inside it or holds it, before it makes
+anything.
 
 ```rust,no_run
 use ferroday_cage::provision::gentoo::Gentoo;

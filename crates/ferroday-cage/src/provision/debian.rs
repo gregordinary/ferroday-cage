@@ -349,7 +349,10 @@ impl Debian {
     /// and its work directory are disposed of exactly as dropping the returned
     /// layer would dispose of them, since a failure hands the caller no handle
     /// to drop. An `upper` that already existed is the caller's, and a failure
-    /// leaves it in place, holding whatever the call wrote into it. The package
+    /// leaves it in place, holding whatever the call wrote into it. It is taken
+    /// only where it is a directory the caller owns, as a launch takes an
+    /// overlay layer: anything else at its name, a link to a directory or
+    /// another user's directory, is refused. The package
     /// cache goes with the call either way, unless the builder named a
     /// [`cache_dir`](DebianBuilder::cache_dir), which is the caller's and
     /// survives.

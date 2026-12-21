@@ -50,7 +50,10 @@ The return value says which happened: `Provisioned::Created` or
 `Provisioned::Existing`.
 
 The staging directory is made at mode `0755` whatever the caller's umask. A root
-filesystem has that mode unless its provisioner sets another.
+filesystem has that mode unless its provisioner sets another. The staging
+directory holds no access control list, whatever default list the directory
+above it carries, so nothing the provisioner lays down inherits one. An overlay
+upper a layered build or a launch creates is made the same way.
 
 The lock file persists after the call, so a later publication of the same
 destination serializes on the same inode. `provision::remove` deletes it along

@@ -673,6 +673,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Lay a host tree into a root | `provision::CopyIn`, or `extract::overlay_tree` between configure waves. An overlay's upper into a new upper, its records kept, is `provision::ChangeSet::fork` |
 | Walk a host tree to lay it into a root, one directory at a time | `provision::walk::SourceLevel`, on a stack of the walk's own, which a `CopyIn` and the pre-configure overlay both walk by |
 | Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
+| Create the top directory of a tree the library builds on the host, holding no list a default above it would give, or say what holds its name | `provision::staging::create_tree_top`, which a publication's staging tree, a layered build's upper and a launch's overlay layers are all made by, and whose `Occupant` says whether a directory already there is one to adopt |
 | Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |
 | Take a lock file | `provision::lock_exclusive`, or `provision::staging::lock_exclusive_unless` where the wait for it can be called off |
 | What hidden name does a directory kept beside a path take? | `path::hidden_sibling_name`, `.<name>.<role>`: a publication's `provision::staging::staging_path`, a removal's `staging::removing_path`, and an overlay's `mechanism::overlay_work_name` |

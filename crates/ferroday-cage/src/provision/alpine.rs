@@ -424,7 +424,10 @@ impl Alpine {
     /// and its work directory are disposed of exactly as dropping the returned
     /// layer would dispose of them, since a failure hands the caller no handle
     /// to drop. An `upper` that already existed is the caller's, and a failure
-    /// leaves it in place, holding whatever the call wrote into it. One an
+    /// leaves it in place, holding whatever the call wrote into it. It is taken
+    /// only where it is a directory the caller owns, as a launch takes an
+    /// overlay layer: anything else at its name, a link to a directory or
+    /// another user's directory, is refused. One an
     /// increment was staged into already is refused: what the merged root
     /// records is the base's records and this increment's, so the earlier one's
     /// files would stay with nothing that records them. The package cache goes

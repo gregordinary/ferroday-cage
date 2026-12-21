@@ -574,7 +574,10 @@ impl Gentoo {
     /// owner-only, since what the increment holds is live on the host. A call
     /// that fails and created it removes it, since a failure hands the caller no handle to drop. An
     /// `upper` that already existed is the caller's, and a failure leaves it in
-    /// place, holding whatever the call merged into it. A resolution or a plan
+    /// place, holding whatever the call merged into it. It is taken only where
+    /// it is a directory the caller owns, as a launch takes an overlay layer:
+    /// anything else at its name, a link to a directory or another user's
+    /// directory, is refused. A resolution or a plan
     /// that is refused is refused before anything is merged.
     ///
     /// # Errors

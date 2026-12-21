@@ -697,6 +697,24 @@ consumer upgrading can skip it.
   target whose directory does not exist as the run starts fails the run, and
   one whose path ends in a slash is a usage error. `fcage --exec` reaches a
   session's socket the same way (`ferroday-cage-cli`).
+- A provisioned root, a layered build's overlay upper, and an overlay layer a
+  launch creates hold no access control list that a default list on a
+  directory above them would give them. Each is the top of a tree that stays
+  on the host, and was made by a plain `mkdir`, so where a directory above it
+  carried a default list, the top inherited it, and so did every entry an
+  extraction, a bootstrap or a sandbox made beneath it. A user or group of the
+  host's that the default named could then read a root's files, `etc/shadow`
+  among them, and an export of the tree refused it as built under another
+  identity map or wrote the host's lists into every member.
+- **Breaking.** A layered build's `stage_layer` takes an overlay upper that is
+  already there only where it is a directory the calling user owns, as a
+  launch takes an overlay layer, and refuses one another user owns with
+  `ProvisionError::Io`, of the kind `PermissionDenied`. In a directory others
+  can write, that user could change what the increment holds while it was
+  staged and after. An upper with no final component, such as `/` or `..`, is
+  refused too. The top directory a build creates is given its mode through a
+  descriptor that follows no link, where a link put at its name since its
+  creation was followed.
 
 ### Added
 

@@ -155,12 +155,15 @@ pub use removal::{Remove, remove};
 pub(crate) use staging::PRIVATE_DIR_MODE;
 #[cfg(feature = "tarball")]
 pub(crate) use staging::Staged;
+#[cfg(test)]
+pub(crate) use staging::TREE_TOP_MODE;
 #[cfg(any(test, feature = "debian", feature = "alpine", feature = "gentoo"))]
 pub(crate) use staging::create_private_dirs;
 #[cfg(feature = "debian")]
 pub(crate) use staging::lock_exclusive;
 #[cfg(any(feature = "debian", feature = "gentoo"))]
 pub(crate) use staging::write_atomically;
+pub(crate) use staging::{Occupant, TreeTop, create_tree_top};
 #[cfg(feature = "tarball")]
 pub use tarball::Tarball;
 

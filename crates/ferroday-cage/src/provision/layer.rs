@@ -375,34 +375,48 @@ impl Staging {
     /// Begins staging into `upper`, creating it and its missing parents where
     /// nothing holds its name. A parent is created owner-only, at
     /// [`PRIVATE_DIR_MODE`](super::PRIVATE_DIR_MODE), since what the increment
-    /// holds is live on the host.
+    /// holds is live on the host, and the upper as a tree's top is
+    /// ([`create_tree_top`](super::staging::create_tree_top)): at `0755`,
+    /// whatever the umask, and holding no access control list, whatever
+    /// default list its parent carries.
+    ///
+    /// An upper that is there already is adopted only where it is a directory
+    /// the calling user owns, as a launch adopts an overlay layer: one another
+    /// user owns, in a directory others can write, is that user's to change
+    /// while the increment is staged into it and after.
     ///
     /// # Errors
     ///
     /// Returns [`ProvisionError::Io`] where `upper` or a parent cannot be
-    /// created, or where `upper` names something other than a directory. A
-    /// symbolic link is something other, wherever it leads: a launch refuses to
-    /// mount a layer through one, and the layer's disposal would remove the
-    /// link and leave the increment.
+    /// created, where `upper` has no final component, or where `upper` names
+    /// something other than a directory of the caller's own. A symbolic link is
+    /// something other, wherever it leads: a launch refuses to mount a layer
+    /// through one, and the layer's disposal would remove the link and leave
+    /// the increment.
     pub(crate) fn begin(
         upper: &Path,
         identity_map: IdentityMap,
         id_mapper: Option<Arc<dyn IdMapper>>,
     ) -> Result<Staging, ProvisionError> {
+        use super::staging::{Occupant, TreeTop};
+
         let creating = |err| ProvisionError::io("creating the overlay upper", upper, err);
         super::create_private_dirs(crate::path::parent_of(upper)).map_err(creating)?;
         // Created here or found there, decided by the one call that would
         // create it: a name another process takes between a check and a
         // creation is then the other process's, and is left alone.
-        let created = match super::staging::create_tree_top(upper) {
-            Ok(()) => true,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                if !is_own_directory(upper).map_err(creating)? {
-                    return Err(creating(rustix::io::Errno::NOTDIR.into()));
-                }
-                false
+        let created = match super::staging::create_tree_top_at(upper).map_err(creating)? {
+            TreeTop::Created => true,
+            TreeTop::Found(Occupant::OwnDirectory) => false,
+            TreeTop::Found(Occupant::NotADirectory) => {
+                return Err(creating(rustix::io::Errno::NOTDIR.into()));
             }
-            Err(err) => return Err(creating(err)),
+            TreeTop::Found(Occupant::Unowned) => {
+                return Err(creating(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "the directory there is another user's",
+                )));
+            }
         };
         Ok(Staging {
             upper: upper.to_path_buf(),
@@ -423,17 +437,6 @@ impl Staging {
             self.id_mapper.clone(),
         )
     }
-}
-
-/// Whether the name `upper` ends in holds a directory itself, rather than a
-/// link to one, however `upper` spells it: a trailing slash makes a path name
-/// what a link leads to.
-fn is_own_directory(upper: &Path) -> std::io::Result<bool> {
-    let named = match upper.file_name() {
-        Some(name) => crate::path::parent_of(upper).join(name),
-        None => upper.to_path_buf(),
-    };
-    Ok(std::fs::symlink_metadata(named)?.is_dir())
 }
 
 impl Drop for Staging {
@@ -688,6 +691,24 @@ mod tests {
         std::fs::write(&upper, b"a file").unwrap();
         assert!(Staging::begin(&upper, IdentityMap::Single, None).is_err());
         assert_eq!(std::fs::read(&upper).unwrap(), b"a file", "left alone");
+    }
+
+    #[test]
+    fn a_staging_refuses_an_upper_another_user_owns() {
+        // Another user's directory, in a directory others can write, is that
+        // user's to change while the increment is staged into it and after,
+        // so it is refused as a launch refuses such a layer.
+        if !ferroday_cage_testkit::require::not_root("root owns the directory it is shown") {
+            return;
+        }
+        let err = Staging::begin(Path::new("/usr"), IdentityMap::Single, None)
+            .err()
+            .expect("another user's directory is refused");
+        assert!(
+            matches!(&err, ProvisionError::Io { source, .. }
+                if source.kind() == std::io::ErrorKind::PermissionDenied),
+            "{err:?}",
+        );
     }
 
     #[test]
