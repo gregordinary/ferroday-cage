@@ -141,11 +141,6 @@ jobs:
           FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
           FERRODAY_CAGE_REQUIRE_USERNS: '1'
           FERRODAY_CAGE_REQUIRE_CGROUP: '1'
-      - name: Skipped tests
-        # The REQUIRE variables leave the skips no variable governs, which
-        # CONTRIBUTING.md lists, and the network suites nothing opted into.
-        if: always()
-        uses: ./.github/actions/skipped-tests
       - name: Test (serde without hardening)
         # A profile format built without the hardening layer must refuse a
         # profile that configures hardening, and only this feature combination
@@ -156,6 +151,7 @@ jobs:
         # reduced-feature stubs nothing else compiles.
         run: cargo test --locked -p ferroday-cage --features serde
         env:
+          FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
           FERRODAY_CAGE_REQUIRE_USERNS: '1'
           FERRODAY_CAGE_REQUIRE_SECCOMP: '1'
       - name: Test (AppArmor's restriction of unprivileged user namespaces, and the profile template)
@@ -196,6 +192,7 @@ jobs:
           [ "$listed" -eq 5 ] || { echo "::error::$listed tests are named by ${tests[*]}, not 5"; exit 1; }
           cargo test --locked --workspace --all-features --test apparmor -- "${tests[@]}"
         env:
+          FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
           FERRODAY_CAGE_USERNS_PROFILE: ferroday-cage-grants-userns
           FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION: '1'
           FERRODAY_CAGE_APPARMOR_PROFILE: ferroday-cage-refuses-mounts
@@ -203,6 +200,12 @@ jobs:
           FERRODAY_CAGE_PROFILED_TEST_BINARY: /usr/local/libexec/ferroday-cage/apparmor
           FERRODAY_CAGE_REQUIRE_PROFILED_TEST_BINARY: '1'
           FERRODAY_CAGE_REQUIRE_SUBID: '1'
+      - name: Skipped tests
+        # Every test step above logs its skips. The REQUIRE variables leave the
+        # skips no variable governs, which CONTRIBUTING.md lists, and the
+        # network suites nothing opted into.
+        if: always()
+        uses: ./.github/actions/skipped-tests
       - name: Documentation (warning-clean)
         run: cargo doc --locked --workspace --all-features --no-deps
         env:
