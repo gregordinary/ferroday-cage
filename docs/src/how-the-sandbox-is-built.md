@@ -823,13 +823,15 @@ Nothing is created on the host. A mount target outside every filesystem the
 sandbox mounts must already exist, and `build` refuses one missing from the
 host with `ConfigError::MountTargetMissing`. Inside a hidden directory, the
 managed `/tmp`, or another tmpfs of the sandbox's own, a target is created as on
-any root. A symbolic link of the caller's is made only inside such a filesystem.
+any root, where its links lead: a target named through a link of the host's
+into the hidden `/run` is made there, though nothing stands at the link's end.
+A symbolic link of the caller's is made only inside such a filesystem.
 
 With `Network::Host`, the host's `/etc/resolv.conf` is the sandbox's own and no
 `resolv.conf` is bound. A `resolv.conf` that links into `/run` reads through the
 hidden `/run`, and binding the file it links to at its own path brings it back.
 `nameservers` places its file at that path, inside the hidden `/run`, so the
-sandbox reads it through the link.
+sandbox reads it through the link, whether or not the host's own file is there.
 
 The clone and its read-only marking need `mount_setattr`, which arrived in Linux
 5.12. An older kernel fails the launch at `SetupStep::MountHostRoot`, since a

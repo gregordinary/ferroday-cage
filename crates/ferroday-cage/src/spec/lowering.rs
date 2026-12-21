@@ -44,7 +44,7 @@ const DEV_DEVICES: [&str; 6] = ["null", "zero", "full", "random", "urandom", "tt
 /// the host — so the profile states the mode rather than leaving it to the
 /// process umask. This is the conventional directory mode, and what a
 /// distribution ships `/dev` and `/proc` as.
-const DIR_MODE: RawMode = 0o755;
+pub(super) const DIR_MODE: RawMode = 0o755;
 
 /// The sandbox path the host's resolver configuration is bound onto, and the
 /// one a caller's own mount there replaces.
@@ -530,8 +530,10 @@ impl Lowering {
         // The host's own root shows the host's `/etc`, so the sandbox reads its
         // `resolv.conf` through whatever link the host keeps there, commonly one
         // into the hidden `/run`. The file goes where the link leads, created in
-        // the hidden path's tmpfs. A host without the file leads nowhere, and
-        // settling the host root's targets refuses the one named here.
+        // the hidden path's tmpfs. Where nothing stands at the link's end, the
+        // file is named `/etc/resolv.conf` here, and settling the host root's
+        // targets follows the link to place it, or refuses one that leads into
+        // the host's own tree, a host without the file among them.
         let target = if host_rootfs {
             std::fs::canonicalize(RESOLV_CONF).unwrap_or_else(|_| PathBuf::from(RESOLV_CONF))
         } else {
@@ -799,7 +801,7 @@ fn brings_writable(op: &MountOp) -> bool {
 /// The mount point itself — the last component — is created at `leaf_mode`,
 /// the mode of the directory it stands for once the mount that covers it is
 /// gone. Every ancestor created on the way to it is an ordinary directory.
-fn dir_chain<S: AsRef<OsStr>>(
+pub(super) fn dir_chain<S: AsRef<OsStr>>(
     components: &[S],
     leaf_mode: RawMode,
 ) -> Result<Vec<MountDir>, Error> {

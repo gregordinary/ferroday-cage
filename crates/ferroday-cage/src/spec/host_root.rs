@@ -7,9 +7,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use super::landing::{Found, Landings};
-use super::target::{join_target, sandbox_path};
+use super::lowering::{DIR_MODE, dir_chain};
+use super::target::{join_target, rel_cstring, sandbox_path};
 use crate::error::{ConfigError, Error};
 use crate::mechanism::{Arrival, MountAction, MountOp, RootPlan};
+use crate::path;
 
 /// The paths the [host's own root](crate::spec::CageBuilder::host_rootfs) hides
 /// by default: where the host keeps its users' credentials and its live
@@ -37,7 +39,9 @@ pub(crate) const HOST_ROOT_REPLACED: [&str; 3] = ["/proc", "/dev", "/tmp"];
 /// own, a hidden directory or the managed `/tmp` for instance, or inside an
 /// overlay mounted at a path, whose upper is the caller's, the directories and
 /// the file the target needs below that mount are created as on any root, and
-/// those above it are already there. Anywhere else the target is in
+/// those above it are already there. The op is moved to where the target leads
+/// there, so a link of the host's tree into such a mount, which the launch would
+/// otherwise follow to nothing, places the target past its end. Anywhere else the target is in
 /// the host's tree, or in a tree a mount brought, which is the host's too, so
 /// nothing is created and the target must exist: it is looked up on the host,
 /// through a bind's source where a bind brought the tree, and refused with
@@ -78,6 +82,14 @@ pub(super) fn settle_host_root_targets(ops: &mut [MountOp]) -> Result<(), Error>
             )
         });
         if let Some(within) = within {
+            // The op lands where its target leads, which a link on its path
+            // makes another path than the one it names, and what it needs is
+            // created there: a host's `/etc/resolv.conf` linking into the
+            // hidden `/run` leads the nameservers' file there, whether the
+            // host holds that file or not.
+            if let Some(found) = &found {
+                lead_to(&mut ops[at], found.path())?;
+            }
             let inside = |path: &CStr| landings.is_inside(ops, at, path, within);
             let dirs: Vec<bool> = ops[at]
                 .dirs
@@ -125,6 +137,50 @@ pub(super) fn settle_host_root_targets(ops: &mut [MountOp]) -> Result<(), Error>
                 })?;
             }
         }
+    }
+    Ok(())
+}
+
+/// Moves `op` to `led`, the root-relative path with no link on it that its
+/// target, or for a link the directory it is made in, leads to, with the
+/// directories and the file it creates there.
+///
+/// The launch creates what a target needs beneath the mount the target lies in
+/// by its name, and a link that leads out of that mount would leave the target
+/// where nothing was created. Named where it leads, the op lands where the
+/// command finds it, as it would through the link, and its target is made in
+/// the mount it lands in. Where the target names `led` already, the op is the
+/// one it was lowered as. A `..` the build could not follow leaves the op as it
+/// was.
+fn lead_to(op: &mut MountOp, led: &CStr) -> Result<(), Error> {
+    let Ok(names) = path::tree_components(led.to_bytes(), path::LeadingSlash::Refused) else {
+        return Ok(());
+    };
+    let names: Vec<&OsStr> = names.into_iter().map(OsStr::from_bytes).collect();
+    let Some((leaf, parents)) = names.split_last() else {
+        return Ok(());
+    };
+    let mode = op.dirs.last().map_or(DIR_MODE, |dir| dir.mode);
+    match &mut op.action {
+        MountAction::Symlink { parent, .. } => {
+            op.dirs = dir_chain(parents, DIR_MODE)?;
+            *parent = rel_cstring(parents)?;
+            return Ok(());
+        }
+        MountAction::ReadOnly { .. } | MountAction::Hide { .. } => return Ok(()),
+        MountAction::Tmpfs { target, .. }
+        | MountAction::Procfs { target }
+        | MountAction::Devpts { target, .. }
+        | MountAction::Bind { target, .. }
+        | MountAction::Raw { target, .. }
+        | MountAction::Overlay { target, .. }
+        | MountAction::File { target, .. } => *target = led.to_owned(),
+    }
+    if op.create_file.is_some() {
+        op.dirs = dir_chain(parents, DIR_MODE)?;
+        op.create_file = Some(led.to_owned());
+    } else {
+        op.dirs = dir_chain(&[parents, &[*leaf]].concat(), mode)?;
     }
     Ok(())
 }

@@ -1131,9 +1131,10 @@ impl CageBuilder {
     /// in. A root that ships no `/etc/resolv.conf` gets an empty one created to
     /// mount onto, removed once the sandbox is gone. Under the [host's own
     /// root](Self::host_rootfs) the file is placed where the host's
-    /// `/etc/resolv.conf` leads, so a link into the hidden `/run` reads it, and
-    /// [`build`](Self::build) refuses a host without that file with
-    /// [`ConfigError::MountTargetMissing`].
+    /// `/etc/resolv.conf` leads, whether or not the host holds a file there, so
+    /// a link into the hidden `/run` reads it. [`build`](Self::build) refuses
+    /// one that leads to a missing file in the host's own tree, a host without
+    /// `/etc/resolv.conf` among them, with [`ConfigError::MountTargetMissing`].
     ///
     /// `build` refuses a list alongside [`resolv_conf(false)`](Self::resolv_conf)
     /// with [`ConfigError::ResolvConfContradiction`], and alongside

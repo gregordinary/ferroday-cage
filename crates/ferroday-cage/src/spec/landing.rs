@@ -52,6 +52,11 @@ impl Found {
         self.within
     }
 
+    /// The root-relative path it ends at, with no link on it.
+    pub(super) fn path(&self) -> &CStr {
+        &self.path
+    }
+
     /// The part of the path beneath where the mount it ends in rests, empty at
     /// the mount's own root, or the whole of it in the root's tree.
     pub(super) fn rest(&self) -> &CStr {

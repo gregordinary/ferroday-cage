@@ -2584,6 +2584,14 @@ consumer upgrading can skip it.
   `resolv.conf` comes after the caller's mounts, ahead only of a path made
   read-only at it or above it, which takes the file in. They said it was
   applied last of all.
+- A sandbox on the host's own root places a mount target that a link leads
+  into a filesystem of the sandbox's own, a hidden directory or the managed
+  `/tmp`, where the link leads, and creates what it needs there, whether or not
+  anything stands at the link's end. The launch followed the link to nothing
+  and failed with `ENOENT` at `SetupStep::OpenMountTarget`, which a host whose
+  `/etc/resolv.conf` links to a missing file in `/run` met under `nameservers`
+  or `fcage --host-rootfs --netstack`, rather than build or launch with the
+  file in place.
 
 ### Internal
 

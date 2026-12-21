@@ -525,6 +525,40 @@ fn a_mount_through_a_link_out_of_a_bind_lands_where_the_link_leads() {
     assert_eq!(printed, "boundbound");
 }
 
+/// Under the host's own root, what a mount target needs is created where its
+/// links lead, inside a filesystem of the sandbox's own, whether anything
+/// stands at the link's end or not: targets named through links in a bound
+/// tree into the managed `/tmp` land in the sandbox's `/tmp`.
+#[test]
+fn a_mount_through_a_link_into_a_filesystem_of_the_sandbox_s_own_lands_there() {
+    if !common::require::userns() {
+        return;
+    }
+    let scratch =
+        std::fs::canonicalize(common::scratch_dir("host-root-led")).expect("the scratch resolves");
+    let (project, kept, source) = (
+        scratch.join("project"),
+        scratch.join("kept"),
+        scratch.join("source"),
+    );
+    std::fs::create_dir(&project).unwrap();
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("note"), b"kept").unwrap();
+    std::fs::write(&source, b"bound").unwrap();
+    symlink("/tmp/led/file", project.join("file")).unwrap();
+    symlink("/tmp/led/dir", project.join("dir")).unwrap();
+    let (ok, printed) = run(
+        Cage::builder()
+            .host_rootfs()
+            .bind(&project, &project)
+            .bind_ro(&source, project.join("file"))
+            .bind(&kept, project.join("dir")),
+        "cat /tmp/led/file /tmp/led/dir/note",
+    );
+    assert!(ok, "{printed}");
+    assert_eq!(printed, "boundkept");
+}
+
 /// A link that leads to the sandbox's own root names nothing a mount can be
 /// made at, and the launch says which path it was.
 #[test]
