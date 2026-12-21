@@ -2679,6 +2679,12 @@ consumer upgrading can skip it.
   to the walk over the mirrors, which reports it as the body past its size it
   is. It was checked as a body that arrived, and reported as one whose digest
   did not match.
+- A `Pool` publish given two builds of one version, or two versions an epoch
+  apart, whose later one the pool already held at their one path, leaves the
+  index naming the file the path holds. The earlier build's staged copy was
+  still renamed over the path, under an index entry naming the later one's
+  digest, so every bootstrap that selected the package from the pool failed
+  its digest check.
 
 ### Internal
 

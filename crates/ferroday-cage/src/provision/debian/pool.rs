@@ -594,11 +594,22 @@ fn write_pool<P: AsRef<Path>>(
     // unless the index keeps a higher version of its name. Nothing staged is
     // published until every .deb has been placed, so a publish that refuses one
     // leaves every pool file as it was, its staged copies removed as they drop.
+    //
+    // The staged copies are keyed by the path they will take. Two .debs this
+    // call places at one path, two builds of one version or two versions an
+    // epoch apart, end with the later one's entry in the index, so the later
+    // one's bytes are the ones the path must hold: its staged copy replaces the
+    // earlier's, and one matching the pool's file already, which stages
+    // nothing, drops the earlier's.
     let mut others = OtherIndexes::beside(&binary_rel);
-    let mut staged = Vec::new();
+    let mut staged: BTreeMap<PathBuf, Staged> = BTreeMap::new();
     for deb_path in debs {
         let deb_path = deb_path.as_ref();
-        if let Some(Placed { entry, pending }) = index_deb(
+        if let Some(Placed {
+            entry,
+            dest,
+            pending,
+        }) = index_deb(
             &tree,
             pool_dir,
             component,
@@ -608,15 +619,16 @@ fn write_pool<P: AsRef<Path>>(
             &mut others,
         )? {
             insert_highest(&mut by_name, entry);
-            staged.extend(pending);
+            match pending {
+                Some(file) => staged.insert(dest, file),
+                None => staged.remove(&dest),
+            };
         }
     }
     // Nothing is refused from here on. Before anything this call writes can be
     // described by it, whatever signed the release this call replaces is gone.
     remove_signatures(&suite_dir)?;
-    // In the order the .debs were given, so where two share a path the later
-    // one's bytes are the ones the pool keeps, as the index's entry is.
-    for (file, dest) in staged {
+    for (dest, file) in staged {
         file.publish()
             .map_err(DebianError::at("publishing a .deb into the pool", &dest))?;
     }
@@ -1012,6 +1024,7 @@ fn index_deb(
                 version: offered.version,
                 text: stanza_text(&control, &rel, size, &digest),
             },
+            dest,
             pending: None,
         }));
     }
@@ -1034,16 +1047,18 @@ fn index_deb(
             version: offered.version,
             text: stanza_text(&control, &rel, size, &digest),
         },
-        pending: Some((staged, dest)),
+        dest,
+        pending: Some(staged),
     }))
 }
 
-/// A `.deb` a publish has placed: its index entry, and the staging file still
-/// to be renamed onto its pool path, with that path, where the pool did not
+/// A `.deb` a publish has placed: its index entry, its pool path, and the
+/// staging file still to be renamed onto that path, where the pool did not
 /// already hold its bytes.
 struct Placed {
     entry: Entry,
-    pending: Option<(Staged, PathBuf)>,
+    dest: PathBuf,
+    pending: Option<Staged>,
 }
 
 /// The `Packages` stanza for a pool file: its control stanza verbatim, with the

@@ -644,6 +644,49 @@ fn republishing_changed_bytes_replaces_the_file_and_its_digest() {
 }
 
 #[test]
+fn two_builds_of_one_version_in_one_publish_leave_the_index_naming_the_file() {
+    // Two components' outputs both built `tool 1.0`, and one of the two is the
+    // build the pool already holds. Whichever order they come in, the index
+    // and the file at the version's one path describe the later of them.
+    let dir = common::scratch_dir("debian-pool-two-builds");
+    let control = "Package: tool\nVersion: 1.0\nArchitecture: amd64\nDescription: a tool\n";
+    let build = |name: &str, contents: &[u8]| {
+        let bytes = deb_with_control(
+            control,
+            &Tar::new()
+                .dir("./usr", 0o755)
+                .file("./usr/bin/tool", 0o755, contents)
+                .finish(),
+        );
+        let path = dir.join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        (path, bytes)
+    };
+    let (held, held_bytes) = build("held.deb", b"the build the pool holds\n");
+    let (other, other_bytes) = build("other.deb", b"another build of it\n");
+    let described = |pool: &Path| {
+        let (filename, size, digest) = published_fields(pool, "tool");
+        let file = std::fs::read(pool.join(&filename)).unwrap();
+        assert_eq!(
+            (size, digest),
+            (file.len() as u64, common::deb_repo::sha256_hex(&file)),
+            "the index describes a file other than the one the pool holds",
+        );
+        file
+    };
+
+    for (order, last, name) in [
+        ([&other, &held], &held_bytes, "held-last"),
+        ([&held, &other], &other_bytes, "other-last"),
+    ] {
+        let pool = dir.join(name);
+        trixie_pool(&pool).publish([&held]).unwrap();
+        trixie_pool(&pool).publish(order).unwrap();
+        assert_eq!(&described(&pool), last, "published {name}");
+    }
+}
+
+#[test]
 fn a_version_sharing_a_pool_path_never_replaces_the_file_the_index_names() {
     // The archive layout drops the epoch, so `1:1.0-1` and `1.0-1` are stored
     // at one path. The index keeps the higher, and the file at that path must
