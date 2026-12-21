@@ -42,6 +42,8 @@ pub(super) struct DeferredDirs {
     lists: HashSet<Rc<ListRecords>>,
     /// What `lists` takes, in bytes, as [`ListRecords::held`] counts it.
     held: usize,
+    /// What the records in `dirs` take, in bytes, as [`charge`] counts each.
+    recorded: usize,
 }
 
 /// The most the lists recorded for an extraction's directories may take.
@@ -51,6 +53,23 @@ pub(super) struct DeferredDirs {
 /// archive naming a long list of its own for each directory: tens of kilobytes
 /// of memory to a directory, and a few dozen bytes of a compressed archive.
 const MAX_HELD_LISTS: usize = 32 * 1024 * 1024;
+
+/// The most the records of an extraction's directories may take beside their
+/// lists: each record's own path, and the record the map holds it by.
+///
+/// A record keeps its directory's path, which can be as long as a path can be,
+/// until every entry is written. A root of a hundred thousand directories at
+/// the paths a distribution's tree holds takes some megabytes. What this stops
+/// is an archive naming hundreds of thousands of directories at paths of
+/// kilobytes each, which a few hundred kilobytes of compressed archive can:
+/// memory about as large as the disk the directories themselves take.
+const MAX_HELD_RECORDS: usize = 64 * 1024 * 1024;
+
+/// What one record of the directory at `path` takes, in bytes: the path, and
+/// the record the map holds it in.
+fn charge(path: &[u8]) -> usize {
+    path.len() + std::mem::size_of::<((u64, u64), Deferred)>()
+}
 
 /// One directory's deferred metadata.
 struct Deferred {
@@ -69,13 +88,27 @@ impl DeferredDirs {
     /// # Errors
     ///
     /// [`ProvisionError::EntryRefused`] where the lists recorded would take more
-    /// than [`MAX_HELD_LISTS`].
+    /// than [`MAX_HELD_LISTS`], or the records more than [`MAX_HELD_RECORDS`].
     pub(super) fn record(
         &mut self,
         stat: &rustix::fs::Stat,
         path: Vec<u8>,
         mut meta: DirMeta,
     ) -> Result<(), ProvisionError> {
+        let replaced = self
+            .dirs
+            .get(&identity(stat))
+            .map_or(0, |deferred| charge(&deferred.path));
+        if (self.recorded - replaced).saturating_add(charge(&path)) > MAX_HELD_RECORDS {
+            return Err(entry_refused(
+                &path,
+                format!(
+                    "the directories the archive states take more than {} MiB to hold until \
+                     they are written",
+                    MAX_HELD_RECORDS >> 20,
+                ),
+            ));
+        }
         for list in [&mut meta.acl_access, &mut meta.acl_default] {
             *list = self.share(Rc::clone(list), &path)?;
         }
@@ -89,18 +122,30 @@ impl DeferredDirs {
     ///
     /// It was just made, so a record already there is of a directory since
     /// removed, whose inode this one was given, and this takes its place.
+    ///
+    /// Its record counts toward [`MAX_HELD_RECORDS`] and is never refused for
+    /// it: a directory is carried up only where the base holds it, so what
+    /// carried records take is bounded by the base, and the next directory an
+    /// entry states is refused where they leave it no room.
     pub(super) fn carry(&mut self, stat: &rustix::fs::Stat, path: Vec<u8>, meta: DirMeta) {
         let order = self.next;
         self.next += 1;
-        self.dirs
-            .insert(identity(stat), Deferred { path, meta, order });
+        self.recorded = self.recorded.saturating_add(charge(&path));
+        if let Some(replaced) = self
+            .dirs
+            .insert(identity(stat), Deferred { path, meta, order })
+        {
+            self.recorded -= charge(&replaced.path);
+        }
     }
 
     /// Drops what is recorded of the directory `stat` describes, one just made
     /// that nothing describes. Such a record is of a directory since removed, as
     /// [`carry`](Self::carry) finds one.
     pub(super) fn forget(&mut self, stat: &rustix::fs::Stat) {
-        self.dirs.remove(&identity(stat));
+        if let Some(forgotten) = self.dirs.remove(&identity(stat)) {
+            self.recorded -= charge(&forgotten.path);
+        }
     }
 
     /// `list` as this holds it, held from here on where it was not, for the
@@ -334,7 +379,10 @@ mod tests {
     use super::super::super::identity::Ownership;
     use super::super::lists::ListRecords;
     use super::super::lists::{Held, ListDisagreement, ListIds};
-    use super::{DeferredDirs, DirMeta, MAX_HELD_LISTS, Rc, apply_dir_meta, apply_meta_fd};
+    use super::{
+        DeferredDirs, DirMeta, MAX_HELD_LISTS, MAX_HELD_RECORDS, Rc, apply_dir_meta, apply_meta_fd,
+        charge,
+    };
 
     #[test]
     fn a_mode_the_deferred_pass_cannot_set_names_that_step() {
@@ -427,6 +475,56 @@ mod tests {
         assert!(
             matches!(&err, ProvisionError::EntryRefused { path, reason }
                 if path.as_os_str() == "own" && reason.contains("32 MiB")),
+            "{err:?}",
+        );
+    }
+
+    #[test]
+    fn the_records_held_for_an_archives_directories_are_bounded() {
+        // A record keeps its directory's path until every entry is written, and
+        // a compressed archive can name many directories at paths of kilobytes
+        // each for a few bytes apiece.
+        let root = Scratch::for_test("extract", "deferred-held-records");
+        let mut stat = rustix::fs::stat(&*root).expect("the root is there");
+        let first = stat;
+        let mut directory = || {
+            stat.st_ino += 1;
+            stat
+        };
+        let path = |n: usize| {
+            let mut path = b"p/".repeat(2_000);
+            path.extend(format!("{n}").bytes());
+            path
+        };
+        let mut dirs = DeferredDirs::default();
+
+        // A record stated again, and one carried and then forgotten, are
+        // counted once and then not at all.
+        dirs.record(&first, path(0), DirMeta::of(0o755, None))
+            .unwrap();
+        dirs.record(&first, path(0), DirMeta::of(0o700, None))
+            .unwrap();
+        assert_eq!(dirs.recorded, charge(&path(0)));
+        let carried = directory();
+        dirs.carry(&carried, path(1), DirMeta::of(0o755, None));
+        dirs.forget(&carried);
+        assert_eq!(dirs.recorded, charge(&path(0)));
+
+        let mut count = 0;
+        let err = loop {
+            match dirs.record(&directory(), path(count), DirMeta::of(0o755, None)) {
+                Ok(()) => count += 1,
+                Err(err) => break err,
+            }
+        };
+        assert!(dirs.recorded <= MAX_HELD_RECORDS, "{}", dirs.recorded);
+        assert!(
+            MAX_HELD_RECORDS - dirs.recorded < charge(&path(count)),
+            "{}",
+            dirs.recorded
+        );
+        assert!(
+            matches!(&err, ProvisionError::EntryRefused { reason, .. } if reason.contains("64 MiB")),
             "{err:?}",
         );
     }

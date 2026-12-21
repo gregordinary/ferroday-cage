@@ -2529,6 +2529,12 @@ consumer upgrading can skip it.
   could run the bootstrap. `debian::foreign_interpreter` answers `None` where
   several enabled handlers name another interpreter or other flags, where it
   reported the first by name as the one binaries run through.
+- An extraction holds what it records of the archive's directories until
+  every entry is written to at most 64 MiB beside their lists, and refuses
+  the entry past it with `ProvisionError::EntryRefused`. Each record keeps its
+  directory's path, so a few hundred kilobytes of compressed archive naming
+  hundreds of thousands of directories at paths of kilobytes each held
+  hundreds of megabytes.
 
 ### Internal
 
