@@ -1622,6 +1622,23 @@ consumer upgrading can skip it.
   `Z:` line, so a root held a file that apk would not have installed and that
   an audit had nothing to check against. A symbolic link stating no checksum is
   laid down without one, as apk lays it down.
+- An Alpine resolution follows apk-tools 3.0.13, which Alpine v3.23, v3.24,
+  v3.25 and edge ship, in place of 3.0.9, through ferrata 0.2.0, which the
+  `alpine` feature now requires. `AlpineEvent::Rules` names 3.0.13 as the
+  release the rules were measured against, and reports repositories offering
+  it as offering that release, so `fcage` prints no line for any of those
+  releases. As ferrata measures it, each of the 28,639 packages of Alpine
+  v3.25's `main` and `community`, resolved alone, resolves to apk.static
+  3.0.13's packages in apk's order.
+- The Alpine layer refuses an index that apk reads by passing a record over:
+  one holding a record whose name apk does not load, which apk passes over
+  with a warning, and one whose text ends without a line feed, whose last
+  record apk drops. An index holding a record named with a leading `_` or `+`
+  was read, and is refused. An installed database ending without a line feed
+  is refused too, since an increment would leave its last package out of the
+  database it writes. A line of 131,072 bytes or more refuses an index or a
+  database, as apk refuses it, and a line of one byte separates records, as
+  apk reads it, where it refused the index or database.
 
 ### Fixed
 

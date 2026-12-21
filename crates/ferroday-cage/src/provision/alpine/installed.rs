@@ -687,14 +687,21 @@ struct Standing<'a> {
 /// was read from, split where ferrata's reader
 /// ([`ferrata::index::read_installed`]) ends one. What this layer names of a
 /// record is held to what this layer carries afterwards, by
-/// [`index::unrecordable`].
+/// [`index::unrecordable`]. A database ending without a line feed is refused
+/// ([`index::unterminated`]): apk drops the record its last line ends, and an
+/// increment carrying the database without it would write a root's database
+/// missing a package the root holds.
 ///
 /// Reports the reason a database cannot be read rather than an error, so the
 /// caller names what it was reading; a database is not an index, and a refusal
 /// that called it one would name the wrong thing.
 ///
 /// [`index::unrecordable`]: super::index::unrecordable
+/// [`index::unterminated`]: super::index::unterminated
 pub(super) fn parse(database: &[u8]) -> Result<Vec<Existing>, String> {
+    if let Some(reason) = super::index::unterminated(database) {
+        return Err(reason.to_string());
+    }
     ferrata::index::read_installed(DIALECT, database)
         .map(|located| {
             let located = located.map_err(|err| err.to_string())?;
@@ -1785,6 +1792,18 @@ mod tests {
             assert!(reason.contains(why), "{reason}");
             assert!(reason.contains("\"aa\""), "it names the record: {reason}");
         }
+    }
+
+    #[test]
+    fn a_database_whose_last_record_apk_would_drop_is_refused() {
+        // apk drops the record whose last line ends the text without a line
+        // feed, so an increment carrying the rest would lose its package.
+        let whole = recorded("", LINES);
+        assert_eq!(parse(whole.as_bytes()).map(|read| read.len()), Ok(1));
+        let reason = parse(whole.trim_end().as_bytes())
+            .err()
+            .expect("the cut database is refused");
+        assert!(reason.contains("without a line feed"), "{reason}");
     }
 
     #[test]

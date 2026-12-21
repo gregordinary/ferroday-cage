@@ -17,9 +17,12 @@
 //! does not know is a flaw of the record rather than of the index, and an entry
 //! apk cannot read leaves the record one it cannot install rather than
 //! unreadable. What apk cannot read at all, a line that is not a field or a
-//! record without a version or an identity it can decode, refuses the index
-//! here, where apk would keep the records before it: a root assembled from part
-//! of an index would be missing whatever the rest named, without saying so.
+//! record without a version or an identity it can decode, refuses the index, as
+//! apk refuses it since 3.0.13. Two shapes apk reads by passing a record over
+//! refuse the index here: a record whose name apk does not load, which apk
+//! passes over with a warning, and a last record whose line ends the text
+//! without a line feed, which apk drops. A root assembled from part of an index
+//! would be missing whatever those records offered.
 //!
 //! An index is bytes to apk, and to ferrata: no field is held to UTF-8, and a
 //! description or a name a dependency states may hold bytes that are not. On
@@ -108,13 +111,19 @@ pub(super) fn control_identity(record: &Record) -> String {
 /// # Errors
 ///
 /// Returns [`AlpineError::Index`] for text apk cannot read on from, naming the
-/// line, and for a record this layer cannot fetch or record: a name a package
+/// line; for a record this layer cannot fetch or record: a name a package
 /// cannot be addressed by, a version outside the grammar, an identity that is
 /// not a SHA-1 spelled as apk writes one, no architecture, or an origin that is
-/// not text.
+/// not text; and for text apk reads by passing a record over: one ending
+/// without a line feed, or holding records whose names apk does not load,
+/// which ferrata counts without saying which.
 pub(super) fn parse(subject: &str, index: &[u8]) -> Result<Vec<Record>, AlpineError> {
+    if let Some(reason) = unterminated(index) {
+        return Err(AlpineError::index(subject, reason));
+    }
     let mut records = Vec::new();
-    for located in ferrata::index::read(DIALECT, index) {
+    let mut read = ferrata::index::read(DIALECT, index);
+    for located in read.by_ref() {
         let located = located.map_err(|err| AlpineError::index(subject, err.to_string()))?;
         let line = located.line();
         let record = located.into_record();
@@ -126,7 +135,30 @@ pub(super) fn parse(subject: &str, index: &[u8]) -> Result<Vec<Record>, AlpineEr
         }
         records.push(record);
     }
-    Ok(records)
+    match read.malformed() {
+        0 => Ok(records),
+        1 => Err(AlpineError::index(
+            subject,
+            "a record names a package apk does not load, which apk passes over",
+        )),
+        malformed => Err(AlpineError::index(
+            subject,
+            format!("{malformed} records name packages apk does not load, which apk passes over"),
+        )),
+    }
+}
+
+/// Why `text`, an index or an installed database, would lose a record to how
+/// apk reads its end, or `None` where it would not.
+///
+/// apk drops a record whose last line ends the text without a line feed, and
+/// judges nothing about it. This is asked of the text's last byte rather than
+/// its last line, so a last line apk reads as a blank one is refused too: no
+/// index or database apk writes ends without a line feed.
+pub(super) fn unterminated(text: &[u8]) -> Option<&'static str> {
+    text.last().is_some_and(|&last| last != b'\n').then_some(
+        "the text ends without a line feed, and apk reads no record whose last line ends there",
+    )
 }
 
 /// Why this layer cannot fetch or record the package `record`, an index's,
@@ -402,10 +434,12 @@ mod tests {
 
     #[test]
     fn a_record_an_index_malforms_is_refused_with_its_control_characters_escaped() {
-        // The name is refused before anything has admitted it. A line that is
-        // not a field is refused by its number, and its text is not repeated.
-        let hostile = ferroday_cage_testkit::hostile::TEXT;
-        let refused = refused(record(hostile, "1.0-r0", "x86_64", "").as_bytes());
+        // apk judges a name by its bytes before the first NUL, so it loads
+        // this one, and the name is refused before anything has admitted it. A
+        // name apk does not load is refused by count, and a line that is not a
+        // field by its number, so neither repeats its text.
+        let hostile = format!("a\0{}", ferroday_cage_testkit::hostile::TEXT);
+        let refused = refused(record(&hostile, "1.0-r0", "x86_64", "").as_bytes());
         ferroday_cage_testkit::hostile::assert_escaped(&refused.to_string());
     }
 
@@ -424,10 +458,11 @@ mod tests {
     fn a_name_or_an_origin_that_is_not_utf8_is_refused() {
         // A name becomes a URL's path segment and an origin is recorded in a
         // plan, and both are text there. The refusal writes the bytes escaped.
+        // The name is one apk loads, which it judges up to its first NUL.
         let name = format!("C:{}\nP:a", identity("a")).into_bytes();
-        let unnamed = [&name[..], b"\xff\nV:1.0-r0\nA:x86_64\n"].concat();
+        let unnamed = [&name[..], b"\0\xff\nV:1.0-r0\nA:x86_64\n"].concat();
         let reason = refused(&unnamed).to_string();
-        assert!(reason.contains(r#""a\xff""#), "{reason}");
+        assert!(reason.contains(r"\xff"), "{reason}");
 
         let mut unrecorded = record("a", "1.0-r0", "x86_64", "").into_bytes();
         unrecorded.extend_from_slice(b"o:caf\xe9\n");
@@ -477,10 +512,21 @@ mod tests {
             "per%cent",
             "new\tline",
         ] {
+            // apk does not load a record of any of these, and passes it over.
             let text = format!("C:{}\nP:{name}\nV:1.0-r0\nA:x86_64\n", identity("x"));
             let err = refused(text.as_bytes());
-            assert!(matches!(err, AlpineError::Index { .. }), "{name:?}: {err}");
+            assert!(
+                matches!(&err, AlpineError::Index { reason, .. } if reason.contains("does not load")),
+                "{name:?}: {err}",
+            );
         }
+        // apk loads this one, judging the name by its bytes before the NUL.
+        let text = format!("C:{}\nP:nul\0byte\nV:1.0-r0\nA:x86_64\n", identity("x"));
+        let err = refused(text.as_bytes());
+        assert!(
+            matches!(&err, AlpineError::Index { reason, .. } if reason.contains("addressed by")),
+            "{err}",
+        );
         // And the shapes real names take are accepted.
         for name in [
             "7zip",
@@ -578,6 +624,36 @@ mod tests {
             2,
             "runs of blank lines carry no record",
         );
+    }
+
+    #[test]
+    fn an_index_apk_reads_by_passing_a_record_over_is_refused() {
+        // apk would resolve from the index without the record, so a root
+        // assembled from it would lack whatever the record offered.
+        let unloaded = |name: &str| format!("C:{}\nP:{name}\nV:1.0-r0\nA:x86_64\n", identity(name));
+        let kept = record("a", "1.0-r0", "x86_64", "");
+        for (text, says) in [
+            (
+                format!("{kept}\n{}", unloaded("-one")),
+                "a record names a package apk does not load",
+            ),
+            (
+                format!("{}\n{kept}\n{}", unloaded("-one"), unloaded(".two")),
+                "2 records name packages apk does not load",
+            ),
+            // apk drops a record whose last line ends the text without a line
+            // feed, judging nothing about it.
+            (kept.trim_end().to_string(), "without a line feed"),
+        ] {
+            let err = refused(text.as_bytes());
+            assert!(
+                matches!(&err, AlpineError::Index { reason, .. } if reason.contains(says)),
+                "{text:?}: {err}",
+            );
+        }
+        // An index with nothing in it is what a repository offering nothing
+        // publishes, and it ends with no line at all.
+        assert!(parsed("").is_empty());
     }
 
     #[test]

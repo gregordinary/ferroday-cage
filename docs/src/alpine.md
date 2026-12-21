@@ -144,7 +144,7 @@ release the rules were measured against, as `AlpineEvent::Rules`, once the
 indexes are verified. `fcage` prints it where the two differ:
 
 ```text
-fcage: the repositories offer apk-tools 2.14.13-r0, and the package set follows apk-tools 3.0.9's rules
+fcage: the repositories offer apk-tools 2.14.13-r0, and the package set follows apk-tools 3.0.13's rules
 ```
 
 ## Repositories

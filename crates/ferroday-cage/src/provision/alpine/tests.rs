@@ -1459,13 +1459,13 @@ fn the_rules_a_resolution_follows_are_reported_beside_the_apk_tools_offered() {
         apk_tools_of(&index::fixture::merged(&records))
     };
     let reported = |version: &str, measured: bool| (Some(version.to_string()), measured);
-    assert_eq!(offering(&["3.0.9-r0"]), reported("3.0.9-r0", true));
+    assert_eq!(offering(&["3.0.13-r0"]), reported("3.0.13-r0", true));
     // An Alpine rebuild of the release is that release.
-    assert_eq!(offering(&["3.0.9-r4"]), reported("3.0.9-r4", true));
+    assert_eq!(offering(&["3.0.13-r4"]), reported("3.0.13-r4", true));
     // The highest of several.
     assert_eq!(
-        offering(&["3.0.9-r1", "3.0.8-r0"]),
-        reported("3.0.9-r1", true)
+        offering(&["3.0.13-r1", "3.0.11-r0"]),
+        reported("3.0.13-r1", true)
     );
     // Another release of the series, and a series no dialect follows,
     // are resolved by the same rules and reported.
@@ -1540,7 +1540,7 @@ fn a_bootstrap_reports_what_it_is_doing_and_can_be_stopped() {
         [
             // The fixture index is v3.23's `main` as it stood before
             // apk-tools 3.0.9.
-            "rules Some(\"3.0.7-r0\") 3.0.9 false",
+            "rules Some(\"3.0.7-r0\") 3.0.13 false",
             "resolving",
             "resolved 1",
             "downloading musl",
@@ -1572,7 +1572,7 @@ fn a_bootstrap_reports_what_it_is_doing_and_can_be_stopped() {
     assert_eq!(
         watch.seen,
         [
-            "rules Some(\"3.0.7-r0\") 3.0.9 false",
+            "rules Some(\"3.0.7-r0\") 3.0.13 false",
             "resolving",
             "resolved 1"
         ]
