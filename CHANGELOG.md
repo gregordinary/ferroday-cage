@@ -2491,11 +2491,10 @@ consumer upgrading can skip it.
   workspace `cargo check`, which built what its clippy step builds. Its test
   of the serde-without-hardening build holds the suites that launch to the
   host's user namespaces and seccomp, so none of them passes there by skipping.
-- The advisory policy records RUSTSEC-2026-0620, a wrong result in
-  `curve25519-dalek`'s AVX-512 backend, as one that does not reach this
-  workspace: the crate enters the graph only through `pgp`, which the tests
-  sign with, and its 4.1 line takes that backend only under a nightly
-  compiler.
+- The advisory policy ignores no advisory. The tests sign with rPGP 0.23,
+  whose `rsa` and `crypto-bigint` lines carry the fixes for the two it
+  ignored, RUSTSEC-2023-0071 and RUSTSEC-2026-0387, which reached only the
+  tests.
 - `fcage` requires `serde_json` 1.0.157, the first release past
   RUSTSEC-2026-0649 and RUSTSEC-2026-0650: a crafted input could take the
   parser of a `Value` past its depth limit and overflow the stack, and a
