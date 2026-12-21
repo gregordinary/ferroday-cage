@@ -1219,7 +1219,10 @@ A file keeps its holes, and names that share an inode stay one file. The
 permission bits are carried without the set-id bits. What the caller's umask
 withholds from the group and from others is withheld here too, unless the
 target's entry gives it already. `user.` attributes and access control lists are
-carried whole. Owners, times and file capabilities are not. A new entry takes
+carried whole, but for a directory's default list. That list gives what is made
+in the directory its permissions in place of the umask, so it is held to the
+umask as a mode is: its entry for others, and its owning group's where it names
+no one. Owners, times and file capabilities are not carried. A new entry takes
 no list that a default list in the target would give it. A named pipe, a socket
 or a device is not written. The report lists it as skipped, and what the target
 holds there stays.

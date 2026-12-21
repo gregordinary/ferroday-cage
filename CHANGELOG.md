@@ -974,7 +974,8 @@ consumer upgrading can skip it.
   could remove only in part (`ApplyRefusalReason::Denied`). It stages every file
   and link before giving any its name, carries content with its holes, links,
   permission bits without the set-id bits and what the caller's umask withholds,
-  and `user.` attributes and access control lists, and reports what it wrote and
+  and `user.` attributes and access control lists, a directory's default list
+  held to the umask as a mode is, and reports what it wrote and
   the named pipes, sockets and devices it skipped in an `ApplyReport`. An upper
   changed since it was read is refused with `ProvisionError::SourceChanged`, and
   a failure while naming is `ProvisionError::ApplyIncomplete`, which says what

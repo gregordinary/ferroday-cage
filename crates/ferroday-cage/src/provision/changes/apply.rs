@@ -166,7 +166,10 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// set-group-ID bits, and without what the caller's umask withholds from the
 /// group and from others, except what the target's entry gives them already: a
 /// file the run made writable by anyone is not made so in the tree. An entry's
-/// access control list says what its group is given, and is carried as it is.
+/// access control list says what its group is given, and is carried as it is. A
+/// directory's default list is held to the umask the same way, since the kernel
+/// gives what is made in the directory that list's permissions in place of the
+/// umask's: its entry for others, and its owning group's where it names no one.
 /// The extended attributes in the `user.` namespace and the
 /// access control lists, without those the host assigns, and no list that a
 /// default list in the target would give a new entry. Owners, times and file
@@ -1441,11 +1444,12 @@ impl Plan<'_> {
             // Cut to what both modes let others do before the lists change: a
             // list taken off leaves its mask behind as the owning group's own
             // permissions, whatever the list gave the group.
-            let carried = carried_attributes(source.as_fd())?;
-            let gives = match change.kind() {
-                ChangeKind::Modified => had,
-                _ => 0,
+            let mut carried = carried_attributes(source.as_fd())?;
+            let (gives, gives_new) = match change.kind() {
+                ChangeKind::Modified => (had, default_gives(dir.as_fd())?),
+                _ => (0, 0),
             };
+            held_default_list(&mut carried, staged.withheld & !gives_new);
             let mode = carried_mode(entry.mode, staged.withheld & !gives, &carried);
             fs::fchmod(&dir, Mode::from_raw_mode((had & mode) | OWNER))?;
             align_attributes(&carried, dir.as_fd())?;
@@ -1601,6 +1605,47 @@ fn carried_mode(mode: u32, withheld: u32, carried: &xattr::Named) -> u32 {
         false => withheld,
     };
     mode & 0o1777 & !withheld
+}
+
+/// `carried`, a directory's attributes, with its default access control list
+/// held to `withheld`, what the caller's umask keeps from the group and from
+/// others and the target's own default list does not give them.
+///
+/// Where a directory has a default list, the kernel gives what is made in it
+/// that list's permissions and not the umask's, so a list a run carried in
+/// with `other::rwx` would make each file made there later writable by anyone,
+/// whatever the umask. So the list's entry for others is held to what the umask
+/// leaves them. Where the list names no one, its owning group's entry is held
+/// to what the umask leaves the group; where it names someone, its mask says
+/// what each is given, and the list's entries for the group are its own to
+/// state, as an entry's own list's are ([`carried_mode`]). A list that cannot
+/// be read is not carried.
+fn held_default_list(carried: &mut xattr::Named, withheld: u32) {
+    carried.retain_mut(|(name, value)| {
+        if name.as_slice() != xattr::DEFAULT_ACL.to_bytes() {
+            return true;
+        }
+        let Ok(Some(list)) = file_acl::xattr::decode(value) else {
+            return false;
+        };
+        let withheld = match list.mask() {
+            Some(_) => withheld & 0o007,
+            None => withheld,
+        };
+        *value = file_acl::xattr::encode(&list.with_mode(list.mode_bits() & !withheld));
+        true
+    });
+}
+
+/// The permissions the default access control list of the directory `dir`
+/// gives the group and others, or none where it holds no list.
+fn default_gives(dir: BorrowedFd<'_>) -> Result<u32, Errno> {
+    let held = xattr::read_all(Holder::Fd(dir))?;
+    Ok(held
+        .iter()
+        .find(|(name, _)| name.as_slice() == xattr::DEFAULT_ACL.to_bytes())
+        .and_then(|(_, value)| file_acl::xattr::decode(value).ok().flatten())
+        .map_or(0, |list| list.mode_bits() & 0o077))
 }
 
 /// What the caller's umask withholds from the group and from others, as a file

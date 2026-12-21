@@ -1006,10 +1006,14 @@ fn an_attribute_the_target_cannot_hold_is_the_target_s_failure() {
 
 /// What the caller's umask withholds from the group and from others is given
 /// to no entry an apply writes, but where the target's entry gives it already,
-/// or an access control list the run set says it for the group.
+/// or an access control list the run set says it for the group; nor does a
+/// directory's default list give it to what is made there later, but where
+/// the target's directory holds such a list already.
 #[test]
 fn a_mode_is_held_to_the_caller_s_umask() {
-    use ferroday_cage_testkit::xattr::{ACCESS_ACL, NO_ID, acl};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    use ferroday_cage_testkit::xattr::{ACCESS_ACL, DEFAULT_ACL, NO_ID, acl};
 
     with_mounts(&test_name!(a_mode_is_held_to_the_caller_s_umask), |dir| {
         let (overlay, lower, upper) = layers_in(dir);
@@ -1044,6 +1048,30 @@ fn a_mode_is_held_to_the_caller_s_umask() {
                 (0x20, 6, NO_ID),
             ]),
         );
+        // Default lists that would give what is made in the directory more
+        // than the umask does: one naming no one, one with a mask, and one the
+        // target's directory already holds.
+        let default = |entries: &[(u16, u16)]| {
+            acl(&entries
+                .iter()
+                .map(|&(tag, perm)| (tag, perm, NO_ID))
+                .collect::<Vec<_>>())
+        };
+        let wide = default(&[(0x01, 7), (0x04, 7), (0x20, 7)]);
+        let masked = default(&[(0x01, 7), (0x04, 5), (0x10, 7), (0x20, 7)]);
+        std::fs::create_dir(lower.join("held-default")).unwrap();
+        let mut defaults = lists;
+        for (dir, list) in [
+            ("wide-default", &wide),
+            ("masked-default", &masked),
+            ("held-default", &wide),
+        ] {
+            std::fs::create_dir_all(upper.join(dir)).unwrap();
+            write(upper.join(dir).join("in"), "run\n");
+            defaults &= ferroday_cage_testkit::xattr::set(&upper.join(dir), DEFAULT_ACL, list);
+        }
+        defaults &=
+            ferroday_cage_testkit::xattr::set(&lower.join("held-default"), DEFAULT_ACL, &wide);
         let changes = ChangeSet::read(&overlay).unwrap();
         rustix::process::umask(Mode::from_raw_mode(0o027));
         changes.apply(&lower).since(later()).run().unwrap();
@@ -1062,6 +1090,27 @@ fn a_mode_is_held_to_the_caller_s_umask() {
                 "{path} at {:o}",
                 mode_of(lower.join(path))
             );
+        }
+        if defaults {
+            let get = |dir: &str| ferroday_cage_testkit::xattr::get(&lower.join(dir), DEFAULT_ACL);
+            assert_eq!(
+                get("wide-default"),
+                Some(default(&[(0x01, 7), (0x04, 5), (0x20, 0)]))
+            );
+            assert_eq!(
+                get("masked-default"),
+                Some(default(&[(0x01, 7), (0x04, 5), (0x10, 7), (0x20, 0)]))
+            );
+            assert_eq!(get("held-default"), Some(wide.clone()));
+            // A file made there with a mode anyone may write is not.
+            let made = lower.join("wide-default/made");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o666)
+                .open(&made)
+                .unwrap();
+            assert_eq!(mode_of(&made) & 0o777, 0o640);
         }
     });
 }
