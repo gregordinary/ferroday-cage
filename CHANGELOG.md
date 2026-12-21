@@ -2710,6 +2710,9 @@ consumer upgrading can skip it.
   published since the pin was taken, providing the pinned name at a later
   version, answered a dependency on it in place of the pinned package, and the
   pinned build no longer matched its plan.
+- An Alpine root's installed database writes `T:`, `U:` and `L:` for a
+  package that states no description, URL or license, each empty, as apk
+  writes them. It left the three lines out.
 
 ### Internal
 

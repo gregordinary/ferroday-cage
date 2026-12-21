@@ -172,7 +172,9 @@ impl Record {
     ///
     /// The order is `apk`'s own writer's and is not alphabetical, so it is
     /// spelled out rather than derived. A field the package does not state is
-    /// omitted, except `S:` and `I:` which `apk` always writes.
+    /// omitted, except `S:` and `I:`, and `T:`, `U:` and `L:`, which `apk`
+    /// always writes, the last three empty where the package states none, as
+    /// 3.0.6 and 3.0.11 were measured.
     ///
     /// The one place this diverges from what `apk` produces: `apk` records no
     /// `r:` for a package that ships nothing, as 3.0.11 was measured. A meta
@@ -397,13 +399,16 @@ pub(super) fn fields(
             info.installed_size.unwrap_or(0).to_string().into_bytes(),
         ),
     ];
+    // Written whether or not the package states them, empty where it does
+    // not, as apk writes them.
     for (field, value) in [
         (b'T', &info.description),
         (b'U', &info.url),
         (b'L', &info.license),
-        (b'o', &info.origin),
-        (b'm', &info.maintainer),
     ] {
+        fields.push((field, value.clone().unwrap_or_default().into_bytes()));
+    }
+    for (field, value) in [(b'o', &info.origin), (b'm', &info.maintainer)] {
         if let Some(value) = value {
             fields.push((field, value.clone().into_bytes()));
         }
@@ -1323,6 +1328,23 @@ mod tests {
              p:cmd:busybox=1.37.0-r30\n\
              r:busybox-initscripts\n\
              q:1000\n",
+        );
+    }
+
+    #[test]
+    fn a_description_url_and_license_are_written_empty_where_none_is_stated() {
+        // apk 3.0.6 and 3.0.11 write all three for a package stating none of
+        // them, each empty, and nothing for an origin or a maintainer.
+        let info = PkgInfo::parse(
+            "the package",
+            b"pkgname = bare\npkgver = 1.0-r0\narch = x86_64\nsize = 10\n",
+        )
+        .expect("the member parses");
+        let rendered = String::from_utf8(record(&info).render()).expect("the record is text");
+        assert_eq!(
+            rendered,
+            "C:Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=\nP:bare\nV:1.0-r0\nA:x86_64\nS:1024\nI:10\n\
+             T:\nU:\nL:\n",
         );
     }
 
