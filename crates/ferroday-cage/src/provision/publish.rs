@@ -179,9 +179,13 @@ impl<'obs> Provision<'obs> {
 /// bundled delegate chain, and as the calling user alone where that chain
 /// cannot establish the map. A tree provisioned under a caller-supplied mapper,
 /// or under an explicit [`IdentityMap::Ranges`](crate::IdentityMap::Ranges) the
-/// bundled chain cannot reproduce, therefore surfaces as
-/// [`ProvisionError::RemoveUnprivileged`] rather than being cleaned; remove it
-/// with [`Remove`] and the same map and delegate that wrote it.
+/// bundled chain cannot reproduce, may therefore not be cleaned; remove it with
+/// [`Remove`] and the same map and delegate that wrote it. Where the failed
+/// run's own tree cannot be removed, the run's error is the one returned, and
+/// the tree stays beside `dest`. The next publication of `dest` removes it
+/// under the lock before it provisions, and a removal it cannot complete is
+/// that publication's error, such as
+/// [`ProvisionError::RemoveUnprivileged`].
 ///
 /// [`Remove`]: crate::provision::Remove
 /// [`remove`]: crate::provision::remove
@@ -282,6 +286,9 @@ fn ensure_inner(
     // A tree that failed to provision, or that could not be published, is
     // removed rather than left beside the destination. It may be a whole root
     // owned by subordinate ids, which the caller could not remove by hand.
+    // The run's own failure is the one returned: where the removal fails too,
+    // the tree stays, and the next publication, which clears it under the
+    // lock before anything else, reports that.
     if let Err(err) = outcome.and_then(|()| publish(&staging, dest, &lock)) {
         let _ = remove_tree(&staging, &crate::IdentityMap::Subordinate, None);
         return Err(err);
