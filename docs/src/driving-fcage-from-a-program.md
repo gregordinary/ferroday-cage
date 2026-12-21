@@ -619,6 +619,17 @@ A client is bounded in what it makes a session hold:
 
 - A session serves at most 69 connections at once, and so runs at most 69
   commands at once.
+- Each connection holds up to eleven of `fcage`'s descriptors while its
+  command runs. Every descriptor `fcage` holds counts against the soft
+  `RLIMIT_NOFILE` it was started with, usually 1024. A forward holds up to 257
+  at its bound, and the network stack one for each flow it carries. A session
+  that also forwards or carries flows can therefore meet the limit before it
+  serves 69 connections.
+- At the limit, a connection the session cannot take waits in the socket's
+  queue, and the first such failure is reported on standard error. An exec it
+  cannot start fails. `fcage` leaves the limit as it found it, since every
+  command in the sandbox inherits it. For a busy session, raise the soft limit
+  in the shell that starts it, as `ulimit -Sn "$(ulimit -Hn)"` does.
 - A message is at most 8 MiB long, and carries at most three descriptors.
 - The server never waits on a client that does not read. Past what the
   connection's socket takes, it holds 256 messages or 1 MiB for the client. A

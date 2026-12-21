@@ -151,13 +151,24 @@ const LAST_WORDS: Duration = Duration::from_secs(2);
 /// it runs at once, counting a connection whose client has gone until the exec
 /// it was running has ended.
 ///
-/// What bounds it is descriptors. A connection holds its socket, the exec it
-/// runs holds seven more, its seccomp reports' included, and a message whose
-/// first byte has arrived holds the three descriptors that byte carried until
-/// the rest of it does. Eleven for each of these stays within three quarters of
-/// the 1024 a process may usually open, which leaves a quarter for the rest of
-/// what `fcage` holds: the sandbox's own, the forwards' connections, and the
-/// network stack's flows.
+/// It bounds the threads and the memory a session's clients make it hold, and
+/// the descriptors: a connection holds its socket, the exec it runs holds seven
+/// more, its seccomp reports' included, and a message whose first byte has
+/// arrived holds the three descriptors that byte carried until the rest of it
+/// does, eleven each and 759 at the bound.
+///
+/// It does not keep the session within `fcage`'s limit on descriptors, the soft
+/// `RLIMIT_NOFILE` it was started with, usually 1024. Everything else `fcage`
+/// holds counts against the same limit and is bounded apart: a forward holds up
+/// to 257 at its own bound, and the network stack one for each flow it
+/// carries. A session that also forwards or carries flows can meet the limit
+/// before it serves this many. A connection it cannot then take stays queued
+/// and is asked for again after [`ACCEPT_BACKOFF`], the first such failure
+/// reported, and an exec it cannot start fails. `fcage` leaves the limit as it
+/// found it, since every process of the sandbox inherits it, and a command that
+/// sweeps or sizes its descriptors by the limit would pay for a raise it never
+/// asked for; the guide's chapter on driving `fcage` from a program says to
+/// raise it for a busy session.
 const MAX_CONNECTIONS: usize = 69;
 
 /// Written out as 69 in `--serve`'s help, in the crate's README and in the
