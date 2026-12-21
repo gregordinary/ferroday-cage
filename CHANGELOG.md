@@ -2673,6 +2673,8 @@ consumer upgrading can skip it.
 - `lzma-rust2` moves to 0.26, which refuses an LZMA2 chunk that may not follow
   the one before it as soon as its control byte arrives. A stream cut short
   inside such a chunk's header was reported truncated rather than corrupt.
+- Dependencies refreshed within their ranges, in the workspace's lockfile and
+  the fuzzing harness's alike.
 
 ## [0.6.0] - 2026-11-13
 
