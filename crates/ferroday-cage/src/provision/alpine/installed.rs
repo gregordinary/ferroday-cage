@@ -255,9 +255,11 @@ impl Record {
     /// root-relative `path`.
     ///
     /// `digest` is the SHA-1 the package's own archive states for it — over the
-    /// contents of a file, over the target of a link. A package that states
-    /// none leaves the file with no `Z:` line, exactly as `apk` does, and an
-    /// audit of the finished root then has nothing to check it against.
+    /// contents of a file, over the target of a link. A symbolic link whose
+    /// package states none is recorded with no `Z:` line, exactly as `apk` does,
+    /// and an audit of the finished root then has nothing to check it against.
+    /// A regular file stating none is refused before it gets here, as `apk`
+    /// refuses one.
     ///
     /// A path this record already holds is described again rather than twice:
     /// tar permits one archive to carry a path more than once, and the entry

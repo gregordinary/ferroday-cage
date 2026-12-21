@@ -4,7 +4,7 @@ use ferroday_cage_testkit::scratch::Scratch;
 
 use super::*;
 use crate::provision::alpine::archive::fixture::{
-    acquired_at, acquired_from, container_of, planned_from,
+    acquired_at, acquired_from, checked_file, container_of, planned_from,
 };
 use crate::provision::alpine::base::Base;
 use crate::provision::alpine::fixtures::{provisioned_base, published};
@@ -88,9 +88,9 @@ fn an_entry_stating_another_owner_is_laid_down_as_root_and_declared() {
 
     let mut tree = ferroday_cage_testkit::tar::Tar::new();
     tree.dir("usr", 0o755).dir("usr/libexec", 0o755);
-    tree.file("usr/libexec/plain", 0o755, b"#!/bin/sh\n");
+    checked_file(&mut tree, "usr/libexec/plain", 0o755, b"#!/bin/sh\n");
     tree.owner_names("root", "messagebus");
-    tree.file("usr/libexec/helper", 0o4750, b"#!/bin/sh\n");
+    checked_file(&mut tree, "usr/libexec/helper", 0o4750, b"#!/bin/sh\n");
     tree.owner_names("messagebus", "messagebus");
     tree.dir_owned("var", 0o755, 0, 0);
     tree.owner_names("root", "root");
@@ -267,9 +267,9 @@ fn an_increment_with_nothing_in_it_is_staged_as_any_other_is() {
 /// A one-entry uncompressed tar holding `path` with `contents`, as a
 /// package's data segment lays a file down.
 fn one_file_archive(path: &str, contents: &[u8]) -> Vec<u8> {
-    ferroday_cage_testkit::tar::Tar::new()
-        .file(path, 0o644, contents)
-        .finish()
+    let mut tree = ferroday_cage_testkit::tar::Tar::new();
+    checked_file(&mut tree, path, 0o644, contents);
+    tree.finish()
 }
 
 /// A record for a package named `name` that carries the extra `.PKGINFO`
@@ -317,6 +317,34 @@ fn an_apk_file_checksum_record_is_held_to_its_form_on_every_entry() {
             );
         }
     }
+}
+
+#[test]
+fn a_file_its_package_states_no_checksum_for_is_refused_as_apk_refuses_it() {
+    // apk 3.0.6 and 3.0.11 refuse a regular file without an
+    // `APK-TOOLS.checksum.SHA1` record, an empty one included, as a format
+    // they call obsolete, and mark the package broken. A symbolic link
+    // without one they lay down, recording no `Z:` line for it.
+    for contents in [&b"#!/bin/sh\n"[..], b""] {
+        let segment = ferroday_cage_testkit::tar::Tar::new()
+            .file("usr/bin/tool", 0o755, contents)
+            .finish();
+        let (_scratch, laid) = lay(&[("pkg", "", segment)]);
+        let err = laid.err().expect("the file is refused");
+        assert!(
+            matches!(&err, ProvisionError::EntryRefused { path, reason }
+                if path == Path::new("usr/bin/tool") && reason.contains("no apk file checksum")),
+            "{contents:?}: {err:?}"
+        );
+    }
+    let segment = ferroday_cage_testkit::tar::Tar::new()
+        .symlink("usr/bin/link", "tool")
+        .finish();
+    let (_scratch, laid) = lay(&[("pkg", "", segment)]);
+    let installed = String::from_utf8(laid.expect("the link is laid down").installed())
+        .expect("the database is text");
+    assert!(installed.contains("\nR:link\n"), "{installed}");
+    assert!(!installed.contains("Z:"), "{installed}");
 }
 
 /// Lays `packages` — each a name, its extra `.PKGINFO` lines, and its data
@@ -388,11 +416,10 @@ fn collision_of(laid: Result<Database, ProvisionError>) -> (String, String, Opti
 
 /// A package shipping `usr/lib/thing` as a file.
 fn as_file() -> Vec<u8> {
-    ferroday_cage_testkit::tar::Tar::new()
-        .dir("usr", 0o755)
-        .dir("usr/lib", 0o755)
-        .file("usr/lib/thing", 0o644, b"a file")
-        .finish()
+    let mut tree = ferroday_cage_testkit::tar::Tar::new();
+    tree.dir("usr", 0o755).dir("usr/lib", 0o755);
+    checked_file(&mut tree, "usr/lib/thing", 0o644, b"a file");
+    tree.finish()
 }
 
 /// A package shipping `usr/lib/thing` as a directory, holding `inside` where
@@ -403,7 +430,7 @@ fn as_directory(inside: Option<&str>) -> Vec<u8> {
         .dir("usr/lib", 0o755)
         .dir("usr/lib/thing", 0o755);
     if let Some(name) = inside {
-        tar.file(&format!("usr/lib/thing/{name}"), 0o644, b"inside");
+        checked_file(&mut tar, &format!("usr/lib/thing/{name}"), 0o644, b"inside");
     }
     tar.finish()
 }
@@ -446,7 +473,7 @@ fn package_of(name: &str, extra: &str, entries: &[(&str, Ships)]) -> Vec<u8> {
             Ships::Dir(mode) => tree.dir(path, *mode),
             Ships::Link(target) => tree.pax(&record(target.as_bytes())).symlink(path, target),
             Ships::Hard(target) => tree.hardlink(path, target),
-            Ships::File(mode, contents) => tree.pax(&record(contents)).file(path, *mode, contents),
+            Ships::File(mode, contents) => checked_file(&mut tree, path, *mode, contents),
         };
     }
     container_of(

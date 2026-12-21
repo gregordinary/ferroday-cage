@@ -3,7 +3,7 @@ use std::io::Write;
 
 use ferroday_cage_testkit::scratch::Scratch;
 
-use super::archive::fixture::{container_of, planned_from};
+use super::archive::fixture::{checked_file, container_of, planned_from};
 use super::fixtures::{
     canned, postmarketos, provisioned_base, provisioner, publish_index, published,
 };
@@ -784,7 +784,9 @@ fn closure_past_the_limit_installs(dir: &Path) {
         .map(|at| {
             let name = format!("closure-{at:04}");
             let mut tree = ferroday_cage_testkit::tar::Tar::new();
-            tree.dir("usr", 0o755).dir("usr/share", 0o755).file(
+            tree.dir("usr", 0o755).dir("usr/share", 0o755);
+            checked_file(
+                &mut tree,
                 &format!("usr/share/{name}"),
                 0o644,
                 name.as_bytes(),

@@ -465,6 +465,21 @@ pub(super) mod fixture {
         }
     }
 
+    /// Adds a regular file at `path` to `tree`, a package's data segment, with
+    /// the checksum record apk writes for it and refuses a file without.
+    pub(in crate::provision::alpine) fn checked_file<'t>(
+        tree: &'t mut ferroday_cage_testkit::tar::Tar,
+        path: &str,
+        mode: u32,
+        contents: &[u8],
+    ) -> &'t mut ferroday_cage_testkit::tar::Tar {
+        let record = ferroday_cage_testkit::tar::pax_record(
+            b"APK-TOOLS.checksum.SHA1",
+            crate::provision::digest::hex(&crate::provision::alpine::sign::sha1(contents)),
+        );
+        tree.pax(&record).file(path, mode, contents)
+    }
+
     /// An apk container of a package stating `pkginfo`, whose file tree is
     /// `tree`: a signature segment no anchor holds, the control segment, and
     /// the data segment the control segment's `datahash` binds.

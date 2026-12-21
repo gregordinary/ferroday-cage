@@ -1599,6 +1599,12 @@ consumer upgrading can skip it.
   `data.tar.xz` holding a plain tar extracted under `extract_only`, which
   dpkg-deb refuses. A `.gz` member holding a plain tar, which dpkg-deb's zlib
   reader passes through, is refused too.
+- The Alpine layer refuses a package whose data segment holds a regular file
+  with no `APK-TOOLS.checksum.SHA1` record, with `ProvisionError::EntryRefused`,
+  as apk 3 refuses one as an obsolete format. It laid the file down with no
+  `Z:` line, so a root held a file that apk would not have installed and that
+  an audit had nothing to check against. A symbolic link stating no checksum is
+  laid down without one, as apk lays it down.
 
 ### Fixed
 

@@ -463,6 +463,18 @@ fn record_entry(
     // link's is recorded: a package whose record is garbled anywhere is one
     // apk wrote no such record into.
     let mut checksum = stated_checksum(entry)?;
+    // apk 3 refuses a regular file whose package states no checksum for it,
+    // as a format it calls obsolete, and marks the package broken: 3.0.6 and
+    // 3.0.11 were measured to, an empty file included. A symbolic link stating
+    // none it lays down with no `Z:` line, and a hard link takes its target's.
+    if checksum.is_none() && entry.kind() == EntryKind::File {
+        return Err(ProvisionError::EntryRefused {
+            path: PathBuf::from(OsStr::from_bytes(&path)),
+            reason: "its package states no apk file checksum for it, a format apk refuses as \
+                     obsolete"
+                .to_string(),
+        });
+    }
     // A hard link's content is its target's, and apk records the target's digest
     // for it, whether or not the archive states one for the link.
     // A target the extraction will refuse is no file of the record's.
