@@ -4,9 +4,14 @@
 //! refusing a directory another user owns or its group or others can write,
 //! and a path that exists, and removes it once done, where the entry is still
 //! the one its bind made. A run that provisions checks the path before it
-//! starts and binds once the root filesystem is there. The bind, the removal
-//! and a client's connect all go through the directory's descriptor, so each
-//! acts on the directory whose ownership was checked.
+//! starts and binds once the root filesystem is there. The bind and the
+//! removal go through the descriptor of the directory whose ownership was
+//! checked, so each acts on that directory whatever its path names by then.
+//!
+//! A client checks no directory. It opens the one the path names and connects
+//! through that descriptor, so a path of any length is reached, and it holds
+//! the process that answers to the client's own user and user namespace
+//! instead.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
