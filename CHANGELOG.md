@@ -2685,6 +2685,12 @@ consumer upgrading can skip it.
   still renamed over the path, under an index entry naming the later one's
   digest, so every bootstrap that selected the package from the pool failed
   its digest check.
+- The Debian resolution reads a dependency's version stated with no operator,
+  `bb (2.0)`, as `bb (= 2.0)`, and a `Provides` entry stating an operator other
+  than `=` as providing nothing, as dpkg and apt read them. It read the first as
+  a dependency on any version and the second as providing the name at none, so
+  it selected what apt refuses, and dpkg, configuring with `--force-depends`,
+  left the dependency unmet without a word.
 
 ### Internal
 

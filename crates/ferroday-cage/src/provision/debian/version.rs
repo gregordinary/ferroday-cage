@@ -224,6 +224,9 @@ impl Constraint {
     /// Reads the inside of a dependency's `(...)` clause — `">= 2.43"` — or
     /// `None` when it is not a constraint dpkg defines.
     ///
+    /// A version with no operator before it, `(2.43)`, is read as `=`, as dpkg
+    /// and apt 2.8.4 read it: apt holds `bb (2.0)` unmet by `bb` 1.0.
+    ///
     /// A clause that cannot be read yields `None` rather than failing the
     /// parse, leaving an unversioned dependency on the name. The alternative
     /// would be to drop the whole atom, which turns a malformed constraint into
@@ -239,7 +242,10 @@ impl Constraint {
             .find(|c: char| !matches!(c, '<' | '>' | '='))
             .unwrap_or(inner.len());
         let (operator, version) = inner.split_at(split);
-        let relation = Relation::parse(operator.trim())?;
+        let relation = match operator.trim() {
+            "" => Relation::Exactly,
+            operator => Relation::parse(operator)?,
+        };
         let version = version.trim();
         (!version.is_empty()).then(|| Constraint {
             relation,
@@ -394,7 +400,20 @@ mod tests {
         assert_eq!(Constraint::parse(">>>= 1.0"), None);
         assert_eq!(Constraint::parse(">="), None);
         assert_eq!(Constraint::parse(""), None);
-        assert_eq!(Constraint::parse("1.0"), None);
+    }
+
+    #[test]
+    fn a_version_with_no_operator_is_held_exactly() {
+        // dpkg and apt read `bb (2.0)` as `bb (= 2.0)`, and apt holds it unmet
+        // by `bb` 1.0 and by 3.0 alike.
+        let constraint = Constraint::parse("2.0").expect("it parses");
+        assert_eq!(constraint.relation, Relation::Exactly);
+        assert!(constraint.satisfied_by("2.0"));
+        assert!(!constraint.satisfied_by("1.0") && !constraint.satisfied_by("3.0"));
+        assert_eq!(
+            Constraint::parse(" 2.0 ").unwrap().exact_version(),
+            Some("2.0")
+        );
     }
 
     #[test]

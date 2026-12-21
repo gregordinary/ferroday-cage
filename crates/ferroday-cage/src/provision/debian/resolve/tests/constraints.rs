@@ -132,3 +132,32 @@ fn a_bare_provides_still_satisfies_an_unversioned_dependency() {
         resolve(&index(&text), &[], &["app".into()], &[]).expecting("the virtual resolves");
     assert_eq!(names(&selected), ["app", "mawk"]);
 }
+
+#[test]
+fn a_dependency_and_a_provides_are_read_as_apt_reads_them() {
+    // Measured against apt 2.8.4: `bb (2.0)` is `bb (= 2.0)`, which `bb` 1.0
+    // does not meet, and `Provides: vv (>= 1)` provides nothing, so it does not
+    // answer `Depends: vv`.
+    let operatorless = format!(
+        "{}{}",
+        stanza("aa", "bb (2.0)", ""),
+        stanza_at("bb", "1.0", "", "")
+    );
+    let rendered = unsatisfiable(resolve(&index(&operatorless), &[], &["aa".into()], &[]));
+    assert!(rendered.contains("bb (= 2.0)"), "{rendered}");
+    let met = format!(
+        "{}{}",
+        stanza("aa", "bb (2.0)", ""),
+        stanza_at("bb", "2.0", "", "")
+    );
+    let selected = resolve(&index(&met), &[], &["aa".into()], &[]).expecting("bb 2.0 meets it");
+    assert_eq!(names(&selected), ["aa", "bb"]);
+
+    let unequal = format!(
+        "{}{}",
+        stanza("aa", "vv", ""),
+        stanza("pp", "", "Provides: vv (>= 1)")
+    );
+    let rendered = unsatisfiable(resolve(&index(&unequal), &[], &["aa".into()], &[]));
+    assert!(rendered.contains("vv"), "{rendered}");
+}

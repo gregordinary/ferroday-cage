@@ -1052,22 +1052,25 @@ pub(super) fn parse_relations(value: &str, native: &str) -> Vec<Dependency> {
 /// provided at.
 ///
 /// Only `=` carries meaning in a `Provides` — Policy 7.5 permits no other
-/// relation there — so an entry with any other operator is read as a bare
-/// provide rather than as a constraint, which is the conservative reading: it
-/// satisfies unversioned dependencies and no versioned one.
+/// relation there, and dpkg refuses a package stating one — so an entry with
+/// any other operator provides nothing, as apt 2.8.4 reads it: `vv (>= 1)`
+/// answers neither `vv` nor `vv (>= 1)`. A version with no operator is `=`, as
+/// in a dependency.
 pub(crate) fn parse_provides(value: &str) -> Vec<Provided> {
     // A qualifier means nothing on a name a package provides, so the one it
     // would be read against is immaterial.
     value
         .split(',')
         .filter_map(|text| parse_atom(text, ""))
-        .map(|atom| Provided {
-            name: atom.name,
-            version: atom
-                .constraint
-                .as_ref()
-                .and_then(Constraint::exact_version)
-                .map(str::to_string),
+        .filter_map(|atom| {
+            let version = match &atom.constraint {
+                None => None,
+                Some(constraint) => Some(constraint.exact_version()?.to_string()),
+            };
+            Some(Provided {
+                name: atom.name,
+                version,
+            })
         })
         .collect()
 }

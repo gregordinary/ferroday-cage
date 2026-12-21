@@ -472,13 +472,23 @@ fn a_stanza_records_what_it_clashes_with_and_its_multi_arch() {
 }
 
 #[test]
-fn a_provides_relation_other_than_equals_is_read_as_bare() {
-    // Policy permits only `=` in a Provides. Anything else is not a
-    // constraint this may act on, and reading it as bare is the
-    // conservative choice: it satisfies no versioned dependency.
-    let provided = parse_provides("weird (>= 2.0)");
-    assert_eq!(provided[0].name, "weird");
-    assert_eq!(provided[0].version, None);
+fn a_provides_relation_other_than_equals_provides_nothing() {
+    // Policy permits only `=` in a Provides, and apt reads a package stating
+    // another as providing nothing by that entry: `Depends: vv` is unmet by a
+    // package that `Provides: vv (>= 1)`. A version with no operator is `=`.
+    let provided = parse_provides("weird (>= 2.0), plain, exact (= 1.0), bare (3.0)");
+    let read: Vec<(&str, Option<&str>)> = provided
+        .iter()
+        .map(|provided| (provided.name.as_str(), provided.version.as_deref()))
+        .collect();
+    assert_eq!(
+        read,
+        [
+            ("plain", None),
+            ("exact", Some("1.0")),
+            ("bare", Some("3.0"))
+        ]
+    );
 }
 
 #[test]

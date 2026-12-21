@@ -274,6 +274,11 @@ A dependency nothing can satisfy fails the resolution. Five cases reach it:
 Installing anyway would succeed, since dpkg configures with `--force-depends`,
 and leave a root whose packages cannot work. The resolution refuses instead.
 
+A relation is read as apt reads it. A version with no operator before it,
+`bb (2.0)`, is held exactly, as `bb (= 2.0)`. A `Provides` supplies a name at
+the version an `=` states, or at none, and one stating another operator, which
+Debian Policy does not permit there, supplies nothing.
+
 Every refusal is reported before the run fails, and the failure names all of
 them. A resolution reports each one as a `DebianEvent::Unsatisfiable` carrying
 what could not be supplied, who asked for it, and what the wall was. An install
