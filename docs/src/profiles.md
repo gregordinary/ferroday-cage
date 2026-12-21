@@ -313,7 +313,7 @@ resource's own unit or `"unlimited"`.
 processes = 64                                # 64 processes, soft and hard
 address-space = 536870912                     # 512 MiB of mapped address space
 open-files = "unlimited"
-cpu-time = { soft = 10, hard = "unlimited" }  # SIGXCPU at ten seconds
+cpu-time = { soft = 10, hard = 11 }           # SIGXCPU at 10 s, SIGKILL at 11 s
 ```
 
 The resource names are the ones the [hardening

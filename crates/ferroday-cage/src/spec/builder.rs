@@ -840,8 +840,15 @@ impl CageBuilder {
     /// configured. `soft` must not exceed `hard`, which [`build`](Self::build)
     /// checks.
     ///
+    /// The command can raise its own soft limit as far as `hard`, and lower
+    /// `hard` but never raise it, so `hard` is what holds a command that does
+    /// not cooperate, and a limit meant to hold sets the two alike. A lower
+    /// `soft` serves a command that watches for it: a CPU-time limit sends
+    /// `SIGXCPU` at `soft`, which a command can catch or ignore, and `SIGKILL`
+    /// at `hard`.
+    ///
     /// ```no_run
-    /// use ferroday_cage::{Cage, Limit, Resource};
+    /// use ferroday_cage::{Cage, Resource};
     ///
     /// # fn main() -> ferroday_cage::Result<()> {
     /// let cage = Cage::builder()
@@ -852,7 +859,7 @@ impl CageBuilder {
     ///     .rlimit(Resource::Processes, 64, 64)
     ///     .rlimit(Resource::AddressSpace, 512 << 20, 512 << 20)
     ///     .rlimit(Resource::FileSize, 64 << 20, 64 << 20)
-    ///     .rlimit(Resource::CpuTime, 10, Limit::UNLIMITED)
+    ///     .rlimit(Resource::CpuTime, 10, 10)
     ///     .build()?;
     /// # let _ = cage;
     /// # Ok(())
@@ -868,7 +875,7 @@ impl CageBuilder {
     /// [rlimit]
     /// processes = 64
     /// address-space = 536870912
-    /// cpu-time = { soft = 10, hard = "unlimited" }
+    /// cpu-time = { soft = 10, hard = 11 }
     /// ```
     pub fn rlimit(
         mut self,

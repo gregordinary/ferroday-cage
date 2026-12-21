@@ -27,7 +27,7 @@ The restriction fallback carries the same knob as
 //! processes = 64                                # soft and hard alike
 //! address-space = 536870912
 //! open-files = "unlimited"
-//! cpu-time = { soft = 10, hard = "unlimited" }  # when the two differ
+//! cpu-time = { soft = 10, hard = 11 }           # when the two differ
 //! ```
 //!
 //! Amounts there are TOML integers, so a profile expresses limits up to

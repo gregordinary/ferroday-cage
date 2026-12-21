@@ -584,7 +584,7 @@ filesystem it was given.
 process it starts inherits them:
 
 ```rust,no_run
-# use ferroday_cage::{Cage, Limit, Resource, SeccompPolicy, SeccompRules};
+# use ferroday_cage::{Cage, Resource, SeccompPolicy, SeccompRules};
 # fn main() -> ferroday_cage::Result<()> {
 let status = Cage::builder()
     .rootfs("/srv/rootfs/alpine")
@@ -595,7 +595,7 @@ let status = Cage::builder()
     .rlimit(Resource::Processes, 64, 64)
     .rlimit(Resource::AddressSpace, 512 << 20, 512 << 20)
     .rlimit(Resource::FileSize, 64 << 20, 64 << 20)
-    .rlimit(Resource::CpuTime, 10, Limit::UNLIMITED)
+    .rlimit(Resource::CpuTime, 10, 10)
     .build()?
     .run()?;
 # let _ = status;
@@ -606,7 +606,14 @@ let status = Cage::builder()
 Each call names a [`Resource`] and its soft and hard values in that resource's
 own unit; `Limit::UNLIMITED` is the kernel's `RLIM_INFINITY`, and a soft limit
 above its hard limit is rejected at build time. Repeating a resource replaces
-the earlier setting. The limits are applied to the command process before a
+the earlier setting.
+
+A command can raise its own soft limit as far as the hard one, as `ulimit -S`
+does, and can lower the hard limit but never raise it. So the hard limit is the
+one that holds a command that does not cooperate, and a limit meant to hold sets
+the two alike, as the example does. A soft limit below the hard one serves a
+command that watches for it: `cpu-time`'s sends `SIGXCPU`, which a command can
+catch or ignore, and its hard limit sends `SIGKILL`. The limits are applied to the command process before a
 seccomp policy is installed, so its filter cannot deny the call that sets them.
 
 The limit on open files is applied after the rest, once the launch has opened its
@@ -655,7 +662,8 @@ Two carry kernel semantics worth knowing before relying on them:
   before its real memory use approaches the value.
 
 On the command line, `--rlimit RESOURCE=SOFT[:HARD]` sets one, repeatably:
-`--rlimit processes=64 --rlimit cpu-time=10:unlimited`. `fcage --help` lists
+`--rlimit processes=64 --rlimit cpu-time=10:11`, which sends `SIGXCPU` at ten
+seconds and `SIGKILL` at eleven. `fcage --help` lists
 the accepted names, and so does the message rejecting one it does not know.
 
 A [profile](profiles.md) carries the same limits in an `[rlimit]` table, keyed
@@ -668,7 +676,7 @@ by the resource names above. One value sets the soft and hard limits alike; a
 processes = 64
 address-space = 536870912
 file-size = 67108864
-cpu-time = { soft = 10, hard = "unlimited" }
+cpu-time = 10
 ```
 
 ### Limits on the whole tree

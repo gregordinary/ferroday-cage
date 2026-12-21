@@ -733,6 +733,11 @@ consumer upgrading can skip it.
   open, and a network grant denies every TCP bind and connect not granted and
   leaves the filesystem open. They said that configuring any grant denied every
   path, bind and connect not granted.
+- The hardening chapter's and `CageBuilder::rlimit`'s examples set the CPU-time
+  limit's soft and hard values alike, and both say that a command can raise its
+  own soft limit as far as the hard one, so the hard limit is the one that holds
+  a command that does not cooperate. The examples set ten CPU seconds as a soft
+  limit under an unlimited hard one, which `ulimit -S -t unlimited` lifts.
 
 ### Added
 
