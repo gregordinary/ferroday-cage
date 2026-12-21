@@ -24,7 +24,7 @@ use rustix::io::Errno;
 
 use super::super::containment;
 use super::super::read_within;
-use super::apply::creates_dir;
+use super::apply::beneath_created;
 use super::entry::split;
 use super::places::{Places, kind_at};
 use super::protect::same_name;
@@ -79,8 +79,11 @@ fn tells(mut kind: impl FnMut(&CStr) -> Result<Option<FileType>, Errno>) -> Resu
 /// at the part that completes one. An entry an apply does not write leaves what
 /// the target holds where it is.
 pub(super) fn completed(places: &mut Places, changes: &[&Change]) -> Result<(), (PathBuf, Errno)> {
-    let mut telling: BTreeMap<&Path, Vec<(&OsStr, Option<FileType>)>> = BTreeMap::new();
-    for change in changes {
+    // Each directory a telling name lies in, with whether it lies in a
+    // directory the changes make.
+    type Left<'c> = (bool, Vec<(&'c OsStr, Option<FileType>)>);
+    let mut telling: BTreeMap<&Path, Left<'_>> = BTreeMap::new();
+    for (change, made) in changes.iter().zip(beneath_created(changes)) {
         let (Some(dir), Some(leaf)) = (change.path().parent(), change.path().file_name()) else {
             continue;
         };
@@ -89,17 +92,13 @@ pub(super) fn completed(places: &mut Places, changes: &[&Change]) -> Result<(), 
                 .iter()
                 .any(|name| same_name(leaf, OsStr::from_bytes(name.to_bytes())))
         {
-            telling.entry(dir).or_default().push((leaf, change.now));
+            let entry = telling.entry(dir).or_insert((made, Vec::new()));
+            entry.1.push((leaf, change.now));
         }
     }
-    let made: HashSet<&Path> = changes
-        .iter()
-        .filter(|change| creates_dir(change))
-        .map(|change| change.path())
-        .collect();
-    for (path, left) in telling {
+    for (path, (made, left)) in telling {
         let failed = |errno| (path.to_path_buf(), errno);
-        let held = match path.ancestors().any(|above| made.contains(above)) {
+        let held = match made {
             true => None,
             false => places.held(path).map_err(failed)?,
         };

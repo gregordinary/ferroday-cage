@@ -1102,7 +1102,10 @@ a file rewritten with the bytes it had, or a change of times alone. The upper
 is read by descriptor and never through a symbolic link, since the command
 that wrote it is untrusted. The reader holds the directories of one level at a
 time. An upper nested deeper than the caller's descriptor limit is still read,
-forked and applied whole.
+forked and applied whole. A change set holds each change's path, and the paths
+of a nest together grow with the square of its depth. So a directory nested so
+deeply that a path beneath it could pass 8 KiB, twice `PATH_MAX`, is
+listed as incomplete, and what lies beneath it is not listed.
 
 An overlay this library mounts records a deletion as a whiteout and nothing
 else. A layer holding another record, such as a renamed directory's redirect,

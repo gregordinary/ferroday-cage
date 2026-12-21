@@ -931,7 +931,8 @@ consumer upgrading can skip it.
   otherwise, such as a redirect, is refused with
   `ProvisionError::EntryRefused`, an overlay naming no upper or no lower with
   `ProvisionError::OverlayLayerMissing`, and an entry the caller cannot read
-  is listed as incomplete.
+  is listed as incomplete, as is a directory nested so deeply that a path
+  beneath it could pass 8 KiB, which bounds what one entry costs the reader.
 - The `agent-tools` example's `--overlay DIR` overlays the working tree, so
   the command's writes land in `DIR` and the tree is left as it was; it prints
   what changed and what an apply would refuse. `--apply` writes the changes

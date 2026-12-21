@@ -4,6 +4,7 @@
 //! stages what it writes in a directory of its own at the target's top, and
 //! only then gives each entry its name. See [`Apply`].
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::fmt;
@@ -20,7 +21,9 @@ use super::super::ProvisionError;
 use super::super::containment;
 use super::super::walk::read_names;
 use super::super::xattr::{self, Holder};
-use super::entry::{carries, climb, copy_data, drop_inherited_lists, open_dir, resolve, split};
+use super::entry::{
+    Cursor, carries, climb, copy_data, drop_inherited_lists, open_dir, resolve, split,
+};
 use super::git;
 use super::protect::{self, Protected};
 use super::{Change, ChangeKind, ChangeSet, EntryKind, file_type};
@@ -209,8 +212,8 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// every sandbox on the upper has ended, or with each command that ran in one
 /// ended and nothing it started left.
 ///
-/// Every path in the target is resolved by descriptor, one component at a
-/// time, never through a symbolic link. Apply to a tree no sandbox has mounted
+/// Every path in the target is resolved by descriptor from its top, beneath it
+/// and never through a symbolic link, and afresh for each change. Apply to a tree no sandbox has mounted
 /// as a lower: the kernel does not define what a mounted overlay shows of a
 /// lower that changes beneath it.
 pub struct Apply<'a> {
@@ -370,9 +373,11 @@ impl<'a> Apply<'a> {
                     ProvisionError::io("reading", self.target.join(path), errno.into())
                 })?,
         );
+        let cursor = RefCell::new(Cursor::new(target.as_fd()).map_err(applying)?);
         let mut plan = Plan {
             target_path: &self.target,
             target,
+            cursor,
             target_dev,
             target_mount,
             fence: fence(since),
@@ -533,6 +538,10 @@ struct Plan<'p> {
     target_path: &'p Path,
     /// The target's top, opened as the caller named it.
     target: OwnedFd,
+    /// The target's top, from which the check resolves each change's
+    /// directory, a change from where the one before left off. What is written
+    /// resolves its directory afresh, from `target`.
+    cursor: RefCell<Cursor>,
     /// The target's top's filesystem.
     target_dev: u64,
     /// The mount the target's top is reached through, where the kernel says.
@@ -663,12 +672,13 @@ impl Touched {
 
 /// What staging wrote: the staging directory's name at the target's top, its
 /// descriptor, and the staged name of each chosen change that has one, by its
-/// index among the chosen, with the upper's top it was read from.
+/// index among the chosen, with the upper's top it was read from, from which
+/// each change's directory there is resolved.
 struct Staged {
     name: CString,
     dir: OwnedFd,
     entries: HashMap<usize, CString>,
-    upper: OwnedFd,
+    upper: RefCell<Cursor>,
     /// What the caller's umask withholds from the group and from others.
     withheld: u32,
 }
@@ -702,14 +712,9 @@ struct Beneath {
 impl Plan<'_> {
     /// Checks every chosen change against the target, recording each refusal.
     fn check(&mut self) -> Result<(), ProvisionError> {
-        // The directories chosen changes create, beneath which the target
-        // holds nothing yet.
-        let created: HashSet<&Path> = self
-            .chosen
-            .iter()
-            .filter(|change| creates_dir(change))
-            .map(|change| change.path())
-            .collect();
+        // Whether each chosen change lies beneath a directory a chosen change
+        // creates, where the target holds nothing yet.
+        let created = beneath_created(&self.chosen);
         let modified: HashSet<&Path> = self
             .chosen
             .iter()
@@ -722,7 +727,7 @@ impl Plan<'_> {
         let mut linked_beneath = HashMap::new();
         let mut denying = HashMap::new();
         for (index, change) in self.chosen.iter().enumerate() {
-            let judged = self.judge(change, &created, &modified)?;
+            let judged = self.judge(change, created[index], &modified)?;
             if let Some(reason) = judged.refusal {
                 refusals.push(ApplyRefusal {
                     path: change.path().to_path_buf(),
@@ -753,12 +758,13 @@ impl Plan<'_> {
     }
 
     /// What the plan finds of `change` in the target: why it is refused, if it
-    /// is, and the files it takes away or rewrites. `created` and `modified` are
-    /// the directories the chosen changes create and modify.
+    /// is, and the files it takes away or rewrites. `created` says whether it
+    /// lies beneath a directory the chosen changes create, and `modified` holds
+    /// the directories they modify.
     fn judge(
         &self,
         change: &Change,
-        created: &HashSet<&Path>,
+        created: bool,
         modified: &HashSet<&Path>,
     ) -> Result<Judged, ProvisionError> {
         let kind = change.kind();
@@ -788,15 +794,13 @@ impl Plan<'_> {
         ))?;
         // Beneath a directory a chosen change creates, the target holds
         // nothing to check: the change is an addition into it.
-        if parent
-            .ancestors()
-            .any(|ancestor| created.contains(ancestor))
-        {
+        if created {
             return Ok(Judged::default());
         }
         let named = self.target_path.join(change.path());
         let io = |errno: Errno| ProvisionError::io("reading", &named, errno.into());
-        let dir = match resolve(self.target.as_fd(), parent) {
+        let resolved = self.cursor.borrow_mut().resolve(parent);
+        let dir = match resolved {
             Ok(dir) => dir,
             Err(Errno::NOENT) => return Ok(Judged::refused(ApplyRefusalReason::ParentMissing)),
             Err(Errno::NOTDIR | Errno::LOOP) => {
@@ -1015,6 +1019,7 @@ impl Plan<'_> {
             OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
+        .and_then(|top| Cursor::new(top.as_fd()))
         .map_err(ProvisionError::at("reading", upper))?;
         let name = CString::new(format!(".apply.{}.partial", crate::host::unique_hex()))
             .expect("a formatted name holds no NUL");
@@ -1035,7 +1040,7 @@ impl Plan<'_> {
             name,
             dir,
             entries: HashMap::new(),
-            upper: upper_top,
+            upper: RefCell::new(upper_top),
             withheld,
         };
         match self.stage_entries(upper, &mut staged) {
@@ -1065,7 +1070,7 @@ impl Plan<'_> {
             let (parent, leaf) =
                 split(change.path()).map_err(ProvisionError::at("reading", &named))?;
             let io = |errno: Errno| ProvisionError::io("reading", &named, errno.into());
-            let dir = resolve(staged.upper.as_fd(), parent).map_err(io)?;
+            let dir = staged.upper.borrow_mut().resolve(parent).map_err(io)?;
             let stat = fs::statat(&dir, &leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(io)?;
             let unchanged = |stat: &Stat| ProvisionError::SourceChanged {
                 path: named.clone(),
@@ -1423,7 +1428,10 @@ impl Plan<'_> {
             None => fs::fstat(&dir)?.st_mode & 0o7777,
         };
         let give = || -> Result<(), io::Error> {
-            let source = open_dir(staged.upper.as_fd(), change.path(), OFlags::RDONLY)?;
+            let source = staged
+                .upper
+                .borrow_mut()
+                .open_dir(change.path(), OFlags::RDONLY)?;
             if !entry.holds(&fs::fstat(&source)?) {
                 return Err(io::Error::other(format!(
                     "the upper's {:?} changed since it was read",
@@ -1525,6 +1533,26 @@ fn refusal(change: &Change, reason: ApplyRefusalReason) -> ApplyRefusal {
 /// A failure at `change`'s path, as committing reports one.
 fn failed(change: &Change, err: io::Error) -> (PathBuf, io::Error) {
     (change.path().to_path_buf(), err)
+}
+
+/// For each of `changes`, sorted by path as a change set lists them, whether it
+/// lies beneath a directory one of them creates.
+///
+/// A change set lists what lies beneath a directory right after it, so one
+/// pass that remembers the outermost directory created answers each change.
+/// Asking each change's ancestors would cost a lookup an ancestor, a time that
+/// grows with the cube of the depth where the changes nest.
+pub(super) fn beneath_created(changes: &[&Change]) -> Vec<bool> {
+    let mut created: Option<&Path> = None;
+    let mut beneath = Vec::with_capacity(changes.len());
+    for change in changes {
+        let within = created.is_some_and(|created| change.path().starts_with(created));
+        if !within {
+            created = creates_dir(change).then(|| change.path());
+        }
+        beneath.push(within);
+    }
+    beneath
 }
 
 /// Whether `change` creates a directory the target does not hold yet.

@@ -21,7 +21,7 @@ use rustix::fs::{self, AtFlags, FileType, OFlags};
 use rustix::io::Errno;
 
 use super::super::containment::{self, MAX_FOLLOWS, splice};
-use super::entry::resolve;
+use super::entry::Cursor;
 use super::protect::Protected;
 use super::{Change, file_type};
 use crate::mechanism::bounds::LINK_BUF;
@@ -29,9 +29,9 @@ use crate::mechanism::bounds::LINK_BUF;
 /// The places of one target an apply protects besides the paths it was
 /// given, found by resolving paths through the target's own links.
 pub(super) struct Places {
-    /// The target's top, from which every path is resolved, a directory at a
-    /// time and never through a link.
-    target: OwnedFd,
+    /// The target's top, from which every path is resolved, never through a
+    /// link, each from where the one before left off.
+    cursor: Cursor,
     /// The target's top's device, beyond which a walk does not descend.
     dev: u64,
     /// The target's top as the host names it, links resolved, against which an
@@ -49,12 +49,7 @@ impl Places {
     /// `target_path`.
     pub(super) fn new(target: BorrowedFd<'_>, target_path: &Path) -> Result<Places, Errno> {
         Ok(Places {
-            target: fs::openat(
-                target,
-                c".",
-                OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-                fs::Mode::empty(),
-            )?,
+            cursor: Cursor::new(target)?,
             dev: fs::fstat(target)?.st_dev,
             top: std::fs::canonicalize(target_path).ok(),
             found: BTreeSet::new(),
@@ -65,7 +60,7 @@ impl Places {
     /// The directory `path` of the target, reached without following a link,
     /// or `None` where there is none the caller can reach.
     pub(super) fn held(&mut self, path: &Path) -> Result<Option<OwnedFd>, Errno> {
-        match resolve(self.target.as_fd(), path) {
+        match self.cursor.resolve(path) {
             Ok(dir) => Ok(Some(dir)),
             Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::ACCESS) => Ok(None),
             Err(errno) => Err(errno),
@@ -268,18 +263,60 @@ pub(super) fn kind_at(
 }
 
 /// The directories, from the target's top, that `changes` lie at or beneath:
-/// the top, each directory on a change's path, and the change's own path,
-/// each once and sorted, so each lies beneath the one before it or beside one
-/// above.
+/// the top, each directory on a change's path, and the change's own path, each
+/// once, and each after the directories above it.
+///
+/// Built a directory at a time: a change's path adds the directories above it
+/// up to the first one already found, since every one above that is found
+/// too, and they are ordered by length, which puts each after those above it
+/// without comparing paths a component at a time. A run's changes nested a
+/// thousand deep then cost a thousand directories, and not a thousand for each
+/// change.
 pub(super) fn candidates(changes: &[&Change]) -> Vec<PathBuf> {
-    let mut candidates: BTreeSet<PathBuf> = BTreeSet::new();
+    let mut found: HashSet<&Path> = HashSet::new();
     for change in changes {
-        let mut path = PathBuf::new();
-        candidates.insert(path.clone());
-        for component in change.path().components() {
-            path.push(component);
-            candidates.insert(path.clone());
+        for path in change.path().ancestors() {
+            if !found.insert(path) {
+                break;
+            }
         }
     }
-    candidates.into_iter().collect()
+    let mut candidates: Vec<PathBuf> = found.into_iter().map(Path::to_path_buf).collect();
+    candidates.sort_by_key(|path| path.as_os_str().len());
+    candidates
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provision::changes::ChangeSet;
+    use crate::provision::changes::apply::fixture::{layers, write};
+
+    /// Each directory a change lies at or beneath is a candidate once, after
+    /// every directory above it.
+    #[test]
+    fn each_directory_on_a_change_s_path_is_a_candidate_once() {
+        let (_scratch, overlay, _lower, upper) = layers("places-candidates");
+        for path in ["a/b/c/f", "a/b/g", "a/h", "z/y"] {
+            write(upper.join(path), "run\n");
+        }
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let chosen: Vec<&Change> = changes.changes().iter().collect();
+        let found = candidates(&chosen);
+        let mut sorted = found.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), found.len());
+        let expected: Vec<PathBuf> = [
+            "", "a", "a/b", "a/b/c", "a/b/c/f", "a/b/g", "a/h", "z", "z/y",
+        ]
+        .map(PathBuf::from)
+        .into();
+        assert_eq!(sorted, expected);
+        for (at, path) in found.iter().enumerate() {
+            for above in path.ancestors().skip(1) {
+                assert!(found[..at].iter().any(|seen| seen == above), "{path:?}");
+            }
+        }
+    }
 }

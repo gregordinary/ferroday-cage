@@ -816,9 +816,46 @@ fn a_file_where_a_change_needs_a_directory_is_refused_as_a_link() {
     assert_eq!(reasons, [ApplyRefusalReason::Link]);
 }
 
+/// A change lies beneath a directory a change creates where one of the
+/// directories above it is one, however the changes between them are chosen.
+#[test]
+fn what_lies_beneath_a_created_directory_is_told_in_one_pass() {
+    let (_scratch, overlay, lower, upper) = layers("apply-beneath-created");
+    std::fs::create_dir_all(lower.join("held/old")).unwrap();
+    for path in [
+        "held/new/f",
+        "held/old/g",
+        "made/sub/f",
+        "made/sub/deeper/h",
+        "other",
+    ] {
+        write(upper.join(path), "run\n");
+    }
+    let changes = ChangeSet::read(&overlay).unwrap();
+    let chosen: Vec<&Change> = changes.changes().iter().collect();
+    let told: Vec<(String, bool)> = chosen
+        .iter()
+        .zip(beneath_created(&chosen))
+        .map(|(change, beneath)| (change.path().display().to_string(), beneath))
+        .collect();
+    let expected = [
+        ("held/new", false),
+        ("held/new/f", true),
+        ("held/old/g", false),
+        ("made", false),
+        ("made/sub", true),
+        ("made/sub/deeper", true),
+        ("made/sub/deeper/h", true),
+        ("made/sub/f", true),
+        ("other", false),
+    ]
+    .map(|(path, beneath)| (path.to_string(), beneath));
+    assert_eq!(told, expected);
+}
+
 /// A change whose path is longer than `PATH_MAX` applies: the reader lists
-/// an upper however deeply it nests, and the apply opens a change's path a
-/// component at a time rather than as one path.
+/// paths twice as long, and the apply opens a change's path a component
+/// at a time rather than as one path.
 #[test]
 fn a_change_deeper_than_path_max_applies() {
     // `level/` 700 times is 4,200 bytes, past Linux's `PATH_MAX` of 4,096.

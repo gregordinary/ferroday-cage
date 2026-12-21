@@ -20,7 +20,7 @@ use super::super::xattr::{self, Holder};
 use super::entry::{climb, held_to, open_dir};
 use super::reference;
 use super::{Change, ChangeSet, Differs, UpperEntry, file_type};
-use crate::mechanism::bounds::LINK_BUF;
+use crate::mechanism::bounds::{LINK_BUF, NAME_MAX};
 use crate::mechanism::frame;
 use crate::{Overlay, OverlayLayer};
 
@@ -94,6 +94,22 @@ impl ChangeSet {
         })
     }
 }
+
+/// The longest path, in bytes, the reader lists an entry of the upper at: twice
+/// the longest the kernel takes in one call.
+///
+/// A change set holds each change's path, and a nest of directories holds a
+/// path at each level as long as its depth, so the paths of a nest together
+/// grow with the square of its depth: a run that nests ten thousand
+/// directories in under a second would cost the reader hundreds of megabytes,
+/// and twenty thousand nearly a gigabyte. A directory whose entries could lie
+/// beyond the bound is listed as not readable whole, and not descended into,
+/// so one entry costs the reader at most this however deep it lies, and a
+/// path past `PATH_MAX` is still listed and applied. An apply walks each
+/// change's path from the target's top as it writes it, which the bound holds
+/// too: the deepest nest the reader lists, about four thousand levels, applies
+/// in about a second.
+pub(super) const MAX_CHANGE_PATH: usize = 8 * 1024;
 
 /// One lower layer the walk descends: a directory of it, the layer's path,
 /// which names it in a failure, and the layer's place among the lowers, in the
@@ -207,9 +223,10 @@ impl Reader {
     ///
     /// The walk carries its own stack rather than recursing, and holds the
     /// directories of the level it is in and not those above it, which it
-    /// climbs back to ([`Level::reopen`]). An arbitrarily deep upper costs
-    /// heap rather than call frames or descriptors, so a run cannot make its
-    /// changes unreadable by nesting directories deeply.
+    /// climbs back to ([`Level::reopen`]). A deep upper costs heap rather than
+    /// call frames or descriptors, and the heap each entry costs is held to
+    /// [`MAX_CHANGE_PATH`]: a directory nested deeper is listed as not readable
+    /// whole, and the rest of the upper is read.
     fn walk<'a>(&mut self, upper: OwnedFd, tops: Vec<Lower<'a>>) -> Result<(), ProvisionError> {
         let top = Path::new("");
         refuse_records(upper.as_fd(), top, Layer::Upper)?;
@@ -287,9 +304,11 @@ impl Reader {
         // A directory is opened before anything else is asked of it, so the
         // directory compared and descended into is the one typed. One the
         // caller cannot both list and search is not descended into at all,
-        // since its entries could be named and not read.
+        // since its entries could be named and not read, nor is one whose
+        // entries' paths could pass the reader's bound.
+        let within = change.path.as_os_str().len() + 1 + NAME_MAX <= MAX_CHANGE_PATH;
         let dir = match now {
-            FileType::Directory if listable(dirs.upper.as_fd(), name) => Some(
+            FileType::Directory if within && listable(dirs.upper.as_fd(), name) => Some(
                 containment::open_child_dir(&dirs.upper, name, OFlags::RDONLY)
                     .map_err(ProvisionError::at("reading", &change.path))?,
             ),
@@ -1207,7 +1226,37 @@ mod tests {
         );
     }
 
-    /// Nesting carries no limit of the reader's own.
+    /// A directory nested so deep that its entries' paths could pass the
+    /// reader's bound is listed as not readable whole, and nothing beneath it
+    /// is listed; the rest of the upper is.
+    #[test]
+    fn a_directory_past_the_bound_is_listed_unread() {
+        let (scratch, overlay) = layers("changes-past-the-bound", &["base"]);
+        // Each level adds `/` and the name `level`, and the first level the
+        // reader does not descend into holds one more.
+        let levels = (MAX_CHANGE_PATH - NAME_MAX) / 6 + 1;
+        crate::provision::removal::fixture::deep_chain(&scratch.join("upper"), levels + 1);
+        write(scratch.join("upper/beside"), "run\n");
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let last = changes
+            .changes()
+            .iter()
+            .rfind(|change| change.path().starts_with("level"))
+            .unwrap();
+        assert!(!last.is_readable());
+        assert!(last.path().as_os_str().len() + 1 + NAME_MAX > MAX_CHANGE_PATH);
+        assert_eq!(last.path().components().count(), levels);
+        assert!(
+            changes
+                .changes()
+                .iter()
+                .filter(|change| change.path() != last.path())
+                .all(Change::is_readable)
+        );
+        assert_eq!(changes.changes().len(), levels + 1);
+    }
+
+    /// Nesting carries no limit of the reader's own short of its bound.
     #[test]
     fn a_deep_upper_reads_whole() {
         let (scratch, overlay) = layers("changes-deep", &["base"]);

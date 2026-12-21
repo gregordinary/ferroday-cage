@@ -76,7 +76,10 @@ use rustix::fs::{FileType, Stat};
 /// The run can leave an entry the caller cannot read, such as a file of mode
 /// `000`. Such an entry is listed with what the reader could learn, and
 /// [`Change::is_readable`] says it is incomplete: a file's content compared as
-/// differing, a directory's entries unlisted.
+/// differing, a directory's entries unlisted. A directory nested so deeply
+/// that a path beneath it could pass 8 KiB is listed so too: the list holds
+/// each change's path, and a nest's paths together grow with the square of its
+/// depth, so the bound holds what one entry costs the reader.
 ///
 /// # When to read it
 ///
@@ -264,7 +267,9 @@ impl Change {
     ///
     /// `false` where the run left something the caller cannot read: a file
     /// whose content is then counted as differing, a directory whose entries
-    /// are not listed, or attributes not compared.
+    /// are not listed, or attributes not compared. A directory nested past
+    /// what the reader lists has its entries unlisted too; see [What the
+    /// reader cannot read](ChangeSet#what-the-reader-cannot-read).
     pub fn is_readable(&self) -> bool {
         self.readable
     }
