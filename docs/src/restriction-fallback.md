@@ -145,6 +145,16 @@ isolation, some host-reaching surfaces remain:
   domain that governs writing files. It refuses these wherever it grants no
   write beneath `/proc`. The domain the scopes alone create governs no file, and
   nor does one whose only grants are of `FsAccess::RESOLVE_UNIX`.
+- **SysV IPC and POSIX message queues.** A restriction creates no IPC
+  namespace, so the command shares the host's. It can attach to, read, write
+  and remove every SysV shared memory segment, message queue and semaphore set
+  whose permissions admit the calling user, through `shmget`, `msgget`,
+  `semget` and the calls beside them, and no Landlock right or scope governs
+  them. It can open the user's POSIX message queues with `mq_open` as well,
+  unless its Landlock domain governs files: a grant of reading, writing or
+  executing refuses that open, since a queue lies beneath no path a grant can
+  name. A seccomp policy that refuses the calls closes both, as [the recipe
+  below](#refusing-sysv-ipc-and-posix-message-queues) does.
 
 On a kernel with Landlock ABI 6 (Linux 6.12) or later, a restriction closes
 signals, other processes' limits and scheduling, abstract sockets, and other
@@ -158,6 +168,10 @@ processes outside it. Name fewer scopes only for a command that needs that
 reach. From ABI 9 it closes pathname sockets as well, through the unix-socket
 restriction it applies by default.
 
+SysV IPC stays open on every kernel, and so do POSIX message queues where no
+grant of reading, writing or executing governs files, since no Landlock right
+or scope reaches either.
+
 On a kernel below ABI 6 the default scopes are dropped, and signals, other
 processes' limits and scheduling, and abstract sockets stay open; below ABI 9 the default unix-socket restriction is
 dropped, and pathname sockets stay open. A Landlock grant still creates a domain
@@ -168,7 +182,8 @@ names itself are refused there instead, with
 `ConfigError::LandlockResolveUnixUnenforceable`, since nothing else bounds those
 reaches. A default sandbox closes signals, abstract sockets, the pathname
 sockets the caller does not bind in, and other processes' memory and
-environment through its PID, network and mount namespaces.
+environment through its PID, network and mount namespaces, and SysV IPC and
+POSIX message queues through its IPC namespace.
 
 A reachable service manager is unconfined execution. The user's service
 manager and the session bus listen on unix sockets: pathname ones under
@@ -203,6 +218,44 @@ it can link them into its own keyring and read every key they hold. That
 includes a Kerberos ticket cache kept in the persistent keyring. The curated
 seccomp policy denies `keyctl`, which closes this. See [The session
 keyring](how-the-sandbox-is-built.md#the-session-keyring).
+
+### Refusing SysV IPC and POSIX message queues
+
+The curated policy leaves SysV IPC and POSIX message queues alone, since a
+sandbox's IPC namespace makes them its own. A restriction whose command needs
+neither refuses them by listing their calls beside the roster. A name the
+host's architecture lacks resolves to no number and is left out, so the one
+list serves every architecture: 32-bit x86 reaches SysV IPC through one call,
+`ipc`, and 32-bit platforms add `_time64` forms of the timed calls.
+
+```rust,no_run
+# use ferroday_cage::{FsAccess, Restriction, SeccompPolicy, SeccompRules};
+# fn main() -> ferroday_cage::Result<()> {
+const IPC: [&str; 22] = [
+    "ipc", "shmget", "shmat", "shmdt", "shmctl", "msgget", "msgsnd", "msgrcv",
+    "msgctl", "semget", "semop", "semtimedop", "semtimedop_time64", "semctl",
+    "mq_open", "mq_unlink", "mq_timedsend", "mq_timedsend_time64",
+    "mq_timedreceive", "mq_timedreceive_time64", "mq_notify", "mq_getsetattr",
+];
+let rules = IPC
+    .into_iter()
+    .filter_map(SeccompRules::syscall)
+    .fold(SeccompRules::curated(), |rules, call| rules.rule(call, []));
+let status = Restriction::builder()
+    .command("/usr/bin/sort")
+    .args(["/work/input"])
+    .landlock_fs(FsAccess::READ | FsAccess::EXECUTE, "/usr")
+    .landlock_fs(FsAccess::READ | FsAccess::WRITE, "/work")
+    .seccomp(SeccompPolicy::Rules(rules))
+    .build()?
+    .run()?;
+# let _ = status;
+# Ok(())
+# }
+```
+
+On the command line, `--seccomp curated --seccomp-deny` with the names this
+host has does the same.
 
 ## Falling back from a cage
 

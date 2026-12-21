@@ -738,6 +738,13 @@ consumer upgrading can skip it.
   own soft limit as far as the hard one, so the hard limit is the one that holds
   a command that does not cooperate. The examples set ten CPU seconds as a soft
   limit under an unlimited hard one, which `ulimit -S -t unlimited` lifts.
+- The restriction chapter and `Restriction`'s documentation list SysV IPC and
+  POSIX message queues among what a restriction leaves open. A restriction
+  creates no IPC namespace, so its command reaches every SysV shared memory
+  segment, message queue and semaphore set the calling user's permissions
+  admit, on every kernel, and the user's POSIX message queues where no grant of
+  reading, writing or executing governs files. The chapter gives a seccomp
+  policy that refuses their calls beside the curated roster.
 
 ### Added
 

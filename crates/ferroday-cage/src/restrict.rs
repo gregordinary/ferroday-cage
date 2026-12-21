@@ -75,6 +75,19 @@
 //!   scopes alone, or of a
 //!   [`FsAccess::RESOLVE_UNIX`](crate::FsAccess::RESOLVE_UNIX) grant alone,
 //!   governs no file.
+//! - **SysV IPC and POSIX message queues.** A restriction creates no IPC
+//!   namespace, so the command can attach to, read, write and remove every
+//!   SysV shared memory segment, message queue and semaphore set whose
+//!   permissions admit the calling user, and no Landlock right or scope
+//!   governs them. It can open the user's POSIX message queues with
+//!   `mq_open` too, unless its Landlock domain governs files: a grant of
+//!   reading, writing or executing refuses that open, since a queue lies
+//!   beneath no path a grant names. The curated denylist refuses none of
+//!   these calls, since a sandbox's IPC namespace makes them its own; a
+//!   [`SeccompRules`](crate::SeccompRules) policy that lists them beside the
+//!   roster closes both, as the guide's [restriction
+//!   chapter](https://gregordinary.github.io/ferroday-cage/restriction-fallback.html#refusing-sysv-ipc-and-posix-message-queues)
+//!   shows.
 //! - **The user's keyrings.** The fresh session keyring every launch joins
 //!   ends possession of the caller's session keys, but the user keyring, the
 //!   user session keyring, and the persistent keyring belong to the user rather
@@ -110,7 +123,9 @@
 //! curated seccomp denylist still blocks `ptrace` and `process_vm_*`. Scopes
 //! and the unix-socket restriction the caller names are refused there instead,
 //! since nothing else would bound those reaches. The curated denylist also
-//! blocks `keyctl`, which is what closes the keyrings.
+//! blocks `keyctl`, which is what closes the keyrings. SysV IPC stays open on
+//! every kernel, and so do POSIX message queues where no grant of reading,
+//! writing or executing governs files.
 //!
 //! **A reachable service manager is unconfined execution.** The user's
 //! service manager and the session bus listen on unix sockets: pathname ones
