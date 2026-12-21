@@ -22,7 +22,7 @@ use super::super::walk::read_names;
 use super::super::xattr::{self, Holder};
 use super::entry::{carries, climb, copy_data, drop_inherited_lists, open_dir, resolve, split};
 use super::git;
-use super::protect::Protected;
+use super::protect::{self, Protected};
 use super::{Change, ChangeKind, ChangeSet, EntryKind, file_type};
 use crate::mechanism::delete_tree;
 
@@ -95,8 +95,17 @@ fn leads_out(path: &Path, target: &[u8]) -> bool {
 /// [`check`](Self::check) lists the refusals without writing anything. A change
 /// is refused where:
 ///
-/// - it touches a [protected path](Protected): by default
-///   [`Protected::defaults`];
+/// - it touches a [protected path](Protected), by default
+///   [`Protected::defaults`], or the place the target's own symbolic links
+///   lead one to. A run writes through a link, so with the target's `.bashrc`
+///   a link to `dotfiles/bashrc`, an append to `.bashrc` is a change at
+///   `dotfiles/bashrc`, and that is protected with `.bashrc`. Each protected
+///   path is resolved through the target's links, and the place it leads to is
+///   protected with each link on the way; so is what each link inside a
+///   protected directory leads to. A protected name is looked up in the
+///   target's top and in each directory on a change's path, where git's
+///   repositories are read too, and what an entry of it found there leads to
+///   is protected;
 /// - the target changed it after the run began: an entry at a path the change
 ///   modifies, removes or replaces whose change time is not before the
 ///   reference time (below), anything beneath a directory the change removes
@@ -355,15 +364,12 @@ impl<'a> Apply<'a> {
             .collect();
         let git_directories = self.protected.iter().any(Protected::is_git);
         let mut protected = self.protected.clone();
-        if git_directories {
-            protected.extend(
-                git::protected(target.as_fd(), &self.target, &chosen).map_err(
-                    |(path, errno)| {
-                        ProvisionError::io("reading", self.target.join(path), errno.into())
-                    },
-                )?,
-            );
-        }
+        protected.extend(
+            protect::through_target(target.as_fd(), &self.target, &self.protected, &chosen)
+                .map_err(|(path, errno)| {
+                    ProvisionError::io("reading", self.target.join(path), errno.into())
+                })?,
+        );
         let mut plan = Plan {
             target_path: &self.target,
             target,

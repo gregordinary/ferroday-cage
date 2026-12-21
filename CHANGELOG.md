@@ -599,7 +599,12 @@ consumer upgrading can skip it.
   those or at a hook leads to, each where it lies in the target. It refuses
   changes that would make a directory one git takes for a git directory, under
   any name. `Protected::defaults` adds git's user configuration at the top,
-  `.gitconfig` and `.config/git`.
+  `.gitconfig` and `.config/git`. Every protected path is resolved through the
+  target's own links the same way: an append through a `.bashrc` that links to
+  `dotfiles/bashrc` was applied at `dotfiles/bashrc`. The apply now protects
+  the place a protected path leads to with each link on the way, what each link
+  inside a protected directory leads to, and what a link of a protected name
+  leads to in the target's top and along each change's path.
 - `fcage` escapes every control character in what it says of its own, on
   standard error and in an event's `text`, and indents every line of a message
   after its first. A profile's key holding a line break, as a TOML or JSON

@@ -1150,11 +1150,19 @@ the rest through. A change is refused for one of these reasons:
   may itself be a link. `links_leading_out` writes such links, for a tree whose
   links lead out by design, and `--links-leading-out` on the command line.
 
-A run writes through a link. A hook written through a `.git` that is a link to
-`gitdata` is listed as `gitdata/hooks/pre-commit`, which the name `.git` alone
-does not protect. Where `.git` is protected, the apply also protects what git
-reads of a repository under other names, in the target and along each change's
-path:
+A run writes through a link, so a change is listed where the link leads. Where
+the target's `.bashrc` is a link to `dotfiles/bashrc`, as a dotfile manager
+makes it, an append to `.bashrc` is a change at `dotfiles/bashrc`. So the apply
+resolves each protected path through the target's own links. It protects the
+place a path leads to and each link on the way, and follows each link inside a
+protected directory, such as a hook in `.husky` that links to a script
+elsewhere. A protected name is looked up in the target's top and in each
+directory on a change's path. A link of that name elsewhere is not followed.
+
+A hook written through a `.git` that is a link to `gitdata` is listed as
+`gitdata/hooks/pre-commit`. Where `.git` is protected, the apply also protects
+what git reads of a repository under other names, in the target and along each
+change's path:
 
 - Any directory git takes for a git directory, whatever its name. It holds a
   `HEAD`, and either `objects` and `refs` or a `commondir`.

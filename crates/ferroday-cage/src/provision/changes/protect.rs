@@ -2,12 +2,18 @@
 //! a tool acts on what it finds before the user runs anything of the project's
 //! ([`Protected::defaults`]), and those the caller adds.
 
-use std::ffi::{OsStr, OsString};
+use std::collections::HashSet;
+use std::ffi::{CString, OsStr, OsString};
 use std::fmt;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
+use rustix::io::Errno;
+
 use super::apply::removes;
+use super::git::{self, Git};
+use super::places::{self, Places, kind_at};
 use super::{Change, EntryKind};
 use crate::path::is_ordinary_component;
 
@@ -19,6 +25,15 @@ use crate::path::is_ordinary_component;
 /// removes or replaces a directory the target holds it in, and where it leaves
 /// anything but a directory above a protected path: a symbolic link added at
 /// `.github` would have `.github/workflows` resolve wherever it points.
+///
+/// A run writes through a symbolic link, so a change is listed where the link
+/// leads: with the target's `.bashrc` a link to `dotfiles/bashrc`, an append
+/// to `.bashrc` is a change at `dotfiles/bashrc`. An apply protects a path
+/// where the target's own links lead it too, with each link on the way, and
+/// what each link inside a protected directory leads to; it protects what a
+/// link of a protected name leads to where the name lies in the target's top
+/// or in a directory on a change's path. See [What is
+/// refused](crate::provision::Apply#what-is-refused).
 ///
 /// Names are compared without regard to ASCII case, as a directory whose
 /// filesystem looks names up case-insensitively, such as an ext4 directory
@@ -75,7 +90,7 @@ impl Protected {
     }
 
     /// Whether this protects the name `.git`, under which an apply protects what
-    /// a repository's `.git` leads to as well ([`super::git::protected`]).
+    /// a repository's `.git` leads to as well ([`super::git`]).
     pub(super) fn is_git(&self) -> bool {
         matches!(self, Protected::Name(name) if same_name(name, OsStr::new(".git")))
     }
@@ -91,7 +106,7 @@ impl Protected {
     /// Whether this protects everything the target holds: a path that names the
     /// target's top, and whatever is not a relative path of ordinary names, or
     /// one ordinary name.
-    fn is_everything(&self) -> bool {
+    pub(super) fn is_everything(&self) -> bool {
         match self {
             Protected::Path(path) => {
                 path.as_os_str().is_empty()
@@ -244,6 +259,94 @@ impl Protected {
     }
 }
 
+/// The paths of the target `protected` covers besides those it names, each a
+/// [`Protected::Path`]: where the target's own symbolic links lead what it
+/// names, and with `.git` among them, what git reads of a repository under
+/// other names ([`git`]).
+///
+/// A run writes through a link, so a write through a link the target holds at
+/// a protected path, or above one, is a change at the place the link leads
+/// to, and one through a link inside a protected directory is a change
+/// wherever that link leads. So:
+///
+/// - each protected path is resolved through the target's links, and the place
+///   it leads to is protected, with each link on the way ([`Places::place`]);
+/// - each protected name is looked up where git's own names are, in the
+///   target's top and in each directory of the target on a change's path, and
+///   where an entry of that name is found, what it leads to is protected;
+/// - in each directory those lead to, each link is followed in turn, and what
+///   it leads to is protected ([`Places::links_within`]).
+///
+/// A name in a directory no change lies in or beneath is not looked up: a
+/// link of that name there is not followed, as git does not read the
+/// repository of such a directory either.
+pub(super) fn through_target(
+    target: BorrowedFd<'_>,
+    target_path: &Path,
+    protected: &[Protected],
+    changes: &[&Change],
+) -> Result<Vec<Protected>, (PathBuf, Errno)> {
+    let mut places = Places::new(target, target_path).map_err(|errno| (PathBuf::new(), errno))?;
+    for one in protected {
+        if let Protected::Path(path) = one
+            && !one.is_everything()
+        {
+            let at = |errno| (path.clone(), errno);
+            if let Some(led) = places.place(path).map_err(at)? {
+                places.links_within(&led).map_err(at)?;
+            }
+        }
+    }
+    let names: Vec<CString> = protected
+        .iter()
+        .filter(|one| !one.is_everything() && !one.is_git())
+        .filter_map(|one| match one {
+            Protected::Name(name) => CString::new(name.as_bytes()).ok(),
+            Protected::Path(_) => None,
+        })
+        .collect();
+    let mut git = protected.iter().any(Protected::is_git).then(Git::new);
+    if git.is_some() {
+        git::completed(&mut places, changes)?;
+    }
+    if names.is_empty() && git.is_none() {
+        return Ok(places.into_protected());
+    }
+    let mut unreached: HashSet<PathBuf> = HashSet::new();
+    for candidate in places::candidates(changes) {
+        if candidate
+            .parent()
+            .is_some_and(|parent| unreached.contains(parent))
+        {
+            unreached.insert(candidate);
+            continue;
+        }
+        let failed = |errno| (candidate.clone(), errno);
+        let Some(dir) = places.held(&candidate).map_err(failed)? else {
+            unreached.insert(candidate);
+            continue;
+        };
+        for name in &names {
+            if kind_at(dir.as_fd(), name).map_err(failed)?.is_none() {
+                continue;
+            }
+            let from = rustix::io::fcntl_dupfd_cloexec(&dir, 0).map_err(failed)?;
+            let named = Path::new(OsStr::from_bytes(name.to_bytes()));
+            if let Some(led) = places
+                .place_from(Some(from), candidate.clone(), named)
+                .map_err(failed)?
+            {
+                places.links_within(&led).map_err(failed)?;
+            }
+        }
+        if let Some(git) = &mut git {
+            git.directory(&mut places, dir.as_fd(), &candidate)
+                .map_err(failed)?;
+        }
+    }
+    Ok(places.into_protected())
+}
+
 /// `path` as a path from the target's top holding ordinary names alone, empty
 /// for the top itself, or `None` where it climbs above the top.
 ///
@@ -303,9 +406,117 @@ impl fmt::Display for Protected {
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::symlink;
+
     use super::*;
     use crate::provision::changes::apply::fixture::{after_a_tick, layers, write};
     use crate::provision::changes::{ApplyRefusalReason, ChangeSet};
+
+    /// A write through a link the target holds at a protected path, above one,
+    /// or inside a protected directory, is a change at the place the link leads
+    /// to, and is refused there, naming that place; so is one through a link a
+    /// protected name is held under where a change lies. What no link leads to
+    /// is not protected for it.
+    #[test]
+    fn what_the_target_s_links_lead_a_protected_path_to_is_protected() {
+        let (scratch, overlay, lower, upper) = layers("apply-protected-links");
+        // A home directory whose dotfiles a tool keeps elsewhere: a link at a
+        // protected path, one above protected paths, an absolute one, and links
+        // inside protected directories, one to a directory holding another.
+        write(lower.join("dotfiles/bashrc"), "echo safe\n");
+        symlink("dotfiles/bashrc", lower.join(".bashrc")).unwrap();
+        std::fs::create_dir_all(lower.join("dotfiles/config/git")).unwrap();
+        symlink("dotfiles/config", lower.join(".config")).unwrap();
+        write(lower.join("dotfiles/gitconfig"), "[user]\n");
+        symlink(lower.join("dotfiles/gitconfig"), lower.join(".gitconfig")).unwrap();
+        std::fs::create_dir(lower.join(".ssh")).unwrap();
+        symlink(
+            "../keys/authorized_keys",
+            lower.join(".ssh/authorized_keys"),
+        )
+        .unwrap();
+        std::fs::create_dir_all(lower.join(".husky")).unwrap();
+        symlink("../scripts/pre-commit", lower.join(".husky/pre-commit")).unwrap();
+        std::fs::create_dir_all(lower.join("dotfiles/config/fish")).unwrap();
+        symlink(
+            "../../../fishconf",
+            lower.join("dotfiles/config/fish/conf.d"),
+        )
+        .unwrap();
+        std::fs::create_dir(lower.join("fishconf")).unwrap();
+        symlink("../tools/prompt.fish", lower.join("fishconf/prompt.fish")).unwrap();
+        // A name held under a link, at the top and in a directory a change
+        // lies in.
+        symlink("shared/envrc", lower.join(".envrc")).unwrap();
+        std::fs::create_dir(lower.join("app")).unwrap();
+        symlink("../shared/app-envrc", lower.join("app/.envrc")).unwrap();
+        // Links a protected path does not lead through.
+        write(lower.join("notes/plain"), "notes\n");
+        symlink("notes/plain", lower.join("readme")).unwrap();
+        let since = after_a_tick();
+        for path in [
+            "dotfiles/bashrc",
+            "dotfiles/config/git/config",
+            "dotfiles/config/autostart/run.desktop",
+            "dotfiles/gitconfig",
+            "keys/authorized_keys",
+            "scripts/pre-commit",
+            "fishconf/other.fish",
+            "tools/prompt.fish",
+            "shared/envrc",
+            "shared/app-envrc",
+            "app/src/main.rs",
+            "notes/plain",
+            "other",
+        ] {
+            write(upper.join(path), "run\n");
+        }
+        let changes = ChangeSet::read(&overlay).unwrap();
+        let refused: Vec<(String, ApplyRefusalReason)> = changes
+            .apply(&lower)
+            .since(since)
+            .check()
+            .unwrap()
+            .into_iter()
+            .map(|refusal| {
+                (
+                    refusal.path().display().to_string(),
+                    refusal.reason().clone(),
+                )
+            })
+            .collect();
+        let at = |path: &str| ApplyRefusalReason::Protected(Protected::Path(PathBuf::from(path)));
+        assert_eq!(
+            refused,
+            [
+                ("dotfiles/bashrc".to_string(), at("dotfiles/bashrc")),
+                (
+                    "dotfiles/config/autostart".to_string(),
+                    at("dotfiles/config/autostart")
+                ),
+                (
+                    "dotfiles/config/autostart/run.desktop".to_string(),
+                    at("dotfiles/config/autostart")
+                ),
+                (
+                    "dotfiles/config/git/config".to_string(),
+                    at("dotfiles/config/git")
+                ),
+                ("dotfiles/gitconfig".to_string(), at("dotfiles/gitconfig")),
+                ("fishconf/other.fish".to_string(), at("fishconf")),
+                (
+                    "keys/authorized_keys".to_string(),
+                    at("keys/authorized_keys")
+                ),
+                ("scripts/pre-commit".to_string(), at("scripts/pre-commit")),
+                ("shared/app-envrc".to_string(), at("shared/app-envrc")),
+                ("shared/envrc".to_string(), at("shared/envrc")),
+                ("tools/prompt.fish".to_string(), at("tools/prompt.fish")),
+            ],
+            "{refused:#?}"
+        );
+        drop(scratch);
+    }
 
     /// What is protected is read into the form a change's path has: a spelling
     /// of a path or a name that differs in what says nothing is that path or

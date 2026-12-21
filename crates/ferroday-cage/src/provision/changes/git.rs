@@ -4,29 +4,30 @@
 //! each hooks directory it runs hooks from. An apply that protects `.git`
 //! protects each of these too, with what a link among them leads to, and a
 //! directory the changes themselves would make one git takes for a repository's
-//! ([`protected`]).
+//! ([`Git::directory`], [`completed`]).
 //!
 //! A run's changes are read from its upper, where the overlay resolved every
 //! link the run wrote through, so a hook the run wrote through a `.git` link
 //! is listed under the name the link leads to, and the name `.git` alone
-//! protects none of it.
+//! protects none of it. Each path is resolved through the target's links as
+//! every protected path is ([`Places::place`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
-use std::ffi::{CStr, CString, OsStr};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::collections::{BTreeMap, HashSet};
+use std::ffi::{CStr, OsStr};
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{self, AtFlags, FileType};
+use rustix::fs::{self, FileType};
 use rustix::io::Errno;
 
-use super::super::containment::{self, MAX_FOLLOWS, splice};
+use super::super::containment;
 use super::super::read_within;
 use super::apply::creates_dir;
-use super::entry::{resolve, split};
-use super::protect::{Protected, same_name};
+use super::entry::split;
+use super::places::{Places, kind_at};
+use super::protect::same_name;
 use super::{Change, EntryKind, file_type};
-use crate::mechanism::bounds::LINK_BUF;
 
 /// The most a gitfile or a configuration file is read of. Git's own are a few
 /// hundred bytes.
@@ -39,88 +40,6 @@ const MAX_INCLUDE_DEPTH: usize = 10;
 /// among them, so a file that includes several others at each level costs a
 /// bounded number of reads.
 const MAX_CONFIG_FILES: usize = 64;
-
-/// The paths of the target, from its top, that git reads as a repository's own
-/// along the paths `changes` lie at, or would once they are applied, each a
-/// [`Protected::Path`].
-///
-/// Each directory the target holds on a change's path is asked, the top and the
-/// change's own path included, reached without following a link:
-///
-/// - whether git takes it for a git directory, whatever its name, as
-///   [`is_git_directory`] tells one. The directory is protected, with what its
-///   configuration names;
-/// - whether it holds a `.git`, which makes it the work tree of a repository.
-///   The git directory that `.git` is, or leads to as a link or a gitfile
-///   (`gitdir: PATH`), is protected where it lies in the target, with the
-///   common directory a linked work tree's `commondir` names. Its
-///   configuration is read, and each file an `include.path` or an
-///   `includeIf.*.path` names in the target is protected, as is each
-///   directory a `core.hooksPath` names there.
-///
-/// Each directory the changes put one of git's own names in is asked whether
-/// it would be a git directory once they are applied ([`completed`]).
-///
-/// A path a link, a gitfile or a setting names is resolved in the target as git
-/// resolves it: relative to the directory it lies in, or for a hooks path to
-/// the work tree, and through every link on the way. Each link it passes is
-/// protected with the place it ends at, and so is what a link at a
-/// repository's configuration, its hooks directory, or a hook in one leads to.
-/// An absolute path, or one a setting gives under `~/`, counts where it lies in
-/// the target. A git directory outside the target is not read, so what its
-/// configuration names is not protected. Nothing beyond what lies on a change's
-/// path is asked: the repository of a directory no change lies in or beneath is
-/// not read.
-pub(super) fn protected(
-    target: BorrowedFd<'_>,
-    target_path: &Path,
-    changes: &[&Change],
-) -> Result<Vec<Protected>, (PathBuf, Errno)> {
-    let mut candidates: BTreeSet<PathBuf> = BTreeSet::new();
-    for change in changes {
-        let mut path = PathBuf::new();
-        candidates.insert(path.clone());
-        for component in change.path().components() {
-            path.push(component);
-            candidates.insert(path.clone());
-        }
-    }
-    let mut reader = Reader {
-        target,
-        top: std::fs::canonicalize(target_path).ok(),
-        home: std::env::var_os("HOME").map(PathBuf::from),
-        read: HashSet::new(),
-        found: completed(target, changes)?,
-    };
-    let mut unreached: HashSet<PathBuf> = HashSet::new();
-    for candidate in candidates {
-        if candidate
-            .parent()
-            .is_some_and(|parent| unreached.contains(parent))
-        {
-            unreached.insert(candidate);
-            continue;
-        }
-        let Some(dir) = reader
-            .held(&candidate)
-            .map_err(|errno| (candidate.clone(), errno))?
-        else {
-            unreached.insert(candidate);
-            continue;
-        };
-        reader
-            .directory(dir.as_fd(), &candidate)
-            .map_err(|errno| (candidate, errno))?;
-    }
-    // A path beneath another found says nothing the other does not.
-    let mut found: Vec<PathBuf> = Vec::new();
-    for path in reader.found {
-        if !found.last().is_some_and(|above| path.starts_with(above)) {
-            found.push(path);
-        }
-    }
-    Ok(found.into_iter().map(Protected::Path).collect())
-}
 
 /// The names git tells a git directory by.
 const TELLING: [&CStr; 4] = [c"HEAD", c"commondir", c"objects", c"refs"];
@@ -148,30 +67,17 @@ fn tells(mut kind: impl FnMut(&CStr) -> Result<Option<FileType>, Errno>) -> Resu
         && (file(kind(commondir)?) || (kind(objects)?.is_some() && kind(refs)?.is_some())))
 }
 
-/// The type of the entry `name` of `dir`, or `None` where there is none, or the
-/// caller cannot tell: git, run by the caller, cannot either.
-fn kind_at(dir: BorrowedFd<'_>, name: &CStr) -> Result<Option<FileType>, Errno> {
-    match fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
-        Ok(stat) => Ok(Some(file_type(&stat))),
-        Err(Errno::NOENT | Errno::NOTDIR | Errno::ACCESS) => Ok(None),
-        Err(errno) => Err(errno),
-    }
-}
-
-/// The directories, from the target's top, that git would take for git
-/// directories once `changes` are applied, among those the changes put one of
-/// git's own names in ([`TELLING`]): one the run composed under an ordinary
-/// name, and one the target held part of.
+/// Records in `places` the directories, from the target's top, that git would
+/// take for git directories once `changes` are applied, among those the
+/// changes put one of git's own names in ([`TELLING`]): one the run composed
+/// under an ordinary name, and one the target held part of.
 ///
 /// Each is judged by what it would hold: what a change leaves at the name, and
 /// otherwise what the target holds there, which is nothing beneath a directory
 /// the changes make. So changes a caller applies a part at a time are refused
 /// at the part that completes one. An entry an apply does not write leaves what
 /// the target holds where it is.
-fn completed(
-    target: BorrowedFd<'_>,
-    changes: &[&Change],
-) -> Result<BTreeSet<PathBuf>, (PathBuf, Errno)> {
+pub(super) fn completed(places: &mut Places, changes: &[&Change]) -> Result<(), (PathBuf, Errno)> {
     let mut telling: BTreeMap<&Path, Vec<(&OsStr, Option<FileType>)>> = BTreeMap::new();
     for change in changes {
         let (Some(dir), Some(leaf)) = (change.path().parent(), change.path().file_name()) else {
@@ -190,12 +96,11 @@ fn completed(
         .filter(|change| creates_dir(change))
         .map(|change| change.path())
         .collect();
-    let mut completed = BTreeSet::new();
     for (path, left) in telling {
         let failed = |errno| (path.to_path_buf(), errno);
         let held = match path.ancestors().any(|above| made.contains(above)) {
             true => None,
-            false => held(target, path).map_err(failed)?,
+            false => places.held(path).map_err(failed)?,
         };
         let tells = tells(|name| {
             let named = OsStr::from_bytes(name.to_bytes());
@@ -209,44 +114,72 @@ fn completed(
         })
         .map_err(failed)?;
         if tells {
-            completed.insert(path.to_path_buf());
+            places.insert(path.to_path_buf());
         }
     }
-    Ok(completed)
+    Ok(())
 }
 
-/// The directory `path` of the target, reached without following a link, or
-/// `None` where there is none the caller can reach.
-fn held(target: BorrowedFd<'_>, path: &Path) -> Result<Option<OwnedFd>, Errno> {
-    match resolve(target, path) {
-        Ok(dir) => Ok(Some(dir)),
-        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::ACCESS) => Ok(None),
-        Err(errno) => Err(errno),
-    }
-}
-
-/// What one search of a target reads it through, and the paths it found.
-struct Reader<'a> {
-    /// The target's top.
-    target: BorrowedFd<'a>,
-    /// The target's top as the host names it, links resolved, against which an
-    /// absolute path is read; `None` where it cannot be told.
-    top: Option<PathBuf>,
+/// What one search of a target for what git reads has read so far.
+#[derive(Default)]
+pub(super) struct Git {
     /// The caller's home directory, which `~/` names.
     home: Option<PathBuf>,
     /// The git directories read, each with the work tree it was read for.
     read: HashSet<(PathBuf, PathBuf)>,
-    /// The paths found, from the target's top.
-    found: BTreeSet<PathBuf>,
+}
+
+impl Git {
+    /// A search that has read nothing yet.
+    pub(super) fn new() -> Git {
+        Git {
+            home: std::env::var_os("HOME").map(PathBuf::from),
+            read: HashSet::new(),
+        }
+    }
+
+    /// Asks the directory `dir` of the target, at `path`, reached without
+    /// following a link, what git reads there, and records it in `places`:
+    ///
+    /// - whether git takes it for a git directory, whatever its name, as
+    ///   [`is_git_directory`] tells one. The directory is protected, with what
+    ///   its configuration names;
+    /// - whether it holds a `.git`, which makes it the work tree of a
+    ///   repository. The git directory that `.git` is, or leads to as a link or
+    ///   a gitfile (`gitdir: PATH`), is protected where it lies in the target,
+    ///   with the common directory a linked work tree's `commondir` names. Its
+    ///   configuration is read, and each file an `include.path` or an
+    ///   `includeIf.*.path` names in the target is protected, as is each
+    ///   directory a `core.hooksPath` names there.
+    ///
+    /// A path a link, a gitfile or a setting names is resolved in the target as
+    /// git resolves it: relative to the directory it lies in, or for a hooks
+    /// path to the work tree, and through every link on the way
+    /// ([`Places::place`]). Each link it passes is protected with the place it
+    /// ends at, and so is what a link at a repository's configuration, in its
+    /// hooks directory, or beneath that leads to. An absolute path, or one a
+    /// setting gives under `~/`, counts where it lies in the target. A git
+    /// directory outside the target is not read, so what its configuration
+    /// names is not protected.
+    pub(super) fn directory(
+        &mut self,
+        places: &mut Places,
+        dir: BorrowedFd<'_>,
+        path: &Path,
+    ) -> Result<(), Errno> {
+        Reader { places, git: self }.directory(dir, path)
+    }
+}
+
+/// What one search of a target reads it through: the places it records, and
+/// what it has read so far.
+struct Reader<'r> {
+    places: &'r mut Places,
+    git: &'r mut Git,
 }
 
 impl Reader<'_> {
-    /// [`held`] of this reader's target.
-    fn held(&self, path: &Path) -> Result<Option<OwnedFd>, Errno> {
-        held(self.target, path)
-    }
-
-    /// Asks the directory `dir`, at `path`, what [`protected`] asks of each.
+    /// [`Git::directory`].
     fn directory(&mut self, dir: BorrowedFd<'_>, path: &Path) -> Result<(), Errno> {
         if is_git_directory(dir)? {
             self.repository(path, path)?;
@@ -254,7 +187,7 @@ impl Reader<'_> {
         if kind_at(dir, c".git")?.is_none() {
             return Ok(());
         }
-        let Some(named) = self.place(&path.join(".git"))? else {
+        let Some(named) = self.places.place(&path.join(".git"))? else {
             return Ok(());
         };
         let git_dir = match self.file(&named)? {
@@ -273,17 +206,21 @@ impl Reader<'_> {
     /// `work_tree`, with its common directory, and what its configuration
     /// and its hooks lead to.
     fn repository(&mut self, git_dir: &Path, work_tree: &Path) -> Result<(), Errno> {
-        let Some(git_dir) = self.place(git_dir)? else {
+        let Some(git_dir) = self.places.place(git_dir)? else {
             return Ok(());
         };
-        if !self.read.insert((git_dir.clone(), work_tree.to_path_buf())) {
+        if !self
+            .git
+            .read
+            .insert((git_dir.clone(), work_tree.to_path_buf()))
+        {
             return Ok(());
         }
         let mut directories = vec![git_dir.clone()];
-        if let Some(commondir) = self.place(&git_dir.join("commondir"))?
+        if let Some(commondir) = self.places.place(&git_dir.join("commondir"))?
             && let Some(text) = self.file(&commondir)?
             && let Some(common) = self.from(&git_dir, first_line(&text))
-            && let Some(common) = self.place(&common)?
+            && let Some(common) = self.places.place(&common)?
         {
             directories.push(common);
         }
@@ -307,32 +244,9 @@ impl Reader<'_> {
             }
         }
         for hooks in hooks {
-            self.hooks(&hooks)?;
-        }
-        Ok(())
-    }
-
-    /// Protects the hooks directory `path` names, and what each link in it
-    /// leads to: a hook is commonly a link to a script the tree holds.
-    fn hooks(&mut self, path: &Path) -> Result<(), Errno> {
-        let Some(hooks) = self.place(path)? else {
-            return Ok(());
-        };
-        let Some(dir) = self.held(&hooks)? else {
-            return Ok(());
-        };
-        let names = match containment::dir_entries(dir.as_fd()) {
-            Ok(entries) => entries
-                .map(|entry| entry.map(|entry| entry.file_name().to_owned()))
-                .collect::<Result<Vec<CString>, Errno>>()?,
-            // Git cannot read a directory the caller cannot, but runs a hook of
-            // it by its name; the names are not to be had.
-            Err(Errno::ACCESS) => return Ok(()),
-            Err(errno) => return Err(errno),
-        };
-        for name in names {
-            if kind_at(dir.as_fd(), &name)? == Some(FileType::Symlink) {
-                self.place(&hooks.join(OsStr::from_bytes(name.to_bytes())))?;
+            // A hook is commonly a link to a script the tree holds.
+            if let Some(hooks) = self.places.place(&hooks)? {
+                self.places.links_within(&hooks)?;
             }
         }
         Ok(())
@@ -348,7 +262,7 @@ impl Reader<'_> {
         read: &mut HashSet<PathBuf>,
         settings: &mut Settings,
     ) -> Result<(), Errno> {
-        let Some(place) = self.place(path)? else {
+        let Some(place) = self.places.place(path)? else {
             return Ok(());
         };
         if depth > MAX_INCLUDE_DEPTH
@@ -378,14 +292,14 @@ impl Reader<'_> {
     /// link and read whole up to [`LIMIT`], or `None` where there is none, it is
     /// something else, it holds more, or it cannot be read: git cannot read it
     /// either.
-    fn file(&self, path: &Path) -> Result<Option<Vec<u8>>, Errno> {
+    fn file(&mut self, path: &Path) -> Result<Option<Vec<u8>>, Errno> {
         let Ok((parent, name)) = split(path) else {
             return Ok(None);
         };
-        let Some(dir) = self.held(parent)? else {
+        let Some(dir) = self.places.held(parent)? else {
             return Ok(None);
         };
-        let stat = match fs::statat(&dir, &name, AtFlags::SYMLINK_NOFOLLOW) {
+        let stat = match fs::statat(&dir, &name, fs::AtFlags::SYMLINK_NOFOLLOW) {
             Ok(stat) => stat,
             Err(Errno::NOENT | Errno::ACCESS) => return Ok(None),
             Err(errno) => return Err(errno),
@@ -407,93 +321,13 @@ impl Reader<'_> {
         }
     }
 
-    /// Protects the place `path`, from the target's top, leads to, and each
-    /// link it is reached through, and returns the place, with no link on it, or
-    /// `None` where it lies outside the target or at no place at all.
-    ///
-    /// The links resolve as the kernel resolves them for the caller's git, so a
-    /// `..` after a link climbs from where the link leads, and an absolute one
-    /// is read against the host ([`inside`](Self::inside)). What is not there
-    /// yet is protected where it would be, since git reads it once it is.
-    fn place(&mut self, path: &Path) -> Result<Option<PathBuf>, Errno> {
-        let mut pending: VecDeque<Vec<u8>> = VecDeque::new();
-        splice(path.as_os_str().as_bytes(), &mut pending);
-        let mut at = PathBuf::new();
-        let mut dir = self.held(&at)?;
-        let mut follows = 0;
-        let mut buffer = [0u8; LINK_BUF];
-        while let Some(name) = pending.pop_front() {
-            match name.as_slice() {
-                b"" | b"." => continue,
-                b".." => {
-                    if !at.pop() {
-                        return Ok(None);
-                    }
-                    dir = self.held(&at)?;
-                    continue;
-                }
-                _ => {}
-            }
-            let Ok(leaf) = CString::new(name) else {
-                return Ok(None);
-            };
-            let next = at.join(OsStr::from_bytes(leaf.to_bytes()));
-            let kind = match &dir {
-                Some(dir) => match kind_at(dir.as_fd(), &leaf) {
-                    // A name no directory can hold.
-                    Err(Errno::NAMETOOLONG) => return Ok(None),
-                    kind => kind?,
-                },
-                None => None,
-            };
-            match (kind, &dir) {
-                (Some(FileType::Symlink), Some(held)) => {
-                    self.found.insert(next);
-                    follows += 1;
-                    if follows > MAX_FOLLOWS {
-                        return Ok(None);
-                    }
-                    let target = match containment::read_link(held.as_fd(), &leaf, &mut buffer) {
-                        Ok(Some(target)) => target,
-                        Ok(None) | Err(Errno::NOENT | Errno::INVAL) => return Ok(None),
-                        Err(errno) => return Err(errno),
-                    };
-                    if target.first() == Some(&b'/') {
-                        let Some(inside) = self.inside(Path::new(OsStr::from_bytes(target))) else {
-                            return Ok(None);
-                        };
-                        at = PathBuf::new();
-                        dir = self.held(&at)?;
-                        splice(inside.as_os_str().as_bytes(), &mut pending);
-                    } else {
-                        splice(target, &mut pending);
-                    }
-                }
-                (Some(FileType::Directory), Some(held)) => {
-                    dir = match containment::open_child_dir(held, &leaf, fs::OFlags::PATH) {
-                        Ok(dir) => Some(dir),
-                        Err(Errno::NOENT | Errno::NOTDIR | Errno::LOOP | Errno::ACCESS) => None,
-                        Err(errno) => return Err(errno),
-                    };
-                    at = next;
-                }
-                _ => {
-                    dir = None;
-                    at = next;
-                }
-            }
-        }
-        self.found.insert(at.clone());
-        Ok(Some(at))
-    }
-
     /// `value`, a path a gitfile or a repository's own file at `base` names, as
     /// one from the target's top, its links not resolved, or `None` where it is
     /// absolute and lies outside the target.
     fn from(&self, base: &Path, value: &[u8]) -> Option<PathBuf> {
         let named = Path::new(OsStr::from_bytes(value));
         match named.is_absolute() {
-            true => self.inside(named),
+            true => self.places.inside(named),
             false => Some(base.join(named)),
         }
     }
@@ -502,27 +336,11 @@ impl Reader<'_> {
     /// one, with `~/` the caller's home directory, as git expands it in one.
     fn setting(&self, base: &Path, value: &[u8]) -> Option<PathBuf> {
         match value.strip_prefix(b"~/") {
-            Some(rest) => self.inside(&self.home.as_ref()?.join(OsStr::from_bytes(rest))),
+            Some(rest) => self
+                .places
+                .inside(&self.git.home.as_ref()?.join(OsStr::from_bytes(rest))),
             None => self.from(base, value),
         }
-    }
-
-    /// The host's `absolute` path as one from the target's top, or `None` where
-    /// it leads elsewhere.
-    ///
-    /// The host resolves it up to the first directory that lies in the target,
-    /// whatever links name it, and what follows is left for
-    /// [`place`](Self::place) to resolve there.
-    fn inside(&self, absolute: &Path) -> Option<PathBuf> {
-        let top = self.top.as_ref()?;
-        let above: Vec<&Path> = absolute.ancestors().collect();
-        for prefix in above.into_iter().rev() {
-            let real = std::fs::canonicalize(prefix).ok()?;
-            if let Ok(within) = real.strip_prefix(top) {
-                return Some(within.join(absolute.strip_prefix(prefix).ok()?));
-            }
-        }
-        None
     }
 }
 
@@ -716,7 +534,7 @@ mod tests {
     use super::*;
     use crate::Overlay;
     use crate::provision::changes::apply::fixture::{after_a_tick, layers, write};
-    use crate::provision::changes::{ApplyRefusalReason, ChangeSet};
+    use crate::provision::changes::{ApplyRefusalReason, ChangeSet, Protected};
 
     /// The directories of the target the default-protected apply of the chosen
     /// changes names as protected, each once, sorted.

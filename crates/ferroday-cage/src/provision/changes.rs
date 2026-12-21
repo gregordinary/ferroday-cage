@@ -17,6 +17,7 @@ mod apply;
 mod entry;
 mod fork;
 mod git;
+mod places;
 mod protect;
 mod read;
 mod reference;
