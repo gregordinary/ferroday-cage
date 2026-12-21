@@ -2724,6 +2724,12 @@ consumer upgrading can skip it.
   kept upper left an entry without its `SLOT`, which failed every later read of
   the root, or without its `CONTENTS`, which the next resolution took for an
   installed package.
+- Reading a Gentoo root's package database charges each name a directory
+  lists to the 64 MiB the read may cost as the name is read, a category's as
+  well as an entry's, and stops the listing at the bound. A directory was
+  listed and sorted whole before its entries were charged, and the categories
+  were never charged, so a database of many names cost what it held before the
+  bound was asked.
 
 ### Internal
 

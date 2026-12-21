@@ -537,17 +537,27 @@ impl Rooted {
     /// question these callers ask is what is there, and nothing is a legitimate
     /// answer to it.
     ///
+    /// `admit` is asked of each name as it is read, before it is held, and the
+    /// listing stops with `None` at the first it refuses. The tree is the
+    /// untrusted code's, so how many names a directory holds is its choice too,
+    /// and a caller bounding what a walk holds charges each name there rather
+    /// than once the whole directory has been listed and sorted.
+    ///
     /// Enumerating a tree is the Gentoo layer's alone — its package database is
     /// a directory of directories, where Debian's and Alpine's are files whose
     /// names the layer already knows — so a build without that feature has no
     /// caller. The module's own blanket allowance does not cover it, since it
     /// is dead under `debian` as well.
     #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
-    pub(crate) fn directories(&self, relative: impl AsRef<Path>) -> io::Result<Vec<Vec<u8>>> {
+    pub(crate) fn directories(
+        &self,
+        relative: impl AsRef<Path>,
+        admit: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> io::Result<Option<Vec<Vec<u8>>>> {
         let components = components(relative.as_ref())?;
         let dir = match self.open_read_dir(&components) {
             Ok(dir) => dir,
-            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(Vec::new()),
+            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(Some(Vec::new())),
             Err(errno) => return Err(errno.into()),
         };
         let mut names = Vec::new();
@@ -568,11 +578,14 @@ impl Rooted {
                 _ => false,
             };
             if is_dir {
+                if !admit(name) {
+                    return Ok(None);
+                }
                 names.push(name.to_vec());
             }
         }
         names.sort();
-        Ok(names)
+        Ok(Some(names))
     }
 
     /// Whether anything occupies `relative` — a file, a directory, or a
@@ -1103,6 +1116,30 @@ mod tests {
         }
     }
 
+    /// What `tree` lists under `relative`, every name admitted.
+    fn listed(tree: &Rooted, relative: &str) -> Vec<Vec<u8>> {
+        tree.directories(relative, &mut |_| true)
+            .unwrap()
+            .expect("every name is admitted")
+    }
+
+    #[test]
+    fn a_directory_listing_stops_at_the_first_name_it_is_refused() {
+        let (scratch, tree) = tree("directories-admitted");
+        for name in ["a", "b", "c"] {
+            std::fs::create_dir_all(scratch.join("tree/var/db/pkg").join(name)).unwrap();
+        }
+        let mut asked = 0;
+        let listed = tree
+            .directories("/var/db/pkg", &mut |_| {
+                asked += 1;
+                asked < 2
+            })
+            .unwrap();
+        assert_eq!(listed, None);
+        assert_eq!(asked, 2, "the listing stops at the refusal");
+    }
+
     #[test]
     fn a_directory_listing_reports_the_subdirectories_sorted_and_nothing_else() {
         let (scratch, tree) = tree("directories");
@@ -1117,7 +1154,7 @@ mod tests {
         std::os::unix::fs::symlink("sys-libs", root.join("var/db/pkg/alias")).unwrap();
 
         assert_eq!(
-            tree.directories("/var/db/pkg").unwrap(),
+            listed(&tree, "/var/db/pkg"),
             [
                 b"app-crypt".to_vec(),
                 b"dev-vcs".to_vec(),
@@ -1126,8 +1163,8 @@ mod tests {
         );
         // Absent is an empty listing rather than a failure: the question is
         // what is there, and nothing is an answer to it.
-        assert!(tree.directories("/var/db/nothing").unwrap().is_empty());
-        assert!(tree.directories("/var/db/pkg/README").unwrap().is_empty());
+        assert!(listed(&tree, "/var/db/nothing").is_empty());
+        assert!(listed(&tree, "/var/db/pkg/README").is_empty());
     }
 
     #[test]
@@ -1143,9 +1180,9 @@ mod tests {
         std::os::unix::fs::symlink(scratch.join("outside"), root.join("escape")).unwrap();
 
         // The in-tree absolute link resolves within the tree.
-        assert_eq!(tree.directories("/var").unwrap(), [b"portage".to_vec()]);
+        assert_eq!(listed(&tree, "/var"), [b"portage".to_vec()]);
         // The one pointing at the host resolves to nothing at all.
-        assert!(tree.directories("/escape").unwrap().is_empty());
+        assert!(listed(&tree, "/escape").is_empty());
     }
 
     #[test]

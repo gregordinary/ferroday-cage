@@ -433,7 +433,7 @@ why = "As above: whether a name is an overlay whiteout."
 [[reach]]
 item = "provision::rooted::Rooted::open"
 code = 20
-tests = 5
+tests = 6
 cost = "share"
 why = "As above."
 

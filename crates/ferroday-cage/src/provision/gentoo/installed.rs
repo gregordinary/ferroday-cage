@@ -99,8 +99,9 @@ pub(super) const MERGING_PREFIX: &str = "-MERGING-";
 /// Nothing signs a root's database: it is what anything run in the root left
 /// there, a sandbox rooted on the overlay an increment is later staged into
 /// among them. So what reading it costs is bounded as what an index nothing
-/// signs costs is. Each entry is charged as it is listed and read: every file
-/// read at its length, the entry at what holding one costs, and every blocker
+/// signs costs is. Each entry is charged as it is listed and read: every name
+/// a listing reads, a category's as well, as it reads it, every file read at
+/// its length, the entry at what holding one costs, and every blocker
 /// it keeps at what a parsed atom costs, which is several times the four bytes
 /// `!a/b` takes to write one. Each file is read only to what is left, so the
 /// read that would pass the bound is the one refused.
@@ -509,12 +510,23 @@ impl Budget {
     /// Charges `cost` bytes, or refuses the database read from `at` where
     /// they are more than is left.
     fn charge(&mut self, cost: usize, at: &Path) -> Result<(), GentooError> {
+        if self.take(cost) {
+            Ok(())
+        } else {
+            Err(Budget::spent(at))
+        }
+    }
+
+    /// Takes `cost` bytes, answering whether they were there to take: what
+    /// [`charge`](Self::charge) asks, for a caller that reports the refusal
+    /// itself.
+    fn take(&mut self, cost: usize) -> bool {
         match self.left.checked_sub(cost as u64) {
             Some(left) => {
                 self.left = left;
-                Ok(())
+                true
             }
-            None => Err(Budget::spent(at)),
+            None => false,
         }
     }
 
@@ -588,20 +600,31 @@ impl Listed {
 /// An interrupted merge's entry is passed over: see [`MERGING_PREFIX`]. Every
 /// other one listed is charged to `budget` at what holding its two names costs,
 /// whether or not it names a package, so a database of directories naming none
-/// is bounded as one naming packages is.
+/// is bounded as one naming packages is. Each name a directory lists, a
+/// category's and an entry's alike, is charged as it is read, so a directory
+/// of more names than the budget holds is refused part way through listing it
+/// rather than once it is listed.
 fn entries(rooted: &Rooted, at: &Path, budget: &mut Budget) -> Result<Listing, GentooError> {
     let mut listing = Listing {
         entries: Vec::new(),
         skipped: Vec::new(),
     };
-    let categories = rooted
-        .directories(DB_DIR)
-        .map_err(GentooError::at("reading the package database", at))?;
+    let categories = listed(
+        rooted,
+        Path::new(DB_DIR),
+        at,
+        budget,
+        "reading the package database",
+    )?;
     for category in categories {
         let dir = Path::new(DB_DIR).join(OsStr::from_bytes(&category));
-        let entries = rooted
-            .directories(&dir)
-            .map_err(GentooError::at("reading a package database category", at))?;
+        let entries = listed(
+            rooted,
+            &dir,
+            at,
+            budget,
+            "reading a package database category",
+        )?;
         for pf in entries {
             if pf.starts_with(MERGING_PREFIX.as_bytes()) {
                 continue;
@@ -617,6 +640,24 @@ fn entries(rooted: &Rooted, at: &Path, budget: &mut Budget) -> Result<Listing, G
         }
     }
     Ok(listing)
+}
+
+/// The subdirectories of `dir`, each name charged to `budget` at what holding
+/// it costs as it is listed, `op` naming the listing in a failure of the read
+/// from `at`.
+fn listed(
+    rooted: &Rooted,
+    dir: &Path,
+    at: &Path,
+    budget: &mut Budget,
+    op: &'static str,
+) -> Result<Vec<Vec<u8>>, GentooError> {
+    rooted
+        .directories(dir, &mut |name| {
+            budget.take(size_of::<Vec<u8>>() + name.len())
+        })
+        .map_err(GentooError::at(op, at))?
+        .ok_or_else(|| Budget::spent(at))
 }
 
 /// Reads one entry: its name and version from the two directory names, its slot
@@ -1307,10 +1348,54 @@ mod tests {
         let mut budget = Budget::new();
         let listing = entries(&rooted, &dir, &mut budget).expect("the database is listed");
         assert_eq!((listing.entries.len(), listing.skipped.len()), (0, 1));
+        let listed = |name: &str| size_of::<Vec<u8>>() + name.len();
         assert_eq!(
             MAX_DATABASE_BYTES - budget.left,
-            (size_of::<(String, String)>() + "sys-libs".len() + name.len()) as u64,
+            (listed("sys-libs")
+                + listed(&name)
+                + size_of::<(String, String)>()
+                + "sys-libs".len()
+                + name.len()) as u64,
         );
+    }
+
+    #[test]
+    fn a_directory_is_charged_as_it_is_listed() {
+        // Nothing signs a root's database, so how many names a category holds
+        // is the tree's choice. Each is charged as it is read, so a listing
+        // past the budget stops there rather than being held and sorted first,
+        // and a category's own name is charged as an entry's is.
+        let dir = Scratch::for_test("gentoo-installed", "listed-budget");
+        for category in ["a-b", "c-d"] {
+            for at in 0..8 {
+                std::fs::create_dir_all(dir.join(DB_DIR).join(category).join(format!("p{at}-1")))
+                    .unwrap();
+            }
+        }
+        let rooted = Rooted::open(&dir).unwrap();
+        let listed = |name: &str| (size_of::<Vec<u8>>() + name.len()) as u64;
+        let mut budget = Budget::new();
+        entries(&rooted, &dir, &mut budget).expect("the database is listed");
+        let spent = MAX_DATABASE_BYTES - budget.left;
+        // Room for both categories' names and the first's eight entries, and
+        // none for the second's.
+        let room =
+            2 * listed("a-b") + 8 * listed("p0-1") + 8 * (size_of::<(String, String)>() + 7) as u64;
+        assert!(spent > room, "the fixture spends more than the room left");
+        let mut budget = Budget {
+            left: room + listed("p0-1"),
+        };
+        let Err(err) = entries(&rooted, &dir, &mut budget) else {
+            panic!("the second category is refused");
+        };
+        assert!(
+            crate::ErrorChain::new(&err)
+                .to_string()
+                .contains("costs more than"),
+            "{err}"
+        );
+        // Refused at the second of its names, before the rest were held.
+        assert!(budget.left < listed("p0-1"), "{}", budget.left);
     }
 
     #[test]
