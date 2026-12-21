@@ -2674,6 +2674,11 @@ consumer upgrading can skip it.
   setuid bit nor its file capability there. Such a helper counted as working,
   so a build and a provisioner's preflight passed and the map failed at the
   launch.
+- A batched download that a caller's `Fetch` answers as arrived, where the
+  sink refused the body as running past the size its entry may hold, is left
+  to the walk over the mirrors, which reports it as the body past its size it
+  is. It was checked as a body that arrived, and reported as one whose digest
+  did not match.
 
 ### Internal
 

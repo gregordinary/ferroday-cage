@@ -857,8 +857,14 @@ pub(crate) fn prefetch<T, E, W: Watch + ?Sized>(
                 fetcher.fetch_all(&mut fetching)
             };
             for ((at, sink), outcome) in sinks.into_iter().zip(outcomes) {
-                match finish(sink, outcome.is_ok()) {
-                    Ok(()) => arrived[at] = outcome.is_ok(),
+                // Asked of the sink as well as of the outcome, as the walk asks
+                // it: a transport of the caller's may answer a body its size
+                // refused as one that arrived. Such a job is left to the walk,
+                // which reports it as the body past its size it is rather than
+                // as one `verify` refuses.
+                let arrived_whole = outcome.is_ok() && sink.refused(&batch[at].url).is_ok();
+                match finish(sink, arrived_whole) {
+                    Ok(()) => arrived[at] = arrived_whole,
                     Err(err) => {
                         refused.get_or_insert((at, err));
                     }
@@ -1412,6 +1418,61 @@ mod tests {
             ferroday_cage_testkit::scratch::entries(dir).is_empty(),
             "left: {:?}",
             ferroday_cage_testkit::scratch::entries(dir)
+        );
+    }
+
+    #[test]
+    fn a_body_past_its_size_is_left_to_the_walk_whatever_the_transport_answers() {
+        // A transport of the caller's may answer a write its sink refused as a
+        // body that arrived. The sink is asked whether it refused one, so the
+        // job is not handed to the check as a body that fails it: the walk
+        // reports it as the body past its size it is.
+        struct Swallowing;
+        impl Fetch for Swallowing {
+            fn fetch(
+                &mut self,
+                _request: &FetchRequest<'_>,
+                sink: &mut dyn Write,
+            ) -> Result<(), FetchError> {
+                let _ = sink.write_all(&[b'x'; 4096]);
+                Ok(())
+            }
+        }
+
+        let dir = Scratch::new("cache-batch-swallowed");
+        let path = dir.join("package");
+        let entry = Entry {
+            path: &path,
+            dir: None,
+            size: Some(16),
+        };
+        let jobs = [Job {
+            url: "http://mirror.example/package".to_string(),
+            entry,
+        }];
+        let mut checked = 0;
+        let verified = prefetch(&mut Swallowing, &jobs, &mut Watching::patient(), |_, _| {
+            checked += 1;
+            Err::<(), _>("the body is not the one recorded")
+        })
+        .unwrap_or_else(|outcome| panic!("left to the walk: {outcome:?}"));
+        assert_eq!(verified, [None]);
+        assert_eq!(checked, 0, "nothing arrived to check");
+        assert!(ferroday_cage_testkit::scratch::entries(&dir).is_empty());
+
+        let err = download(
+            &mut Swallowing,
+            &["http://mirror.example".to_string()],
+            |mirror| format!("{mirror}/package"),
+            entry,
+            &mut Watching::patient(),
+            |_, _, _| Err::<(), _>("the body is not the one recorded"),
+            unserved,
+        )
+        .expect_err("the walk refuses it");
+        assert!(
+            matches!(&err, Failure::Fetch(FetchError::Io { .. })),
+            "refused as the body past its size: {err:?}"
         );
     }
 
