@@ -1144,7 +1144,9 @@ consumer upgrading can skip it.
   bytes are an HTTP request is judged as the most lenient server judges it,
   and a request line opened by whitespace, spaced by anything but spaces and
   tabs, holding a control byte, or holding a carriage return that ends no line
-  is refused. Other first bytes are carried as they stand.
+  is refused. So are first bytes a PROXY protocol header opens, behind which a
+  server that takes one reads the request or the ClientHello. Other first bytes
+  are carried as they stand.
 - The native network stack reports each flow of the guest's it carries or
   refuses, and each question its nameserver relays, refuses, or answers with no
   records. `NetStackHandle::take_reports` hands over the new `Reports`, the

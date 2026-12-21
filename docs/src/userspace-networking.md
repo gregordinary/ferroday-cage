@@ -581,6 +581,9 @@ guest sent:
   ClientHello is read.
 - **HTTP/1**: the `Host` header, and the host of an absolute or a `CONNECT`
   target, of [each request](#http-connections) on the connection.
+- **A PROXY protocol header** is refused rather than carried. A balancer writes
+  one ahead of what its client sent, and no client writes one. A server that
+  takes one reads the request or the ClientHello behind it.
 - **Anything else** is carried as it stands. Its address was admitted when the
   guest connected. SSH to a Git host is the common case, and Git's own protocol
   is another. Whether bytes that open with a method are an HTTP request is
@@ -655,6 +658,7 @@ from than the stack would:
   return and a line feed.
 - Two `Host` headers, or user information in a target.
 - HTTP/2 without TLS, whose host is in compressed headers.
+- A PROXY protocol header, of either version, ahead of anything.
 - A request two servers could find the end of in [different
   places](#http-connections).
 

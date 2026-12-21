@@ -20,7 +20,8 @@
 //!   method are a request is judged as the most lenient server judges it, so
 //!   those some server reads as one are not carried unread, but for the lines
 //!   [`is_request_line`] names.
-//! - **Anything else**, which the stack carries as it stands.
+//! - **Anything else**, which the stack carries as it stands, but for a PROXY
+//!   protocol header, which it refuses.
 //!
 //! A connection carries one HTTP/1 request after another, each of which may
 //! name a host of its own. A reader of its own reads each later one's head
@@ -40,8 +41,9 @@
 //! written as anything but a host name or an address, and a server name written
 //! as an address. So it does where a server could take the body of a request,
 //! or the protocol after it, for something else than the stack does; see
-//! [`HttpHead`]. The stack answers those as it answers a server the rules
-//! refuse.
+//! [`HttpHead`]. And so it does where a PROXY protocol header opens the stream,
+//! which a server that takes one reads past ([`PROXY_HEADERS`]). The stack
+//! answers those as it answers a server the rules refuse.
 //!
 //! A reading, once it is more than [`Reading::Incomplete`], does not change as
 //! more of the stream arrives, so the stack decides a head once. Nor is a byte
@@ -237,6 +239,9 @@ pub(super) struct HeadReader {
     /// The protocol being read, and how far into it. `None` before a stream's
     /// first byte, which says which of them it begins.
     protocol: Option<Head>,
+    /// Whether the bytes are a stream's first, which a [PROXY protocol
+    /// header](PROXY_HEADERS) may open.
+    stream: bool,
     /// How many bytes the last read was handed and left unfinished.
     read: usize,
 }
@@ -253,6 +258,7 @@ impl HeadReader {
     pub(super) fn of_stream() -> HeadReader {
         HeadReader {
             protocol: None,
+            stream: true,
             read: 0,
         }
     }
@@ -262,6 +268,7 @@ impl HeadReader {
     pub(super) fn of_request() -> HeadReader {
         HeadReader {
             protocol: Some(Head::Http(HttpHead::default())),
+            stream: false,
             read: 0,
         }
     }
@@ -275,6 +282,16 @@ impl HeadReader {
         // where the buffer they wait in hands over its first piece alone.
         if bytes.len() <= self.read {
             return Reading::Incomplete;
+        }
+        if self.stream {
+            match proxy_header(bytes) {
+                Some(Reading::Incomplete) => {
+                    self.read = bytes.len();
+                    return Reading::Incomplete;
+                }
+                Some(reading) => return reading,
+                None => {}
+            }
         }
         let head = self.protocol.get_or_insert_with(|| match bytes {
             [first, ..] if FIRST_RECORD_TLS.contains(first) => Head::Tls(TlsHello::default()),
@@ -296,6 +313,39 @@ impl HeadReader {
             reading => reading,
         }
     }
+}
+
+/// How a PROXY protocol header opens a stream: the three forms of version 1's
+/// line, and version 2's binary signature.
+///
+/// A balancer in front of a server writes one ahead of what its client sent,
+/// to tell the server who that client was. No client writes one, and a server
+/// that takes one reads past it to the ClientHello or the request behind it,
+/// which the stack would otherwise carry unread: version 1's line opens with a
+/// word and a space but is no request line, and version 2's signature reaches
+/// a NUL after two empty lines.
+const PROXY_HEADERS: [&[u8]; 4] = [
+    b"PROXY TCP4 ",
+    b"PROXY TCP6 ",
+    b"PROXY UNKNOWN",
+    b"\r\n\r\n\0\r\nQUIT\n",
+];
+
+/// What a PROXY protocol header makes of a stream's first `bytes`: refused
+/// where they open with one, unfinished where they may yet, and `None` where
+/// they open with none.
+fn proxy_header(bytes: &[u8]) -> Option<Reading> {
+    if PROXY_HEADERS.iter().any(|header| bytes.starts_with(header)) {
+        return Some(Reading::Unreadable {
+            protocol: Protocol::Http,
+            reason: "it opens with a PROXY protocol header, which no client sends, and behind \
+                     which a server that takes one reads the server asked for",
+        });
+    }
+    PROXY_HEADERS
+        .iter()
+        .any(|header| header.starts_with(bytes))
+        .then_some(Reading::Incomplete)
 }
 
 /// Reads `bytes`, a stream's first, at once: what a [`HeadReader`] makes of
@@ -1875,6 +1925,40 @@ mod tests {
             read(&records(&message(14_000), 1_000)),
             hello_to(Some("example.com"))
         );
+    }
+
+    #[test]
+    fn a_stream_a_proxy_protocol_header_opens_is_refused() {
+        // A server that takes the header reads past it to the request or the
+        // ClientHello behind it, which the stack would carry unread.
+        let request = b"GET / HTTP/1.1\r\nHost: denied.example\r\n\r\n";
+        let refused = unreadable(
+            Protocol::Http,
+            "it opens with a PROXY protocol header, which no client sends, and behind which a \
+             server that takes one reads the server asked for",
+        );
+        for header in [
+            &b"PROXY TCP4 192.0.2.1 198.51.100.7 40000 443\r\n"[..],
+            b"PROXY TCP6 2001:db8::1 2001:db8::2 40000 443\r\n",
+            b"PROXY UNKNOWN\r\n",
+            b"\r\n\r\n\0\r\nQUIT\n\x21\x11\x00\x0c\xc0\x00\x02\x01\xc6\x33\x64\x07\x9c\x40\x01\xbb",
+        ] {
+            for behind in [&request[..], FIXTURES[0].1] {
+                let bytes = [header, behind].concat();
+                assert_eq!(read(&bytes), refused, "{}", bytes.escape_ascii());
+                settles_once(&bytes);
+            }
+        }
+        // A request whose method is the word, and empty lines before one, are
+        // read as they were.
+        let proxy_method = b"PROXY / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        assert_eq!(
+            read(proxy_method),
+            asks(&["example.com"], proxy_method.len(), NEXT)
+        );
+        let spaced = b"\r\n\r\nGET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+        assert_eq!(read(spaced), asks(&["example.com"], spaced.len(), NEXT));
+        settles_once(spaced);
     }
 
     #[test]

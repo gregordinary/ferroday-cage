@@ -514,7 +514,8 @@ pub enum FlowRefusal {
     /// them. An HTTP request is refused this way too where the stack cannot tell
     /// what follows it: a body two servers could frame differently, bytes behind
     /// it that begin no request, or a protocol other than WebSocket it asks to
-    /// upgrade to, HTTP/2 (`h2c`) among them.
+    /// upgrade to, HTTP/2 (`h2c`) among them. So is a flow a PROXY protocol
+    /// header opens, which no client sends.
     #[non_exhaustive]
     ServerNameUnreadable {
         /// What the stack does not read, as a clause.
