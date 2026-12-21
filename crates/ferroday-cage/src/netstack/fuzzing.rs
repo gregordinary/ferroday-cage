@@ -13,6 +13,13 @@ pub fn client_hello(input: &[u8]) {
     super::server_name::exercise_client_hello(input);
 }
 
+/// Reads a ClientHello whose body is `input` past its first two bytes as the
+/// stack reads a QUIC connection's on a UDP flow: in CRYPTO frames of the size
+/// the first byte gives, in Initial packets in the order the second gives.
+pub fn quic_initial(input: &[u8]) {
+    super::quic::exercise(input);
+}
+
 /// Reads `bytes` as the stack reads a TCP flow's first bytes, as a request
 /// head where they begin one.
 pub fn http_head(bytes: &[u8]) {

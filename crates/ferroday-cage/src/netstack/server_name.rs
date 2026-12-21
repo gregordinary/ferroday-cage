@@ -365,21 +365,14 @@ pub(super) fn read(bytes: &[u8]) -> Reading {
 /// `decode_error`, or `400 Bad Request`. The alert goes out before any key is
 /// agreed, so it is in the clear, as a server's own would be there.
 pub(super) fn answer(protocol: Protocol, refusal: &FlowRefusal) -> Vec<u8> {
-    let unreadable = matches!(refusal, FlowRefusal::ServerNameUnreadable { .. });
     match protocol {
-        Protocol::Tls => {
-            let description = match unreadable {
-                true => ALERT_DECODE_ERROR,
-                false => ALERT_UNRECOGNIZED_NAME,
-            };
-            vec![RECORD_ALERT, 3, 3, 0, 2, ALERT_FATAL, description]
-        }
+        Protocol::Tls => vec![RECORD_ALERT, 3, 3, 0, 2, ALERT_FATAL, alert(refusal)],
         Protocol::Http => {
-            let status = match unreadable {
+            let status = match unread(refusal) {
                 true => "400 Bad Request",
                 false => "403 Forbidden",
             };
-            let body = format!("refused by the sandbox's network stack: {refusal}\n");
+            let body = format!("{}\n", refusal_text(refusal));
             format!(
                 "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\n\
                  Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -390,20 +383,45 @@ pub(super) fn answer(protocol: Protocol, refusal: &FlowRefusal) -> Vec<u8> {
     }
 }
 
+/// Whether `refusal` is of bytes the stack does not read, rather than of a
+/// server the rules refuse.
+fn unread(refusal: &FlowRefusal) -> bool {
+    matches!(refusal, FlowRefusal::ServerNameUnreadable { .. })
+}
+
+/// The TLS alert the stack answers a ClientHello `refusal` refuses with, as a
+/// server answers one: `decode_error` for one it cannot read, and
+/// `unrecognized_name` for a server the rules refuse. A QUIC connection carries
+/// it as a crypto error ([`quic`](super::quic)).
+pub(super) fn alert(refusal: &FlowRefusal) -> u8 {
+    match unread(refusal) {
+        true => ALERT_DECODE_ERROR,
+        false => ALERT_UNRECOGNIZED_NAME,
+    }
+}
+
+/// What the stack's answer to refused first bytes says of the refusal, where
+/// the protocol carries words: the body of an HTTP answer, and the reason of a
+/// QUIC one.
+pub(super) fn refusal_text(refusal: &FlowRefusal) -> String {
+    format!("refused by the sandbox's network stack: {refusal}")
+}
+
 /// The bytes of a stream read in order, each read answering `None` where
-/// fewer bytes remain than it takes.
-struct Cursor<'a>(&'a [u8]);
+/// fewer bytes remain than it takes: a ClientHello's here, and a QUIC packet's
+/// in [`quic`](super::quic).
+pub(super) struct Cursor<'a>(pub(super) &'a [u8]);
 
 impl<'a> Cursor<'a> {
     /// The next `count` bytes.
-    fn take(&mut self, count: usize) -> Option<&'a [u8]> {
+    pub(super) fn take(&mut self, count: usize) -> Option<&'a [u8]> {
         let (taken, rest) = self.0.split_at_checked(count)?;
         self.0 = rest;
         Some(taken)
     }
 
     /// The next byte.
-    fn byte(&mut self) -> Option<u8> {
+    pub(super) fn byte(&mut self) -> Option<u8> {
         self.take(1).map(|taken| taken[0])
     }
 
@@ -413,8 +431,9 @@ impl<'a> Cursor<'a> {
             .map(|taken| u16::from_be_bytes([taken[0], taken[1]]))
     }
 
-    /// The next vector with a one-byte length (RFC 8446, section 3.4).
-    fn vector8(&mut self) -> Option<&'a [u8]> {
+    /// The next vector with a one-byte length (RFC 8446, section 3.4), as a
+    /// QUIC long header writes a connection ID too.
+    pub(super) fn vector8(&mut self) -> Option<&'a [u8]> {
         let length = self.byte()?;
         self.take(usize::from(length))
     }
@@ -425,8 +444,25 @@ impl<'a> Cursor<'a> {
         self.take(usize::from(length))
     }
 
+    /// The next QUIC variable-length integer (RFC 9000, section 16): the two
+    /// high bits of its first byte give its length, one, two, four or eight
+    /// bytes, and the rest its value in network order.
+    pub(super) fn varint(&mut self) -> Option<u64> {
+        let first = self.byte()?;
+        let rest = self.take((1 << (first >> 6)) - 1)?;
+        Some(rest.iter().fold(u64::from(first & 0x3f), |value, &byte| {
+            value << 8 | u64::from(byte)
+        }))
+    }
+
+    /// The next vector with a QUIC variable-length integer for its length.
+    pub(super) fn vector_varint(&mut self) -> Option<&'a [u8]> {
+        let length = usize::try_from(self.varint()?).ok()?;
+        self.take(length)
+    }
+
     /// Whether every byte has been read.
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 }
@@ -462,22 +498,8 @@ impl TlsHello {
             reason,
         };
         loop {
-            if let Some(header) = self.handshake.get(..HANDSHAKE_HEADER) {
-                if header[0] != CLIENT_HELLO {
-                    return unreadable("its first handshake message is not a ClientHello");
-                }
-                let length = u32::from_be_bytes([0, header[1], header[2], header[3]]);
-                let length = usize::try_from(length).unwrap_or(usize::MAX);
-                if length > MAX_HEAD {
-                    return unreadable("its ClientHello is longer than 16 KiB");
-                }
-                let body = HANDSHAKE_HEADER..HANDSHAKE_HEADER + length;
-                if let Some(hello) = self.handshake.get(body) {
-                    return match server_name(hello) {
-                        Ok(host) => Reading::Hello { host },
-                        Err(reason) => unreadable(reason),
-                    };
-                }
+            if let Some(reading) = client_hello(&self.handshake) {
+                return reading;
             }
             let at = self.at;
             let header = &bytes[at..bytes.len().min(at + RECORD_HEADER)];
@@ -518,6 +540,37 @@ impl TlsHello {
             self.handshake.extend_from_slice(fragment);
             self.at = start + length;
         }
+    }
+}
+
+/// What the handshake messages a client opens with ask for, `handshake` from
+/// their first byte as far as they have arrived, or `None` while they do not
+/// finish the first. That one must be a ClientHello no longer than [`MAX_HEAD`],
+/// whose server name is read as [`server_name`] reads it.
+///
+/// TLS over TCP carries the messages in records, which a [`TlsHello`] joins,
+/// and QUIC in the CRYPTO frames of a connection's Initial packets, which
+/// [`quic`](super::quic) joins. Both read the ClientHello here.
+pub(super) fn client_hello(handshake: &[u8]) -> Option<Reading> {
+    let unreadable = |reason| {
+        Some(Reading::Unreadable {
+            protocol: Protocol::Tls,
+            reason,
+        })
+    };
+    let header = handshake.get(..HANDSHAKE_HEADER)?;
+    if header[0] != CLIENT_HELLO {
+        return unreadable("its first handshake message is not a ClientHello");
+    }
+    let length = u32::from_be_bytes([0, header[1], header[2], header[3]]);
+    let length = usize::try_from(length).unwrap_or(usize::MAX);
+    if length > MAX_HEAD {
+        return unreadable("its ClientHello is longer than 16 KiB");
+    }
+    let hello = handshake.get(HANDSHAKE_HEADER..HANDSHAKE_HEADER + length)?;
+    match server_name(hello) {
+        Ok(host) => Some(Reading::Hello { host }),
+        Err(reason) => unreadable(reason),
     }
 }
 

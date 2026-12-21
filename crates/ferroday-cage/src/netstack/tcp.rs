@@ -87,7 +87,7 @@ use smoltcp::socket::tcp;
 use smoltcp::wire::IpEndpoint;
 
 use super::held_stream::{HeldStream, Standing};
-use super::policy::{Hold, Policy, Refused};
+use super::policy::{Hold, Policy, Refused, Transport};
 use super::report::FlowRefusal;
 use super::server_name::{self, Protocol};
 use crate::mechanism::frame::retry_on_intr;
@@ -518,7 +518,8 @@ impl TcpFlow {
         }
         let (hold, destination) = (held.hold, self.destination);
         let decide = |hosts: &[_]| {
-            policy.decide_servers(hold, destination.addr.into(), destination.port, hosts)
+            let address = destination.addr.into();
+            policy.decide_servers(Transport::Tcp, hold, address, destination.port, hosts)
         };
         let Ok(piece) = socket.peek(queued) else {
             return false;

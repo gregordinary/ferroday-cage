@@ -4,6 +4,7 @@ mod ingest;
 mod names;
 mod poll;
 mod published;
+mod quic;
 mod reports;
 
 use std::net::Ipv4Addr;

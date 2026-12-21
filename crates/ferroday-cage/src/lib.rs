@@ -299,6 +299,7 @@ pub mod fuzzing {
     #[cfg(feature = "netstack")]
     pub use crate::netstack::fuzzing::{
         client_hello, destination_rule, dns_query, dns_stream, guest_frame, held_stream, http_head,
+        quic_initial,
     };
     #[cfg(feature = "alpine")]
     pub use crate::provision::fuzzing::{apk_installed, apk_metadata, apk_package};
@@ -329,6 +330,8 @@ pub mod fuzzing {
             ("client_hello", super::client_hello),
             #[cfg(feature = "netstack")]
             ("http_head", super::http_head),
+            #[cfg(feature = "netstack")]
+            ("quic_initial", super::quic_initial),
             #[cfg(feature = "netstack")]
             ("held_stream", super::held_stream),
             #[cfg(feature = "netstack")]

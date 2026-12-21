@@ -57,7 +57,9 @@
 //! what a name rule admits a flow by. Under name rules the stack also reads the
 //! server a TCP flow asks for, a TLS server name or the host of each HTTP
 //! request on it, and holds it to the rules before it forwards the ClientHello
-//! or the request.
+//! or the request. Under a deny name rule it reads the server each QUIC
+//! connection on a UDP flow asks for, in its client's Initial packets, the same
+//! way.
 //!
 //! Only TCP and UDP are forwarded, and only from the guest's own address: a
 //! segment or datagram from any other source is dropped, since nothing sent
@@ -96,6 +98,7 @@ mod plan;
 mod policy;
 mod prefix;
 mod pump;
+mod quic;
 mod report;
 mod server_name;
 mod sniff;

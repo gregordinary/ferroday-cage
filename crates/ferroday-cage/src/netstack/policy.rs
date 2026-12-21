@@ -23,8 +23,10 @@ use super::prefix;
 use super::report::{FlowAdmission, FlowRefusal};
 use super::server_name::Host;
 
-/// What the destination rules hold a TCP flow to: the server a TLS ClientHello,
-/// or each HTTP request on it, asks for ([`server_name`](super::server_name)).
+/// What the destination rules hold a flow to: the server a TLS ClientHello, or
+/// each HTTP request, on a TCP flow asks for
+/// ([`server_name`](super::server_name)), and the server each QUIC connection on
+/// a UDP flow asks for ([`quic`](super::quic)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Hold {
     /// The flow was admitted by a name the stack resolved to its address, so
@@ -32,7 +34,8 @@ pub(super) enum Hold {
     /// it.
     AllowRules,
     /// The flow was admitted by an address rule or by default, so a deny name
-    /// rule alone refuses the server.
+    /// rule alone refuses the server. A name rule admits no UDP flow, so this
+    /// is the one a UDP flow is held to.
     DenyRules,
 }
 
@@ -268,39 +271,46 @@ impl Policy {
         }
     }
 
-    /// What the rules hold what the guest sends on a TCP flow to `port` to,
-    /// which `admission` admitted, or `None` where nothing it could ask for
-    /// would refuse the flow.
+    /// What the rules hold what the guest sends on a flow over `transport` to
+    /// `port` to, which `admission` admitted, or `None` where nothing it could
+    /// ask for would refuse the flow.
     ///
     /// On an address many sites share, the name the client sends picks the
     /// site. A flow an allow name rule admitted reached its address through a
     /// name the guest resolved, so the name it sends is held to the allow rules
     /// as that one was. A flow admitted otherwise is held where a deny name rule
-    /// covers its port. The gateway's loopback mapping is outside the rules.
-    pub(super) fn hold(&self, admission: &FlowAdmission, port: u16) -> Option<Hold> {
+    /// covers its transport and port. The gateway's loopback mapping is outside
+    /// the rules.
+    pub(super) fn hold(
+        &self,
+        transport: Transport,
+        admission: &FlowAdmission,
+        port: u16,
+    ) -> Option<Hold> {
         match admission {
             FlowAdmission::Allowed { rule } if rule.is_name() => Some(Hold::AllowRules),
             FlowAdmission::HostLoopback => None,
             FlowAdmission::Default | FlowAdmission::Allowed { .. } => self
                 .deny
                 .iter()
-                .any(|rule| rule.is_name() && rule.covers(Transport::Tcp, port))
+                .any(|rule| rule.is_name() && rule.covers(transport, port))
                 .then_some(Hold::DenyRules),
         }
     }
 
     /// What the rules decide of `hosts`, the servers a ClientHello or a request
-    /// on a TCP flow to `destination` on `port` asks for, which `hold` holds
-    /// them to.
+    /// on a flow over `transport` to `destination` on `port` asks for, which
+    /// `hold` holds them to.
     ///
-    /// A deny name rule covering the port that matches a name refuses the
-    /// flow. Under [`Hold::AllowRules`] an allow name rule covering the port
-    /// must also match each name. An address names no site but itself, so
+    /// A deny name rule covering the transport and port that matches a name
+    /// refuses the flow. Under [`Hold::AllowRules`] an allow name rule covering
+    /// them must also match each name. An address names no site but itself, so
     /// under [`Hold::AllowRules`] it is the flow's own destination or the flow
     /// is refused, and under [`Hold::DenyRules`] it is passed over. What asks for
     /// no server is decided at the flow's attempt alone.
     pub(super) fn decide_servers(
         &self,
+        transport: Transport,
         hold: Hold,
         destination: IpAddr,
         port: u16,
@@ -316,9 +326,8 @@ impl Policy {
                 }
                 Host::Address(_) => continue,
             };
-            let matches = |rule: &&DestinationRule| {
-                rule.covers(Transport::Tcp, port) && rule.matches_name(name)
-            };
+            let matches =
+                |rule: &&DestinationRule| rule.covers(transport, port) && rule.matches_name(name);
             if let Some(rule) = self.deny.iter().find(matches) {
                 return Err(FlowRefusal::ServerNameDenied {
                     name: name.clone(),
@@ -691,7 +700,7 @@ mod tests {
         }
         // An exact grant, as an address rule's is: what the flow sends is
         // held to no rule.
-        assert_eq!(inward.hold(&ssh.unwrap(), 22), None);
+        assert_eq!(inward.hold(Transport::Tcp, &ssh.unwrap(), 22), None);
         // Where the host's networks were not read, the private ranges alone
         // are local, as they are to `NetStack::forwards`.
         let bare = rules(&[], &["@local"]);
@@ -1072,7 +1081,7 @@ mod tests {
             })
         );
         assert_eq!(name, None);
-        assert_eq!(policy.hold(&admission.unwrap(), 443), None);
+        assert_eq!(policy.hold(Transport::Tcp, &admission.unwrap(), 443), None);
     }
 
     #[test]
@@ -1081,24 +1090,43 @@ mod tests {
         let policy = rules(&["example.com", "192.0.2.0/24"], &["tcp:*.bad.example:443"]);
         // Admitted by a name: an allow rule must admit the server too.
         assert_eq!(
-            policy.hold(&allowed("example.com"), 80),
+            policy.hold(Transport::Tcp, &allowed("example.com"), 80),
             Some(Hold::AllowRules)
         );
         // Admitted by an address, or by default: held where a deny name rule
         // covers the port, and nowhere else.
         assert_eq!(
-            policy.hold(&allowed("192.0.2.0/24"), 443),
+            policy.hold(Transport::Tcp, &allowed("192.0.2.0/24"), 443),
             Some(Hold::DenyRules)
         );
-        assert_eq!(policy.hold(&allowed("192.0.2.0/24"), 80), None);
+        assert_eq!(
+            policy.hold(Transport::Tcp, &allowed("192.0.2.0/24"), 80),
+            None
+        );
         let deny_alone = rules(&[], &["*.bad.example"]);
         assert_eq!(
-            deny_alone.hold(&FlowAdmission::Default, 22),
+            deny_alone.hold(Transport::Tcp, &FlowAdmission::Default, 22),
             Some(Hold::DenyRules)
         );
-        assert_eq!(Policy::default().hold(&FlowAdmission::Default, 443), None);
+        assert_eq!(
+            Policy::default().hold(Transport::Tcp, &FlowAdmission::Default, 443),
+            None
+        );
         // The gateway's mapping is outside the rules.
-        assert_eq!(deny_alone.hold(&FlowAdmission::HostLoopback, 22), None);
+        assert_eq!(
+            deny_alone.hold(Transport::Tcp, &FlowAdmission::HostLoopback, 22),
+            None
+        );
+        // A UDP flow is held where a deny name rule covers UDP: one without a
+        // transport does, and one `tcp:` qualifies does not.
+        assert_eq!(
+            deny_alone.hold(Transport::Udp, &FlowAdmission::Default, 443),
+            Some(Hold::DenyRules)
+        );
+        assert_eq!(
+            policy.hold(Transport::Udp, &allowed("192.0.2.0/24"), 443),
+            None
+        );
     }
 
     fn hosts(hosts: &[&str]) -> Vec<Host> {
@@ -1119,7 +1147,7 @@ mod tests {
         );
         let destination = ip("198.51.100.7");
         let decide = |hold, port, servers: &[&str]| {
-            policy.decide_servers(hold, destination, port, &hosts(servers))
+            policy.decide_servers(Transport::Tcp, hold, destination, port, &hosts(servers))
         };
         // Under the allow rules: a server an allow name rule admits on the
         // port, or none at all.
@@ -1173,6 +1201,20 @@ mod tests {
         for servers in [&["other.example"][..], &["192.0.2.7"], &[]] {
             assert_eq!(decide(Hold::DenyRules, 443, servers), Ok(()), "{servers:?}");
         }
+        // The server a QUIC connection asks for, on a UDP flow, is held to the
+        // deny rules that cover UDP: one `tcp:` qualifies does not.
+        let quic = |port, server| {
+            let servers = hosts(&[server]);
+            policy.decide_servers(Transport::Udp, Hold::DenyRules, destination, port, &servers)
+        };
+        assert_eq!(
+            quic(443, "bad.cdn.example"),
+            Err(FlowRefusal::ServerNameDenied {
+                name: "bad.cdn.example".to_string(),
+                rule: rule("bad.cdn.example")
+            })
+        );
+        assert_eq!(quic(25, "mail.cdn.example"), Ok(()));
     }
 
     #[test]

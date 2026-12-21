@@ -625,7 +625,11 @@ impl Engine {
         let handle = self.sockets.add(socket);
         match TcpFlow::connect(handle, src, dst, carried.target, std::time::Instant::now()) {
             Ok(mut flow) => {
-                if let Some(hold) = self.plan.policy.hold(&carried.admission, dst.port) {
+                if let Some(hold) =
+                    self.plan
+                        .policy
+                        .hold(Transport::Tcp, &carried.admission, dst.port)
+                {
                     flow.hold(hold, carried.name.clone());
                 }
                 self.flows.push(flow);
@@ -818,7 +822,7 @@ impl Engine {
         if let Some(nameserver) = &mut self.nameserver {
             nameserver.reap(&mut self.sockets);
         }
-        self.udp.expire(&mut self.sockets, now);
+        self.udp.expire(&mut self.sockets, now, &mut self.reports);
     }
 }
 

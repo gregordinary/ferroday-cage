@@ -265,6 +265,10 @@ The buffers behind those flows bound what an attachment holds in memory:
   way, 24 KB at the default MTU. Where 256 flows go to as many ports, they hold
   about 6 MiB. The room grows with the [MTU](#one-datagram-one-packet). At the
   largest, 65,521 bytes, a port has 1 MiB and 256 of them 256 MiB.
+- A UDP flow whose [QUIC Initials](#server-names) the stack reads holds at most
+  32 datagrams, within 64 KiB, while a ClientHello on it is unfinished. It also
+  holds the ClientHellos of four connections, 16 KiB each at most. Where every
+  one of 256 flows holds that much, they take about 34 MiB.
 - The names the stack resolved take a few hundred kilobytes at
   [their bound](#names), and more only where they are long. At worst, where a
   deny rule with ports matches the longest aliases each name can have, they take
@@ -524,7 +528,9 @@ A flow is then held to the names pinned at its address:
   is not among them.
 - A deny name rule refuses a flow on its ports to an address pinned to a name it
   matches, or reached through an alias it matches. It refuses both transports,
-  unless `tcp:` qualifies it.
+  unless `tcp:` qualifies it. It refuses a QUIC connection on a UDP flow that
+  asks for such a name too, wherever its address was learned ([server
+  names](#server-names)).
 
 The stack asks the kernel for the host's own networks over rtnetlink, in the
 network namespace of the thread that attaches it. An attachment that cannot read
@@ -591,6 +597,27 @@ guest sent:
   carried unread, but for the two kinds named below. A protocol that opens with
   a word and a space, as a method would be, is held until it sends a line feed.
 
+Under a deny name rule that covers UDP, the stack also reads the server each
+QUIC connection on a UDP flow asks for. HTTP/3 runs over QUIC. A client opens a
+connection with Initial packets, which carry its ClientHello. Anyone on the
+path derives the keys that protect them from the connection ID the client
+chose. The stack opens them as a server does, and reads the ClientHello as it
+reads one over TCP:
+
+- Every datagram of the flow is read, not only its first, since a server takes
+  a new connection's Initial from any datagram on a flow. Each Initial a
+  datagram holds is read, of QUIC version 1 or 2, whatever connection it names.
+- A ClientHello is put together from as many Initials as carry it, in whatever
+  order they and their frames arrive. While one is unfinished, every datagram of
+  the flow waits, 32 at most within 64 KiB. Once the server is admitted, they
+  are forwarded in the order they came. A client sends a ClientHello with a
+  post-quantum key share in two datagrams.
+- A later Initial of a connection the stack has read must carry the bytes of its
+  ClientHello the stack read, wherever it carries them again.
+- A datagram that holds no Initial of either version is carried as it stands.
+  So are the packets a connection sends after its handshake, its other
+  handshake packets, a packet of another version, and any other protocol.
+
 The server is held to the rules on the flow's port:
 
 - On a flow an allow name rule admitted, an allow name rule must admit the
@@ -613,6 +640,9 @@ the unfinished ones wait for the host to take them. A ClientHello not whole
 within the stream's first 16 KiB, its records' headers counted, or a request
 head within 16 KiB, is refused.
 
+A QUIC connection whose ClientHello is unfinished ten seconds after the flow
+began to hold for it is refused. The datagrams held are dropped.
+
 A refusal of the first bytes is answered in the flow's own protocol, and the
 flow is then closed:
 
@@ -622,7 +652,13 @@ flow is then closed:
 | The stack does not read the server | alert `decode_error` | `400 Bad Request` |
 
 The alert is sent in the clear, as a server's own is before any key is agreed.
-The HTTP response's body says why, in one line. Clients report the alert in
+The HTTP response's body says why, in one line.
+
+A QUIC connection refused is answered with a server Initial that closes it. Its
+crypto error carries the same alert, `0x170` for `unrecognized_name` and `0x132`
+for `decode_error`, and its reason says why. An Initial the stack could not open
+is not answered. The flow carries on with the rest of what the guest sends, and
+drops the refused connection's Initials when the client sends them again. Clients report the alert in
 their TLS library's words:
 
 - OpenSSL, under curl, Python and Node: `tlsv1 unrecognized name`.
@@ -662,6 +698,16 @@ from than the stack would:
 - A request two servers could find the end of in [different
   places](#http-connections).
 
+The stack refuses a QUIC connection whose Initial it does not read:
+
+- An Initial no key of its connection ID opens.
+- An Initial that carries a frame no Initial carries.
+- A ClientHello two of its frames disagree on, or one not whole within its first
+  16 KiB or the flow's 32 datagrams.
+- A connection opened beside four whose ClientHello is still being read.
+
+A ClientHello in an Initial is held to the rules above, as it is over TCP.
+
 A name rule is only as strong as the tie between a name and the site a flow
 reaches:
 
@@ -684,7 +730,11 @@ reaches:
 - Only the first ClientHello of a TLS connection is read. A server that answers
   it with a HelloRetryRequest receives a second, which is carried unread. TLS
   1.3 has the client repeat its server name there, and a hostile client need
-  not.
+  not. So it is for a QUIC connection.
+- The stack reads QUIC versions 1 and 2. A server that speaks another version,
+  a draft or one still to come, reads a ClientHello the stack carries unread.
+- A QUIC connection is read only where a deny name rule covers UDP on its
+  flow's port, so a rule that `tcp:` qualifies reads none.
 - An alias is held to the deny rules where the upstream's answer writes it. A
   zone that gives another name's addresses as its own, as some DNS services
   flatten an alias, names no alias for a rule to match.
@@ -840,7 +890,8 @@ A flow is reported once. A refused TCP attempt is answered with a reset, so the
 guest does not repeat it. A refused UDP flow is reported at its first datagram.
 It is reported again only after the guest has sent it nothing for two minutes,
 as an idle flow expires. A TCP flow refused for what it asks for was carried
-when the guest connected, and is reported a second time, refused.
+when the guest connected, and is reported a second time, refused. A UDP flow is
+reported refused for each QUIC connection on it refused.
 
 A flow the stack admits and cannot open on the host is not reported. That is one
 to a protocol the host has no route for, say, or one the process has no

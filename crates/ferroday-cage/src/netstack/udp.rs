@@ -24,6 +24,15 @@
 //! refused flow is reported at its first datagram, and again only once it has
 //! sat idle for [`IDLE_TIMEOUT`], as a carried flow would have expired.
 //!
+//! Under a deny name rule that covers its port, a carried flow is held to the
+//! server each QUIC connection on it asks for ([`quic`](super::quic)). Its
+//! datagrams are read before they are forwarded, and wait while a ClientHello
+//! is unfinished. A connection the rules refuse, or whose Initial the stack
+//! does not read, is reported a second time, refused, after the report that
+//! carried the flow, as a TCP flow refused for its first bytes is, and the
+//! guest is answered as a server would answer it. The flow carries the rest of
+//! what the guest sends.
+//!
 //! An error the host socket reports, the refusal an ICMP message brings back
 //! among them, ends nothing: the error is read and cleared, and the flow keeps
 //! its host socket, and the source port the host sees with it, until it sits
@@ -49,6 +58,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::os::fd::OwnedFd;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
@@ -60,7 +70,8 @@ use smoltcp::wire::{IpAddress, IpEndpoint, IpListenEndpoint};
 use super::nameserver::Nameserver;
 use super::pins::Pins;
 use super::plan::Plan;
-use super::policy::{Carried, Refused, Transport, host_target};
+use super::policy::{Carried, Hold, Refused, Transport, host_target};
+use super::quic::{Offered, QuicReader};
 use super::report::{FlowRefusal, NetStackReport, Reporter};
 use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::netns::socket_for;
@@ -148,12 +159,25 @@ struct UdpFlow {
     destination: IpEndpoint,
     /// The connected host socket, nonblocking.
     host: OwnedFd,
-    /// When the flow last carried a datagram, for idle expiry.
+    /// When the guest last sent on the flow, or the host last answered, for
+    /// idle expiry.
     last_active: Instant,
     /// Whether the host socket may hold a reply or an error to read, as far as
     /// the pump's last poll and the reads since say; see
     /// [`UdpTables::presume_ready`].
     ready: bool,
+    /// What reads the flow's datagrams for the servers its QUIC connections
+    /// ask for, where the destination rules hold it; `None` where they do not.
+    held: Option<Box<Held>>,
+}
+
+/// What holds a UDP flow's datagrams to the destination rules.
+struct Held {
+    /// What the rules hold them to.
+    hold: Hold,
+    /// The name the flow's reports name its destination by.
+    name: Option<Arc<str>>,
+    reader: QuicReader,
 }
 
 /// A UDP flow the stack refused lately, remembered so its refusal is reported
@@ -390,6 +414,7 @@ impl UdpTables {
             ports,
             flows,
             refused,
+            mtu,
             scratch,
             ..
         } = self;
@@ -457,8 +482,16 @@ impl UdpTables {
                     continue;
                 }
                 let pins = nameserver.as_deref().map(Nameserver::pins);
-                match forward_out(flows, guest, destination, &scratch[..len], plan, pins, now) {
-                    Forwarded::Opened(carried) => {
+                let withheld = match forward_out(
+                    flows,
+                    guest,
+                    destination,
+                    &scratch[..len],
+                    plan,
+                    pins,
+                    now,
+                ) {
+                    Forwarded::Opened(carried, withheld) => {
                         entry.flows += 1;
                         reports.offer(|| {
                             let name = carried.name.as_deref();
@@ -471,11 +504,44 @@ impl UdpTables {
                                 admission,
                             )
                         });
+                        withheld
                     }
                     Forwarded::Refused(refusal) => {
                         note_refusal(refused, guest, destination, refusal, now, reports);
+                        None
                     }
-                    Forwarded::Carried | Forwarded::Lost => {}
+                    Forwarded::Carried(withheld) => withheld,
+                    Forwarded::Lost => None,
+                };
+                let Some(withheld) = withheld else {
+                    continue;
+                };
+                if let Some(refused) = withheld.refused {
+                    reports.offer(|| {
+                        let name = refused.name.as_deref();
+                        NetStackReport::refused(
+                            Transport::Udp,
+                            guest,
+                            destination,
+                            name,
+                            refused.refusal,
+                        )
+                    });
+                }
+                // The answer goes to the guest from the destination it
+                // addressed, as the server's would. One past what the
+                // interface carries, or for which the ring has no room, is
+                // dropped, as the server's would be.
+                if let Some(answer) = withheld.answer
+                    && answer.len() <= deliverable(*mtu, &destination)
+                {
+                    let meta = udp::UdpMetadata {
+                        endpoint: guest,
+                        local_address: Some(destination.addr),
+                        meta: Default::default(),
+                    };
+                    let socket = sockets.get_mut::<udp::Socket>(entry.handle);
+                    let _ = socket.send_slice(&answer, meta);
                 }
             }
         }
@@ -570,33 +636,62 @@ impl UdpTables {
         progress
     }
 
-    /// The time until the nearest flow must be reaped, for the pump's poll
-    /// timeout, so the loop wakes to expire an idle flow rather than reaping it
-    /// lazily on the next unrelated event; `None` when no flows are live.
+    /// The time until the nearest flow must be reaped, or must have finished
+    /// the ClientHello whose datagrams it holds, for the pump's poll timeout,
+    /// so the loop wakes to expire an idle flow, or refuse an unfinished one,
+    /// rather than on the next unrelated event; `None` when no flows are live.
     pub(super) fn next_deadline(&self, now: Instant) -> Option<Duration> {
         self.flows
             .iter()
             .map(|flow| {
-                IDLE_TIMEOUT.saturating_sub(now.saturating_duration_since(flow.last_active))
+                let idle =
+                    IDLE_TIMEOUT.saturating_sub(now.saturating_duration_since(flow.last_active));
+                let unfinished = flow.held.as_ref().and_then(|held| held.reader.deadline());
+                unfinished.map_or(idle, |unfinished| {
+                    unfinished.saturating_duration_since(now).min(idle)
+                })
             })
             .min()
     }
 
-    /// Reaps every flow idle past [`IDLE_TIMEOUT`], then removes
-    /// any port socket the reaping left with no flows behind it, unless the
-    /// port is [kept](Self::keep_port).
+    /// Refuses each flow's QUIC connections whose ClientHello is unfinished
+    /// past its deadline, reporting the refusal to `reports`. Then reaps every
+    /// flow idle past [`IDLE_TIMEOUT`], and removes any port socket the reaping
+    /// left with no flows behind it, unless the port is [kept](Self::keep_port).
     ///
     /// A port socket outlives its flows for exactly as long as one of them is
     /// still using the port, since the interface delivers to the socket rather
     /// than to the flow: dropping it while another flow shares the port would
     /// silently stop that flow's replies.
-    pub(super) fn expire(&mut self, sockets: &mut SocketSet<'static>, now: Instant) {
+    pub(super) fn expire(
+        &mut self,
+        sockets: &mut SocketSet<'static>,
+        now: Instant,
+        reports: &mut Reporter,
+    ) {
         let UdpTables {
             ports,
             flows,
             refused,
             ..
         } = self;
+        for flow in flows.iter_mut() {
+            let Some(held) = &mut flow.held else {
+                continue;
+            };
+            if let Some(refusal) = held.reader.expire(now) {
+                reports.offer(|| {
+                    let name = held.name.as_deref();
+                    NetStackReport::refused(
+                        Transport::Udp,
+                        flow.guest,
+                        flow.destination,
+                        name,
+                        refusal,
+                    )
+                });
+            }
+        }
         refused.retain(|flow| now.saturating_duration_since(flow.last_seen) < IDLE_TIMEOUT);
         flows.retain(|flow| {
             let live = now.saturating_duration_since(flow.last_active) < IDLE_TIMEOUT;
@@ -618,11 +713,13 @@ impl UdpTables {
 /// What became of one guest datagram [`forward_out`] was handed.
 #[derive(Debug)]
 enum Forwarded {
-    /// It went out the flow its endpoint pair already has.
-    Carried,
+    /// It went to the flow its endpoint pair already has, which carried it,
+    /// holds it, or withholds it as the second says.
+    Carried(Option<Withheld>),
     /// It opened a flow for its endpoint pair, which the caller counts against
-    /// the destination's port and reports, admitted as this says.
-    Opened(Carried),
+    /// the destination's port and reports, admitted as this says, and which
+    /// carried it, holds it, or withholds it as the second says.
+    Opened(Carried, Option<Withheld>),
     /// The stack refuses its flow, as this says.
     Refused(Refused),
     /// No flow could be opened for it on the host: it is dropped, and the next
@@ -630,9 +727,22 @@ enum Forwarded {
     Lost,
 }
 
+/// What a held flow withholds of a guest's datagram, for the caller to report
+/// and answer: a QUIC connection the rules refuse, or whose Initial the stack
+/// does not read.
+#[derive(Debug)]
+struct Withheld {
+    /// The refusal, to report; `None` where the connection was refused, and
+    /// reported, at an earlier datagram.
+    refused: Option<Refused>,
+    /// What the guest is answered with.
+    answer: Option<Vec<u8>>,
+}
+
 /// Sends one guest datagram out its host flow, opening a flow in `flows` if the
 /// endpoint pair is new and policy admits the destination, by its address and
-/// the names `pins` holds at it.
+/// the names `pins` holds at it. A flow the rules hold reads the datagram first
+/// ([`quic`](super::quic)).
 ///
 /// Takes the flow table rather than the whole of [`UdpTables`] so its caller can
 /// hold the shared scratch buffer across the call.
@@ -649,13 +759,9 @@ fn forward_out(
         .iter_mut()
         .find(|flow| flow.guest == guest && flow.destination == destination)
     {
-        if rustix::net::send(&flow.host, payload, SendFlags::NOSIGNAL).is_ok() {
-            flow.last_active = now;
-        }
-        // A destination on the host can refuse a datagram before its send
-        // returns, so this pass looks for the refusal.
-        flow.ready = true;
-        return Forwarded::Carried;
+        flow.last_active = now;
+        let withheld = flow.send(payload, plan, now);
+        return Forwarded::Carried(withheld);
     }
     // The destination is decided before the budget, so a refused one is
     // reported for its own reason whatever the table holds.
@@ -672,17 +778,85 @@ fn forward_out(
     let Ok(host) = connect_host(carried.target) else {
         return Forwarded::Lost;
     };
-    if rustix::net::send(&host, payload, SendFlags::NOSIGNAL).is_err() {
-        return Forwarded::Lost;
-    }
-    flows.push(UdpFlow {
+    let held = plan
+        .policy
+        .hold(Transport::Udp, &carried.admission, destination.port)
+        .map(|hold| {
+            Box::new(Held {
+                hold,
+                name: carried.name.clone(),
+                reader: QuicReader::new(),
+            })
+        });
+    let mut flow = UdpFlow {
         guest,
         destination,
         host,
         last_active: now,
         ready: true,
-    });
-    Forwarded::Opened(carried)
+        held,
+    };
+    // A datagram the host socket cannot send opens no flow, and the next of
+    // the pair tries again. One the flow holds or withholds opens it.
+    if flow.held.is_none() && rustix::net::send(&flow.host, payload, SendFlags::NOSIGNAL).is_err() {
+        return Forwarded::Lost;
+    }
+    let withheld = match flow.held.is_some() {
+        true => flow.send(payload, plan, now),
+        false => None,
+    };
+    flows.push(flow);
+    Forwarded::Opened(carried, withheld)
+}
+
+impl UdpFlow {
+    /// Sends `payload`, a guest datagram, out the flow's host socket. Where the
+    /// rules hold the flow, its reader reads it first, and it goes now, along
+    /// with the datagrams the reader held, later, or never, as the reader
+    /// decides. Returns what the flow withholds of it.
+    fn send(&mut self, payload: &[u8], plan: &Plan, now: Instant) -> Option<Withheld> {
+        // A destination on the host can refuse a datagram before its send
+        // returns, so this pass looks for the refusal.
+        self.ready = true;
+        let send = |datagram: &[u8]| {
+            let _ = rustix::net::send(&self.host, datagram, SendFlags::NOSIGNAL);
+        };
+        let Some(held) = &mut self.held else {
+            send(payload);
+            return None;
+        };
+        let (hold, address, port) = (
+            held.hold,
+            self.destination.addr.into(),
+            self.destination.port,
+        );
+        let decide = |hosts: &[_]| {
+            plan.policy
+                .decide_servers(Transport::Udp, hold, address, port, hosts)
+        };
+        match held.reader.offer(payload, decide, now) {
+            Offered::Carry => send(payload),
+            Offered::Held => {}
+            Offered::Release(released) => released.iter().for_each(|datagram| send(datagram)),
+            Offered::Refused { refusal, answer } => {
+                let refused = Refused {
+                    refusal,
+                    name: held.name.clone(),
+                };
+                return Some(Withheld {
+                    refused: Some(refused),
+                    answer,
+                });
+            }
+            Offered::Dropped { answer } => {
+                return Some(Withheld {
+                    refused: None,
+                    answer,
+                });
+            }
+        }
+        None
+    }
 }
 
 /// Records in `refused` that the stack refuses the flow from `guest` to
@@ -769,6 +943,7 @@ mod tests {
             host,
             last_active: Instant::now(),
             ready: true,
+            held: None,
         }
     }
 
@@ -813,7 +988,7 @@ mod tests {
             // Expiry is the clock's, whatever a poll made of the host socket.
             flow.ready = false;
             tables.adopt(flow);
-            tables.expire(&mut sockets, base + elapsed);
+            tables.expire(&mut sockets, base + elapsed, &mut Reporter::new().0);
             (tables.flows.len(), tables.ports.len())
         };
 
@@ -862,7 +1037,7 @@ mod tests {
         tables.adopt(flow_over(host));
 
         tables.host_to_guest(&mut sockets, now);
-        tables.expire(&mut sockets, now);
+        tables.expire(&mut sockets, now, &mut Reporter::new().0);
         assert_eq!(tables.flows.len(), 1, "the flow outlives the refusal");
         assert_eq!(
             rustix::net::getsockname(tables.host(0)).expect("an address"),
@@ -916,7 +1091,7 @@ mod tests {
         live.last_active = now + IDLE_TIMEOUT;
         tables.adopt(live);
 
-        tables.expire(&mut sockets, now + IDLE_TIMEOUT);
+        tables.expire(&mut sockets, now + IDLE_TIMEOUT, &mut Reporter::new().0);
         assert_eq!(tables.flows.len(), 1, "only the idle flow is reaped");
         assert_eq!(tables.ports.len(), 1, "the port the survivor uses stays");
     }
@@ -1076,7 +1251,7 @@ mod tests {
             );
         };
 
-        assert!(matches!(send(&mut tables), Forwarded::Opened(_)));
+        assert!(matches!(send(&mut tables), Forwarded::Opened(_, None)));
         answer(&tables);
         assert!(
             tables.host_to_guest(&mut sockets, now),
@@ -1084,7 +1259,7 @@ mod tests {
         );
         answer(&tables);
         assert!(!tables.host_to_guest(&mut sockets, now), "read unreported");
-        assert!(matches!(send(&mut tables), Forwarded::Carried));
+        assert!(matches!(send(&mut tables), Forwarded::Carried(None)));
         assert!(
             tables.host_to_guest(&mut sockets, now),
             "read as the guest sends on"
@@ -1221,7 +1396,7 @@ mod tests {
 
         // Expiry forgets a refused flow idle as long, as it would a carried one.
         let sockets = &mut SocketSet::new(Vec::new());
-        tables.expire(sockets, resumed + IDLE_TIMEOUT);
+        tables.expire(sockets, resumed + IDLE_TIMEOUT, &mut reporter);
         assert!(tables.refused.is_empty());
     }
 
@@ -1277,10 +1452,13 @@ mod tests {
             assert!(
                 matches!(
                     forwarded,
-                    Forwarded::Opened(Carried {
-                        admission: FlowAdmission::HostLoopback,
-                        ..
-                    })
+                    Forwarded::Opened(
+                        Carried {
+                            admission: FlowAdmission::HostLoopback,
+                            ..
+                        },
+                        None
+                    )
                 ),
                 "{forwarded:?}"
             );
@@ -1294,7 +1472,7 @@ mod tests {
             None,
             now,
         );
-        assert!(matches!(again, Forwarded::Carried), "{again:?}");
+        assert!(matches!(again, Forwarded::Carried(None)), "{again:?}");
 
         // One past the budget is refused for it, and a destination refused for
         // a reason of its own is refused for that reason, budget or none.

@@ -718,10 +718,13 @@ checksum = "eb53b18ade783ba88f5eb383735fbfc83b8816b5b1e6ed4bd3314ad58f372f6f"
 name = "ferroday-cage"
 version = "0.6.0"
 dependencies = [
+ "aes",
+ "aes-gcm",
  "ferrata",
  "ferroday-cage-testkit",
  "ferrotape",
  "file-acl",
+ "hkdf",
  "irongall",
  "libc",
  "lzma-rust2",

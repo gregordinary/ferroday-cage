@@ -26,9 +26,11 @@ use super::policy::{DestinationRule, Transport};
 /// minutes.
 ///
 /// Under name rules the stack also reads each server a carried TCP flow asks
-/// for, a TLS server name or an HTTP host, and holds it to the rules. A flow
-/// refused there is reported a second time, refused, after the report that
-/// carried it.
+/// for, a TLS server name or an HTTP host, and holds it to the rules. Under a
+/// deny name rule it reads the server each QUIC connection on a carried UDP
+/// flow asks for too, in the ClientHello its client's Initial packets carry. A
+/// flow refused there is reported a second time, refused, after the report
+/// that carried it, and a UDP flow once for each connection on it refused.
 ///
 /// A flow's report names its destination's name where the stack's nameserver
 /// resolved one to the destination's address: the name a name rule matched,
@@ -392,6 +394,15 @@ impl fmt::Display for FlowAdmission {
 /// HTTP `403 Forbidden` or `400 Bad Request` whose body says why. A later
 /// request is refused by a reset of the flow.
 ///
+/// Under a deny name rule what the guest sends on a UDP flow is read too, for
+/// the server each QUIC connection on it asks for: the server name of the
+/// ClientHello its client's Initial packets carry, of QUIC version 1 or 2. The
+/// stack forwards none of the flow's datagrams while a ClientHello is
+/// unfinished. A connection refused is answered as a server answers a
+/// ClientHello it refuses, with a server Initial that closes the connection,
+/// whose crypto error carries the alert `unrecognized_name` or `decode_error`,
+/// and the rest of what the flow carries is forwarded.
+///
 /// A question the stack's nameserver refuses is refused by the same rules,
 /// read for its name, and [`NetStackReport::QuestionRefused`] carries why:
 /// [`NotAllowed`](Self::NotAllowed) or [`Denied`](Self::Denied).
@@ -489,7 +500,8 @@ pub enum FlowRefusal {
         /// address.
         name: String,
     },
-    /// A deny name rule matches the server a TCP flow asks for.
+    /// A deny name rule matches the server a TCP flow asks for, or a QUIC
+    /// connection on a UDP flow.
     #[non_exhaustive]
     ServerNameDenied {
         /// The server, in the spelling the
@@ -498,13 +510,14 @@ pub enum FlowRefusal {
         /// The first deny rule, in the order given, that matches it.
         rule: DestinationRule,
     },
-    /// The guest began a TLS ClientHello or an HTTP request on a TCP flow and
-    /// did not finish it within ten seconds. A guest that sends nothing is not
-    /// held to the deadline, and neither is the body of a request. A line of a
-    /// request's framing is: the size of a chunk, the line that ends one, and a
-    /// trailer. The ten seconds do not run while bytes the stack has let
-    /// through wait ahead of the unfinished ones for the host to take. A guest
-    /// that ends its side of the flow first is refused at once, as
+    /// The guest began a TLS ClientHello or an HTTP request on a TCP flow, or
+    /// a QUIC connection's ClientHello on a UDP flow, and did not finish it
+    /// within ten seconds. A guest that sends nothing is not held to the
+    /// deadline, and neither is the body of a request. A line of a request's
+    /// framing is: the size of a chunk, the line that ends one, and a trailer.
+    /// The ten seconds do not run while bytes the stack has let through wait
+    /// ahead of the unfinished ones for the host to take. A guest that ends its
+    /// side of a TCP flow first is refused at once, as
     /// [`ServerNameEnded`](Self::ServerNameEnded).
     ServerNameUnfinished,
     /// The guest began a TLS ClientHello or an HTTP request on a TCP flow that
@@ -516,6 +529,14 @@ pub enum FlowRefusal {
     /// it that begin no request, or a protocol other than WebSocket it asks to
     /// upgrade to, HTTP/2 (`h2c`) among them. So is a flow a PROXY protocol
     /// header opens, which no client sends.
+    ///
+    /// On a UDP flow, a QUIC connection is refused this way where the stack
+    /// does not read its client's Initial: one no key of its connection ID
+    /// opens, one carrying a frame an Initial does not, one whose CRYPTO frames
+    /// disagree on a byte of its ClientHello, a ClientHello the stack does not
+    /// read on a TCP flow either, one not whole within the first 16 KiB of its
+    /// stream, or within 32 datagrams of the flow or 64 KiB of them, and a
+    /// connection beside four whose ClientHello is still being read.
     #[non_exhaustive]
     ServerNameUnreadable {
         /// What the stack does not read, as a clause.

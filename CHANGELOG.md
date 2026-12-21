@@ -1147,6 +1147,20 @@ consumer upgrading can skip it.
   is refused. So are first bytes a PROXY protocol header opens, behind which a
   server that takes one reads the request or the ClientHello. Other first bytes
   are carried as they stand.
+
+  Under a deny name rule that covers UDP, the stack reads the server each QUIC
+  connection on a UDP flow asks for, in the ClientHello its client's Initial
+  packets carry, of QUIC version 1 or 2: it derives the keys that protect them
+  from the connection ID the client chose, as a server does. Every datagram of
+  the flow is read, a ClientHello is put together from as many Initials as
+  carry it in whatever order they arrive, and the flow's datagrams wait while
+  one is unfinished, 32 within 64 KiB at most, and are forwarded in order once
+  the server is admitted. A connection the rules refuse, or whose Initial the
+  stack does not read, is reported with the same refusals and answered with a
+  server Initial that closes it, carrying the TLS alert as a crypto error. A
+  datagram holding no Initial of either version is carried as it stands. The
+  `netstack` feature depends on RustCrypto's `aes`, `aes-gcm` and `hkdf` for
+  it, and on `sha2`.
 - The native network stack reports each flow of the guest's it carries or
   refuses, and each question its nameserver relays, refuses, or answers with no
   records. `NetStackHandle::take_reports` hands over the new `Reports`, the

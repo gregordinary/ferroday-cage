@@ -103,6 +103,17 @@ smoltcp = { version = "0.14", optional = true, default-features = false, feature
     "auto-icmp-echo-reply",
     "iface-max-addr-count-4",
 ] }
+# The native network stack's reading of the server a QUIC connection asks for.
+# A client's Initial packets are protected by keys anyone derives from the
+# connection ID the client chose and a salt its version publishes (RFC 9001):
+# HKDF over SHA-256 derives them, AES-128 lifts the header protection, and
+# AES-128-GCM opens the payload, whose ClientHello the stack reads as it reads
+# one over TCP. None of the keys is a secret, since anyone on the path derives
+# them alike. RustCrypto's crates, pure Rust, which use the processor's AES
+# instructions where it has them.
+aes = { version = "0.9", optional = true }
+aes-gcm = { version = "0.11", optional = true, default-features = false, features = ["aes"] }
+hkdf = { version = "0.13", optional = true }
 
 [features]
 # Serialization of the sandbox specification, for profile files.
@@ -130,7 +141,7 @@ hardening = ["dep:seccompiler"]
 # The native userspace network stack: outbound TCP and UDP connectivity for
 # the isolated network namespace, and inbound TCP through published ports,
 # with no external helper binary.
-netstack = ["dep:smoltcp"]
+netstack = ["dep:smoltcp", "dep:aes", "dep:aes-gcm", "dep:hkdf", "dep:sha2"]
 # The subordinate-id delegate: establish uid/gid range maps through the
 # shadow suite's setuid `newuidmap`/`newgidmap` helpers. The one feature
 # that executes an external binary; a default build invokes none.

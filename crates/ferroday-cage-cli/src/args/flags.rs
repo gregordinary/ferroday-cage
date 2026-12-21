@@ -2303,8 +2303,10 @@ pub(super) const FLAGS: &[Flag] = &[
             "whatever an allow rule admits (repeatable; the form",
             "--netstack-allow takes). With deny rules alone,",
             "everything else is carried. A name rule refuses the",
-            "name's questions to the stack's nameserver, and a TCP",
-            "flow whose TLS server name or HTTP host it matches",
+            "name's questions to the stack's nameserver, a flow to",
+            "an address it resolved, a TCP flow whose TLS server",
+            "name or HTTP host it matches, and a QUIC connection",
+            "on a UDP flow whose server name it matches",
         ],
         take: Take::One(|options, flag, value| {
             options

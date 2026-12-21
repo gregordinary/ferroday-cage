@@ -923,6 +923,117 @@ fn a_transport_rule_carries_its_own_transport_alone() {
     assert!(stdout.trim().is_empty(), "{stdout}");
 }
 
+/// A host UDP socket on `address` that collects what arrives at it for three
+/// seconds. Returns its port and the datagrams it received.
+fn udp_collector_on(address: Ipv4Addr) -> (u16, std::thread::JoinHandle<Vec<Vec<u8>>>) {
+    let socket = UdpSocket::bind((address, 0)).expect("a host UDP socket binds");
+    let port = socket
+        .local_addr()
+        .expect("the socket has an address")
+        .port();
+    let collector = std::thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut received = Vec::new();
+        let mut buf = [0u8; 2048];
+        while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+            socket
+                .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+                .expect("the read timeout is set");
+            if let Ok((len, _)) = socket.recv_from(&mut buf) {
+                received.push(buf[..len].to_vec());
+            }
+        }
+        received
+    });
+    (port, collector)
+}
+
+#[test]
+fn a_quic_connection_is_held_to_the_deny_name_rules() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    let Some(host) = routable() else {
+        return;
+    };
+    // RFC 9001's sample client Initial, which asks for `example.com`, sent from
+    // the guest as one datagram.
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/quic");
+    let initial = std::fs::read(fixtures.join("rfc9001-client-initial.bin"))
+        .expect("the sample Initial is readable");
+    let send = |port| {
+        format!(
+            "/usr/bin/nc -u -w 1 {host} {port} < /mnt/rfc9001-client-initial.bin; \
+             echo datagram | /usr/bin/nc -u -w 1 {host} {port}; true"
+        )
+    };
+    let run = |stack: &NetStack, port| {
+        let mut observer = Collect::default();
+        let pending = Cage::builder()
+            .rootfs(rootfs)
+            .bind_ro(&fixtures, "/mnt")
+            .command("/bin/sh")
+            .args(["-c", &send(port)])
+            .build()
+            .expect("a valid sandbox configuration")
+            .spawn_pending_with(&mut observer)
+            .expect("the pending sandbox launches");
+        let mut handle = stack.attach(&pending).expect("the stack attaches");
+        let reports = handle
+            .take_reports()
+            .expect("a fresh handle holds its reports");
+        let mut running = pending.proceed().expect("the command is released");
+        if running
+            .wait_timeout(Duration::from_secs(10))
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            let _ = running.kill();
+            let _ = running.wait();
+        }
+        drop(running);
+        handle.stop().expect("the stack stops cleanly");
+        std::iter::from_fn(|| reports.recv().ok())
+            .map(|report| summary(&report))
+            .collect::<Vec<_>>()
+    };
+
+    // Under a deny rule for another name, the Initial is carried as it is.
+    let (port, collector) = udp_collector_on(host);
+    let stack = ruled(NetStack::builder(), &[], &["other.example".to_string()]);
+    let reports = run(&stack, port);
+    let received = collector.join().expect("the collector finishes");
+    assert_eq!(received, [initial.clone(), b"datagram\n".to_vec()]);
+    assert!(
+        reports
+            .iter()
+            .all(|(transport, _, decision)| *transport == Transport::Udp
+                && decision == "carried as Default"),
+        "{reports:?}"
+    );
+
+    // Under a deny rule for its name, the Initial is refused and reported, and
+    // the flow carries the rest.
+    let (port, collector) = udp_collector_on(host);
+    let stack = ruled(NetStack::builder(), &[], &["example.com".to_string()]);
+    let reports = run(&stack, port);
+    let received = collector.join().expect("the collector finishes");
+    assert_eq!(received, [b"datagram\n".to_vec()]);
+    let destination = SocketAddr::from((host, port));
+    assert!(
+        reports.contains(&(
+            Transport::Udp,
+            destination,
+            "server example.com denied by example.com".to_string()
+        )),
+        "{reports:?}"
+    );
+}
+
 #[test]
 fn rules_that_admit_nothing_leave_the_stacks_own_grants() {
     let Some(rootfs) = common::fixture_rootfs() else {

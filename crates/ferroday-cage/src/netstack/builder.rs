@@ -354,11 +354,17 @@ impl NetStackBuilder {
     /// flow on its ports to an address the nameserver resolved such a name to,
     /// over either transport unless `tcp:` qualifies it, and a TCP flow on its
     /// ports that asks for such a name as its server, in a ClientHello or in any
-    /// of its HTTP requests, as [`allow`](Self::allow) describes. Under deny
-    /// rules alone a flow to an address the guest learned other than through the
-    /// nameserver is carried, so a name deny holds only where the guest resolves
-    /// through the stack or names the server on the flow. It holds there with
-    /// the nameserver turned off too.
+    /// of its HTTP requests, as [`allow`](Self::allow) describes. Unless `tcp:`
+    /// qualifies it, it also refuses a QUIC connection on a UDP flow on its
+    /// ports that asks for such a name in the ClientHello its client's Initial
+    /// packets carry. The stack reads QUIC versions 1 and 2, and holds the
+    /// flow's datagrams while a ClientHello on it is unfinished. It carries a
+    /// datagram that holds no Initial of either version as it stands: a server
+    /// that speaks another version reads a ClientHello there the stack does
+    /// not. Under deny rules alone a flow to an address the guest learned other
+    /// than through the nameserver is carried, so a name deny holds only where
+    /// the guest resolves through the stack or names the server on the flow. It
+    /// holds there with the nameserver turned off too.
     ///
     /// A deny name rule matches the aliases an answer passes through as it does
     /// the name the guest asked for: the names its CNAME records lead to from

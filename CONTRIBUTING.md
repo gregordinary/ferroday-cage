@@ -838,8 +838,11 @@ subjects, so search all of them before concluding that a question is not asked.
 | Open a socket in the family of the address it connects to or binds | `mechanism::netns::socket_for` |
 | Does the network stack carry the guest's traffic over this transport to this destination, and if not, why not? | `NetStack::forwards`, over `netstack::policy::host_target`, which settles the refusals no rule lifts, naming which as a `FlowRefusal`, and then asks `netstack::policy::Policy::decide` of the address, the names pinned at it and the aliases they were reached through, which names the rule that decided |
 | Do the destination rules admit a question the stack's nameserver would relay? | `netstack::policy::Policy::decide_question` |
-| Is what the guest sends on a TCP flow held to the destination rules, and do the rules admit a server it asks for? | `netstack::policy::Policy::hold`, `Policy::decide_servers` |
+| Is what the guest sends on a flow held to the destination rules, and do the rules admit a server it asks for? | `netstack::policy::Policy::hold`, `Policy::decide_servers` |
 | Which server do a TCP flow's first bytes ask for, or a later request's head on it, and what does the stack answer first bytes it refuses with? | `netstack::server_name::HeadReader`, which reads on as the bytes arrive, and `server_name::answer` |
+| Which server does a ClientHello ask for, from the handshake messages that open a connection? | `netstack::server_name::client_hello`, which the records of TLS over TCP and the CRYPTO frames of QUIC both carry them to |
+| Which server does each QUIC connection on a UDP flow ask for, and which of the flow's datagrams wait until it is decided? | `netstack::quic::QuicReader`, which opens a client's Initial packets as a server does |
+| Read bytes in order: a TLS vector, or a QUIC variable-length integer | `netstack::server_name::Cursor` |
 | Which of a held TCP flow's bytes may be forwarded, where does each HTTP request on it end, and has the host granted one that asks to leave HTTP? | `netstack::held_stream::HeldStream` |
 | Do the deny rules refuse an answer for the aliases it passes through, and which of them are its addresses' flows held to? | `netstack::policy::Policy::decide_aliases` |
 | Which names did the stack's nameserver resolve to an address, and through which aliases a deny rule matches? | `netstack::pins::Pins`, which the nameserver fills from `netstack::dns::read_answer` |
