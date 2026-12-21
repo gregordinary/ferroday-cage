@@ -708,16 +708,19 @@ consumer upgrading can skip it.
   everything but the local network, a LAN numbered from a global IPv6 prefix
   and the host's own public addresses included. `NetStack::forwards`, which
   asks of no attachment, matches it to the private ranges alone.
-- `fcage` ships an AppArmor profile for a host that restricts unprivileged
-  user namespaces to programs a profile exempts, as Ubuntu 23.10 and later do.
-  It exempts `fcage` and holds every command it runs to a child profile, which
+- `fcage` ships an AppArmor profile for a host that restricts unprivileged user
+  namespaces to programs a profile exempts, as Ubuntu 23.10 and later do. It
+  exempts `fcage` and holds every command it runs to a child profile, which
   keeps `chown`, `dac_override`, `dac_read_search`, `fsetid`, `setgid` and
   `setuid`, and refuses every other capability and a user namespace of the
-  command's own. `fcage --apparmor-profile` prints the profile as the
-  repository holds it, in `crates/ferroday-cage-cli/apparmor/fcage`. The
-  guide gains a chapter, "An AppArmor profile for fcage", with the steps that
-  install it and what it holds, and `SECURITY.md` states which reports about
-  it are in scope (`ferroday-cage-cli`).
+  command's own. The shadow suite's `newuidmap` and `newgidmap`, which write a
+  range identity map, run under a child of their own, which holds what writing
+  one takes and executes nothing; so does a command at either's path in a
+  sandbox's root. `fcage --apparmor-profile` prints the profile as the
+  repository holds it, in `crates/ferroday-cage-cli/apparmor/fcage`. The guide
+  gains a chapter, "An AppArmor profile for fcage", with the steps that install
+  it and what it holds, and `SECURITY.md` states which reports about it are in
+  scope (`ferroday-cage-cli`).
 - The library's crate holds an AppArmor profile template for a program that
   links it, `apparmor/template`, with the rules of `fcage`'s profile. The
   guide's chapter on that profile gains "A program that links the library",

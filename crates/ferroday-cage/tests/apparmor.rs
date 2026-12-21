@@ -143,6 +143,29 @@ fn probe_template() {
         "mount {}",
         command(IdentityMap::default(), "mount -t tmpfs none /tmp")
     );
+    // `unshare` at the path of one of the shadow suite's helpers, run as the
+    // command itself, which the launch executes under the program's profile
+    // alone.
+    let at_helper = common::host_userland()
+        .mount_filter(false)
+        .bind_ro("/usr/bin/unshare", "/usr/bin/newuidmap")
+        .command("/usr/bin/newuidmap")
+        .args(["--user", "/bin/true"])
+        .build()
+        .expect("a valid sandbox configuration")
+        .output();
+    println!(
+        "helper {}",
+        match at_helper {
+            Ok(output) => format!(
+                "{:?} {}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr).trim_end()
+            )
+            .replace('\n', " "),
+            Err(err) => format!("failed {}", ErrorChain::new(&err)),
+        }
+    );
     if host::range_map_blocker().is_none() {
         println!(
             "owner {}",
@@ -346,9 +369,8 @@ fn a_program_under_the_template_profile_launches_and_its_commands_are_held() {
 }
 
 /// Under the template profile a range map is established, by the shadow
-/// suite's helpers, which the profile runs as they run without it, and a
-/// command under the map changes a file's owner, with the `chown` the child
-/// profile keeps it.
+/// suite's helpers under the profile's child for them, and a command under the
+/// map changes a file's owner, with the `chown` the command's child keeps it.
 #[test]
 fn a_range_mapped_command_under_the_template_profile_owns_its_files() {
     let Some(stdout) = probe_template_in_the_copy() else {
@@ -358,4 +380,28 @@ fn a_range_mapped_command_under_the_template_profile_owns_its_files() {
         return;
     }
     assert_eq!(reported(&stdout, "owner"), "Some(0) 1:1", "{stdout}");
+}
+
+/// A program at the path of one of the shadow suite's helpers, run as a
+/// command of a program under the template profile, runs under the helpers'
+/// child, which refuses it a user namespace, rather than outside the profile.
+#[test]
+fn a_command_at_the_path_of_a_helper_is_held_under_the_template_profile() {
+    let needed = ["/usr/bin/newuidmap", "/usr/bin/unshare"];
+    let present = needed
+        .iter()
+        .all(|tool| std::path::Path::new(tool).exists());
+    let Some(stdout) = probe_template_in_the_copy() else {
+        return;
+    };
+    if !common::require::PROFILED_TEST_BINARY
+        .holds(present, format_args!("this host lacks one of {needed:?}"))
+    {
+        return;
+    }
+    let helper = reported(&stdout, "helper");
+    assert!(
+        helper.starts_with("Some(1) ") && helper.contains("unshare failed: Permission denied"),
+        "{stdout}"
+    );
 }

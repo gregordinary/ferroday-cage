@@ -118,17 +118,27 @@ tells of the install.
 
 ## What the profile grants
 
-The file holds two profiles.
+The file holds three profiles.
 
 `fcage` is the program itself, building a sandbox. It is unrestricted, and
 holds every capability in the namespaces it creates. Every privileged step of
 a launch runs in `fcage`'s own processes, and none in the command.
 
-`fcage//command` is every program `fcage` executes, and every program those
-execute. The kernel holds each to both profiles at once, so a command can do
-only what both allow. Two programs are excepted, the shadow suite's `newuidmap`
-and `newgidmap`. They write a [range identity map](identity-maps.md), and run
-as they do without the profile.
+`fcage//idmap-helper` is the shadow suite's `newuidmap` and `newgidmap`, which
+write a [range identity map](identity-maps.md) as root. It holds what that
+takes. It keeps the four capabilities the kernel asks for at a map:
+`dac_override`, `setgid`, `setuid` and `sys_admin`. It reads the files the
+helpers read, and writes the map files. It executes nothing, and is refused a
+user namespace, a mount, the network and a trace.
+
+AppArmor names a program by its path in the mount namespace that executes it.
+A program at `/usr/bin/newuidmap` or `/usr/bin/newgidmap` in a sandbox's root,
+run as the command, therefore runs under `fcage//idmap-helper` as well, and
+gains nothing past it.
+
+`fcage//command` is every other program `fcage` executes, and every program
+those execute. The kernel holds each to both profiles at once, so a command
+can do only what both allow.
 
 A command keeps six capabilities. Each is a permission check over the files
 and identities the sandbox's identity map holds. Under the single identity map
@@ -186,6 +196,9 @@ profile by. It cannot trace `fcage`'s own processes, or read their memory
 through `/proc`, since they run in a user namespace above its own. An `fcage` run as a command fails
 to launch, refused a user namespace, and names `fcage//command` as what refused
 it.
+
+A command at the path of one of the shadow suite's helpers is held to
+`fcage//idmap-helper` instead, and executes nothing.
 
 The condition is the launch's to keep. A command that reaches a service that
 starts programs on request can have one started outside the profile. The
@@ -292,6 +305,7 @@ of its own. The profile includes each where it exists:
 | --- | --- |
 | `tunables/fcage` | A path the profile attaches to |
 | `local/fcage` | A rule for `fcage` |
+| `local/fcage-idmap-helper` | A rule for the shadow suite's helpers |
 | `local/fcage-command` | A rule for its commands |
 
 Load the profile again after changing one, with the `apparmor_parser` command
@@ -322,6 +336,11 @@ audit deny capability,
 A command under the single identity map seldom meets that refusal. A command
 under a range map does when it changes a file's owner or switches identity, so
 a range-mapped Debian bootstrap fails under it.
+
+The helpers read the calling user's name from `/etc/passwd`. On a host whose
+users come from a directory service, the lookup asks the service's daemon over a
+socket. `fcage//idmap-helper` does not reach it, and a range map fails. A rule
+in `local/fcage-idmap-helper` gives the helpers that socket.
 
 ## Upgrading fcage
 
@@ -372,14 +391,16 @@ sudo apparmor_parser --replace /etc/apparmor.d/harness
 
 What this chapter says of `fcage` under its profile holds for the program
 under this one. The path is a grant, so install the program where only root
-can write. The site's files are `local/harness` and `local/harness-command`.
-Three things are the program's own to settle:
+can write. The site's files are `local/harness`, `local/harness-idmap-helper`
+and `local/harness-command`. Three things are the program's own to settle:
 
 - **Every program it executes is a command.** The child profile holds each
   one, whether the library launched it in a sandbox or the program started it
   another way. A helper of the program's own that needs a capability, a mount
-  or a user namespace is refused them. Give such a helper an exec rule for its
-  own path, as the shadow suite's helpers have one.
+  or a user namespace is refused them. Give such a helper a profile of its
+  own, as the shadow suite's helpers have one, holding no more than the helper
+  needs. A program at the helper's path in a sandbox's root runs under that
+  profile too.
 - **The loader's variables.** A statically linked `fcage` closes the third
   route of [The user's other programs](#the-users-other-programs). A program
   that links other libraries is seldom linked statically. Where it is not,

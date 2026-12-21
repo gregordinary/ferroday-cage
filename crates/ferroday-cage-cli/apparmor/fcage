@@ -5,17 +5,24 @@
 # it creates, and fcage can build no sandbox. This file exempts fcage, and
 # confines every command fcage runs:
 #
-#   fcage            fcage itself, building a sandbox. Unrestricted: it holds
-#                    every capability in the namespaces it creates.
-#   fcage//command   every program fcage executes, and every program those
-#                    execute. It keeps six capabilities, listed there, and
-#                    is refused every other and a user namespace of its own.
+#   fcage                 fcage itself, building a sandbox. Unrestricted: it
+#                         holds every capability in the namespaces it
+#                         creates.
+#   fcage//idmap-helper   the shadow suite's newuidmap and newgidmap, which
+#                         write a range identity map. It holds what writing
+#                         one takes.
+#   fcage//command        every other program fcage executes, and every
+#                         program those execute. It keeps six capabilities,
+#                         listed there, and is refused every other and a user
+#                         namespace of its own.
 #
 # What it holds, and what it does not:
 #
 # - A command cannot leave fcage//command, unless the launch puts a service
 #   that starts programs for it in its reach: the user's service manager or
-#   session bus, which a default sandbox hides.
+#   session bus, which a default sandbox hides. A command at the path of one
+#   of the helpers runs under fcage//idmap-helper instead, and executes
+#   nothing.
 # - A user's other programs are kept from running as fcage, with its grant,
 #   only where the host also sets
 #   kernel.apparmor_restrict_unprivileged_unconfined=1 and
@@ -38,8 +45,9 @@
 #   rm /etc/apparmor.d/fcage
 #
 # A site changes it without editing it, so that a newer copy can replace it:
-# tunables/fcage adds a path, local/fcage a rule for fcage, and
-# local/fcage-command a rule for its commands.
+# tunables/fcage adds a path, local/fcage a rule for fcage,
+# local/fcage-idmap-helper one for the helpers, and local/fcage-command one
+# for its commands.
 #
 # https://gregordinary.github.io/ferroday-cage/apparmor-profile.html
 
@@ -71,10 +79,13 @@ profile fcage @{fcage_paths} flags=(attach_disconnected) {
   allow pivot_root,
   allow dbus,
 
-  # The shadow suite's helpers write a range identity map with a privilege of
-  # their own, and run as they do without this profile.
-  allow Ux /usr/bin/newuidmap,
-  allow Ux /usr/bin/newgidmap,
+  # The shadow suite's helpers write a range identity map, as root. They run
+  # under a profile of their own, which holds what that takes and nothing
+  # else. AppArmor names a program by its path in the mount namespace that
+  # executes it, so a program a sandbox's root holds at either path, run as a
+  # command, runs under that profile too.
+  allow Cx /usr/bin/newuidmap -> idmap-helper,
+  allow Cx /usr/bin/newgidmap -> idmap-helper,
 
   # Every other program runs under this profile and the child's together, so
   # it holds only what both allow. The rule matches `/` as well as every path
@@ -82,6 +93,32 @@ profile fcage @{fcage_paths} flags=(attach_disconnected) {
   allow pix /{**,} -> &fcage//&fcage//command,
 
   include if exists <local/fcage>
+
+  profile idmap-helper flags=(attach_disconnected) {
+    # The kernel asks for sys_admin at every identity map written, and for
+    # setuid or setgid at one that holds ids other than the writer's own.
+    # dac_override opens the map file, which the namespace's owner owns.
+    allow capability dac_override setgid setuid sys_admin,
+
+    allow file mr /usr/bin/{newuidmap,newgidmap},
+    allow file mr /{usr/,}lib{,32,64}/**,
+    allow file mr /etc/ld.so.cache,
+    allow file r /,
+    allow file r /etc/{login.defs,nsswitch.conf,passwd,subgid,subuid},
+    allow file r @{PROC}/filesystems,
+    allow file r @{PROC}/sys/kernel/cap_last_cap,
+    allow file r @{PROC}/@{pid}/{,loginuid},
+    allow file w @{PROC}/@{pid}/{gid_map,uid_map},
+    allow file rw @{PROC}/@{pid}/setgroups,
+    allow file rw /dev/null,
+
+    # The C library's name lookups make a socket to ask a caching daemon
+    # first. Making it is allowed, so the attempt leaves no record, and
+    # connecting it is not, so the lookups read the files above.
+    allow unix (create) type=stream,
+
+    include if exists <local/fcage-idmap-helper>
+  }
 
   profile command flags=(attach_disconnected) {
     allow file rwlkm /{**,},

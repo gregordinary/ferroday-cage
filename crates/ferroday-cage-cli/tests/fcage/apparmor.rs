@@ -282,8 +282,8 @@ fn the_profile_keeps_a_command_past_the_mode_of_its_own_file() {
 
 /// Under a range map a command keeps what a root userland owns files and
 /// switches identities with: `chown`, and `setuid` and `setgid`. The map
-/// itself is the shadow suite's helpers' to write, which the profile runs as
-/// they run without it.
+/// itself is the shadow suite's helpers' to write, under the profile's child
+/// for them.
 #[test]
 fn the_profile_keeps_a_range_mapped_command_its_files_and_identities() {
     if !installed() || !tools(&["/usr/bin/setpriv"]) || !require::range_map() {
@@ -302,6 +302,51 @@ fn the_profile_keeps_a_range_mapped_command_its_files_and_identities() {
         "/usr/bin/setpriv --reuid 1 --regid 1 --clear-groups /usr/bin/id -u",
     );
     assert_eq!((status, printed.as_str()), (0, "1\nexited 0\n"));
+}
+
+/// A program at the path of one of the shadow suite's helpers, run as the
+/// command, runs under the helpers' child profile, which holds what writing an
+/// identity map takes, rather than outside the profile: `unshare` put at
+/// either path is refused the user namespace it creates.
+///
+/// AppArmor names a program by its path in the mount namespace that executes
+/// it, so the rule that sends the host's helpers to their child matches a
+/// program at the same path in the sandbox's root. The program is the first
+/// the launch executes, which runs under `fcage` alone, not yet under the
+/// command's child.
+#[test]
+fn a_command_at_the_path_of_a_helper_runs_under_the_helpers_profile() {
+    let helpers = ["/usr/bin/newuidmap", "/usr/bin/newgidmap"];
+    if !installed() || !tools(&["/usr/bin/unshare"]) || !tools(&helpers) {
+        return;
+    }
+    for helper in helpers {
+        let run = |binary: &str| {
+            common::run_bounded(
+                Command::new(binary)
+                    .args(USERLAND)
+                    .args(["--ro-bind", "/usr/bin/unshare", helper])
+                    .args(["--", helper, "--user", "/bin/true"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped()),
+                PATIENCE,
+            )
+        };
+        let output = run(fcage_path());
+        assert_eq!(output.status.code(), Some(1), "{helper}: {output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("unshare failed: Permission denied"),
+            "{helper}: {output:?}"
+        );
+        if ferroday_cage::host::userns_blocker().is_none() {
+            let output = run(common::BUILT);
+            assert!(
+                output.status.success(),
+                "the program fails at {helper} without the profile too: {output:?}"
+            );
+        }
+    }
 }
 
 /// The installed `fcage` names no ELF interpreter, so the kernel runs no

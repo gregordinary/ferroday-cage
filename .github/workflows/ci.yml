@@ -175,7 +175,7 @@ jobs:
         # its commands are held to the child profile.
         #
         # A name the filter takes and no test has would pass having run nothing,
-        # so the five tests are counted first.
+        # so the six tests are counted first.
         run: |
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=1
           sudo sysctl --ignore --write kernel.apparmor_restrict_unprivileged_unconfined=0
@@ -189,7 +189,7 @@ jobs:
           sudo apparmor_parser --replace "$RUNNER_TEMP/ferroday-cage-linked"
           tests=(user_namespace_restriction a_mount_the_confining_profile template_profile)
           listed=$(cargo test --locked --workspace --all-features --test apparmor -- --list "${tests[@]}" | grep -c ': test$')
-          [ "$listed" -eq 5 ] || { echo "::error::$listed tests are named by ${tests[*]}, not 5"; exit 1; }
+          [ "$listed" -eq 6 ] || { echo "::error::$listed tests are named by ${tests[*]}, not 6"; exit 1; }
           cargo test --locked --workspace --all-features --test apparmor -- "${tests[@]}"
         env:
           FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log
@@ -702,11 +702,11 @@ jobs:
         # fcage launches where the test binary cannot, and that aa-exec into
         # the profile leaves the restriction in force for the program it runs.
         # A filter no test matches would pass having run nothing, so the
-        # module's 17 tests are counted first.
+        # module's 18 tests are counted first.
         run: |
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=1
           listed=$(cargo test --locked -p ferroday-cage-cli --all-features --test fcage -- --list apparmor:: | grep -c ': test$')
-          [ "$listed" -eq 17 ] || { echo "::error::$listed tests are in apparmor::, not 17"; exit 1; }
+          [ "$listed" -eq 18 ] || { echo "::error::$listed tests are in apparmor::, not 18"; exit 1; }
           cargo test --locked -p ferroday-cage-cli --all-features --test fcage -- apparmor::
         env:
           FERRODAY_CAGE_SKIP_LOG: ${{ runner.temp }}/skips.log

@@ -9,19 +9,23 @@
 # it creates, and the library builds no sandbox from it. This file exempts
 # myprogram, and confines every program it executes:
 #
-#   myprogram            the program itself. Unrestricted: it holds every
-#                        capability in the namespaces it creates.
-#   myprogram//command   every program myprogram executes, and every program
-#                        those execute. It keeps six capabilities, listed
-#                        there, and is refused every other and a user
-#                        namespace of its own.
+#   myprogram                 the program itself. Unrestricted: it holds
+#                             every capability in the namespaces it creates.
+#   myprogram//idmap-helper   the shadow suite's newuidmap and newgidmap,
+#                             which write a range identity map. It holds
+#                             what writing one takes.
+#   myprogram//command        every other program myprogram executes, and
+#                             every program those execute. It keeps six
+#                             capabilities, listed there, and is refused
+#                             every other and a user namespace of its own.
 #
 # The path is a grant. Any program at it runs as myprogram, so it must be one
 # only root can write, in directories only root can write.
 #
 # A site changes the profile without editing it, so that a newer copy can
-# replace it: local/myprogram adds a rule for myprogram, and
-# local/myprogram-command a rule for the programs it executes.
+# replace it: local/myprogram adds a rule for myprogram,
+# local/myprogram-idmap-helper one for the helpers, and
+# local/myprogram-command one for the programs it executes.
 
 abi <abi/4.0>,
 
@@ -42,19 +46,50 @@ profile myprogram /usr/bin/myprogram flags=(attach_disconnected) {
   allow pivot_root,
   allow dbus,
 
-  # The shadow suite's helpers write a range identity map with a privilege of
-  # their own, and run as they do without this profile.
-  allow Ux /usr/bin/newuidmap,
-  allow Ux /usr/bin/newgidmap,
+  # The shadow suite's helpers write a range identity map, as root. They run
+  # under a profile of their own, which holds what that takes and nothing
+  # else. AppArmor names a program by its path in the mount namespace that
+  # executes it, so a program a sandbox's root holds at either path, run as a
+  # command, runs under that profile too.
+  allow Cx /usr/bin/newuidmap -> idmap-helper,
+  allow Cx /usr/bin/newgidmap -> idmap-helper,
 
   # Every other program myprogram executes runs under this profile and the
   # child's together, so it holds only what both allow, whether or not it runs
-  # in a sandbox. A helper of myprogram's own that needs more gets a rule for
-  # its own path, as the two above have. The rule matches `/` as well as every
-  # path beneath it, since that is the path of a program executed from memory.
+  # in a sandbox. A helper of myprogram's own that needs more gets a profile of
+  # its own, as the two above have, holding no more than the helper needs: a
+  # program a sandbox holds at the helper's path runs under it too. The rule
+  # matches `/` as well as every path beneath it, since that is the path of a
+  # program executed from memory.
   allow pix /{**,} -> &myprogram//&myprogram//command,
 
   include if exists <local/myprogram>
+
+  profile idmap-helper flags=(attach_disconnected) {
+    # The kernel asks for sys_admin at every identity map written, and for
+    # setuid or setgid at one that holds ids other than the writer's own.
+    # dac_override opens the map file, which the namespace's owner owns.
+    allow capability dac_override setgid setuid sys_admin,
+
+    allow file mr /usr/bin/{newuidmap,newgidmap},
+    allow file mr /{usr/,}lib{,32,64}/**,
+    allow file mr /etc/ld.so.cache,
+    allow file r /,
+    allow file r /etc/{login.defs,nsswitch.conf,passwd,subgid,subuid},
+    allow file r @{PROC}/filesystems,
+    allow file r @{PROC}/sys/kernel/cap_last_cap,
+    allow file r @{PROC}/@{pid}/{,loginuid},
+    allow file w @{PROC}/@{pid}/{gid_map,uid_map},
+    allow file rw @{PROC}/@{pid}/setgroups,
+    allow file rw /dev/null,
+
+    # The C library's name lookups make a socket to ask a caching daemon
+    # first. Making it is allowed, so the attempt leaves no record, and
+    # connecting it is not, so the lookups read the files above.
+    allow unix (create) type=stream,
+
+    include if exists <local/myprogram-idmap-helper>
+  }
 
   profile command flags=(attach_disconnected) {
     allow file rwlkm /{**,},
