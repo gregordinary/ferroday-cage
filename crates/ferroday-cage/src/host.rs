@@ -957,6 +957,16 @@ pub enum RangeMapBlocker {
         /// What the query could not do, and what would let it.
         reason: String,
     },
+    /// A helper holds its privilege, but on a filesystem mounted `nosuid`,
+    /// where the kernel honours neither a setuid bit nor a file capability.
+    ///
+    /// Executed there, the helper runs with the caller's own ids and
+    /// capabilities, and every map it is asked to write fails.
+    #[non_exhaustive]
+    HelperOnNosuidMount {
+        /// The helper.
+        path: PathBuf,
+    },
 }
 
 impl fmt::Display for RangeMapBlocker {
@@ -998,6 +1008,13 @@ impl fmt::Display for RangeMapBlocker {
             RangeMapBlocker::SubordinateAllocationUnknown { reason } => write!(
                 f,
                 "the calling user's subordinate id allocation could not be determined: {reason}",
+            ),
+            RangeMapBlocker::HelperOnNosuidMount { path } => write!(
+                f,
+                "{} is on a filesystem mounted nosuid, which honours neither its setuid bit nor \
+                 its file capability, so it cannot establish maps; install the shadow suite's \
+                 subordinate-id helpers on a filesystem mounted without nosuid",
+                path.display(),
             ),
         }
     }
@@ -1358,8 +1375,8 @@ pub(crate) struct ShadowHelpers {
 /// where something known stands in their way.
 ///
 /// The conditions are the caller's own `no_new_privs`, a helper absent from
-/// `PATH` or holding no privilege, and a subordinate file the helpers refuse to
-/// open. Each one fails every map the helpers are asked to write, whatever the
+/// `PATH`, holding no privilege, or on a filesystem mounted `nosuid`, which
+/// honours none, and a subordinate file the helpers refuse to open. Each one fails every map the helpers are asked to write, whatever the
 /// request and whatever the allocation.
 ///
 /// The one answer to whether the helpers can work here.
@@ -1380,10 +1397,9 @@ pub(crate) fn shadow_helpers() -> Result<ShadowHelpers, RangeMapBlocker> {
 
     let found = |helper, capability| {
         let path = find_on_path(helper).ok_or(RangeMapBlocker::HelperMissing { helper })?;
-        match helper_privilege(&path, capability) {
-            HelperPrivilege::None => Err(RangeMapBlocker::HelperUnprivileged { path }),
-            HelperPrivilege::SetuidRoot | HelperPrivilege::FileCaps => Ok(path),
-        }
+        let privilege = helper_privilege(&path, capability);
+        let nosuid = on_nosuid_mount(&path);
+        judge_helper(path, privilege, nosuid)
     };
     let helpers = ShadowHelpers {
         newuidmap: found("newuidmap", CapabilitySet::SETUID)?,
@@ -1402,6 +1418,32 @@ pub(crate) fn shadow_helpers() -> Result<ShadowHelpers, RangeMapBlocker> {
     Ok(helpers)
 }
 
+/// Whether the helper at `path`, holding `privilege`, can work, on a
+/// filesystem mounted `nosuid` or not.
+#[cfg(feature = "subid")]
+fn judge_helper(
+    path: PathBuf,
+    privilege: HelperPrivilege,
+    nosuid: bool,
+) -> Result<PathBuf, RangeMapBlocker> {
+    match privilege {
+        HelperPrivilege::None => Err(RangeMapBlocker::HelperUnprivileged { path }),
+        HelperPrivilege::SetuidRoot | HelperPrivilege::FileCaps if nosuid => {
+            Err(RangeMapBlocker::HelperOnNosuidMount { path })
+        }
+        HelperPrivilege::SetuidRoot | HelperPrivilege::FileCaps => Ok(path),
+    }
+}
+
+/// Whether the filesystem `path` lies on is mounted `nosuid`, where an exec
+/// gains neither a setuid bit's ids nor a file capability. A mount `statvfs`
+/// cannot read is taken for one without the option.
+#[cfg(feature = "subid")]
+fn on_nosuid_mount(path: &std::path::Path) -> bool {
+    rustix::fs::statvfs(path)
+        .is_ok_and(|mount| mount.f_flag.contains(rustix::fs::StatVfsMountFlags::NOSUID))
+}
+
 /// How a shadow helper holds its privilege, if at all.
 ///
 /// A file-capability helper needs only the one capability its map file asks
@@ -1409,7 +1451,7 @@ pub(crate) fn shadow_helpers() -> Result<ShadowHelpers, RangeMapBlocker> {
 /// which is a root caller's, and a root caller's exec does not take its
 /// capabilities from the file; see [`range_map_blocker`].
 #[cfg(feature = "subid")]
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HelperPrivilege {
     /// Setuid-root: full privilege when run.
     SetuidRoot,
@@ -1954,6 +1996,28 @@ mod tests {
             privilege(&[plain.as_slice(), &[0]].concat()),
             HelperPrivilege::None
         );
+    }
+
+    /// A filesystem mounted `nosuid` disarms a helper's privilege, a setuid
+    /// bit and a file capability alike, so a helper there is no working one,
+    /// and says why. One holding no privilege is reported as that.
+    #[cfg(feature = "subid")]
+    #[test]
+    fn a_privileged_helper_on_a_nosuid_mount_is_no_working_one() {
+        let path = || PathBuf::from("/usr/bin/newuidmap");
+        for privilege in [HelperPrivilege::SetuidRoot, HelperPrivilege::FileCaps] {
+            assert_eq!(judge_helper(path(), privilege, false), Ok(path()));
+            assert_eq!(
+                judge_helper(path(), privilege, true),
+                Err(RangeMapBlocker::HelperOnNosuidMount { path: path() })
+            );
+        }
+        assert_eq!(
+            judge_helper(path(), HelperPrivilege::None, true),
+            Err(RangeMapBlocker::HelperUnprivileged { path: path() })
+        );
+        // The kernel mounts procfs nosuid wherever it mounts it.
+        assert!(on_nosuid_mount(std::path::Path::new("/proc/self")));
     }
 
     #[test]

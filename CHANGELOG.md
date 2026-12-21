@@ -2665,6 +2665,12 @@ consumer upgrading can skip it.
   included, and a typed `^C` went on reaching the relay as a signal, which ends
   the sandbox. The guard's own restore no longer replays its settings over the
   ones the shell set after the hook's.
+- `host::range_map_blocker` and `SubidMapper` report a shadow helper on a
+  filesystem mounted `nosuid` as the new
+  `RangeMapBlocker::HelperOnNosuidMount`, since the kernel honours neither its
+  setuid bit nor its file capability there. Such a helper counted as working,
+  so a build and a provisioner's preflight passed and the map failed at the
+  launch.
 
 ### Internal
 

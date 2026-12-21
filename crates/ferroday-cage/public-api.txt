@@ -41,6 +41,8 @@ impl core::panic::unwind_safe::UnwindSafe for ferroday_cage::host::ProcfsBlocker
 #[non_exhaustive] pub enum ferroday_cage::host::RangeMapBlocker
 #[non_exhaustive] pub ferroday_cage::host::RangeMapBlocker::HelperMissing
 pub ferroday_cage::host::RangeMapBlocker::HelperMissing::helper: &'static str
+#[non_exhaustive] pub ferroday_cage::host::RangeMapBlocker::HelperOnNosuidMount
+pub ferroday_cage::host::RangeMapBlocker::HelperOnNosuidMount::path: std::path::PathBuf
 #[non_exhaustive] pub ferroday_cage::host::RangeMapBlocker::HelperUnprivileged
 pub ferroday_cage::host::RangeMapBlocker::HelperUnprivileged::path: std::path::PathBuf
 pub ferroday_cage::host::RangeMapBlocker::NoNewPrivileges
