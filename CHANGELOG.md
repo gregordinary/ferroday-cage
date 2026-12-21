@@ -2671,6 +2671,9 @@ consumer upgrading can skip it.
   under `target` and launched into that one, wherever
   `FERRODAY_CAGE_FIXTURE_DIR` had moved the cache. The testkit names the
   variable `scratch::FIXTURE_DIR`.
+- `lzma-rust2` moves to 0.26, which refuses an LZMA2 chunk that may not follow
+  the one before it as soon as its control byte arrives. A stream cut short
+  inside such a chunk's header was reported truncated rather than corrupt.
 
 ## [0.6.0] - 2026-11-13
 
