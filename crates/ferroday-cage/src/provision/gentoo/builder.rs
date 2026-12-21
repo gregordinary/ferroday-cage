@@ -218,8 +218,11 @@ impl GentooBuilder {
     ///
     /// A plan is normally replayed over a newer root than the one it was
     /// resolved against, so it is held to the root it installs into. A package
-    /// the root already has at the version the plan names is skipped, as a
-    /// resolution would skip it. The rest are verified before anything is
+    /// the root already holds as the build the plan names is skipped, as a
+    /// resolution would skip it: the same version, slot and USE flags, and the
+    /// same container where the root's entry records one. Another build of
+    /// that version occupies its slot, and is refused below. The rest are
+    /// verified before anything is
     /// merged, and their own metadata is held to the root with the checks a
     /// resolution applies. A build whose slot the root or an earlier entry
     /// already holds, a blocker either side states against the other, or a

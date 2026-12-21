@@ -1002,9 +1002,9 @@ pub(super) const FLAGS: &[Flag] = &[
             "FILE is a plan document a previous run wrote. The",
             "flags that shape a resolution (--gentoo-install,",
             "--gentoo-prefer-use) cannot be given with it. A",
-            "package the root has at the planned version is",
-            "skipped, and one whose slot the root already holds",
-            "is refused",
+            "package the root holds as the planned build is",
+            "skipped, and one whose slot the root already holds,",
+            "another build of that version among them, is refused",
         ],
         take: Take::One(|options, _flag, value| {
             options.gentoo_plan = Some(PathBuf::from(value));

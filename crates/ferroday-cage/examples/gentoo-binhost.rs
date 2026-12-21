@@ -85,9 +85,10 @@
 //! that signs its containers is in force.
 //!
 //! A replay is held to the root it lands in, which is normally newer than the
-//! one the plan was resolved against. A package the root already has at the
-//! planned version is skipped, and one whose slot the root already holds
-//! refuses the run before anything is merged. `--install` and `--prefer-use`
+//! one the plan was resolved against. A package the root already holds as the
+//! planned build is skipped, and one whose slot the root already holds,
+//! another build of the planned version among them, refuses the run before
+//! anything is merged. `--install` and `--prefer-use`
 //! describe a resolution, so neither is accepted beside `--plan-file`.
 //!
 //! ```text
@@ -410,7 +411,7 @@ Options:
   --cache DIR          Keep the stage3 and the packages here across runs
   --plan               Resolve against --rootfs, print the plan, and exit
   --plan-file FILE     Install what this plan names, resolving nothing. A
-                       package the root has at the planned version is skipped,
+                       package the root holds as the planned build is skipped,
                        and one whose slot the root holds is refused. The other
                        half of --plan: a plan replays for as long as the
                        binhost carries what it names and its signing key is in

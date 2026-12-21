@@ -94,9 +94,10 @@ const PACKAGE_FIELDS: &[&str] = &[
 /// Returned by [`Gentoo::resolve_packages`](super::Gentoo::resolve_packages)
 /// and taken back by [`GentooBuilder::plan`](super::GentooBuilder::plan), which
 /// installs what it names and resolves nothing. A replay is held to the root it
-/// installs into: a package that root already has at the planned version is
-/// skipped, and one whose slot it already holds, or whose dependencies neither
-/// it nor the plan answers, is refused.
+/// installs into: a package that root already holds as the planned build is
+/// skipped, and one whose slot it already holds, another build of the planned
+/// version among them, or whose dependencies neither it nor the plan answers,
+/// is refused.
 ///
 /// Every package is index-resolved: it names a container the archive published,
 /// with the size that bounds its download, the container's MD5, and what the
