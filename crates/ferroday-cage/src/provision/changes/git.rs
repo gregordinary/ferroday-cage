@@ -1,7 +1,8 @@
 //! Where git reads a repository of the target besides at the name `.git`: the
 //! git directory a `.git` link or gitfile leads to, a directory git takes for a
-//! repository's whatever its name, the configuration a repository includes, and
-//! each hooks directory it runs hooks from. An apply that protects `.git`
+//! repository's whatever its name, the configuration a repository includes,
+//! each hooks directory it runs hooks from, and each program in the work tree
+//! its configuration has git run. An apply that protects `.git`
 //! protects each of these too, with what a link among them leads to, and a
 //! directory the changes themselves would make one git takes for a repository's
 //! ([`Git::directory`], [`completed`]).
@@ -150,7 +151,9 @@ impl Git {
     ///   with the common directory a linked work tree's `commondir` names. Its
     ///   configuration is read, and each file an `include.path` or an
     ///   `includeIf.*.path` names in the target is protected, as is each
-    ///   directory a `core.hooksPath` names there.
+    ///   directory a `core.hooksPath` names there, and each file a word of a
+    ///   program git runs names in the work tree ([`PROGRAMS`],
+    ///   [`program_words`]).
     ///
     /// A path a link, a gitfile or a setting names is resolved in the target as
     /// git resolves it: relative to the directory it lies in, or for a hooks
@@ -249,6 +252,17 @@ impl Reader<'_> {
                 self.places.links_within(&hooks)?;
             }
         }
+        // A program git runs from the top of the work tree, and a file a word
+        // of its command names there.
+        for value in &settings.programs {
+            for word in program_words(value) {
+                for work_tree in &work_trees {
+                    if let Some(path) = self.setting(work_tree, &word) {
+                        self.places.place(&path)?;
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -277,6 +291,7 @@ impl Reader<'_> {
         let parsed = Settings::parse(&text);
         settings.hooks_paths.extend(parsed.hooks_paths);
         settings.work_trees.extend(parsed.work_trees);
+        settings.programs.extend(parsed.programs);
         // An include is read from the directory the file is named in, which is
         // not the one a link at that name leads to.
         let base = path.parent().unwrap_or(Path::new(""));
@@ -363,6 +378,150 @@ struct Settings {
     /// Each `include.path` and `includeIf.*.path`, in order. Every condition of
     /// an `includeIf` is taken to hold.
     includes: Vec<Vec<u8>>,
+    /// Each value of a setting git runs as a program ([`PROGRAMS`]), an
+    /// alias's or a submodule's update command without the `!` that makes it
+    /// one.
+    programs: Vec<Vec<u8>>,
+}
+
+/// The settings whose value git runs as a program, each as its section, whether
+/// it names a subsection, and its key, `*` for any key: what git runs on its
+/// own while it works, such as `core.fsmonitor` at `git status`, a filter's
+/// `clean` at `git add`, and a diff driver's `textconv` at `git diff`, and the
+/// tools it runs where a command of its asks for one. An alias and a
+/// submodule's `update` are programs where their value begins with `!`.
+const PROGRAMS: &[(&[u8], bool, &[u8])] = &[
+    (b"core", false, b"fsmonitor"),
+    (b"core", false, b"pager"),
+    (b"core", false, b"editor"),
+    (b"core", false, b"sshcommand"),
+    (b"core", false, b"askpass"),
+    (b"core", false, b"alternaterefscommand"),
+    (b"core", false, b"gitproxy"),
+    (b"sequence", false, b"editor"),
+    (b"pager", false, b"*"),
+    (b"interactive", false, b"difffilter"),
+    (b"diff", false, b"external"),
+    (b"diff", true, b"textconv"),
+    (b"diff", true, b"command"),
+    (b"filter", true, b"clean"),
+    (b"filter", true, b"smudge"),
+    (b"filter", true, b"process"),
+    (b"merge", true, b"driver"),
+    (b"credential", false, b"helper"),
+    (b"credential", true, b"helper"),
+    (b"gpg", false, b"program"),
+    (b"gpg", true, b"program"),
+    (b"remote", true, b"uploadpack"),
+    (b"remote", true, b"receivepack"),
+    (b"trailer", true, b"command"),
+    (b"trailer", true, b"cmd"),
+    (b"difftool", true, b"cmd"),
+    (b"difftool", true, b"path"),
+    (b"mergetool", true, b"cmd"),
+    (b"mergetool", true, b"path"),
+    (b"alias", false, b"*"),
+    (b"submodule", true, b"update"),
+];
+
+/// The value of the setting `key` in `section`, which names a subsection where
+/// `subsection`, as the program git runs, or `None` where git runs none.
+///
+/// A boolean names none, as `core.fsmonitor = true` asks for git's own
+/// monitor; an alias and a submodule's `update` name one only after a `!`, and
+/// a credential helper after a `!` or where it is a path.
+fn program(section: &[u8], subsection: bool, key: &[u8], value: Vec<u8>) -> Option<Vec<u8>> {
+    let listed = PROGRAMS.iter().any(|(name, sub, wanted)| {
+        *name == section && *sub == subsection && (*wanted == b"*" || *wanted == key)
+    });
+    if !listed {
+        return None;
+    }
+    match section {
+        b"alias" | b"submodule" => Some(value.strip_prefix(b"!")?.to_vec()),
+        // Git runs `git credential-NAME` for a helper that is not a path.
+        b"credential" => match value.strip_prefix(b"!") {
+            Some(command) => Some(command.to_vec()),
+            None => value.starts_with(b"/").then_some(value),
+        },
+        _ if is_boolean(&value) => None,
+        _ => Some(value),
+    }
+}
+
+/// Whether `value` is one git reads as a boolean.
+fn is_boolean(value: &[u8]) -> bool {
+    let value = value.trim_ascii();
+    [
+        &b"true"[..],
+        b"false",
+        b"yes",
+        b"no",
+        b"on",
+        b"off",
+        b"1",
+        b"0",
+        b"",
+    ]
+    .iter()
+    .any(|boolean| value.eq_ignore_ascii_case(boolean))
+}
+
+/// The words of the command `value`, as the shell git runs it through splits
+/// it, that can name a file: each word between unquoted whitespace and the
+/// shell's operators, its quotes taken off, other than an option, a variable's
+/// assignment, and one the shell expands, such as `$HOME/x` or `%f`, which a
+/// filter's placeholder is.
+///
+/// A program git runs from the work tree, or a script one runs, can lie in the
+/// tree: `core.fsmonitor = ./tools/fsmonitor` or `bash watch.sh`. Every word is
+/// taken for a path, so a word that names a program on the `PATH`, such as
+/// `git-lfs`, names a path at the work tree's top as well, which is protected
+/// for nothing; one that the shell would read otherwise than these words are
+/// read here is the configuration's owner's to write plainly.
+fn program_words(value: &[u8]) -> Vec<Vec<u8>> {
+    let mut words = Vec::new();
+    let mut word: Vec<u8> = Vec::new();
+    let mut quote: Option<u8> = None;
+    let mut started = false;
+    let mut end = |word: &mut Vec<u8>, started: &mut bool| {
+        if *started {
+            words.push(std::mem::take(word));
+        }
+        *started = false;
+    };
+    for &byte in value {
+        match (quote, byte) {
+            (Some(open), _) if byte == open => quote = None,
+            (Some(_), _) => word.push(byte),
+            (None, b'\'' | b'"') => {
+                quote = Some(byte);
+                started = true;
+            }
+            (None, b' ' | b'\t' | b'\n' | b';' | b'|' | b'&' | b'<' | b'>' | b'(' | b')') => {
+                end(&mut word, &mut started)
+            }
+            (None, _) => {
+                word.push(byte);
+                started = true;
+            }
+        }
+    }
+    end(&mut word, &mut started);
+    words.retain(|word| {
+        let assignment = word
+            .iter()
+            .position(|byte| *byte == b'=')
+            .is_some_and(|at| at > 0 && !word[..at].contains(&b'/'));
+        !word.is_empty()
+            && !word.starts_with(b"-")
+            && !word.starts_with(b"!")
+            && !assignment
+            && !word
+                .iter()
+                .any(|byte| matches!(byte, b'$' | b'%' | b'`' | b'*' | b'?' | b'['))
+    });
+    words
 }
 
 impl Settings {
@@ -397,7 +556,11 @@ impl Settings {
                         (b"include", false, b"path") | (b"includeif", true, b"path") => {
                             settings.includes.push(value)
                         }
-                        _ => {}
+                        (name, subsection, key) => {
+                            settings
+                                .programs
+                                .extend(program(name, subsection, key, value));
+                        }
                     }
                 }
             }
@@ -828,6 +991,82 @@ mod tests {
         let since = after_a_tick();
         write(upper.join(".githooks/pre-commit"), "run\n");
         assert_eq!(refused(&overlay, &lower, since, |_| true), [".githooks"]);
+    }
+
+    /// A program a repository's configuration has git run, and a script a
+    /// word of its command names, are protected where they lie in the work
+    /// tree, however the configuration spells them; a boolean, a plain alias
+    /// and a word the shell expands name none.
+    #[test]
+    fn what_a_program_git_runs_names_in_the_work_tree_is_protected() {
+        let (_scratch, overlay, lower, upper) = layers("apply-git-programs");
+        write(lower.join(".git/HEAD"), "ref: refs/heads/main\n");
+        std::fs::create_dir_all(lower.join(".git/objects")).unwrap();
+        std::fs::create_dir_all(lower.join(".git/refs")).unwrap();
+        write(
+            lower.join(".git/config"),
+            "[core]\n\tfsmonitor = tools/fsmonitor\n\tpager = less\n             [filter \"crlf\"]\n\tclean = bash 'scripts/clean.sh' %f\n             [diff \"img\"]\n\ttextconv = ./bin/conv --flag\n             [alias]\n\tst = !./bin/st | cat\n\tco = checkout\n             [pager]\n\tlog = false\n",
+        );
+        let since = after_a_tick();
+        for path in [
+            "tools/fsmonitor",
+            "scripts/clean.sh",
+            "bin/conv",
+            "bin/st",
+            "checkout",
+            "false",
+            "src/lib.rs",
+        ] {
+            write(upper.join(path), "run\n");
+        }
+        assert_eq!(
+            refused(&overlay, &lower, since, |_| true),
+            ["bin/conv", "bin/st", "scripts/clean.sh", "tools/fsmonitor"]
+        );
+    }
+
+    /// A command's words are split as the shell splits them, and only those
+    /// that can name a file are kept.
+    #[test]
+    fn a_command_s_words_are_split_as_the_shell_splits_them() {
+        let words = |value: &str| -> Vec<String> {
+            program_words(value.as_bytes())
+                .into_iter()
+                .map(|word| String::from_utf8(word).unwrap())
+                .collect()
+        };
+        assert_eq!(words("./tools/fsmonitor"), ["./tools/fsmonitor"]);
+        assert_eq!(
+            words("FOO=1 bash 'my script.sh' --quiet \"%f\" $HOME/x"),
+            ["bash", "my script.sh"]
+        );
+        assert_eq!(
+            words("a;b|c&&d>e<f (g)"),
+            ["a", "b", "c", "d", "e", "f", "g"]
+        );
+        assert_eq!(words("dir/a=b"), ["dir/a=b"]);
+        let program = |section: &str, sub: bool, key: &str, value: &str| {
+            program(section.as_bytes(), sub, key.as_bytes(), value.into())
+                .map(|value| String::from_utf8(value).unwrap())
+        };
+        assert_eq!(program("core", false, "fsmonitor", "TRUE"), None);
+        assert_eq!(
+            program("core", false, "fsmonitor", "hook"),
+            Some("hook".into())
+        );
+        assert_eq!(program("core", true, "fsmonitor", "hook"), None);
+        assert_eq!(program("alias", false, "co", "checkout"), None);
+        assert_eq!(program("alias", false, "st", "!st"), Some("st".into()));
+        assert_eq!(program("diff", false, "textconv", "conv"), None);
+        assert_eq!(
+            program("diff", true, "textconv", "conv"),
+            Some("conv".into())
+        );
+        assert_eq!(program("credential", true, "helper", "store"), None);
+        assert_eq!(
+            program("credential", false, "helper", "!/usr/bin/gh auth"),
+            Some("/usr/bin/gh auth".into())
+        );
     }
 
     fn parsed(text: &str) -> (Vec<String>, Vec<String>) {

@@ -159,6 +159,10 @@ session whose commits could not be taken in is kept, and the example names it.
 - A linked working tree's `.git` file, and every other repository already in
   the tree, a bare one under any name among them.
 - The files and the hooks directory the configuration names inside the tree.
+- Each file in the tree that a program the configuration has git run names,
+  such as `core.fsmonitor = tools/fsmonitor`, which `git status` runs, or the
+  script in a filter's `sh scripts/clean.sh`. One the tree lacks is not held,
+  and the command can make it there; under `--overlay`, `--apply` refuses it.
 - What a link among the hooks leads to there, such as a script a
   `.git/hooks/pre-commit` link names.
 - The name `.git` at the top of a tree that is no repository's.

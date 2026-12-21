@@ -645,15 +645,118 @@ impl Session {
     }
 }
 
+/// The settings whose value git runs as a program, as `git config
+/// --get-regexp` names them: those the library's apply reads as programs, which
+/// this example cannot reach, since it is the library's own.
+const PROGRAMS: &str = r"^(core\.(fsmonitor|pager|editor|sshcommand|askpass|alternaterefscommand|gitproxy)|sequence\.editor|pager\..*|interactive\.difffilter|diff\.external|diff\..*\.(textconv|command)|filter\..*\.(clean|smudge|process)|merge\..*\.driver|credential\.(.*\.)?helper|gpg\.(.*\.)?program|remote\..*\.(uploadpack|receivepack)|trailer\..*\.(command|cmd)|(diff|merge)tool\..*\.(cmd|path)|alias\..*|submodule\..*\.update)$";
+
+/// The words of the program `value` of the setting `key` names, as the shell
+/// git runs it through splits them, that can name a file: none for a boolean,
+/// an alias or a submodule's `update` only after its `!`, a credential helper
+/// after its `!` or where it is a path, and of the rest each word other than an
+/// option, a variable's assignment and one the shell expands.
+fn program_words(key: &[u8], value: &[u8]) -> Vec<Vec<u8>> {
+    let value = match key.split(|&byte| byte == b'.').next() {
+        Some(b"alias" | b"submodule") => match value.strip_prefix(b"!") {
+            Some(value) => value,
+            None => return Vec::new(),
+        },
+        Some(b"credential") => match value.strip_prefix(b"!") {
+            Some(value) => value,
+            // Git runs `git credential-NAME` for a helper that is not a path.
+            None if value.starts_with(b"/") => value,
+            None => return Vec::new(),
+        },
+        _ => value,
+    };
+    let boolean = ["true", "false", "yes", "no", "on", "off", "1", "0", ""]
+        .iter()
+        .any(|word| value.trim_ascii().eq_ignore_ascii_case(word.as_bytes()));
+    if boolean {
+        return Vec::new();
+    }
+    let mut words = Vec::new();
+    let mut word = Vec::new();
+    let mut quote = None;
+    let mut started = false;
+    // A space after the last byte ends the last word.
+    for &byte in value.iter().chain([&b' ']) {
+        match (quote, byte) {
+            (Some(open), _) if byte == open => quote = None,
+            (Some(_), _) => word.push(byte),
+            (None, b'\'' | b'"') => {
+                quote = Some(byte);
+                started = true;
+            }
+            (None, b' ' | b'\t' | b'\n' | b';' | b'|' | b'&' | b'<' | b'>' | b'(' | b')') => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            (None, _) => {
+                word.push(byte);
+                started = true;
+            }
+        }
+    }
+    words.retain(|word: &Vec<u8>| {
+        let assignment = word
+            .iter()
+            .position(|&byte| byte == b'=')
+            .is_some_and(|at| at > 0 && !word[..at].contains(&b'/'));
+        !word.is_empty()
+            && !word.starts_with(b"-")
+            && !word.starts_with(b"!")
+            && !assignment
+            && !word
+                .iter()
+                .any(|byte| matches!(byte, b'$' | b'%' | b'`' | b'*' | b'?' | b'['))
+    });
+    words
+}
+
 /// What the configuration of `repository` names inside the tree at `worktree`,
-/// relative to it: the files it includes, and its hooks directory, with what a
-/// link at the configuration or at a hook leads to there. A missing one a
-/// setting names is made first, since git reads one the command could otherwise
-/// create.
+/// relative to it: the files it includes, its hooks directory, and each file of
+/// the tree a program it has git run names ([`PROGRAMS`], [`program_words`]),
+/// from the top of the work tree, with what a link at the configuration, at a
+/// hook or at such a file leads to there. A missing include or hooks directory
+/// is made first, since git reads one the command could otherwise create. A
+/// missing program is not: an empty file there would change what git does
+/// where the configuration names one the tree lacks. A command bound to the
+/// tree can make it, and an apply of an overlay's changes refuses it where it
+/// would be.
 fn configured_paths(worktree: &Path, repository: &Repository) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     let mut linked = vec![repository.common.join("config")];
     let mut hooks = vec![repository.common.join("hooks")];
+    {
+        let tree = worktree.join(&repository.path);
+        let mut command = host_config(&repository.gitdir);
+        command.args(["-z", "--get-regexp", PROGRAMS]);
+        let listed = run_allowing(&mut command, &[1])?;
+        for setting in listed.split(|&byte| byte == 0) {
+            let Some(newline) = setting.iter().position(|&byte| byte == b'\n') else {
+                continue;
+            };
+            let (key, value) = (&setting[..newline], &setting[newline + 1..]);
+            for word in program_words(key, value) {
+                let named = expand_home(Path::new(OsStr::from_bytes(&word)));
+                let target = lexical(&tree.join(&named));
+                let Ok(relative) = target.strip_prefix(worktree).map(Path::to_path_buf) else {
+                    continue;
+                };
+                if relative.as_os_str().is_empty() {
+                    continue;
+                }
+                if fs::symlink_metadata(&target).is_err() {
+                    continue;
+                }
+                linked.push(target);
+                found.push(relative);
+            }
+        }
+    }
     {
         let tree = worktree.join(&repository.path);
         let mut command = host_config(&repository.gitdir);

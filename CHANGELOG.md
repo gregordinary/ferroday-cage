@@ -164,7 +164,9 @@ consumer upgrading can skip it.
   the repository is given none of the repository's configuration but how it
   keeps its objects and refs, so nothing that names is run there. A bare
   repository under an ordinary name is held, and reported where the command
-  made it, as a `.git` is. A script a link among the hooks leads to is held too.
+  made it, as a `.git` is. A script a link among the hooks leads to is held too,
+  as is each file of the tree a program the configuration has git run names,
+  such as a `core.fsmonitor` or a filter's script.
   The sandbox the commits come from has the command's root, hidden paths and
   limits. What its git says is repeated escaped and cut short, and taking the
   commits in ends after 60 seconds.
@@ -595,7 +597,9 @@ consumer upgrading can skip it.
   Along each change's path, the apply now refuses a change in a directory git
   takes for a git directory, whatever its name, in the git directory a `.git`
   link or gitfile leads to, in a file the repository's configuration includes,
-  in each directory a `core.hooksPath` names, and in what a link at any of
+  in each directory a `core.hooksPath` names, in each file of the work tree a
+  program the configuration has git run names, such as a `core.fsmonitor`, a
+  filter's `clean` or a diff driver's `textconv`, and in what a link at any of
   those or at a hook leads to, each where it lies in the target. It refuses
   changes that would make a directory one git takes for a git directory, under
   any name. `Protected::defaults` adds git's user configuration at the top,

@@ -1174,6 +1174,11 @@ change's path:
 - Each file the repository's configuration includes, by `include.path` or
   `includeIf`.
 - Each hooks directory a `core.hooksPath` in its configuration names.
+- Each file in the work tree that a program the configuration has git run
+  names, such as `core.fsmonitor = tools/fsmonitor`, which `git status` runs,
+  a filter's `clean`, or a diff driver's `textconv`. Each word of the command
+  is taken for a path from the top of the work tree, so `bash scripts/clean.sh`
+  protects `scripts/clean.sh`.
 - What a link at the configuration, at the hooks directory, or at a hook leads
   to, such as a script a `.git/hooks/pre-commit` link names.
 

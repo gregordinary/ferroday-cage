@@ -130,9 +130,12 @@ impl Protected {
     ///   protects, in the target and along each change's path: a directory git
     ///   takes for a repository's git directory, whatever its name; the git
     ///   directory a `.git` leads to; the files the repository's configuration
-    ///   includes; each hooks directory a `core.hooksPath` names; and what a
-    ///   link at the configuration, at the hooks directory, or at a hook in it
-    ///   leads to. A git directory outside the target is not read. A directory
+    ///   includes; each hooks directory a `core.hooksPath` names; each file in
+    ///   the work tree a program the configuration has git run names, such as
+    ///   a `core.fsmonitor`, a filter's `clean` or a diff driver's `textconv`;
+    ///   and what a link at the configuration, at the hooks directory, or at a
+    ///   hook in it leads to. A git directory outside the target is not read. A
+    ///   directory
     ///   that the changes would make one git takes for a git directory is
     ///   protected too, whether they bring all of it or what the target's lacks:
     ///   git run in it obeys the configuration it holds;

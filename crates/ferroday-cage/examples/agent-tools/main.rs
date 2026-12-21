@@ -1022,6 +1022,54 @@ mod tests {
         );
     }
 
+    /// A program the repository's configuration has git run, named by a path
+    /// in the tree, is held and listed, as is a script a word of a filter's
+    /// command names; one that names no path of the tree is not.
+    #[test]
+    fn the_programs_git_runs_from_the_tree_are_held_and_listed() {
+        if !ferroday_cage_testkit::require::userns() {
+            return;
+        }
+        // In the system temporary directory, since git run in the tree would
+        // run what its configuration names.
+        let scratch = ferroday_cage_testkit::scratch::Scratch::new("agent-tools-git-programs");
+        let tree = std::fs::canonicalize(&*scratch).unwrap();
+        fixture::one_commit(&tree);
+        for path in ["tools/fsmonitor", "scripts/clean.sh"] {
+            std::fs::create_dir_all(tree.join(path).parent().unwrap()).unwrap();
+            std::fs::write(tree.join(path), "#!/bin/sh\n").unwrap();
+        }
+        // Set last, so no git of the test's runs them.
+        host_git_in(&tree, &["config", "core.fsmonitor", "tools/fsmonitor"]);
+        host_git_in(
+            &tree,
+            &["config", "filter.crlf.clean", "sh scripts/clean.sh %f"],
+        );
+        host_git_in(&tree, &["config", "diff.img.textconv", "exiftool"]);
+
+        let session =
+            git::Session::open(&tree, git::Mode::Private, None, false).expect("the session opens");
+        let listed = session.protected();
+        session.discard();
+        for path in ["tools/fsmonitor", "scripts/clean.sh"] {
+            assert!(
+                listed.contains(&tree.join(path)),
+                "{path} is not listed: {listed:?}"
+            );
+        }
+        assert!(!listed.contains(&tree.join("exiftool")), "{listed:?}");
+
+        let script = "if echo run >> tools/fsmonitor 2>/dev/null; then exit 3; fi
+             if echo run >> scripts/clean.sh 2>/dev/null; then exit 4; fi
+             echo free > free";
+        let code = run_script(&tree, "private", &[], script).expect("the run settles");
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(
+            std::fs::read_to_string(tree.join("free")).unwrap(),
+            "free\n"
+        );
+    }
+
     #[test]
     fn the_paths_git_obeys_in_the_tree_are_held_and_listed() {
         if !ferroday_cage_testkit::require::userns() {
