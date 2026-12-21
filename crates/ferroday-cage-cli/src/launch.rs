@@ -11,7 +11,7 @@ mod start;
 pub(crate) use pending::DNS_PORT;
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -730,13 +730,40 @@ fn settle_without_root(builder: &CageBuilder, made: &[PathBuf]) -> Result<(), Er
     }
 }
 
-/// Whether `path` is `directory` or lies beneath it, as the two are written,
-/// each against the working directory where it is relative.
+/// Whether `path` is `directory` or lies beneath it, as the two are written:
+/// each made absolute against the working directory, with `.` dropped and each
+/// `..` taking back the name before it.
+///
+/// A second answer to `provision::containment::lies_within`, which compares
+/// device and inode up through `..`: here neither path need exist yet, since
+/// the run has not made its root or its cache. The answer decides only whether
+/// a bind source's refusal waits for the real build, which then judges the
+/// path the kernel resolves. Where a link on either path leads elsewhere, the
+/// names misjudge it: a source left to the real build is refused there, after
+/// the provisioning, and a source refused here would need naming without the
+/// link.
 fn lies_beneath(path: &Path, directory: &Path) -> bool {
-    match (std::path::absolute(path), std::path::absolute(directory)) {
-        (Ok(path), Ok(directory)) => path.starts_with(directory),
+    match (by_name(path), by_name(directory)) {
+        (Some(path), Some(directory)) => path.starts_with(directory),
         _ => false,
     }
+}
+
+/// `path` made absolute against the working directory, with `.` dropped and
+/// each `..` taking back the name before it, or `None` where the working
+/// directory cannot be read. [`lies_beneath`] says why by name.
+fn by_name(path: &Path) -> Option<PathBuf> {
+    let mut named = PathBuf::new();
+    for component in std::path::absolute(path).ok()?.components() {
+        match component {
+            Component::ParentDir => {
+                named.pop();
+            }
+            Component::CurDir => {}
+            component => named.push(component),
+        }
+    }
+    Some(named)
 }
 
 /// [`settle_without_root`], of the command alone: an absolute path, or a bare
@@ -1089,6 +1116,24 @@ mod tests {
         assert_eq!(launch.builder.get_command(), Some(Path::new("/bin/sh")));
         assert_eq!(launch.builder.get_args(), ["-c", "exit 3"]);
         assert!(launch.beside.stack.is_some());
+    }
+
+    /// A path is beneath a directory by name, its `..` taking back the name
+    /// before it, so one that climbs out of the directory is not beneath it.
+    #[test]
+    fn a_path_lies_beneath_a_directory_by_its_names() {
+        let beneath =
+            |path: &str, directory: &str| lies_beneath(Path::new(path), Path::new(directory));
+        assert!(beneath("/roots/a", "/roots/a"));
+        assert!(beneath("/roots/a/srv", "/roots/a"));
+        assert!(beneath("/roots/a/b/../srv", "/roots/a"));
+        assert!(beneath("/roots/./a/srv", "/roots/a/."));
+        assert!(!beneath("/roots/a/../b", "/roots/a"));
+        assert!(!beneath("/roots/a/../../..", "/roots/a"));
+        assert!(!beneath("/roots/ab", "/roots/a"));
+        let here = std::env::current_dir().expect("the working directory is readable");
+        assert!(lies_beneath(Path::new("srv"), &here));
+        assert!(!lies_beneath(Path::new("../srv"), &here));
     }
 
     #[test]
