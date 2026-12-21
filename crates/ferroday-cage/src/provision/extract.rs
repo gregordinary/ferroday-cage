@@ -414,8 +414,8 @@ impl Extraction {
             match on_entry(&entry, &components)? {
                 Placement::Write => {}
                 // Nothing is created and nothing is resolved: the entry's data
-                // is drained by the next `next_entry`, so a skip costs the read
-                // and no more.
+                // is read past by `skip_data` at the top of the loop, before the
+                // next header, so a skip costs the read and no more.
                 Placement::Skip => continue,
                 Placement::Beside(suffix) => {
                     let leaf = components.last_mut().expect("the path names an entry");
