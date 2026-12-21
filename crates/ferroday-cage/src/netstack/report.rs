@@ -377,7 +377,7 @@ impl fmt::Display for FlowAdmission {
 ///
 /// The caller's rules refuse with [`NotAllowed`](Self::NotAllowed),
 /// [`Denied`](Self::Denied), the three refusals of a flow its name rules leave
-/// out, and the four of the server a TCP flow asks for. Most of the rest are
+/// out, and the five of the server a flow asks for. Most of the rest are
 /// the destinations the stack refuses under any configuration, which no rule
 /// admits, and an address under NAT64's well-known prefix, `64:ff9b::/96`, that
 /// the stack refuses for the IPv4 address it embeds is refused for that
@@ -459,8 +459,8 @@ pub enum FlowRefusal {
     /// block no global route reaches that a network can route within itself,
     /// `192.0.0.0/24`, `198.18.0.0/15`, `240.0.0.0/4` or `fec0::/10`, or on
     /// one of the host's own networks as it stood when the stack attached: one
-    /// of its addresses, the network one of them is on, or one its main
-    /// routing table, or any over IPv6, reaches directly. A name rule admits no
+    /// of its addresses, the network one of them is on, or one any of its
+    /// routing tables, of either family, reaches directly. A name rule admits no
     /// such address, since a name anyone can register can be resolved to the
     /// host's own network. An address rule admits one.
     #[non_exhaustive]
