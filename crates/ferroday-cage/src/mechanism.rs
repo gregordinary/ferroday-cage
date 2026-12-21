@@ -141,8 +141,9 @@ pub(crate) use copyin::{
 pub(crate) use diagnose::wait_syscall_error;
 #[cfg(feature = "tarball")]
 pub(crate) use export::{
-    ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE, FRAME_SYMLINK,
-    REPLY_SEND, REPLY_SKIP, StartError, XATTR_GONE, asks_for_file, kill_export, start_export,
+    DATA_FAILED, ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE,
+    FRAME_SYMLINK, REPLY_SEND, REPLY_SKIP, StartError, XATTR_FAILED, XATTR_GONE, asks_for_file,
+    kill_export, start_export,
 };
 pub(crate) use foreground::Foreground;
 pub(crate) use gate::ChildMap;

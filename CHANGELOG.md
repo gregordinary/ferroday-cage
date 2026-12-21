@@ -2628,6 +2628,12 @@ consumer upgrading can skip it.
   the removed top again for as long as the writer left a directory it had not
   emptied, so the removal, and a change set's apply or fork over it, never
   returned.
+- An export that fails to read an entry's extended attribute, or its data,
+  once the entry's frame has begun fails naming the entry, with what it was
+  doing and the error. It failed reading its own stream, as `failed to fill
+  whole buffer`, naming only the root, since the failure arrived where the
+  entry's bytes were due. A file capability rooted at an id the export's
+  identity map does not hold is one such failure.
 
 ### Internal
 

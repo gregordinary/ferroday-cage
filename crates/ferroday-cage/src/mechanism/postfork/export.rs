@@ -16,8 +16,8 @@ use super::frame::{self, FILE_META_LEN, FileMeta, Holes, META_LEN, Meta, StreamF
 use super::sys;
 use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_SIZE_MAX};
 use crate::mechanism::export::{
-    ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE, FRAME_SYMLINK,
-    REPLY_SEND, REPLY_SKIP, XATTR_GONE,
+    DATA_FAILED, ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE,
+    FRAME_SYMLINK, REPLY_SEND, REPLY_SKIP, XATTR_FAILED, XATTR_GONE,
 };
 use crate::mechanism::gate::ChildMap;
 use crate::provision::containment;
@@ -93,6 +93,8 @@ pub(in crate::mechanism) fn export_child(
             emit_tag(stream, FRAME_END);
             sys::exit_group(0)
         }
+        // Carried in the entry's frame already.
+        Err(_) if walker.reported.get() => sys::exit_group(1),
         Err((step, errno)) => {
             let (name, len) = walker.blamed();
             emit_error(stream, step, errno, name.get(..len).unwrap_or_default());
@@ -148,6 +150,9 @@ struct Walker<'a> {
     /// failure was met on, and its length: set by [`blame`](Self::blame) where
     /// one was, and empty where the walk failed on that directory itself.
     blamed: Cell<([u8; NAME_MAX], usize)>,
+    /// Whether the failure the walk ends on went in the frame it was met in,
+    /// by [`in_band`](Self::in_band), so no error frame follows it.
+    reported: Cell<bool>,
 }
 
 impl<'a> Walker<'a> {
@@ -159,7 +164,27 @@ impl<'a> Walker<'a> {
             replies,
             filtered,
             blamed: Cell::new(([0; NAME_MAX], 0)),
+            reported: Cell::new(false),
         }
+    }
+
+    /// Puts a failure met inside an entry's frame into the frame, in band:
+    /// `marker`, in place of what failed, and the outcome record, in one
+    /// write. Hands the failure back for the walk to end on.
+    ///
+    /// Where the write fails, the parent is gone, and the failure handed back
+    /// is that one, for which no error frame would arrive either.
+    fn in_band(&self, marker: &[u8], step: ExportStep, errno: Errno) -> (ExportStep, Errno) {
+        let record = frame::encode_record(step.wire(), errno.raw_os_error());
+        let mut carried = [0u8; 4 + frame::RECORD_LEN];
+        let Ok(carried) = frame::assemble(&mut carried, [marker, &record[..]]) else {
+            return (step, errno);
+        };
+        if let Err(failure) = put(self.stream, carried) {
+            return failure;
+        }
+        self.reported.set(true);
+        (step, errno)
     }
 
     /// Records that the failure about to be returned was met on `name`, an
@@ -192,7 +217,7 @@ impl<'a> Walker<'a> {
     /// convention consumers select members against.
     fn walk_root(&self, root: BorrowedFd<'_>, arena: Arena<'_>) -> Result<(), (ExportStep, Errno)> {
         let stat = fs::fstat(root).map_err(|e| (ExportStep::Stat, e))?;
-        self.emit_meta(FRAME_DIR, c".", &stat, Some(root))?;
+        self.emit_meta(FRAME_DIR, c".", &stat, root)?;
         if !self.filtered || self.sent()? {
             self.walk_dir(root, 0, arena)?;
         }
@@ -312,7 +337,7 @@ impl<'a> Walker<'a> {
                 // Emit the directory (with its xattrs) before descending; the
                 // 64 KiB xattr buffers are freed on return, so they never
                 // overlap the recursion's stack.
-                self.emit_meta(FRAME_DIR, name, &stat, Some(child.as_fd()))
+                self.emit_meta(FRAME_DIR, name, &stat, child.as_fd())
                     .map_err(on_entry)?;
                 if !self.filtered || self.sent()? {
                     self.walk_dir(child.as_fd(), depth.saturating_add(1), arena)?;
@@ -326,7 +351,7 @@ impl<'a> Walker<'a> {
                         e => on_entry((ExportStep::Open, e)),
                     },
                 )?;
-                self.emit_meta(FRAME_FILE, name, &stat, Some(file.as_fd()))
+                self.emit_meta(FRAME_FILE, name, &stat, file.as_fd())
                     .map_err(on_entry)?;
                 // Widened as `emit_meta` widens it; see there.
                 #[allow(clippy::useless_conversion)]
@@ -350,9 +375,8 @@ impl<'a> Walker<'a> {
         tag: u8,
         name: &CStr,
         stat: &fs::Stat,
-        fd: Option<BorrowedFd<'_>>,
+        fd: BorrowedFd<'_>,
     ) -> Result<(), (ExportStep, Errno)> {
-        let stream = self.stream;
         let meta = meta_of(stat).encode();
         if tag == FRAME_FILE {
             // `st_nlink` is u32 or u64 depending on the architecture's `stat`;
@@ -373,25 +397,32 @@ impl<'a> Walker<'a> {
                 nlink,
             }
             .encode();
-            put_header(stream, tag, name.to_bytes(), &[&meta, &file])?;
+            self.emit_header_and_xattrs(tag, name, &[&meta, &file], fd)
         } else {
-            put_header(stream, tag, name.to_bytes(), &[&meta])?;
-        }
-        match fd {
-            Some(fd) => self.emit_xattrs(fd),
-            None => put(stream, &0u16.to_le_bytes()),
+            self.emit_header_and_xattrs(tag, name, &[&meta], fd)
         }
     }
 
-    /// Emits the xattr block: a count, then each name and value. Reads the name
-    /// list and each value into bounded stack buffers, the kernel's 64 KiB cap
-    /// on both keeping them finite. A filesystem or entry with no xattr support
-    /// emits an empty block.
+    /// Emits an entry's header, `tag`, `name` and `blocks`, then its xattr
+    /// block: a count, then each name and value. Reads the name list and each
+    /// value into bounded stack buffers, the kernel's 64 KiB cap on both
+    /// keeping them finite. A filesystem or entry with no xattr support emits
+    /// an empty block.
+    ///
+    /// The names are listed before the header goes out, so a failure to list
+    /// them is the entry's, for an error frame of its own. A value that fails
+    /// to read once the header is out goes [in band](Self::in_band).
     ///
     /// Kept out of line, so its buffers are never in a level of the walk's
     /// frame; see [`walk_dir`](Self::walk_dir).
     #[inline(never)]
-    fn emit_xattrs(&self, fd: BorrowedFd<'_>) -> Result<(), (ExportStep, Errno)> {
+    fn emit_header_and_xattrs(
+        &self,
+        tag: u8,
+        name: &CStr,
+        blocks: &[&[u8]],
+        fd: BorrowedFd<'_>,
+    ) -> Result<(), (ExportStep, Errno)> {
         let stream = self.stream;
         let mut names = [0u8; XATTR_SIZE_MAX];
         let list_len = match fs::flistxattr(fd, &mut names[..]) {
@@ -406,17 +437,25 @@ impl<'a> Walker<'a> {
         // Count the NUL-terminated names first, so the count leads the block.
         let count = list.iter().filter(|b| **b == 0).count();
         let count = u16::try_from(count).map_err(|_| (ExportStep::Xattr, Errno::RANGE))?;
+        put_header(stream, tag, name.to_bytes(), blocks)?;
         put(stream, &count.to_le_bytes())?;
 
         let mut value = [0u8; XATTR_SIZE_MAX];
         // Each name with its terminator is a valid C string; bytes after the
-        // last terminator are no name.
+        // last terminator are no name. Every name was counted, so each is
+        // emitted, one that does not read as a C string as a failure in band.
         let terminated = list
             .split_inclusive(|byte| *byte == 0)
             .filter(|name| name.ends_with(&[0]));
         for name in terminated {
-            let name =
-                CStr::from_bytes_with_nul(name).map_err(|_| (ExportStep::Xattr, Errno::INVAL))?;
+            let Ok(name) = CStr::from_bytes_with_nul(name) else {
+                put_bytes_u16(stream, name)?;
+                return Err(self.in_band(
+                    &XATTR_FAILED.to_le_bytes(),
+                    ExportStep::Xattr,
+                    Errno::INVAL,
+                ));
+            };
             self.emit_xattr(fd, name, &mut value)?;
         }
         Ok(())
@@ -425,7 +464,8 @@ impl<'a> Walker<'a> {
     /// Emits the attribute `name` of `fd`, its value read into `value`.
     ///
     /// The count ahead of it is out already, so one removed since the listing
-    /// is said to be gone rather than left out.
+    /// is said to be gone rather than left out, and one that fails to read is
+    /// reported [in band](Self::in_band).
     fn emit_xattr(
         &self,
         fd: BorrowedFd<'_>,
@@ -433,16 +473,18 @@ impl<'a> Walker<'a> {
         value: &mut [u8],
     ) -> Result<(), (ExportStep, Errno)> {
         let stream = self.stream;
-        let read = match fs::fgetxattr(fd, name, &mut *value) {
-            Ok(len) => Some(len),
-            Err(Errno::NODATA) => None,
-            Err(e) => return Err((ExportStep::Xattr, e)),
-        };
+        let read = fs::fgetxattr(fd, name, &mut *value);
         put_bytes_u16(stream, name.to_bytes())?;
-        let Some(len) = read else {
-            return put(stream, &XATTR_GONE.to_le_bytes());
+        let len = match read {
+            Ok(len) => len,
+            Err(Errno::NODATA) => return put(stream, &XATTR_GONE.to_le_bytes()),
+            Err(errno) => {
+                return Err(self.in_band(&XATTR_FAILED.to_le_bytes(), ExportStep::Xattr, errno));
+            }
         };
-        let held = value.get(..len).ok_or((ExportStep::Xattr, Errno::RANGE))?;
+        let Some(held) = value.get(..len) else {
+            return Err(self.in_band(&XATTR_FAILED.to_le_bytes(), ExportStep::Xattr, Errno::RANGE));
+        };
         put(stream, &(len as u32).to_le_bytes())?;
         put(stream, held)
     }
@@ -458,7 +500,8 @@ impl<'a> Walker<'a> {
     /// since `flistxattr` refuses one; the frame format leaves the door open by
     /// simply having no block here.
     ///
-    /// Kept out of line for the reason [`emit_xattrs`](Self::emit_xattrs) is.
+    /// Kept out of line for the reason
+    /// [`emit_header_and_xattrs`](Self::emit_header_and_xattrs) is.
     #[inline(never)]
     fn emit_symlink(
         &self,
@@ -493,7 +536,8 @@ impl<'a> Walker<'a> {
     }
 
     /// Streams exactly `size` bytes of a file's data, then the status byte
-    /// saying whether the file still held exactly that many.
+    /// saying whether the file still held exactly that many, or that reading
+    /// it failed, [in band](Self::in_band).
     ///
     /// [`frame::stream_exact`] keeps the parent's framing in step with a file
     /// that a live writer grew or shrank, which a quiesced rootfs does not.
@@ -507,14 +551,15 @@ impl<'a> Walker<'a> {
     /// where the parent writes it there, which its [reply](self#replies) says
     /// where it might not.
     fn stream_data(&self, fd: BorrowedFd<'_>, size: u64) -> Result<(), (ExportStep, Errno)> {
-        let changed =
-            frame::stream_exact(fd, self.stream, size, Holes::Zeros).map_err(|failure| {
-                match failure {
-                    StreamFailure::File(errno) => (ExportStep::ReadData, errno),
-                    StreamFailure::Stream(errno) => (ExportStep::Stream, errno),
-                }
-            })?;
-        put(self.stream, &[u8::from(changed)])
+        match frame::stream_exact(fd, self.stream, size, Holes::Zeros) {
+            Ok(changed) => put(self.stream, &[u8::from(changed)]),
+            // The data is whole, its rest zeros, so the failure takes the
+            // status's place.
+            Err(StreamFailure::File(errno)) => {
+                Err(self.in_band(&[DATA_FAILED], ExportStep::ReadData, errno))
+            }
+            Err(StreamFailure::Stream(errno)) => Err((ExportStep::Stream, errno)),
+        }
     }
 }
 
@@ -706,6 +751,54 @@ mod tests {
         };
         assert_eq!(emitted(c"user.kept"), b"\x09\0user.kept\x01\0\0\0v");
         assert_eq!(emitted(c"user.gone"), b"\x09\0user.gone\xff\xff\xff\xff");
+    }
+
+    /// A failure met once an entry's frame has begun goes in the frame, in
+    /// place of what failed, with the outcome record after it: in a value's
+    /// length's place, and in the data's status's, the data then completed
+    /// with zeros. No error frame follows it.
+    #[test]
+    fn a_failure_inside_an_entrys_frame_goes_in_the_frame() {
+        let dir = Scratch::new("export-in-band");
+        std::fs::write(dir.join("file"), b"").unwrap();
+        let in_band = |step: ExportStep, errno: Errno| {
+            frame::encode_record(step.wire(), errno.raw_os_error())
+        };
+
+        // A descriptor that holds the file without opening it reads no
+        // attribute.
+        let held = fs::open(
+            dir.join("file"),
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        let stream = stream_into(&dir);
+        let walker = Walker::new(stream.as_fd(), stream.as_fd(), false);
+        let failure = walker.emit_xattr(held.as_fd(), c"user.note", &mut [0u8; 16]);
+        assert_eq!(failure, Err((ExportStep::Xattr, Errno::BADF)));
+        assert!(walker.reported.get());
+        let mut expected = b"\x09\0user.note".to_vec();
+        expected.extend_from_slice(&XATTR_FAILED.to_le_bytes());
+        expected.extend_from_slice(&in_band(ExportStep::Xattr, Errno::BADF));
+        assert_eq!(written(&dir), expected);
+
+        // A directory reads no data.
+        let directory = fs::open(
+            dir.path(),
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .unwrap();
+        let stream = stream_into(&dir);
+        let walker = Walker::new(stream.as_fd(), stream.as_fd(), false);
+        let failure = walker.stream_data(directory.as_fd(), 5);
+        assert_eq!(failure, Err((ExportStep::ReadData, Errno::ISDIR)));
+        assert!(walker.reported.get());
+        let mut expected = vec![0u8; 5];
+        expected.push(DATA_FAILED);
+        expected.extend_from_slice(&in_band(ExportStep::ReadData, Errno::ISDIR));
+        assert_eq!(written(&dir), expected);
     }
 
     /// A file streams exactly its declared size whatever it holds, and the

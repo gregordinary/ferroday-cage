@@ -1,12 +1,53 @@
 //! The frames the in-map child streams, decoded: an entry's metadata
-//! ([`Meta`]), and a failure of the child's own ([`read_error`]).
+//! ([`Meta`]), and a failure of the child's own, in a frame of its own
+//! ([`read_error`]) or in the frame of the entry it was met on ([`Reported`]).
 
 use std::io::{self, Read};
 
 use super::super::containment;
-use crate::mechanism::XATTR_GONE;
 use crate::mechanism::bounds::XATTR_SIZE_MAX;
 use crate::mechanism::frame::{self, FileMeta};
+use crate::mechanism::{XATTR_FAILED, XATTR_GONE};
+
+/// A failure the child met inside an entry's frame and carried in it, in place
+/// of what failed: the step's wire value and the errno, as an error frame
+/// carries them, and the name of the entry whose frame it was.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Reported {
+    pub(super) step: u32,
+    pub(super) errno: i32,
+    pub(super) entry: Vec<u8>,
+}
+
+/// Why a frame was not read: the stream, or the child's own failure on the
+/// entry, which the frame carried.
+#[derive(Debug)]
+pub(super) enum FrameError {
+    /// The stream ended, or does not read as the child writes it.
+    Stream(io::Error),
+    /// The child failed on the entry, and said so in the frame.
+    Reported(Reported),
+}
+
+impl From<io::Error> for FrameError {
+    fn from(error: io::Error) -> FrameError {
+        FrameError::Stream(error)
+    }
+}
+
+/// Reads the outcome record a failure carried in band leaves behind its marker,
+/// met on the entry named `entry`.
+pub(super) fn read_reported(reader: &mut impl Read, entry: &[u8]) -> io::Result<Reported> {
+    let (step, errno) = frame::decode_record(read_array(reader)?);
+    Ok(Reported {
+        step,
+        errno,
+        entry: entry.to_vec(),
+    })
+}
+
+/// An entry's extended attributes, each a name and its value.
+pub(super) type Xattrs = Vec<(Vec<u8>, Vec<u8>)>;
 
 /// One entry's metadata, decoded from a frame.
 pub(super) struct Meta {
@@ -20,7 +61,7 @@ pub(super) struct Meta {
     pub(super) ino: u64,
     pub(super) nlink: u64,
     pub(super) link_target: Vec<u8>,
-    pub(super) xattrs: Vec<(Vec<u8>, Vec<u8>)>,
+    pub(super) xattrs: Xattrs,
 }
 
 // Frame decoding: the little-endian shapes the child emits.
@@ -52,23 +93,25 @@ fn read_bytes_u16(reader: &mut impl Read) -> io::Result<Vec<u8>> {
 ///
 /// An attribute the host assigns rather than the tree carries is read off the
 /// stream and dropped; see [`containment::host_assigned_xattr`]. One removed
-/// while the tree was read is not the entry's, and is left out too. A length
+/// while the tree was read is not the entry's, and is left out too. One the
+/// child failed to read ends the block with the failure it carried. A length
 /// past what the kernel lets a value hold is no frame the child writes, and is
 /// refused before anything is allocated for it.
-fn read_xattrs(reader: &mut impl Read) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
+fn read_xattrs(reader: &mut impl Read, entry: &[u8]) -> Result<Xattrs, FrameError> {
     let count = u16::from_le_bytes(read_array(reader)?) as usize;
     let mut xattrs = Vec::with_capacity(count);
     for _ in 0..count {
         let name = read_bytes_u16(reader)?;
         let value_len = match u32::from_le_bytes(read_array(reader)?) {
             XATTR_GONE => continue,
+            XATTR_FAILED => return Err(FrameError::Reported(read_reported(reader, entry)?)),
             len => len as usize,
         };
         if value_len > XATTR_SIZE_MAX {
-            return Err(io::Error::new(
+            return Err(FrameError::Stream(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("an attribute's value of {value_len} bytes"),
-            ));
+            )));
         }
         let mut value = vec![0u8; value_len];
         reader.read_exact(&mut value)?;
@@ -81,7 +124,7 @@ fn read_xattrs(reader: &mut impl Read) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
 }
 
 /// Reads a directory or file metadata frame (the tag already consumed).
-pub(super) fn read_meta(reader: &mut impl Read, is_file: bool) -> io::Result<Meta> {
+pub(super) fn read_meta(reader: &mut impl Read, is_file: bool) -> Result<Meta, FrameError> {
     let name = read_bytes_u16(reader)?;
     let frame::Meta {
         mode,
@@ -98,7 +141,7 @@ pub(super) fn read_meta(reader: &mut impl Read, is_file: bool) -> io::Result<Met
         true => FileMeta::decode(read_array(reader)?),
         false => FileMeta::default(),
     };
-    let xattrs = read_xattrs(reader)?;
+    let xattrs = read_xattrs(reader, &name)?;
     Ok(Meta {
         name,
         mode,
@@ -143,11 +186,11 @@ pub(super) fn read_symlink(reader: &mut impl Read) -> io::Result<Meta> {
 
 /// Reads an error frame: a step discriminant, an errno, and the name of the
 /// entry it was met on, empty where it was met on the current directory.
-pub(super) fn read_error(reader: &mut impl Read) -> io::Result<(u32, i32, Vec<u8>)> {
+pub(super) fn read_error(reader: &mut impl Read) -> io::Result<Reported> {
     let step = u32::from_le_bytes(read_array(reader)?);
     let errno = i32::from_le_bytes(read_array(reader)?);
-    let name = read_bytes_u16(reader)?;
-    Ok((step, errno, name))
+    let entry = read_bytes_u16(reader)?;
+    Ok(Reported { step, errno, entry })
 }
 
 #[cfg(test)]
@@ -166,7 +209,7 @@ mod tests {
             frame.extend_from_slice(&(value.len() as u32).to_le_bytes());
             frame.extend_from_slice(value);
         }
-        let xattrs = read_xattrs(&mut &frame[..]).unwrap();
+        let xattrs = read_xattrs(&mut &frame[..], b"entry").unwrap();
         let names: Vec<&[u8]> = xattrs.iter().map(|(n, _)| n.as_slice()).collect();
         assert_eq!(names, [&b"user.aaa"[..], &b"user.zzz"[..]]);
     }
@@ -183,7 +226,7 @@ mod tests {
         frame.extend_from_slice(&1u32.to_le_bytes());
         frame.push(b'v');
         assert_eq!(
-            read_xattrs(&mut &frame[..]).unwrap(),
+            read_xattrs(&mut &frame[..], b"entry").unwrap(),
             [(b"user.kept".to_vec(), b"v".to_vec())]
         );
 
@@ -191,8 +234,38 @@ mod tests {
         frame.extend_from_slice(&1u16.to_le_bytes());
         put_bytes_u16(&mut frame, b"user.long");
         frame.extend_from_slice(&(XATTR_SIZE_MAX as u32 + 1).to_le_bytes());
-        let err = read_xattrs(&mut &frame[..]).unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+        let err = read_xattrs(&mut &frame[..], b"entry").unwrap_err();
+        assert!(
+            matches!(&err, FrameError::Stream(err) if err.kind() == io::ErrorKind::InvalidData),
+            "{err:?}"
+        );
+    }
+
+    /// A value the child failed to read ends the block with the failure it
+    /// carried in the value's place, on the entry whose frame it is, and the
+    /// stream past it is left unread.
+    #[test]
+    fn a_value_the_child_failed_to_read_is_its_failure_on_the_entry() {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&2u16.to_le_bytes());
+        put_bytes_u16(&mut frame, b"user.kept");
+        frame.extend_from_slice(&1u32.to_le_bytes());
+        frame.push(b'v');
+        put_bytes_u16(&mut frame, b"security.capability");
+        frame.extend_from_slice(&XATTR_FAILED.to_le_bytes());
+        frame.extend_from_slice(&frame::encode_record(0x0a0b_0c0d, 75));
+        frame.push(0xee);
+        let mut reader = &frame[..];
+        let err = read_xattrs(&mut reader, b"entry").unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                FrameError::Reported(Reported { step: 0x0a0b_0c0d, errno: 75, entry })
+                    if entry == b"entry"
+            ),
+            "{err:?}"
+        );
+        assert_eq!(reader, [0xee]);
     }
 
     /// Appends `bytes` as the child writes a byte string: its length in two
@@ -298,7 +371,11 @@ mod tests {
         let mut reader = &frame[..];
         assert_eq!(
             read_error(&mut reader).unwrap(),
-            (0x5152_5354, -0x6162_6364, b"entry".to_vec())
+            Reported {
+                step: 0x5152_5354,
+                errno: -0x6162_6364,
+                entry: b"entry".to_vec()
+            }
         );
         assert_eq!(reader, [0xee]);
     }
@@ -328,7 +405,7 @@ mod tests {
         // left unread.
         frame.push(0xee);
         let mut reader = &frame[..];
-        let xattrs = read_xattrs(&mut reader).unwrap();
+        let xattrs = read_xattrs(&mut reader, b"entry").unwrap();
         let names: Vec<&[u8]> = xattrs.iter().map(|(n, _)| n.as_slice()).collect();
         assert_eq!(
             names,

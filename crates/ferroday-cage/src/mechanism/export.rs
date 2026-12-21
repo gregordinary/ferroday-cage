@@ -38,7 +38,9 @@
 //! - [`FRAME_FILE`]: a regular file. Its metadata, xattrs, exactly `size` bytes
 //!   of data, and a status byte follow. The status is zero when the file read
 //!   back exactly `size` bytes, and one when it grew or shrank while it was
-//!   read, the data then cut or zero-padded to keep the stream in step.
+//!   read, the data then cut or zero-padded to keep the stream in step. It is
+//!   [`DATA_FAILED`] when reading the file failed, the rest of the data then
+//!   zeros, and the failure's outcome record follows it.
 //! - [`FRAME_SYMLINK`]: a symbolic link. Its metadata and link target follow.
 //! - [`FRAME_END`]: the walk finished cleanly.
 //! - [`FRAME_ERROR`]: a syscall failed; a step discriminant and errno follow,
@@ -49,6 +51,16 @@
 //! An entry's xattrs are a `u16` count, then for each its name as a
 //! `u16`-prefixed string, and its value after a `u32` length, or
 //! [`XATTR_GONE`] in the length's place for one removed since it was listed.
+//! The names are listed before the entry's frame begins, so a failure to list
+//! them is an error frame of its own, naming the entry.
+//!
+//! A failure met once an entry's frame has begun is carried in the frame, in
+//! place of what failed: [`XATTR_FAILED`] in a value's length's place, and
+//! [`DATA_FAILED`] in the status's, each followed by the outcome record, the
+//! step and the errno, as an error frame carries them. The child exits after
+//! it, and the parent reports the failure on the entry whose frame it was
+//! reading. Without it the parent would read an error frame's bytes as the
+//! entry's, and report a malformed stream naming nothing.
 //!
 //! Character and block devices, FIFOs, and sockets are skipped: a deployed OS
 //! image carries none that a runtime does not provide, and the tar reader on
@@ -103,6 +115,15 @@ pub(crate) const FRAME_ERROR: u8 = 6;
 /// listing that counted it and the read of its value, so no value follows and
 /// the entry has no such attribute.
 pub(crate) const XATTR_GONE: u32 = u32::MAX;
+
+/// In place of an attribute's length: reading its value failed, and the
+/// outcome record follows; see [in band](self#frame-protocol).
+pub(crate) const XATTR_FAILED: u32 = u32::MAX - 1;
+
+/// In place of a file's status byte: reading the file failed, its data was
+/// completed with zeros, and the outcome record follows; see
+/// [in band](self#frame-protocol).
+pub(crate) const DATA_FAILED: u8 = 2;
 
 /// Reply: the parent writes this entry into the archive, so the child streams
 /// its data, or walks its contents.

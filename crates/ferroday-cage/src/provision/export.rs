@@ -38,12 +38,14 @@ use super::error::ProvisionError;
 use super::identity::{Translation, compose_child_map};
 use crate::failure::ErrorChain;
 use crate::mechanism::{
-    ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE, FRAME_SYMLINK,
-    REPLY_SEND, REPLY_SKIP, StartError, asks_for_file, kill_export, start_export,
+    DATA_FAILED, ExportStep, FRAME_DIR, FRAME_END, FRAME_ERROR, FRAME_FILE, FRAME_LEAVE,
+    FRAME_SYMLINK, REPLY_SEND, REPLY_SKIP, StartError, asks_for_file, kill_export, start_export,
 };
 use crate::{IdMapper, IdentityMap};
 use encode::{EncodeError, Overflow, TarWriter};
-use frames::{Meta, read_array, read_error, read_meta, read_symlink};
+use frames::{
+    FrameError, Meta, Reported, read_array, read_error, read_meta, read_reported, read_symlink,
+};
 
 /// An ownership-preserving rootfs export, configured then written.
 ///
@@ -557,6 +559,29 @@ fn drive<W: Write>(
     let mut tar = TarWriter::new(BufWriter::new(writer), clamp_mtime, filter).overflow(overflow);
 
     let read_err = |e: io::Error| ProvisionError::io("reading the exported tree", rootfs, e);
+    // A failure of the child's own, met on `entry` in the directory the stream
+    // has reached, or on that directory itself where it names none.
+    let child_failed = |reported: Reported, tar: &TarWriter<'_, _>| {
+        let Reported { step, errno, entry } = reported;
+        let Some(step) = ExportStep::from_wire(step) else {
+            // The child is this same build, so a step it does not carry means
+            // the stream is malformed rather than newer.
+            return read_err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected export failure step {step}"),
+            ));
+        };
+        let entry = if entry.is_empty() { &b"."[..] } else { &entry };
+        ProvisionError::io(
+            step.describe(),
+            tar.host_path(rootfs, entry),
+            io::Error::from_raw_os_error(errno),
+        )
+    };
+    let frame_err = |e: FrameError, tar: &TarWriter<'_, _>| match e {
+        FrameError::Stream(e) => read_err(e),
+        FrameError::Reported(reported) => child_failed(reported, tar),
+    };
     // A reply the child cannot take is a child that is gone, which the stream
     // reports in its own words where it can.
     let reply = |send: bool| {
@@ -582,14 +607,14 @@ fn drive<W: Write>(
         };
         match tag {
             FRAME_DIR => {
-                let meta = read_meta(&mut reader, false).map_err(read_err)?;
+                let meta = read_meta(&mut reader, false).map_err(|e| frame_err(e, &tar))?;
                 tar.enter_dir(&meta).map_err(|e| failed(e, &tar, &meta))?;
                 if filtered {
                     reply(!tar.pruning())?;
                 }
             }
             FRAME_FILE => {
-                let meta = read_meta(&mut reader, true).map_err(read_err)?;
+                let meta = read_meta(&mut reader, true).map_err(|e| frame_err(e, &tar))?;
                 let written = tar.place_file(&meta).map_err(|e| failed(e, &tar, &meta))?;
                 // The child streams the data only where it goes into the
                 // archive, so wherever it might not, it asks. Unasked, it
@@ -603,13 +628,20 @@ fn drive<W: Write>(
                     tar.file_data(&meta, &mut reader)
                         .map_err(|e| failed(e, &tar, &meta))?;
                     // The child's word on whether the file held what it
-                    // recorded.
-                    let [changed] = read_array(&mut reader).map_err(read_err)?;
-                    if changed != 0 {
-                        return Err(ProvisionError::SourceChanged {
-                            path: tar.host_path(rootfs, &meta.name),
-                            recorded: meta.size,
-                        });
+                    // recorded, or why it could not be read.
+                    match read_array(&mut reader).map_err(read_err)? {
+                        [0] => {}
+                        [DATA_FAILED] => {
+                            let reported =
+                                read_reported(&mut reader, &meta.name).map_err(read_err)?;
+                            return Err(child_failed(reported, &tar));
+                        }
+                        _ => {
+                            return Err(ProvisionError::SourceChanged {
+                                path: tar.host_path(rootfs, &meta.name),
+                                recorded: meta.size,
+                            });
+                        }
                     }
                 }
             }
@@ -620,23 +652,8 @@ fn drive<W: Write>(
             FRAME_LEAVE => tar.leave_dir(),
             FRAME_END => return tar.finish().map_err(write_err),
             FRAME_ERROR => {
-                let (step, errno, name) = read_error(&mut reader).map_err(read_err)?;
-                let Some(step) = ExportStep::from_wire(step) else {
-                    // The child is this same build, so a step it does not
-                    // carry means the stream is malformed rather than newer.
-                    return Err(read_err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("unexpected export failure step {step}"),
-                    )));
-                };
-                // The entry it was met on, in the directory the stream has
-                // reached, or that directory itself where it names none.
-                let name = if name.is_empty() { &b"."[..] } else { &name };
-                return Err(ProvisionError::io(
-                    step.describe(),
-                    tar.host_path(rootfs, name),
-                    io::Error::from_raw_os_error(errno),
-                ));
+                let reported = read_error(&mut reader).map_err(read_err)?;
+                return Err(child_failed(reported, &tar));
             }
             other => {
                 return Err(read_err(io::Error::new(
@@ -898,6 +915,58 @@ mod tests {
         assert_eq!(
             path_of(&[entered, error(b"")].concat()),
             Path::new("/srv/rootfs/etc")
+        );
+    }
+
+    /// A failure the child met once an entry's frame began, reading one of its
+    /// attributes or its data, arrives in that frame, and the export fails on
+    /// the entry with the child's step and errno rather than on a stream that
+    /// reads as malformed.
+    #[test]
+    fn a_failure_carried_in_an_entrys_frame_names_the_entry() {
+        use crate::mechanism::frame::encode_record;
+        use crate::mechanism::{DATA_FAILED, XATTR_FAILED};
+
+        let overflow = rustix::io::Errno::OVERFLOW.raw_os_error();
+        let failed = |frames: &[u8]| match drive_frames(frames, None) {
+            Err(ProvisionError::Io {
+                op, path, source, ..
+            }) => {
+                assert_eq!(source.raw_os_error(), Some(overflow));
+                (op, path)
+            }
+            other => panic!("the export fails on the child's word: {other:?}"),
+        };
+
+        // An attribute's value: the marker in its length's place, then the
+        // record, and nothing of the frame after it.
+        let mut attribute = file_frame(b"ping", b"", 0);
+        attribute.truncate(attribute.len() - 3);
+        attribute.extend_from_slice(&1u16.to_le_bytes());
+        attribute.extend_from_slice(&19u16.to_le_bytes());
+        attribute.extend_from_slice(b"security.capability");
+        attribute.extend_from_slice(&XATTR_FAILED.to_le_bytes());
+        attribute.extend_from_slice(&encode_record(ExportStep::Xattr.wire(), overflow));
+        assert_eq!(
+            failed(&attribute),
+            (
+                ExportStep::Xattr.describe(),
+                Path::new("/srv/rootfs/ping").to_path_buf()
+            )
+        );
+
+        // The data: whole, then the marker in the status's place, then the
+        // record.
+        let mut data = file_frame(b"file", b"\0\0\0\0", 0);
+        data.pop();
+        data.push(DATA_FAILED);
+        data.extend_from_slice(&encode_record(ExportStep::ReadData.wire(), overflow));
+        assert_eq!(
+            failed(&data),
+            (
+                ExportStep::ReadData.describe(),
+                Path::new("/srv/rootfs/file").to_path_buf()
+            )
         );
     }
 

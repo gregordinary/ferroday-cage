@@ -144,7 +144,8 @@ pub(crate) fn read_full_or_short(fd: BorrowedFd<'_>, buf: &mut [u8]) -> Result<u
 /// Which end of [`stream_exact`] or [`receive_runs`] failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StreamFailure {
-    /// The file could not be read, or written.
+    /// The file could not be read, or written. From [`stream_exact`], the
+    /// stream carries every byte the frame declared by then.
     File(Errno),
     /// The stream could not be written, which is a peer that has gone; or read,
     /// which is a peer that stopped part-way or sent runs that do not add up.
@@ -196,6 +197,13 @@ pub(crate) const RUN_HOLE: u8 = 2;
 /// length once its bytes are sent is what notices one that grew, or one that
 /// shrank into what was sent as a hole.
 ///
+/// A file that fails to read keeps the framing too: what the frame still owes
+/// is sent as zeros, or as a hole, before [`StreamFailure::File`] is returned.
+/// The caller can then tell the peer in band, as an export tells its parent,
+/// where the peer would otherwise read the next frame out of this one. A
+/// failure costs the stream no more bytes than the file's success would have,
+/// and fewer where the rest goes as a hole.
+///
 /// `holes` says whether a hole goes as zeros or as a run the peer skips.
 ///
 /// The reads are positioned, so the file's offset is not what is read from.
@@ -211,6 +219,7 @@ pub(crate) fn stream_exact(
     holes: Holes,
 ) -> Result<bool, StreamFailure> {
     let mut buf = [0u8; DATA_BUF];
+    // On a failure of the file's, the stream is already whole.
     let short = match holes {
         Holes::Zeros => send_range(file, stream, 0, size, &mut buf)?,
         Holes::Runs => send_runs(file, stream, size, &mut buf)?,
@@ -223,16 +232,31 @@ pub(crate) fn stream_exact(
 
 /// Sends the first `size` bytes of `file` as runs, and answers whether a data
 /// run read short.
+///
+/// A failure of the file's sends the rest as one hole, after the data run it
+/// met the failure in, which [`send_range`] completes, so the runs still add
+/// up to `size`.
 fn send_runs(
     file: BorrowedFd<'_>,
     stream: BorrowedFd<'_>,
     size: u64,
     buf: &mut [u8],
 ) -> Result<bool, StreamFailure> {
+    let rest_as_hole = |from: u64, failure: StreamFailure| {
+        if let StreamFailure::File(_) = failure
+            && from < size
+        {
+            send_run(stream, RUN_HOLE, size.saturating_sub(from))?;
+        }
+        Err(failure)
+    };
     let mut short = false;
     let mut at = 0;
     while at < size {
-        let (start, end) = data_extent(file, at, size)?;
+        let (start, end) = match data_extent(file, at, size) {
+            Ok(extent) => extent,
+            Err(failure) => return rest_as_hole(at, failure),
+        };
         let hole = start.saturating_sub(at);
         if hole > 0 {
             send_run(stream, RUN_HOLE, hole)?;
@@ -240,7 +264,10 @@ fn send_runs(
         let data = end.saturating_sub(start);
         if data > 0 {
             send_run(stream, RUN_DATA, data)?;
-            short |= send_range(file, stream, start, data, buf)?;
+            match send_range(file, stream, start, data, buf) {
+                Ok(read_short) => short |= read_short,
+                Err(failure) => return rest_as_hole(end, failure),
+            }
         }
         at = end;
     }
@@ -284,8 +311,9 @@ fn send_run(stream: BorrowedFd<'_>, tag: u8, len: u64) -> Result<(), StreamFailu
 /// Sends `len` bytes of `file` from the offset `at`, padding with zeros where
 /// the file ends first, and answers whether it did.
 ///
-/// A read that reports more bytes than it was asked for is `EIO` on the
-/// file's side.
+/// A read that fails pads the rest the same way before the failure is
+/// returned, so the range is whole either way. A read that reports more bytes
+/// than it was asked for is `EIO` on the file's side.
 fn send_range(
     file: BorrowedFd<'_>,
     stream: BorrowedFd<'_>,
@@ -294,31 +322,41 @@ fn send_range(
     buf: &mut [u8],
 ) -> Result<bool, StreamFailure> {
     let mut sent = 0;
+    let mut failed = None;
     while sent < len {
         let chunk = up_to(buf, len.saturating_sub(sent));
-        let read = retry_on_intr!(rustix::io::pread(
+        let read = match retry_on_intr!(rustix::io::pread(
             file,
             &mut *chunk,
             at.saturating_add(sent)
-        ))
-        .map_err(StreamFailure::File)?;
-        if read == 0 {
+        )) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(errno) => {
+                failed = Some(errno);
+                break;
+            }
+        };
+        let Some(data) = chunk.get(..read) else {
+            failed = Some(Errno::IO);
             break;
-        }
-        let data = chunk.get(..read).ok_or(StreamFailure::File(Errno::IO))?;
+        };
         write_full(stream, data).map_err(StreamFailure::Stream)?;
         sent = sent.saturating_add(read as u64);
     }
-    if sent == len {
-        return Ok(false);
+    let short = sent != len;
+    if short {
+        buf.fill(0);
     }
-    buf.fill(0);
     while sent < len {
         let zeros = up_to(buf, len.saturating_sub(sent));
         write_full(stream, zeros).map_err(StreamFailure::Stream)?;
         sent = sent.saturating_add(zeros.len() as u64);
     }
-    Ok(true)
+    match failed {
+        Some(errno) => Err(StreamFailure::File(errno)),
+        None => Ok(short),
+    }
 }
 
 /// The front of `buf` that `left` more bytes of a transfer fill: the whole of
@@ -869,6 +907,36 @@ mod tests {
         // An empty file is no runs at all.
         let empty = sparse(&dir.join("empty"), 0, &[]);
         assert_eq!(streamed(&dir, &empty, 0, Holes::Runs), (Vec::new(), false));
+    }
+
+    /// A file that fails to read still leaves the frame whole: the rest of
+    /// what it declared goes as zeros, or as runs that add up, so the peer
+    /// reads on to whatever the caller says of the failure.
+    #[test]
+    fn a_file_that_fails_to_read_leaves_its_frame_whole() {
+        let dir = Scratch::new("frame-failed");
+        // A directory opens, and reads no data.
+        let unreadable = std::fs::File::open(dir.path()).expect("the directory opens");
+        for holes in [Holes::Zeros, Holes::Runs] {
+            let stream = std::fs::File::create(dir.join("stream")).unwrap();
+            assert_eq!(
+                stream_exact(unreadable.as_fd(), stream.as_fd(), 5, holes),
+                Err(StreamFailure::File(Errno::ISDIR)),
+                "{holes:?}",
+            );
+            let sent = std::fs::read(dir.join("stream")).unwrap();
+            match holes {
+                Holes::Zeros => assert_eq!(sent, [0; 5]),
+                Holes::Runs => {
+                    let stream = std::fs::File::open(dir.join("stream")).unwrap();
+                    let landed = sparse(&dir.join("landed"), 0, &[]);
+                    receive_runs(stream.as_fd(), landed.as_fd(), 5).expect("the runs add up");
+                    assert_eq!(std::fs::read(dir.join("landed")).unwrap(), [0; 5]);
+                    let mut beyond = [0u8; 1];
+                    assert_eq!(rustix::io::read(&stream, &mut beyond), Ok(0));
+                }
+            }
+        }
     }
 
     /// Runs that do not add up to the declared size, or that name no kind of
