@@ -2713,6 +2713,10 @@ consumer upgrading can skip it.
 - An Alpine root's installed database writes `T:`, `U:` and `L:` for a
   package that states no description, URL or license, each empty, as apk
   writes them. It left the three lines out.
+- A Gentoo binhost index's record holding a carriage return in a value a plan
+  carries, its slot, flags, dependencies or path, is left out as the index is
+  read, as one folded over several lines is. It was resolved to, and the plan
+  recording the resolution was then refused.
 
 ### Internal
 

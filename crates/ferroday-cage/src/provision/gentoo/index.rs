@@ -510,8 +510,9 @@ fn read_preamble(stanza: &Stanza<'_>) -> Preamble {
 /// `BUILD_ID`, `PATH`, `SIZE`), or states one this layer cannot act on or a
 /// plan cannot record: a `CPV` that does not split or names a package the
 /// specification does not permit, an MD5, a build id or a size that is not
-/// one, a dependency class [`read_class`] refuses, an empty slot, a value
-/// folded over several lines, or a field longer than [`overlong`] admits. A
+/// one, a dependency class [`read_class`] refuses, an empty slot, a value a
+/// plan document cannot carry on one line ([`document::unwritable`]), or a
+/// field longer than [`overlong`] admits. A
 /// path that would not stay inside the archive is refused by the caller,
 /// through [`Record::unaddressable`].
 fn read_record(stanza: &Stanza<'_>) -> Option<Record> {
@@ -575,13 +576,15 @@ fn read_record(stanza: &Stanza<'_>) -> Option<Record> {
     let pdepend = pdepend.unwrap_or_default();
     // A plan states each of these on one line, and the slot as a value of its
     // own, so a record a plan could not carry is left out here, as one with an
-    // MD5 a plan would refuse is: an empty `SLOT:` or a value folded over
-    // several lines would be resolved to and then refused by the plan that
-    // records the resolution. Portage writes every field on one line.
+    // MD5 a plan would refuse is: an empty `SLOT:`, or a value the plan's
+    // writer would refuse, folded over several lines or holding a carriage
+    // return, would be resolved to and then refused by the plan that records
+    // the resolution. The writer's own rule is asked, so the two cannot drift.
+    // Portage writes every field on one line.
     if slot.is_empty()
-        || [&slot, &use_flags, &iuse, &rdepend, &pdepend]
+        || [&slot, &use_flags, &iuse, &rdepend, &pdepend, &path]
             .iter()
-            .any(|field| field.contains('\n'))
+            .any(|field| document::unwritable(field).is_some())
     {
         return None;
     }
@@ -959,6 +962,35 @@ SIZE: 1
         assert_eq!(index.records().len(), 1);
         assert_eq!(index.skipped(), 6);
         assert_eq!(index.builds("sys-libs/zlib").len(), 1);
+    }
+
+    #[test]
+    fn a_record_holding_what_a_plan_cannot_carry_is_left_out() {
+        // A carriage return in a value reads as part of it, and a plan
+        // document refuses to write one, so a record resolved to with one
+        // would fail the plan that records it. It is left out as it is read.
+        let stanza = |field: &str| {
+            format!(
+                "BUILD_ID: 1\nCPV: sys-libs/zlib-1.3.1\n\
+                 MD5: d41d8cd98f00b204e9800998ecf8427e\n\
+                 PATH: sys-libs/zlib/zlib-1.3.1-1.gpkg.tar\nSIZE: 1\n{field}\n\n"
+            )
+        };
+        let index = Index::parse(&format!(
+            "TIMESTAMP: 1\n\n{}{}{}{}",
+            stanza("USE: amd64\rminizip"),
+            stanza("IUSE: amd64\rminizip"),
+            stanza("RDEPEND: dev-libs/a\rdev-libs/b"),
+            stanza("USE: amd64 minizip"),
+        ));
+        assert_eq!(index.records().len(), 1);
+        assert_eq!(index.skipped(), 3);
+        let index = Index::parse(&format!(
+            "TIMESTAMP: 1\n\n{}",
+            stanza("").replace("zlib-1.3.1-1.gpkg", "zlib\r-1.3.1-1.gpkg")
+        ));
+        assert!(index.records().is_empty());
+        assert_eq!(index.skipped(), 1);
     }
 
     #[test]

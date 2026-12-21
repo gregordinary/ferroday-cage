@@ -623,11 +623,6 @@ impl Draft {
                      back as a field name",
                 )));
             }
-            if field.value.contains('\r') {
-                return Err(Refused(format!(
-                    "the {name} value carries a carriage return, which a document cannot carry",
-                )));
-            }
             // A field this version knows is one it composed, and none of them is
             // multi-line: a newline in one is a value the layer should have
             // refused, and writing it folded would encode it rather than report
@@ -635,10 +630,12 @@ impl Draft {
             // folded one is ordinary — the reader accepts it, so refusing to
             // write it back would read a document this crate cannot re-emit,
             // which is the one thing carrying an unknown field is for.
-            if matches!(name, Name::Known(_)) && field.value.contains('\n') {
-                return Err(Refused(format!(
-                    "the {name} value spans more than one line, which a document cannot carry",
-                )));
+            let unwritable = match name {
+                Name::Known(_) => unwritable(&field.value),
+                Name::Carried(_) => field.value.contains('\r').then_some(CARRIAGE_RETURN),
+            };
+            if let Some(reason) = unwritable {
+                return Err(Refused(format!("the {name} value {reason}")));
             }
             // A carried value the reader folded holds its continuation lines
             // joined with newlines, and is written back folded.
@@ -691,6 +688,32 @@ impl Draft {
         }
         out.push('\n');
         Ok(())
+    }
+}
+
+/// Why [`unwritable`] refuses a value holding a carriage return.
+const CARRIAGE_RETURN: &str = "carries a carriage return, which a document cannot carry";
+
+/// What keeps `value` from being written as one line of a document and read
+/// back as itself, or `None` where nothing does: a carriage return, a newline,
+/// or whitespace at either end, which a reader strips.
+///
+/// The rule a field this crate composes is written by, so a layer reading a
+/// value it will later write into a plan asks it here, rather than resolving
+/// to a record whose plan would then be refused. Whether a value may be empty
+/// is the field's own answer, and is not asked here.
+pub(super) fn unwritable(value: &str) -> Option<&'static str> {
+    if value.contains('\r') {
+        Some(CARRIAGE_RETURN)
+    } else if value.contains('\n') {
+        Some("spans more than one line, which a document cannot carry")
+    } else if value.trim_matches(SPACE) != value {
+        Some(
+            "begins or ends with whitespace, which a reader strips, so the document would not \
+             read back as what wrote it",
+        )
+    } else {
+        None
     }
 }
 
