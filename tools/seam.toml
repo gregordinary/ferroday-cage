@@ -351,7 +351,7 @@ why = "The identity map and its delegate as one value, which the public `Identit
 
 [[reach]]
 item = "provision::identity::Ownership::default"
-tests = 6
+tests = 7
 cost = "reroute"
 why = "As above."
 
@@ -432,10 +432,17 @@ why = "As above: whether a name is an overlay whiteout."
 
 [[reach]]
 item = "provision::rooted::Rooted::open"
-code = 20
+code = 21
 tests = 10
 cost = "share"
 why = "As above."
+
+[[reach]]
+item = "provision::rooted::Rooted::building"
+code = 5
+tests = 1
+cost = "share"
+why = "As above, for a tree the layer is building, which it goes through as its owner whatever a package's modes say."
 
 [[reach]]
 item = "provision::rooted::Rooted::held"

@@ -1,57 +1,92 @@
-//! Reaching a directory whose own mode denies its owner what an entry needs of
-//! it: search, or the write that makes an entry in it ([`reaching`]).
+//! Reaching a directory whose own mode denies its owner what is wanted of it:
+//! search, or the write that makes an entry in it ([`reaching`]).
 //!
 //! An archive may leave a directory without its owner's write, or without its
 //! search, and a package manager runs as root, whom no mode denies: a later
-//! package places an entry beneath the directory all the same. An extraction
-//! runs as the calling user, whom the mode denies. Within one extraction no
-//! directory has its mode until every entry is written, so this is for one a
-//! tree held before: what an earlier package's extraction left, a stage3's or
-//! an earlier increment's, and a root a configuration overlay is laid over.
+//! package places an entry beneath the directory all the same, and the
+//! manager writes its database there. An extraction and the host-side steps run
+//! as the calling user, whom the mode denies. Within one extraction no directory
+//! has its mode until every entry is written, so this is for one a tree held
+//! before: what an earlier package's extraction left, a stage3's or an earlier
+//! increment's, a root a configuration overlay is laid over, and the finished
+//! tree a host-side step writes in ([`Rooted::building`]).
 //!
 //! The mode is the directory's own statement and no bound on its owner, who may
 //! change it. So the directory is opened to its owner where the kernel has
-//! refused an entry there, and what it had is recorded among the metadata the
-//! deferred pass applies, for that pass to give back once every entry is
-//! written: its mode, which its access control lists keep to, and its
-//! modification time. An entry that states the directory's own metadata
-//! replaces the record, as it replaces any other.
+//! refused something there, and what it had is recorded with whoever gives
+//! directories their metadata once the writing is over ([`Restores`]), to give
+//! back: its mode, which its access control lists keep to, and its modification
+//! time.
+//!
+//! [`Rooted::building`]: super::rooted::Rooted::building
 
+use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{Mode, OFlags, ResolveFlags, Stat};
 use rustix::io::Errno;
 
-use super::super::containment;
-use super::super::error::ProvisionError;
-use super::super::overlay;
-use super::deferred::{DeferredDirs, DirMeta};
-use super::place::join;
-use super::{CONTAINMENT, Tree};
+use super::containment;
+use super::error::ProvisionError;
 
-/// Runs `place`, which places an entry beneath the directories `chains` name,
-/// and runs it again for as long as it is refused by a mode and a directory of
-/// theirs could be opened to its owner.
+/// Where a directory opened to its owner is recorded, for what it had to be
+/// given back once the writing beneath it is over.
 ///
-/// `place` may have made some of what it needs when it is refused, and finds it
-/// there the next time. In a layered extraction that can lead further, through
-/// a link of the base's it carried up, which is why it is asked again after
-/// each opening. A directory opened stays so, so each round opens another, and
-/// the last answers with the refusal itself.
-pub(super) fn reaching<T>(
-    tree: Tree<'_>,
-    chains: &[&[Vec<u8>]],
-    dir_meta: &mut DeferredDirs,
-    mut place: impl FnMut(&mut DeferredDirs) -> Result<T, ProvisionError>,
-) -> Result<T, ProvisionError> {
+/// An extraction's deferred metadata is one, where an entry that states the
+/// directory's own replaces the record as it replaces any other, and what one
+/// host-side write owes the directories it made is the other.
+pub(super) trait Restores {
+    /// Records `dir`, whose own path from the tree's top is `own`, as `had`
+    /// describes it before it was opened. It is open to its owner by now.
+    ///
+    /// # Errors
+    ///
+    /// Where it cannot be recorded, and so is closed again at once.
+    fn opened(&mut self, dir: BorrowedFd<'_>, own: &[Vec<u8>], had: &Stat) -> Result<(), Errno>;
+}
+
+/// A failure that may be the kernel refusing something by a mode.
+pub(super) trait Denial {
+    /// Whether it is.
+    fn is_denied(&self) -> bool;
+}
+
+impl Denial for io::Error {
+    fn is_denied(&self) -> bool {
+        self.raw_os_error() == Some(Errno::ACCESS.raw_os_error())
+    }
+}
+
+impl Denial for ProvisionError {
+    fn is_denied(&self) -> bool {
+        matches!(self, ProvisionError::Io { source, .. } if source.is_denied())
+    }
+}
+
+/// Runs `act`, which does something beneath the directories `chains` name in
+/// the tree at `root`, and runs it again for as long as it is refused by a mode
+/// and a directory of theirs could be opened to its owner, each recorded in
+/// `restores`.
+///
+/// `act` may have made some of what it needs when it is refused, and finds it
+/// there the next time. Over a base that can lead further, through a link of
+/// the base's it carried up, which is why it is asked again after each opening.
+/// A directory opened stays so, so each round opens another, and the last
+/// answers with the refusal itself.
+pub(super) fn reaching<R: Restores, C: AsRef<[u8]>, T, E: Denial>(
+    root: BorrowedFd<'_>,
+    chains: &[&[C]],
+    restores: &mut R,
+    mut act: impl FnMut(&mut R) -> Result<T, E>,
+) -> Result<T, E> {
     loop {
-        let refused = match place(dir_meta) {
-            Err(err) if is_denied(&err) => err,
+        let refused = match act(restores) {
+            Err(err) if err.is_denied() => err,
             outcome => return outcome,
         };
         let mut opened = false;
         for chain in chains {
-            opened |= open_chain(tree.root, chain, dir_meta);
+            opened |= open_chain(root, chain, restores);
         }
         if !opened {
             return Err(refused);
@@ -59,85 +94,82 @@ pub(super) fn reaching<T>(
     }
 }
 
-/// Makes the directory `chain` names searchable, as far as the tree holds it,
-/// for what is asked about an entry before it is placed.
+/// Makes the directory `chain` names searchable, as far as the tree at `root`
+/// holds it, for what is asked about an entry before it is placed.
 ///
 /// Nothing is reported: a chain that does not resolve is the entry's placement
 /// to rule on.
-pub(super) fn reach(tree: Tree<'_>, chain: &[Vec<u8>], dir_meta: &mut DeferredDirs) {
+pub(super) fn reach<R: Restores>(root: BorrowedFd<'_>, chain: &[Vec<u8>], restores: &mut R) {
     // Looking `.` up in the directory asks for its own search, which opening it
     // as a path does not.
     let mut within: Vec<&[u8]> = chain.iter().map(Vec::as_slice).collect();
     within.push(b".");
     while matches!(
-        containment::open_dir(tree.root, &within, OFlags::PATH, CONTAINMENT),
+        containment::open_dir(root, &within, OFlags::PATH, ResolveFlags::IN_ROOT),
         Err(Errno::ACCESS)
-    ) && open_chain(tree.root, chain, dir_meta)
+    ) && open_chain(root, chain, restores)
     {}
 }
 
-/// Whether `err` is the kernel refusing an operation by a mode.
-fn is_denied(err: &ProvisionError) -> bool {
-    matches!(
-        err,
-        ProvisionError::Io { source, .. }
-            if source.raw_os_error() == Some(Errno::ACCESS.raw_os_error())
-    )
-}
-
 /// Opens to their owner the directories on the way along `chain` that deny it
-/// search, and the deepest one the tree holds where that denies it write.
+/// search, and the deepest one the tree holds where that denies it anything.
 /// Answers whether any was opened.
 ///
 /// Each is reached from the root by its own names, through the descriptors the
 /// kernel resolved with no link followed, so a link in the chain leads to the
 /// directory it names inside the tree and is never itself acted on.
-fn open_chain(root: BorrowedFd<'_>, chain: &[Vec<u8>], dir_meta: &mut DeferredDirs) -> bool {
+fn open_chain<R: Restores, C: AsRef<[u8]>>(
+    root: BorrowedFd<'_>,
+    chain: &[C],
+    restores: &mut R,
+) -> bool {
     let mut opened = false;
     let mut deepest = Vec::new();
     let walked = containment::walk_real(root, chain, |dir, own| {
         deepest = own.to_vec();
-        opened |= open_to_owner(dir, own, Mode::XUSR, dir_meta)?;
+        opened |= open_to_owner(dir, own, Mode::XUSR, restores)?;
         Ok(())
     });
     let deepest = match walked {
         Ok(own) => own,
         // What is missing is made in the deepest directory there is.
         Err(Errno::NOENT) => deepest,
-        // Whatever else ended the walk is the placement's to report.
+        // Whatever else ended the walk is the refused act's to report.
         Err(_) => return opened,
     };
     if let Ok(dir) = containment::open_unlinked(root, &deepest) {
-        let needed = Mode::WUSR | Mode::XUSR;
-        opened |= open_to_owner(dir.as_fd(), &deepest, needed, dir_meta).unwrap_or(false);
+        opened |= open_to_owner(dir.as_fd(), &deepest, Mode::RWXU, restores).unwrap_or(false);
     }
     opened
 }
 
 /// Gives the owner of the directory `dir`, at its `own` path, all of `needed`,
-/// where its mode denies that, recording what it had for the deferred pass.
-/// Answers whether the mode was changed.
+/// where its mode denies that, recording what it had. Answers whether the mode
+/// was changed.
 ///
-/// The directory is given its owner's whole access, since the deferred pass
-/// reads it to give the mode back. One that is another id's, or whose mode
-/// the kernel would not give back whole, is `EACCES` and left as it is.
-fn open_to_owner(
+/// The directory is given its owner's whole access, since what gives the mode
+/// back reads it to. One that is another id's, or whose mode the kernel would
+/// not give back whole, is `EACCES` and left as it is.
+fn open_to_owner<R: Restores>(
     dir: BorrowedFd<'_>,
     own: &[Vec<u8>],
     needed: Mode,
-    dir_meta: &mut DeferredDirs,
+    restores: &mut R,
 ) -> Result<bool, Errno> {
-    let stat = rustix::fs::fstat(dir)?;
-    let mode = Mode::from_raw_mode(stat.st_mode & 0o7777);
+    let had = rustix::fs::fstat(dir)?;
+    let mode = Mode::from_raw_mode(had.st_mode & 0o7777);
     if mode.contains(needed) {
         return Ok(false);
     }
-    if !containment::is_restorable(&stat, rustix::process::geteuid()) {
+    if !containment::is_restorable(&had, rustix::process::geteuid()) {
         return Err(Errno::ACCESS);
     }
     containment::chmod_held(dir, mode | Mode::RWXU)?;
-    let had = DirMeta::of(mode.as_raw_mode(), Some(overlay::modified(&stat)));
-    dir_meta.opened(&stat, join(own), had);
+    if let Err(errno) = restores.opened(dir, own, &had) {
+        // The failure to record it is the answer, whatever becomes of this.
+        let _ = containment::chmod_held(dir, mode);
+        return Err(errno);
+    }
     Ok(true)
 }
 
@@ -405,11 +437,15 @@ mod tests {
         // The mount point of a procfs is root's, and denies its owner write.
         let proc = rustix::fs::open("/proc", OFlags::PATH | OFlags::DIRECTORY, Mode::empty())
             .expect("a procfs is mounted");
-        let mut dir_meta = DeferredDirs::default();
+        struct Unasked;
+        impl Restores for Unasked {
+            fn opened(&mut self, _: BorrowedFd<'_>, _: &[Vec<u8>], _: &Stat) -> Result<(), Errno> {
+                panic!("another id's directory was opened");
+            }
+        }
         assert_eq!(
-            open_to_owner(proc.as_fd(), &[], Mode::WUSR, &mut dir_meta),
+            open_to_owner(proc.as_fd(), &[], Mode::WUSR, &mut Unasked),
             Err(Errno::ACCESS)
         );
-        assert!(!dir_meta.restores());
     }
 }

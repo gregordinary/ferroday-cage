@@ -662,6 +662,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_entry_opened_as_its_owner_has_its_mode_back_where_the_open_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = Scratch::for_test("containment", "as-owner");
+        let path = root.join("file");
+        std::fs::write(&path, "held").unwrap();
+        std::fs::set_permissions(&path, PermissionsExt::from_mode(0o4111)).unwrap();
+        let held = rustix::fs::open(&path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty()).unwrap();
+        let mode = || ferroday_cage_testkit::scratch::mode_of(&path);
+        for outcome in [Ok(()), Err(Errno::MFILE)] {
+            let acted = as_owner(held.as_fd(), Mode::RUSR, |_| {
+                assert_eq!(mode(), 0o4511, "for as long as it is opened");
+                outcome
+            });
+            assert_eq!(acted, outcome);
+            assert_eq!(mode(), 0o4111);
+        }
+    }
+
+    #[test]
     fn a_directory_lies_within_a_tree_by_what_it_is_and_not_by_its_name() {
         let root = Scratch::for_test("containment", "lies-within");
         let tree = root.join("tree");

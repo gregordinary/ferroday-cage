@@ -11,6 +11,7 @@ use rustix::fs::{AtFlags, FileType, Mode};
 
 use super::super::containment;
 use super::super::error::ProvisionError;
+use super::super::reach::reaching;
 use super::super::tar::TarReader;
 use super::deferred::{DeferredDirs, DirMeta, settle, stated_time};
 use super::lists::ListRecords;
@@ -19,7 +20,6 @@ use super::place::{
     open_parent, own_path, place_dir, prepare_dir, refuse_superseding_a_base_directory,
     resolve_error, split_leaf, validate_path, walk_merged,
 };
-use super::reach::reaching;
 use super::{Cancelled, Tree, paced};
 
 /// The mode a named pipe is created with, before the one its entry states.
@@ -99,7 +99,7 @@ pub(super) fn extract_file<R: Read>(
         &bytes_to_path(entry.path()),
     )?;
     let (leaf, chain) = split_leaf(components, entry.path())?;
-    let fd = reaching(tree, &[chain], dir_meta, |dir_meta| {
+    let fd = reaching(tree.root, &[chain], dir_meta, |dir_meta| {
         let parent = open_parent(tree, components, entry.path(), dir_meta)?;
         refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
         create_replacing(
@@ -151,11 +151,11 @@ pub(super) fn extract_dir(
     let (leaf, chain) = split_leaf(components, entry.path())?;
     // The name may hold a link, and what that leads to be behind a directory
     // that has to be opened.
-    let (parent, placed) = reaching(tree, &[chain, components], dir_meta, |dir_meta| {
+    let (parent, placed) = reaching(tree.root, &[chain, components], dir_meta, |dir_meta| {
         let parent = open_parent(tree, components, entry.path(), dir_meta)?;
         prepare_dir(tree, components, entry.path(), dir_meta)?;
         let placed = place_dir(tree, &parent.dir, &leaf, components, entry.path())?;
-        Ok((parent, placed))
+        Ok::<_, ProvisionError>((parent, placed))
     })?;
 
     // A directory already in place (created implied, or a duplicate entry) is
@@ -189,7 +189,7 @@ pub(super) fn extract_symlink(
     let target = CString::new(entry.link_target().to_vec())
         .map_err(|_| entry_refused(entry.path(), "the symlink target contains a NUL byte"))?;
     let (leaf, chain) = split_leaf(components, entry.path())?;
-    let parent = reaching(tree, &[chain], dir_meta, |dir_meta| {
+    let parent = reaching(tree.root, &[chain], dir_meta, |dir_meta| {
         let parent = open_parent(tree, components, entry.path(), dir_meta)?;
         refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
         create_replacing(
@@ -198,7 +198,7 @@ pub(super) fn extract_symlink(
             &parent.dir,
             &leaf,
         )?;
-        Ok(parent)
+        Ok::<_, ProvisionError>(parent)
     })?;
 
     rustix::fs::utimensat(
@@ -244,7 +244,7 @@ pub(super) fn extract_hardlink(
     }
     let (target_leaf, target_chain) = split_leaf(&target_components, entry.path())?;
     let (leaf, chain) = split_leaf(components, entry.path())?;
-    reaching(tree, &[target_chain, chain], dir_meta, |dir_meta| {
+    reaching(tree.root, &[target_chain, chain], dir_meta, |dir_meta| {
         walk_merged(tree, target_chain, dir_meta)
             .map_err(|errno| resolve_error(errno, entry.path()))?;
         let target_parent = open_dir_at(tree.root, target_chain)
@@ -283,7 +283,7 @@ pub(super) fn extract_fifo(
         &bytes_to_path(entry.path()),
     )?;
     let (leaf, chain) = split_leaf(components, entry.path())?;
-    let parent = reaching(tree, &[chain], dir_meta, |dir_meta| {
+    let parent = reaching(tree.root, &[chain], dir_meta, |dir_meta| {
         let parent = open_parent(tree, components, entry.path(), dir_meta)?;
         refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
         create_replacing(
@@ -300,7 +300,7 @@ pub(super) fn extract_fifo(
             &parent.dir,
             &leaf,
         )?;
-        Ok(parent)
+        Ok::<_, ProvisionError>(parent)
     })?;
 
     let pipe = containment::open_created_fifo(parent.dir.as_fd(), &leaf)

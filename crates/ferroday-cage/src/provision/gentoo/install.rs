@@ -289,6 +289,7 @@ impl Gentoo {
             .transpose()?;
         let rooted = Rooted::open(root)
             .and_then(|rooted| rooted.over(below.as_ref()))
+            .map(Rooted::building)
             .map_err(GentooError::at("opening the root", root))?;
         let ordinals = wave_ordinals(root, over, &rooted, below.as_ref(), &installed, &plan)?;
         // What every package merged here must be built for: the targets the

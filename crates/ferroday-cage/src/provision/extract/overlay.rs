@@ -18,6 +18,7 @@ use super::super::compress::read_fully;
 use super::super::containment;
 use super::super::error::ProvisionError;
 use super::super::identity::Ownership;
+use super::super::reach::reaching;
 use super::super::reown::reown;
 #[cfg(any(feature = "debian", feature = "alpine"))]
 use super::super::walk::SourceLevel;
@@ -28,7 +29,6 @@ use super::place::{
     Placed, bytes_to_path, create_replacing, join, open_parent, open_root, own_path, place_dir,
     prepare_dir, refuse_superseding_a_base_directory, split_leaf,
 };
-use super::reach::reaching;
 use super::{DATA_BUFFER, Tree};
 use crate::mechanism::bounds::LINK_BUF;
 
@@ -267,11 +267,11 @@ fn overlay_mkdir(
     let (leaf, chain) = split_leaf(components, &path)?;
     // The name may hold a link, and what that leads to be behind a directory
     // that has to be opened.
-    let (parent, placed) = reaching(tree, &[chain, components], dir_meta, |dir_meta| {
+    let (parent, placed) = reaching(tree.root, &[chain, components], dir_meta, |dir_meta| {
         let parent = open_parent(tree, components, &path, dir_meta)?;
         prepare_dir(tree, components, &path, dir_meta)?;
         let placed = place_dir(tree, &parent.dir, &leaf, components, &path)?;
-        Ok((parent, placed))
+        Ok::<_, ProvisionError>((parent, placed))
     })?;
 
     // A directory made is given its mode in the pass after the walk; an
@@ -305,7 +305,7 @@ fn overlay_file(
 ) -> Result<(), ProvisionError> {
     let path = join(components);
     let (leaf, chain) = split_leaf(components, &path)?;
-    let fd = reaching(tree, &[chain], dir_meta, |dir_meta| {
+    let fd = reaching(tree.root, &[chain], dir_meta, |dir_meta| {
         let parent = open_parent(tree, components, &path, dir_meta)?;
         refuse_superseding_a_base_directory(&parent, &leaf, &path)?;
         create_replacing(
@@ -343,7 +343,7 @@ fn overlay_symlink(
 ) -> Result<(), ProvisionError> {
     let path = join(components);
     let (leaf, chain) = split_leaf(components, &path)?;
-    reaching(tree, &[chain], dir_meta, |dir_meta| {
+    reaching(tree.root, &[chain], dir_meta, |dir_meta| {
         let parent = open_parent(tree, components, &path, dir_meta)?;
         refuse_superseding_a_base_directory(&parent, &leaf, &path)?;
         create_replacing(

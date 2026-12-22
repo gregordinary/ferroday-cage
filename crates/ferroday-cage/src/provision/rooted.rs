@@ -58,6 +58,8 @@
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Write};
+#[cfg(feature = "tarball")]
+use std::os::fd::BorrowedFd;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -70,6 +72,8 @@ use crate::path::{self, LeadingSlash};
 
 use super::identity::Ownership;
 use super::overlay::{self, AncestorLink, Merged, merged_lookup};
+#[cfg(feature = "tarball")]
+use super::reach::{Restores, reaching};
 use super::reown::{Owed, reown};
 use super::{containment, read_within};
 
@@ -95,6 +99,9 @@ pub(crate) struct Rooted {
     /// never written. See [`over`](Self::over).
     #[cfg(feature = "tarball")]
     lower: Option<OwnedFd>,
+    /// Whether this run is building the tree. See [`building`](Self::building).
+    #[cfg(feature = "tarball")]
+    building: bool,
     /// The identity map the tree is owned through, which a directory carried
     /// up from the base is given its ownership through. See
     /// [`owned_through`](Self::owned_through).
@@ -124,6 +131,8 @@ impl Rooted {
             fd,
             #[cfg(feature = "tarball")]
             lower: None,
+            #[cfg(feature = "tarball")]
+            building: false,
             ownership: Ownership::default(),
             root: root.to_path_buf(),
         }
@@ -152,6 +161,54 @@ impl Rooted {
             self.lower = Some(rustix::io::fcntl_dupfd_cloexec(&lower.fd, 0)?);
         }
         Ok(self)
+    }
+
+    /// Treats the tree as one this run is building, whose directories and files
+    /// are the calling user's to go through and read whatever their modes say.
+    ///
+    /// A package may ship a directory without its owner's write or search, and a
+    /// file without its read. The package manager this run stands in for is
+    /// root, whom no mode denies: it writes its database beneath the one and
+    /// digests the other. So where the kernel refuses a step for a mode, a
+    /// directory on the way is opened to its owner for as long as that step
+    /// takes ([`reaching`]), and a file for as long as the open does
+    /// ([`containment::as_owner`]), and each then has its own mode back, whether
+    /// or not the step landed.
+    ///
+    /// A tree this is not said of is never changed to be read. A layered build's
+    /// base is one, and a caller's root a launch leaves its placeholders in.
+    #[cfg(feature = "tarball")]
+    pub(crate) fn building(mut self) -> Rooted {
+        self.building = true;
+        self
+    }
+
+    /// Runs `act` on the tree, which works beneath the directories that hold
+    /// each of `paths`, reaching them as [`building`](Self::building) says, and
+    /// settles what it made and opened.
+    fn within<T>(
+        &self,
+        paths: &[&Path],
+        mut act: impl FnMut(&mut Chain) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let mut chain = Chain::default();
+        #[cfg(feature = "tarball")]
+        if self.building {
+            let chains = paths
+                .iter()
+                .map(|path| components(path))
+                .collect::<Result<Vec<_>, Errno>>()?;
+            let chains: Vec<&[&[u8]]> = chains
+                .iter()
+                .map(|names| names.split_last().map_or(&[][..], |(_, above)| above))
+                .collect();
+            let outcome = reaching(self.fd.as_fd(), &chains, &mut chain, act);
+            return self.landed(chain, outcome);
+        }
+        #[cfg(not(feature = "tarball"))]
+        let _ = paths;
+        let outcome = act(&mut chain);
+        self.landed(chain, outcome)
     }
 
     /// Names the identity map the tree is owned through, which a directory a
@@ -217,12 +274,12 @@ impl Rooted {
     /// a symbolic link a package shipped in place of one of them names a
     /// directory of the tree rather than of the host.
     pub(crate) fn create_dir_all(&self, relative: impl AsRef<Path>) -> io::Result<()> {
-        let mut made = Chain::default();
-        let created = components(relative.as_ref())
-            .and_then(|components| self.create_dirs(&components, &mut made))
-            .map(drop)
-            .map_err(io::Error::from);
-        self.landed(made, created)
+        let relative = relative.as_ref();
+        self.within(&[relative], |made| {
+            let components = components(relative)?;
+            self.create_dirs(&components, made)?;
+            Ok(())
+        })
     }
 
     /// Reads the file at `relative`, refusing one that holds more than `limit`
@@ -342,9 +399,15 @@ impl Rooted {
     /// [`regular_stat`](Self::regular_stat).
     pub(crate) fn reader(&self, relative: impl AsRef<Path>) -> io::Result<File> {
         let relative = relative.as_ref();
-        let (parent, leaf) = self.parent_of(relative, Parents::Require)?;
-        let typed = self.regular_stat(&parent, &leaf, relative)?;
-        self.open_regular(&parent, &leaf, relative, &typed, OFlags::RDONLY)
+        self.within(&[relative], |_| {
+            let (parent, leaf) = self.parent_of(relative, Parents::Require)?;
+            let typed = self.regular_stat(&parent, &leaf, relative)?;
+            #[cfg(feature = "tarball")]
+            if self.building {
+                return self.open_as_owner(&parent, &leaf, relative, &typed, OFlags::RDONLY);
+            }
+            self.open_regular(&parent, &leaf, relative, &typed, OFlags::RDONLY)
+        })
     }
 
     /// Replaces the contents of the regular file at `relative` in place.
@@ -364,9 +427,11 @@ impl Rooted {
     #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
     pub(crate) fn overwrite(&self, relative: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
         let relative = relative.as_ref();
-        let (parent, leaf) = self.parent_of(relative, Parents::Require)?;
-        let typed = self.regular_stat(&parent, &leaf, relative)?;
-        let mut file = self.open_in_place(&parent, &leaf, relative, &typed)?;
+        let mut file = self.within(&[relative], |_| {
+            let (parent, leaf) = self.parent_of(relative, Parents::Require)?;
+            let typed = self.regular_stat(&parent, &leaf, relative)?;
+            self.open_as_owner(&parent, &leaf, relative, &typed, OFlags::WRONLY)
+        })?;
         file.set_len(0)?;
         file.write_all(contents)
     }
@@ -392,50 +457,56 @@ impl Rooted {
     pub(crate) fn truncate_if(
         &self,
         relative: impl AsRef<Path>,
-        accept: impl FnOnce(&Stat) -> bool,
+        accept: impl Fn(&Stat) -> bool,
     ) -> io::Result<()> {
         let relative = relative.as_ref();
-        let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
-            Ok(found) => found,
-            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
-            Err(errno) => return Err(errno.into()),
-        };
-        let approved = match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat)
-                if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
-                    && accept(&stat) =>
-            {
-                stat
-            }
-            Ok(_) | Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
-            Err(errno) => return Err(errno.into()),
-        };
-        self.open_in_place(&parent, &leaf, relative, &approved)?
-            .set_len(0)
+        let file = self.within(&[relative], |_| {
+            let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
+                Ok(found) => found,
+                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
+                Err(errno) => return Err(errno.into()),
+            };
+            let approved = match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat)
+                    if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
+                        && accept(&stat) =>
+                {
+                    stat
+                }
+                Ok(_) | Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
+                Err(errno) => return Err(errno.into()),
+            };
+            self.open_as_owner(&parent, &leaf, relative, &approved, OFlags::WRONLY)
+                .map(Some)
+        })?;
+        file.map_or(Ok(()), |file| file.set_len(0))
     }
 
     /// Opens the regular file `leaf` of `parent`, which `typed` describes, for
-    /// rewriting in place.
+    /// `access`: to be rewritten in place, or read where the tree is one this
+    /// run is [`building`](Self::building).
     ///
-    /// A file whose mode denies its owner writing is still the owner's to
-    /// rewrite, since the owner may change its mode: `systemd` writes the
-    /// machine id `0444`, and a script may leave a file `0000`. Such a file is
+    /// A file whose mode denies its owner that is still the owner's to open,
+    /// since the owner may change its mode: `systemd` writes the machine id
+    /// `0444`, and a script or a package may leave a file `0000`. Such a file is
     /// opened as its owner ([`containment::as_owner`]), and has its own mode back
-    /// before anything is written, since a descriptor keeps the access it was
-    /// opened with. What is opened either way is held to `typed`, so it is the
+    /// before anything is read or written, since a descriptor keeps the access
+    /// it was opened with. One whose mode the kernel would not give back whole
+    /// is refused as its mode refuses it. What is opened either way is held to `typed`, so it is the
     /// file the caller looked at, or nothing is written: the name is not trusted
     /// to hold still.
-    fn open_in_place(
+    fn open_as_owner(
         &self,
         parent: &OwnedFd,
         leaf: &CString,
         relative: &Path,
         typed: &Stat,
+        access: OFlags,
     ) -> io::Result<File> {
-        match self.open_regular(parent, leaf, relative, typed, OFlags::WRONLY) {
-            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => {}
+        let denied = match self.open_regular(parent, leaf, relative, typed, access) {
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => err,
             opened => return opened,
-        }
+        };
         let held = rustix::fs::openat(
             parent,
             leaf,
@@ -448,8 +519,11 @@ impl Rooted {
         {
             return Err(self.replaced(relative));
         }
-        let file = containment::as_owner(held.as_fd(), Mode::WUSR, |path| {
-            rustix::fs::open(path, OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty())
+        if !containment::is_restorable(&stat, rustix::process::geteuid()) {
+            return Err(denied);
+        }
+        let file = containment::as_owner(held.as_fd(), Mode::RUSR | Mode::WUSR, |path| {
+            rustix::fs::open(path, access | OFlags::CLOEXEC, Mode::empty())
         })?;
         Ok(File::from(file))
     }
@@ -625,16 +699,19 @@ impl Rooted {
     /// one, as [`is_whiteout`](Self::is_whiteout) tells an entry the merged
     /// root does not hold from one it does.
     pub(crate) fn stat(&self, relative: impl AsRef<Path>) -> io::Result<Option<Stat>> {
-        let (parent, leaf) = match self.parent_of(relative.as_ref(), Parents::Require) {
-            Ok(found) => found,
-            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
-            Err(errno) => return Err(errno.into()),
-        };
-        match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) => Ok(Some(stat)),
-            Err(Errno::NOENT | Errno::NOTDIR) => Ok(None),
-            Err(errno) => Err(errno.into()),
-        }
+        let relative = relative.as_ref();
+        self.within(&[relative], |_| {
+            let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
+                Ok(found) => found,
+                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
+                Err(errno) => return Err(errno.into()),
+            };
+            match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) => Ok(Some(stat)),
+                Err(Errno::NOENT | Errno::NOTDIR) => Ok(None),
+                Err(errno) => Err(errno.into()),
+            }
+        })
     }
 
     /// The target of the symbolic link at `relative`, or `None` where no link
@@ -645,19 +722,22 @@ impl Rooted {
     /// is read through [`containment::read_link`], and one too long to read
     /// whole is `ENAMETOOLONG`.
     pub(crate) fn link_target(&self, relative: impl AsRef<Path>) -> io::Result<Option<Vec<u8>>> {
-        let (parent, leaf) = match self.parent_of(relative.as_ref(), Parents::Require) {
-            Ok(found) => found,
-            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
-            Err(errno) => return Err(errno.into()),
-        };
-        let mut buffer = [0u8; LINK_BUF];
-        match containment::read_link(parent.as_fd(), &leaf, &mut buffer) {
-            Ok(Some(target)) => Ok(Some(target.to_vec())),
-            Ok(None) => Err(Errno::NAMETOOLONG.into()),
-            // `EINVAL` is an entry that is no link.
-            Err(Errno::INVAL | Errno::NOENT | Errno::NOTDIR) => Ok(None),
-            Err(errno) => Err(errno.into()),
-        }
+        let relative = relative.as_ref();
+        self.within(&[relative], |_| {
+            let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
+                Ok(found) => found,
+                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(None),
+                Err(errno) => return Err(errno.into()),
+            };
+            let mut buffer = [0u8; LINK_BUF];
+            match containment::read_link(parent.as_fd(), &leaf, &mut buffer) {
+                Ok(Some(target)) => Ok(Some(target.to_vec())),
+                Ok(None) => Err(Errno::NAMETOOLONG.into()),
+                // `EINVAL` is an entry that is no link.
+                Err(Errno::INVAL | Errno::NOENT | Errno::NOTDIR) => Ok(None),
+                Err(errno) => Err(errno.into()),
+            }
+        })
     }
 
     /// Whether the directory at `relative` carries the overlay's opaque marker,
@@ -670,9 +750,13 @@ impl Rooted {
     /// directory is the one kind opened, so nothing here can wait on a named
     /// pipe.
     pub(crate) fn is_opaque(&self, relative: impl AsRef<Path>) -> io::Result<bool> {
-        let components = components(relative.as_ref())?;
-        let dir = self.open_read_dir(&components)?;
-        Ok(overlay::is_opaque(dir.as_fd())?)
+        // The directory is read itself, so it is among those reached.
+        let within = relative.as_ref().join("marker");
+        self.within(&[&within], |_| {
+            let components = components(relative.as_ref())?;
+            let dir = self.open_read_dir(&components)?;
+            Ok(overlay::is_opaque(dir.as_fd())?)
+        })
     }
 
     /// Creates an overlay whiteout at `relative`: a character device numbered
@@ -711,23 +795,26 @@ impl Rooted {
     pub(crate) fn remove_if(
         &self,
         relative: impl AsRef<Path>,
-        accept: impl FnOnce(&Stat) -> bool,
+        accept: impl Fn(&Stat) -> bool,
     ) -> io::Result<()> {
-        let (parent, leaf) = match self.parent_of(relative.as_ref(), Parents::Require) {
-            Ok(found) => found,
-            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
-            Err(errno) => return Err(errno.into()),
-        };
-        match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
-            Ok(stat) if !accept(&stat) => return Ok(()),
-            Ok(_) => {}
-            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
-            Err(errno) => return Err(errno.into()),
-        }
-        match rustix::fs::unlinkat(&parent, &leaf, AtFlags::empty()) {
-            Ok(()) | Err(Errno::NOENT) => Ok(()),
-            Err(errno) => Err(errno.into()),
-        }
+        let relative = relative.as_ref();
+        self.within(&[relative], |_| {
+            let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
+                Ok(found) => found,
+                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
+                Err(errno) => return Err(errno.into()),
+            };
+            match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(stat) if !accept(&stat) => return Ok(()),
+                Ok(_) => {}
+                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
+                Err(errno) => return Err(errno.into()),
+            }
+            match rustix::fs::unlinkat(&parent, &leaf, AtFlags::empty()) {
+                Ok(()) | Err(Errno::NOENT) => Ok(()),
+                Err(errno) => Err(errno.into()),
+            }
+        })
     }
 
     /// Removes the directory `relative` and the files it holds, where there is
@@ -742,21 +829,25 @@ impl Rooted {
     /// remove.
     #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
     pub(crate) fn remove_dir_of_files(&self, relative: impl AsRef<Path>) -> io::Result<()> {
-        let (parent, leaf) = match self.parent_of(relative.as_ref(), Parents::Require) {
-            Ok(found) => found,
-            Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
-            Err(errno) => return Err(errno.into()),
-        };
-        let dir = match containment::open_child_dir(&parent, &leaf, OFlags::RDONLY) {
-            Ok(dir) => dir,
-            Err(Errno::NOENT) => return Ok(()),
-            Err(errno) => return Err(errno.into()),
-        };
-        for entry in containment::dir_entries(dir.as_fd())? {
-            rustix::fs::unlinkat(&dir, entry?.file_name(), AtFlags::empty())?;
-        }
-        rustix::fs::unlinkat(&parent, &leaf, AtFlags::REMOVEDIR)?;
-        Ok(())
+        let relative = relative.as_ref();
+        // The files are taken from the directory, and it from the one above.
+        self.within(&[relative, &relative.join("file")], |_| {
+            let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
+                Ok(found) => found,
+                Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
+                Err(errno) => return Err(errno.into()),
+            };
+            let dir = match containment::open_child_dir(&parent, &leaf, OFlags::RDONLY) {
+                Ok(dir) => dir,
+                Err(Errno::NOENT) => return Ok(()),
+                Err(errno) => return Err(errno.into()),
+            };
+            for entry in containment::dir_entries(dir.as_fd())? {
+                rustix::fs::unlinkat(&dir, entry?.file_name(), AtFlags::empty())?;
+            }
+            rustix::fs::unlinkat(&parent, &leaf, AtFlags::REMOVEDIR)?;
+            Ok(())
+        })
     }
 
     /// Whether `stat` describes an empty regular file — the shape a launch's
@@ -788,16 +879,13 @@ impl Rooted {
     /// Renames `from` to `to` within the tree, replacing whatever occupies the
     /// destination. Both paths resolve against the tree's root.
     pub(crate) fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> io::Result<()> {
-        let mut made = Chain::default();
-        let renamed = self
-            .parent_of(from.as_ref(), Parents::Require)
-            .and_then(|(from_parent, from_leaf)| {
-                let (to_parent, to_leaf) =
-                    self.parent_of(to.as_ref(), Parents::Create(&mut made))?;
-                rustix::fs::renameat(&from_parent, &from_leaf, &to_parent, &to_leaf)
-            })
-            .map_err(io::Error::from);
-        self.landed(made, renamed)
+        let (from, to) = (from.as_ref(), to.as_ref());
+        self.within(&[from, to], |made| {
+            let (from_parent, from_leaf) = self.parent_of(from, Parents::Require)?;
+            let (to_parent, to_leaf) = self.parent_of(to, Parents::Create(made))?;
+            rustix::fs::renameat(&from_parent, &from_leaf, &to_parent, &to_leaf)?;
+            Ok(())
+        })
     }
 
     /// Creates a symbolic link at `relative` holding `target` verbatim,
@@ -807,16 +895,14 @@ impl Rooted {
     /// whatever later follows the link, inside the tree.
     pub(crate) fn symlink(&self, target: &str, relative: impl AsRef<Path>) -> io::Result<()> {
         let target = CString::new(target).map_err(|_| Errno::INVAL)?;
-        let mut made = Chain::default();
-        let linked = self
-            .parent_of(relative.as_ref(), Parents::Create(&mut made))
-            .and_then(|(parent, leaf)| {
-                containment::replacing(&parent, &leaf, || {
-                    rustix::fs::symlinkat(&target, &parent, &leaf)
-                })
-            })
-            .map_err(io::Error::from);
-        self.landed(made, linked)
+        let relative = relative.as_ref();
+        self.within(&[relative], |made| {
+            let (parent, leaf) = self.parent_of(relative, Parents::Create(made))?;
+            containment::replacing(&parent, &leaf, || {
+                rustix::fs::symlinkat(&target, &parent, &leaf)
+            })?;
+            Ok(())
+        })
     }
 
     /// Creates the file at `relative` holding `contents`, at `mode`.
@@ -827,23 +913,19 @@ impl Rooted {
     /// its own leaves. The mode is applied through the descriptor, so it lands
     /// on the file this created and on nothing else.
     fn create(&self, relative: &Path, contents: &[u8], mode: u32) -> io::Result<()> {
-        let mut made = Chain::default();
-        let written = self
-            .parent_of(relative, Parents::Create(&mut made))
-            .map_err(io::Error::from)
-            .and_then(|(parent, leaf)| {
-                let fd = containment::replacing(&parent, &leaf, || {
-                    containment::create_file(parent.as_fd(), &leaf)
-                })?;
-                let mut file = File::from(fd);
-                file.write_all(contents)?;
-                rustix::fs::fchmod(&file, Mode::from_raw_mode(mode))?;
-                Ok(())
-            });
-        self.landed(made, written)
+        self.within(&[relative], |made| {
+            let (parent, leaf) = self.parent_of(relative, Parents::Create(made))?;
+            let fd = containment::replacing(&parent, &leaf, || {
+                containment::create_file(parent.as_fd(), &leaf)
+            })?;
+            let mut file = File::from(fd);
+            file.write_all(contents)?;
+            rustix::fs::fchmod(&file, Mode::from_raw_mode(mode))?;
+            Ok(())
+        })
     }
 
-    /// Settles the directories a write made, whether or not the write landed,
+    /// Settles the directories a write made or opened, whether or not it landed,
     /// and answers the write's own outcome, its failure before any of the
     /// settling's.
     ///
@@ -979,24 +1061,39 @@ enum Parents<'o> {
     Require,
 }
 
-/// What the directories a write created are owed once the write is over: their
-/// modes and, for one carried up from a base, its time and its ownership. See
-/// [`Rooted::settle`].
+/// What the directories a write created, or opened to their owner, are owed once
+/// the write is over: their modes and, for one carried up from a base, its time
+/// and its ownership. See [`Rooted::settle`].
 #[derive(Default)]
 struct Chain {
-    /// Each directory made, in the order it was made.
+    /// Each directory made or opened, in that order.
     dirs: Vec<MadeDir>,
     /// The ownership the entries carried up from a base are owed.
     owed: Vec<Owed>,
 }
 
-/// One directory a write made, and what it keeps.
+#[cfg(feature = "tarball")]
+impl Restores for Chain {
+    fn opened(&mut self, dir: BorrowedFd<'_>, _: &[Vec<u8>], had: &Stat) -> Result<(), Errno> {
+        self.dirs.push(MadeDir {
+            // A descriptor to set the mode through, which `dir`, opened as a
+            // path, is not.
+            dir: containment::open_child_dir(dir, c".", OFlags::RDONLY)?,
+            mode: had.st_mode & 0o7777,
+            modified: Some(overlay::modified(had)),
+        });
+        Ok(())
+    }
+}
+
+/// One directory a write made or opened, and what it keeps.
 struct MadeDir {
     /// The directory, held open read-only without following a link.
     dir: OwnedFd,
     /// The mode it keeps.
     mode: u32,
-    /// The base's modification time, for a directory carried up from one.
+    /// The base's modification time, for a directory carried up from one, and a
+    /// directory's own, for one opened to its owner.
     modified: Option<rustix::fs::Timespec>,
 }
 
@@ -1050,6 +1147,106 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let rooted = Rooted::open(&root).unwrap();
         (scratch, rooted)
+    }
+
+    /// Whether no mode denies this process anything, as none denies root.
+    #[cfg(feature = "tarball")]
+    fn is_bound() -> bool {
+        ferroday_cage_testkit::require::not_root("no mode denies root, so nothing here refuses it")
+    }
+
+    #[cfg(feature = "tarball")]
+    #[test]
+    fn a_tree_being_built_is_worked_in_whatever_its_modes_say() {
+        use ferroday_cage_testkit::scratch::{entries, mode_of};
+
+        if !is_bound() {
+            return;
+        }
+        let set = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for mode in [0o555, 0o300, 0o400, 0o000] {
+            let scratch = Scratch::for_test("rooted", "building");
+            let tree = Rooted::open(&scratch).unwrap().building();
+            let (above, dir) = (scratch.join("a"), scratch.join("a/b"));
+            std::fs::create_dir_all(dir.join("entry")).unwrap();
+            std::fs::write(dir.join("entry/file"), "file").unwrap();
+            for name in ["held", "gone", "emptied", "moved"] {
+                std::fs::write(dir.join(name), name).unwrap();
+                set(&dir.join(name), 0o000);
+            }
+            std::os::unix::fs::symlink("held", dir.join("link")).unwrap();
+            set(&dir, mode);
+            set(&above, mode);
+
+            assert_eq!(tree.read("a/b/held", 16).unwrap(), b"held", "{mode:o}");
+            assert!(tree.exists("a/b/held").unwrap());
+            assert_eq!(tree.link_target("a/b/link").unwrap().unwrap(), b"held");
+            assert!(!tree.is_opaque("a/b").unwrap());
+            tree.write("a/b/made/file", b"made").unwrap();
+            tree.create_dir_all("a/b/dir").unwrap();
+            tree.symlink("made", "a/b/linked").unwrap();
+            tree.rename("a/b/moved", "a/renamed").unwrap();
+            tree.remove("a/b/gone").unwrap();
+            tree.remove_dir_of_files("a/b/entry").unwrap();
+            tree.truncate_if("a/b/emptied", |_| true).unwrap();
+            tree.overwrite("a/b/held", b"rewritten").unwrap();
+            // A step that fails gives back what it opened too: a file holds the
+            // name of a directory it would need.
+            tree.write("a/b/held/file", b"").unwrap_err();
+
+            for dir in [&above, &dir] {
+                assert_eq!(mode_of(dir), mode, "{mode:o}");
+                set(dir, 0o700);
+            }
+            assert_eq!(
+                entries(&dir),
+                ["dir", "emptied", "held", "link", "linked", "made"]
+            );
+            assert_eq!(entries(&above), ["b", "renamed"]);
+            for name in ["held", "emptied"] {
+                assert_eq!(mode_of(dir.join(name)), 0o000, "{name}");
+                set(&dir.join(name), 0o600);
+            }
+            assert_eq!(std::fs::read(dir.join("held")).unwrap(), b"rewritten");
+            assert!(std::fs::read(dir.join("emptied")).unwrap().is_empty());
+        }
+    }
+
+    #[cfg(feature = "tarball")]
+    #[test]
+    fn a_tree_not_being_built_is_never_changed_to_be_read_or_written() {
+        use std::os::unix::fs::MetadataExt;
+
+        if !is_bound() {
+            return;
+        }
+        let scratch = Scratch::for_test("rooted", "not-building");
+        let tree = Rooted::open(&scratch).unwrap();
+        std::fs::create_dir(scratch.join("closed")).unwrap();
+        for (path, mode) in [("unreadable", 0o000), ("closed/file", 0o644)] {
+            std::fs::write(scratch.join(path), "held").unwrap();
+            std::fs::set_permissions(scratch.join(path), PermissionsExt::from_mode(mode)).unwrap();
+        }
+        std::fs::set_permissions(scratch.join("closed"), PermissionsExt::from_mode(0o000)).unwrap();
+        // A mode set moves the time an inode was changed.
+        let changed = |path: &str| {
+            let held = std::fs::symlink_metadata(scratch.join(path)).unwrap();
+            (held.mode(), held.ctime(), held.ctime_nsec())
+        };
+        let before = (changed("unreadable"), changed("closed"));
+        for err in [
+            tree.read("unreadable", 16).unwrap_err(),
+            tree.read("closed/file", 16).unwrap_err(),
+            tree.exists("closed/file").unwrap_err(),
+            tree.write("closed/new", b"").unwrap_err(),
+            tree.remove("closed/file").unwrap_err(),
+        ] {
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        }
+        assert_eq!((changed("unreadable"), changed("closed")), before);
+        std::fs::set_permissions(scratch.join("closed"), PermissionsExt::from_mode(0o700)).unwrap();
     }
 
     #[test]

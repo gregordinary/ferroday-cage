@@ -442,7 +442,7 @@ pub(super) fn register(
 fn open_tree(staging: &Path, state: &State<'_>) -> Result<Rooted, AlpineError> {
     Rooted::open(staging)
         .and_then(|tree| tree.over(state.beneath))
-        .map(|tree| tree.owned_through(state.ownership.clone()))
+        .map(|tree| tree.owned_through(state.ownership.clone()).building())
         .map_err(AlpineError::at("opening the tree", staging))
 }
 
@@ -729,6 +729,40 @@ mod tests {
             repositories: &[],
             beneath: None,
             ownership,
+        }
+    }
+
+    #[test]
+    fn the_database_is_written_beneath_directories_a_package_closed() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use ferroday_cage_testkit::scratch::mode_of;
+
+        let ownership = Ownership::default();
+        for merged_usr in [false, true] {
+            for closed in ["lib/apk", "lib/apk/db", "etc/apk"] {
+                for mode in [0o555, 0o000] {
+                    let root = Scratch::for_test("alpine-bootstrap", "closed-database");
+                    if merged_usr {
+                        std::fs::create_dir_all(root.join("usr/lib")).unwrap();
+                        std::os::unix::fs::symlink("usr/lib", root.join("lib")).unwrap();
+                    }
+                    let shipped = root.join(closed);
+                    std::fs::create_dir_all(&shipped).unwrap();
+                    std::fs::set_permissions(&shipped, PermissionsExt::from_mode(mode)).unwrap();
+
+                    register(&root, &Database::default(), &owned_through(&ownership))
+                        .unwrap_or_else(|err| {
+                            panic!("{closed} at {mode:o}: {}", crate::ErrorChain::new(&err))
+                        });
+
+                    assert_eq!(mode_of(&shipped), mode, "{closed}");
+                    std::fs::set_permissions(&shipped, PermissionsExt::from_mode(0o700)).unwrap();
+                    for written in ["lib/apk/db/installed", "lib/apk/db/triggers", WORLD] {
+                        assert!(root.join(written).is_file(), "{closed}: {written}");
+                    }
+                }
+            }
         }
     }
 

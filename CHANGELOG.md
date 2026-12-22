@@ -2816,6 +2816,15 @@ consumer upgrading can skip it.
   beneath such a directory the same way. A package that ships an entry in a
   directory its owner cannot search installs in every layer, where reading the
   entry back, for its digest or its owner, failed.
+- A Gentoo package that ships a file whose mode denies its owner read, such as
+  `0111`, merges, as portage merges it as root. Digesting the merged file failed
+  with `EACCES`. The file has its own mode back once it is open.
+- Each layer writes its package database, and the rest of what it writes into a
+  root it is building, beneath a directory a package shipped without its owner's
+  write or search, as `var/db/pkg`, `var/lib/dpkg` or `lib/apk/db` can be. The
+  build failed with `EACCES`. The directory is opened to the calling user for
+  each step and then has its own mode and modification time back. A layered
+  build's base is never changed.
 
 ### Internal
 

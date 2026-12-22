@@ -469,7 +469,9 @@ fn extract_packages(
     }
     // Asked before the directories are given their modes, one of which may deny
     // its owner the way to what is in it.
-    let tree = Rooted::open(staging).map_err(ProvisionError::at("opening the tree", staging))?;
+    let tree = Rooted::open(staging)
+        .map(Rooted::building)
+        .map_err(ProvisionError::at("opening the tree", staging))?;
     let owed = stated
         .laid(&tree, beneath.as_ref())
         .map_err(ProvisionError::from)?;
@@ -514,7 +516,9 @@ fn create_merged_usr(staging: &Path, architecture: &str) -> Result<(), Provision
 /// a link resolves inside the tree, as it does for dpkg reading it from inside
 /// the sandbox, and a name already taken is left as the package laid it.
 fn init_dpkg_database(staging: &Path) -> Result<(), ProvisionError> {
-    let tree = Rooted::open(staging).map_err(ProvisionError::at("opening the tree", staging))?;
+    let tree = Rooted::open(staging)
+        .map(Rooted::building)
+        .map_err(ProvisionError::at("opening the tree", staging))?;
     for dir in ["var/lib/dpkg/info", "var/lib/dpkg/updates"] {
         tree.create_dir_all(dir)
             .map_err(ProvisionError::at("creating", tree.path(dir)))?;
@@ -657,6 +661,43 @@ mod tests {
             ferroday_cage_testkit::scratch::entries(&closed),
             ["one", "two"],
         );
+    }
+
+    #[test]
+    fn the_database_is_laid_beneath_directories_a_package_closed() {
+        for (closed, mode) in [
+            ("var/lib", 0o555),
+            ("var/lib", 0o000),
+            ("var/lib/dpkg", 0o555),
+            ("var/lib/dpkg", 0o000),
+        ] {
+            let dir = Scratch::new("closed-database");
+            let archives = dir.join("archives");
+            let staging = dir.join("staging");
+            std::fs::create_dir_all(&staging).expect("the staging tree is creatable");
+            let shipped = deb_of(&data_tar(&[
+                (&format!("./{closed}/"), mode, 0, 0),
+                // One the database keeps as its package laid it.
+                ("./var/lib/dpkg/available", 0o600, 0, 0),
+            ]));
+            let install = installables(&archives, &[("shipper", shipped)]);
+            extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent)
+                .unwrap_or_else(|err| {
+                    panic!("{closed} at {mode:o}: {}", crate::ErrorChain::new(&err))
+                });
+            let closed = staging.join(closed);
+            assert_eq!(ferroday_cage_testkit::scratch::mode_of(&closed), mode);
+            std::fs::set_permissions(&closed, std::os::unix::fs::PermissionsExt::from_mode(0o700))
+                .unwrap();
+            assert_eq!(
+                ferroday_cage_testkit::scratch::entries(&staging.join("var/lib/dpkg")),
+                ["available", "info", "status", "updates"],
+            );
+            assert_eq!(
+                ferroday_cage_testkit::scratch::mode_of(staging.join("var/lib/dpkg/available")),
+                0o600,
+            );
+        }
     }
 
     #[test]

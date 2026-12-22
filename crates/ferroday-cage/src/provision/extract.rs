@@ -40,7 +40,6 @@ mod lists;
 #[cfg(any(feature = "debian", feature = "alpine"))]
 mod overlay;
 mod place;
-mod reach;
 
 #[cfg(any(feature = "debian", feature = "alpine"))]
 pub(crate) use overlay::overlay_tree;
@@ -55,6 +54,7 @@ use rustix::fs::ResolveFlags;
 
 use super::error::ProvisionError;
 use super::identity::Ownership;
+use super::reach::reach;
 use super::reown::{Owed, reown};
 use super::tar::TarReader;
 use deferred::{DeferredDirs, DirMeta, apply_dir_meta, apply_meta_fd};
@@ -62,7 +62,6 @@ use entries::{extract_dir, extract_fifo, extract_file, extract_hardlink, extract
 pub use lists::ListDisagreement;
 use lists::{Held, ListIds};
 use place::{entry_refused, entry_unsafe, open_root, validate_path};
-use reach::reach;
 
 /// How every path an extraction writes through is resolved: inside the root,
 /// with an absolute link re-anchored there, as the root filesystem resolves it
@@ -421,7 +420,7 @@ impl Extraction {
             // directory an earlier extraction left unsearchable to its owner.
             let within = &components[..components.len() - 1];
             if self.reached.as_deref() != Some(within) {
-                reach(tree, within, &mut self.dir_meta);
+                reach(tree.root, within, &mut self.dir_meta);
                 self.reached = Some(within.to_vec());
             }
 

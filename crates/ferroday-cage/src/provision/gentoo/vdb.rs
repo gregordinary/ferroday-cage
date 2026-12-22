@@ -527,7 +527,7 @@ pub(super) fn counter_of(root: &Path, rooted: &Rooted) -> Result<u64, GentooErro
 mod tests {
     use std::collections::BTreeSet;
 
-    use ferroday_cage_testkit::scratch::Scratch;
+    use ferroday_cage_testkit::scratch::{Scratch, mode_of};
 
     use super::super::gpkg::fixture::{Built, CHOST, CPV, metadata_named, planned_for};
     use super::*;
@@ -611,6 +611,7 @@ mod tests {
         let below = over.map(|base| Rooted::open(base).expect("the base opens"));
         let rooted = Rooted::open(root)
             .and_then(|rooted| rooted.over(below.as_ref()))
+            .map(Rooted::building)
             .expect("the root opens");
         for (at, image) in images {
             let name = format!("wave{at}-1");
@@ -713,6 +714,92 @@ mod tests {
                 ("usr/restated/three", "three\n"),
             ] {
                 assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), holds);
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_its_owner_cannot_read_is_digested_and_keeps_its_mode() {
+        // Portage digests what it merged as root, whom no mode denies.
+        for layered in [false, true] {
+            let dir = Scratch::for_test("gentoo-vdb", "unreadable-file");
+            let (base, root) = (dir.join("base"), dir.join("root"));
+            std::fs::create_dir_all(&base).unwrap();
+            let modes = [0o000, 0o111, 0o4111, 0o222];
+            let mut image = ferroday_cage_testkit::tar::Tar::new().stamped(1_700_000_000);
+            image.dir("image/closed", 0o000);
+            for mode in modes {
+                image.file(&format!("image/closed/{mode:o}"), mode, b"held\n");
+            }
+            let over = layered.then_some(base.as_path());
+            wave(&dir, &root, over, &[(1, image.finish())], &mut || false)
+                .unwrap_or_else(|err| panic!("it merges: {}", crate::ErrorChain::new(&err)));
+
+            let contents =
+                std::fs::read_to_string(root.join(DB_DIR).join("dev-libs/wave1-1/CONTENTS"))
+                    .unwrap();
+            let md5 = digest::md5::hex_of(b"held\n");
+            assert_eq!(mode_of(root.join("closed")), 0o000);
+            std::fs::set_permissions(
+                root.join("closed"),
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )
+            .unwrap();
+            for mode in modes {
+                let line = format!("obj /closed/{mode:o} {md5} 1700000000\n");
+                assert!(contents.contains(&line), "{contents}");
+                assert_eq!(mode_of(root.join(format!("closed/{mode:o}"))), mode);
+            }
+        }
+    }
+
+    #[test]
+    fn the_database_is_written_beneath_directories_a_package_closed() {
+        for (closed, mode) in [
+            ("var", 0o555),
+            ("var", 0o000),
+            ("var/db", 0o555),
+            ("var/db", 0o000),
+            ("var/db/pkg", 0o555),
+            ("var/db/pkg", 0o000),
+            ("var/cache/edb", 0o444),
+        ] {
+            for layered in [false, true] {
+                let what = format!("{closed} at {mode:o}, layered: {layered}");
+                let dir = Scratch::for_test("gentoo-vdb", "closed-database");
+                let (base, root) = (dir.join("base"), dir.join("root"));
+                std::fs::create_dir_all(base.join("var/db/pkg")).unwrap();
+                let mut first = ferroday_cage_testkit::tar::Tar::new().stamped(1_600_000_000);
+                first.dir(&format!("image/{closed}"), mode);
+                let mut second = ferroday_cage_testkit::tar::Tar::new();
+                second.file("image/usr/file", 0o644, b"laid\n");
+                let over = layered.then_some(base.as_path());
+                let images = [(1, first.finish()), (2, second.finish())];
+                wave(&dir, &root, over, &images, &mut || false).unwrap_or_else(|err| {
+                    panic!("{what}: {}", crate::ErrorChain::new(&err));
+                });
+
+                assert_eq!(mode_of(root.join(closed)), mode, "{what}");
+                let held = std::fs::symlink_metadata(root.join(closed)).unwrap();
+                assert_eq!(
+                    std::os::unix::fs::MetadataExt::mtime(&held),
+                    1_600_000_000,
+                    "{what}"
+                );
+                std::fs::set_permissions(
+                    root.join(closed),
+                    std::os::unix::fs::PermissionsExt::from_mode(0o700),
+                )
+                .unwrap();
+                for package in ["wave1-1", "wave2-1"] {
+                    let entry = root.join(DB_DIR).join("dev-libs").join(package);
+                    assert!(entry.join("CONTENTS").is_file(), "{what}: {package}");
+                }
+                assert_eq!(
+                    std::fs::read(root.join(ROOT_COUNTER)).unwrap(),
+                    b"2",
+                    "{what}"
+                );
             }
         }
     }

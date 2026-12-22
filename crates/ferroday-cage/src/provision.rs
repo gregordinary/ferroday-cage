@@ -106,6 +106,8 @@ pub(crate) mod overlay;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod preflight;
 mod publish;
+#[cfg(feature = "tarball")]
+mod reach;
 mod removal;
 mod reown;
 pub(crate) mod rooted;

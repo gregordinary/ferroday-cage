@@ -526,7 +526,8 @@ fn write_delta_statoverride(
     // descriptor for it: a symbolic link at that path would otherwise make this
     // an arbitrary host-file read whose contents are written into the tree the
     // caller goes on to export.
-    let base_tree = open_tree(lower)?;
+    // Read as it is: a base is never changed, to be read or otherwise.
+    let base_tree = Rooted::open(lower).map_err(DebianError::at("opening the base", lower))?;
     let base = match base_tree.read_text_if_present(STATOVERRIDE, MAX_STATOVERRIDE) {
         Ok(text) => text.unwrap_or_default(),
         Err(source) => {
@@ -984,9 +985,12 @@ fn remove_if_present(tree: &Rooted, rootfs_path: &str) -> Result<(), DebianError
         .map_err(at("removing", tree, rootfs_path))
 }
 
-/// Opens a tree for the host-side steps that read and write inside it.
+/// Opens the tree a run builds, for the host-side steps that read and write
+/// inside it.
 fn open_tree(root: &Path) -> Result<Rooted, DebianError> {
-    Rooted::open(root).map_err(DebianError::at("opening the tree", root))
+    Rooted::open(root)
+        .map(Rooted::building)
+        .map_err(DebianError::at("opening the tree", root))
 }
 
 /// Builds an I/O error closure for a host-side step, naming the host path the

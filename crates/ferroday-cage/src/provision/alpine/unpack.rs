@@ -102,7 +102,9 @@ pub(super) fn lay_down(
     let mut stated: HashMap<Vec<u8>, Declared> = HashMap::new();
     // The directories a package states an owner for and another describes.
     let mut unapplied: Vec<Declared> = Vec::new();
-    let tree = Rooted::open(staging).map_err(ProvisionError::at("opening", staging))?;
+    let tree = Rooted::open(staging)
+        .map(Rooted::building)
+        .map_err(ProvisionError::at("opening", staging))?;
     // Before anything is laid down: a rule file a package ships is for the next
     // install, as it is for `apk`.
     let rules = match &below {
@@ -307,10 +309,6 @@ impl Beneath<'_> {
             return Ok(Placement::Write);
         };
         let held = match held_digest(layers[layer], relative, &stat, entry.size(), recorded) {
-            // A file the increment laid down with a mode that denies its owner.
-            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && layer == 0 => {
-                recorded
-            }
             // Another id's file, which a range-mapped base can hold and only that
             // id may read: not known to be anything.
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => None,

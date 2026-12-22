@@ -10,14 +10,16 @@ use std::path::Path;
 use std::rc::Rc;
 
 use ferrotape::Entry;
-use rustix::fs::{Mode, OFlags, ResolveFlags, Timespec};
+use rustix::fs::{Mode, OFlags, ResolveFlags, Stat, Timespec};
 use rustix::io::Errno;
 
 use super::super::containment;
 use super::super::error::ProvisionError;
+use super::super::overlay;
+use super::super::reach::Restores;
 use super::CONTAINMENT;
 use super::lists::{ListIds, ListRecords, apply_lists};
-use super::place::{bytes_to_path, entry_refused};
+use super::place::{bytes_to_path, entry_refused, join};
 
 /// The metadata the deferred pass gives directories, keyed by what each
 /// directory is rather than by how a path spelled it.
@@ -45,7 +47,7 @@ pub(super) struct DeferredDirs {
     /// What the records in `dirs` take, in bytes, as [`charge`] counts each.
     recorded: usize,
     /// Whether a directory the tree held was opened to its owner, and so waits
-    /// for its record to give back what it had. See [`opened`](Self::opened).
+    /// for its record to give back what it had. See [`Restores`].
     restores: bool,
 }
 
@@ -142,20 +144,6 @@ impl DeferredDirs {
         }
     }
 
-    /// Records `had`, what the directory `stat` describes, at its own `path`, had
-    /// before it was opened to its owner, for the deferred pass to give back.
-    ///
-    /// A record already there is what an entry states of the directory, or what
-    /// the base has for one carried up, and stands. Like
-    /// [`carry`](Self::carry)'s, a record made here is never refused for what it
-    /// takes: the tree held the directory, so the tree bounds how many there are.
-    pub(super) fn opened(&mut self, stat: &rustix::fs::Stat, path: Vec<u8>, had: DirMeta) {
-        self.restores = true;
-        if !self.dirs.contains_key(&identity(stat)) {
-            self.carry(stat, path, had);
-        }
-    }
-
     /// Whether a directory waits for its record to give back what it had before
     /// it was opened to its owner.
     pub(super) fn restores(&self) -> bool {
@@ -195,6 +183,24 @@ impl DeferredDirs {
         self.held = held;
         self.lists.insert(Rc::clone(&list));
         Ok(list)
+    }
+}
+
+impl Restores for DeferredDirs {
+    /// Records what the directory had, for the deferred pass to give back.
+    ///
+    /// A record already there is what an entry states of the directory, or what
+    /// the base has for one carried up, and stands. Like
+    /// [`carry`](DeferredDirs::carry)'s, a record made here is never refused for
+    /// what it takes: the tree held the directory, so the tree bounds how many
+    /// there are.
+    fn opened(&mut self, _: BorrowedFd<'_>, own: &[Vec<u8>], had: &Stat) -> Result<(), Errno> {
+        self.restores = true;
+        if !self.dirs.contains_key(&identity(had)) {
+            let meta = DirMeta::of(had.st_mode & 0o7777, Some(overlay::modified(had)));
+            self.carry(had, join(own), meta);
+        }
+        Ok(())
     }
 }
 
