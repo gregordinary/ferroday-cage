@@ -209,13 +209,21 @@ Not a caller's path at all: it undoes the extractor's own join of components \
 it had already validated, to key the deferred directory metadata."""
 
 [[idiom.site]]
-path = "crates/ferroday-cage/src/provision/alpine/bootstrap/trigger.rs"
-count = 1
+path = "crates/ferroday-cage/src/provision/alpine/glob.rs"
+count = 2
 why = """\
-A trigger's glob compared with a directory one component at a time, as \
-`fnmatch(3)` with `FNM_PATHNAME` compares them for `apk`. Every component takes \
-part in the comparison, and a shape `tree_components` would refuse is simply \
-one the glob does not match."""
+A pattern of apk's compared with a directory one component at a time, as \
+`fnmatch(3)` with `FNM_PATHNAME` compares them, and a protected path's pattern \
+divided as apk divides it. Every component takes part in the comparison, and a \
+shape `tree_components` would refuse is simply one the pattern does not match, \
+or that matches nothing."""
+
+[[idiom.site]]
+path = "crates/ferroday-cage/src/provision/alpine/protected.rs"
+count = 2
+why = """\
+The directories above a path the extractor has validated, from the nearest up, \
+which is the order the rules for them hold in."""
 
 [[idiom.site]]
 path = "crates/ferroday-cage/src/provision/alpine/installed.rs"

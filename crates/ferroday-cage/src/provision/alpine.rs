@@ -47,6 +47,7 @@ mod bootstrap;
 mod builder;
 mod error;
 mod event;
+mod glob;
 mod index;
 mod install;
 mod installed;
@@ -54,6 +55,7 @@ mod keyring;
 mod pin;
 mod pkginfo;
 mod plan;
+mod protected;
 mod release;
 mod repository;
 mod resolve;
@@ -455,10 +457,16 @@ impl Alpine {
     /// fails a bootstrap.
     ///
     /// A directory the base holds keeps the base's owner and mode, as `apk add`
-    /// leaves a directory a root already holds. So does anything else beneath
-    /// `/etc` that no package of the base owns, such as a setting written there
-    /// by hand: the increment's entry is written beside it under apk's
-    /// `.apk-new` suffix, or not at all where the two hold the same.
+    /// leaves a directory a root already holds. So does anything else at a
+    /// protected path that no package of the base owns, such as a setting
+    /// written there by hand, or that has changed since the package giving it
+    /// up laid it down: the increment's entry is written beside it under apk's
+    /// `.apk-new` suffix, or not at all where the two hold the same. What is
+    /// beneath `/etc` is protected, and the base's
+    /// `/etc/apk/protected_paths.d/*.list` names other directories, or exempts
+    /// some, as `apk add` reads them. Where two of those files disagree about a
+    /// directory, for which `apk` takes the one the filesystem lists last, it is
+    /// protected.
     ///
     /// # Preconditions
     ///

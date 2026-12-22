@@ -28,6 +28,7 @@ use super::event::{AlpineEvent, AlpineObserver};
 #[cfg(test)]
 use super::fixtures;
 use super::installed::{Carried, Claim, Database, Shape};
+use super::protected::{ProtectedPaths, RuleFiles};
 use super::{apk, installed, sign};
 use crate::path::{LeadingSlash, tree_components};
 
@@ -102,9 +103,16 @@ pub(super) fn lay_down(
     // The directories a package states an owner for and another describes.
     let mut unapplied: Vec<Declared> = Vec::new();
     let tree = Rooted::open(staging).map_err(ProvisionError::at("opening", staging))?;
+    // Before anything is laid down: a rule file a package ships is for the next
+    // install, as it is for `apk`.
+    let rules = match &below {
+        Some(base) => RuleFiles::read(&[&tree, base]).map_err(ProvisionError::from)?,
+        None => RuleFiles::default(),
+    };
     let beneath = Beneath {
         upper: &tree,
         base: below.as_ref(),
+        protected: &ProtectedPaths::of(&rules),
     };
 
     for at in order {
@@ -215,14 +223,6 @@ pub(super) fn lay_down(
     Ok((database, subjects))
 }
 
-/// The directory whose contents apk protects: a package's file never replaces
-/// one there that no package owns, such as a setting an administrator wrote.
-///
-/// It is the default apk 3.0.11 was measured to have. A root can name others,
-/// and except some of these, in `/etc/apk/protected_paths.d`, which is not read
-/// here.
-const PROTECTED: &[u8] = b"etc";
-
 /// What apk adds to the name of a package's entry it writes beside the one it
 /// keeps.
 const APK_NEW: &[u8] = b".apk-new";
@@ -236,6 +236,8 @@ struct Beneath<'a> {
     upper: &'a Rooted,
     /// The base.
     base: Option<&'a Rooted>,
+    /// Where what the base holds stays.
+    protected: &'a ProtectedPaths<'a>,
 }
 
 impl Beneath<'_> {
@@ -267,53 +269,94 @@ impl Beneath<'_> {
             .is_some_and(|(_, stat)| file_type(&stat).is_dir()))
     }
 
-    /// Where `entry` goes, which no package holds the `path` of, where the base
-    /// holds something there all the same.
+    /// Where `entry` goes, which its package's record took, where the merged view
+    /// of the base and the upper shows something at the `path` that no package's
+    /// record accounts for. A whole root is only ever laid into by its packages,
+    /// so everything there is theirs.
     ///
-    /// Beneath [`PROTECTED`] what the base holds stays. The entry is written
-    /// beside it under apk's `.apk-new` suffix, or not at all where the two are
-    /// one file's content or one link's target, whatever the mode of either.
-    /// Anywhere else the entry replaces it. `digest` is the SHA-1 the package
-    /// states for the entry.
+    /// Where the path is protected ([`ProtectedPaths`]), what is there stays,
+    /// unless it is what `recorded` says, the digest the package that
+    /// owned the path until now is recorded with for it: a file nothing has
+    /// changed since a package laid it down is that package's to give up. The
+    /// entry is written beside what stays under apk's `.apk-new` suffix, or not
+    /// at all where the two are one file's content or one link's target,
+    /// whatever the mode of either. Anywhere else the entry replaces it. `digest`
+    /// is the SHA-1 the package states for the entry.
     fn placement(
         &self,
         entry: &Entry,
         path: &[u8],
         digest: Option<[u8; 20]>,
+        recorded: Option<[u8; 20]>,
     ) -> Result<Placement, ProvisionError> {
-        let protected = path
-            .strip_prefix(PROTECTED)
-            .is_some_and(|rest| rest.starts_with(b"/"));
-        if !protected {
-            return Ok(Placement::Write);
-        }
-        let Some((base, stat)) = self.shown(path)? else {
+        let Some(base) = self.base.filter(|_| self.protected.protects(path)) else {
             return Ok(Placement::Write);
         };
         let relative = Path::new(OsStr::from_bytes(path));
-        // Read only where the sizes agree, so what is held is what the package's
-        // own file takes.
-        let held = match (entry.kind(), file_type(&stat)) {
-            (EntryKind::File, FileType::RegularFile)
-                if u64::try_from(stat.st_size) == Ok(entry.size()) =>
-            {
-                base.read(relative, entry.size()).map(Some)
+        let layers = [self.upper, base];
+        let at = |layer: usize| layers[layer].path(relative);
+        let Merged::Entry { layer } = merged_lookup(&layers, relative, AncestorLink::PassesDown)
+            .map_err(ProvisionError::at("inspecting", at(1)))?
+        else {
+            return Ok(Placement::Write);
+        };
+        let Some(stat) = layers[layer]
+            .stat(relative)
+            .map_err(ProvisionError::at("inspecting", at(layer)))?
+        else {
+            return Ok(Placement::Write);
+        };
+        let held = match held_digest(layers[layer], relative, &stat, entry.size(), recorded) {
+            // A file the increment laid down with a mode that denies its owner.
+            Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied && layer == 0 => {
+                recorded
             }
-            (EntryKind::Symlink, FileType::Symlink) => base.link_target(relative),
-            _ => Ok(None),
-        };
-        let held = match held {
-            Ok(held) => held,
-            // Another id's file, which a range-mapped base can hold and only
-            // that id may read: not known to be the same.
+            // Another id's file, which a range-mapped base can hold and only that
+            // id may read: not known to be anything.
             Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => None,
-            Err(err) => return Err(ProvisionError::at("reading", base.path(relative))(err)),
+            held => held.map_err(ProvisionError::at("reading", at(layer)))?,
         };
-        let same = held.is_some_and(|held| digest == Some(sign::sha1(&held)));
-        Ok(match same {
-            true => Placement::Skip,
-            false => Placement::Beside(APK_NEW),
+        Ok(match held {
+            Some(held) if Some(held) == recorded => Placement::Write,
+            Some(held) if Some(held) == digest && is_kind(entry, &stat) => Placement::Skip,
+            _ => Placement::Beside(APK_NEW),
         })
+    }
+}
+
+/// The SHA-1 apk records of what `tree` holds at `relative`, which `stat`
+/// describes: of a file's content, or of a link's target. `None` for an entry of
+/// another kind.
+///
+/// A file is digested where it may be the one a package is `recorded` with, and
+/// otherwise only where it is `size` bytes long, the size of the file it would
+/// have to be the same as.
+fn held_digest(
+    tree: &Rooted,
+    relative: &Path,
+    stat: &Stat,
+    size: u64,
+    recorded: Option<[u8; 20]>,
+) -> std::io::Result<Option<[u8; 20]>> {
+    match file_type(stat) {
+        FileType::RegularFile if recorded.is_some() || u64::try_from(stat.st_size) == Ok(size) => {
+            sign::sha1_of(&mut tree.reader(relative)?).map(Some)
+        }
+        FileType::Symlink => {
+            let target = tree.link_target(relative)?;
+            Ok(target.map(|target| sign::sha1(&target)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Whether `entry` lays down the kind of entry `stat` describes, a file or a
+/// symbolic link.
+fn is_kind(entry: &Entry, stat: &Stat) -> bool {
+    match file_type(stat) {
+        FileType::RegularFile => entry.kind() == EntryKind::File,
+        FileType::Symlink => entry.kind() == EntryKind::Symlink,
+        _ => false,
     }
 }
 
@@ -339,8 +382,8 @@ fn stated_owner(at: usize, entry: &Entry, path: &[u8]) -> Option<Declared> {
 ///
 /// `laid` hears each entry the record of it took, with its root-relative path
 /// and where the extraction writes it. A directory the record holds and another
-/// package describes, or the base holds, is left as it is. Anything else no
-/// package holds goes where [`Beneath::placement`] says. `cancelled` is asked
+/// package describes, or the base holds, is left as it is. Anything else goes
+/// where [`Beneath::placement`] says. `cancelled` is asked
 /// as [`Extraction::extract`] asks it.
 ///
 /// A directory laid where an earlier package's link is
@@ -375,14 +418,15 @@ fn lay_package<R: std::io::Read>(
             let placement = match recorded {
                 Recorded::Kept => return Ok(Placement::Skip),
                 Recorded::Shared => Placement::Skip,
-                Recorded::Replaced => Placement::Write,
                 Recorded::Taken { .. } if entry.kind() == EntryKind::Directory => {
                     match beneath.holds_directory(&path)? {
                         true => Placement::Skip,
                         false => Placement::Write,
                     }
                 }
-                Recorded::Taken { digest } => beneath.placement(entry, &path, digest)?,
+                Recorded::Taken { digest, prior } => {
+                    beneath.placement(entry, &path, digest, prior)?
+                }
             };
             laid(entry, path, placement);
             Ok(placement)
@@ -410,14 +454,14 @@ fn lay_package<R: std::io::Read>(
 /// What became of an entry the collision policy was asked about.
 #[derive(Debug, PartialEq, Eq)]
 enum Recorded {
-    /// The record took it, and no package held it: lay it down, unless the base
-    /// holds something there that no package does.
+    /// The record took it, from the package that held it where one did: lay it
+    /// down, unless the base holds something there that no record accounts for.
     Taken {
         /// The SHA-1 recorded for it, where one was.
         digest: Option<[u8; 20]>,
+        /// The SHA-1 the package that held it was recorded with for it.
+        prior: Option<[u8; 20]>,
     },
-    /// The record took it from a package that held it: lay it down.
-    Replaced,
     /// The record took a directory that another package describes.
     Shared,
     /// The earlier package keeps the path, and the record does not hold it.
@@ -504,10 +548,12 @@ fn record_entry(
         })
     };
 
-    let mut recorded = Recorded::Taken { digest: checksum };
+    let mut recorded = Recorded::Taken {
+        digest: checksum,
+        prior: database.recorded(&path),
+    };
     match database.claim(at, &path, shape) {
-        Claim::Free => {}
-        Claim::Replaces => recorded = Recorded::Replaced,
+        Claim::Free | Claim::Replaces => {}
         Claim::Shared => recorded = Recorded::Shared,
         Claim::Kept => return Ok(Recorded::Kept),
         Claim::Through { owner } => through.push((path.clone(), owner)),

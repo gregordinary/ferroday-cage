@@ -27,13 +27,17 @@
 mod layered;
 
 use std::ffi::CStr;
+use std::ffi::OsStr;
 use std::io;
 use std::os::fd::BorrowedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
+use std::path::PathBuf;
 
 use rustix::fs::{FileType, Stat};
 use rustix::io::Errno;
 
+use super::containment;
 use super::rooted::{Rooted, components};
 
 #[cfg(feature = "tarball")]
@@ -193,6 +197,56 @@ pub(crate) fn merged_lookup(
         }
     }
     Ok(Merged::Absent)
+}
+
+/// The path `relative` leads to in the merged view of `layers`, with no symbolic
+/// link on it, the last name's own included, or `None` where it leads nowhere.
+///
+/// For a file the root itself would open by the path, which one layer may hold
+/// and a link in another lead to, so no one layer resolves it. Links resolve as
+/// the root resolves them once it is in use: an absolute one from the top, where
+/// `..` stays. A loop of links, or more of them than the kernel follows, leads
+/// nowhere.
+///
+/// # Errors
+///
+/// Returns the failure of any lookup the walk needed, as [`merged_lookup`] does.
+#[cfg_attr(not(feature = "alpine"), allow(dead_code))]
+pub(super) fn merged_resolve(layers: &[&Rooted], relative: &Path) -> io::Result<Option<PathBuf>> {
+    let mut found = PathBuf::new();
+    let mut pending = std::collections::VecDeque::new();
+    containment::splice(relative.as_os_str().as_bytes(), &mut pending);
+    let mut follows = 0;
+    while let Some(name) = pending.pop_front() {
+        match name.as_slice() {
+            b"" | b"." => continue,
+            b".." => {
+                found.pop();
+                continue;
+            }
+            _ => found.push(OsStr::from_bytes(&name)),
+        }
+        // No link is on the path so far, so one at the name is all there is to
+        // follow.
+        let Merged::Entry { layer } = merged_lookup(layers, &found, AncestorLink::Hides)? else {
+            return Ok(None);
+        };
+        let Some(target) = layers[layer].link_target(&found)? else {
+            continue;
+        };
+        follows += 1;
+        if follows > containment::MAX_FOLLOWS {
+            return Ok(None);
+        }
+        match target.first() {
+            Some(b'/') => found.clear(),
+            _ => {
+                found.pop();
+            }
+        }
+        containment::splice(&target, &mut pending);
+    }
+    Ok(Some(found))
 }
 
 /// The overlay record an attribute named `name` with `value` is, where the

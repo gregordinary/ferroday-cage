@@ -93,6 +93,27 @@ pub(super) fn sha1(bytes: &[u8]) -> IdentityDigest {
     Sha1::digest(bytes)
 }
 
+/// The SHA-1 of everything `reader` yields, as [`sha1`] takes one of bytes in
+/// hand, for a file a root holds, which can be of any size.
+///
+/// Beside `digest::stream`, which takes the digests an archive binds a download
+/// by: this is apk's name for what a file holds, and is none of those.
+pub(super) fn sha1_of(reader: &mut impl std::io::Read) -> std::io::Result<IdentityDigest> {
+    struct Hashed(Sha1);
+    impl std::io::Write for Hashed {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut hashed = Hashed(Sha1::new());
+    std::io::copy(reader, &mut hashed)?;
+    Ok(hashed.0.finalize())
+}
+
 /// The same spelling over a SHA-1 that is already in hand: `Q1` and its base64.
 ///
 /// An installed-database record identifies every file it lists this way, and

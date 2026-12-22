@@ -374,6 +374,7 @@ fn lay(packages: &[(&str, &str, Vec<u8>)]) -> (Scratch, Result<Database, Provisi
             Beneath {
                 upper: &tree,
                 base: None,
+                protected: &ProtectedPaths::of(&RuleFiles::default()),
             },
             &mut |_, _, _| {},
             &mut || false,
@@ -1353,6 +1354,165 @@ fn an_increment_keeps_what_no_package_of_the_base_owns_beneath_etc() {
             && !installed.contains("apk-new"),
         "{installed}",
     );
+}
+
+#[test]
+fn a_root_s_own_rules_say_what_an_increment_keeps() {
+    // As apk 3.0.13 left the same root and packages: a rule file protects a
+    // directory `/etc` is not above, and leaves one beneath `/etc` unprotected.
+    // The one the increment ships says nothing of the increment itself.
+    let scratch = Scratch::new("alpine-protected-rules");
+    let base = scratch.join("base");
+    lay_root(
+        &scratch,
+        &base,
+        None,
+        &[package_of("old", "", &[("etc", Ships::Dir(0o755))])],
+    )
+    .expect("the base lays down");
+    let made = |path: &str, contents: &[u8]| {
+        let path = base.join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("creatable");
+        std::fs::write(path, contents).expect("writable");
+    };
+    made(
+        "etc/apk/protected_paths.d/site.list",
+        b"# What the site edits.\n/srv/app/\n-etc/generated\n",
+    );
+    let paths = [
+        "srv/app/conf/main.conf",
+        "srv/other/main.conf",
+        "etc/generated/x.conf",
+        "etc/kept/x.conf",
+    ];
+    for path in paths {
+        made(path, b"admin");
+    }
+
+    let upper = scratch.join("upper");
+    let mut ships = vec![(
+        "etc/apk/protected_paths.d/shipped.list",
+        Ships::File(0o644, b"-etc/kept\n+srv/other\n"),
+    )];
+    ships.extend(paths.map(|path| (path, Ships::File(0o644, b"package"))));
+    lay_root(
+        &scratch,
+        &upper,
+        Some(&base),
+        &[package_of("tool", "", &ships)],
+    )
+    .expect("the increment lays down");
+
+    let left = |path: &str| {
+        let read = |path: String| {
+            std::fs::read_to_string(upper.join(path)).unwrap_or_else(|_| "nothing".to_string())
+        };
+        (read(path.to_string()), read(format!("{path}.apk-new")))
+    };
+    let of = |here: &str, beside: &str| (here.to_string(), beside.to_string());
+    assert_eq!(left(paths[0]), of("nothing", "package"));
+    assert_eq!(left(paths[1]), of("package", "nothing"));
+    assert_eq!(left(paths[2]), of("package", "nothing"));
+    assert_eq!(left(paths[3]), of("nothing", "package"));
+}
+
+#[test]
+fn a_protected_file_a_package_takes_over_is_kept_where_something_changed_it() {
+    // As apk 3.0.13 left the same root: the path changes hands in the database,
+    // and what is there stays where it is not what the package giving it up is
+    // recorded with, a file whose record states no digest among them.
+    let scratch = Scratch::new("alpine-protected-changed");
+    let base = scratch.join("base");
+    let paths = [
+        "etc/changed",
+        "etc/unchanged",
+        "etc/link",
+        "etc/agreed",
+        "etc/gone",
+        "etc/unstated",
+        "usr/changed",
+    ];
+    let mut ships: Vec<(&str, Ships)> =
+        vec![("etc", Ships::Dir(0o755)), ("usr", Ships::Dir(0o755))];
+    ships.extend(paths.map(|path| match path {
+        "etc/link" => (path, Ships::Link("old")),
+        _ => (path, Ships::File(0o644, b"old's")),
+    }));
+    lay_root(&scratch, &base, None, &[package_of("old", "", &ships)]).expect("the base lays down");
+    for path in ["etc/changed", "usr/changed"] {
+        std::fs::write(base.join(path), "admin").expect("writable");
+    }
+    std::fs::write(base.join("etc/agreed"), "package").expect("writable");
+    std::fs::remove_file(base.join("etc/gone")).expect("removable");
+    std::fs::remove_file(base.join("etc/link")).expect("removable");
+    std::os::unix::fs::symlink("admin", base.join("etc/link")).expect("linkable");
+    // The record of one file loses the line its digest is on.
+    let database = base.join("lib/apk/db/installed");
+    let text = std::fs::read_to_string(&database).expect("the database reads");
+    let (above, below) = text.split_once("R:unstated\n").expect("it is recorded");
+    let below = below.split_once("Z:").expect("its digest is").1;
+    let below = below.split_once('\n').expect("a line ends").1;
+    std::fs::write(&database, format!("{above}R:unstated\n{below}")).expect("writable");
+
+    let taking = |name: &str, contents: &'static [u8], replaces: &str| {
+        let ships: Vec<(&str, Ships)> = paths
+            .iter()
+            .map(|path| match *path {
+                "etc/link" => (*path, Ships::Link("new")),
+                path => (path, Ships::File(0o644, contents)),
+            })
+            .collect();
+        package_of(name, replaces, &ships)
+    };
+    // One package takes them, and then a second from the first.
+    for (upper, packages) in [
+        ("one", vec![taking("tool", b"package", "replaces = old\n")]),
+        (
+            "two",
+            vec![
+                taking("first", b"first's", "replaces = old\n"),
+                taking("tool", b"package", "replaces = old first\n"),
+            ],
+        ),
+    ] {
+        let upper = scratch.join(upper);
+        let installed =
+            lay_root(&scratch, &upper, Some(&base), &packages).expect("the increment lays down");
+        assert_eq!(
+            ferroday_cage_testkit::scratch::entries(&upper.join("etc")),
+            match packages.len() {
+                1 => vec![
+                    "changed.apk-new",
+                    "gone",
+                    "link.apk-new",
+                    "unchanged",
+                    "unstated.apk-new"
+                ],
+                // The first package's went beside what the second's agrees with.
+                _ => vec![
+                    "agreed.apk-new",
+                    "changed.apk-new",
+                    "gone",
+                    "link.apk-new",
+                    "unchanged",
+                    "unstated.apk-new",
+                ],
+            },
+        );
+        for path in [
+            "etc/changed.apk-new",
+            "etc/gone",
+            "etc/unchanged",
+            "usr/changed",
+        ] {
+            assert_eq!(
+                std::fs::read_to_string(upper.join(path)).expect("the file reads"),
+                "package",
+                "{path}"
+            );
+        }
+        assert_eq!(installed.matches("R:changed\n").count(), 2, "{installed}");
+    }
 }
 
 #[test]

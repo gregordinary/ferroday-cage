@@ -2531,12 +2531,19 @@ consumer upgrading can skip it.
 - An Alpine trigger's pattern is matched as `apk` matches it in full: a `\` takes
   the next character as itself, and a set may name a class, as `[[:digit:]]`. The
   first was matched as a backslash, and the second as the characters it is
-  spelled with.
+  spelled with. A set also takes a range that runs on from another, as `[a-c-z]`,
+  the two ends of one that is reversed, and a collating symbol, as `[.a.]`, which
+  matches nothing.
 - A layered Alpine build keeps a file or a link beneath the base's `/etc` that no
   package of the base owns, as `apk add` does, where the increment's package
   ships that path. The package's is written beside it as `<path>.apk-new`, or
   left out where the two hold the same. It replaced the base's in the merged
-  root, so a setting written by hand was lost from view.
+  root, so a setting written by hand was lost from view. A file a package of the
+  base gives up to the increment's is kept the same way where it has changed
+  since that package laid it down. The base's
+  `/etc/apk/protected_paths.d/*.list` names other directories to protect, or
+  exempts some, read as `apk add` reads them, and a list that cannot be read
+  fails the staging.
 - An Alpine root's database records a hard link whose archive entry states no
   digest with its target's, as `apk` records it. It recorded none.
 - A layered Alpine build accepts a base that records a package of a name no

@@ -896,6 +896,22 @@ impl Database {
         &mut self.records[at]
     }
 
+    /// The SHA-1 the package that owns `path` is recorded with for it, the
+    /// base's or an earlier one of the install, or `None` where no package owns
+    /// the path or its record states none this reads.
+    ///
+    /// Asked before [`claim`](Self::claim), which passes the path on.
+    pub(super) fn recorded(&self, path: &[u8]) -> Option<[u8; 20]> {
+        match self.owner.get(path)? {
+            Owner::Own(at, _) => self.records[*at].digest(path),
+            Owner::Base(lines) => lines.iter().find_map(|(record, line)| {
+                let line = &self.carried.records[*record].raw[line.clone()];
+                let stated = line.strip_prefix(b"Z:")?.strip_suffix(b"\n")?;
+                sign::identity_digest(std::str::from_utf8(stated).ok()?)
+            }),
+        }
+    }
+
     /// Whether the package numbered `at` may lay `path` down as an entry of
     /// kind `shape`, and records it as the owner where it may.
     ///

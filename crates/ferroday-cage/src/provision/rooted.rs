@@ -554,7 +554,43 @@ impl Rooted {
         relative: impl AsRef<Path>,
         admit: &mut dyn FnMut(&[u8]) -> bool,
     ) -> io::Result<Option<Vec<Vec<u8>>>> {
-        let components = components(relative.as_ref())?;
+        self.listed(relative.as_ref(), admit, |dir, entry| {
+            // `DT_UNKNOWN` is what a filesystem answers when it does not carry
+            // the type in the directory entry, so the kind is confirmed with a
+            // `stat` against the same descriptor rather than assumed either way.
+            match entry.file_type() {
+                FileType::Directory => true,
+                FileType::Unknown => {
+                    rustix::fs::statat(dir, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW).is_ok_and(
+                        |stat| FileType::from_raw_mode(stat.st_mode) == FileType::Directory,
+                    )
+                }
+                _ => false,
+            }
+        })
+    }
+
+    /// The names the directory `relative` holds, of whatever kind, sorted, asked
+    /// of `admit` as [`directories`](Self::directories) asks it. The Alpine
+    /// layer's alone, for the directory a root's protected paths are read from.
+    #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
+    pub(crate) fn names(
+        &self,
+        relative: impl AsRef<Path>,
+        admit: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> io::Result<Option<Vec<Vec<u8>>>> {
+        self.listed(relative.as_ref(), admit, |_, _| true)
+    }
+
+    /// The names of the entries of `relative` that `wanted` takes, sorted, each
+    /// asked of `admit` first, and none where no directory is there.
+    fn listed(
+        &self,
+        relative: &Path,
+        admit: &mut dyn FnMut(&[u8]) -> bool,
+        wanted: impl Fn(&OwnedFd, &rustix::fs::DirEntry) -> bool,
+    ) -> io::Result<Option<Vec<Vec<u8>>>> {
+        let components = components(relative)?;
         let dir = match self.open_read_dir(&components) {
             Ok(dir) => dir,
             Err(Errno::NOENT | Errno::NOTDIR) => return Ok(Some(Vec::new())),
@@ -564,20 +600,7 @@ impl Rooted {
         for entry in containment::dir_entries(dir.as_fd())? {
             let entry = entry?;
             let name = entry.file_name().to_bytes();
-            // `DT_UNKNOWN` is what a filesystem answers when it does not carry
-            // the type in the directory entry, so the kind is confirmed with a
-            // `stat` against the same descriptor rather than assumed either way.
-            let is_dir = match entry.file_type() {
-                FileType::Directory => true,
-                FileType::Unknown => {
-                    rustix::fs::statat(&dir, entry.file_name(), AtFlags::SYMLINK_NOFOLLOW)
-                        .is_ok_and(|stat| {
-                            FileType::from_raw_mode(stat.st_mode) == FileType::Directory
-                        })
-                }
-                _ => false,
-            };
-            if is_dir {
+            if wanted(&dir, &entry) {
                 if !admit(name) {
                     return Ok(None);
                 }

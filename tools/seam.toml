@@ -332,7 +332,7 @@ why = "The run's cancellation check, which each layer's extraction asks through 
 
 [[reach]]
 item = "provision::extract::Placement"
-code = 17
+code = 18
 tests = 5
 cost = "share"
 why = "What that callback answers."
@@ -400,20 +400,20 @@ why = "The package cache's stale entries, which `Remove` reaches publicly."
 
 [[reach]]
 item = "provision::overlay::AncestorLink"
-code = 7
+code = 10
 tests = 1
 cost = "share"
 why = "What a symbolic link above a path does in an overlay's merged view, for a Gentoo root's installed packages."
 
 [[reach]]
 item = "provision::overlay::Merged"
-code = 6
+code = 9
 cost = "share"
 why = "As above: what the merged view shows."
 
 [[reach]]
 item = "provision::rooted::Rooted"
-code = 17
+code = 18
 cost = "share"
 why = "Confined reads and writes inside a root, which the launch checks use too. Its methods are called on values, so they are this entry."
 
@@ -433,7 +433,7 @@ why = "As above: whether a name is an overlay whiteout."
 [[reach]]
 item = "provision::rooted::Rooted::open"
 code = 20
-tests = 8
+tests = 10
 cost = "share"
 why = "As above."
 
@@ -452,9 +452,15 @@ why = "As above: a file as the merged view shows it."
 
 [[reach]]
 item = "provision::overlay::merged_lookup"
-code = 3
+code = 4
 cost = "share"
 why = "As for `Merged`."
+
+[[reach]]
+item = "provision::overlay::merged_resolve"
+code = 2
+cost = "share"
+why = "As for `Merged`: where a path of a layered Alpine build's merged root leads."
 
 [[reach]]
 item = "provision::rooted::scratch_tree"
@@ -731,8 +737,12 @@ path = "crates/ferroday-cage/src/provision/reown.rs"
 code = 1
 
 [[gate]]
+path = "crates/ferroday-cage/src/provision/overlay.rs"
+code = 1
+
+[[gate]]
 path = "crates/ferroday-cage/src/provision/rooted.rs"
-code = 6
+code = 7
 tests = 1
 
 [[gate]]

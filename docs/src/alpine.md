@@ -571,12 +571,33 @@ put it there and whatever the increment's package states, as `apk add` leaves a
 directory a root already holds.
 
 A file beneath `/etc` that no package of the base owns stays too, as `apk add`
-keeps a setting an administrator wrote. The increment's file goes beside it as
-`<path>.apk-new`, or is left out where the two hold the same, and the database
-records the package's. A symbolic link is settled the same way. Outside `/etc`
-the increment's file takes the place of one no package owns. `apk` can be told of
-other paths to protect in `/etc/apk/protected_paths.d`, which a layered build
-does not read.
+keeps a setting an administrator wrote. So does one a package of the base gives
+up to the increment's, where it has changed since that package laid it down. The
+increment's file goes beside it as `<path>.apk-new`, or is left out where the two
+hold the same, and the database records the package's. A symbolic link is settled
+the same way. Outside `/etc` the increment's file takes the place of either.
+
+A base can name other directories to protect, or exempt some, in the files
+`/etc/apk/protected_paths.d/*.list`. They are read as `apk add` reads them:
+
+| A line | What it says |
+| --- | --- |
+| `+srv/app`, or `srv/app` | What is beneath the directory is protected |
+| `@srv/app`, `!srv/app` | The same, to an install. `apk audit` tells the three apart |
+| `-etc/generated` | What is beneath the directory is not protected |
+| `# text`, or nothing | Nothing |
+
+A pattern names a directory from the root, with `*`, `?` and `[...]` each matching
+within one name. A pattern that matches a file says nothing of it. The rule for
+the directory nearest the file holds, and of several for one directory the last
+in its file does. A rule for `etc` alone leaves `etc/apk` and `etc/init.d`
+protected, which have built-in rules of their own. A file the increment itself
+ships there is for the next install.
+
+`apk` reads the files in the order the filesystem lists them, so its answer
+varies where two of them disagree about one directory. A layered build protects
+the directory there. It refuses a list it cannot read, and lists of more than
+64 KiB together.
 
 An increment staged over a base so comes to the files and the records `apk add`
 comes to in that root. An upper holds one increment: staging into one that holds
