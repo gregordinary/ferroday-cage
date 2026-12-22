@@ -540,7 +540,7 @@ fn export_inner<W: Write>(
 /// answering the child on `replies` where it asks whether an entry's data or
 /// contents go into the archive.
 fn drive<W: Write>(
-    stream: BorrowedFd<'_>,
+    stream: impl io::Read,
     replies: BorrowedFd<'_>,
     writer: W,
     rootfs: &Path,
@@ -548,13 +548,7 @@ fn drive<W: Write>(
     filter: Option<&EntryPredicate<'_>>,
     overflow: Overflow,
 ) -> Result<(), ProvisionError> {
-    // The stream is duplicated so it can be owned by a buffered reader while the
-    // child retains its own descriptor for reaping. Close-on-exec like the
-    // original, so a process the caller spawns while the export runs does not
-    // hold the stream open.
-    let dup = rustix::io::fcntl_dupfd_cloexec(stream, 0)
-        .map_err(ProvisionError::at("exporting", rootfs))?;
-    let mut reader = BufReader::new(std::fs::File::from(dup));
+    let mut reader = BufReader::new(stream);
     let filtered = filter.is_some();
     let mut tar = TarWriter::new(BufWriter::new(writer), clamp_mtime, filter).overflow(overflow);
 
@@ -860,7 +854,7 @@ mod tests {
         let (replies_read, replies) =
             rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC).expect("a pipe is creatable");
         let outcome = drive(
-            std::os::fd::AsFd::as_fd(&read),
+            std::fs::File::from(read),
             std::os::fd::AsFd::as_fd(&replies),
             io::sink(),
             Path::new("/srv/rootfs"),

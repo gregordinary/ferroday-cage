@@ -9,8 +9,8 @@
 use std::os::fd::BorrowedFd;
 
 use rustix::io::Errno;
-use rustix::process::Pid;
 
+use super::channel;
 use super::frame;
 use super::frame::RECORD_LEN;
 use super::postfork::child;
@@ -126,7 +126,7 @@ pub(super) fn release(
     mapper: &dyn crate::idmap::IdMapper,
     map: &crate::idmap::ResolvedMap,
 ) -> Result<(), Unreleased> {
-    drive_map_gate(gate, child.pid(), mapper, map).inspect_err(|_| {
+    drive_map_gate(gate, child, mapper, map).inspect_err(|_| {
         child.kill();
         let _ = child.reap();
     })
@@ -140,26 +140,30 @@ pub(super) fn release(
 /// [`MAP_READY_BYTE`], and [`RECORD_LEN`] bytes is a failure the child hit
 /// before it ever reached the gate — it could not sweep its descriptors, or
 /// could not unshare. Reading the record here is what lets that failure name
-/// its step instead of surfacing as a child that vanished.
+/// its step instead of surfacing as a child that vanished. A child that sends
+/// neither and exits is lost, whoever else holds its end of the gate; see
+/// [`channel`](super::channel).
 ///
-/// The child is named by its pid because the delegate names it that way; see
+/// The delegate is given the child's pid because the delegate names it that way; see
 /// [`Forked`].
 fn drive_map_gate(
     gate: BorrowedFd<'_>,
-    child: Pid,
+    child: &Forked,
     mapper: &dyn crate::idmap::IdMapper,
     map: &crate::idmap::ResolvedMap,
 ) -> Result<(), Unreleased> {
     let mut record = [0u8; RECORD_LEN];
-    let received =
-        frame::retry_on_intr!(rustix::io::read(gate, &mut record)).map_err(Unreleased::Io)?;
+    let received = channel::receive(gate, child, |gate| {
+        frame::retry_on_intr!(rustix::io::read(gate, &mut record))
+    })
+    .map_err(Unreleased::Io)?;
     match received {
-        1 if record[0] == MAP_READY_BYTE => {}
-        RECORD_LEN => return Err(Unreleased::EarlyRecord(record)),
+        Some(1) if record[0] == MAP_READY_BYTE => {}
+        Some(RECORD_LEN) => return Err(Unreleased::EarlyRecord(record)),
         _ => return Err(Unreleased::ChildLost),
     }
 
-    let pid = child.as_raw_nonzero().get() as u32;
+    let pid = child.pid().as_raw_nonzero().get() as u32;
     mapper.apply(pid, map).map_err(Unreleased::Map)?;
 
     // A failed write means the child is already gone. Whatever it was going to

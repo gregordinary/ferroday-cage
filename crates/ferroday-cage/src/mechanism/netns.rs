@@ -40,8 +40,10 @@ use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
+use super::channel;
 use super::frame::{self, RECORD_DONE, RECORD_LEN};
 use super::postfork::netns::{helper, make_listener};
+use super::postfork::process::Forked;
 use super::sys::{self, PidfdFork};
 use crate::wire::wire_enum;
 
@@ -164,10 +166,8 @@ pub(crate) unsafe fn in_network_namespace(
             sys::in_child(|| helper(namespaces, helper_end.as_fd(), steps, work))
         }
         Ok(PidfdFork::ParentOf(child)) => {
-            // This process's copy of the helper's end closes first, so the
-            // helper's exit hangs the socket up for the receive below.
             drop(helper_end);
-            let outcome = receive(caller.as_fd());
+            let outcome = receive(caller.as_fd(), &child);
             let _ = child.reap();
             outcome
         }
@@ -175,11 +175,15 @@ pub(crate) unsafe fn in_network_namespace(
 }
 
 /// Receives the helper's one record: the descriptor on success, the step and
-/// errno of a failure, or a hangup where the helper died.
-fn receive(socket: BorrowedFd<'_>) -> Result<OwnedFd, HelperFailure> {
+/// errno of a failure, or nothing where the helper died.
+fn receive(socket: BorrowedFd<'_>, helper: &Forked) -> Result<OwnedFd, HelperFailure> {
     let mut record = [0u8; RECORD_LEN];
-    let (bytes, descriptor) =
-        frame::recv_with_fd(socket, &mut record).map_err(|_| HelperFailure::Lost)?;
+    let (bytes, descriptor) = channel::receive(socket, helper, |socket| {
+        frame::recv_with_fd(socket, &mut record)
+    })
+    .ok()
+    .flatten()
+    .ok_or(HelperFailure::Lost)?;
     if bytes != RECORD_LEN {
         return Err(HelperFailure::Lost);
     }
@@ -309,5 +313,25 @@ mod tests {
         )
         .expect("a pidfd of this process");
         assert!(Namespaces::of(std::process::id(), alive.as_fd()).is_ok());
+    }
+
+    /// A helper killed before it reports is lost, while another process holds
+    /// its end of the socket.
+    #[test]
+    fn a_helper_gone_without_a_word_is_lost_while_a_sibling_holds_the_socket() {
+        use super::channel::testing::{ends, gone};
+
+        let (caller, held) = rustix::net::socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .expect("the pair is made");
+        assert!(matches!(
+            ends(move || receive(caller.as_fd(), &gone())),
+            Err(HelperFailure::Lost)
+        ));
+        drop(held);
     }
 }

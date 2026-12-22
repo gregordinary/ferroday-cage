@@ -735,7 +735,8 @@ subjects, so search all of them before concluding that a question is not asked.
 | Keep a descriptor the launch creates off the standard streams' numbers | `mechanism::above_stdio` in the caller, and in the sandbox's processes the launch stage's `child::descriptors::hold_closed_streams`, which holds each number the caller left closed before any stage creates a descriptor |
 | Report a `syscalls` errno as the rustix one the crate speaks | `mechanism::sys::errno` |
 | Move framed bytes between a helper child and its caller | `mechanism::frame` |
-| Write all of these bytes to a descriptor, retrying `EINTR` | `mechanism::frame::write_full`, which sends on a socket with `MSG_NOSIGNAL` |
+| Wait for what a helper child sends or reads, where the child can die without a word and a process another thread forks holds a copy of its end | `mechanism::channel::receive`, or `channel::wait` with a deadline, which watch the child's pidfd beside the channel, and for a stream `channel::Incoming` and `channel::Outgoing`. A tool's two pipes are read at once by `mechanism::tool::read_both`, on the same rule |
+| Write all of these bytes to a descriptor, retrying `EINTR` | `mechanism::frame::write_full`, which sends on a socket with `MSG_NOSIGNAL`, or `frame::Sink::write_full` where a frame goes to either a descriptor or a `channel::Outgoing` |
 | Stream exactly as many bytes of a file as a frame declared, padding or cutting one that changed while it was read, its holes as zeros or as runs | `mechanism::frame::stream_exact`, and `frame::receive_runs` at the far end of runs |
 | Write a file that takes its content in one write, such as an identity map | `mechanism::frame::write_whole` |
 | Fill this buffer from a descriptor, retrying `EINTR` | `mechanism::frame::read_full`, or `read_full_or_eof` where end of input is an ending, and `read_full_or_short` where how much arrived matters |

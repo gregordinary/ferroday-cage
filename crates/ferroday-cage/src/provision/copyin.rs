@@ -35,7 +35,7 @@ use super::{Delegate, containment};
 use crate::failure::ErrorChain;
 use crate::idmap::IdMapper;
 use crate::mechanism::bounds::{LINK_BUF, MAX_DEPTH, NAME_MAX, XATTR_NAME_MAX, XATTR_SIZE_MAX};
-use crate::mechanism::frame::{self, Holes, META_LEN, Meta, StreamFailure};
+use crate::mechanism::frame::{self, Holes, META_LEN, Meta, Sink, StreamFailure};
 use crate::mechanism::{
     COPY_DIR, COPY_END, COPY_FIFO, COPY_FILE, COPY_LEAVE, COPY_LINK, COPY_SYMLINK, CopyFailure,
     start_copy_in,
@@ -499,7 +499,7 @@ pub(super) fn failure(err: CopyFailure, rootfs: &Path) -> ProvisionError {
 /// was typed is what is read. See `Walk::tree`. `source` names the tree in
 /// diagnostics and in the report.
 fn walk(
-    stream: BorrowedFd<'_>,
+    stream: impl Sink,
     root: OwnedFd,
     source: &Path,
     ids: &Translation,
@@ -566,7 +566,7 @@ impl Walk<'_> {
     /// rather than call frames, on a thread whose stack may be small.
     fn tree(
         &mut self,
-        stream: BorrowedFd<'_>,
+        stream: impl Sink,
         root: OwnedFd,
         source: &Path,
     ) -> Result<(), ProvisionError> {
@@ -601,7 +601,7 @@ impl Walk<'_> {
     /// where it is a directory, with what is owed as the walk leaves it.
     fn entry(
         &mut self,
-        stream: BorrowedFd<'_>,
+        stream: impl Sink,
         level: &SourceLevel,
         leaf: CString,
     ) -> Result<Option<(SourceLevel, Leaving)>, ProvisionError> {
@@ -706,7 +706,7 @@ impl Walk<'_> {
     #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
     fn emit_link(
         &mut self,
-        stream: BorrowedFd<'_>,
+        stream: impl Sink,
         name: &[u8],
         meta: &fs::Stat,
         path: &Path,
@@ -781,7 +781,7 @@ impl Walk<'_> {
     #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
     fn emit_named(
         &self,
-        stream: BorrowedFd<'_>,
+        stream: impl Sink,
         tag: u8,
         name: &[u8],
         meta: &fs::Stat,
@@ -903,7 +903,7 @@ fn judge(
 /// Writes an attribute block: the count, then each name and value, each led by
 /// its length. See the copy-in child's frame protocol.
 fn put_attributes(
-    stream: BorrowedFd<'_>,
+    stream: impl Sink,
     attributes: &[(Vec<u8>, Vec<u8>)],
     path: &Path,
 ) -> Result<(), ProvisionError> {
@@ -971,7 +971,7 @@ fn open_typed_file(
 /// reported at all rather than as a desynchronized child; it is not a reason to
 /// hand back a rootfs holding a zero-padded binary and call it a copy.
 fn stream_file(
-    stream: BorrowedFd<'_>,
+    stream: impl Sink,
     file: OwnedFd,
     path: &Path,
     size: u64,
@@ -997,8 +997,10 @@ fn stream_file(
 /// The child is the only thing that can end the write early, and its outcome
 /// record says why; this reports the broken pipe and lets `finish` supply the
 /// reason.
-pub(super) fn put(stream: BorrowedFd<'_>, data: &[u8], path: &Path) -> Result<(), ProvisionError> {
-    frame::write_full(stream, data).map_err(ProvisionError::at("copying", path))
+pub(super) fn put(stream: impl Sink, data: &[u8], path: &Path) -> Result<(), ProvisionError> {
+    stream
+        .write_full(data)
+        .map_err(ProvisionError::at("copying", path))
 }
 
 /// Writes an entry's header to the child's stream in one write, through
@@ -1007,7 +1009,7 @@ pub(super) fn put(stream: BorrowedFd<'_>, data: &[u8], path: &Path) -> Result<()
 /// `buf` is sized by the caller, for the longest name its frames carry: a
 /// single component for an entry, a path from the root for an owner frame.
 pub(super) fn put_header(
-    stream: BorrowedFd<'_>,
+    stream: impl Sink,
     buf: &mut [u8],
     tag: u8,
     name: &[u8],
@@ -1025,7 +1027,7 @@ pub(super) fn put_header(
 /// with `ERANGE` rather than sent under a length cut to fit, which would
 /// declare a different string and leave every later frame out of step.
 pub(super) fn put_bytes_u16(
-    stream: BorrowedFd<'_>,
+    stream: impl Sink,
     data: &[u8],
     path: &Path,
 ) -> Result<(), ProvisionError> {

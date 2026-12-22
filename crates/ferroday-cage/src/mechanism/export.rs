@@ -90,6 +90,7 @@ use rustix::fs::{self, OFlags};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
+use super::channel::Incoming;
 use super::frame;
 use super::gate::ChildMap;
 use super::postfork::export::{Arena, Ends, NAMES_ARENA, ORDER_ARENA, export_child};
@@ -205,9 +206,13 @@ pub(crate) struct ExportChild {
 }
 
 impl ExportChild {
-    /// The frame stream to read to [`FRAME_END`] or [`FRAME_ERROR`].
-    pub(crate) fn stream(&self) -> BorrowedFd<'_> {
-        self.stream.as_fd()
+    /// The frame stream to read to [`FRAME_END`] or [`FRAME_ERROR`], which ends
+    /// once the child is gone.
+    pub(crate) fn stream(&self) -> Incoming<'_> {
+        Incoming {
+            stream: self.stream.as_fd(),
+            child: &self.child,
+        }
     }
 
     /// Where the parent writes its [replies](self#replies).
@@ -516,14 +521,10 @@ mod tests {
         // Drain the stream so the blocked child reaches its end and can be
         // reaped.
         let mut frames = Vec::new();
-        std::fs::File::from(
-            child
-                .stream()
-                .try_clone_to_owned()
-                .expect("the stream is cloneable"),
-        )
-        .read_to_end(&mut frames)
-        .expect("the frame stream reads to its end");
+        child
+            .stream()
+            .read_to_end(&mut frames)
+            .expect("the frame stream reads to its end");
         assert_eq!(frames.last(), Some(&FRAME_END), "the walk finished cleanly");
         child.finish().expect("the export child is reaped");
     }

@@ -111,6 +111,7 @@ use rustix::io::Errno;
 use rustix::net::{AddressFamily, RecvFlags, SocketFlags, SocketType};
 
 use super::bounds::LINK_BUF;
+use super::channel::{self, Outgoing};
 use super::frame;
 use super::gate::ChildMap;
 use super::postfork::copyin::copy_child;
@@ -235,9 +236,13 @@ pub(crate) struct CopyChild {
 }
 
 impl CopyChild {
-    /// The frame stream to write the tree to.
-    pub(crate) fn stream(&self) -> BorrowedFd<'_> {
-        self.stream.as_fd()
+    /// The frame stream to write the tree to, which breaks once the child is
+    /// gone.
+    pub(crate) fn stream(&self) -> Outgoing<'_> {
+        Outgoing {
+            stream: self.stream.as_fd(),
+            child: &self.child,
+        }
     }
 
     /// Closes the frame stream, which is what tells the child the tree is over,
@@ -254,8 +259,10 @@ impl CopyChild {
         } = self;
         drop(stream);
 
-        let read = match receive_outcome(gate.as_fd(), RecvFlags::empty()) {
-            Ok(read) => read,
+        let read = match channel::receive(gate.as_fd(), &child, |gate| {
+            receive_outcome(gate, RecvFlags::empty())
+        }) {
+            Ok(read) => read.flatten(),
             Err(errno) => {
                 let _ = child.reap();
                 return Err(CopyFailure::Step {
@@ -291,8 +298,8 @@ impl CopyChild {
     ///
     /// A parent abandons for one of two disjoint reasons, and the useful
     /// diagnostic differs between them. When a frame write failed, the child is
-    /// already gone — a write fails only once the child has closed the stream,
-    /// which it does by exiting, and it reports before it exits — so the record
+    /// already gone — a write fails only once the child has closed the stream
+    /// or has exited, and it reports before it does either — so the record
     /// names the step that actually failed where the parent's own `EPIPE` names
     /// nothing. When the parent's walk failed on its own terms, the child is
     /// alive and mid-tree with nothing to report, and the parent's error is the
@@ -549,5 +556,35 @@ mod tests {
             decode_record(record(CopyStep::ALL.len() as u32), Vec::new()),
             Err(CopyFailure::Malformed),
         ));
+    }
+
+    /// A copy child killed before it reports ends the wait for its outcome,
+    /// while another process holds its end of the gate.
+    #[test]
+    fn a_child_gone_without_a_word_is_a_failed_copy_while_a_sibling_holds_the_gate() {
+        use super::channel::testing::{ends, gone};
+
+        let (gate, held) = rustix::net::socketpair(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .expect("the pair is made");
+        let stream = gate.try_clone().expect("the gate is cloned");
+        let finished = ends(move || {
+            let child = CopyChild {
+                child: gone(),
+                stream,
+                gate,
+            };
+            child.finish()
+        });
+        assert!(matches!(
+            finished,
+            Err(CopyFailure::Step { step: CopyStep::Spawn, errno, .. })
+                if errno == Errno::PIPE.raw_os_error()
+        ));
+        drop(held);
     }
 }

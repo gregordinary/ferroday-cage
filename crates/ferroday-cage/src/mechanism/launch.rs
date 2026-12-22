@@ -12,13 +12,14 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags};
+use rustix::event::PollFlags;
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
 use rustix::pipe::{self, PipeFlags};
 use rustix::process;
 use rustix::process::Signal;
 
+use super::channel::{self, Waited};
 use super::diagnose::{Labels, launch_channel_error, setup_error, spawn_error};
 use super::foreground::Foreground;
 use super::gate::{Unreleased, release};
@@ -37,7 +38,6 @@ use super::{frame, sys};
 use crate::Network;
 use crate::error::{Error, SetupStep};
 use crate::observer::Progress;
-use crate::poll;
 use crate::terminal::Terminal;
 
 /// Refuses a launch that would hand the command a directory as a standard
@@ -1189,9 +1189,9 @@ impl Publication {
 /// The socket need not close with the stage, though. Its far end is the
 /// control socket, which a sandbox's init holds for as long as it supervises,
 /// to read the caller's requests, and never sends on. So the wait watches the
-/// stage's pidfd beside it: the stage's exit with no message on the socket is
-/// [`Error::SupervisorLost`] as well. A message sent before the exit is on the
-/// socket by the time the exit shows, and is received.
+/// stage's pidfd beside it, through [`channel::wait`]: the stage's exit with no
+/// message on the socket is [`Error::SupervisorLost`] as well, and a message
+/// sent before the exit is received.
 ///
 /// A `deadline` bounds the wait for a further command's launch; its passing is
 /// the join's failure; see [`JOIN_PATIENCE`].
@@ -1200,19 +1200,12 @@ fn receive_supervisor(
     stage: &Forked,
     deadline: Option<Instant>,
 ) -> Result<Publication, Error> {
-    loop {
-        let mut fds = [
-            PollFd::from_borrowed_fd(sock.as_fd(), PollFlags::IN),
-            PollFd::from_borrowed_fd(stage.pidfd(), PollFlags::IN),
-        ];
-        let timeout = deadline.map(poll::until);
-        match rustix::event::poll(&mut fds, timeout.as_ref()) {
-            Ok(0) => return Err(join_stalled()),
-            Ok(_) if !fds[0].revents().is_empty() => break,
-            Ok(_) => return Err(Error::SupervisorLost),
-            Err(Errno::INTR) => {}
-            Err(errno) => return Err(launch_channel_error(errno)),
-        }
+    match channel::wait(sock.as_fd(), PollFlags::IN, stage, deadline)
+        .map_err(launch_channel_error)?
+    {
+        Waited::Ready => {}
+        Waited::Exited => return Err(Error::SupervisorLost),
+        Waited::TimedOut => return Err(join_stalled()),
     }
     let mut payload = [0u8; 4];
     let (bytes, pidfd) =

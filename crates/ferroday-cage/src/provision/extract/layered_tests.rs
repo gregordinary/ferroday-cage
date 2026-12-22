@@ -976,7 +976,8 @@ fn a_base_directorys_file_capability_is_left_behind_by_the_carry() {
     let map = compose_child_map(&IdentityMap::Single, None).expect("the single map");
     let base_c = CString::new(base.as_os_str().as_bytes()).unwrap();
     let child = start_copy_in(&base_c, map.child_map()).expect("the child starts");
-    crate::mechanism::frame::write_full(child.stream(), &frames).expect("the frames are sent");
+    crate::mechanism::frame::Sink::write_full(child.stream(), &frames)
+        .expect("the frames are sent");
     child
         .finish()
         .expect("the child gives the directory a capability");

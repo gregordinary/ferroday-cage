@@ -19,6 +19,8 @@ use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::pipe::PipeFlags;
 
+use super::channel;
+use super::postfork::process::Forked;
 use super::postfork::tool::{Invocation, keep};
 use super::sys::{self, PidfdFork};
 use super::{above_stdio, frame};
@@ -35,8 +37,11 @@ pub(crate) struct ToolOutput {
 }
 
 /// Runs the program at `path` with `args` and exactly the environment `env`,
-/// its standard input empty, and answers with what it did once it has exited
-/// and closed its output.
+/// its standard input empty, and answers with what it did once it has exited.
+///
+/// Its output is what it wrote until then. A process it started and left behind
+/// holding its output is not waited for, nor is one the caller forked beside it
+/// that holds a copy of the pipes; see [`channel`].
 ///
 /// # Errors
 ///
@@ -98,14 +103,17 @@ pub(crate) fn run_tool(
         PidfdFork::ParentOf(keeper) => keeper,
     };
     drop((stdout_write, stderr_write, failure_write));
-    let output = read_both(stdout, stderr);
+    let output = read_both(stdout, stderr, &keeper);
     if output.is_err() {
         keeper.kill();
     }
     let code = keeper.reap();
     let [stdout, stderr] = output?;
     let mut refused = [0u8; 4];
-    if frame::read_full_or_eof(failure.as_fd(), &mut refused)? {
+    let reported = channel::receive(failure.as_fd(), &keeper, |failure| {
+        frame::read_full_or_eof(failure, &mut refused)
+    })?;
+    if reported == Some(true) {
         return Err(io::Error::from_raw_os_error(i32::from_le_bytes(refused)));
     }
     Ok(ToolOutput {
@@ -116,11 +124,17 @@ pub(crate) fn run_tool(
 }
 
 /// Reads two pipes to their ends, whichever has something first, so that a
-/// program filling one while the other is read does not wait forever.
-fn read_both(first: OwnedFd, second: OwnedFd) -> Result<[Vec<u8>; 2], Errno> {
+/// program filling one while the other is read does not wait forever. Each ends
+/// as well once `keeper` has exited, the program before it, and what they left
+/// in it is read.
+///
+/// The wait is [`channel::wait`]'s over two channels, with the second look it
+/// takes.
+fn read_both(first: OwnedFd, second: OwnedFd, keeper: &Forked) -> Result<[Vec<u8>; 2], Errno> {
     let mut read = [Vec::new(), Vec::new()];
     let mut pipes = [Some(first), Some(second)];
     let mut chunk = [0u8; 4096];
+    let mut exited = false;
     loop {
         let live: Vec<usize> = (0..2).filter(|&at| pipes[at].is_some()).collect();
         if live.is_empty() {
@@ -130,9 +144,17 @@ fn read_both(first: OwnedFd, second: OwnedFd) -> Result<[Vec<u8>; 2], Errno> {
             .iter()
             .flatten()
             .map(|pipe| PollFd::new(pipe, PollFlags::IN))
+            .chain([PollFd::from_borrowed_fd(keeper.pidfd(), PollFlags::IN)])
             .collect();
         frame::retry_on_intr!(rustix::event::poll(&mut fds, None))?;
         let ready: Vec<bool> = fds.iter().map(|fd| !fd.revents().is_empty()).collect();
+        // The keeper's is the last.
+        if !ready[..live.len()].contains(&true) {
+            if exited {
+                return Ok(read);
+            }
+            exited = true;
+        }
         for (at, _) in live.into_iter().zip(ready).filter(|(_, ready)| *ready) {
             let Some(pipe) = &pipes[at] else { continue };
             match frame::retry_on_intr!(rustix::io::read(pipe, &mut chunk))? {
@@ -251,5 +273,19 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr),
         );
+    }
+
+    /// The output of a program that has exited is complete, while another
+    /// process holds the write ends of its pipes.
+    #[test]
+    fn a_program_s_output_ends_with_it_while_a_sibling_holds_its_pipes() {
+        use super::channel::testing::{ends, gone};
+
+        let pipe = || rustix::pipe::pipe_with(PipeFlags::CLOEXEC).expect("a pipe is made");
+        let ((stdout, held_stdout), (stderr, held_stderr)) = (pipe(), pipe());
+        frame::write_full(held_stdout.as_fd(), b"out").expect("the output is written");
+        let read = ends(move || read_both(stdout, stderr, &gone()));
+        assert_eq!(read, Ok([b"out".to_vec(), Vec::new()]));
+        drop((held_stdout, held_stderr));
     }
 }

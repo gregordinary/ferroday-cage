@@ -63,19 +63,28 @@ use crate::mechanism::bounds::DATA_BUF;
 /// rather than looped on forever, and so is one that reports more bytes than
 /// it was given.
 pub(crate) fn write_full(fd: BorrowedFd<'_>, data: &[u8]) -> Result<(), Errno> {
-    let mut rest = data;
     let mut socket = true;
-    while !rest.is_empty() {
-        let written = if socket {
-            rustix::net::send(fd, rest, SendFlags::NOSIGNAL)
-        } else {
-            rustix::io::write(fd, rest)
-        };
-        if written == Err(Errno::NOTSOCK) {
-            socket = false;
-            continue;
+    write_each(data, |rest| {
+        if socket {
+            match rustix::net::send(fd, rest, SendFlags::NOSIGNAL) {
+                Err(Errno::NOTSOCK) => socket = false,
+                sent => return sent,
+            }
         }
-        match written {
+        rustix::io::write(fd, rest)
+    })
+}
+
+/// Writes `data` in full through `write`, which is given what is left of it
+/// and answers how much of that it took: the loop [`write_full`] makes, for a
+/// writer that waits in a way of its own.
+pub(crate) fn write_each(
+    data: &[u8],
+    mut write: impl FnMut(&[u8]) -> Result<usize, Errno>,
+) -> Result<(), Errno> {
+    let mut rest = data;
+    while !rest.is_empty() {
+        match write(rest) {
             Ok(0) => return Err(Errno::IO),
             Ok(n) => rest = rest.get(n..).ok_or(Errno::IO)?,
             Err(Errno::INTR) => continue,
@@ -83,6 +92,20 @@ pub(crate) fn write_full(fd: BorrowedFd<'_>, data: &[u8]) -> Result<(), Errno> {
         }
     }
     Ok(())
+}
+
+/// Where a frame goes: a descriptor, written by [`write_full`], or the stream of
+/// a child the caller watches while it writes, by
+/// `mechanism::channel`'s `Outgoing`.
+pub(crate) trait Sink: Copy {
+    /// Writes `data` in full, as [`write_full`] does.
+    fn write_full(self, data: &[u8]) -> Result<(), Errno>;
+}
+
+impl Sink for BorrowedFd<'_> {
+    fn write_full(self, data: &[u8]) -> Result<(), Errno> {
+        write_full(self, data)
+    }
 }
 
 /// Writes `data` in one `write`, for a file that takes its content whole or not
@@ -215,7 +238,7 @@ pub(crate) const RUN_HOLE: u8 = 2;
 #[inline(never)]
 pub(crate) fn stream_exact(
     file: BorrowedFd<'_>,
-    stream: BorrowedFd<'_>,
+    stream: impl Sink,
     size: u64,
     holes: Holes,
 ) -> Result<bool, StreamFailure> {
@@ -239,7 +262,7 @@ pub(crate) fn stream_exact(
 /// up to `size`.
 fn send_runs(
     file: BorrowedFd<'_>,
-    stream: BorrowedFd<'_>,
+    stream: impl Sink,
     size: u64,
     buf: &mut [u8],
 ) -> Result<bool, StreamFailure> {
@@ -303,10 +326,10 @@ fn data_extent(file: BorrowedFd<'_>, at: u64, size: u64) -> Result<(u64, u64), S
 }
 
 /// Writes a run's tag and length.
-fn send_run(stream: BorrowedFd<'_>, tag: u8, len: u64) -> Result<(), StreamFailure> {
+fn send_run(stream: impl Sink, tag: u8, len: u64) -> Result<(), StreamFailure> {
     let mut run = [tag; 9];
     run[1..].copy_from_slice(&len.to_le_bytes());
-    write_full(stream, &run).map_err(StreamFailure::Stream)
+    stream.write_full(&run).map_err(StreamFailure::Stream)
 }
 
 /// Sends `len` bytes of `file` from the offset `at`, padding with zeros where
@@ -317,7 +340,7 @@ fn send_run(stream: BorrowedFd<'_>, tag: u8, len: u64) -> Result<(), StreamFailu
 /// than it was asked for is `EIO` on the file's side.
 fn send_range(
     file: BorrowedFd<'_>,
-    stream: BorrowedFd<'_>,
+    stream: impl Sink,
     at: u64,
     len: u64,
     buf: &mut [u8],
@@ -342,7 +365,7 @@ fn send_range(
             failed = Some(Errno::IO);
             break;
         };
-        write_full(stream, data).map_err(StreamFailure::Stream)?;
+        stream.write_full(data).map_err(StreamFailure::Stream)?;
         sent = sent.saturating_add(read as u64);
     }
     let short = sent != len;
@@ -351,7 +374,7 @@ fn send_range(
     }
     while sent < len {
         let zeros = up_to(buf, len.saturating_sub(sent));
-        write_full(stream, zeros).map_err(StreamFailure::Stream)?;
+        stream.write_full(zeros).map_err(StreamFailure::Stream)?;
         sent = sent.saturating_add(zeros.len() as u64);
     }
     match failed {
@@ -468,10 +491,10 @@ pub(crate) fn read_record(gate: BorrowedFd<'_>) -> Result<Option<[u8; RECORD_LEN
 ///
 /// A byte string longer than a `u16` counts is `ERANGE`: the frame has no way
 /// to declare it, and truncating the length would declare a different string.
-pub(crate) fn write_bytes_u16(fd: BorrowedFd<'_>, data: &[u8]) -> Result<(), Errno> {
+pub(crate) fn write_bytes_u16(fd: impl Sink, data: &[u8]) -> Result<(), Errno> {
     let len = u16::try_from(data.len()).map_err(|_| Errno::RANGE)?;
-    write_full(fd, &len.to_le_bytes())?;
-    write_full(fd, data)
+    fd.write_full(&len.to_le_bytes())?;
+    fd.write_full(data)
 }
 
 /// Lays `parts` end to end at the front of `buf` and returns what they fill,
@@ -514,7 +537,7 @@ pub(crate) const fn header_len(name: usize, blocks: usize) -> usize {
 /// `ERANGE`, as [`write_bytes_u16`] refuses it, and a header longer than `buf`
 /// is `EMSGSIZE`, as [`assemble`] refuses it.
 pub(crate) fn write_header(
-    fd: BorrowedFd<'_>,
+    fd: impl Sink,
     buf: &mut [u8],
     tag: u8,
     name: &[u8],
@@ -527,7 +550,7 @@ pub(crate) fn write_header(
     let parts = [&tag[..], &len, name]
         .into_iter()
         .chain(blocks.iter().copied());
-    write_full(fd, assemble(buf, parts)?)
+    fd.write_full(assemble(buf, parts)?)
 }
 
 /// Reads a `u16`-length-prefixed byte string into `buf` and returns the part

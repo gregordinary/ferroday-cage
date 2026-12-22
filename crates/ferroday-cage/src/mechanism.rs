@@ -111,6 +111,7 @@ compile_error!(
 
 pub(crate) mod bounds;
 mod cgroup;
+mod channel;
 mod copyin;
 mod diagnose;
 #[cfg(feature = "tarball")]

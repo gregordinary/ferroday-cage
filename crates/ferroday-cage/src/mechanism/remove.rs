@@ -37,6 +37,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SocketFlags, SocketType};
 
+use super::channel;
 use super::frame;
 use super::gate::ChildMap;
 use super::postfork::process::Forked;
@@ -160,7 +161,10 @@ pub(crate) fn remove_tree_mapped(
 /// The result record that follows the go byte is this removal's own: past the
 /// gate the child is deleting rather than waiting, and it exits when it is done
 /// either way, so a failure reading it needs no signal: the reap still
-/// returns.
+/// returns. The wait for it watches the child as well as the gate, through
+/// [`channel::receive`]: a child killed before it reports leaves a gate that
+/// another process may hold open, and its exit ends the wait all the same, as
+/// a deletion that failed with `EPROTO`.
 fn drive_removal(gate: OwnedFd, child: &Forked, map: &ChildMap<'_>) -> Result<(), RemoveFailure> {
     let io_failure = |step: RemoveStep, errno: Errno| RemoveFailure::Step {
         step,
@@ -173,8 +177,9 @@ fn drive_removal(gate: OwnedFd, child: &Forked, map: &ChildMap<'_>) -> Result<()
         return Err(unreleased(failure));
     }
 
-    let record = frame::read_record(gate.as_fd())
+    let record = channel::receive(gate.as_fd(), child, frame::read_record)
         .map_err(|errno| io_failure(RemoveStep::Delete, errno))?
+        .flatten()
         .ok_or_else(|| io_failure(RemoveStep::Delete, Errno::PROTO))?;
     match frame::decode_record(record) {
         (frame::RECORD_DONE, _) => Ok(()),
@@ -410,5 +415,54 @@ mod tests {
             "the delegate's own error is the diagnostic: {result:?}"
         );
         assert!(dir.join("tree").is_dir(), "nothing was removed");
+    }
+
+    /// A removal child killed before it reports ends the caller's wait, at the
+    /// record and at the map gate, while another process holds its end of the
+    /// gate.
+    #[test]
+    fn a_child_gone_without_a_word_is_a_failed_removal_while_a_sibling_holds_the_gate() {
+        use super::channel::testing::{ends, gone};
+
+        let failed = |delegated: bool| {
+            let (caller, held) = rustix::net::socketpair(
+                AddressFamily::UNIX,
+                SocketType::SEQPACKET,
+                SocketFlags::CLOEXEC,
+                None,
+            )
+            .expect("the pair is made");
+            let removed = ends(move || {
+                let child = gone();
+                let delegate = ForksThenRefuses::default();
+                let map = delegate
+                    .resolve(&IdentityMap::Single)
+                    .expect("the stub resolves");
+                let map = if delegated {
+                    ChildMap::Delegated {
+                        mapper: &delegate,
+                        map: &map,
+                    }
+                } else {
+                    ChildMap::SelfMap {
+                        uid_line: b"",
+                        gid_line: b"",
+                    }
+                };
+                drive_removal(caller, &child, &map)
+            });
+            drop(held);
+            removed
+        };
+        assert!(matches!(
+            failed(false),
+            Err(RemoveFailure::Step { step: RemoveStep::Delete, errno })
+                if errno == Errno::PROTO.raw_os_error()
+        ));
+        assert!(matches!(
+            failed(true),
+            Err(RemoveFailure::Step { step: RemoveStep::Spawn, errno })
+                if errno == Errno::PROTO.raw_os_error()
+        ));
     }
 }

@@ -2776,6 +2776,14 @@ consumer upgrading can skip it.
   listed and sorted whole before its entries were charged, and the categories
   were never charged, so a database of many names cost what it held before the
   bound was asked.
+- A removal, an export, a copy into a root and a re-owning of a tree's entries
+  end where their helper process dies or gives up while a process the caller
+  forked holds a copy of its descriptors. So do the call that opens a listener
+  in a sandbox's network or attaches the network stack to it, and one that runs
+  a shadow helper to write an identity map. The library read the end of the
+  helper's channel as its death, and a process another thread forks as the
+  helper starts, and that runs no other program, keeps that channel open for as
+  long as it lives, so the call never returned.
 
 ### Internal
 
