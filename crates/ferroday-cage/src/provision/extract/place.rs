@@ -354,15 +354,21 @@ pub(super) fn place_dir(
         .map_err(ProvisionError::at("inspecting", bytes_to_path(entry_path)))?;
     let file_type = FileType::from_raw_mode(stat.st_mode);
     if file_type.is_dir() {
-        Ok(Placed::Existing)
-    } else if file_type.is_symlink() && open_dir_at(tree.root, components).is_ok() {
-        // The symlink resolves, following in-tree, to a directory: an alias.
-        Ok(Placed::Alias)
-    } else {
-        remove_at(parent, leaf, entry_path)?;
-        make_replacement_dir(tree, parent, leaf, entry_path)?;
-        Ok(Placed::Made)
+        return Ok(Placed::Existing);
     }
+    if file_type.is_symlink() {
+        match open_dir_at(tree.root, components) {
+            // The symlink resolves, following in-tree, to a directory: an alias.
+            Ok(_) => return Ok(Placed::Alias),
+            // What it leads to cannot be told, so it is not taken for a link
+            // to nothing.
+            Err(Errno::ACCESS) => return Err(resolve_error(Errno::ACCESS, entry_path)),
+            Err(_) => {}
+        }
+    }
+    remove_at(parent, leaf, entry_path)?;
+    make_replacement_dir(tree, parent, leaf, entry_path)?;
+    Ok(Placed::Made)
 }
 
 /// Maps a parent-resolution failure onto the typed error surface.
@@ -437,12 +443,19 @@ pub(super) fn join(components: &[Vec<u8>]) -> Vec<u8> {
     components.join(&b'/')
 }
 
+/// Splits an entry's path, which names something, into the name it is placed at
+/// and the directories that name is in.
+pub(super) fn split_leaf<'a>(
+    components: &'a [Vec<u8>],
+    entry_path: &[u8],
+) -> Result<(CString, &'a [Vec<u8>]), ProvisionError> {
+    let (leaf, chain) = components.split_last().expect("non-empty");
+    Ok((component_cstr(leaf, entry_path)?, chain))
+}
+
 /// A single path component as a `CString` (components are pre-validated,
 /// so a NUL cannot occur; the error path is defensive).
-pub(super) fn component_cstr(
-    component: &[u8],
-    entry_path: &[u8],
-) -> Result<CString, ProvisionError> {
+fn component_cstr(component: &[u8], entry_path: &[u8]) -> Result<CString, ProvisionError> {
     CString::new(component.to_vec())
         .map_err(|_| entry_unsafe(entry_path, "the path contains a NUL byte"))
 }

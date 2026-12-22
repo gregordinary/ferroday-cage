@@ -904,6 +904,53 @@ fn an_increment_leaves_a_directory_the_base_holds_as_the_base_holds_it() {
 }
 
 #[test]
+fn a_directory_its_owner_cannot_search_holds_what_the_packages_ship_in_it() {
+    // One extraction serves every package, so none is refused by the mode
+    // another gave a directory, and what was laid down there is read before the
+    // directories have their modes.
+    let scratch = Scratch::new("alpine-closed-directory");
+    let staging = scratch.join("root");
+    std::fs::create_dir_all(&staging).expect("the staging tree is creatable");
+    let shipping = |name: &str| {
+        let mut tree = ferroday_cage_testkit::tar::Tar::new();
+        let checksum = ferroday_cage_testkit::tar::pax_record(
+            b"APK-TOOLS.checksum.SHA1",
+            digest::hex(&sign::sha1(b"")),
+        );
+        tree.dir("srv", 0o755)
+            .dir("srv/closed", 0o400)
+            .pax(&checksum)
+            .file_owned(&format!("srv/closed/{name}"), 0o644, 5, 5, b"");
+        acquired_from(
+            &scratch,
+            &container_of(
+                &format!("pkgname = {name}\npkgver = 1.0-r0\narch = x86_64\nsize = 1\n"),
+                &tree.finish(),
+            ),
+        )
+    };
+    let (_, subjects) = lay_down(
+        &staging,
+        None,
+        Carried::default(),
+        &[shipping("aa"), shipping("bb")],
+        "x86_64",
+        &[0, 1],
+        &mut Silent,
+    )
+    .expect("the packages lay down");
+    for subject in &subjects {
+        assert!(
+            subject.declared.iter().all(|entry| entry.laid.is_some()),
+            "{}",
+            subject.name
+        );
+        assert_eq!(subject.declared.len(), 1, "{}", subject.name);
+    }
+    assert_eq!(dir_mode(&staging.join("srv/closed")), 0o400);
+}
+
+#[test]
 fn a_package_s_record_states_the_owner_it_does_whoever_the_directory_has() {
     // Three packages ship one directory, and each states an owner for it. The
     // directory is given the owner of the package that describes it, and each

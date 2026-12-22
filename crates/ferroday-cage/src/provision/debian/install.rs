@@ -467,11 +467,13 @@ fn extract_packages(
             path: absolute_path(&components),
         }));
     }
-    extraction.finalize()?;
+    // Asked before the directories are given their modes, one of which may deny
+    // its owner the way to what is in it.
     let tree = Rooted::open(staging).map_err(ProvisionError::at("opening the tree", staging))?;
     let owed = stated
         .laid(&tree, beneath.as_ref())
         .map_err(ProvisionError::from)?;
+    extraction.finalize()?;
     if whole {
         init_dpkg_database(staging)?;
     }
@@ -622,6 +624,38 @@ mod tests {
         assert_eq!(
             laid.statoverride.render(),
             "root root 755 /usr/bin/tool\nroot root 4755 /usr/sbin/helper\n",
+        );
+    }
+
+    #[test]
+    fn a_directory_its_owner_cannot_search_holds_what_the_packages_ship_in_it() {
+        // One extraction serves every package, so none is refused by the mode
+        // another gave a directory, and what was laid down there is read before
+        // the directories have their modes.
+        let dir = Scratch::new("closed-directory");
+        let archives = dir.join("archives");
+        let staging = dir.join("staging");
+        std::fs::create_dir_all(&staging).expect("the staging tree is creatable");
+        let shipping = |file: &str| {
+            deb_of(&data_tar(&[
+                ("./srv/closed/", 0o400, 0, 0),
+                (file, 0o644, 5, 5),
+            ]))
+        };
+        let install = installables(
+            &archives,
+            &[
+                ("first", shipping("./srv/closed/one")),
+                ("second", shipping("./srv/closed/two")),
+            ],
+        );
+        extract_packages(&staging, None, "amd64", &install, &archives, &mut Silent)
+            .expect("both packages extract");
+        let closed = staging.join("srv/closed");
+        assert_eq!(ferroday_cage_testkit::scratch::mode_of(&closed), 0o400);
+        assert_eq!(
+            ferroday_cage_testkit::scratch::entries(&closed),
+            ["one", "two"],
         );
     }
 

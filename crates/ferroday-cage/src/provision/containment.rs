@@ -195,22 +195,44 @@ pub(super) fn real_path<C: AsRef<[u8]>>(
     root: BorrowedFd<'_>,
     components: &[C],
 ) -> Result<Vec<Vec<u8>>, Errno> {
-    let unlinked = |components: &[Vec<u8>]| {
-        open_dir(
-            root,
-            components,
-            OFlags::PATH,
-            ResolveFlags::IN_ROOT | ResolveFlags::NO_SYMLINKS,
-        )
-    };
-    let given: Vec<Vec<u8>> = components.iter().map(|c| c.as_ref().to_vec()).collect();
-    match unlinked(&given) {
-        Ok(_) => return Ok(given),
+    match open_unlinked(root, components) {
+        Ok(_) => return Ok(components.iter().map(|c| c.as_ref().to_vec()).collect()),
         Err(Errno::LOOP) => {}
         Err(errno) => return Err(errno),
     }
+    walk_real(root, components, |_, _| Ok(()))
+}
+
+/// Opens `components` as a directory of the tree at `root`, with no link among
+/// them followed: a directory's own path, as [`real_path`] gives it.
+#[cfg(feature = "tarball")]
+pub(super) fn open_unlinked<C: AsRef<[u8]>>(
+    root: BorrowedFd<'_>,
+    components: &[C],
+) -> Result<OwnedFd, Errno> {
+    open_dir(
+        root,
+        components,
+        OFlags::PATH,
+        ResolveFlags::IN_ROOT | ResolveFlags::NO_SYMLINKS,
+    )
+}
+
+/// The walk [`real_path`] makes, asking `enter` of each directory on the way,
+/// with its own path, before a name is looked up in it.
+///
+/// For a walk that has to change a directory to go through it, and so cannot
+/// have the kernel resolve the whole path at once. The directory the walk ends
+/// at is not asked about, since nothing is looked up in it.
+#[cfg(feature = "tarball")]
+pub(super) fn walk_real<C: AsRef<[u8]>>(
+    root: BorrowedFd<'_>,
+    components: &[C],
+    mut enter: impl FnMut(BorrowedFd<'_>, &[Vec<u8>]) -> Result<(), Errno>,
+) -> Result<Vec<Vec<u8>>, Errno> {
     let mut real: Vec<Vec<u8>> = Vec::new();
-    let mut pending = std::collections::VecDeque::from(given);
+    let mut pending: std::collections::VecDeque<Vec<u8>> =
+        components.iter().map(|c| c.as_ref().to_vec()).collect();
     let mut follows = 0u32;
     let mut buffer = [0u8; LINK_BUF];
     while let Some(name) = pending.pop_front() {
@@ -222,7 +244,8 @@ pub(super) fn real_path<C: AsRef<[u8]>>(
             }
             _ => {}
         }
-        let dir = unlinked(&real)?;
+        let dir = open_unlinked(root, &real)?;
+        enter(dir.as_fd(), &real)?;
         let leaf = joined(std::slice::from_ref(&name))?;
         let target = match read_link(dir.as_fd(), &leaf, &mut buffer) {
             Ok(Some(target)) => target,
@@ -486,6 +509,19 @@ pub(super) fn held_path(held: BorrowedFd<'_>) -> CString {
     CString::new(format!("/proc/self/fd/{}", held.as_raw_fd())).expect("a number holds no NUL")
 }
 
+/// Whether `caller`, this process's effective user, may change the mode of the
+/// entry `stat` describes and then give it back whole.
+///
+/// An entry's owner may set its mode. The kernel takes the set-group-ID bit
+/// from an entry whose mode its owner sets from outside its group, so one that
+/// carries the bit for another group would come back without it.
+#[cfg_attr(not(feature = "tarball"), allow(dead_code))]
+pub(super) fn is_restorable(stat: &Stat, caller: rustix::process::Uid) -> bool {
+    stat.st_uid == caller.as_raw()
+        && (!Mode::from_raw_mode(stat.st_mode).contains(Mode::SGID)
+            || stat.st_gid == rustix::process::getegid().as_raw())
+}
+
 /// Does `act` to the entry `held` is a descriptor of as its owner, the caller,
 /// whose own mode bits on it deny that.
 ///
@@ -494,8 +530,8 @@ pub(super) fn held_path(held: BorrowedFd<'_>) -> CString {
 /// for as long as `act` takes, and then its own mode back. `held` is an `O_PATH`
 /// descriptor, which an entry is opened for whatever its mode, and `act` is
 /// given the path that leads to the entry it holds ([`held_path`]). Where the
-/// kernel would not give the mode back whole, as it takes the set-group-ID bit
-/// from an owner outside the entry's group, is the caller's to know.
+/// kernel would not give the mode back whole is the caller's to know
+/// ([`is_restorable`]).
 pub(super) fn as_owner<T>(
     held: BorrowedFd<'_>,
     permission: Mode,

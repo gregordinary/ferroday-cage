@@ -16,8 +16,8 @@ use super::{OPAQUE, is_opaque, is_whiteout};
 use crate::file_capability;
 use crate::mechanism::bounds::LINK_BUF;
 use crate::provision::containment::{
-    CREATION_MODE, MAX_FOLLOWS, Made, as_owner, held_path, host_assigned_xattr, make_dir,
-    open_child_dir, open_dir, read_link, splice,
+    CREATION_MODE, MAX_FOLLOWS, Made, as_owner, held_path, host_assigned_xattr, is_restorable,
+    make_dir, open_child_dir, open_dir, read_link, splice,
 };
 use crate::provision::reown::{Owed, Owner};
 use crate::provision::xattr::{self, Holder};
@@ -70,17 +70,14 @@ fn upper_is_opaque(dir: BorrowedFd<'_>, readable: bool) -> Result<bool, Errno> {
 /// owner may come to ([`as_owner`]).
 ///
 /// Anyone else is answered with `EACCES`: taken for a marker or for none, the
-/// walk would go where the overlay does not. So is an owner outside the
-/// group of a set-group-ID directory, whose mode the kernel would not give
-/// back whole.
+/// walk would go where the overlay does not. So is an owner whose directory
+/// the kernel would not give its mode back whole ([`is_restorable`]).
 fn unreadable_is_opaque(dir: BorrowedFd<'_>, caller: Uid) -> Result<bool, Errno> {
     if !xattr::lists(&held_path(dir), OPAQUE).map_err(|_| Errno::ACCESS)? {
         return Ok(false);
     }
     let stat = rustix::fs::fstat(dir)?;
-    let mode = Mode::from_raw_mode(stat.st_mode & 0o7777);
-    let in_group = stat.st_gid == rustix::process::getegid().as_raw();
-    if stat.st_uid != caller.as_raw() || (mode.contains(Mode::SGID) && !in_group) {
+    if !is_restorable(&stat, caller) {
         return Err(Errno::ACCESS);
     }
     // Asked while the permission lasts: an attribute is read under the

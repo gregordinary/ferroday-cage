@@ -211,8 +211,21 @@ pub(super) fn merge(
         .map(|over| Rooted::open(over).map_err(GentooError::at("opening", over)))
         .transpose()?;
     let layers: Vec<&Rooted> = std::iter::once(rooted).chain(lower.as_ref()).collect();
-    let (laid, replaced) = extract_image(root, over, &layers, container, package, cancelled)?;
+    let mut extraction = Extraction::new(root)?
+        .over(over)?
+        .under(IMAGE_DIR.as_bytes());
+    let (laid, replaced) = extract_image(
+        root,
+        &mut extraction,
+        &layers,
+        container,
+        package,
+        cancelled,
+    )?;
+    // Read back before the directories are given their modes, one of which may
+    // deny its owner the way to the files in it.
     let contents = render_contents(root, rooted, &laid)?;
+    extraction.finalize()?;
 
     // The metadata files first, then the three portage computes. Written after
     // the image rather than before: an entry that named files the root does not
@@ -307,9 +320,10 @@ fn entry_dir(planned: &PlannedPackage, prefix: &str) -> String {
     format!("{DB_DIR}/{category}/{prefix}{name}-{}", planned.version)
 }
 
-/// Extracts the container's image into the root, recording what it laid down
-/// and the paths it replaced something other than a directory at, which
-/// `layers`, the root's merged view, held before: the root itself first.
+/// Extracts the container's image into `root` through `extraction`, which its
+/// caller finalizes, recording what it laid down and the paths it replaced
+/// something other than a directory at, which `layers`, the root's merged view,
+/// held before: the root itself first.
 ///
 /// tar permits an image to ship one path twice, and a database that recorded it
 /// twice would describe one file by two. The path is recorded once, as the
@@ -321,7 +335,7 @@ fn entry_dir(planned: &PlannedPackage, prefix: &str) -> String {
 /// the image is down.
 fn extract_image(
     root: &Path,
-    over: Option<&Path>,
+    extraction: &mut Extraction,
     layers: &[&Rooted],
     container: &Path,
     package: &Package,
@@ -337,9 +351,6 @@ fn extract_image(
     // The directories shipped where the image had shipped a link.
     let mut through: Vec<(String, usize)> = Vec::new();
     let mut replaced = Vec::new();
-    let mut extraction = Extraction::new(root)?
-        .over(over)?
-        .under(IMAGE_DIR.as_bytes());
     extraction.extract(
         &mut image,
         &mut |entry, components| {
@@ -405,7 +416,6 @@ fn extract_image(
         },
         cancelled,
     )?;
-    extraction.finalize()?;
     for (path, at) in through {
         let is_directory = layers[0]
             .stat(&path)
@@ -519,7 +529,7 @@ mod tests {
 
     use ferroday_cage_testkit::scratch::Scratch;
 
-    use super::super::gpkg::fixture::{Built, CHOST, CPV, planned_for};
+    use super::super::gpkg::fixture::{Built, CHOST, CPV, metadata_named, planned_for};
     use super::*;
     use crate::provision::openpgp::fixture;
 
@@ -583,6 +593,159 @@ mod tests {
             &mut || false,
         );
         (dir, merged)
+    }
+
+    /// Merges a package of each of `images`, in turn, into `root`, over `over`
+    /// where one is given. Each comes with its merge ordinal, which names it:
+    /// `dev-libs/wave1-1` is the one merged first.
+    /// `cancelled` is asked as a run's own check is.
+    fn wave(
+        dir: &Path,
+        root: &Path,
+        over: Option<&Path>,
+        images: &[(u64, Vec<u8>)],
+        cancelled: &mut Cancelled<'_>,
+    ) -> Result<(), ProvisionError> {
+        let key = fixture::signing_key("releng <releng@test.invalid>");
+        std::fs::create_dir_all(root).expect("the root is created");
+        let below = over.map(|base| Rooted::open(base).expect("the base opens"));
+        let rooted = Rooted::open(root)
+            .and_then(|rooted| rooted.over(below.as_ref()))
+            .expect("the root opens");
+        for (at, image) in images {
+            let name = format!("wave{at}-1");
+            let container = dir.join(format!("{name}.gpkg.tar"));
+            Built {
+                metadata: metadata_named("dev-libs", &name, "1"),
+                image: Some(image.clone()),
+                ..Built::ordinary()
+            }
+            .write(&container, &key);
+            let planned = planned_for(&format!("dev-libs/{name}"), 1, &container);
+            let package = Package::read(
+                std::fs::File::open(&container).expect("the container opens"),
+                &container,
+                &planned,
+                &BTreeSet::from([CHOST.to_string()]),
+                &fixture::keyring(&key),
+            )
+            .expect("the container reads");
+            merge(
+                root, over, &rooted, &container, &package, &planned, *at, cancelled,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Two packages' images. The first leaves directories that deny their owner
+    /// write, search, and either, and the second places entries beneath them,
+    /// one in place of the first's own.
+    fn closed_and_reopened() -> [(u64, Vec<u8>); 2] {
+        let mut first = ferroday_cage_testkit::tar::Tar::new().stamped(1_700_000_000);
+        first
+            .dir("image/usr/", 0o755)
+            .dir("image/usr/share/", 0o555)
+            .dir("image/usr/share/locked/", 0o555)
+            .file("image/usr/share/locked/one", 0o444, b"one\n")
+            .dir("image/usr/hidden/", 0o600)
+            .file("image/usr/hidden/shared", 0o644, b"first\n")
+            .dir("image/usr/restated/", 0o500);
+        let mut second = ferroday_cage_testkit::tar::Tar::new().stamped(1_700_000_001);
+        second
+            .file("image/usr/share/locked/two", 0o444, b"two\n")
+            .file("image/usr/hidden/shared", 0o644, b"second\n")
+            .dir("image/usr/restated/", 0o700)
+            .file("image/usr/restated/three", 0o644, b"three\n");
+        [(1, first.finish()), (2, second.finish())]
+    }
+
+    /// The modes and times [`closed_and_reopened`]'s directories have in `root`
+    /// once `packages` of the two are merged.
+    fn assert_left_closed(root: &Path, packages: usize) {
+        use std::os::unix::fs::MetadataExt;
+
+        let restated = match packages {
+            1 => (0o500, 1_700_000_000),
+            _ => (0o700, 1_700_000_001),
+        };
+        for (path, (mode, mtime)) in [
+            ("usr/share", (0o555, 1_700_000_000)),
+            ("usr/share/locked", (0o555, 1_700_000_000)),
+            ("usr/hidden", (0o600, 1_700_000_000)),
+            ("usr/restated", restated),
+        ] {
+            let held = std::fs::symlink_metadata(root.join(path)).unwrap();
+            assert_eq!(held.mode() & 0o7777, mode, "{path}");
+            assert_eq!(held.mtime(), mtime, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_package_merges_beneath_a_directory_another_left_closed_to_its_owner() {
+        // Portage merges as root, whom no mode denies.
+        for layered in [false, true] {
+            let dir = Scratch::for_test("gentoo-vdb", "closed-directory");
+            let (base, root) = (dir.join("base"), dir.join("root"));
+            std::fs::create_dir_all(base.join("usr")).unwrap();
+            let over = layered.then_some(base.as_path());
+            wave(&dir, &root, over, &closed_and_reopened(), &mut || false)
+                .unwrap_or_else(|err| panic!("both packages merge (layered: {layered}): {err}"));
+            assert_left_closed(&root, 2);
+
+            let contents = |package: &str| {
+                std::fs::read_to_string(
+                    root.join(DB_DIR)
+                        .join("dev-libs")
+                        .join(package)
+                        .join("CONTENTS"),
+                )
+                .unwrap()
+            };
+            let md5 = digest::md5::hex_of(b"second\n");
+            assert!(
+                contents("wave2-1").contains(&format!("obj /usr/hidden/shared {md5} 1700000001\n")),
+                "{}",
+                contents("wave2-1"),
+            );
+            for (path, holds) in [
+                ("usr/share/locked/one", "one\n"),
+                ("usr/share/locked/two", "two\n"),
+                ("usr/restated/three", "three\n"),
+            ] {
+                assert_eq!(std::fs::read_to_string(root.join(path)).unwrap(), holds);
+            }
+        }
+    }
+
+    #[test]
+    fn a_merge_that_is_cancelled_gives_back_the_directories_it_opened() {
+        // Asked before each header, so each count stops the second package at
+        // another entry of its image, or not at all.
+        let dir = Scratch::for_test("gentoo-vdb", "closed-cancelled");
+        let mut cancelled = 0;
+        for at in 0.. {
+            let root = dir.join(at.to_string());
+            let images = closed_and_reopened();
+            wave(&dir, &root, None, &images[..1], &mut || false).expect("the first package merges");
+            assert_left_closed(&root, 1);
+            let mut asked = 0;
+            let outcome = wave(&dir, &root, None, &images[1..], &mut || {
+                asked += 1;
+                asked > at
+            });
+            // The last directory's own entry had been read by the third ask.
+            match outcome {
+                Err(ProvisionError::Cancelled) => {
+                    cancelled += 1;
+                    assert_left_closed(&root, if at < 3 { 1 } else { 2 });
+                }
+                other => {
+                    other.expect("the whole image merges");
+                    break;
+                }
+            }
+        }
+        assert!(cancelled >= 4, "{cancelled}");
     }
 
     /// The entry the fixture package registers.

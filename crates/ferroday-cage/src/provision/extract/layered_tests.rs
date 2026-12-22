@@ -120,6 +120,59 @@ fn a_lists_names_are_the_accounts_of_the_trees_the_extraction_holds() {
 }
 
 #[test]
+fn an_increments_own_closed_directory_is_opened_through_the_bases_links() {
+    if !ferroday_cage_testkit::require::not_root("no mode denies root") {
+        return;
+    }
+    let close = |path: &Path, mode| {
+        let dir = fs::File::open(path).unwrap();
+        dir.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+            .unwrap();
+        dir.set_permissions(fs::Permissions::from_mode(mode))
+            .unwrap();
+    };
+    let assert_closed = |path: &Path, mode| {
+        let held = fs::symlink_metadata(path).unwrap();
+        assert_eq!((held.mode() & 0o7777, held.mtime()), (mode, 1_600_000_000));
+    };
+    // The upper holds `usr/lib64` from an earlier extraction and not yet the
+    // base's link to it, which the walk carries up on the way there.
+    let scratch = Scratch::for_test("extract", "reach-layered");
+    let (base, upper) = (scratch.join("base"), scratch.join("upper"));
+    fs::create_dir_all(base.join("usr/lib64/deep")).unwrap();
+    fs::write(base.join("usr/lib64/loader"), b"loader").unwrap();
+    close(&base.join("usr/lib64"), 0o511);
+    symlink("/usr/lib64", base.join("lib64")).unwrap();
+    fs::create_dir_all(upper.join("usr/lib64")).unwrap();
+    close(&upper.join("usr/lib64"), 0o500);
+    close(&upper.join("usr"), 0o400);
+
+    let mut archive = Tar::new();
+    archive
+        .file("lib64/library", 0o644, b"library")
+        .file("lib64/deep/file", 0o644, b"file");
+    extract_over(&upper, &base, &archive.finish()).expect("the increment lands");
+
+    assert_eq!(
+        fs::read_link(upper.join("lib64")).unwrap(),
+        Path::new("/usr/lib64")
+    );
+    assert_closed(&upper.join("usr"), 0o400);
+    fs::set_permissions(upper.join("usr"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert_closed(&upper.join("usr/lib64"), 0o500);
+    assert_eq!(
+        fs::read(upper.join("usr/lib64/library")).unwrap(),
+        b"library"
+    );
+    assert_eq!(
+        fs::read(upper.join("usr/lib64/deep/file")).unwrap(),
+        b"file"
+    );
+    // The base is read and never written.
+    assert_closed(&base.join("usr/lib64"), 0o511);
+}
+
+#[test]
 fn an_extraction_that_ends_early_settles_what_it_carried_up() {
     // The upper can be one its caller keeps, and a directory of the base's left
     // there at the mode it was carried at hides the base's own. A later run

@@ -44,6 +44,9 @@ pub(super) struct DeferredDirs {
     held: usize,
     /// What the records in `dirs` take, in bytes, as [`charge`] counts each.
     recorded: usize,
+    /// Whether a directory the tree held was opened to its owner, and so waits
+    /// for its record to give back what it had. See [`opened`](Self::opened).
+    restores: bool,
 }
 
 /// The most the lists recorded for an extraction's directories may take.
@@ -137,6 +140,26 @@ impl DeferredDirs {
         {
             self.recorded -= charge(&replaced.path);
         }
+    }
+
+    /// Records `had`, what the directory `stat` describes, at its own `path`, had
+    /// before it was opened to its owner, for the deferred pass to give back.
+    ///
+    /// A record already there is what an entry states of the directory, or what
+    /// the base has for one carried up, and stands. Like
+    /// [`carry`](Self::carry)'s, a record made here is never refused for what it
+    /// takes: the tree held the directory, so the tree bounds how many there are.
+    pub(super) fn opened(&mut self, stat: &rustix::fs::Stat, path: Vec<u8>, had: DirMeta) {
+        self.restores = true;
+        if !self.dirs.contains_key(&identity(stat)) {
+            self.carry(stat, path, had);
+        }
+    }
+
+    /// Whether a directory waits for its record to give back what it had before
+    /// it was opened to its owner.
+    pub(super) fn restores(&self) -> bool {
+        self.restores
     }
 
     /// Drops what is recorded of the directory `stat` describes, one just made
@@ -257,16 +280,12 @@ fn apply_deferred(
     Deferred { path, meta, .. }: &Deferred,
     lists: &ListIds<'_>,
 ) -> Result<(), ProvisionError> {
-    let components: Vec<&[u8]> = path.split(|b| *b == b'/').collect();
-    let opened = open_dir_meta_fd(root, &components).and_then(|fd| {
-        // Reached by its own path, and only where that is still the
-        // directory: one a later entry put in its place has metadata of its
-        // own, or none.
-        match identity(&rustix::fs::fstat(&fd)?) == id {
-            true => Ok(fd),
-            false => Err(Errno::NOENT),
-        }
-    });
+    // The root's own path has no name in it.
+    let components: Vec<&[u8]> = path
+        .split(|b| *b == b'/')
+        .filter(|name| !name.is_empty())
+        .collect();
+    let opened = open_dir_meta_fd(root, id, &components);
     match opened {
         Ok(fd) => apply_meta_fd(fd.as_fd(), meta, lists, &bytes_to_path(path)),
         // The directory was removed by a later entry (NOENT), or it or one
@@ -284,9 +303,14 @@ fn apply_deferred(
     }
 }
 
-/// Opens a directory for metadata application, by its own path. `O_PATH` fds do
-/// not accept `fchmod`, so this open is `O_RDONLY` — which works because
-/// directories still hold their writable creation mode at this point.
+/// Opens the directory `id` identifies for metadata application, by its own
+/// path, `ENOENT` where another directory is there by now: one a later entry put
+/// in its place has metadata of its own, or none. `O_PATH` fds do not accept
+/// `fchmod`, so this open is `O_RDONLY`.
+///
+/// A directory the extraction made still holds its creation mode at this
+/// point, which its owner may read. One the tree held may deny its owner that,
+/// and is given it here, for the mode about to be set to replace.
 ///
 /// `RESOLVE_NO_SYMLINKS` refuses a name that a later archive entry turned into
 /// a symlink, the directory's own or one above it: the containment would keep
@@ -294,13 +318,28 @@ fn apply_deferred(
 /// mode and mtime to whatever the symlink names, so the path must lead to the
 /// directory itself or the metadata is dropped. This matches the `O_NOFOLLOW`
 /// discipline the extraction leaves use.
-fn open_dir_meta_fd(root: BorrowedFd<'_>, components: &[&[u8]]) -> Result<OwnedFd, Errno> {
-    containment::open_dir(
-        root,
-        components,
-        OFlags::RDONLY,
-        CONTAINMENT | ResolveFlags::NO_SYMLINKS,
-    )
+fn open_dir_meta_fd(
+    root: BorrowedFd<'_>,
+    id: (u64, u64),
+    components: &[&[u8]],
+) -> Result<OwnedFd, Errno> {
+    let open = |access| {
+        let containment = CONTAINMENT | ResolveFlags::NO_SYMLINKS;
+        let dir = containment::open_dir(root, components, access, containment)?;
+        match identity(&rustix::fs::fstat(&dir)?) == id {
+            true => Ok(dir),
+            false => Err(Errno::NOENT),
+        }
+    };
+    match open(OFlags::RDONLY) {
+        Err(Errno::ACCESS) => {
+            let held = open(OFlags::PATH)?;
+            // Another id's directory takes no mode from the caller.
+            containment::chmod_held(held.as_fd(), Mode::RWXU).map_err(|_| Errno::ACCESS)?;
+            open(OFlags::RDONLY)
+        }
+        opened => opened,
+    }
 }
 
 /// Applies a directory's deferred mode, access control lists, and mtime
@@ -362,9 +401,12 @@ pub(super) fn stated_time(entry: &Entry) -> Timespec {
     }
 }
 
-/// The number of components in a joined path.
+/// The number of components in a joined path, none for the root's own.
 fn depth(path: &[u8]) -> usize {
-    path.iter().filter(|b| **b == b'/').count() + 1
+    match path.is_empty() {
+        true => 0,
+        false => path.iter().filter(|b| **b == b'/').count() + 1,
+    }
 }
 
 #[cfg(test)]

@@ -187,11 +187,11 @@ pub(super) fn lay_down(
         });
     }
 
-    extraction.finalize()?;
-
     // Each entry's device and inode as it was laid down, read through the same
     // in-root resolution the extraction placed it by. They are what the
-    // configure wave tells the entry apart from a replacement by.
+    // configure wave tells the entry apart from a replacement by. Read before
+    // the directories are given their modes, one of which may deny its owner
+    // the way to what is in it.
     let mut stated: Vec<Declared> = stated.into_values().collect();
     stated.sort_by(|a, b| a.path.cmp(&b.path));
     for mut declared in stated {
@@ -210,6 +210,8 @@ pub(super) fn lay_down(
     for declared in unapplied {
         subjects[declared.record].declared.push(declared);
     }
+
+    extraction.finalize()?;
     Ok((database, subjects))
 }
 

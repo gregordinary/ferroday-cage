@@ -25,9 +25,10 @@ use super::super::xattr;
 use super::deferred::{DeferredDirs, DirMeta, apply_dir_meta};
 use super::lists::{Held, ListDisagreement, ListIds};
 use super::place::{
-    Placed, bytes_to_path, component_cstr, create_replacing, join, open_parent, open_root,
-    own_path, place_dir, prepare_dir, refuse_superseding_a_base_directory,
+    Placed, bytes_to_path, create_replacing, join, open_parent, open_root, own_path, place_dir,
+    prepare_dir, refuse_superseding_a_base_directory, split_leaf,
 };
+use super::reach::reaching;
 use super::{DATA_BUFFER, Tree};
 use crate::mechanism::bounds::LINK_BUF;
 
@@ -263,9 +264,15 @@ fn overlay_mkdir(
     dir_meta: &mut DeferredDirs,
 ) -> Result<(), ProvisionError> {
     let path = join(components);
-    let parent = open_parent(tree, components, &path, dir_meta)?;
-    let leaf = component_cstr(components.last().expect("non-empty"), &path)?;
-    prepare_dir(tree, components, &path, dir_meta)?;
+    let (leaf, chain) = split_leaf(components, &path)?;
+    // The name may hold a link, and what that leads to be behind a directory
+    // that has to be opened.
+    let (parent, placed) = reaching(tree, &[chain, components], dir_meta, |dir_meta| {
+        let parent = open_parent(tree, components, &path, dir_meta)?;
+        prepare_dir(tree, components, &path, dir_meta)?;
+        let placed = place_dir(tree, &parent.dir, &leaf, components, &path)?;
+        Ok((parent, placed))
+    })?;
 
     // A directory made is given its mode in the pass after the walk; an
     // existing directory is merged into and keeps its own mode, since the
@@ -274,7 +281,7 @@ fn overlay_mkdir(
     // treated as an existing directory too — merged through, never replaced —
     // so an overlay directory cannot orphan the linker any more than a package
     // entry can.
-    if let Placed::Made = place_dir(tree, &parent.dir, &leaf, components, &path)? {
+    if let Placed::Made = placed {
         let made = rustix::fs::statat(&parent.dir, &leaf, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(ProvisionError::at("inspecting", bytes_to_path(&path)))?;
         let own = own_path(tree, components, &path)?;
@@ -297,16 +304,17 @@ fn overlay_file(
     buf: &mut [u8],
 ) -> Result<(), ProvisionError> {
     let path = join(components);
-    let parent = open_parent(tree, components, &path, dir_meta)?;
-    let leaf = component_cstr(components.last().expect("non-empty"), &path)?;
-    refuse_superseding_a_base_directory(&parent, &leaf, &path)?;
-
-    let fd = create_replacing(
-        &path,
-        || containment::create_file(parent.dir.as_fd(), &leaf),
-        &parent.dir,
-        &leaf,
-    )?;
+    let (leaf, chain) = split_leaf(components, &path)?;
+    let fd = reaching(tree, &[chain], dir_meta, |dir_meta| {
+        let parent = open_parent(tree, components, &path, dir_meta)?;
+        refuse_superseding_a_base_directory(&parent, &leaf, &path)?;
+        create_replacing(
+            &path,
+            || containment::create_file(parent.dir.as_fd(), &leaf),
+            &parent.dir,
+            &leaf,
+        )
+    })?;
 
     let mut dest = File::from(fd);
     loop {
@@ -334,17 +342,17 @@ fn overlay_symlink(
     dir_meta: &mut DeferredDirs,
 ) -> Result<(), ProvisionError> {
     let path = join(components);
-    let parent = open_parent(tree, components, &path, dir_meta)?;
-    let leaf = component_cstr(components.last().expect("non-empty"), &path)?;
-    refuse_superseding_a_base_directory(&parent, &leaf, &path)?;
-
-    create_replacing(
-        &path,
-        || rustix::fs::symlinkat(target, &parent.dir, &leaf),
-        &parent.dir,
-        &leaf,
-    )?;
-    Ok(())
+    let (leaf, chain) = split_leaf(components, &path)?;
+    reaching(tree, &[chain], dir_meta, |dir_meta| {
+        let parent = open_parent(tree, components, &path, dir_meta)?;
+        refuse_superseding_a_base_directory(&parent, &leaf, &path)?;
+        create_replacing(
+            &path,
+            || rustix::fs::symlinkat(target, &parent.dir, &leaf),
+            &parent.dir,
+            &leaf,
+        )
+    })
 }
 
 // The overlay tests exercise the Debian pre-configure overlay, which only
@@ -357,6 +365,34 @@ mod tests {
     use super::*;
     use ferroday_cage_testkit::scratch::Scratch;
     use ferroday_cage_testkit::scratch::mode_of;
+
+    #[test]
+    fn an_overlay_lands_beneath_a_directory_its_package_left_closed_to_its_owner() {
+        let scratch = Scratch::for_test("overlay", "closed-root");
+        let (root, source) = (scratch.join("root"), scratch.join("source"));
+        for dir in [root.join("etc/tool"), source.join("etc/tool/conf.d")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(source.join("etc/tool/config"), b"injected").unwrap();
+        fs::write(source.join("etc/tool/conf.d/more"), b"more").unwrap();
+        std::os::unix::fs::symlink("config", source.join("etc/tool/link")).unwrap();
+        for (dir, mode) in [("etc/tool", 0o000), ("etc", 0o555)] {
+            fs::set_permissions(root.join(dir), fs::Permissions::from_mode(mode)).unwrap();
+        }
+
+        overlay_tree(&root, &source, None).expect("the overlay lands");
+
+        assert_eq!(mode_of(root.join("etc")), 0o555);
+        let tool = root.join("etc/tool");
+        assert_eq!(mode_of(&tool), 0o000);
+        fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(fs::read(tool.join("config")).unwrap(), b"injected");
+        assert_eq!(fs::read(tool.join("conf.d/more")).unwrap(), b"more");
+        assert_eq!(
+            fs::read_link(tool.join("link")).unwrap(),
+            Path::new("config")
+        );
+    }
 
     #[test]
     fn an_overlay_onto_a_root_inside_its_source_is_refused_before_anything_is_laid() {

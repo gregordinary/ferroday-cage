@@ -51,8 +51,8 @@ impl StatedOwners {
         }
     }
 
-    /// What each entry was laid down as in `tree`, read once the extraction is
-    /// over.
+    /// What each entry was laid down as in `tree`, read once every entry is
+    /// written.
     ///
     /// `beneath` is a layered build's base. A directory the base holds is the
     /// base's, at the owner the base gives it, and is left out.

@@ -40,6 +40,7 @@ mod lists;
 #[cfg(any(feature = "debian", feature = "alpine"))]
 mod overlay;
 mod place;
+mod reach;
 
 #[cfg(any(feature = "debian", feature = "alpine"))]
 pub(crate) use overlay::overlay_tree;
@@ -61,6 +62,7 @@ use entries::{extract_dir, extract_fifo, extract_file, extract_hardlink, extract
 pub use lists::ListDisagreement;
 use lists::{Held, ListIds};
 use place::{entry_refused, entry_unsafe, open_root, validate_path};
+use reach::reach;
 
 /// How every path an extraction writes through is resolved: inside the root,
 /// with an absolute link re-anchored there, as the root filesystem resolves it
@@ -157,6 +159,9 @@ pub(crate) struct Extraction {
     /// a child before their own entry appears, or never described at all) are
     /// given 0755 when they are made, and have no record.
     dir_meta: DeferredDirs,
+    /// The directory last made searchable for the hook to look in ([`reach`]),
+    /// which an archive's entries mostly share with the one before.
+    reached: Option<Vec<Vec<u8>>>,
     /// The root directory's own metadata, applied by [`finalize`](Self::finalize)
     /// once every entry is written. `None` until something states it.
     root_meta: Option<DirMeta>,
@@ -185,6 +190,7 @@ impl Extraction {
             root_fd: open_root(root)?,
             lower: None,
             dir_meta: DeferredDirs::default(),
+            reached: None,
             root_meta: None,
             root_mode_fixed: false,
             under: None,
@@ -411,6 +417,14 @@ impl Extraction {
                 return Err(entry_refused(entry.path(), "the entry path is empty"));
             }
 
+            // The hook may look at what the tree holds at the entry's name, in a
+            // directory an earlier extraction left unsearchable to its owner.
+            let within = &components[..components.len() - 1];
+            if self.reached.as_deref() != Some(within) {
+                reach(tree, within, &mut self.dir_meta);
+                self.reached = Some(within.to_vec());
+            }
+
             match on_entry(&entry, &components)? {
                 Placement::Write => {}
                 // Nothing is created and nothing is resolved: the entry's data
@@ -455,8 +469,10 @@ impl Extraction {
     /// the same, as far as it can be. An error or a cancellation ends one there,
     /// and the upper it wrote may be one its caller keeps, where a directory
     /// carried up from the base and left `0700` would hide the base's own mode,
-    /// and a later run would find it there and carry nothing. A whole root an
-    /// extraction failed in is removed, so one without a base is left as it is.
+    /// and a later run would find it there and carry nothing. So has one that
+    /// opened a directory the tree held to its owner ([`reach`]), which goes
+    /// back to what it was. A whole root an extraction failed in is removed, so
+    /// one that did neither is left as it is.
     ///
     /// Last of all, an entry carried up from the base is given the owner and
     /// group the base holds it at, from a child re-entered into the map the root
@@ -494,10 +510,10 @@ impl Extraction {
 }
 
 impl Drop for Extraction {
-    /// Settles an extraction over a base that ended before its
-    /// [`finalize`](Self::finalize).
+    /// Settles an extraction over a base, or one that opened a directory the tree
+    /// held, that ended before its [`finalize`](Self::finalize).
     fn drop(&mut self) {
-        if self.lower.is_some() {
+        if self.lower.is_some() || self.dir_meta.restores() {
             // Best effort, since whatever ended the extraction is already the
             // answer.
             let _ = self.settle();

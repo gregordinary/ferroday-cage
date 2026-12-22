@@ -15,10 +15,11 @@ use super::super::tar::TarReader;
 use super::deferred::{DeferredDirs, DirMeta, settle, stated_time};
 use super::lists::ListRecords;
 use super::place::{
-    Placed, bytes_to_path, component_cstr, create_replacing, creating_error, entry_refused,
-    open_dir_at, open_parent, own_path, place_dir, prepare_dir,
-    refuse_superseding_a_base_directory, resolve_error, validate_path, walk_merged,
+    Placed, bytes_to_path, create_replacing, creating_error, entry_refused, open_dir_at,
+    open_parent, own_path, place_dir, prepare_dir, refuse_superseding_a_base_directory,
+    resolve_error, split_leaf, validate_path, walk_merged,
 };
+use super::reach::reaching;
 use super::{Cancelled, Tree, paced};
 
 /// The mode a named pipe is created with, before the one its entry states.
@@ -97,16 +98,17 @@ pub(super) fn extract_file<R: Read>(
         entry.pax_records().access_acl(),
         &bytes_to_path(entry.path()),
     )?;
-    let parent = open_parent(tree, components, entry.path(), dir_meta)?;
-    let leaf = component_cstr(components.last().expect("non-empty"), entry.path())?;
-    refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
-
-    let fd = create_replacing(
-        entry.path(),
-        || containment::create_file(parent.dir.as_fd(), &leaf),
-        &parent.dir,
-        &leaf,
-    )?;
+    let (leaf, chain) = split_leaf(components, entry.path())?;
+    let fd = reaching(tree, &[chain], dir_meta, |dir_meta| {
+        let parent = open_parent(tree, components, entry.path(), dir_meta)?;
+        refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
+        create_replacing(
+            entry.path(),
+            || containment::create_file(parent.dir.as_fd(), &leaf),
+            &parent.dir,
+            &leaf,
+        )
+    })?;
 
     let mut file = File::from(fd);
     match entry.sparse() {
@@ -146,13 +148,19 @@ pub(super) fn extract_dir(
     dir_meta: &mut DeferredDirs,
 ) -> Result<(), ProvisionError> {
     let meta = DirMeta::of_entry(entry)?;
-    let parent = open_parent(tree, components, entry.path(), dir_meta)?;
-    let leaf = component_cstr(components.last().expect("non-empty"), entry.path())?;
-    prepare_dir(tree, components, entry.path(), dir_meta)?;
+    let (leaf, chain) = split_leaf(components, entry.path())?;
+    // The name may hold a link, and what that leads to be behind a directory
+    // that has to be opened.
+    let (parent, placed) = reaching(tree, &[chain, components], dir_meta, |dir_meta| {
+        let parent = open_parent(tree, components, entry.path(), dir_meta)?;
+        prepare_dir(tree, components, entry.path(), dir_meta)?;
+        let placed = place_dir(tree, &parent.dir, &leaf, components, entry.path())?;
+        Ok((parent, placed))
+    })?;
 
     // A directory already in place (created implied, or a duplicate entry) is
     // kept, and takes the entry's metadata as one made does.
-    match place_dir(tree, &parent.dir, &leaf, components, entry.path())? {
+    match placed {
         Placed::Made | Placed::Existing => {}
         // No metadata is recorded for an alias: the deferred pass opens
         // no-follow and would drop it, and the target owns its own.
@@ -180,16 +188,18 @@ pub(super) fn extract_symlink(
     // malformed entry rather than a reach for anything outside the root.
     let target = CString::new(entry.link_target().to_vec())
         .map_err(|_| entry_refused(entry.path(), "the symlink target contains a NUL byte"))?;
-    let parent = open_parent(tree, components, entry.path(), dir_meta)?;
-    let leaf = component_cstr(components.last().expect("non-empty"), entry.path())?;
-    refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
-
-    create_replacing(
-        entry.path(),
-        || rustix::fs::symlinkat(&target, &parent.dir, &leaf),
-        &parent.dir,
-        &leaf,
-    )?;
+    let (leaf, chain) = split_leaf(components, entry.path())?;
+    let parent = reaching(tree, &[chain], dir_meta, |dir_meta| {
+        let parent = open_parent(tree, components, entry.path(), dir_meta)?;
+        refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
+        create_replacing(
+            entry.path(),
+            || rustix::fs::symlinkat(&target, &parent.dir, &leaf),
+            &parent.dir,
+            &leaf,
+        )?;
+        Ok(parent)
+    })?;
 
     rustix::fs::utimensat(
         &parent.dir,
@@ -232,24 +242,25 @@ pub(super) fn extract_hardlink(
     if target_components.is_empty() {
         return Err(entry_refused(entry.path(), "the hardlink target is empty"));
     }
-    let target_chain = &target_components[..target_components.len() - 1];
-    walk_merged(tree, target_chain, dir_meta)
-        .map_err(|errno| resolve_error(errno, entry.path()))?;
-    let target_parent =
-        open_dir_at(tree.root, target_chain).map_err(|errno| resolve_error(errno, entry.path()))?;
-    let target_leaf = component_cstr(target_components.last().expect("non-empty"), entry.path())?;
+    let (target_leaf, target_chain) = split_leaf(&target_components, entry.path())?;
+    let (leaf, chain) = split_leaf(components, entry.path())?;
+    reaching(tree, &[target_chain, chain], dir_meta, |dir_meta| {
+        walk_merged(tree, target_chain, dir_meta)
+            .map_err(|errno| resolve_error(errno, entry.path()))?;
+        let target_parent = open_dir_at(tree.root, target_chain)
+            .map_err(|errno| resolve_error(errno, entry.path()))?;
 
-    let parent = open_parent(tree, components, entry.path(), dir_meta)?;
-    let leaf = component_cstr(components.last().expect("non-empty"), entry.path())?;
-    refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
+        let parent = open_parent(tree, components, entry.path(), dir_meta)?;
+        refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
 
-    containment::link_replacing(
-        target_parent.as_fd(),
-        &target_leaf,
-        parent.dir.as_fd(),
-        &leaf,
-    )
-    .map_err(|errno| creating_error(errno, entry.path()))
+        containment::link_replacing(
+            target_parent.as_fd(),
+            &target_leaf,
+            parent.dir.as_fd(),
+            &leaf,
+        )
+        .map_err(|errno| creating_error(errno, entry.path()))
+    })
 }
 
 /// Extracts a FIFO.
@@ -271,24 +282,26 @@ pub(super) fn extract_fifo(
         entry.pax_records().access_acl(),
         &bytes_to_path(entry.path()),
     )?;
-    let parent = open_parent(tree, components, entry.path(), dir_meta)?;
-    let leaf = component_cstr(components.last().expect("non-empty"), entry.path())?;
-    refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
-
-    create_replacing(
-        entry.path(),
-        || {
-            rustix::fs::mknodat(
-                &parent.dir,
-                &leaf,
-                FileType::Fifo,
-                Mode::from_raw_mode(FIFO_CREATION_MODE),
-                0,
-            )
-        },
-        &parent.dir,
-        &leaf,
-    )?;
+    let (leaf, chain) = split_leaf(components, entry.path())?;
+    let parent = reaching(tree, &[chain], dir_meta, |dir_meta| {
+        let parent = open_parent(tree, components, entry.path(), dir_meta)?;
+        refuse_superseding_a_base_directory(&parent, &leaf, entry.path())?;
+        create_replacing(
+            entry.path(),
+            || {
+                rustix::fs::mknodat(
+                    &parent.dir,
+                    &leaf,
+                    FileType::Fifo,
+                    Mode::from_raw_mode(FIFO_CREATION_MODE),
+                    0,
+                )
+            },
+            &parent.dir,
+            &leaf,
+        )?;
+        Ok(parent)
+    })?;
 
     let pipe = containment::open_created_fifo(parent.dir.as_fd(), &leaf)
         .map_err(ProvisionError::at("opening", bytes_to_path(entry.path())))?;

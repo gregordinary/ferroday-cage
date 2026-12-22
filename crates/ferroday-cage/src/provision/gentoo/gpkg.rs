@@ -1177,6 +1177,9 @@ pub(super) mod fixture {
         pub uppercase: bool,
         /// Entries the image carries after its ordinary ones, spelled as bytes.
         pub raw: Vec<RawEntry>,
+        /// The image archive's bytes, in place of the ordinary one's and of
+        /// whatever `fifo`, `aliased` and `raw` ask of it.
+        pub image: Option<Vec<u8>>,
     }
 
     impl Built {
@@ -1194,6 +1197,7 @@ pub(super) mod fixture {
                 extra: Vec::new(),
                 uppercase: false,
                 raw: Vec::new(),
+                image: None,
             }
         }
 
@@ -1207,7 +1211,8 @@ pub(super) mod fixture {
             members.push(("metadata.tar.sig".to_string(), b"not read\n".to_vec()));
             members.push((
                 "image.tar".to_string(),
-                image(self.fifo, self.aliased, &self.raw),
+                self.image
+                    .unwrap_or_else(|| image(self.fifo, self.aliased, &self.raw)),
             ));
             members.push(("image.tar.sig".to_string(), b"not read\n".to_vec()));
             for (name, body) in self.extra {

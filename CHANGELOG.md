@@ -2798,6 +2798,17 @@ consumer upgrading can skip it.
   release does not state, as apt reads both. `alpine::KeySet` refuses a key name
   that holds a line break or begins or ends with a space or a tab. Each resolved,
   and the plan recording the resolution was then refused by `to_document`.
+- A Gentoo package merges beneath a directory that an earlier package, the stage3
+  or an earlier increment left without its owner's write or search, as portage
+  merges it as root. The merge failed with `EACCES`. The directory is opened to
+  the calling user, its owner, for as long as the merge writes, and then has its
+  own mode, access control lists and modification time back, or what the later
+  package states, whether the merge finishes, fails or is cancelled. A directory
+  of another id's is left as it is. The Debian and Alpine layers' pre-configure
+  overlay, and an increment staged into an upper that already holds one, write
+  beneath such a directory the same way. A package that ships an entry in a
+  directory its owner cannot search installs in every layer, where reading the
+  entry back, for its digest or its owner, failed.
 
 ### Internal
 
