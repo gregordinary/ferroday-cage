@@ -2784,6 +2784,12 @@ consumer upgrading can skip it.
   helper's channel as its death, and a process another thread forks as the
   helper starts, and that runs no other program, keeps that channel open for as
   long as it lives, so the call never returned.
+- A launch returns, and a capture of the command's output completes, whatever
+  the caller forks on another thread meanwhile. The caller made the pipes whose
+  end says that the command runs, that its supervisor is gone, and that its
+  output is complete, so a process forked while it did, and that ran no other
+  program, held one open and kept the call waiting for as long as it lived. The
+  launch stage makes them now, and hands the caller the ends it reads.
 
 ### Internal
 

@@ -8,8 +8,10 @@
 //! - The report pipe carries the setup's account of itself as tagged records,
 //!   which the stages write ([`report`], [`report_created`], [`report_held`])
 //!   and [`read_report`] reads up to the one that settles the launch.
-//! - The control socket carries the caller's requests to the supervisor, each
-//!   opening with one of three bytes.
+//! - The control socket carries the caller's ends of the pipes from the launch
+//!   stage, on a message of [`PIPES_LEN`] bytes, then the supervisor's pidfd and
+//!   pid. The other way it carries the caller's requests to the supervisor,
+//!   each opening with one of three bytes.
 //! - The terminal and listener channels, the proceed gate and the map gate
 //!   each carry single bytes, whose values are stated here.
 //!
@@ -17,7 +19,9 @@
 //! `PIPE_BUF`, so the one write that carries it is atomic.
 
 pub(crate) use super::postfork::protocol::encode_status;
-pub(super) use super::postfork::protocol::{report, report_created, report_held};
+pub(super) use super::postfork::protocol::{
+    encode_pipes_failure, report, report_created, report_held,
+};
 
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::{Duration, Instant};
@@ -85,6 +89,31 @@ pub(crate) fn decode_status(
         _ => return None,
     };
     Some((status, usage))
+}
+
+/// The length of the message the launch stage hands the caller its ends of the
+/// launch's pipes on: all zero bytes with the ends attached, or a failure and
+/// no descriptor. A failure is the step's wire value, or zero where the pipes
+/// themselves were not made, and the errno.
+pub(super) const PIPES_LEN: usize = 8;
+
+/// The failure a message of [`PIPES_LEN`] bytes carries, or `None` for one that
+/// carries the pipes: the step, where one is named, and the errno.
+///
+/// A step this build never writes is an `EPROTO`, a defect in this library.
+pub(super) fn decode_pipes_failure(record: [u8; PIPES_LEN]) -> Option<(Option<SetupStep>, Errno)> {
+    if record == [0u8; PIPES_LEN] {
+        return None;
+    }
+    let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().expect("four bytes"));
+    let errno = Errno::from_raw_os_error(word(4) as i32);
+    match word(0) {
+        0 => Some((None, errno)),
+        wire => match SetupStep::from_wire(wire) {
+            Some(step) => Some((Some(step), errno)),
+            None => Some((None, Errno::PROTO)),
+        },
+    }
 }
 
 /// The tag of a report record saying the setup created a file-bind target:

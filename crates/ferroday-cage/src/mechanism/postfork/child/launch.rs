@@ -10,6 +10,7 @@ use std::convert::Infallible;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
 use rustix::io::Errno;
+use rustix::pipe::{self, PipeFlags};
 use rustix::process::{self, Pid, PidfdFlags};
 use rustix::thread;
 
@@ -27,22 +28,56 @@ use super::userns::{
     HOST_PROCFS, NestedSeam, delegate_nested_map, delegates_nested_map, establish_identity_map,
     nested_seam, open_procfs,
 };
-use super::{Context, Failure, fail};
+use super::{Context, Failure, Inherited, fail};
 use crate::error::SetupStep;
+use crate::mechanism::protocol::{PIPES_LEN, encode_pipes_failure};
 
 /// Stage A: the launch stage, forked directly from the caller.
 ///
+/// Its first act is to make the launch's pipes and hand the caller the read
+/// ends, on the first message of the control socket. A failure before that has
+/// no report pipe to go on, and goes on that message instead.
+///
 /// Never returns: control ends in `execve` (via a later stage on this
 /// process's path), `exit_group`, or the supervisor loop's exit.
-pub(in crate::mechanism) fn stage_a(context: &Context<'_>) -> ! {
-    let Err(failure) = run_stage_a(context);
-    fail(context, failure)
+pub(in crate::mechanism) fn stage_a(inherited: &Inherited<'_>) -> ! {
+    let pipes = match make_pipes(inherited) {
+        Ok(pipes) => pipes,
+        Err((step, errno)) => {
+            let _ = frame::send_with_fds(
+                inherited.control_fd,
+                &encode_pipes_failure(step, errno),
+                &[],
+            );
+            sys::exit_group(127)
+        }
+    };
+    let context = Context {
+        inherited,
+        report_fd: pipes.report.as_fd(),
+        status_fd: pipes.status.as_fd(),
+        capture_stdout_fd: pipes.stdout.as_ref().map(AsFd::as_fd),
+        capture_stderr_fd: pipes.stderr.as_ref().map(AsFd::as_fd),
+    };
+    let Err(failure) = run_stage_a(&context);
+    fail(&context, failure)
 }
 
-/// The launch stage proper. Returns only on failure, naming the step.
-fn run_stage_a(context: &Context<'_>) -> Result<Infallible, Failure> {
-    let plan = context.plan;
+/// The write ends of the launch's pipes; see [`Context`].
+struct Pipes {
+    report: OwnedFd,
+    status: OwnedFd,
+    stdout: Option<OwnedFd>,
+    stderr: Option<OwnedFd>,
+}
 
+/// Makes the launch's pipes and hands the caller their read ends, once the
+/// signal state and the standard streams are the stage's own.
+///
+/// A failure names the step it met, or none where a pipe was not made or not
+/// handed over: that is the launch short of descriptors rather than a step of
+/// the setup.
+fn make_pipes(inherited: &Inherited<'_>) -> Result<Pipes, (Option<SetupStep>, Errno)> {
     // Scrub the inherited signal state first: every disposition back to the
     // default. The caller's ignored dispositions would survive exec into the
     // command (a Rust caller ignores SIGPIPE, for one), and an inherited signal
@@ -58,12 +93,55 @@ fn run_stage_a(context: &Context<'_>) -> Result<Infallible, Failure> {
     // discards it; see `ignore_outside_signals`. `SIGCHLD` stays blocked too,
     // for good: the supervisor reads it from a descriptor, and one delivered
     // at its default disposition before that would be discarded.
-    reset_signals(&SigSet::all()).map_err(|errno| (SetupStep::ResetSignals, errno, 0))?;
+    reset_signals(&SigSet::all()).map_err(|errno| (Some(SetupStep::ResetSignals), errno))?;
 
     // Every standard number the caller left closed, held before anything here
     // creates a descriptor that would land on it. Nothing above created one,
     // and the fork's pidfd is the caller's alone.
-    hold_closed_streams(context.null_fd).map_err(|errno| (SetupStep::SweepFds, errno, 0))?;
+    hold_closed_streams(inherited.null_fd).map_err(|errno| (Some(SetupStep::SweepFds), errno))?;
+
+    let unmade = |errno| (None, errno);
+    let pipe = || pipe::pipe_with(PipeFlags::CLOEXEC).map_err(unmade);
+    let (report, report_write) = pipe()?;
+    let (status, status_write) = pipe()?;
+    let captured = if inherited.observe {
+        Some((pipe()?, pipe()?))
+    } else {
+        None
+    };
+    let sent = match &captured {
+        Some(((stdout, _), (stderr, _))) => frame::send_with_fds(
+            inherited.control_fd,
+            &[0u8; PIPES_LEN],
+            &[
+                report.as_fd(),
+                status.as_fd(),
+                stdout.as_fd(),
+                stderr.as_fd(),
+            ],
+        ),
+        None => frame::send_with_fds(
+            inherited.control_fd,
+            &[0u8; PIPES_LEN],
+            &[report.as_fd(), status.as_fd()],
+        ),
+    };
+    sent.map_err(unmade)?;
+    let (stdout, stderr) = match captured {
+        Some(((_, stdout), (_, stderr))) => (Some(stdout), Some(stderr)),
+        None => (None, None),
+    };
+    Ok(Pipes {
+        report: report_write,
+        status: status_write,
+        stdout,
+        stderr,
+    })
+}
+
+/// The launch stage proper. Returns only on failure, naming the step.
+fn run_stage_a(context: &Context<'_>) -> Result<Infallible, Failure> {
+    let plan = context.plan;
 
     // The sandbox's leaf cgroup, before any namespace: every process forked
     // from here on is charged to the cgroup above it that holds the limits,

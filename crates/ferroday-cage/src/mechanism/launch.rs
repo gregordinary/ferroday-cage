@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 use rustix::event::PollFlags;
 use rustix::io::Errno;
 use rustix::net::{AddressFamily, SendFlags, SocketFlags, SocketType};
-use rustix::pipe::{self, PipeFlags};
 use rustix::process;
 use rustix::process::Signal;
 
@@ -31,7 +30,8 @@ use super::plan::{IdentityPlan, JoinTarget, LaunchPlan, StdioPlan};
 use super::postfork::child;
 use super::postfork::process::{Forked, above_stdio, await_exit, reap_after};
 use super::protocol::{
-    CONTROL_END, CreatedTarget, PROCEED_BYTE, Report, TERMINAL_BYTE, read_report,
+    CONTROL_END, CreatedTarget, PIPES_LEN, PROCEED_BYTE, Report, TERMINAL_BYTE,
+    decode_pipes_failure, read_report,
 };
 use super::sys::PidfdFork;
 use super::{frame, sys};
@@ -162,7 +162,7 @@ struct ParentSide {
 /// launch stage.
 ///
 /// In the child this never returns: it runs [`child::stage_a`] over the
-/// [`child::Context`] assembled before the fork, and nothing else of this
+/// [`child::Inherited`] assembled before the fork, and nothing else of this
 /// module. The stage ends in `execve` or `exit_group`. In the
 /// parent it returns the caller's ends of the channels. A `gated` launch
 /// additionally carries a proceed gate, whose other end the command stage
@@ -226,7 +226,6 @@ fn fork_launch(
         above_stdio(&mut second)?;
         Ok((first, second))
     };
-    let pipe = || pipe::pipe_with(PipeFlags::CLOEXEC).and_then(pair);
     // Seqpacket keeps each message whole: the pidfd delivery and each control
     // request on the control socket, ready and go on the map gate, go on the
     // proceed gate, and the primary on the terminal channel. Everything the
@@ -243,8 +242,6 @@ fn fork_launch(
         .and_then(pair)
     };
 
-    let (report_read, report_write) = pipe().map_err(spawn_error)?;
-    let (status_read, status_write) = pipe().map_err(spawn_error)?;
     let (host_sock, cage_sock) = seqpacket().map_err(spawn_error)?;
     // The map gate, created only when a delegate writes the map: one
     // seqpacket pair carries ready out and go back, the shape the control
@@ -264,14 +261,6 @@ fn fork_launch(
     )
     .map_err(spawn_error)?;
     above_stdio(&mut null).map_err(spawn_error)?;
-    let (stdout_pipe, stderr_pipe) = if observe {
-        (
-            Some(pipe().map_err(spawn_error)?),
-            Some(pipe().map_err(spawn_error)?),
-        )
-    } else {
-        (None, None)
-    };
     // The proceed gate exists only for a gated launch.
     let proceed = if gated {
         Some(seqpacket().map_err(spawn_error)?)
@@ -305,18 +294,15 @@ fn fork_launch(
 
     // The stages' context, assembled before the fork, so that nothing of this
     // module runs in the child but the call into the stages.
-    let context = child::Context {
+    let context = child::Inherited {
         plan,
         argv: &argv,
         envp: &envp,
         uid_line: &uid_line,
         gid_line: &gid_line,
-        report_fd: report_write.as_fd(),
-        status_fd: status_write.as_fd(),
         control_fd: cage_sock.as_fd(),
         null_fd: null.as_fd(),
-        capture_stdout_fd: stdout_pipe.as_ref().map(|(_, write)| write.as_fd()),
-        capture_stderr_fd: stderr_pipe.as_ref().map(|(_, write)| write.as_fd()),
+        observe,
         proceed_fd: proceed.as_ref().map(|(_, stage)| stage.as_fd()),
         map_gate_fd: map_gate.as_ref().map(|(_, stage)| stage.as_fd()),
         stdin_fd: plan.stdin.caller_fd(),
@@ -347,21 +333,15 @@ fn fork_launch(
             // The pidfd the fork opened, kept off a standard number where a
             // number above them is free; see `above_stdio`.
             let _ = above_stdio(&mut stage_a.pidfd);
-            // Close the caller's copies of the sandbox-side ends: from here
-            // on, end-of-file on each read side means the sandbox's copies
-            // are gone.
-            drop(report_write);
-            drop(status_write);
+            // Close the caller's copies of the sandbox-side ends.
             drop(cage_sock);
             drop(null);
-            let stdout = stdout_pipe.map(|(read, write)| {
-                drop(write);
-                read
-            });
-            let stderr = stderr_pipe.map(|(read, write)| {
-                drop(write);
-                read
-            });
+            let CallerPipes {
+                report_read,
+                status_read,
+                stdout,
+                stderr,
+            } = receive_pipes(&host_sock, &stage_a, observe, Labels::of(plan))?;
             let proceed = proceed.map(|(caller, stage)| {
                 drop(stage);
                 caller
@@ -397,6 +377,70 @@ fn fork_launch(
             })
         }
     }
+}
+
+/// The caller's ends of the pipes the launch stage makes; see
+/// [`receive_pipes`].
+struct CallerPipes {
+    report_read: OwnedFd,
+    status_read: OwnedFd,
+    stdout: Option<OwnedFd>,
+    stderr: Option<OwnedFd>,
+}
+
+/// Receives the read ends of the launch's pipes from the launch stage `stage`,
+/// on the first message of the control socket.
+///
+/// The stage makes the pipes, so that no write end is ever in this process for
+/// a fork on another of its threads to copy: such a copy would keep the end of
+/// the pipe from arriving for as long as the forked process lived. The control
+/// socket's far end can be copied so, which is why the wait watches the stage
+/// beside it.
+///
+/// The stage has forked nothing yet, so on any failure it is ended here and
+/// nothing of the launch is left. One it reports itself is that failure. Fewer
+/// descriptors than it sent is this process at its descriptor limit.
+fn receive_pipes(
+    control: &OwnedFd,
+    stage: &Forked,
+    observe: bool,
+    labels: Labels<'_>,
+) -> Result<CallerPipes, Error> {
+    let received = channel::receive(control.as_fd(), stage, |control| {
+        let mut record = [0u8; PIPES_LEN];
+        frame::recv_with_fds(control, &mut record).map(|(bytes, fds)| (bytes, record, fds))
+    });
+    let failure = match received {
+        Ok(Some((PIPES_LEN, record, mut fds))) => match decode_pipes_failure(record) {
+            None => {
+                for fd in fds.iter_mut().flatten() {
+                    // Kept off a standard number where a number above them is
+                    // free; see `above_stdio`.
+                    let _ = above_stdio(fd);
+                }
+                match fds {
+                    [Some(report_read), Some(status_read), stdout, stderr]
+                        if stdout.is_some() == observe && stderr.is_some() == observe =>
+                    {
+                        return Ok(CallerPipes {
+                            report_read,
+                            status_read,
+                            stdout,
+                            stderr,
+                        });
+                    }
+                    _ => spawn_error(Errno::MFILE),
+                }
+            }
+            Some((Some(step), errno)) => setup_error(step, errno.raw_os_error(), 0, labels),
+            Some((None, errno)) => spawn_error(errno),
+        },
+        Ok(_) => Error::SupervisorLost,
+        Err(errno) => launch_channel_error(errno),
+    };
+    stage.kill();
+    let _ = stage.reap();
+    Err(failure)
 }
 
 /// Receives the primary of the sandbox's pseudoterminal over the terminal
@@ -1233,6 +1277,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::mpsc;
 
+    use rustix::pipe::{self, PipeFlags};
     use rustix::process::{Pid, PidfdFlags};
 
     use super::*;
@@ -1280,6 +1325,107 @@ mod tests {
         answer
             .recv_timeout(Duration::from_secs(10))
             .expect("the wait ends")
+    }
+
+    #[cfg(feature = "hardening")]
+    #[test]
+    fn a_process_another_thread_forks_keeps_no_launch_waiting() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        if !ferroday_cage_testkit::require::seccomp() {
+            return;
+        }
+        // A worker the caller forks and keeps, forked at any moment of a launch,
+        // holds a copy of every descriptor the caller had at that moment. Each
+        // here outlives all of the launches, or the patience the test has.
+        const LAUNCHES: usize = 100;
+        const WORKERS: usize = 1000;
+        let done = AtomicBool::new(false);
+        let restriction = crate::Restriction::builder()
+            .command("/bin/echo")
+            .arg("ran")
+            .seccomp(crate::SeccompPolicy::Rules(crate::SeccompRules::curated()))
+            .build()
+            .expect("a seccomp policy alone makes a restriction");
+        std::thread::scope(|scope| {
+            let forking = scope.spawn(|| {
+                let mut workers = Vec::new();
+                while !done.load(Ordering::Relaxed) && workers.len() < WORKERS {
+                    // SAFETY: the child makes raw syscalls alone, and ends in one.
+                    match unsafe { sys::fork_with_pidfd() }.expect("the worker forks") {
+                        PidfdFork::Child => sys::in_child(|| {
+                            let _ = rustix::event::poll(
+                                &mut [],
+                                Some(&rustix::event::Timespec {
+                                    tv_sec: 60,
+                                    tv_nsec: 0,
+                                }),
+                            );
+                            sys::exit_group(0)
+                        }),
+                        PidfdFork::ParentOf(worker) => workers.push(worker),
+                    }
+                    std::thread::sleep(Duration::from_micros(500));
+                }
+                while !done.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                for worker in workers {
+                    worker.kill();
+                    worker.reap().expect("the worker is reaped");
+                }
+            });
+            let started = Instant::now();
+            for _ in 0..LAUNCHES {
+                let output = restriction.output().expect("the restriction launches");
+                assert_eq!(output.stdout, b"ran\n");
+            }
+            let took = started.elapsed();
+            done.store(true, Ordering::Relaxed);
+            forking.join().expect("the workers end");
+            assert!(took < Duration::from_secs(30), "{took:?}");
+        });
+    }
+
+    /// What [`receive_pipes`] answers for a stage that sent `message` with `fds`.
+    fn received_pipes(message: &[u8], fds: &[BorrowedFd<'_>]) -> Result<CallerPipes, Error> {
+        let (host, cage) = a_control_socket();
+        let (stage, _child) = a_stage(true);
+        frame::send_with_fds(cage.as_fd(), message, fds).expect("the message is sent");
+        let labels = Labels {
+            ops: &[],
+            rlimits: &[],
+            #[cfg(feature = "hardening")]
+            landlock: &[],
+            exec: "",
+            cgroup_parent: None,
+        };
+        receive_pipes(&host, &stage, true, labels)
+    }
+
+    #[test]
+    fn a_stage_that_makes_no_pipes_says_why_on_the_control_socket() {
+        use super::super::protocol::encode_pipes_failure;
+
+        let step = encode_pipes_failure(Some(SetupStep::ResetSignals), Errno::INVAL);
+        assert!(matches!(
+            received_pipes(&step, &[]),
+            Err(Error::Setup { step: SetupStep::ResetSignals, source, .. })
+                if source.raw_os_error() == Some(Errno::INVAL.raw_os_error())
+        ));
+        let limit = Some(Errno::MFILE.raw_os_error());
+        let unmade = encode_pipes_failure(None, Errno::MFILE);
+        assert!(matches!(
+            received_pipes(&unmade, &[]),
+            Err(Error::Spawn { source }) if source.raw_os_error() == limit
+        ));
+        // Fewer than were sent: this process had no room for the rest.
+        let null = std::fs::File::open("/dev/null").expect("the null device opens");
+        assert!(matches!(
+            received_pipes(&[0u8; PIPES_LEN], &[null.as_fd()]),
+            Err(Error::Spawn { source }) if source.raw_os_error() == limit
+        ));
+        assert!(received_pipes(&[0u8; PIPES_LEN], &[null.as_fd(); 4]).is_ok());
     }
 
     #[test]

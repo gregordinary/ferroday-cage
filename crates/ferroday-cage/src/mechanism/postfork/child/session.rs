@@ -78,7 +78,7 @@ pub(super) fn start_own_session(context: &Context<'_>) -> Result<(), Failure> {
 /// name the caller's processes directly, which a group does not change.
 ///
 /// The group takes the terminal's foreground when
-/// [`take_foreground`](Context::take_foreground) says the caller lent it, so a
+/// [`take_foreground`](super::Inherited::take_foreground) says the caller lent it, so a
 /// `^C` typed at the terminal reaches the command and a read of the terminal
 /// is not a background read. It does so before the command exists, so the
 /// command never touches the terminal from a background group.

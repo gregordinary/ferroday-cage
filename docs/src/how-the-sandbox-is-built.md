@@ -910,8 +910,10 @@ whiteout is restored once the target is removed.
 
 ## Failure reporting
 
-Every stage shares a close-on-exec report pipe created before the first
-fork. If any step fails, the failing stage writes a single 12-byte record —
+Every stage shares a close-on-exec report pipe that the launch stage makes
+before anything else. The caller is handed its read end alone, so nothing the
+caller forks on another thread can hold the pipe open. If any step fails, the
+failing stage writes a single 12-byte record —
 the step, the `errno`, and the index of the item it concerned, all
 little-endian — and exits; the write is atomic at that size, and the caller
 surfaces it as a typed error naming the failed step and its subject: for a

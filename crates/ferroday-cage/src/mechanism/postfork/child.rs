@@ -103,10 +103,10 @@ use crate::error::SetupStep;
 use crate::mechanism::plan::{JoinTarget, LaunchPlan};
 use crate::mechanism::protocol::report;
 
-/// Everything the stages touch: the frozen plan plus the pointer arrays,
-/// identity-map lines, and channel descriptors assembled by the caller
-/// immediately before the fork.
-pub(in crate::mechanism) struct Context<'a> {
+/// Everything the stages take from the caller: the frozen plan plus the pointer
+/// arrays, identity-map lines, and channel descriptors it assembles immediately
+/// before the fork.
+pub(in crate::mechanism) struct Inherited<'a> {
     pub(in crate::mechanism) plan: &'a LaunchPlan,
     /// NUL-terminated `argv` pointer array over `plan.program` and
     /// `plan.args`.
@@ -119,10 +119,6 @@ pub(in crate::mechanism) struct Context<'a> {
     /// The single-identity gid map line, `0 <egid> 1`; empty for a range
     /// map.
     pub(in crate::mechanism) gid_line: &'a [u8],
-    /// Write end of the report pipe.
-    pub(in crate::mechanism) report_fd: BorrowedFd<'a>,
-    /// Write end of the status pipe.
-    pub(in crate::mechanism) status_fd: BorrowedFd<'a>,
     /// Sandbox end of the control socket.
     pub(in crate::mechanism) control_fd: BorrowedFd<'a>,
     /// The shared `/dev/null` descriptor: the null stdin disposition, the
@@ -131,10 +127,9 @@ pub(in crate::mechanism) struct Context<'a> {
     ///
     /// [`hold_closed_streams`]: crate::mechanism::postfork::child::descriptors::hold_closed_streams
     pub(in crate::mechanism) null_fd: BorrowedFd<'a>,
-    /// Write end of the captured standard output, when observing.
-    pub(in crate::mechanism) capture_stdout_fd: Option<BorrowedFd<'a>>,
-    /// Write end of the captured standard error, when observing.
-    pub(in crate::mechanism) capture_stderr_fd: Option<BorrowedFd<'a>>,
+    /// Whether the command's standard output and error are captured, on pipes
+    /// the launch stage makes with the others; see [`Context`].
+    pub(in crate::mechanism) observe: bool,
     /// The sandbox's end of the proceed gate, when the launch is gated: the
     /// command stage blocks on it before `execve` until the caller releases it,
     /// the window in which a userspace network stack is attached.
@@ -191,6 +186,37 @@ pub(in crate::mechanism) struct Context<'a> {
     pub(in crate::mechanism) join: Option<JoinTarget<'a>>,
 }
 
+/// Everything the stages touch: what the caller assembled, and the pipes the
+/// launch stage makes first of all.
+///
+/// The end of each of these pipes says something: that the command is running,
+/// that its supervisor is gone, that its output is complete. So no process but
+/// the launch's may hold a write end. The caller could not promise that of a
+/// pipe of its own: a fork copies the whole descriptor table, and a process
+/// another of its threads forks before it closes the write ends keeps a copy for
+/// as long as it lives. The stage therefore makes the pipes itself, and the
+/// caller is handed the read ends alone; see [`stage_a`].
+pub(super) struct Context<'a> {
+    /// What the caller assembled before the fork.
+    inherited: &'a Inherited<'a>,
+    /// Write end of the report pipe.
+    report_fd: BorrowedFd<'a>,
+    /// Write end of the status pipe.
+    status_fd: BorrowedFd<'a>,
+    /// Write end of the captured standard output, when observing.
+    capture_stdout_fd: Option<BorrowedFd<'a>>,
+    /// Write end of the captured standard error, when observing.
+    capture_stderr_fd: Option<BorrowedFd<'a>>,
+}
+
+impl<'a> std::ops::Deref for Context<'a> {
+    type Target = Inherited<'a>;
+
+    fn deref(&self) -> &Inherited<'a> {
+        self.inherited
+    }
+}
+
 impl Context<'_> {
     /// Whether the process that forks the command gives it a process group of
     /// its own in the caller's session: the init, or for a joining launch the
@@ -200,7 +226,7 @@ impl Context<'_> {
     }
 
     /// Whether this launch joins a running sandbox; see
-    /// [`join`](Self::join).
+    /// [`join`](Inherited::join).
     fn joins(&self) -> bool {
         self.join.is_some()
     }

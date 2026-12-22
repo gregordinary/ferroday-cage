@@ -9,7 +9,8 @@ use rustix::io::Errno;
 use super::sys;
 use crate::error::SetupStep;
 use crate::mechanism::protocol::{
-    REPORT_CREATED, REPORT_CREATED_LEN, REPORT_FAILURE_LEN, REPORT_HELD, STATUS_RECORD_LEN,
+    PIPES_LEN, REPORT_CREATED, REPORT_CREATED_LEN, REPORT_FAILURE_LEN, REPORT_HELD,
+    STATUS_RECORD_LEN,
 };
 
 /// Encodes the status record [`STATUS_RECORD_LEN`] lays out.
@@ -43,6 +44,20 @@ pub(in crate::mechanism) fn report(fd: BorrowedFd<'_>, step: SetupStep, errno: E
     record[4..8].copy_from_slice(&errno.raw_os_error().to_le_bytes());
     record[8..12].copy_from_slice(&detail.to_le_bytes());
     let _ = rustix::io::write(fd, &record);
+}
+
+/// The message that says the launch stage hands over no pipes, and why:
+/// `step`'s wire value, or zero where there is none, and the errno, which is
+/// never zero. [`PIPES_LEN`] describes it.
+pub(in crate::mechanism) fn encode_pipes_failure(
+    step: Option<SetupStep>,
+    errno: Errno,
+) -> [u8; PIPES_LEN] {
+    let mut record = [0u8; PIPES_LEN];
+    let wire = step.map_or(0, |step| step as u32);
+    record[0..4].copy_from_slice(&wire.to_le_bytes());
+    record[4..8].copy_from_slice(&errno.raw_os_error().to_le_bytes());
+    record
 }
 
 /// Writes the created-target record for the `op`th mount op's file: the tag,

@@ -41,9 +41,12 @@
 //!
 //! A launch forks a short-lived stage that creates the namespaces and forks
 //! the sandbox's long-lived processes (see [`child`](postfork::child) for the full process
-//! tree). Four channels connect the caller to them, all created here before
-//! the fork, and all above the standard streams' numbers (see
-//! [`above_stdio`]):
+//! tree). Four channels connect the caller to them, all above the standard
+//! streams' numbers (see [`above_stdio`]). The two pipes, and those that carry
+//! captured output, are made by that stage, which hands the caller their read
+//! ends: no write end is ever in the caller, where a fork on another thread
+//! could copy it and keep the pipe from ending. The rest are created here
+//! before the fork.
 //!
 //! - the **report pipe** carries the setup's account of itself as a stream of
 //!   little-endian records, each opening with a 4-byte tag: one for each
@@ -56,8 +59,8 @@
 //!   [`STATUS_RECORD_LEN`] bytes, little-endian: how it ended, the exit code
 //!   or signal, and what it used. The supervisor writes it once it has
 //!   collected the command's exit; see [`encode_status`].
-//! - the **control socket** (a seqpacket pair) first delivers the
-//!   supervisor's pidfd and host pid to the caller, then carries control
+//! - the **control socket** (a seqpacket pair) first delivers the pipes' read
+//!   ends to the caller, then the supervisor's pidfd and host pid, and carries control
 //!   requests toward the supervisor; its hangup is the caller-exit signal
 //!   for [`stop_with_caller`].
 //! - the supervisor's **pidfd** is the kill handle.

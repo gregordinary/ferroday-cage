@@ -619,10 +619,27 @@ pub(crate) fn send_with_fd(
     payload: &[u8],
     fd: BorrowedFd<'_>,
 ) -> Result<(), Errno> {
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    send_with_fds(socket, payload, &[fd])
+}
+
+/// The most descriptors one message carries, through [`send_with_fds`] and
+/// [`recv_with_fds`]: the caller's ends of a launch's pipes.
+pub(crate) const MESSAGE_FDS: usize = 4;
+
+/// [`send_with_fd`] for at most [`MESSAGE_FDS`] descriptors, or for none. More
+/// are refused with `E2BIG`, and nothing is sent.
+///
+/// Post-fork safe, as it is.
+pub(crate) fn send_with_fds(
+    socket: BorrowedFd<'_>,
+    payload: &[u8],
+    fds: &[BorrowedFd<'_>],
+) -> Result<(), Errno> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MESSAGE_FDS))];
     let mut ancillary = SendAncillaryBuffer::new(&mut space);
-    let fds = [fd];
-    ancillary.push(SendAncillaryMessage::ScmRights(&fds));
+    if !fds.is_empty() && !ancillary.push(SendAncillaryMessage::ScmRights(fds)) {
+        return Err(Errno::TOOBIG);
+    }
     retry_on_intr!(rustix::net::sendmsg(
         socket,
         &[std::io::IoSlice::new(payload)],
@@ -661,6 +678,36 @@ pub(crate) fn recv_with_fd(
         }
     }
     Ok((received.bytes, fd))
+}
+
+/// Receives one message into `payload`, returning how many bytes arrived and
+/// the descriptors attached to it, in the order they were sent, retrying
+/// `EINTR`.
+///
+/// The other end of [`send_with_fds`], on the terms [`recv_with_fd`] states.
+/// Fewer descriptors than were sent arrive where this process has no room for
+/// them, which the caller tells by the count.
+pub(crate) fn recv_with_fds(
+    socket: BorrowedFd<'_>,
+    payload: &mut [u8],
+) -> Result<(usize, [Option<OwnedFd>; MESSAGE_FDS]), Errno> {
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(MESSAGE_FDS))];
+    let mut ancillary = RecvAncillaryBuffer::new(&mut space);
+    let received = retry_on_intr!(rustix::net::recvmsg(
+        socket,
+        &mut [std::io::IoSliceMut::new(payload)],
+        &mut ancillary,
+        RecvFlags::CMSG_CLOEXEC,
+    ))?;
+    let mut fds = [const { None }; MESSAGE_FDS];
+    let attached = ancillary.drain().filter_map(|message| match message {
+        RecvAncillaryMessage::ScmRights(fds) => Some(fds),
+        _ => None,
+    });
+    for (slot, fd) in fds.iter_mut().zip(attached.flatten()) {
+        *slot = Some(fd);
+    }
+    Ok((received.bytes, fds))
 }
 
 /// The length of the metadata block [`Meta`] is carried in, little-endian
