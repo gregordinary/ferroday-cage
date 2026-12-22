@@ -20,7 +20,8 @@
 //! memory, and never climbs: entries are unlinked from a rescanning pass over
 //! the top of the tree, a non-empty directory there is emptied in place, and a
 //! non-empty directory inside that one is renamed up to the top, for a later
-//! pass to reach. Symlinks are never followed and the walk refuses to open one
+//! pass to reach. Where the filesystem has no room for the rename, that
+//! directory is emptied where it is. Symlinks are never followed and the walk refuses to open one
 //! as a directory, so nothing the tree itself holds can redirect the walk out
 //! of it, and every directory the walk acts on is the top or one it opened by
 //! name from there, so a concurrent writer renaming a directory out of the tree

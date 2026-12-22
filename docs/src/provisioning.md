@@ -223,7 +223,8 @@ holds a few descriptors whatever the depth, where a recursive removal holds one
 per level. A tree a sandbox nested deeper than the caller's descriptor limit is
 therefore removed like any other. Neither crosses a mount. A mount point in the
 tree, or at the path itself, is refused as busy, and nothing it shows is
-removed.
+removed. A walk needs no free space: it goes on where the filesystem is full or
+a quota is spent.
 
 A command can create a btrfs subvolume where its root filesystem is on btrfs.
 The walk removes one that holds files and empty directories. It fails with

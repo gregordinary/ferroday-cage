@@ -254,7 +254,8 @@ impl Remove {
 /// Both attempts walk the tree iteratively, holding a few descriptors and no
 /// stack per level, and never follow a symbolic link. A tree a sandbox nested
 /// arbitrarily deep therefore costs what a shallow one does, where a recursive
-/// removal would exhaust the descriptor table or the stack.
+/// removal would exhaust the descriptor table or the stack. Neither needs free
+/// space: the walk goes on where the filesystem is full or a quota is spent.
 ///
 /// Removing a path that does not exist is not an error, so the call is
 /// idempotent; a path that is not a directory is removed as the file it is. A

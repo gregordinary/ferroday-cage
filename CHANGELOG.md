@@ -303,8 +303,10 @@ consumer upgrading can skip it.
   attempt covers every id the identity map holds. The removal now acts only on
   the top of the tree and on directories it opens by name from there: a
   non-empty directory deeper down is renamed up to the top under a `.removing-`
-  name before it is emptied. A removal that fails partway leaves such names
-  behind.
+  name before it is emptied. Where the filesystem is full, a quota is spent, or
+  the top holds as many directories as it may, it is emptied where it is
+  instead, and the removal goes on. A removal that fails partway leaves such
+  names behind.
 - The directories the library creates on the host above a tree a sandbox
   writes are owner-only, mode 0700: `ensure`'s destination's missing parents, a
   layered build's upper's, and those of an overlay's upper and work directory
