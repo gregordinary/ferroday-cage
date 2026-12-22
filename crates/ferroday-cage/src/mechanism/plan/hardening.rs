@@ -81,10 +81,12 @@ pub(crate) struct HardeningPlan {
     /// ABI in the child: the ABI 5 set where a grant names a file right, and
     /// `RESOLVE_UNIX` where the unix-socket restriction applies. Zero when
     /// neither does. A ruleset is built when it is non-zero, grants or none,
-    /// since the unix-socket restriction needs a domain as a scope does. Where
-    /// `RESOLVE_UNIX` is all the kernel is left to handle, the child handles
-    /// `REFER` beside it and grants that on the root, so that the domain
-    /// refuses no rename or link across directories.
+    /// since the unix-socket restriction needs a domain as a scope does. `REFER`
+    /// alone asks for a domain and nothing else, which a restriction does where
+    /// the kernel can enforce none of its defaults. Where `RESOLVE_UNIX` or
+    /// `REFER` is all the kernel is left to handle, the child handles `REFER`
+    /// and grants it on the root, so that the domain refuses no rename or link
+    /// across directories.
     pub(crate) landlock_handled: u64,
     /// Landlock network grants; an empty list means the ruleset governs no
     /// network access. A ruleset is built when either grant list is non-empty.
@@ -157,7 +159,7 @@ impl HardeningPlan {
     }
 
     /// Whether the plan asks anything of Landlock: a grant of either kind, a
-    /// scope, or the unix-socket restriction. The command stage builds a
+    /// scope, the unix-socket restriction, or a domain alone. The command stage builds a
     /// ruleset where it does, and a resolved-inputs record reports the
     /// kernel's ABI where it does. It allocates nothing, and is safe after
     /// the fork.

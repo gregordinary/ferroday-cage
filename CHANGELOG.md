@@ -764,6 +764,16 @@ consumer upgrading can skip it.
   directory a mount of the hierarchy covers. It judged a grant by its path
   alone, so a write grant on such a name built, and its command could raise its
   cgroup's limits and leave its cgroup.
+- A restriction left at its defaults gives its command a Landlock domain on
+  every kernel from ABI 2 (Linux 5.19), so the command can neither trace the
+  calling user's other processes nor read their memory and environment through
+  `/proc`. Below ABI 6, where the kernel enforces no scope, only a grant made a
+  domain, and a restriction by seccomp alone left both open. The new domain
+  refuses no file, rename or link. Under it, as under a filesystem grant, the
+  kernel refuses the command any change to its mount tree, so a restriction
+  whose command builds a sandbox of its own turns the unix-socket restriction or
+  the scopes off, and gets no such domain. Under its AppArmor profile, `fcage`
+  runs such a restriction there without a grant.
 
 ### Added
 

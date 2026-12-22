@@ -11,7 +11,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use ferroday_cage::host::{self, Confinement, SysctlReading, UsernsBlocker};
-use ferroday_cage::{Error, LandlockScope, ResolvedHardening};
+use ferroday_cage::{Error, ResolvedHardening};
 
 /// The profile, as the repository holds it.
 ///
@@ -356,31 +356,21 @@ fn is_the_profile(confinement: Option<&Confinement>) -> bool {
 /// against every process outside it, whatever it grants, so `fcage` runs a
 /// restriction under the profile only with one.
 pub(crate) fn restriction_refusal(hardening: &ResolvedHardening) -> Option<String> {
-    let domain = match hardening {
+    // The record names the kernel's ABI only where the restriction asked
+    // something of Landlock, and any request makes a domain.
+    let domain = matches!(
+        hardening,
         ResolvedHardening::Applied {
-            landlock_fs,
-            landlock_net,
-            landlock_resolve_unix,
-            landlock_scope,
-            landlock_abi,
+            landlock_abi: Some(_),
             ..
-        } => {
-            landlock_abi.is_some()
-                && (!landlock_fs.is_empty()
-                    || !landlock_net.is_empty()
-                    || *landlock_resolve_unix
-                    || *landlock_scope != 0)
         }
-        _ => false,
-    };
+    );
     (!domain).then(|| {
         let remedy = if host::landlock_abi().is_none() {
             "this kernel offers no Landlock, so no restriction runs under the profile"
-        } else if !host::landlock_enforces_scope(LandlockScope::Signal) {
-            "this kernel's Landlock enforces no scope, so give the restriction a Landlock grant"
         } else {
-            "give the restriction a Landlock grant, or keep a Landlock scope, as \
-             --landlock-scope does by default"
+            "give the restriction a Landlock grant, or leave the Landlock scopes and the \
+             unix-socket restriction at their defaults"
         };
         format!(
             "under the AppArmor profile {NAME:?}, a restriction needs a Landlock domain, which \
@@ -698,7 +688,6 @@ mod tests {
     #[test]
     fn a_restriction_runs_under_the_profile_only_with_a_landlock_domain() {
         let abi = host::landlock_abi();
-        let scoped_kernel = host::landlock_enforces_scope(LandlockScope::Signal);
         let none = resolved(|builder| builder.landlock_scope([]).landlock_resolve_unix(false))
             .expect("a seccomp policy alone makes a restriction");
         let refusal = restriction_refusal(&none).expect("no domain is refused");
@@ -708,10 +697,8 @@ mod tests {
         );
         let remedy = if abi.is_none() {
             "this kernel offers no Landlock, so no restriction runs under the profile"
-        } else if !scoped_kernel {
-            "this kernel's Landlock enforces no scope, so give the restriction a Landlock grant"
         } else {
-            "as --landlock-scope does by default"
+            "unix-socket restriction at their defaults"
         };
         assert!(refusal.ends_with(remedy), "{refusal}");
 
@@ -722,11 +709,13 @@ mod tests {
             assert_eq!(restriction_refusal(&granted), None);
         }
 
-        let scoped = resolved(|builder| builder).expect("the default scopes never refuse");
+        // The defaults give a domain from ABI 2, whatever of them the kernel
+        // enforces.
+        let defaults = resolved(|builder| builder).expect("the defaults never refuse");
         assert_eq!(
-            restriction_refusal(&scoped).is_none(),
-            scoped_kernel,
-            "{scoped:?}"
+            restriction_refusal(&defaults).is_none(),
+            abi.is_some_and(|abi| abi >= 2),
+            "{defaults:?}"
         );
     }
 

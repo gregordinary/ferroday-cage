@@ -119,8 +119,10 @@
 //! restriction a Landlock domain, grants or none. From ABI 9 it closes pathname
 //! sockets too, through the unix-socket restriction it applies by default. On
 //! an older kernel the defaults it cannot enforce are dropped and those reaches
-//! stay open, and below ABI 6 only a Landlock grant creates a domain; the
-//! curated seccomp denylist still blocks `ptrace` and `process_vm_*`. Scopes
+//! stay open. From ABI 2 a restriction left at its defaults has a domain there
+//! all the same, one that confines nothing of its own, so same-user `/proc`
+//! reading and `ptrace` stay closed; the curated seccomp denylist blocks
+//! `ptrace` and `process_vm_*` as well. Scopes
 //! and the unix-socket restriction the caller names are refused there instead,
 //! since nothing else would bound those reaches. The curated denylist also
 //! blocks `keyctl`, which is what closes the keyrings. SysV IPC stays open on
@@ -802,7 +804,12 @@ impl RestrictionBuilder {
     /// [`ConfigError::LandlockScopeUnenforceable`](crate::ConfigError::LandlockScopeUnenforceable).
     /// The default scopes, left unnamed, are dropped on such a kernel instead,
     /// which leaves those reaches open so that a seccomp-only restriction still
-    /// runs there.
+    /// runs there. From ABI 2 such a restriction keeps a Landlock domain that
+    /// confines nothing of its own, which still refuses the command `ptrace` of
+    /// a process outside it, and the kernel refuses the command every change to
+    /// its mount tree under it. Turning the scopes or the
+    /// [unix-socket restriction](Self::landlock_resolve_unix) off leaves that
+    /// domain out.
     /// [`host::landlock_enforces_scope`](crate::host::landlock_enforces_scope)
     /// reports whether the running kernel enforces a scope. Naming no scope at
     /// all, an empty list, turns them off on every kernel.
@@ -998,7 +1005,7 @@ impl RestrictionBuilder {
         settle_landlock(
             &mut hardening,
             self.scopes_named,
-            self.hardening.resolve_unix() == Some(true),
+            self.hardening.resolve_unix(),
             abi,
         )?;
         freeze_grants(
@@ -1091,7 +1098,7 @@ impl RestrictionBuilder {
 /// where `abi` is `None` when the kernel offers no Landlock LSM.
 ///
 /// The unix-socket restriction comes first. Where its caller asked for it
-/// (`resolve_unix_named`), a kernel that cannot enforce it refuses the build,
+/// (`resolve_unix` is `Some(true)`), a kernel that cannot enforce it refuses the build,
 /// and does so under its own error: a grant of
 /// [`FsAccess::RESOLVE_UNIX`](crate::FsAccess::RESOLVE_UNIX) alone is masked
 /// away below ABI 9, which the grant check below would otherwise report as a
@@ -1106,20 +1113,35 @@ impl RestrictionBuilder {
 /// restriction requests them unasked. A kernel that cannot enforce them drops
 /// them here, or a kernel with no Landlock LSM would fail a seccomp-only
 /// restriction at setup for want of a ruleset nobody asked for.
+///
+/// What the defaults give beside what they confine is a domain, and any domain
+/// keeps the command from tracing a process outside it and from reading its
+/// memory and environment through `/proc`. Where the kernel leaves nothing of
+/// them, the request becomes [`REFER`](crate::mechanism::landlock::fs_access::REFER) alone, which the
+/// command stage grants on the root: a domain that refuses no file, rename or
+/// link. It does govern a filesystem right, so the kernel refuses the command
+/// any change to its mount tree. A caller that turned either default off, as
+/// one whose command builds a sandbox does, is therefore given no domain it
+/// did not ask for. `REFER` is ABI 2's, and a kernel without it would refuse
+/// every rename between directories in its place.
 fn settle_landlock(
     hardening: &mut HardeningPlan,
     scopes_named: bool,
-    resolve_unix_named: bool,
+    resolve_unix: Option<bool>,
     abi: Option<i32>,
 ) -> Result<(), ConfigError> {
-    crate::hardening::settle_resolve_unix(hardening, resolve_unix_named, || abi)?;
+    use crate::mechanism::landlock::{fs_access, fs_access_for_abi, scope_for_abi};
+
+    crate::hardening::settle_resolve_unix(hardening, resolve_unix == Some(true), || abi)?;
     hardening.ensure_landlock_enforceable(abi)?;
     if scopes_named {
-        crate::hardening::ensure_scopes_enforceable(hardening.landlock_scoped, abi)
-    } else {
-        hardening.landlock_scoped &= abi.map_or(0, crate::mechanism::landlock::scope_for_abi);
-        Ok(())
+        return crate::hardening::ensure_scopes_enforceable(hardening.landlock_scoped, abi);
     }
+    hardening.landlock_scoped &= abi.map_or(0, scope_for_abi);
+    if resolve_unix != Some(false) && !hardening.requests_landlock() {
+        hardening.landlock_handled = fs_access::REFER & abi.map_or(0, fs_access_for_abi);
+    }
+    Ok(())
 }
 
 /// Freezes each Landlock grant's path to the canonical path `resolve` reads it
@@ -1462,14 +1484,96 @@ mod tests {
             .hardening
             .lower(RESOLVE_UNIX_BY_DEFAULT)
             .expect("a valid request");
-        let named = builder.hardening.resolve_unix() == Some(true);
-        settle_landlock(&mut hardening, builder.scopes_named, named, abi)?;
+        let resolve_unix = builder.hardening.resolve_unix();
+        settle_landlock(&mut hardening, builder.scopes_named, resolve_unix, abi)?;
         Ok(hardening)
     }
 
     /// The scopes [`settled`] keeps.
     fn settle(builder: RestrictionBuilder, abi: Option<i32>) -> Result<u64, ConfigError> {
         settled(builder, abi).map(|hardening| hardening.landlock_scoped)
+    }
+
+    #[test]
+    fn a_restriction_at_its_defaults_has_a_domain_wherever_the_kernel_has_one() {
+        use crate::mechanism::landlock::fs_access::REFER;
+        let builder = || {
+            Restriction::builder()
+                .command("/bin/true")
+                .seccomp(crate::SeccompPolicy::Rules(crate::SeccompRules::curated()))
+        };
+        // What is left of the defaults makes the domain from ABI 6, and below it
+        // the domain is of its own, down to the ABI that lets it grant renames.
+        for (abi, handled) in [
+            (Some(9), None),
+            (Some(6), None),
+            (Some(5), Some(REFER)),
+            (Some(4), Some(REFER)),
+            (Some(2), Some(REFER)),
+        ] {
+            let hardening = settled(builder(), abi).expect("the defaults build");
+            assert!(hardening.requests_landlock(), "ABI {abi:?}");
+            if let Some(handled) = handled {
+                assert_eq!(hardening.landlock_handled, handled, "ABI {abi:?}");
+                assert_eq!(hardening.landlock_scoped, 0, "ABI {abi:?}");
+            }
+        }
+        for abi in [Some(1), None] {
+            let hardening = settled(builder(), abi).expect("the defaults build");
+            assert!(!hardening.requests_landlock(), "ABI {abi:?}");
+        }
+        // A caller that turns a default off gets no domain in its place.
+        for builder in [
+            builder().landlock_scope([]),
+            builder().landlock_resolve_unix(false),
+        ] {
+            let hardening = settled(builder, Some(4)).expect("the request builds");
+            assert!(!hardening.requests_landlock());
+        }
+        // A grant makes the domain, and none is added to what it governs.
+        let granted = settled(builder().landlock_net(NetAccess::CONNECT, 443), Some(4))
+            .expect("a network grant builds");
+        assert_eq!(granted.landlock_handled, 0);
+    }
+
+    /// The domain a kernel below ABI 6 is asked for, on whatever kernel this
+    /// is: it keeps the command from another process's entries in `/proc`, and
+    /// from no file, rename or link.
+    #[test]
+    fn a_domain_alone_refuses_other_processes_and_no_file() {
+        use crate::mechanism::landlock::fs_access::REFER;
+        if crate::mechanism::probe_landlock_abi().is_none_or(|abi| abi < 2)
+            || !ferroday_cage_testkit::require::seccomp()
+        {
+            return;
+        }
+        let outside = std::process::id();
+        let script = format!(
+            "cat /proc/{outside}/environ > /dev/null 2>&1 && echo read; \
+             mkdir from to && : > from/file && mv from/file to/file && ln to/file from/link \
+             && echo moved"
+        );
+        let run = |handled, name| {
+            let dir = ferroday_cage_testkit::scratch::Scratch::for_test("restrict", name);
+            let mut restriction = Restriction::builder()
+                .command("/bin/sh")
+                .args(["-c", script.as_str()])
+                .current_dir(dir.path())
+                .landlock_scope([])
+                .landlock_resolve_unix(false)
+                .seccomp(crate::SeccompPolicy::Rules(crate::SeccompRules::curated()))
+                .build()
+                .expect("a seccomp policy alone makes a restriction");
+            Arc::get_mut(&mut restriction.plan)
+                .expect("the plan is this restriction's alone")
+                .hardening
+                .landlock_handled = handled;
+            let output = restriction.output().expect("the restriction launches");
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        // Without a domain the entry is read, or the refusal would show nothing.
+        assert_eq!(run(0, "no-domain"), "read\nmoved\n");
+        assert_eq!(run(REFER, "domain-alone"), "moved\n");
     }
 
     #[test]

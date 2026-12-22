@@ -359,12 +359,15 @@ fn apply_landlock(plan: &HardeningPlan) -> Result<(), Failure> {
     // unless a rule grants `REFER` on both. Where the unix-socket restriction
     // is the only filesystem right handled, the domain is there to bound
     // which sockets the command reaches and nothing else of the filesystem,
-    // so it handles `REFER` too and grants it on the root, below. The kernel
+    // so it handles `REFER` too and grants it on the root, below. Where
+    // `REFER` is all that is handled, the domain is there for the ptrace check
+    // alone, and is granted it the same way. The kernel
     // still refuses to move or link an entry to where the domain allows more
     // of it, so a socket outside a `RESOLVE_UNIX` grant is not carried beneath
     // one. `REFER` is ABI 2's and `RESOLVE_UNIX` ABI 9's, so a kernel that
     // kept the one has the other.
-    let reparents_freely = handled_fs == fs_access::RESOLVE_UNIX;
+    let reparents_freely =
+        handled_fs != 0 && handled_fs & !(fs_access::RESOLVE_UNIX | fs_access::REFER) == 0;
     if reparents_freely {
         handled_fs |= fs_access::REFER;
     }

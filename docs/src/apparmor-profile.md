@@ -212,9 +212,9 @@ profile, or read their memory or their files through `/proc`:
 - A sandbox's command runs in a user namespace below theirs.
 - A restricted command, which `--restrict` runs in the host's user namespace
   beside them, is kept from them by its Landlock domain. Under the profile,
-  `fcage` refuses a restriction that gives its command no domain. Below
-  Landlock ABI 6, where no scope gives one, that is a restriction with no
-  Landlock grant.
+  `fcage` refuses a restriction that gives its command no domain. A restriction
+  has one by default from Landlock ABI 2. One that turns its Landlock scopes or
+  its unix-socket restriction off can lack one, and then needs a grant.
 
 A command at the path of one of the shadow suite's helpers is held to
 `fcage//idmap-helper` instead, and executes nothing.
@@ -446,8 +446,8 @@ and `local/harness-command`. Four things are the program's own to settle:
   hold the profile's grant. Without a Landlock domain it can trace them, where
   Yama's `ptrace_scope` allows, and read their files through `/proc`. `fcage`
   runs a restriction under its profile only with a domain. The program makes
-  the same check: the hardening `Restriction::resolved_inputs` records has a
-  Landlock grant, a scope or the unix-socket restriction, and a Landlock ABI.
+  the same check: the hardening `Restriction::resolved_inputs` records names a
+  Landlock ABI, which it does only where the restriction makes a domain.
 - **The setup's kernel surface.** Whoever can run the program reaches what its
   launches do, on the inputs it takes from them. [The setup's kernel
   surface](#the-setups-kernel-surface) applies as written, and the binary's

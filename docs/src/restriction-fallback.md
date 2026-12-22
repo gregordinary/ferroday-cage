@@ -175,17 +175,24 @@ POSIX message queues stay open too, wherever no grant of reading, writing or
 executing governs files.
 
 On a kernel below ABI 6 the default scopes are dropped, and signals, other
-processes' limits and scheduling, and abstract sockets stay open; below ABI 9 the default unix-socket restriction is
-dropped, and pathname sockets stay open. A Landlock grant still creates a domain
-there, and the curated seccomp policy still denies `ptrace` and
-`process_vm_readv`. Scopes and a unix-socket restriction that a restriction
-names itself are refused there instead, with
-[`ConfigError::LandlockScopeUnenforceable`] and
+processes' limits and scheduling, and abstract sockets stay open; below ABI 9
+the default unix-socket restriction is dropped, and pathname sockets stay open.
+The curated seccomp policy still denies `ptrace` and `process_vm_readv` there.
+
+From ABI 2 (Linux 5.19) such a restriction still gets a Landlock domain, one
+that refuses no file, rename or link. Other processes' memory and environment
+therefore stay closed. Under that domain, as under a filesystem grant, the
+kernel refuses the command any change to its mount tree. A restriction that
+turns the scopes or the unix-socket restriction off gets no such domain. A
+command that builds a sandbox of its own therefore still runs under one.
+
+Scopes and a unix-socket restriction that a restriction names itself are refused
+there instead, with [`ConfigError::LandlockScopeUnenforceable`] and
 `ConfigError::LandlockResolveUnixUnenforceable`, since nothing else bounds those
 reaches. A default sandbox closes signals, abstract sockets, the pathname
-sockets the caller does not bind in, and other processes' memory and
-environment through its PID, network and mount namespaces. Its IPC namespace
-closes SysV IPC and POSIX message queues.
+sockets the caller does not bind in, and other processes' memory and environment
+through its PID, network and mount namespaces. Its IPC namespace closes SysV IPC
+and POSIX message queues.
 
 A reachable service manager is unconfined execution. The user's service
 manager and the session bus listen on unix sockets: pathname ones under
@@ -426,10 +433,11 @@ calling user's on the host, the caller's own among them, and holds nothing for
 a root caller, whose build refuses one.
 
 Under [the AppArmor profile it ships](apparmor-profile.md#commands), `fcage`
-runs a restriction only with a Landlock domain. A grant gives one, and so do a
-scope and the unix-socket restriction. The domain keeps the command from the
-user's other `fcage` processes, which hold the profile's grant. Below Landlock
-ABI 6, where no scope applies, a restriction there needs a grant.
+runs a restriction only with a Landlock domain. A restriction at its defaults has
+one from Landlock ABI 2. A grant gives one too, and so does a scope or the
+unix-socket restriction. The domain keeps the command from the
+user's other `fcage` processes, which hold the profile's grant. A restriction
+that turns those defaults off needs a grant there.
 
 [`Restriction`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Restriction.html
 [`landlock_fs`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.RestrictionBuilder.html#method.landlock_fs

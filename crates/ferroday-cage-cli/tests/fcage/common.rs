@@ -56,38 +56,6 @@ pub fn fcage_path() -> &'static str {
     )
 }
 
-/// The flags that start a restriction under the `fcage` under test:
-/// `--restrict`, and a Landlock grant where that `fcage` needs one to run a
-/// restriction at all.
-///
-/// Under the AppArmor profile it ships, `fcage` runs a restriction only where
-/// the restriction gives its command a Landlock domain, and below Landlock ABI
-/// 6 no scope gives one. There the grant gives it: read, write and execute
-/// beneath the root, which confines nothing a test's command does. Elsewhere a
-/// test's restriction is what the test gives it and no more.
-pub fn restrict() -> &'static [&'static str] {
-    static FLAGS: OnceLock<&'static [&'static str]> = OnceLock::new();
-    FLAGS.get_or_init(|| {
-        use ferroday_cage::{LandlockScope, host};
-        let unscoped =
-            host::landlock_abi().is_some() && !host::landlock_enforces_scope(LandlockScope::Signal);
-        if unscoped && runs_under_the_profile() {
-            &["--restrict", "--landlock-rw", "/"]
-        } else {
-            &["--restrict"]
-        }
-    })
-}
-
-/// Whether the `fcage` under test runs under the AppArmor profile it ships, as
-/// its host report names its confinement.
-fn runs_under_the_profile() -> bool {
-    let output = fcage(&["--host-report", "--json"]);
-    assert!(output.status.success(), "{output:?}");
-    let report: Value = serde_json::from_slice(&output.stdout).expect("the host report is JSON");
-    report["confinement"]["profile"] == "fcage"
-}
-
 /// How long one run of `fcage` may take before its test fails. Far beyond what
 /// any run needs; it exists so a run that never finishes is a failure.
 pub const PATIENCE: Duration = Duration::from_secs(60);

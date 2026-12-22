@@ -710,7 +710,10 @@ pub enum ResolvedHardening {
         /// The grants and the scope above are what the posture requests, and
         /// the command stage masks them to this ABI, so two hosts recording the
         /// same requests can enforce different postures; this is what tells
-        /// them apart. `None` where the posture requests nothing of Landlock,
+        /// them apart. A value beside no grant, no scope and no unix-socket
+        /// restriction is a `Restriction`'s domain that
+        /// confines nothing of its own, which keeps its command from tracing
+        /// the processes outside it. `None` where the posture requests nothing of Landlock,
         /// which the ABI then does not touch, and where the kernel offers no
         /// Landlock, under which a request fails at launch.
         landlock_abi: Option<i32>,

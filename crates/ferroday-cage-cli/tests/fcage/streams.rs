@@ -37,17 +37,15 @@ fn cage_sh(rootfs: &Path, extra: &[&str], script: &str) -> Command {
     command
 }
 
-/// `fcage --restrict --seccomp curated -- /bin/sh -c <script>`, with what
-/// [`common::restrict`] adds, when the kernel offers seccomp to confine it
-/// with.
+/// `fcage --restrict --seccomp curated -- /bin/sh -c <script>`, when the kernel
+/// offers seccomp to confine it with.
 fn restricted_sh(script: &str) -> Option<Command> {
     if !common::require::seccomp() {
         return None;
     }
     let mut command = Command::new(fcage_path());
     command
-        .args(common::restrict())
-        .args(["--seccomp", "curated"])
+        .args(["--restrict", "--seccomp", "curated"])
         .args(["--", "/bin/sh", "-c", script]);
     Some(command)
 }
