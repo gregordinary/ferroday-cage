@@ -973,9 +973,9 @@ consumer upgrading can skip it.
   `Protected::defaults` covering `.git`, `.envrc`, husky's, lefthook's,
   pre-commit's and mise's hooks and configuration, editor and CI
   configuration, the project settings of agent runtimes (`.claude`,
-  `.mcp.json`, `.gemini`, `.cursor`), shell startup files, `.ssh`, and a
-  user's systemd units, autostart entries and session environment, each name
-  compared without regard to ASCII case, as a
+  `.mcp.json`, `.gemini`, `.cursor`, `.codex`, `.agents`), shell startup files,
+  `.ssh`, and a user's systemd units, autostart entries and session
+  environment, each name compared without regard to ASCII case, as a
   case-insensitive directory looks it up), and a reference time (`since`, the
   upper's birth time by default). `check` lists the `ApplyRefusal`s without
   writing; `run` refuses the whole apply with `ProvisionError::ApplyRefused`

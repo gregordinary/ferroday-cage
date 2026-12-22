@@ -1130,9 +1130,9 @@ the rest through. A change is refused for one of these reasons:
   desktop autostart entries and session environment, and git's `.gitconfig` and
   `.config/git`. So are lefthook's configuration and script directories,
   pre-commit's `.pre-commit-config.yaml`, and mise's other configuration. So
-  are the project settings of agent runtimes: `.claude`, `.mcp.json`, `.gemini`
-  and `.cursor`. A tool acts on each before the user runs anything of the
-  project's.
+  are the project settings of agent runtimes: `.claude`, `.mcp.json`,
+  `.gemini`, `.cursor`, `.codex` and `.agents`. A tool acts on each before the
+  user runs anything of the project's.
 
   `protect` adds a path, and `protected` replaces the set. A name matches
   without regard to ASCII case, as a case-insensitive directory looks it up, so

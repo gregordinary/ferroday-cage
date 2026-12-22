@@ -160,7 +160,9 @@ impl Protected {
     /// - an agent runtime's project settings at the top, which define the
     ///   commands it runs as hooks or as tool servers when it starts in the
     ///   project: Claude Code's `.claude` and `.mcp.json`, Gemini CLI's
-    ///   `.gemini` and Cursor's `.cursor`;
+    ///   `.gemini`, Cursor's `.cursor`, and Codex's `.codex`, whose rules also
+    ///   say which commands run outside its sandbox, with `.agents`, whose
+    ///   skills can carry scripts;
     /// - `.github/workflows` and `.gitlab-ci.yml` at the top: a service runs
     ///   them with the repository's secrets;
     /// - the shell's startup files at the top, for a tree that is a home
@@ -201,6 +203,8 @@ impl Protected {
             ".mcp.json",
             ".gemini",
             ".cursor",
+            ".codex",
+            ".agents",
             ".github/workflows",
             ".gitlab-ci.yml",
             ".profile",

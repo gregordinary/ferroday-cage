@@ -497,6 +497,8 @@ fn hook_managers_and_other_cases_of_a_protected_name_are_protected() {
         ".mcp.json",
         ".gemini/settings.json",
         ".cursor/hooks.json",
+        ".codex/config.toml",
+        ".agents/skills/lint/SKILL.md",
         "src/lib.rs",
         "docs/.claude/notes.md",
     ] {
@@ -520,14 +522,21 @@ fn hook_managers_and_other_cases_of_a_protected_name_are_protected() {
         |path: &str, by: Protected| (path.to_string(), ApplyRefusalReason::Protected(by));
     let mise = || Protected::path(".config/mise");
     let lefthook = || Protected::path(".lefthook");
+    let agents = || Protected::path(".agents");
     assert_eq!(
         refused,
         [
             protected(".GIT", Protected::name(".git")),
             protected(".GIT/config", Protected::name(".git")),
             protected(".Lefthook.YML", Protected::path(".lefthook.yml")),
+            protected(".agents", agents()),
+            protected(".agents/skills", agents()),
+            protected(".agents/skills/lint", agents()),
+            protected(".agents/skills/lint/SKILL.md", agents()),
             protected(".claude", Protected::path(".claude")),
             protected(".claude/settings.json", Protected::path(".claude")),
+            protected(".codex", Protected::path(".codex")),
+            protected(".codex/config.toml", Protected::path(".codex")),
             protected(
                 ".config/lefthook-local.jsonc",
                 Protected::path(".config/lefthook-local.jsonc"),
