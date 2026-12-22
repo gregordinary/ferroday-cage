@@ -211,8 +211,9 @@ know its process id.
 A target that runs through one of these links is refused. The build refuses it
 with `ConfigError::MountTargetOwnProcess` where the profile's path, or a link
 the build can read, shows it. The `/etc/mtab` that many roots link to
-`../proc/mounts` is such a link. Otherwise the launch refuses it: opening the
-target fails with `ELOOP` wherever a link leads a target into a procfs. An entry
+`../proc/mounts` is such a link. Otherwise the launch refuses it, at
+`SetupStep::FollowMountTargetIntoProc`, wherever a link leads a target into a
+procfs. An entry
 named by its process id, such as `/proc/1/cmdline`, is the same entry for both,
 and is taken.
 

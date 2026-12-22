@@ -6,6 +6,7 @@
 //! profile over it, each read-only restriction once the profile is in place,
 //! the swap into the root, and the working directory.
 
+use std::cell::Cell;
 use std::os::fd::{AsFd, OwnedFd};
 
 use rustix::fs::OFlags;
@@ -132,6 +133,7 @@ pub(super) fn setup_sandbox(context: &Context<'_>) -> Result<Option<OwnedFd>, Fa
         procfs: procfs_op,
         setattr: context.setattr,
         last_led: last_led(&plan.ops),
+        led_into_procfs: Cell::new(false),
     };
     for index in 0..plan.ops.len() {
         execute_op(&profile, index, context.report_fd)

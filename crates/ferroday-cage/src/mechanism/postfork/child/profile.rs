@@ -84,6 +84,10 @@ pub(super) struct Profile<'a> {
     /// The last op whose path a link can lead out of the mount it lies in, as
     /// [`last_led`] finds it.
     pub(super) last_led: Option<usize>,
+    /// Whether [`reach`](Self::reach) refused a path that a link leads into a
+    /// procfs, which its `ELOOP` alone does not tell from a path of too many
+    /// links.
+    pub(super) led_into_procfs: Cell<bool>,
 }
 
 /// The last of `ops` whose path lies in a tree a link can lead it out of: one an
@@ -475,7 +479,25 @@ pub(super) fn is_directory(fd: BorrowedFd<'_>) -> Result<bool, Errno> {
 /// needs it again, its target is opened once it is mounted, by name from the
 /// nearest mount above it, which crosses into it. A later step lands in it as
 /// long as nothing renames the directories between the two in that moment.
+///
+/// A path that a link leads into a procfs fails the op at a step of its own,
+/// whichever of the op's steps met it.
 pub(super) fn execute_op(
+    profile: &Profile<'_>,
+    index: usize,
+    report_fd: BorrowedFd<'_>,
+) -> Result<(), (SetupStep, Errno)> {
+    execute(profile, index, report_fd).map_err(|(step, errno)| {
+        if errno == Errno::LOOP && profile.led_into_procfs.get() {
+            (SetupStep::FollowMountTargetIntoProc, errno)
+        } else {
+            (step, errno)
+        }
+    })
+}
+
+/// [`execute_op`], with each failure at the step that met it.
+fn execute(
     profile: &Profile<'_>,
     index: usize,
     report_fd: BorrowedFd<'_>,
@@ -903,6 +925,7 @@ mod tests {
             procfs: None,
             setattr: Setattr::Offered,
             last_led: last_led(&ops),
+            led_into_procfs: Cell::new(false),
         };
         let anchored = |before, path: &CStr| {
             let anchor = profile.anchor(before, path)?;
@@ -955,6 +978,7 @@ mod tests {
             procfs: None,
             setattr: Setattr::Offered,
             last_led: last_led(&ops),
+            led_into_procfs: Cell::new(false),
         };
         let anchor = profile.anchor(2, c"run/x").expect("the hide covers it");
         // Beneath the first hide's target, from the second's mount.

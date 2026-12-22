@@ -1,6 +1,7 @@
 //! What the stages' tests share: a root opened as the setup holds it, and a
 //! mount profile run in a child of its own.
 
+use std::cell::Cell;
 use std::ffi::CStr;
 use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 
@@ -89,6 +90,7 @@ pub(super) fn run_profile(
                 procfs,
                 setattr: Setattr::of_running_kernel(),
                 last_led: last_led(ops),
+                led_into_procfs: Cell::new(false),
             };
             if execute_op(&profile, 0, null.as_fd()).is_err() {
                 sys::exit_group(102)

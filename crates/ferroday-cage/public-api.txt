@@ -2799,6 +2799,7 @@ pub ferroday_cage::SetupStep::DetachOldRoot = 18
 pub ferroday_cage::SetupStep::DropCapabilities = 31
 pub ferroday_cage::SetupStep::EnterRootfs = 9
 pub ferroday_cage::SetupStep::Exec = 21
+pub ferroday_cage::SetupStep::FollowMountTargetIntoProc = 77
 pub ferroday_cage::SetupStep::ForkCommand = 28
 pub ferroday_cage::SetupStep::ForkInit = 23
 pub ferroday_cage::SetupStep::HandOverSeccompListener = 71

@@ -219,6 +219,13 @@ wire_enum! {
         /// which keeps it in the mount namespace it was given. See
         /// `CageBuilder::mount_filter`.
         InstallMountFilter = 76 => "installing the mount filter",
+        /// Follow a mount target that a symbolic link leads into a procfs,
+        /// which is refused: a procfs resolves such a link, `/proc/self` above
+        /// all, for the process that reads it, so the sandbox's setup would
+        /// mount over its own entry and the command would find another. Always
+        /// `ELOOP`. See
+        /// [`ConfigError::MountTargetOwnProcess`](crate::ConfigError::MountTargetOwnProcess).
+        FollowMountTargetIntoProc = 77 => "following a mount target's link into /proc, where the command could find another process's entry than the one covered",
     }
 }
 

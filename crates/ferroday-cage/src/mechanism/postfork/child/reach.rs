@@ -103,6 +103,7 @@ impl Profile<'_> {
             Look::Leaves { .. } => self.follow(before, path, oflags, own)?,
         };
         if led_into_procfs(self.root, path, reached.fd.as_fd())? {
+            self.led_into_procfs.set(true);
             return Err(Errno::LOOP);
         }
         Ok(reached)

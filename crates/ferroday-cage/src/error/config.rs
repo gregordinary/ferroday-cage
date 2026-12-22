@@ -867,8 +867,8 @@ rendered as text.
     /// as it was: a hide of `/proc/self/mountinfo` would hide nothing of the
     /// command's. No mount covers an entry of the command's own, whose process
     /// id the setup does not know. A target a symbolic link of a tree leads
-    /// into a procfs is refused at launch instead, with `ELOOP` at
-    /// [`SetupStep::OpenMountTarget`](crate::SetupStep::OpenMountTarget).
+    /// into a procfs is refused at launch instead, at
+    /// [`SetupStep::FollowMountTargetIntoProc`](crate::SetupStep::FollowMountTargetIntoProc).
     #[non_exhaustive]
     MountTargetOwnProcess {
         /// The target, as an absolute path inside the sandbox.

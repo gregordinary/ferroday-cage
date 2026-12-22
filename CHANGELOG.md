@@ -735,7 +735,7 @@ consumer upgrading can skip it.
   many roots link to `../proc/mounts`. The build refuses one with the new
   `ConfigError::MountTargetOwnProcess` where the profile's path or a link the
   build reads leads there. A launch refuses one a link leads into a procfs
-  otherwise, failing at `SetupStep::OpenMountTarget` with `ELOOP`. An entry
+  otherwise, failing at the new `SetupStep::FollowMountTargetIntoProc`. An entry
   named by its process id, such as `/proc/1/cmdline`, is the init's to both,
   and is taken as before.
 - The guide, the profile chapter, `landlock_fs`' and `landlock_net`'s

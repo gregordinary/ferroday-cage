@@ -767,7 +767,7 @@ fn a_target_a_link_leads_into_a_procfs_fails_the_launch() {
             detail: Some(detail),
             ..
         } => {
-            assert_eq!(step, SetupStep::OpenMountTarget);
+            assert_eq!(step, SetupStep::FollowMountTargetIntoProc);
             assert_eq!(source.raw_os_error(), Some(Errno::LOOP.raw_os_error()));
             assert!(detail.contains("/work/mounts"), "{detail}");
         }
