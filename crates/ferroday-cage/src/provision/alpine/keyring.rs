@@ -51,6 +51,7 @@ use std::fmt;
 use irongall::rsa::PublicKey;
 
 use super::error::AlpineError;
+use crate::provision::document;
 
 /// One key of the bundle: the file name a signature spells it by, and the PEM
 /// the crate ships.
@@ -285,8 +286,9 @@ impl KeySet {
     ///
     /// # Errors
     ///
-    /// Returns [`AlpineError::Config`] for a name that is not one file name,
-    /// and for a key that is not a PEM `SubjectPublicKeyInfo` holding an RSA
+    /// Returns [`AlpineError::Config`] for a name that is not one file name, or
+    /// that a [`Plan`](super::Plan) document cannot record, one holding a line
+    /// break or beginning or ending with a space or a tab, and for a key that is not a PEM `SubjectPublicKeyInfo` holding an RSA
     /// public key, or whose modulus is narrower than 2048 bits or wider than
     /// 8192: a key set is the configuration a repository is verified under, and
     /// no signature has been read yet.
@@ -297,6 +299,14 @@ impl KeySet {
                 reason: format!(
                     "the key name {name:?} is not one file name, which a key is written to \
                      /etc/apk/keys under"
+                ),
+            });
+        }
+        if let Some(reason) = document::unwritable(&name) {
+            return Err(AlpineError::Config {
+                reason: format!(
+                    "the key name {name:?} {reason}, and a plan records the key an index verified \
+                     under"
                 ),
             });
         }
@@ -456,6 +466,16 @@ mod tests {
                 .expect_err("the name is not one file name");
             assert!(
                 matches!(&err, AlpineError::Config { reason } if reason.contains(&format!("{name:?}"))),
+                "{name:?}: {err}",
+            );
+        }
+        // A plan records the name of the key an index verified under.
+        for name in ["a\n.rsa.pub", "a\r.rsa.pub", " a.rsa.pub", "a.rsa.pub "] {
+            let err = set
+                .insert(name, POSTMARKETOS.pem)
+                .expect_err("a plan cannot record the name");
+            assert!(
+                matches!(&err, AlpineError::Config { reason } if reason.contains("a plan records")),
                 "{name:?}: {err}",
             );
         }

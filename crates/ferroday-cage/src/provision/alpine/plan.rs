@@ -604,8 +604,8 @@ impl PlannedPackage {
     ///
     /// The index reader admitted only a record whose name is in apk's alphabet,
     /// which states an architecture, whose version is in the grammar, whose
-    /// identity is a SHA-1 and whose origin is text, so each field here is one a
-    /// plan document can carry, and the name and the version are written as the
+    /// identity is a SHA-1 and whose origin a plan can write, so each field here
+    /// is one a plan document can carry, and the name and the version are written as the
     /// bytes they are. [`Index::merge`] kept only a record of `architecture` or
     /// [`NOARCH`].
     ///
@@ -630,10 +630,11 @@ impl PlannedPackage {
             size: number(b'S'),
             installed_size: number(b'I'),
             // Stated by every published record, and equal to the name for most
-            // of them; kept only where it says something the name does not.
+            // of them; kept only where it says something the name does not. An
+            // `o:` with nothing after it states none.
             origin: record
                 .origin()
-                .filter(|origin| *origin != record.name().as_bytes())
+                .filter(|origin| !origin.is_empty() && *origin != record.name().as_bytes())
                 .and_then(|origin| std::str::from_utf8(origin).ok())
                 .map(str::to_string),
             index,

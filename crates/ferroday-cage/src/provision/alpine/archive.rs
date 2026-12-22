@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use ferrata::record::Record;
 
 use super::super::digest::{Algorithm, Digest};
+use super::super::document::on_one_line;
 use super::super::error::ProvisionError;
 use super::super::{Fetch, Fetched, cache, fetch_first, mirror_url};
 use super::error::AlpineError;
@@ -186,19 +187,13 @@ fn parse_index(
 /// An index's `DESCRIPTION` member as a plan records it, or `None` where it
 /// holds nothing but whitespace.
 ///
-/// Each run of whitespace in it, a line break included, is one space, and none
-/// leads or trails. A plan document's field is one line, and a member of
-/// several lines would otherwise resolve and then make the plan impossible to
-/// write. `apk` prints the member as it stands where it reports an index it
+/// Written on one line, as [`on_one_line`] writes it: a member of several lines
+/// would otherwise resolve and then make the plan impossible to write. `apk` prints the member as it stands where it reports an index it
 /// read, and records it nowhere in the root, so this is the only record of it
 /// there is. No index Alpine or postmarketOS publishes describes itself in
 /// more than one line; a repository of the caller's own may.
 fn description_of(member: &[u8]) -> Option<String> {
-    let description = String::from_utf8_lossy(member)
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    (!description.is_empty()).then_some(description)
+    on_one_line(&String::from_utf8_lossy(member))
 }
 
 /// One package the cache holds as the plan names it, waiting to be laid down.

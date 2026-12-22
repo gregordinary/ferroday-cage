@@ -9,7 +9,6 @@
 //! digests that chain back to the signature.
 
 use crate::number;
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -163,6 +162,14 @@ impl Release {
                 .get(field)
                 .is_some_and(|value| value.eq_ignore_ascii_case("yes"))
         };
+        // A plan records both dates on one line, and apt 2.8.4 reads one folded
+        // over several as the date its words spell. A field with no value
+        // states no date, as apt reads it.
+        let dated = |field: &str| {
+            stanza
+                .get(field)
+                .and_then(|value| document::on_one_line(&value))
+        };
         // `ButAutomaticUpgrades` qualifies `NotAutomatic` and means nothing on
         // its own: a release that is not marked lower stays at the default.
         let priority = match (marked("NotAutomatic"), marked("ButAutomaticUpgrades")) {
@@ -181,19 +188,19 @@ impl Release {
                 .iter()
                 .any(|kind| kind == "Packages"),
             components: document::list(stanza.get("Components").as_deref()),
-            valid_until: stanza.get("Valid-Until").map(Cow::into_owned),
-            date: stanza.get("Date").map(|value| value.trim().to_string()),
+            valid_until: dated("Valid-Until"),
+            date: dated("Date"),
             suite: stanza.get("Suite").map(|value| value.trim().to_string()),
             codename: stanza.get("Codename").map(|value| value.trim().to_string()),
         })
     }
 
-    /// The release's `Date` field, as written.
+    /// The release's `Date` field, on one line, where it states one.
     pub(crate) fn date(&self) -> Option<&str> {
         self.date.as_deref()
     }
 
-    /// The release's `Valid-Until` field, as written.
+    /// The release's `Valid-Until` field, on one line, where it states one.
     pub(crate) fn valid_until(&self) -> Option<&str> {
         self.valid_until.as_deref()
     }
@@ -1349,6 +1356,32 @@ SHA256:
                 .check("stable", "amd64", &["nonfree".to_string()], false)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_folded_date_is_the_date_its_words_spell_and_an_empty_one_is_none() {
+        // As apt 2.8.4 reads each: a `Valid-Until` folded over two lines
+        // expires, and one stating nothing is one the release does not state.
+        let release = |fields: &str| {
+            Release::parse(&format!("Suite: trixie\n{fields}")).expect("the release parses")
+        };
+        for folded in [
+            "Sat, 11 Jul\n 2026 09:02:23 UTC",
+            "\n Sat, 11 Jul 2026\n\t09:02:23 UTC",
+            "Sat, 11 Jul\r 2026 09:02:23 UTC",
+        ] {
+            let release = release(&format!("Date: {folded}\nValid-Until: {folded}\n"));
+            for date in [release.date(), release.valid_until()] {
+                assert_eq!(date, Some("Sat, 11 Jul 2026 09:02:23 UTC"), "{folded:?}");
+            }
+            let err = release.check_freshness(true).unwrap_err();
+            assert!(err.contains("expired"), "{err}");
+        }
+        let undated = release("Date:\nValid-Until: \n");
+        assert_eq!((undated.date(), undated.valid_until()), (None, None));
+        undated
+            .check_freshness(true)
+            .expect("a release that states no deadline has not passed one");
     }
 
     #[test]

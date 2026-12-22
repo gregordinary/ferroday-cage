@@ -33,7 +33,7 @@
 //! in a plan, so a record whose name is not one a package can be addressed by,
 //! whose version is outside the grammar, whose identity is not a SHA-1 spelled
 //! as apk writes one, which states no architecture, or whose origin is not text
-//! refuses the index.
+//! a plan can write on one line refuses the index.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -43,6 +43,7 @@ use ferrata::record::Record;
 use super::DIALECT;
 use super::error::AlpineError;
 use crate::provision::Available;
+use crate::provision::document;
 
 /// The architecture value a package carries when it belongs to every
 /// architecture the repository serves: in an index's `A:`, a `.PKGINFO`'s
@@ -113,8 +114,8 @@ pub(super) fn control_identity(record: &Record) -> String {
 /// Returns [`AlpineError::Index`] for text apk cannot read on from, naming the
 /// line; for a record this layer cannot fetch or record: a name a package
 /// cannot be addressed by, a version outside the grammar, an identity that is
-/// not a SHA-1 spelled as apk writes one, no architecture, or an origin that is
-/// not text; and for text apk reads by passing a record over: one ending
+/// not a SHA-1 spelled as apk writes one, no architecture, or an origin a plan
+/// cannot record; and for text apk reads by passing a record over: one ending
 /// without a line feed, or holding records whose names apk does not load,
 /// which ferrata counts without saying which.
 pub(super) fn parse(subject: &str, index: &[u8]) -> Result<Vec<Record>, AlpineError> {
@@ -227,17 +228,20 @@ pub(super) fn unrecordable(record: &Record) -> Option<String> {
 /// describes, or `None` where it can.
 ///
 /// The origin is the one field a plan carries that no alphabet holds, and a
-/// plan is text. Asked of an index's records only: a base's are carried as the
-/// bytes they are, and no plan records them.
+/// plan records it as text on one line, by the rule its writer holds a value to
+/// ([`document::unwritable`]). Asked of an index's records only: a base's are
+/// carried as the bytes they are, and no plan records them.
 fn unplannable(record: &Record) -> Option<String> {
     let origin = record.origin()?;
-    std::str::from_utf8(origin).is_err().then(|| {
-        format!(
-            "{} states the origin {:?}, which is not text a plan can record",
-            record.name(),
-            String::from_utf8_lossy(origin),
-        )
-    })
+    let reason = match std::str::from_utf8(origin) {
+        Ok(origin) => document::unwritable(origin)?,
+        Err(_) => "is not text a plan can record",
+    };
+    Some(format!(
+        "{} states the origin {:?}, which {reason}",
+        record.name(),
+        String::from_utf8_lossy(origin),
+    ))
 }
 
 /// Whether `record` is a package built for `architecture`: that one, or
@@ -468,6 +472,19 @@ mod tests {
         unrecorded.extend_from_slice(b"o:caf\xe9\n");
         let reason = refused(&unrecorded).to_string();
         assert!(reason.contains("origin"), "{reason}");
+    }
+
+    #[test]
+    fn an_origin_a_plan_cannot_write_is_refused_as_the_index_is_read() {
+        // Read, each would resolve and leave a plan no document can hold.
+        for origin in ["src\r", "s\rrc", " src", "src\t"] {
+            let text = fixture::record("a", "1.0-r0", "x86_64", "a", &format!("o:{origin}"));
+            let reason = refused(text.as_bytes()).to_string();
+            assert!(
+                reason.contains(&format!("the origin {origin:?}")),
+                "{reason}"
+            );
+        }
     }
 
     #[test]

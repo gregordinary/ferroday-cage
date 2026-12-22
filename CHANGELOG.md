@@ -2790,6 +2790,14 @@ consumer upgrading can skip it.
   output is complete, so a process forked while it did, and that ran no other
   program, held one open and kept the call waiting for as long as it lived. The
   launch stage makes them now, and hands the caller the ends it reads.
+- An Alpine index's record whose origin holds a carriage return, or begins or
+  ends with a space or a tab, refuses the index as it is read, as an origin that
+  is not UTF-8 does, and an origin with nothing in it is none. A release's `Date`
+  or `Valid-Until` folded over several lines, or holding a carriage return, is
+  recorded in a Debian plan on one line, and one with nothing in it is a date the
+  release does not state, as apt reads both. `alpine::KeySet` refuses a key name
+  that holds a line break or begins or ends with a space or a tab. Each resolved,
+  and the plan recording the resolution was then refused by `to_document`.
 
 ### Internal
 

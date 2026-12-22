@@ -717,6 +717,20 @@ pub(super) fn unwritable(value: &str) -> Option<&'static str> {
     }
 }
 
+/// `text` as a document records it on one line: each run of whitespace in it,
+/// a line break included, one space, and none at either end. `None` where it
+/// holds nothing but whitespace.
+///
+/// For a value whose words are its meaning and whose spacing is not, a date or
+/// a description, which its archive may fold over several lines and no value
+/// of which [`unwritable`] then refuses. A value whose spacing is part of it is
+/// asked of [`unwritable`] instead, and refused.
+#[cfg_attr(not(any(feature = "debian", feature = "alpine")), allow(dead_code))]
+pub(super) fn on_one_line(text: &str) -> Option<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 /// Reads `text` as a field-and-stanza document, every field of every stanza,
 /// for a fuzz target: it may not panic, and each field a stanza lists is one
 /// it answers for by name.

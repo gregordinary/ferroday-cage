@@ -151,9 +151,9 @@ pub struct ResolvedArchive {
     /// gives it. Always a SHA-256, whichever digests the release itself records
     /// for its indexes: this one is taken of the release.
     pub release_sha256: Digest,
-    /// The release's `Date` field, as written, when it carries one.
+    /// The release's `Date` field, on one line, when it carries one.
     pub date: Option<String>,
-    /// The release's `Valid-Until` field, as written, when it carries one.
+    /// The release's `Valid-Until` field, on one line, when it carries one.
     pub valid_until: Option<String>,
     /// The fingerprint of the certificate that verified the release, uppercase
     /// hex.
@@ -607,13 +607,13 @@ fn planned_digest(stanza: &document::Stanza<'_>, at: &str) -> Result<Digest, Deb
 mod tests {
     use super::*;
 
-    /// A plan with two archives, a package from each, an unsigned repository,
-    /// and a release carrying neither optional date.
     /// The SHA-256 spelled by repeating `fill` to its width.
     fn sha256(fill: &str) -> Digest {
         Digest::new(Algorithm::Sha256, &fill.repeat(64 / fill.len())).expect("lowercase hex")
     }
 
+    /// A plan with two archives, a package from each, an unsigned repository,
+    /// and a release carrying neither optional date.
     fn sample() -> Plan {
         Plan {
             kind: PlanKind::WholeRoot,
@@ -1364,5 +1364,163 @@ Source: local-suite
             Plan::parse_document("Suite: trixie\nArchitecture: arm64\n"),
             Err(DebianError::PlanDocument { .. }),
         ));
+    }
+
+    /// The spellings of `value` an archive's document may hold that a plan's
+    /// line cannot: folded within its text and below its field's name, holding
+    /// a carriage return, with whitespace the reader does not strip around it,
+    /// and with no text at all.
+    fn unwritable_spellings(value: &str) -> Vec<String> {
+        let (first, rest) = value.split_at(value.find(' ').unwrap_or(value.len() / 2));
+        vec![
+            format!("{first}\n {rest}"),
+            format!("\n {value}"),
+            format!("{value}\n more"),
+            format!("{first}\r{rest}"),
+            format!("{value}\r "),
+            format!("\u{a0}{value}\u{a0}"),
+            String::new(),
+            "\n .".to_string(),
+        ]
+    }
+
+    /// The plan of what a mirror serving `release` over one index of `stanza`
+    /// and a package `bb` of nothing unusual resolves to.
+    fn resolved(release: &str, stanza: &str) -> Result<Plan, DebianError> {
+        use crate::provision::debian::index::fixture;
+        use crate::provision::fetch::fixture::Canned;
+
+        let index = format!(
+            "{}\n{stanza}\n",
+            fixture::stanza(
+                "bb",
+                "1",
+                &fixture::digest_of("bb"),
+                "Priority: required\nRecommends: aa"
+            )
+        );
+        let release = format!(
+            "{release}SHA256:\n {} {} main/binary-amd64/Packages\n",
+            Algorithm::Sha256.hex_of(index.as_bytes()),
+            index.len(),
+        );
+        let served = [
+            ("Release", release.into_bytes()),
+            ("main/binary-amd64/Packages", index.into_bytes()),
+        ]
+        .map(|(path, body)| (format!("https://mirror.example/dists/trixie/{path}"), body));
+        crate::provision::debian::Debian::builder("trixie")
+            .architecture("amd64")
+            .mirror("https://mirror.example")
+            .trust_unsigned(true)
+            .extract_only(true)
+            .fetcher(Canned::new(served.into_iter().collect()))
+            .build()
+            .expect("the builder validates")
+            .resolve()
+    }
+
+    /// Joins `fields` as a stanza writes them, with `field`'s value `value`.
+    fn spelled(fields: &[(&str, String)], field: &str, value: &str) -> String {
+        fields
+            .iter()
+            .map(|(name, usual)| match *name == field {
+                true => format!("{name}:{value}\n"),
+                false => format!("{name}: {usual}\n"),
+            })
+            .collect()
+    }
+
+    /// Holds `plan` to one a document carries, and reads back as itself.
+    #[track_caller]
+    fn assert_writable(plan: &Plan, what: &str) {
+        let document = plan
+            .to_document()
+            .unwrap_or_else(|err| panic!("{what} resolved to a plan nothing can write: {err}"));
+        let read = Plan::parse_document(&document)
+            .unwrap_or_else(|err| panic!("{what} wrote a document nothing can read: {err}"));
+        assert_eq!(&read, plan, "{what}");
+    }
+
+    #[test]
+    fn what_an_archive_states_is_refused_as_it_is_read_or_is_what_a_plan_can_write() {
+        let release: Vec<(&str, String)> = [
+            ("Suite", "trixie"),
+            ("Codename", "trixie"),
+            ("Architectures", "amd64 arm64"),
+            ("Components", "main contrib"),
+            ("Date", "Sat, 11 Jul 2026 09:02:23 UTC"),
+            ("Valid-Until", "Sat, 18 Jul 2026 09:02:23 UTC"),
+        ]
+        .map(|(field, value)| (field, value.to_string()))
+        .into();
+        // One digest, which each algorithm's stanza states alone, so a plan
+        // records the one under test.
+        let packages: Vec<Vec<(&str, String)>> = [Algorithm::Sha256, Algorithm::Sha512]
+            .map(|algorithm| {
+                let digest = match algorithm {
+                    Algorithm::Sha512 => "SHA512",
+                    _ => "SHA256",
+                };
+                vec![
+                    ("Package", "aa".to_string()),
+                    ("Version", "1.0-1".to_string()),
+                    ("Architecture", "amd64".to_string()),
+                    ("Filename", "pool/a/aa_1.0-1_amd64.deb".to_string()),
+                    (digest, algorithm.hex_of(b"aa")),
+                    ("Installed-Size", "340".to_string()),
+                    ("Source", "src (1.0-1)".to_string()),
+                    ("Size", "69412".to_string()),
+                    ("Priority", "required".to_string()),
+                ]
+            })
+            .into();
+
+        // Every field a plan records of an archive is spelled above, or is the
+        // caller's or the plan's own.
+        for field in PACKAGE_FIELDS.iter().filter(|field| **field != "Archive") {
+            assert!(
+                packages.iter().flatten().any(|(name, _)| name == field),
+                "{field}"
+            );
+        }
+        for field in ARCHIVE_FIELDS {
+            let own = [
+                "Archive",
+                "Mirror",
+                "Release-SHA256",
+                "Signed-By",
+                "Signing-Key",
+            ];
+            assert!(
+                own.contains(field) || release.iter().any(|(name, _)| name == field),
+                "{field}"
+            );
+        }
+
+        for package in &packages {
+            let usual = resolved(&spelled(&release, "", ""), &spelled(package, "", ""))
+                .expect("the archive as it is usually written resolves");
+            assert!(usual.packages.iter().any(|package| package.name == "aa"));
+            assert!(usual.archives[0].date.is_some() && usual.archives[0].valid_until.is_some());
+            assert_writable(&usual, "the archive as it is usually written");
+
+            for (field, value) in package {
+                for value in unwritable_spellings(value) {
+                    let stanza = spelled(package, field, &value);
+                    if let Ok(plan) = resolved(&spelled(&release, "", ""), &stanza) {
+                        assert_writable(&plan, &format!("a package's {field} of {value:?}"));
+                    }
+                }
+            }
+        }
+        for (field, value) in &release {
+            for value in unwritable_spellings(value) {
+                let release = spelled(&release, field, &value);
+                if let Ok(plan) = resolved(&release, &spelled(&packages[0], "", "")) {
+                    assert_writable(&plan, &format!("a release's {field} of {value:?}"));
+                }
+            }
+        }
     }
 }
