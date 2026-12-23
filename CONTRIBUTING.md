@@ -346,7 +346,8 @@ CI runs all of these, and running them locally first is faster than a round trip
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
-cargo doc --workspace --all-features --no-deps   # RUSTDOCFLAGS='-D warnings'
+# with RUSTDOCFLAGS='-D warnings'
+cargo doc --workspace --all-features --no-deps --document-private-items
 ```
 
 Two further gates matter when the public API moves:

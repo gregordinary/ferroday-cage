@@ -208,7 +208,10 @@ jobs:
         if: always()
         uses: ./.github/actions/skipped-tests
       - name: Documentation (warning-clean)
-        run: cargo doc --locked --workspace --all-features --no-deps
+        # Private items included, since a link in one's documentation is
+        # resolved only where the item is documented. A public item's link to a
+        # private one, dead in the published documentation, still fails here.
+        run: cargo doc --locked --workspace --all-features --no-deps --document-private-items
         env:
           RUSTDOCFLAGS: -D warnings
       - name: Documentation (default features, warning-clean)
