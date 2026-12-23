@@ -858,6 +858,47 @@ fn keeping_a_capability_retains_only_it() {
     }
 }
 
+/// `CAP_DAC_OVERRIDE` sets aside the mode of a file whose owner and group the
+/// identity map holds, so a command that keeps it reads a file of the caller's
+/// that the caller's own mode refuses. The kept half is the control: it says
+/// the file is reached, and that the refusal is the drop's.
+#[test]
+fn dropping_capabilities_holds_the_command_to_a_files_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    let scratch = common::scratch_dir("caps-file-mode");
+    let file = scratch.join("execute-only");
+    std::fs::write(&file, "contents").expect("the scratch directory is writable");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o4111))
+        .expect("the file is the caller's own");
+    let read = |drop: bool| {
+        let mut builder = Cage::builder()
+            .rootfs(rootfs)
+            .bind_ro(&scratch, "/mnt")
+            .command("/bin/busybox")
+            .args(["cat", "/mnt/execute-only"]);
+        if drop {
+            builder = builder.drop_all_capabilities();
+        }
+        builder
+            .build()
+            .expect("a valid sandbox configuration")
+            .output()
+            .expect("the sandbox launches")
+    };
+    let kept = read(false);
+    assert!(kept.status.success(), "{kept:?}");
+    assert_eq!(kept.stdout, b"contents");
+    let dropped = read(true);
+    assert!(!dropped.status.success(), "{dropped:?}");
+    assert_eq!(dropped.stdout, b"");
+    let said = String::from_utf8_lossy(&dropped.stderr);
+    assert!(said.contains("Permission denied"), "{said}");
+}
+
 // ---------------------------------------------------------------------------
 // Seccomp reports: each call the filter refuses, answered by the caller.
 // ---------------------------------------------------------------------------

@@ -536,7 +536,23 @@ let status = Cage::builder()
 The drop narrows the bounding, ambient, permitted, effective, and inheritable
 sets, so a dropped capability cannot be regained across the command's `execve`.
 It drops every capability the running kernel defines, including any added to
-the kernel after this library was built. A command that creates a user
+the kernel after this library was built.
+
+Two of the capabilities, `CAP_DAC_OVERRIDE` and `CAP_DAC_READ_SEARCH`, set a
+file's mode aside. The kernel honors them only for a file whose owner and group
+are both in the [identity map](identity-maps.md). Under the single-identity map
+those are files of the calling user's own user and group. A command that keeps
+the capabilities reads one whose mode refuses it, such as a file of mode `4111`,
+through a read-only bind as through any other. A range map adds the files of the
+subordinate ids. The map of an unprivileged caller does not hold the host's
+root, so `/etc/shadow` or a set-user-ID program of root's opens only as its mode
+allows the calling user, with the capabilities or without them.
+
+Dropping them holds the command to the mode. It does not hold the mode: root in
+the sandbox owns the calling user's files, and a command can `chmod` one it
+reaches through a writable bind.
+
+A command that creates a user
 namespace of its own still holds every capability inside it, as any process
 does, over what that namespace owns: the namespaces it creates beside it, and
 none of the sandbox's. The [curated seccomp roster](#seccomp-syscall-filters)

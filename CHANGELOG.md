@@ -40,6 +40,8 @@ consumer upgrading can skip it.
   `--netstack-log`, which it requires, and `--netstack-no-report-servers` turns
   off what a profile turned on. The log and the event stream carry the reports,
   the latter as a `network` event whose `report` is `server-asked`.
+- The guide's "Capability drops" states which files a command that keeps its
+  capabilities reads past their mode.
 
 ## [0.7.0] - 2026-12-22
 
