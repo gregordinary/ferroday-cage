@@ -2059,6 +2059,27 @@ fn reporting_servers_needs_the_log_that_writes_them() {
 }
 
 #[test]
+fn a_run_that_learns_is_refused_what_contradicts_it() {
+    let learn = |flags: &[&'static str]| {
+        let line = ["--rootfs", "/r", "--netstack", "--netstack-learn", "l.toml"];
+        [&line[..], flags, &["/x"]].concat()
+    };
+    let options = run_options(&learn(&["--netstack-deny", "@local", "--netstack-log"]));
+    assert_eq!(options.netstack_learn.as_deref(), Some(Path::new("l.toml")));
+    for flags in [
+        &["--netstack-allow", "example.com"][..],
+        &["--netstack-no-report-servers"],
+        &["--print-resolved"],
+    ] {
+        let err = parse_error(&learn(flags));
+        let named = format!("--netstack-learn cannot be used with {}", flags[0]);
+        assert!(err.contains(&named), "{err}");
+    }
+    let err = parse_error(&["--rootfs", "/r", "--netstack-learn", "l.toml", "/x"]);
+    assert!(err.contains("require --netstack"), "{err}");
+}
+
+#[test]
 fn netstack_modifiers_require_netstack() {
     let err = parse_error(&["--rootfs", "/r", "--netstack-mtu", "1400", "/bin/true"]);
     assert!(err.contains("require --netstack"), "{err}");

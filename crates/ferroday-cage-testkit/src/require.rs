@@ -207,6 +207,8 @@ impl Requirement {
 /// - One that runs a tool of the host's own has none to run on a host without
 ///   it, as the Debian layer's tests run `dpkg`, and `fcage`'s tests of the
 ///   install profiles run npm, pip and cargo.
+/// - One that holds a stack's rules to an address of the host's own depends on
+///   which address that is, as the rules a run learns do.
 ///
 /// None of those is a host that failed to provide what a run asked of it.
 #[track_caller]

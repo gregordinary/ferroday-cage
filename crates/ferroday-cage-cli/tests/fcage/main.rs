@@ -17,6 +17,7 @@ mod install;
 mod json;
 mod keyring_horizon;
 mod launch;
+mod learn;
 mod netstack;
 mod output;
 mod provision;

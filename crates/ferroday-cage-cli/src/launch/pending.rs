@@ -15,7 +15,8 @@ use ferroday_cage::{
 use super::start::{route_streams, start, supervise, wait_with_deadline};
 use crate::args::Options;
 use crate::events::{Event, Fault};
-use crate::exit::{Failure, finish, settle, settled_code};
+use crate::exit::{Failure, fail, finish, settle, settled_code};
+use crate::netstack::{LearnFile, Learner};
 use crate::{forward, netstack, output, streams, terminal};
 
 /// Composes the native network stack a `--netstack` run attaches: the
@@ -134,11 +135,22 @@ pub(super) fn run_pending(
     });
     let stopped = beside.stop();
     let undelivered = settle(relay);
-    // Printed after the stream relays have delivered the command's output, so
-    // it lands after that output, and after the terminal relay has restored the
+    // Said after the stream relays have delivered the command's output, so it
+    // lands after that output, and after the terminal relay has restored the
     // caller's terminal, so it is not stair-stepped.
-    report_unclean_stop(stopped);
-    settled_code(outcome, &undelivered)
+    let unwritten = stopped.settle(outcome.is_ok());
+    let code = settled_code(outcome, &undelivered);
+    unwritten_code(unwritten).unwrap_or(code)
+}
+
+/// Says that the file `--netstack-learn` names could not be written, where
+/// `unwritten`, what [`Stopped::settle`] returned, says so, and answers the
+/// status the run then exits with, whatever its command's was.
+///
+/// Said after the outcome, as a relay's failure is, so the last thing a run
+/// says is what decides its status.
+pub(super) fn unwritten_code(unwritten: Result<(), Fault>) -> Option<ExitCode> {
+    unwritten.err().map(fail)
 }
 
 /// What a launch starts beside its sandbox, which holds the sandbox at the
@@ -150,6 +162,9 @@ pub(super) struct Wanted {
     pub(super) stack: Option<NetStack>,
     /// Which of the stack's reports the run writes, where it writes any.
     pub(super) shown: Option<netstack::Shown>,
+    /// What learns from the stack's reports, and where what it learns goes,
+    /// where the run learns.
+    pub(super) learning: Option<(Learner, LearnFile)>,
     /// The stack's publications as requested, each a host address and the
     /// sandbox's port behind it.
     pub(super) publications: Vec<(SocketAddr, u16)>,
@@ -176,8 +191,11 @@ pub(super) struct Beside {
     handle: Option<NetStackHandle>,
     /// The `--forward-loopback` forwards.
     forwards: Option<forward::Forwards>,
-    /// The thread handing on the stack's reports, where the run writes any.
+    /// The thread handing on the stack's reports, where the run writes any or
+    /// learns from them.
     stack_reports: Option<netstack::StackReports>,
+    /// Where what the run learns goes, where it learns.
+    learned: Option<LearnFile>,
     /// The thread every report of the run's goes through to standard error,
     /// where the run writes any.
     reports: Option<output::Reports>,
@@ -218,6 +236,7 @@ impl Beside {
         let Wanted {
             stack,
             shown,
+            learning,
             publications,
             forwards,
             session_reports,
@@ -226,7 +245,7 @@ impl Beside {
             .map(|stack| stack.attach(pending))
             .transpose()
             .map_err(|error| Failure::Fcage(error.into()))?;
-        self.start_forwards_and_reports(pending, forwards, shown)?;
+        self.start_forwards_and_reports(pending, forwards, shown, learning)?;
         if session_reports {
             self.start_reports()?;
         }
@@ -248,7 +267,8 @@ impl Beside {
     }
 
     /// Starts the forwards `wanted` names and the reporting the run asks for:
-    /// the stack's reports `shown` selects, and the thread both write through.
+    /// the stack's reports `shown` selects, what learns from them, and the
+    /// thread both write through.
     ///
     /// A failure is the run's, and leaves what had started for
     /// [`abandon`](Self::abandon).
@@ -257,22 +277,25 @@ impl Beside {
         pending: &Pending<'_>,
         wanted: Vec<(SocketAddr, forward::Target)>,
         shown: Option<netstack::Shown>,
+        learning: Option<(Learner, LearnFile)>,
     ) -> Result<(), Failure> {
-        let shown = shown.filter(|_| self.handle.is_some());
-        if wanted.is_empty() && shown.is_none() {
+        let read = self.handle.is_some() && (shown.is_some() || learning.is_some());
+        if wanted.is_empty() && !read {
             return Ok(());
         }
         let reporter = self.start_reports()?;
-        if let (Some(shown), Some(handle)) = (shown, self.handle.as_mut()) {
+        if let Some(handle) = self.handle.as_mut().filter(|_| read) {
+            let (learner, file) = learning.unzip();
+            self.learned = file;
             let taken = handle
                 .take_reports()
                 .expect("a handle just attached still holds its reports");
-            let started =
-                netstack::StackReports::start(taken, shown, reporter.clone()).map_err(|err| {
+            let started = netstack::StackReports::start(taken, shown, learner, reporter.clone())
+                .map_err(|err| {
                     Failure::Fcage(
                         Fault::doing(
                             "fcage",
-                            "starting the thread that writes the network stack's reports",
+                            "starting the thread that reads the network stack's reports",
                             &err,
                         )
                         .into(),
@@ -316,22 +339,22 @@ impl Beside {
     /// sandbox, then the stack, and then the reports, once every report of
     /// both is written. So `fcage`'s own last lines follow them.
     ///
-    /// A stack that does not stop cleanly is returned rather than reported: it
-    /// loses no data, so it is a warning rather than the run's outcome, for the
-    /// caller to print once the stream relays have delivered the command's
-    /// output.
-    pub(super) fn stop(self) -> Result<(), NetStackError> {
+    /// What is left to say and to write comes back rather than being done here,
+    /// for the caller to [`settle`](Stopped::settle) once the stream relays have
+    /// delivered the command's output.
+    pub(super) fn stop(self) -> Stopped {
         if let Some(forwards) = self.forwards {
             forwards.stop();
         }
         let stopped = self.handle.map(NetStackHandle::stop).transpose();
-        if let Some(stack_reports) = self.stack_reports {
-            stack_reports.finish();
-        }
+        let learner = self.stack_reports.and_then(netstack::StackReports::finish);
         if let Some(reports) = self.reports {
             reports.finish();
         }
-        stopped.map(|_| ())
+        Stopped {
+            stack: stopped.map(|_| ()),
+            learned: self.learned.map(|file| (file, learner)),
+        }
     }
 
     /// Stops what started, where the run fails before its sandbox is released
@@ -342,15 +365,49 @@ impl Beside {
     }
 }
 
-/// Says that the network stack did not stop cleanly, where `stopped`, what
-/// [`Beside::stop`] returned, says so: a warning, since the stack loses no
-/// data, which the caller says once the run's own output is delivered.
-pub(super) fn report_unclean_stop(stopped: Result<(), NetStackError>) {
-    if let Err(error) = stopped {
-        output::report(format_args!(
-            "fcage: the network stack did not stop cleanly: {}",
-            ErrorChain::new(&error)
-        ));
+/// What [`Beside::stop`] leaves to say, and to write, once the run's own output
+/// is delivered.
+#[must_use = "what the run learned is written by settling it"]
+pub(super) struct Stopped {
+    /// Whether the network stack stopped cleanly.
+    stack: Result<(), NetStackError>,
+    /// Where what the run learned goes, and what learned it, where the run
+    /// learns.
+    learned: Option<(LearnFile, Option<Learner>)>,
+}
+
+impl Stopped {
+    /// Says that the network stack did not stop cleanly, where it did not, and
+    /// writes what the run learned, where it learns and `ran` says its command
+    /// did.
+    ///
+    /// The first is a warning, since the stack loses no data, and so is a list
+    /// that leaves something out, which admits less than the run reached. A
+    /// file that cannot be written is the failure returned.
+    pub(super) fn settle(self, ran: bool) -> Result<(), Fault> {
+        if let Err(error) = &self.stack {
+            output::report(format_args!(
+                "fcage: the network stack did not stop cleanly: {}",
+                ErrorChain::new(error)
+            ));
+        }
+        let Some((file, learner)) = self.learned.filter(|_| ran) else {
+            return Ok(());
+        };
+        let path = file.path().display();
+        let learner = learner.ok_or_else(|| {
+            let lost = "the thread that reads the network stack's reports failed";
+            Fault::plain("fcage", format!("nothing is written to {path}: {lost}"))
+        })?;
+        let learned = learner.learned(self.stack.is_ok());
+        file.write(&learned.text)?;
+        if !learned.missing.is_empty() {
+            output::report(format_args!(
+                "fcage: the rules in {path} are incomplete: {}",
+                learned.missing.join("; ")
+            ));
+        }
+        Ok(())
     }
 }
 

@@ -40,6 +40,12 @@ consumer upgrading can skip it.
   `--netstack-log`, which it requires, and `--netstack-no-report-servers` turns
   off what a profile turned on. The log and the event stream carry the reports,
   the latter as a `network` event whose `report` is `server-asked`.
+- `fcage --netstack-learn FILE` writes the allow rules that admit what a run
+  reached, as a profile's `[netstack]` table to review: one for each server a
+  flow asked for, or for a name or an address where it asked for none. The run is
+  held to no allow rule, a profile's own set aside, and still to every deny rule.
+  `FILE` must not exist. One that leaves something out says so, and a run that
+  reached nothing is written as a table that denies everything.
 - Three example profiles install a project's dependencies: `install-npm.toml`,
   `install-python.toml` and `install-cargo.toml`, beside `agent-tools.toml` in
   the library's `examples`. Each takes two launches of `fcage`. The first

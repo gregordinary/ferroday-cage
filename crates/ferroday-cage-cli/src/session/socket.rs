@@ -258,8 +258,8 @@ impl Drop for Socket {
     }
 }
 
-/// The directory a socket's `path` names it in, as a path `open` takes, and its
-/// name there; `None` where the path names no socket, as one that ends in a
+/// The directory `path` names a socket or a file in, as a path `open` takes, and
+/// its name there; `None` where the path names neither, as one that ends in a
 /// slash does.
 pub fn place(path: &Path) -> Option<(&Path, &OsStr)> {
     let name = path
@@ -274,7 +274,7 @@ pub fn place(path: &Path) -> Option<(&Path, &OsStr)> {
     Some((parent, name))
 }
 
-/// Opens the directory a socket is named in, to reach the socket through.
+/// Opens the directory a socket or a file is named in, to reach it through.
 pub fn open_directory(parent: &Path) -> io::Result<OwnedFd> {
     Ok(rustix::fs::open(
         parent,

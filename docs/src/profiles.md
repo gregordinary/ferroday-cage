@@ -591,7 +591,8 @@ it:
   `--netstack` the table is unused, and `fcage` says so on standard error.
   `--netstack-allow`, `--netstack-deny`, `--netstack-host-port` and
   `--netstack-publish` extend its lists, and the other `--netstack-*` flags
-  replace its settings. The table is `fcage`'s. The library's sandbox format
+  replace its settings. `--netstack-learn` [sets its allow rules
+  aside](userspace-networking.md#learning-an-allowlist) for the run. The table is `fcage`'s. The library's sandbox format
   has no `netstack` key, since a stack is attached to a launch rather than set
   on its sandbox.
 

@@ -919,7 +919,8 @@ reports of their own.
 
 A stack with no rules reports every flow it carries, with the name its
 nameserver resolved for the destination. Its reports are therefore the list an
-allowlist starts from, once they say which server each flow asks for.
+allowlist starts from, once they say which server each flow asks for. `fcage`
+[writes one from them](#learning-an-allowlist).
 
 #### The server a flow asks for
 
@@ -1197,14 +1198,17 @@ fcage: the network stack refused tcp from 10.0.2.15:41234 to 192.0.2.1:443: no a
 
 `--netstack-log` writes every report, the flows the stack carries and the
 questions it relays too. With no rules that is a log of where the sandbox goes,
-by name. Add `--netstack-report-servers` to learn what an allowlist needs: it
-[reads each flow](#the-server-a-flow-asks-for) for the server it asks for, and
-the log tells apart the names that share an address. The flag requires
-`--netstack-log`:
+by name. `--netstack-report-servers`, which requires `--netstack-log`, adds the
+server each flow asks for, which the stack [reads from the
+flow](#the-server-a-flow-asks-for). The log then tells apart the names that share
+an address:
 
 ```text
 fcage: the network stack read tcp from 10.0.2.15:41236 to 192.0.2.7:443 (example.com): it asks for www.example.com
 ```
+
+`--netstack-learn FILE` [writes the allow rules](#learning-an-allowlist) that
+admit what a run reached.
 
 `--netstack-publish HOST GUEST_PORT` publishes a guest port, where `HOST` is an
 `ADDRESS:PORT` or a bare port on `127.0.0.1`. A publication on port 0 has
@@ -1227,6 +1231,63 @@ does a host directory bound over `/etc`. These are the rules every managed
 With `--netstack-no-nameserver` nothing is named, and the sandbox keeps the
 `resolv.conf` its rootfs ships. The flag conflicts with `--share-net` and with
 `--restrict`.
+
+#### Learning an allowlist
+
+`--netstack-learn FILE` runs the command once and writes the allow rules that
+admit what it reached, as a `[netstack]` table:
+
+```sh
+fcage --rootfs ./alpine --netstack --netstack-learn learned.toml -- ./fetch.sh
+```
+
+```toml
+[netstack]
+allow = [
+    "files.pythonhosted.org:443",
+    "pypi.org:443",
+    # No server was read on a flow to it. This is the name last resolved to the address, which others can share.
+    "git.example.org:22",
+]
+```
+
+`--profile learned.toml --netstack` then holds a run to them.
+
+The list is for review. The run is held to no allow rule, so the list has
+whatever the command asked for, wanted or not. Learn from a command whose inputs
+are already reviewed. A profile's own allow rules are set aside for the run,
+which `fcage` says, and `--netstack-allow` is refused. Deny rules hold, from the
+profile and from `--netstack-deny`. What they refuse is not listed, and they are
+not written to the file.
+
+Each rule is one name or one address, on one port:
+
+- A flow is listed by the server it asks for. Where that is a name the command
+  never looked up, as behind a proxy, the name that led there is listed too.
+- A TCP flow that asks for no server the stack reads is listed by the name last
+  resolved to its address, with a comment. A ClientHello that carries Encrypted
+  Client Hello is one of these, and a name rule [refuses it](#server-names).
+- A flow to an address the stack's nameserver did not resolve is listed by
+  address.
+- A name rule admits no private address and no UDP. A flow to either is listed by
+  address, beside the name whose lookup it needs. A QUIC connection is listed by
+  its server's name alone, since its client falls back to TCP.
+- A flow through a mapped gateway port is not listed, since no rule decides it.
+
+A name rule also admits no address on the [host's own networks](#names), private
+or not. A flow to a global address on one is listed by name alone. A run held to
+the list is refused there, and `fcage` says why. Add its address by hand.
+
+The file never admits more than it lists. A run that reached nothing is written
+as a table that denies everything, since a stack with an empty `allow` carries
+everything. The file is marked `INCOMPLETE`, with the reason, where the stack
+dropped a report or no rule can name what the command reached. `fcage` says so
+too.
+
+`FILE` must not exist. It is written once the command has ended, whatever its
+status, or once its `--timeout` has expired. A `--serve` session writes it at its
+end. A run whose command never starts writes none. Where the file cannot be
+written, `fcage` exits 125, whatever the command's status.
 
 ### A worked example
 

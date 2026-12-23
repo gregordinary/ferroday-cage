@@ -152,7 +152,8 @@ TCP/IP stack for IPv4 and IPv6 with no helper binary, outbound and to any port
 it goes outbound. Under them, each connection or UDP flow the stack refuses is reported on
 standard error, saying why, and `--netstack-log` reports every one. With it,
 `--netstack-report-servers` reports the server each asks for, by its TLS server name or its
-HTTP host.
+HTTP host. `--netstack-learn FILE` writes the allow rules that admit what a run reached, as a
+profile's `[netstack]` table to review.
 
 Instead of a stack, `--forward-loopback PORT TARGET` gives the command one way out. The
 command connects to `PORT` on its loopback, and `fcage` carries each connection to a unix

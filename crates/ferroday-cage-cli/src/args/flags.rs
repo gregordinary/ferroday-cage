@@ -2350,6 +2350,24 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--netstack-learn",
+        section: Section::Networking,
+        placeholder: "FILE",
+        help: &[
+            "Write the allow rules that admit what the command",
+            "reached to FILE, a new file, as a profile's [netstack]",
+            "table to review: one for each server a flow asked for",
+            "and its port, or for a name or address where it asked",
+            "for none. The run is held to no allow rule, a",
+            "profile's own set aside, and still to every deny rule",
+        ],
+        take: Take::One(|options, _flag, value| {
+            options.netstack_learn = Some(PathBuf::from(value));
+            Ok(())
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--restrict",
         section: Section::Hardening,
         help: &[

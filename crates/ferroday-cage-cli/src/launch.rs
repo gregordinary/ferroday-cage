@@ -24,11 +24,12 @@ use ferroday_cage::{
 use crate::args::{CapsChoice, Joining, KILL_AFTER, Options, compose_seccomp};
 use crate::events::{EndReason, Event, Fault};
 use crate::exit::{Diagnostic, Failure, fail, usage_error};
+use crate::netstack::{LearnFile, Learner, unbounded};
 use crate::profile::{Profile, ProfileFormat, load_profile};
 use crate::provisioning::{provision, provisioner};
 use crate::{netstack, output, session, streams};
 use pending::{
-    Beside, Wanted, name_the_stacks_nameserver, netstack_builder, report_unclean_stop, run_pending,
+    Beside, Wanted, name_the_stacks_nameserver, netstack_builder, run_pending, unwritten_code,
 };
 use process::apply_process;
 use restricted::run_restricted;
@@ -275,8 +276,24 @@ impl Launch<CageBuilder> {
         let mut ruled = false;
         let mut publications = Vec::new();
         let mut stack_settings = None;
+        let mut learning = None;
         let stack = if options.netstack {
-            let composed = netstack_builder(&options, profile_stack.unwrap_or_default());
+            let mut composed = netstack_builder(&options, profile_stack.unwrap_or_default());
+            if let Some(path) = &options.netstack_learn {
+                let file = LearnFile::check(path).map_err(fail)?;
+                // The parse refuses --netstack-allow beside it, so these are
+                // the profile's.
+                if !composed.get_allow().is_empty() {
+                    output::say(format_args!(
+                        "fcage: --netstack-learn sets aside the allow rules in the profile's \
+                         {}: this run is held to none",
+                        profile_format.netstack(),
+                    ))
+                    .map_err(|output::ReaderGone| Failure::ReaderGone.report())?;
+                }
+                composed = unbounded(&composed).map_err(fail)?;
+                learning = Some((Learner::new(&composed).map_err(fail)?, file));
+            }
             ruled = !composed.get_allow().is_empty() || !composed.get_deny().is_empty();
             publications = composed.get_publications().collect();
             stack_settings = Some(composed.clone());
@@ -497,6 +514,7 @@ impl Launch<CageBuilder> {
             beside: Wanted {
                 stack,
                 shown: netstack::Shown::of(options.netstack_log, ruled),
+                learning,
                 publications,
                 forwards: options.forwards,
                 session_reports: options.serve.is_some(),
@@ -612,8 +630,8 @@ impl Launch<CageBuilder> {
         // The socket goes before the session says it ended, so a program that
         // reads `ended` finds the path free.
         drop(socket);
-        report_unclean_stop(stopped);
-        match outcome {
+        let unwritten = stopped.settle(outcome.is_ok());
+        let code = match outcome {
             Ok(reason) => {
                 let code = match reason {
                     EndReason::SandboxEnded(status) => status.shell_code(),
@@ -623,7 +641,8 @@ impl Launch<CageBuilder> {
                 ExitCode::from(code)
             }
             Err(fault) => fail(Diagnostic(fault)),
-        }
+        };
+        unwritten_code(unwritten).unwrap_or(code)
     }
 }
 

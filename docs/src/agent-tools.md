@@ -507,8 +507,8 @@ counted, and the example says how many once the stack has stopped.
 grammar](userspace-networking.md#destination-rules). `github.com:443` admits a
 dependency fetched from Git. A mirror on the local network needs an address
 rule, since a name rule never admits a private address. `fcage --netstack
---netstack-log --netstack-report-servers` with no rules writes every server a
-build asks for, which is how to learn what a list needs.
+--netstack-learn FILE` [writes the rules](userspace-networking.md#learning-an-allowlist)
+that admit what one run of a build reached, for review.
 
 `--registries` needs the host's own root. The empty root binds the host's
 `/etc`, and a host directory bound there claims its `resolv.conf`. The library

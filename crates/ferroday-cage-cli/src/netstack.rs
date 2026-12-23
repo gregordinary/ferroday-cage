@@ -21,6 +21,14 @@
 //! error's reader. The stack drops a report its queue has no room for, and the
 //! writer one it holds no room for. Each counts what it dropped, and the count
 //! is written once the run ends.
+//!
+//! Under `--netstack-learn` the same thread hands every report to a
+//! [`Learner`], written or not, which makes the run's allow rules of them
+//! ([`learn`]).
+
+mod learn;
+
+pub(crate) use learn::{LearnFile, Learner, unbounded};
 
 use std::io;
 use std::thread::JoinHandle;
@@ -51,41 +59,56 @@ impl Shown {
     }
 }
 
-/// The thread that hands the stack's reports to the run's writer.
+/// The thread that hands the stack's reports to the run's writer, and to its
+/// learner.
 pub(crate) struct StackReports {
     /// The thread, which ends once the stack has stopped and every report has
-    /// been handed on.
-    thread: JoinHandle<()>,
+    /// been handed on, with the learner it was given.
+    thread: JoinHandle<Option<Learner>>,
 }
 
 impl StackReports {
     /// Starts handing the reports `shown` selects from `reports` to
-    /// `reporter`.
+    /// `reporter`, and every one to `learner`, where the run has one.
     pub(crate) fn start(
         reports: Reports<NetStackReport>,
-        shown: Shown,
+        shown: Option<Shown>,
+        learner: Option<Learner>,
         reporter: Reporter,
     ) -> io::Result<StackReports> {
         let thread = std::thread::Builder::new()
             .name("fcage-netstack-reports".to_string())
-            .spawn(move || hand_on(&reports, shown, &reporter))?;
+            .spawn(move || hand_on(&reports, shown, learner, &reporter))?;
         Ok(StackReports { thread })
     }
 
     /// Waits until every report has been handed on, which is once the stack
-    /// has stopped.
-    pub(crate) fn finish(self) {
+    /// has stopped, and hands back the learner, which has then taken them all.
+    pub(crate) fn finish(self) -> Option<Learner> {
         // A thread that panicked has nothing left to hand on.
-        let _ = self.thread.join();
+        self.thread.join().ok().flatten()
     }
 }
 
-/// Hands each report `shown` selects to `reporter`, as a line of `fcage`'s,
-/// until the stack has stopped, and then how many reports the stack dropped,
-/// where it dropped any.
-fn hand_on(reports: &Reports<NetStackReport>, shown: Shown, reporter: &Reporter) {
+/// Hands each report `shown` selects to `reporter`, as a line of `fcage`'s, and
+/// each one to `learner`, until the stack has stopped, and then how many
+/// reports the stack dropped, where it dropped any.
+fn hand_on(
+    reports: &Reports<NetStackReport>,
+    shown: Option<Shown>,
+    mut learner: Option<Learner>,
+    reporter: &Reporter,
+) -> Option<Learner> {
     while let Ok(report) = reports.recv() {
-        if shown == Shown::Every || report.is_refusal() {
+        if let Some(learner) = &mut learner {
+            learner.note(&report);
+        }
+        let written = match shown {
+            Some(Shown::Every) => true,
+            Some(Shown::Refusals) => report.is_refusal(),
+            None => false,
+        };
+        if written {
             reporter.offer(events::network(&report));
         }
     }
@@ -93,6 +116,10 @@ fn hand_on(reports: &Reports<NetStackReport>, shown: Shown, reporter: &Reporter)
     if dropped > 0 {
         reporter.offer(Event::queue_full("network", "the network stack", dropped));
     }
+    if let Some(learner) = &mut learner {
+        learner.missed(dropped);
+    }
+    learner
 }
 
 #[cfg(test)]

@@ -253,6 +253,9 @@ pub(crate) struct Options {
     pub(crate) netstack_deny: Vec<DestinationRule>,
     pub(crate) netstack_log: bool,
     pub(crate) netstack_report_servers: Option<bool>,
+    /// `--netstack-learn`: the file the allow rules that admit what the run
+    /// reached are written to.
+    pub(crate) netstack_learn: Option<PathBuf>,
     /// The `--forward-loopback` listeners, each with its target on the host.
     pub(crate) forwards: Vec<(SocketAddr, forward::Target)>,
     /// What the Gentoo listings take of their own.
@@ -669,6 +672,33 @@ fn launch_invocation(
             "--netstack-report-servers requires --netstack-log, which writes what it reports"
                 .to_string(),
         );
+    }
+    // A run that learns is held to no allow rule, and reads every flow for its
+    // server, whatever a profile says of either. A flag that says otherwise
+    // asks for two different runs.
+    if options.netstack_learn.is_some() {
+        let refused = [
+            (
+                !options.netstack_allow.is_empty(),
+                "--netstack-allow",
+                "the run it learns from is held to no allow rule",
+            ),
+            (
+                options.netstack_report_servers == Some(false),
+                "--netstack-no-report-servers",
+                "it learns from the server each flow asks for",
+            ),
+            (
+                options.print_resolved,
+                "--print-resolved",
+                "it prints a launch's inputs and starts nothing",
+            ),
+        ];
+        if let Some((_, flag, why)) = refused.iter().find(|(given, _, _)| *given) {
+            return Err(format!(
+                "--netstack-learn cannot be used with {flag}: {why}"
+            ));
+        }
     }
     // A forward listens on the isolated network's loopback, which neither of
     // the other two networks gives the sandbox.
