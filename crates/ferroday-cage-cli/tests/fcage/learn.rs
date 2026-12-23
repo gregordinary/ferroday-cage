@@ -22,6 +22,8 @@ const ASKED: &str = "files.example";
 /// Another name at that server's address, which the command looks up and asks
 /// for nothing.
 const BESIDE: &str = "index.example";
+/// A name at another address, which the server answers for as a proxy does.
+const PROXIED: &str = "origin.example";
 
 /// A web server on the host's own address, two names that lead to it, and the
 /// root a command asks for them from.
@@ -64,7 +66,9 @@ impl Site {
                 }
             }
         });
-        let zone = [ASKED, BESIDE].map(|name| (name, vec![(name, Record::A(address))]));
+        let elsewhere = Ipv4Addr::new(198, 51, 100, 7);
+        let zone = [(ASKED, address), (BESIDE, address), (PROXIED, elsewhere)]
+            .map(|(name, address)| (name, vec![(name, Record::A(address))]));
         Some(Site {
             rootfs: rootfs.to_str().expect("a UTF-8 fixture path").to_string(),
             address,
@@ -164,6 +168,8 @@ fn learned_rules_admit_their_run_alone(site: &Site, scratch: &str) {
             format!("tcp:{address}:{port}"),
         ]
     );
+    let text = std::fs::read_to_string(learned).expect("the learned file");
+    assert!(text.contains(&format!("\n#   {BESIDE}\n")), "{text}");
 
     let held = ["--profile", learned];
     let (answered, replay) = site.answered(|| site.run(&held, &script));
@@ -172,6 +178,32 @@ fn learned_rules_admit_their_run_alone(site: &Site, scratch: &str) {
     assert_eq!(answered, 0, "{}", stderr(&other));
     let refused = format!("question for {BESIDE} from");
     assert!(stderr(&other).contains(&refused), "{}", stderr(&other));
+}
+
+/// A command behind a proxy can look its server up too, and finds it at another
+/// address. The list has the proxy's name beside the server's, so it admits the
+/// run.
+#[test]
+fn the_learned_rules_admit_a_run_through_a_proxy_whose_server_was_looked_up() {
+    let Some(site) = Site::open() else {
+        return;
+    };
+    let dir = common::scratch_dir("learn-proxy");
+    let learned = dir.join("learned.toml");
+    let learned = learned.to_str().expect("a UTF-8 path");
+    let script = format!(
+        "/usr/bin/getent hosts {PROXIED}; {}",
+        site.ask_through(BESIDE, PROXIED)
+    );
+    let (answered, run) = site.answered(|| site.run(&["--netstack-learn", learned], &script));
+    assert_eq!(answered, 1, "{}", stderr(&run));
+    let listed = rules(Path::new(learned), "allow");
+    for name in [BESIDE, PROXIED] {
+        let rule = format!("{name}:{}", site.port);
+        assert!(listed.contains(&rule), "{listed:?}");
+    }
+    let (answered, replay) = site.answered(|| site.run(&["--profile", learned], &script));
+    assert_eq!(answered, 1, "{}", stderr(&replay));
 }
 
 /// Set inside a sandbox to make [`probe_a_global_address_of_the_host_s_own`]

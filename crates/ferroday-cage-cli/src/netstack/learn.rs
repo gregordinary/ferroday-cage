@@ -9,16 +9,16 @@
 //! it follows from what a name rule admits:
 //!
 //! - A name rule admits the lookup of its own name alone. A flow that asks for
-//!   a server the command never looked up went there through another name,
-//!   which is listed too.
+//!   a server the stack did not resolve to its address went there through
+//!   another name, which is listed too.
 //! - A name rule admits an address the stack's nameserver resolved. A flow to
 //!   one it did not is listed by address.
 //! - A name rule admits TCP, and no local address: one in a private range, or on
 //!   one of the host's own networks. A flow of datagrams, or to a local address,
 //!   is listed by address, beside the name that resolves to it.
 //!
-//! What the list cannot say in a rule it says in a comment, and it admits
-//! nothing it does not list. An empty `allow` would: a stack with no rule
+//! What the list cannot say in a rule it says in a comment, a lookup that led to
+//! no flow among it, and it admits nothing it does not list. An empty `allow` would: a stack with no rule
 //! carries everything. So a run that reached nothing is written as a table that
 //! denies every address and name.
 
@@ -49,8 +49,8 @@ const MOST_KEPT: usize = 65_536;
 /// The most comments one rule is given.
 const MOST_COMMENTS: usize = 3;
 
-/// The record types a lookup of a name's addresses asks for: A and AAAA.
-const ADDRESS_TYPES: [u16; 2] = [1, 28];
+/// The most entries one of the list's notes names.
+const MOST_NOTED: usize = 20;
 
 /// `stack` as a run that learns attaches it: held to no allow rule, and
 /// reading every flow for the server it asks for.
@@ -130,7 +130,9 @@ impl LearnFile {
     }
 
     /// Makes the file, holding `text`. One that cannot be written whole is
-    /// removed: a table cut short could read as one with no rules.
+    /// removed: a table cut short could read as one with no rules. So is one the
+    /// path does not lead to, where the command moved the directory and could
+    /// leave a file of its own in the path's place.
     pub(crate) fn write(&self, text: &str) -> Result<(), Fault> {
         let written = || -> io::Result<()> {
             let mut file = File::from(rustix::fs::openat(
@@ -141,6 +143,7 @@ impl LearnFile {
             )?);
             file.write_all(text.as_bytes())
                 .and_then(|()| file.sync_all())
+                .and_then(|()| self.leads_to(&file))
                 .inspect_err(|_| {
                     let _ = rustix::fs::unlinkat(&self.directory, &self.name, AtFlags::empty());
                 })
@@ -155,6 +158,20 @@ impl LearnFile {
     }
 }
 
+impl LearnFile {
+    /// Fails unless the path leads to `file`.
+    fn leads_to(&self, file: &File) -> io::Result<()> {
+        let written = rustix::fs::fstat(file)?;
+        let found = rustix::fs::lstat(&self.path);
+        match found {
+            Ok(found) if (found.st_dev, found.st_ino) == (written.st_dev, written.st_ino) => Ok(()),
+            _ => Err(io::Error::other(
+                "the directory was moved during the run, and the path leads elsewhere",
+            )),
+        }
+    }
+}
+
 /// A flow, by its transport, the guest's end and its destination.
 type FlowKey = (Transport, SocketAddr, SocketAddr);
 
@@ -165,8 +182,9 @@ struct Reach {
     destination: SocketAddr,
     /// The name last resolved to the destination's address.
     name: Option<String>,
-    /// The servers the stack read the flow to ask for, a name or an address.
-    servers: BTreeSet<String>,
+    /// The servers the stack read the flow to ask for, a name or an address,
+    /// and whether each is at the destination's address.
+    servers: BTreeMap<String, bool>,
     /// Whether a deny rule refused a server the flow asked for.
     refused: bool,
 }
@@ -179,15 +197,20 @@ enum Why {
     Asked,
     /// A QUIC connection asked for the server.
     AskedOverUdp,
+    /// A TCP flow to the name asked for its server by address.
+    AskedByAddress,
     /// A TCP flow to the name asked for no server the stack read.
     Unread,
-    /// The name led to a flow that asked for this server, never looked up.
+    /// The name led to a flow that asked for this server, which the stack did
+    /// not resolve to its address.
     LedTo(String),
     /// The name resolved to an address the command sent datagrams to.
     LedToUdp,
     /// The address was reached with no name resolved to it, for this server
     /// where the flow named one.
     ByAddress(Option<String>),
+    /// A flow to the address asked for this other one.
+    ForAddress(String),
     /// The address is local, and this name resolves to it.
     Local(String),
     /// Datagrams went to the address, and this name resolves to it.
@@ -202,8 +225,10 @@ impl Why {
             Why::AskedOverUdp => "Asked for over QUIC. A name rule admits TCP alone, which a \
                                   client falls back to."
                 .to_string(),
-            Why::Unread => "No server was read on a flow to it. This is the name last resolved \
-                            to the address, which others can share."
+            Why::AskedByAddress => "Asked for by its address, which others can share.".to_string(),
+            Why::Unread => "No server was read on a flow to it, which a name rule can refuse. \
+                            This is the name last resolved to the address, which others can \
+                            share."
                 .to_string(),
             Why::LedTo(server) => {
                 format!("Resolved to an address that was then asked for {server}.")
@@ -214,6 +239,9 @@ impl Why {
             Why::ByAddress(None) => "Reached by address.".to_string(),
             Why::ByAddress(Some(server)) => {
                 format!("Reached by address, and asked for {server}.")
+            }
+            Why::ForAddress(server) => {
+                format!("Asked there for {server}, an address, which no name rule admits.")
             }
             Why::Local(name) => {
                 format!("A local address of {name}, which no name rule admits.")
@@ -233,6 +261,12 @@ struct Rules {
     listed: BTreeMap<(ByName, String), BTreeSet<Why>>,
     /// What a rule cannot name.
     unwritable: BTreeSet<String>,
+    /// The names a rule is listed for, whose lookups it admits.
+    names: BTreeSet<String>,
+    /// The names the command looked up that none is.
+    lookups: BTreeSet<String>,
+    /// The flows a deny rule refused before any server was read.
+    refused: BTreeSet<String>,
 }
 
 /// Whether a rule is by name or by address, in the order the list has them.
@@ -245,6 +279,7 @@ enum ByName {
 impl Rules {
     /// Lists `name` on `port`.
     fn name(&mut self, name: &str, port: u16, why: Why) {
+        self.names.insert(name.to_string());
         // With its trailing dot a name is never read as a transport, and the
         // rule is written back without one.
         self.rule(ByName::Name, &format!("{name}.:{port}"), name, why);
@@ -279,8 +314,8 @@ pub(crate) struct Learner {
     flows: HashMap<FlowKey, Reach>,
     /// What the flows before them reached, once their keys were taken again.
     earlier: HashSet<Reach>,
-    /// The names whose addresses the command looked up.
-    looked_up: HashSet<String>,
+    /// The names the command looked up, for records of any type.
+    looked_up: BTreeSet<String>,
     /// How many flows, names and servers those hold.
     kept: usize,
     /// Whether something was left out for want of room.
@@ -297,7 +332,7 @@ impl Learner {
             local: stack.clone().allow(local).build()?.with_own_networks()?,
             flows: HashMap::new(),
             earlier: HashSet::new(),
-            looked_up: HashSet::new(),
+            looked_up: BTreeSet::new(),
             kept: 0,
             full: false,
             dropped: 0,
@@ -331,11 +366,10 @@ impl Learner {
                 guest,
                 destination,
                 server,
+                resolved,
                 ..
-            } => self.asked((*transport, *guest, *destination), server),
-            NetStackReport::QuestionRelayed {
-                name, record_type, ..
-            } => self.asked_about(name, *record_type),
+            } => self.asked((*transport, *guest, *destination), server, *resolved),
+            NetStackReport::QuestionRelayed { name, .. } => self.asked_about(name),
             _ => {}
         }
     }
@@ -375,7 +409,7 @@ impl Learner {
                     transport,
                     destination,
                     name: name.map(str::to_owned),
-                    servers: BTreeSet::new(),
+                    servers: BTreeMap::new(),
                     refused: false,
                 },
             );
@@ -390,24 +424,23 @@ impl Learner {
         }
     }
 
-    /// The flow at `key` asks for `server`.
-    fn asked(&mut self, key: FlowKey, server: &str) {
-        let known = |flow: &Reach| flow.servers.contains(server);
+    /// The flow at `key` asks for `server`, which is at the flow's address where
+    /// `resolved` says so.
+    fn asked(&mut self, key: FlowKey, server: &str, resolved: bool) {
+        let known = |flow: &Reach| flow.servers.contains_key(server);
         // A flow that is not kept is the gateway's, or one whose own report was
         // lost, which the list is incomplete for already.
         if self.flows.get(&key).is_none_or(known) || !self.room() {
             return;
         }
         if let Some(flow) = self.flows.get_mut(&key) {
-            flow.servers.insert(server.to_string());
+            flow.servers.insert(server.to_string(), resolved);
         }
     }
 
-    /// The command asks for `name`'s records of `record_type`, which looks the
-    /// name up where they are its addresses.
-    fn asked_about(&mut self, name: &str, record_type: u16) {
-        let addresses = ADDRESS_TYPES.contains(&record_type);
-        if addresses && !self.looked_up.contains(name) && self.room() {
+    /// The command looks `name` up.
+    fn asked_about(&mut self, name: &str) {
+        if !self.looked_up.contains(name) && self.room() {
             self.looked_up.insert(name.to_string());
         }
     }
@@ -418,6 +451,7 @@ impl Learner {
         for reach in self.flows.values().chain(&self.earlier) {
             self.list(reach, &mut rules);
         }
+        rules.lookups = self.looked_up.difference(&rules.names).cloned().collect();
         rules
     }
 
@@ -432,15 +466,21 @@ impl Learner {
         } = reach;
         let (transport, destination) = (*transport, *destination);
         let port = destination.port();
-        // Every server the flow asked for was refused, so it reached none.
+        // Every server read on the flow was refused, and what the stack carried
+        // ahead of it, if anything, is not known.
         if *refused && servers.is_empty() {
+            let name = name.as_ref().map(|name| format!(" ({name})"));
+            let name = name.unwrap_or_default();
+            rules
+                .refused
+                .insert(format!("{transport}:{destination}{name}"));
             return;
         }
         let Some(name) = name else {
             if servers.is_empty() {
                 rules.address(transport, destination, Why::ByAddress(None));
             }
-            for server in servers {
+            for server in servers.keys() {
                 let server = Some(server.clone());
                 rules.address(transport, destination, Why::ByAddress(server));
             }
@@ -455,10 +495,16 @@ impl Learner {
                 return;
             }
         }
-        for server in servers {
-            // An HTTP host can be an address, which is the grant by itself.
+        for (server, resolved) in servers {
+            // An HTTP host can be an address. A name rule admits the flow's own,
+            // and no other.
             if server.parse::<IpAddr>().is_ok() {
-                rules.address(transport, destination, Why::ByAddress(None));
+                if *resolved {
+                    rules.name(name, port, Why::AskedByAddress);
+                } else {
+                    rules.address(transport, destination, Why::ForAddress(server.clone()));
+                    rules.name(name, port, Why::LedTo(server.clone()));
+                }
                 continue;
             }
             let why = match transport {
@@ -466,7 +512,7 @@ impl Learner {
                 _ => Why::AskedOverUdp,
             };
             rules.name(server, port, why);
-            if server != name && !self.looked_up.contains(server) {
+            if !resolved && server != name {
                 rules.name(name, port, Why::LedTo(server.clone()));
             }
         }
@@ -534,6 +580,27 @@ fn table(rules: &Rules, missing: &[String]) -> String {
     // of the table's.
     for reason in missing {
         let _ = writeln!(text, "#\n# INCOMPLETE: {}.", escaped(reason));
+    }
+    let notes = [
+        (
+            &rules.lookups,
+            "Looked up, and led to no rule here. A run held to this list is refused\n\
+             # each lookup:",
+        ),
+        (
+            &rules.refused,
+            "Refused by a deny rule for what was asked for there, and not listed. What\n\
+             # was sent ahead of that can have been carried:",
+        ),
+    ];
+    for (noted, about) in notes.iter().filter(|(noted, _)| !noted.is_empty()) {
+        let _ = writeln!(text, "#\n# {about}");
+        for entry in noted.iter().take(MOST_NOTED) {
+            let _ = writeln!(text, "#   {}", escaped(entry));
+        }
+        if noted.len() > MOST_NOTED {
+            let _ = writeln!(text, "#   and {} more", noted.len() - MOST_NOTED);
+        }
     }
     text.push_str("\n[netstack]\n");
     if rules.listed.is_empty() {
@@ -626,13 +693,13 @@ mod tests {
     fn a_flow_is_listed_by_the_server_it_asked_for_and_not_the_name_at_its_address() {
         let mut learner = learner();
         for name in ["files.example", "index.example"] {
-            learner.asked_about(name, 1);
+            learner.asked_about(name);
         }
         // Both names share the address, and the one resolved last names every
         // flow to it.
         for (port, server) in [(40001, "files.example"), (40002, "index.example")] {
             learner.carried(tcp(port, "198.51.100.7:443"), Some("index.example"));
-            learner.asked(tcp(port, "198.51.100.7:443"), server);
+            learner.asked(tcp(port, "198.51.100.7:443"), server, true);
         }
         assert_eq!(listed(&learner), ["files.example:443", "index.example:443"]);
         assert_eq!(
@@ -643,14 +710,14 @@ mod tests {
 
     #[test]
     fn a_name_that_led_to_another_server_is_listed_beside_it() {
-        // A proxy is looked up, and asked for a server that never is: a
-        // question for its mail records is no lookup of its addresses.
+        // A proxy is asked for a server, which the command can look up too, and
+        // finds at another address.
         let mut learner = learner();
-        learner.asked_about("files.example", 15);
-        learner.asked_about("proxy.example", 1);
+        learner.asked_about("files.example");
+        learner.asked_about("proxy.example");
         let flow = tcp(40001, "198.51.100.7:3128");
         learner.carried(flow, Some("proxy.example"));
-        learner.asked(flow, "files.example");
+        learner.asked(flow, "files.example", false);
         assert_eq!(
             listed(&learner),
             ["files.example:3128", "proxy.example:3128"]
@@ -667,9 +734,8 @@ mod tests {
         let said = comments(&learner, "git.example:22");
         assert!(said[0].starts_with("No server was read"), "{said:?}");
         // One flow that did ask is reason enough, and leaves nothing to say.
-        learner.asked_about("git.example", 1);
         learner.carried(tcp(40002, "198.51.100.7:22"), Some("git.example"));
-        learner.asked(tcp(40002, "198.51.100.7:22"), "git.example");
+        learner.asked(tcp(40002, "198.51.100.7:22"), "git.example", true);
         assert_eq!(comments(&learner, "git.example:22"), Vec::<String>::new());
     }
 
@@ -677,27 +743,31 @@ mod tests {
     fn what_no_name_rule_admits_is_listed_by_address() {
         let mut learner = learner();
         learner.carried(tcp(40001, "198.51.100.7:443"), None);
-        learner.asked(tcp(40001, "198.51.100.7:443"), "literal.example");
+        learner.asked(tcp(40001, "198.51.100.7:443"), "literal.example", false);
         learner.carried(tcp(40002, "[2001:db8::7]:80"), None);
         learner.carried(
             key(Transport::Udp, 40003, "198.51.100.8:123"),
             Some("time.example"),
         );
-        learner.asked_about("mirror.example", 1);
         learner.carried(tcp(40004, "10.9.8.7:80"), Some("mirror.example"));
-        learner.asked(tcp(40004, "10.9.8.7:80"), "mirror.example");
-        // A request can name its host by the address it went to.
+        learner.asked(tcp(40004, "10.9.8.7:80"), "mirror.example", true);
+        // A request can name its host by address, the one it went to, which a
+        // name rule admits, or behind a proxy another.
         learner.carried(tcp(40005, "198.51.100.9:80"), Some("web.example"));
-        learner.asked(tcp(40005, "198.51.100.9:80"), "198.51.100.9");
+        learner.asked(tcp(40005, "198.51.100.9:80"), "198.51.100.9", true);
+        learner.carried(tcp(40006, "198.51.100.10:3128"), Some("proxy.example"));
+        learner.asked(tcp(40006, "198.51.100.10:3128"), "203.0.113.5", false);
         assert_eq!(
             listed(&learner),
             [
                 // Each name whose lookup the flows rest on, and then the flows.
                 "mirror.example:80",
+                "proxy.example:3128",
                 "time.example:123",
+                "web.example:80",
                 "tcp:10.9.8.7:80",
+                "tcp:198.51.100.10:3128",
                 "tcp:198.51.100.7:443",
-                "tcp:198.51.100.9:80",
                 "tcp:[2001:db8::7]:80",
                 "udp:198.51.100.8:123",
             ]
@@ -721,10 +791,9 @@ mod tests {
     #[test]
     fn a_server_asked_for_over_quic_is_listed_by_name_alone() {
         let mut learner = learner();
-        learner.asked_about("web.example", 1);
         let flow = key(Transport::Udp, 40001, "198.51.100.7:443");
         learner.carried(flow, Some("web.example"));
-        learner.asked(flow, "web.example");
+        learner.asked(flow, "web.example", true);
         assert_eq!(listed(&learner), ["web.example:443"]);
         let said = comments(&learner, "web.example:443");
         assert!(said[0].contains("QUIC"), "{said:?}");
@@ -733,32 +802,36 @@ mod tests {
     #[test]
     fn what_a_deny_rule_refused_is_not_listed() {
         let mut learner = learner();
-        for name in ["good.example", "bad.example"] {
-            learner.asked_about(name, 1);
-        }
         let refused = tcp(40001, "198.51.100.7:443");
         learner.carried(refused, Some("bad.example"));
         learner.refused(refused);
         // A connection's first request was admitted, and its second refused.
         let later = tcp(40002, "198.51.100.7:80");
         learner.carried(later, Some("bad.example"));
-        learner.asked(later, "good.example");
+        learner.asked(later, "good.example", true);
         learner.refused(later);
         // One refused as it was opened was never carried.
         learner.refused(tcp(40003, "198.51.100.9:443"));
         assert_eq!(listed(&learner), ["good.example:80"]);
+        // The first can have carried something, so the file names it.
+        let text = learner.learned(true).text;
+        assert!(
+            text.contains("\n#   tcp:198.51.100.7:443 (bad.example)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("198.51.100.9"), "{text}");
     }
 
     #[test]
     fn a_port_taken_again_keeps_what_its_last_flow_reached() {
         let mut learner = learner();
         for name in ["one.example", "two.example"] {
-            learner.asked_about(name, 1);
+            learner.asked_about(name);
         }
         let flow = tcp(40001, "198.51.100.7:443");
         for server in ["one.example", "two.example", "one.example"] {
             learner.carried(flow, Some("one.example"));
-            learner.asked(flow, server);
+            learner.asked(flow, server, true);
         }
         // A third time around, the first is held twice over, and counted once.
         learner.carried(flow, Some("one.example"));
@@ -810,7 +883,7 @@ mod tests {
 
         let mut full = learner();
         for index in 0..=MOST_KEPT {
-            full.asked_about(&format!("n{index}.example"), 1);
+            full.asked_about(&format!("n{index}.example"));
         }
         assert_eq!(full.kept, MOST_KEPT);
         assert!(missing(&full, true).contains("than the 65536 flows"));
@@ -822,16 +895,61 @@ mod tests {
         let flow = tcp(40001, "198.51.100.7:443");
         learner.carried(flow, None);
         for index in 0..MOST_COMMENTS {
-            learner.asked(flow, &format!("n{index}.example"));
+            learner.asked(flow, &format!("n{index}.example"), false);
         }
         let said = comments(&learner, "tcp:198.51.100.7:443");
         assert_eq!(said.len(), MOST_COMMENTS, "{said:?}");
         for index in 0..2 {
-            learner.asked(flow, &format!("more{index}.example"));
+            learner.asked(flow, &format!("more{index}.example"), false);
         }
         let said = comments(&learner, "tcp:198.51.100.7:443");
         assert_eq!(said.len(), MOST_COMMENTS + 1, "{said:?}");
         assert_eq!(said[MOST_COMMENTS], "And 2 more like it.");
+    }
+
+    #[test]
+    fn a_lookup_no_rule_admits_is_noted() {
+        let mut learner = learner();
+        for index in 0..MOST_NOTED {
+            learner.asked_about(&format!("n{index}.example"));
+        }
+        learner.asked_about("web.example");
+        let flow = tcp(40001, "198.51.100.7:443");
+        learner.carried(flow, Some("web.example"));
+        learner.asked(flow, "web.example", true);
+        assert_eq!(listed(&learner), ["web.example:443"]);
+        let text = learner.learned(true).text;
+        assert!(text.contains("\n#   n0.example\n"), "{text}");
+        assert!(!text.contains("#   web.example"), "{text}");
+        assert!(!text.contains(" more\n"), "{text}");
+        learner.asked_about("one\nmore.example");
+        let text = learner.learned(true).text;
+        assert!(text.contains("\n#   and 1 more\n"), "{text}");
+        // A name is one line of a comment, whatever it holds.
+        let mut torn = Learner::new(&NetStackBuilder::default()).expect("a stack");
+        torn.asked_about("a\n[netstack]");
+        read_back(&torn.learned(true));
+    }
+
+    #[test]
+    fn a_file_the_path_no_longer_leads_to_is_not_written() {
+        let scratch = ferroday_cage_testkit::scratch::scratch_dir("learned-file-moved");
+        let place = scratch.join("place");
+        std::fs::create_dir(&place).expect("the directory is created");
+        let path = place.join("learned.toml");
+        let file = LearnFile::check(&path).expect("the path is free");
+        // The command moves the directory, and leaves a file of its own at the
+        // path.
+        std::fs::rename(&place, scratch.join("moved")).expect("the directory moves");
+        std::fs::create_dir(&place).expect("another is created");
+        std::fs::write(&path, "forged").expect("the file is written");
+        assert!(file.write("learned").is_err());
+        assert!(!scratch.join("moved/learned.toml").exists());
+
+        let path = scratch.join("learned.toml");
+        let file = LearnFile::check(&path).expect("the path is free");
+        assert!(file.write("learned").is_ok());
+        assert_eq!(std::fs::read_to_string(&path).expect("the file"), "learned");
     }
 
     #[test]

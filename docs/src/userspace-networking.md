@@ -1258,7 +1258,7 @@ fcage --rootfs ./alpine --netstack --netstack-learn learned.toml -- ./fetch.sh
 allow = [
     "files.pythonhosted.org:443",
     "pypi.org:443",
-    # No server was read on a flow to it. This is the name last resolved to the address, which others can share.
+    # No server was read on a flow to it, which a name rule can refuse. This is the name last resolved to the address, which others can share.
     "git.example.org:22",
 ]
 ```
@@ -1274,8 +1274,9 @@ not written to the file.
 
 Each rule is one name or one address, on one port:
 
-- A flow is listed by the server it asks for. Where that is a name the command
-  never looked up, as behind a proxy, the name that led there is listed too.
+- A flow is listed by the server it asks for. Where the stack did not resolve
+  that name to the flow's address, as behind a proxy, the name that led there is
+  listed too.
 - A TCP flow that asks for no server the stack reads is listed by the name last
   resolved to its address, with a comment. A ClientHello that carries Encrypted
   Client Hello is one of these, and a name rule [refuses it](#server-names).
@@ -1288,17 +1289,28 @@ Each rule is one name or one address, on one port:
   falls back to TCP.
 - A flow through a mapped gateway port is not listed, since no rule decides it.
 
+Two notes ahead of the table say what no rule covers. One has the names the
+command looked up that led to no rule, such as a service record's. A run held to
+the list is refused those lookups. The other has each flow a deny rule
+refused for what it asked for, where the stack read no server ahead of that.
+Something can have been carried on it first.
+
 The file never admits more than it lists. A run that reached nothing is written
 as a table that denies everything, since a stack with an empty `allow` carries
 everything. The file is marked `INCOMPLETE`, with the reason, where the stack
 dropped a report or no rule can name what the command reached. `fcage` says so
 too.
 
-`FILE` must not exist. It is written once the command has ended, whatever its
-status, or once its `--timeout` has expired. A `--serve` session writes it at its
-end. A run whose command never starts writes none. Where the file cannot be
-written, `fcage` exits 125, whatever the command's status. Where the host's own
-networks cannot be read, it exits 125 before the command starts.
+`FILE` must not exist. Keep it out of every directory the command can write.
+Where the command moves the directory itself, `fcage` says so and writes no
+file.
+
+The file is written once the command has ended, whatever its status, or once its
+`--timeout` has expired. A `--serve` session writes it at its end. A run whose
+command never starts writes none, and neither does one whose `fcage` a signal
+ends. Where the file cannot be written, `fcage` exits 125, whatever the
+command's status. Where the host's own networks cannot be read, it exits 125
+before the command starts.
 
 ### A worked example
 

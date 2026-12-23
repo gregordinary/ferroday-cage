@@ -46,8 +46,9 @@ consumer upgrading can skip it.
   reached, as a profile's `[netstack]` table to review: one for each server a
   flow asked for, or for a name or an address where it asked for none. The run is
   held to no allow rule, a profile's own set aside, and still to every deny rule.
-  `FILE` must not exist. One that leaves something out says so, and a run that
-  reached nothing is written as a table that denies everything.
+  `FILE` must not exist. One that leaves something out says so, as it does of a
+  lookup that led to no rule, and a run that reached nothing is written as a
+  table that denies everything.
 - `NetStack::with_own_networks` reads the host's own networks before an
   attachment does, so `NetStack::forwards` decides an `@local` rule by them.
 - Three example profiles install a project's dependencies: `install-npm.toml`,

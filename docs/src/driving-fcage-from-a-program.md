@@ -94,7 +94,7 @@ unused bits of the last group zero.
 | [`exited`](#exited) | Once the command has ended, or its timeout has expired | See its section |
 | [`failed`](#failed) | For a failure that decides the exit status of `fcage` | See its section |
 | [`serving`](#the-servers-events) | Once a session's server listens | `socket`, `pid`, `text` |
-| [`ended`](#the-servers-events) | Last, by a session's server | `reason`, `signal`, `code`, `shell-code`, `text` |
+| [`ended`](#the-servers-events) | Once a session has ended, by its server | `reason`, `signal`, `code`, `shell-code`, `text` |
 
 A `started` event's `pid` is the host's process id of the process the launch's
 handle holds. That is the sandbox's init where the sandbox has a PID namespace,
@@ -353,15 +353,17 @@ host's process id of the sandbox's init.
 While it serves, the server writes the `network`, `published` and `dropped`
 events a launch writes. It writes a `warning` for a connection it refuses.
 
-`ended` is its last event, written once the sandbox has ended and the socket
-is removed. A program that reads `ended` finds the path free.
+`ended` is written once the sandbox has ended and the socket is removed. A
+program that reads `ended` finds the path free. It is the last event, unless
+`fcage` failed after it, as where it cannot write the file `--netstack-learn`
+names. A `failed` then follows, and its `shell-code` is the exit status.
 
 | Member | Value |
 | --- | --- |
 | `reason` | `stop`, `signal`, `closed` or `sandbox-ended` |
 | `signal` | For `signal`, the signal the server received. For `sandbox-ended`, the one that ended the init, where one did |
 | `code` | For `sandbox-ended`, the init's exit code, where it exited |
-| `shell-code` | The exit status of `fcage` |
+| `shell-code` | The exit status of `fcage`, unless a `failed` follows |
 | `text` | The line standard error carries, for `sandbox-ended` alone |
 
 ### How a session ends
