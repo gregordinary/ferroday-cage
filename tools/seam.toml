@@ -51,6 +51,10 @@ userland = [
 # The three formats, which never name each other in code.
 layers = ["alpine", "debian", "gentoo"]
 
+# The modules whose content is a list of the layers. The rest of the userland
+# side is the machinery the layers share, which names none of them.
+rosters = ["layer_fuzzing"]
+
 [[reach]]
 item = "failure::path_io_error"
 code = 1

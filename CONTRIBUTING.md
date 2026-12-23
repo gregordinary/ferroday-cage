@@ -407,7 +407,14 @@ Two further gates matter when the public API moves:
   own record. The check refuses a layer naming another in code, by a path or
   by a glob import, since the three formats are deliberately not shared. It
   refuses a glob import across the seam in either direction too, since a reach
-  through one would go unseen. The [stability
+  through one would go unseen.
+
+  The archive machinery knows no layer, and the check refuses one it names by a
+  path, by a type or in prose, and any gate on a userland feature there. So a
+  provisioner of another kind could be written against it as it stands. State
+  the need of a format or a tool, which may be named, rather than a layer's.
+  What a build with only some of the layers leaves unused is allowed once, on
+  `provision`. The [stability
   chapter](https://gregordinary.github.io/ferroday-cage/stability.html) records
   how the userlands version with the library.
 

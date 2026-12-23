@@ -22,9 +22,14 @@ cost spelled another way:
   or `"gentoo"` in the rest of the crate is code that knows the userlands
   exist.
 - **Refused outright:** a layer naming another layer, by a path or by a glob
-  import of it, since the three formats are deliberately not shared; and a
+  import of it, since the three formats are deliberately not shared; a
   glob import across the seam, in either direction, whose names the code then
-  uses bare, where no count can see them.
+  uses bare, where no count can see them; and the shared machinery knowing the
+  layers at all. The machinery is the userland side less the layers and the
+  modules that list them. It names no layer, by a path, by one of its types or
+  in prose, and gates nothing on a userland feature, in code or in tests, so a
+  provisioner of another kind could be written against it as it stands. A
+  format or its tools it may name: `apt` reads a coordinate so, whoever asks.
 
 This compares the record against the tree and fails on any difference, so a new
 reach is *chosen*, in a diff a reviewer can see, and a reach that goes away is
@@ -244,6 +249,25 @@ def reaches_in(tree: Tree, source: Source, text: str) -> tuple[list[Reach], list
     return found, globs
 
 
+# A line break inside a run of comment lines, which a phrase may span.
+WRAPPED = re.compile(r"\n[ \t]*//[/!]?[ \t]*")
+
+
+def layers_named(text: str, layers: list[str]) -> list[str]:
+    """Every place `text`, comments included, names one of `layers`: a path
+    through its module or its type, a type of its own, or the layer in prose.
+    A distribution named for its format, `Debian's archives`, is none."""
+    module = "|".join(layers)
+    title = "|".join(layer.capitalize() for layer in layers)
+    phrase = re.compile(
+        rf"\b(?:{module}|{title})::\w+"
+        rf"|\b(?:{title})(?:Error|Event|Observer|Builder)\b"
+        rf"|\b(?:{title})(?:'s)?(?:(?:,| and| or) (?:{title})(?:'s)?)*"
+        rf" (?:layer|builder|provisioner)s?\b"
+    )
+    return [match.group(0) for match in phrase.finditer(WRAPPED.sub(" ", text))]
+
+
 def gates_in(text: str) -> int:
     """How many `cfg` predicates in `text` name a userland feature: one for
     `cfg(any(feature = "debian", feature = "alpine"))`, as for each other.
@@ -294,10 +318,12 @@ def counted(by_text: dict[str, Counter]) -> Counter:
     return out
 
 
-def take_census(userland: list[str], layers: list[str]) -> Census:
+def take_census(userland: list[str], layers: list[str], rosters: list[str]) -> Census:
     """Reads every source file of the crate and counts what the record
     holds: `userland` names the modules of `provision` on the userland side,
-    and `layers` the ones among them that may not name each other."""
+    `layers` the ones among them that may not name each other, and `rosters`
+    the ones that list the layers. The rest are the shared machinery, which
+    names no layer."""
     paths = sorted(SRC.rglob("*.rs"))
     sources = []
     for path in paths:
@@ -353,6 +379,13 @@ def take_census(userland: list[str], layers: list[str]) -> Census:
                     census.refused.append(f"{relative} imports {glob}::*")
             if mine is None:
                 census.gates.setdefault(relative, Counter())[kind] = gates_in(text)
+        if mine is not None and mine not in layers and mine not in rosters:
+            gates = gates_in(source.whole)
+            if gates:
+                census.refused.append(f"{relative} gates on a userland feature, {gates} times")
+            raw = source.path.read_text(encoding="utf-8")
+            for name in layers_named(raw, layers):
+                census.refused.append(f"{relative} names a layer: {name}")
         reaches += counted(by_text)
         reverse += counted(reverse_text)
     census.refused = sorted(set(census.refused))
@@ -517,12 +550,34 @@ CASES = [
 ]
 
 
+# Each case: a text, and what in it names a layer.
+NAMING = [
+    (
+        "/// [`Debian::available`](super::debian::Debian::available)",
+        ["Debian::available", "debian::Debian"],
+    ),
+    ("// as `DebianError` does\n", ["DebianError"]),
+    (
+        "    /// 503. The Alpine and\n    /// Gentoo layers' tests use it.\n",
+        ["Alpine and Gentoo layers"],
+    ),
+    ("//! which is the Debian\n//! layer's.\n", ["Debian layer"]),
+    ("//! Debian's archives and an apk index, `http://deb.debian.org/debian`\n", []),
+    ("//! as a Debian pool or a Gentoo binary package, whose layer reads it\n", []),
+]
+
+
 def self_test() -> list[str]:
-    """Every case the resolver reads wrong, described; and the public reading,
-    which follows a re-export to the path the snapshot lists."""
+    """Every case the resolver reads wrong, described; the public reading,
+    which follows a re-export to the path the snapshot lists; and the reading
+    of what names a layer."""
     import textwrap
 
     failures = []
+    for text, expected in NAMING:
+        got = layers_named(text, ["alpine", "debian", "gentoo"])
+        if got != expected:
+            failures.append(f"{text!r}: names {got}, expected {expected}")
     for name, files, reader, code_keys, all_keys, globs in CASES:
         sources = []
         for module, text in {"": "", **files}.items():
@@ -560,7 +615,7 @@ def main() -> int:
     text = RECORD.read_text(encoding="utf-8")
     record = tomllib.loads(text)
     userland, layers = record["userland"], record["layers"]
-    census = take_census(userland, layers)
+    census = take_census(userland, layers, record["rosters"])
 
     def rekey_entries(rekeying: Rekeying, found: list[Entry]) -> None:
         gates = {path: (n["code"], n["tests"]) for path, n in census.gates.items()}
@@ -597,8 +652,8 @@ def main() -> int:
         failures.append(
             "\n".join(
                 [
-                    "A layer names another, or a module imports one across the seam "
-                    "whole; neither is ever right."
+                    "A layer names another, a module imports one across the seam whole, "
+                    "or the shared machinery knows a layer; none is ever right."
                 ]
                 + [f"    {line}" for line in census.refused]
             )

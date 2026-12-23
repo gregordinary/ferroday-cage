@@ -31,7 +31,8 @@ public API. Each comes with what it would cost a userland side that was a crate
 of its own. The record also holds the code elsewhere that names the userland
 side, and every `cfg` predicate elsewhere that names a userland feature.
 `tools/check-seam.py` fails on any difference from that record, and refuses a
-layer naming another layer outright.
+layer naming another layer outright. It refuses the archive machinery naming a
+layer too, so the machinery serves a provisioner of another kind unchanged.
 
 ## What the Rust API promises
 

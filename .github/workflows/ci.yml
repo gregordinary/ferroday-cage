@@ -54,7 +54,8 @@ jobs:
         # reach the rest of the crate through its public API; tools/seam.toml
         # records every item that is not, the code elsewhere that names them,
         # and every userland feature gate elsewhere, with what each would
-        # cost, and this fails on any difference.
+        # cost, and this fails on any difference. It also refuses the archive
+        # machinery naming a layer.
         run: python3 tools/check-seam.py
       - name: Command-line parity
         # `fcage` claims to spell the launch builder's whole surface, and the
