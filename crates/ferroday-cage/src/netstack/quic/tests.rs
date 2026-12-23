@@ -534,6 +534,49 @@ fn a_connection_past_those_read_at_once_is_refused() {
 }
 
 #[test]
+fn an_admitted_server_waits_for_an_initial_that_is_forwarded() {
+    let whole = |id: u8| initial(Version::V1, &[id; 8], &[id; 8], 0, &hex(CLIENT_FRAMES));
+    // The second of two connections in one datagram is refused, and the first
+    // dropped with it.
+    let mut reader = QuicReader::new();
+    let mut decided = 0;
+    let both = [whole(1), whole(2)].concat();
+    let second = |_: &[Host]| {
+        decided += 1;
+        match decided {
+            1 => Ok(()),
+            _ => Err(unreadable("the second")),
+        }
+    };
+    let offered = reader.offer(&both, second, Instant::now());
+    assert!(matches!(offered, Offered::Refused { .. }), "{offered:?}");
+    let run = offer_all(&mut reader, &[&whole(1)], None);
+    assert!(matches!(run.outcomes[..], [Offered::Carry]), "{run:?}");
+    assert!(run.asked.is_empty(), "it is not decided again");
+    assert_eq!(reader.take_admitted(), example());
+    assert_eq!(reader.take_admitted(), []);
+
+    // More connections in one datagram than the flow reads at once leave
+    // nothing out.
+    let many: Vec<Vec<u8>> = (3..9).map(whole).collect();
+    let run = offer_all(&mut reader, &[&many.concat()], None);
+    assert!(matches!(run.outcomes[..], [Offered::Carry]), "{run:?}");
+    assert_eq!(reader.take_admitted().len(), many.len());
+}
+
+#[test]
+fn a_connection_refused_and_forgotten_is_read_anew() {
+    let datagrams = datagrams(handshake(LONG_HELLO), 1100, 0);
+    let mut reader = QuicReader::new();
+    let start = Instant::now();
+    let _ = reader.offer(&datagrams[0], |_| Ok(()), start);
+    assert!(reader.expire(start + FIRST_BYTES_DEADLINE).is_some());
+    reader.forget_refused();
+    let run = offer_all(&mut reader, &[&datagrams[0], &datagrams[1]], None);
+    assert_eq!(run.asked, [example()]);
+}
+
+#[test]
 fn the_fuzz_oracle_holds_for_a_few_cuts() {
     let body = &handshake(LONG_HELLO)[4..];
     for (size, order) in [(1, 0), (13, 1), (255, 2), (100, 5)] {

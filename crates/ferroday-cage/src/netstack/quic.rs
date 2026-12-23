@@ -206,6 +206,9 @@ const MAX_REASON: usize = 256;
 pub(super) struct QuicReader {
     /// The connections whose Initials the flow carried, the oldest first.
     connections: Vec<Connection>,
+    /// The servers of admitted connections that gave their place to another
+    /// before their Initials were forwarded. What is held bounds them.
+    displaced: Vec<Host>,
     /// The datagrams that wait while a ClientHello is unfinished, in the
     /// order they came.
     held: Vec<Box<[u8]>>,
@@ -252,7 +255,7 @@ impl QuicReader {
         now: Instant,
     ) -> Offered {
         if let Err(stopped) = self.read(datagram, &mut decide) {
-            self.drop_held();
+            self.withhold();
             return stopped;
         }
         let reading = self
@@ -273,7 +276,7 @@ impl QuicReader {
                 reason: "its ClientHello is not whole within 32 datagrams, or 64 KiB of them",
             };
             let answer = self.refuse_reading(&refusal);
-            self.drop_held();
+            self.withhold();
             return Offered::Refused { refusal, answer };
         }
         self.held_bytes += datagram.len();
@@ -299,8 +302,32 @@ impl QuicReader {
         }
         let refusal = FlowRefusal::ServerNameUnfinished;
         self.refuse_reading(&refusal);
-        self.drop_held();
+        self.withhold();
         Some(refusal)
+    }
+
+    /// Takes the servers the rules admitted since the last call, for a caller
+    /// that has forwarded what [`offer`](Self::offer) was given. A datagram that
+    /// is dropped leaves the server of an admitted connection here, for when the
+    /// client sends its Initial again.
+    pub(super) fn take_admitted(&mut self) -> Vec<Host> {
+        let mut servers = std::mem::take(&mut self.displaced);
+        servers.extend(self.connections.iter_mut().filter_map(|c| c.server.take()));
+        servers
+    }
+
+    /// Forgets each connection refused, so that its Initials are read as a new
+    /// connection's where the client sends them again: for a flow read for its
+    /// reports alone, which carried them.
+    pub(super) fn forget_refused(&mut self) {
+        self.connections
+            .retain(|connection| !matches!(connection.state, State::Refused(_)));
+    }
+
+    /// Forgets the datagrams held, which are not forwarded.
+    fn withhold(&mut self) {
+        self.drop_held();
+        self.displaced.clear();
     }
 
     /// Forgets the datagrams held.
@@ -383,13 +410,14 @@ impl QuicReader {
         }
         let decision = match connection.hello.reading() {
             None => return Ok(()),
-            Some(Reading::Hello { host }) => decide(host.as_slice()),
+            Some(Reading::Hello { host }) => decide(host.as_slice()).map(|()| host),
             Some(Reading::Unreadable { reason, .. }) => Err(unreadable(reason)),
             // The ClientHello's reader answers nothing else of a whole one.
             Some(_) => Err(unreadable("its ClientHello does not read")),
         };
         match decision {
-            Ok(()) => {
+            Ok(host) => {
+                connection.server = host;
                 connection.state = State::Admitted;
                 Ok(())
             }
@@ -425,6 +453,7 @@ impl QuicReader {
                 keys,
                 largest: None,
                 hello: Hello::default(),
+                server: None,
                 state: State::Reading,
             };
             return self.admit(connection).map(|index| (index, opened));
@@ -462,7 +491,8 @@ impl QuicReader {
                     answer: Some(answer),
                 });
             };
-            self.connections.remove(decided);
+            self.displaced
+                .extend(self.connections.remove(decided).server);
         }
         self.connections.push(connection);
         Ok(self.connections.len() - 1)
@@ -510,6 +540,9 @@ struct Connection {
     largest: Option<u64>,
     /// Its ClientHello, as far as it has arrived.
     hello: Hello,
+    /// The server it asks for, once the rules admit it and until
+    /// [`QuicReader::take_admitted`] takes it.
+    server: Option<Host>,
     state: State,
 }
 

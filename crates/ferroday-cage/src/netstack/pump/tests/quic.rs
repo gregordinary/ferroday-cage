@@ -206,6 +206,57 @@ fn a_datagram_read_for_its_report_alone_is_neither_held_nor_refused() {
         datagrams_to_guest(&guest).is_empty(),
         "the stack answers nothing"
     );
+    // A client that sends it all again is read again.
+    for datagram in &other {
+        guest_sends(&mut engine, &quic_from(40_001, destination, datagram));
+    }
+    assert_eq!(peer_receives(&peer), other);
+    assert_eq!(reported(&reports).len(), 1);
+}
+
+#[test]
+fn a_server_is_reported_once_its_initial_is_forwarded() {
+    use crate::netstack::quic::{Version, client};
+    let plan = ruled(&[], &["another.com"], None);
+    let Some((peer, destination)) = own_peer(&plan) else {
+        return;
+    };
+    let (tap, _guest) = tap_pair();
+    let (mut engine, reports) = reporting_engine(tap, plan, Vec::new());
+    guest_sends(&mut engine, &resolve_gateway());
+
+    // One datagram opens a connection to each server, and the second is
+    // refused, so neither Initial is forwarded.
+    let record = include_bytes!("../../../../tests/fixtures/client-hello/curl-8.5-openssl-3.0.bin");
+    let hello = &record[5..];
+    let name = hello
+        .windows(11)
+        .position(|window| window == b"example.com")
+        .expect("the ClientHello names its server");
+    let mut denied = hello.to_vec();
+    denied[name..name + 11].copy_from_slice(b"another.com");
+    let [first, second] = [(1, hello), (2, &denied)].map(|(id, hello)| {
+        let frames = client::crypto(0, hello);
+        client::initial(Version::V1, &[id; 8], &[id; 8], 0, &frames)
+    });
+    let both = [&first[..], &second].concat();
+    guest_sends(&mut engine, &quic_from(40_000, destination, &both));
+    assert_eq!(peer_receives(&peer), Vec::<Vec<u8>>::new());
+    let told = reported(&reports);
+    assert!(
+        matches!(
+            &told[..],
+            [
+                NetStackReport::FlowAdmitted { .. },
+                NetStackReport::FlowRefused { .. }
+            ]
+        ),
+        "{told:?}"
+    );
+    // The client sends the first again, alone.
+    guest_sends(&mut engine, &quic_from(40_000, destination, &first));
+    assert_eq!(peer_receives(&peer), [first]);
+    assert_eq!(reported(&reports), [asks_for_example(destination)]);
 }
 
 #[test]

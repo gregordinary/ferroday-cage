@@ -53,7 +53,11 @@
 //! [`WatchedStream`] is given the bytes as the host takes them, keeps a copy of
 //! what is unfinished, and reads it as a held flow's is read. Nothing waits on
 //! it, so it changes neither what the flow carries nor when, and where it does
-//! not read what the guest sent it stops reading.
+//! not read what the guest sent it stops reading. Nor does the guest wait: one
+//! that sends several requests to leave HTTP at once can be answered several
+//! times at once, and where one segment of the host's holds the end of one
+//! answer and the start of the next, the second is not found, and the reading
+//! stops there.
 //!
 //! [`server_name`]: super::server_name
 
@@ -152,13 +156,15 @@ impl HeldStream {
 
     /// Reads on through `bytes`, the guest's bytes from the first one not
     /// cleared, as far as they have arrived, holding the servers each request
-    /// asks for to `decide`. Returns how many of them are cleared to be
-    /// forwarded, and how the stream stands. The bytes not cleared are handed
-    /// in again, with whatever has arrived behind them.
+    /// asks for to `decide`, and giving `note` those of each request it clears.
+    /// Returns how many of the bytes are cleared to be forwarded, and how the
+    /// stream stands. The bytes not cleared are handed in again, with whatever
+    /// has arrived behind them.
     pub(super) fn read(
         &mut self,
         bytes: &[u8],
         mut decide: impl FnMut(&[Host]) -> Result<(), FlowRefusal>,
+        mut note: impl FnMut(&[Host]),
     ) -> (usize, Standing) {
         let mut cleared = 0;
         loop {
@@ -202,6 +208,7 @@ impl HeldStream {
                         }
                         Reading::Hello { host } => match decide(host.as_slice()) {
                             Ok(()) => {
+                                note(host.as_slice());
                                 self.state = State::Released;
                                 continue;
                             }
@@ -209,6 +216,7 @@ impl HeldStream {
                         },
                         Reading::Request(request) => match self.enter(&request, &mut decide) {
                             Ok(()) => {
+                                note(&request.hosts);
                                 cleared += request.length;
                                 continue;
                             }
@@ -350,6 +358,8 @@ impl WatchedStream {
     /// request that asks to leave HTTP, ahead of the host's answer to it. A held
     /// flow's client waits there, and this one's does not.
     pub(super) fn read(&mut self, bytes: &[u8], mut note: impl FnMut(&[Host])) -> bool {
+        // Noted as each is decided, and not as its request is cleared: the
+        // request has gone to the host, whether a held flow would clear it.
         let mut admit = |hosts: &[Host]| {
             note(hosts);
             Ok(())
@@ -357,13 +367,13 @@ impl WatchedStream {
         let standing = match self.unread.is_empty() {
             // A body passes through here, and none of it is copied.
             true => {
-                let (read, standing) = self.stream.read(bytes, &mut admit);
+                let (read, standing) = self.stream.read(bytes, &mut admit, |_| {});
                 self.unread.extend_from_slice(&bytes[read..]);
                 standing
             }
             false => {
                 self.unread.extend_from_slice(bytes);
-                let (read, standing) = self.stream.read(&self.unread, &mut admit);
+                let (read, standing) = self.stream.read(&self.unread, &mut admit, |_| {});
                 // The copy grew by as much as the flow's buffer holds, so what
                 // is left of it is moved out rather than the rest drained.
                 if read > 0 {
@@ -896,13 +906,11 @@ fn run(guest: &[u8], host: &[u8], segments: (usize, usize)) -> ((usize, Standing
     while arrived < guest.len() {
         arrived = guest.len().min(arrived + segments.0);
         loop {
-            let (taken, now) = stream.read(&guest[cleared..arrived], |hosts| {
-                decide(hosts)?;
+            let (taken, now) = stream.read(&guest[cleared..arrived], decide, |hosts| {
                 asked.extend_from_slice(hosts);
-                Ok(())
             });
             cleared += taken;
-            let (also, then) = finder.read(&guest[found..arrived], decide);
+            let (also, then) = finder.read(&guest[found..arrived], decide, |_| {});
             found += also;
             assert_eq!((found, &then), (cleared, &now));
             standing = now;
@@ -1482,18 +1490,18 @@ mod tests {
             // again, whatever of the answer came with that byte.
             let mut stream = HeldStream::new();
             assert_eq!(
-                stream.read(&guest, decide),
+                stream.read(&guest, decide, |_| {}),
                 (CONNECT.len(), Standing::Awaiting)
             );
             assert!(stream.observe(answer), "{}", answer.escape_ascii());
-            assert_eq!(stream.read(HELLO, decide), (0, unreadable(unread)));
+            assert_eq!(stream.read(HELLO, decide, |_| {}), (0, unreadable(unread)));
         }
 
         // A host that spoke before it was asked has sent what is no answer.
         let mut stream = HeldStream::new();
         assert!(!stream.observe(b"HTTP/1.1 200 OK\r\n\r\n"));
         assert_eq!(
-            stream.read(&guest, decide),
+            stream.read(&guest, decide, |_| {}),
             (
                 0,
                 Standing::Refused {
@@ -1507,25 +1515,31 @@ mod tests {
         // It is no matter to a request the stack reads no answer to.
         let mut stream = HeldStream::new();
         assert!(!stream.observe(b"220 ready\r\n"));
-        assert_eq!(stream.read(GET, decide), (GET.len(), Standing::Read));
+        assert_eq!(
+            stream.read(GET, decide, |_| {}),
+            (GET.len(), Standing::Read)
+        );
         // So has one that spoke between two requests that ask to leave HTTP.
         let mut stream = HeldStream::new();
         assert_eq!(
-            stream.read(CONNECT, decide),
+            stream.read(CONNECT, decide, |_| {}),
             (CONNECT.len(), Standing::Read)
         );
         assert!(stream.observe(b"HTTP/1.1 407 x\r\nContent-Length: 0\r\n\r\n"));
         assert!(!stream.observe(b"HTTP/1.1 200 OK\r\n\r\n"));
-        assert_eq!(stream.read(CONNECT, decide), (0, unreadable(ANSWER_UNREAD)));
+        assert_eq!(
+            stream.read(CONNECT, decide, |_| {}),
+            (0, unreadable(ANSWER_UNREAD))
+        );
         // And one that ended without answering.
         let mut stream = HeldStream::new();
         assert_eq!(
-            stream.read(CONNECT, decide),
+            stream.read(CONNECT, decide, |_| {}),
             (CONNECT.len(), Standing::Read)
         );
         assert!(stream.host_ended());
-        assert_eq!(stream.read(&[], decide), (0, Standing::Read));
-        assert_eq!(stream.read(HELLO, decide), (0, unreadable(unread)));
+        assert_eq!(stream.read(&[], decide, |_| {}), (0, Standing::Read));
+        assert_eq!(stream.read(HELLO, decide, |_| {}), (0, unreadable(unread)));
     }
 
     #[test]
@@ -1556,6 +1570,27 @@ mod tests {
                 exercise(&joined(&[&[segment, segment], &guest, &[0xff], &answers]));
             }
         }
+    }
+
+    #[test]
+    fn a_request_the_stream_does_not_clear_is_not_noted() {
+        // The second request asks for a server the rules admit, and is refused
+        // since the answer to it cannot be found.
+        let mut stream = HeldStream::new();
+        let mut noted = Vec::new();
+        let (cleared, standing) = stream.read(&joined(&[GET, CONNECT]), decide, |hosts| {
+            noted.extend_from_slice(hosts);
+        });
+        assert_eq!((cleared, standing), (GET.len(), unreadable(ANSWER_UNREAD)));
+        assert_eq!(noted, [Host::Name("a.example".to_string())]);
+        // A flow nothing holds carried both.
+        let connect = b"CONNECT b.example:443 HTTP/1.1\r\nHost: b.example:443\r\n\r\n";
+        let (hosts, more) = found(&mut WatchedStream::new(), &joined(&[GET, connect]));
+        assert!(
+            hosts.contains(&Host::Name("b.example".to_string())),
+            "{hosts:?}"
+        );
+        assert!(!more);
     }
 
     /// The servers `stream` finds in `bytes`, and whether it reads on.

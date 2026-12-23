@@ -42,8 +42,9 @@ use super::server_name::Host;
 /// where one decided, which for a deny rule can be an alias the answer passed
 /// through, and otherwise the name most recently resolved to it. Many names
 /// share an address on a content network, so that name can be another than the
-/// one the client connected for. The server the flow asks for is the site it
-/// reaches.
+/// one the client connected for. The server a flow asks for says which. It is
+/// what the guest wrote: a guest can ask any address for any name, so the
+/// address is where the flow went, and the server only what it asked for there.
 ///
 /// The stack's nameserver decides each question the guest asks it, and each
 /// is reported once, as it is relayed to the host's resolver, refused, or

@@ -690,9 +690,10 @@ impl UdpTables {
             let Some(servers) = &mut flow.servers else {
                 continue;
             };
-            if let Some(refusal) = servers.reader.expire(now)
-                && servers.hold.is_some()
-            {
+            let expired = servers.reader.expire(now);
+            if servers.hold.is_none() {
+                servers.reader.forget_refused();
+            } else if let Some(refusal) = expired {
                 reports.offer(|| {
                     let name = servers.name.as_deref();
                     NetStackReport::refused(
@@ -855,15 +856,20 @@ impl UdpFlow {
             ..
         } = &mut **servers;
         let (address, port) = (self.destination.addr.into(), self.destination.port);
-        let decide = |hosts: &[Host]| {
-            if let Some(hold) = hold {
-                plan.policy
-                    .decide_servers(Transport::Udp, hold, address, port, hosts)?;
-            }
-            asked.note(hosts);
-            Ok(())
+        let decide = |hosts: &[Host]| match hold {
+            Some(hold) => plan
+                .policy
+                .decide_servers(Transport::Udp, hold, address, port, hosts),
+            None => Ok(()),
         };
         let offered = reader.offer(payload, decide, now);
+        if hold.is_none() {
+            reader.forget_refused();
+        }
+        // A server is the flow's once an Initial that asks for it is forwarded.
+        if hold.is_none() || matches!(offered, Offered::Carry | Offered::Release(_)) {
+            asked.note(&reader.take_admitted());
+        }
         let (refusal, answer) = match offered {
             // The datagram has gone, whatever the reader made of it.
             _ if hold.is_none() => (None, None),

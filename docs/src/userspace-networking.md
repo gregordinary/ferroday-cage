@@ -270,8 +270,9 @@ The buffers behind those flows bound what an attachment holds in memory:
   holds the ClientHellos of four connections, 16 KiB each at most. Where every
   one of 256 flows holds that much, they take about 34 MiB.
 - A TCP flow read [for its reports alone](#the-server-a-flow-asks-for) keeps at
-  most 16 KiB of what each side sent beside its buffers, so the guest's 128
-  hold 4 MiB more.
+  most 16 KiB of what each side sent beside its buffers. It keeps as much again
+  of the head or ClientHello it is reading. The guest's 128 take about 7 MiB
+  more.
 - The names the stack resolved take a few hundred kilobytes at
   [their bound](#names), and more only where they are long. At worst, where a
   deny rule with ports matches the longest aliases each name can have, they take
@@ -736,8 +737,8 @@ reaches:
   not. So it is for a QUIC connection.
 - The stack reads QUIC versions 1 and 2. A server that speaks another version,
   a draft or one still to come, reads a ClientHello the stack carries unread.
-- A QUIC connection is read only where a deny name rule covers UDP on its
-  flow's port, so a rule that `tcp:` qualifies reads none.
+- A QUIC connection is held to the rules only where a deny name rule covers UDP
+  on its flow's port. A rule that `tcp:` qualifies holds none.
 - An alias is held to the deny rules where the upstream's answer writes it. A
   zone that gives another name's addresses as its own, as some DNS services
   flatten an alias, names no alias for a rule to match.
@@ -913,6 +914,10 @@ reports pays for the queue and nothing more. Dropping the receiving end stops
 the stack making them. The reports end once the stack has stopped and
 every queued report has been read, so a thread reading them ends after `stop`.
 
+A command can fill the queue faster than a reader empties it, as with a new
+server in each short request of one connection. A refusal can then be among the
+reports dropped.
+
 The stack's own grants are not reported: the connections a published port
 accepts, and a connection or datagram to the nameserver. Its questions have
 reports of their own.
@@ -943,13 +948,15 @@ flow it holds:
 
 - Nothing waits. What the guest sends goes to the host as it comes, and is read
   once the host has taken it.
-- Nothing is refused or answered, and no deadline applies. What the stack does
-  not read is carried, and goes unreported. A ClientHello that carries Encrypted
-  Client Hello is one, and browsers commonly send a decoy of it in every
-  ClientHello.
+- Nothing is refused or answered. What the stack does not read is carried, and
+  goes unreported. A ClientHello that carries Encrypted Client Hello is one, and
+  browsers commonly send a decoy of it in every ClientHello. A QUIC ClientHello
+  unfinished at the bounds a held flow has, ten seconds or 32 datagrams, is
+  another, unless the client sends it again.
 - What a client sends behind a `CONNECT` or a request to upgrade is read once the
   host has answered. Past 16 KiB sent ahead of that answer, the flow is read no
-  further.
+  further. Nor is it where a client sent several such requests at once and the
+  answers arrive together.
 
 ### What answers, and what checks reachability
 

@@ -541,24 +541,23 @@ impl TcpFlow {
             return false;
         }
         let (hold, destination) = (held.hold, self.destination);
-        let asked = &mut self.asked;
-        let mut decide = |hosts: &[Host]| {
+        let decide = |hosts: &[Host]| {
             let address = destination.addr.into();
-            policy.decide_servers(Transport::Tcp, hold, address, destination.port, hosts)?;
-            asked.note(hosts);
-            Ok(())
+            policy.decide_servers(Transport::Tcp, hold, address, destination.port, hosts)
         };
+        let asked = &mut self.asked;
+        let mut note = |hosts: &[Host]| asked.note(hosts);
         let Ok(piece) = socket.peek(queued) else {
             return false;
         };
         let mut whole = piece.len() == queued;
         let unread = piece.get(held.cleared..).unwrap_or_default();
-        let (mut cleared, mut standing) = held.stream.read(unread, &mut decide);
+        let (mut cleared, mut standing) = held.stream.read(unread, decide, &mut note);
         if !whole && held.cleared + cleared == 0 && standing == Standing::Unfinished {
             let mut joined = vec![0; queued.min(server_name::MAX_HEAD)];
             let length = socket.peek_slice(&mut joined).unwrap_or_default();
             whole = length == queued;
-            (cleared, standing) = held.stream.read(&joined[..length], &mut decide);
+            (cleared, standing) = held.stream.read(&joined[..length], decide, &mut note);
         }
         held.cleared += cleared;
         // With nothing cleared the bytes wait on something else than the host
