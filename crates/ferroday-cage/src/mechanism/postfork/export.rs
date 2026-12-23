@@ -309,8 +309,7 @@ impl<'a> Walker<'a> {
     /// block devices, FIFOs, and sockets are dropped, as a deployed image's
     /// runtime provides its own.
     ///
-    /// A regular file is opened through
-    /// [`containment::open_typed_file`](crate::provision::containment::open_typed_file):
+    /// A regular file is opened through [`containment::open_typed_file`]:
     /// without waiting, and checked against what was inspected before it is
     /// read. A named pipe put in its place between the two would otherwise hold
     /// the walk forever on a blocking open, and a different file would be read

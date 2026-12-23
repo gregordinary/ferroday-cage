@@ -1,10 +1,10 @@
 //! The binary-package index: what the binhost publishes, and in what builds.
 //!
 //! `binpackages/<generation>/<sub-architecture>/Packages` is a field-and-stanza
-//! document — the syntax [`document`](super::super::document) reads for every
-//! layer — with a preamble stanza and one stanza per published build. The
-//! archive serves a `Packages.gz` beside it holding the same content in a tenth
-//! of the bytes, so that is what is fetched and the plain form is the fallback.
+//! document — the syntax [`document`] reads for every layer — with a preamble
+//! stanza and one stanza per published build. The archive serves a
+//! `Packages.gz` beside it holding the same content in a tenth of the bytes, so
+//! that is what is fetched and the plain form is the fallback.
 //!
 //! The transport is not here. The mirror walk, its ceiling and its failover are
 //! [`Gentoo`](super::Gentoo)'s, as they are for the signed documents; this

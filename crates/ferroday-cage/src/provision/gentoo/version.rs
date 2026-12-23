@@ -39,17 +39,16 @@
 //!
 //! # Why this is a third comparator
 //!
-//! The crate already has [`debian::version`](super::super::debian::version) and
-//! the Alpine layer's, ferrata's `version` module, and this is a third answer
-//! to "how do two versions compare" rather than a reuse of either. The
-//! three archives genuinely disagree, and not at the edges: Debian's epoch has
-//! no counterpart here, apk's `~commit` token and its `cvs`/`svn`/`git`/`hg`
-//! suffixes are not part of this grammar, and this format's letter component is
-//! in neither of the others. A comparator that tried to serve all three would
-//! order versions no archive publishes and would have to choose, silently,
-//! whose rule applies to a string both formats accept. Each archive's ordering
-//! is defined by that archive, so each gets the comparator its own
-//! specification describes.
+//! The crate already has `debian::version` and the Alpine layer's, ferrata's
+//! `version` module, and this is a third answer to "how do two versions
+//! compare" rather than a reuse of either. The three archives genuinely
+//! disagree, and not at the edges: Debian's epoch has no counterpart here,
+//! apk's `~commit` token and its `cvs`/`svn`/`git`/`hg` suffixes are not part
+//! of this grammar, and this format's letter component is in neither of the
+//! others. A comparator that tried to serve all three would order versions no
+//! archive publishes and would have to choose, silently, whose rule applies to
+//! a string both formats accept. Each archive's ordering is defined by that
+//! archive, so each gets the comparator its own specification describes.
 
 use std::cmp::Ordering;
 
@@ -300,12 +299,10 @@ pub(super) fn parse(text: &str) -> Option<Version<'_>> {
 
 /// Orders two versions, or `None` where either is not one this format defines.
 ///
-/// Partial, where [`debian::version::compare`] is total, for the reason apk's
+/// Partial, where `debian::version::compare` is total, for the reason apk's
 /// reading of a version, ferrata's, refuses a string outside its grammar: a
 /// portage version is a token grammar, and a string outside it is a version
 /// the archive should not have published rather than one to be ordered low.
-///
-/// [`debian::version::compare`]: crate::provision::debian::version::compare
 pub(super) fn compare(a: &str, b: &str) -> Option<Ordering> {
     Some(parse(a)?.cmp(&parse(b)?))
 }

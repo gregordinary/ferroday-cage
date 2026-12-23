@@ -61,9 +61,8 @@
 //!   lowering a process's `RLIMIT_CPU` ends it. Under the signal scope, a
 //!   restriction's default from ABI 6, the launch installs the process filter,
 //!   which refuses each where it names a process other than the command's
-//!   own, a thread of its own included; see
-//!   [`LandlockScope::Signal`](crate::LandlockScope::Signal). Without the
-//!   scope the reach stays open.
+//!   own, a thread of its own included; see [`LandlockScope::Signal`]. Without
+//!   the scope the reach stays open.
 //! - **Other processes' files in `/proc`.** The command can write the files of
 //!   `/proc/<pid>` that the kernel lets a process's user write without a ptrace
 //!   check, for every process the calling user owns: a raised `oom_score_adj`
@@ -154,12 +153,11 @@
 //! therefore takes all three streams, and each closes a different part.
 //!
 //! **Standard input decides the session.** A command that inherits it
-//! ([`Stdio::Inherit`](crate::Stdio::Inherit), the default) has been given the
-//! caller's terminal along with it, so it stays in the caller's session. There
-//! the terminal is reachable through file descriptor 0 and through `/dev/tty`,
-//! which is the same terminal by a different name. A command that does not
-//! inherit it — [`Stdio::Null`](crate::Stdio::Null) or
-//! [`Stdio::Fd`](crate::Stdio::Fd) — runs in a session of its own, with no
+//! ([`Stdio::Inherit`], the default) has been given the caller's terminal along
+//! with it, so it stays in the caller's session. There the terminal is
+//! reachable through file descriptor 0 and through `/dev/tty`, which is the
+//! same terminal by a different name. A command that does not inherit it —
+//! [`Stdio::Null`] or [`Stdio::Fd`] — runs in a session of its own, with no
 //! controlling terminal at all: `/dev/tty` fails with `ENXIO`, and `TIOCSTI` is
 //! refused on every terminal descriptor, because the kernel grants it only for
 //! the caller's own controlling terminal.
@@ -178,9 +176,9 @@
 //! [`Running::terminate`](crate::Running::terminate) or
 //! [`Running::kill`](crate::Running::kill). It also has no job control of its
 //! own, since the session it holds owns no terminal — and under
-//! [`Stdio::Inherit`](crate::Stdio::Inherit) it does, but only by taking the
-//! caller's terminal's foreground process group, a shell inside the sandbox
-//! competing with the caller's own shell for one terminal.
+//! [`Stdio::Inherit`] it does, but only by taking the caller's terminal's
+//! foreground process group, a shell inside the sandbox competing with the
+//! caller's own shell for one terminal.
 //!
 //! A restriction is a deliberately weaker boundary with its own
 //! configuration, not an automatic downgrade of a cage: its paths are host
@@ -528,11 +526,10 @@ impl RestrictionBuilder {
     /// program that does either fails to, and under a kill it ends.
     ///
     /// Otherwise [`build`](Self::build) fails with
-    /// [`ConfigError::RestrictionCgroupReachable`], whose
-    /// [`CgroupReach`](crate::CgroupReach) names the reach left open. Limits
-    /// that are not [required](Self::cgroup_required) are refused the same way:
-    /// what is refused is a cgroup the command could escape, not a missing
-    /// parent.
+    /// [`ConfigError::RestrictionCgroupReachable`], whose [`CgroupReach`] names
+    /// the reach left open. Limits that are not
+    /// [required](Self::cgroup_required) are refused the same way: what is
+    /// refused is a cgroup the command could escape, not a missing parent.
     ///
     /// ```no_run
     /// use ferroday_cage::{CgroupLimit, FsAccess, Restriction, SeccompPolicy, SeccompRules};
@@ -716,15 +713,14 @@ impl RestrictionBuilder {
     /// link put on it since, by an earlier run that could write a directory on
     /// the way, fails the launch at the grant rather than carrying the grant
     /// to whatever it names. A path that does not resolve at build is refused
-    /// with [`ConfigError::LandlockGrantUnresolved`](crate::ConfigError::LandlockGrantUnresolved).
+    /// with [`ConfigError::LandlockGrantUnresolved`].
     ///
     /// Nor may a path resolve into the building process's own entry of `/proc`,
     /// as `/proc/self` and `/proc/net` do. The command's entry is another, so
     /// the grant would cover the caller's files there and not the command's
-    /// own, and it is refused with
-    /// [`ConfigError::LandlockGrantOwnProcess`](crate::ConfigError::LandlockGrantOwnProcess).
-    /// A link that only starts there, such as `/proc/self/fd/3`, grants the
-    /// file it leads to.
+    /// own, and it is refused with [`ConfigError::LandlockGrantOwnProcess`]. A
+    /// link that only starts there, such as `/proc/self/fd/3`, grants the file
+    /// it leads to.
     ///
     /// Landlock does not govern a file's metadata, as
     /// [`CageBuilder::landlock_fs`](crate::CageBuilder::landlock_fs) states:
@@ -738,9 +734,9 @@ impl RestrictionBuilder {
     /// restriction is refused at build rather than run unconfined.
     ///
     /// An empty `access` is refused at build with
-    /// [`ConfigError::LandlockGrantEmpty`](crate::ConfigError::LandlockGrantEmpty):
-    /// it reads as "grant nothing here" and would behave as "deny the whole
-    /// filesystem", the command's own binary included.
+    /// [`ConfigError::LandlockGrantEmpty`]: it reads as "grant nothing here"
+    /// and would behave as "deny the whole filesystem", the command's own
+    /// binary included.
     pub fn landlock_fs(mut self, access: FsAccess, path: impl AsRef<Path>) -> Self {
         self.hardening.grant_fs(access, path.as_ref());
         self
@@ -775,8 +771,7 @@ impl RestrictionBuilder {
     /// narrows them away best-effort, but a restriction has no network
     /// namespace behind the grant, so a restriction with any network grant is
     /// refused at build on such a kernel, whatever filesystem grants it also
-    /// makes. The refusal is
-    /// [`ConfigError::RestrictionLandlockUnenforceable`](crate::ConfigError::RestrictionLandlockUnenforceable).
+    /// makes. The refusal is [`ConfigError::RestrictionLandlockUnenforceable`].
     /// An empty `access` is refused at build for the same reason an empty
     /// filesystem grant is: it would deny all TCP rather than nothing.
     ///
@@ -801,13 +796,13 @@ impl RestrictionBuilder {
     /// Scopes need Landlock ABI 6 (Linux 6.12), and a restriction has no
     /// namespace behind either reach. A scope named here is therefore refused at
     /// build on a kernel without it, Landlock LSM or not, as
-    /// [`ConfigError::LandlockScopeUnenforceable`](crate::ConfigError::LandlockScopeUnenforceable).
-    /// The default scopes, left unnamed, are dropped on such a kernel instead,
-    /// which leaves those reaches open so that a seccomp-only restriction still
-    /// runs there. From ABI 2 such a restriction keeps a Landlock domain that
-    /// confines nothing of its own, which still refuses the command `ptrace` of
-    /// a process outside it, and the kernel refuses the command every change to
-    /// its mount tree under it. Turning the scopes or the
+    /// [`ConfigError::LandlockScopeUnenforceable`]. The default scopes, left
+    /// unnamed, are dropped on such a kernel instead, which leaves those
+    /// reaches open so that a seccomp-only restriction still runs there. From
+    /// ABI 2 such a restriction keeps a Landlock domain that confines nothing
+    /// of its own, which still refuses the command `ptrace` of a process
+    /// outside it, and the kernel refuses the command every change to its mount
+    /// tree under it. Turning the scopes or the
     /// [unix-socket restriction](Self::landlock_resolve_unix) off leaves that
     /// domain out.
     /// [`host::landlock_enforces_scope`](crate::host::landlock_enforces_scope)
@@ -816,7 +811,7 @@ impl RestrictionBuilder {
     ///
     /// Unlike a grant, a scope alone does not count as confinement: a
     /// restriction with no grant and no seccomp policy is still refused as
-    /// [`ConfigError::RestrictionEmpty`](crate::ConfigError::RestrictionEmpty).
+    /// [`ConfigError::RestrictionEmpty`].
     ///
     /// [`LandlockScope::Signal`]: crate::LandlockScope::Signal
     /// [`LandlockScope::AbstractUnixSocket`]: crate::LandlockScope::AbstractUnixSocket
@@ -843,7 +838,7 @@ impl RestrictionBuilder {
     /// kernel, or one without the Landlock LSM, as the default scopes are, and
     /// those sockets stay reachable there. Turned on here, it is refused at
     /// build on such a kernel instead, as
-    /// [`ConfigError::LandlockResolveUnixUnenforceable`](crate::ConfigError::LandlockResolveUnixUnenforceable).
+    /// [`ConfigError::LandlockResolveUnixUnenforceable`].
     /// [`host::landlock_enforces_fs`](crate::host::landlock_enforces_fs)
     /// reports whether the running kernel enforces it. Turned off, every
     /// socket stays reachable on every kernel. Like a scope, it does not count

@@ -189,12 +189,11 @@ impl DestinationRule {
     /// writes it, whatever the transport and port. An address rule matches no
     /// name.
     ///
-    /// The text holds a dot only between two labels (see the
-    /// [`dns`](crate::netstack::dns) module), so a name is below `example.com`
-    /// exactly where its text ends in `.example.com`, whatever its other labels
-    /// hold. A rule's name holds letters, digits, `-` and `_` alone, so no name
-    /// whose text carries an escape equals one, and `*` matches every name but
-    /// the root, `.`.
+    /// The text holds a dot only between two labels (see the [`dns`] module),
+    /// so a name is below `example.com` exactly where its text ends in
+    /// `.example.com`, whatever its other labels hold. A rule's name holds
+    /// letters, digits, `-` and `_` alone, so no name whose text carries an
+    /// escape equals one, and `*` matches every name but the root, `.`.
     pub(super) fn matches_name(&self, name: &str) -> bool {
         match &self.target {
             Target::Name(exact) => name == &**exact,

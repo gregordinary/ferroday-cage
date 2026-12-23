@@ -165,15 +165,13 @@ impl<'obs> Running<'obs> {
     /// # Errors
     ///
     /// [`Error::SandboxEnded`] where the sandbox has ended, before or while the
-    /// command joined it, and
-    /// [`ConfigError::ExecIntoRestriction`](crate::ConfigError::ExecIntoRestriction)
-    /// on a restriction's handle, which has nothing to join. A command the
-    /// launch's composition refuses is a configuration error, as at build. The
-    /// join itself fails as [`Error::Setup`] at
-    /// [`SetupStep::JoinSandbox`](crate::SetupStep::JoinSandbox), where the
-    /// caller runs under a seccomp policy that refuses `setns`, for one, and
-    /// with `ETIMEDOUT` there where the command did not reach its exec within
-    /// the bound above.
+    /// command joined it, and [`ConfigError::ExecIntoRestriction`] on a
+    /// restriction's handle, which has nothing to join. A command the launch's
+    /// composition refuses is a configuration error, as at build. The join
+    /// itself fails as [`Error::Setup`] at [`SetupStep::JoinSandbox`], where
+    /// the caller runs under a seccomp policy that refuses `setns`, for one,
+    /// and with `ETIMEDOUT` there where the command did not reach its exec
+    /// within the bound above.
     pub fn exec(&self, exec: &Exec) -> Result<Running<'static>, Error> {
         Running::join(self.joinable()?, exec, None, None).map(|(running, _)| running)
     }
@@ -208,8 +206,7 @@ impl<'obs> Running<'obs> {
     ///
     /// # Errors
     ///
-    /// As [`exec`](Self::exec)'s, and
-    /// [`ConfigError::StreamAttachmentConflict`](crate::ConfigError::StreamAttachmentConflict)
+    /// As [`exec`](Self::exec)'s, and [`ConfigError::StreamAttachmentConflict`]
     /// where the exec names a stream of its own.
     pub fn exec_terminal(
         &self,

@@ -908,8 +908,8 @@ fn checked_name(name: &str) -> Result<(), String> {
 /// cases the name has do not arise here.
 ///
 /// The alphabet is the one the index reader holds a stanza's version to,
-/// [`version::is_version`](super::version::is_version), so the pool publishes
-/// no version its own consumers would not read back.
+/// [`version::is_version`], so the pool publishes no version its own consumers
+/// would not read back.
 fn checked_version(version: &str) -> Result<(), String> {
     if super::version::is_version(version) {
         return Ok(());

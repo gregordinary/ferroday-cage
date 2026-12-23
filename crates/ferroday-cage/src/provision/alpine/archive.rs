@@ -25,10 +25,11 @@ use super::{apk, index, release};
 ///
 /// Nothing in an apk repository declares an index's size — there is no signed
 /// release above it to record one — so this is the layer's own number rather
-/// than an archive's, stated through [`FetchRequest::sized`] as every bound on
-/// a fetch is. Alpine's largest published index is `edge/community/x86_64` at around 2.5 MB,
-/// so this is generous by a factor of twenty-five and still the reason a hostile
-/// mirror cannot stream forever.
+/// than an archive's, stated through
+/// [`FetchRequest::sized`](super::super::FetchRequest::sized) as every bound on
+/// a fetch is. Alpine's largest published index is `edge/community/x86_64` at
+/// around 2.5 MB, so this is generous by a factor of twenty-five and still the
+/// reason a hostile mirror cannot stream forever.
 const MAX_INDEX_FETCH: u64 = 64 * 1024 * 1024;
 
 /// The ceiling on an index's records, decompressed.

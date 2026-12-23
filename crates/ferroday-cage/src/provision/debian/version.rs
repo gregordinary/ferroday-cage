@@ -16,24 +16,21 @@
 //!
 //! # This comparison is total, and the other two are not
 //!
-//! `compare` here answers an [`Ordering`](std::cmp::Ordering), where
-//! [`gentoo::version::compare`] answers an `Option<Ordering>` and ferrata
-//! declines to read a string outside apk's grammar as a version at all. That
-//! is the formats speaking, not three opinions about error handling: dpkg's
-//! algorithm is defined over *every* string. It reads a version as alternating
-//! non-digit and digit runs, and any string at all is such a sequence, so there
-//! is no input it declines to order and no refusal to report. An apk or a
-//! portage version is a token grammar, and a string outside it is not a version
-//! to be ordered low — it is a version the mirror should not have published,
-//! which is what the other two report.
+//! `compare` here answers an [`Ordering`], where `gentoo::version::compare`
+//! answers an `Option<Ordering>` and ferrata declines to read a string outside
+//! apk's grammar as a version at all. That is the formats speaking, not three
+//! opinions about error handling: dpkg's algorithm is defined over *every*
+//! string. It reads a version as alternating non-digit and digit runs, and any
+//! string at all is such a sequence, so there is no input it declines to order
+//! and no refusal to report. An apk or a portage version is a token grammar,
+//! and a string outside it is not a version to be ordered low — it is a version
+//! the mirror should not have published, which is what the other two report.
 //!
 //! What this layer admits is narrower than what it can order. [`is_version`]
 //! holds the version an index, a plan, or a base layer's status database
 //! states to the alphabet Debian policy gives one, before anything reports it.
 //! That is a question of what a version may be spelled with, which dpkg also
 //! asks, rather than of how two compare.
-//!
-//! [`gentoo::version::compare`]: crate::provision::gentoo::version::compare
 
 use std::cmp::Ordering;
 use std::fmt;
@@ -183,8 +180,7 @@ fn order(c: u8) -> i32 {
 /// ([`PlannedPackage::unaddressable`](super::plan::PlannedPackage::unaddressable)),
 /// a base layer's status database stating one is read as stating none
 /// ([`read_installed_set`](super::base::read_installed_set)), and the pool
-/// refuses a `.deb` whose control file states one
-/// ([`checked_version`](super::pool::checked_version)).
+/// refuses a `.deb` whose control file states one (`pool::checked_version`).
 ///
 /// The grammar around the alphabet, where an epoch's colon and a revision's
 /// hyphen may fall and that the version begins with a digit, is dpkg's to

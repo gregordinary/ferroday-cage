@@ -146,11 +146,10 @@ impl<'obs> Pending<'obs> {
     ///
     /// The target for `/proc/<pid>/ns/net`: a userspace network stack joins
     /// that namespace to give the sandbox connectivity. Under
-    /// [`Network::Isolated`](crate::Network::Isolated) (the default) or
-    /// [`Network::None`](crate::Network::None) it names the sandbox's private
-    /// network namespace; under [`Network::Host`](crate::Network::Host) there
-    /// is no private namespace and this is the host's, where attaching a stack
-    /// is not meaningful.
+    /// [`Network::Isolated`] (the default) or [`Network::None`] it names the
+    /// sandbox's private network namespace; under [`Network::Host`] there is no
+    /// private namespace and this is the host's, where attaching a stack is not
+    /// meaningful.
     ///
     /// The process is one the launch holds at its gate until this handle is
     /// consumed by [`proceed`](Self::proceed) or dropped, and a kill from
@@ -198,13 +197,11 @@ impl<'obs> Pending<'obs> {
     /// inside the sandbox's user namespace, where it holds
     /// `CAP_NET_BIND_SERVICE`. Port 0 has the kernel choose one, which
     /// [`local_addr`](TcpListener::local_addr) reports. The sandbox has a
-    /// loopback of its own only under
-    /// [`Network::Isolated`](crate::Network::Isolated), the default, so a
-    /// sandbox under [`Network::None`](crate::Network::None) or
-    /// [`Network::Host`](crate::Network::Host) is refused with
-    /// [`Error::ListenRefused`], as is an address that is not a loopback one.
-    /// A failure to make the listener is [`Error::Listen`], whose
-    /// `EADDRINUSE` means an earlier listener already holds the address.
+    /// loopback of its own only under [`Network::Isolated`], the default, so a
+    /// sandbox under [`Network::None`] or [`Network::Host`] is refused with
+    /// [`Error::ListenRefused`], as is an address that is not a loopback one. A
+    /// failure to make the listener is [`Error::Listen`], whose `EADDRINUSE`
+    /// means an earlier listener already holds the address.
     ///
     /// # Lifetime
     ///

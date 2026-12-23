@@ -142,7 +142,7 @@ pub(super) fn release(
 /// could not unshare. Reading the record here is what lets that failure name
 /// its step instead of surfacing as a child that vanished. A child that sends
 /// neither and exits is lost, whoever else holds its end of the gate; see
-/// [`channel`](super::channel).
+/// [`channel`].
 ///
 /// The delegate is given the child's pid because the delegate names it that way; see
 /// [`Forked`].

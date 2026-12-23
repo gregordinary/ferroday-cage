@@ -443,7 +443,7 @@ impl Cage {
     feature = "serde",
     doc = "
 Load a profile from an untrusted source through
-[`RestrictedProfile`](crate::RestrictedProfile) instead, whose documentation
+[`RestrictedProfile`] instead, whose documentation
 lists what it refuses: the operations that map host resources into the
 sandbox, write to the host, or share a host namespace, and the hardening a
 consumer's own calls add to rather than replace. What it yields is a builder

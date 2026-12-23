@@ -469,11 +469,11 @@ impl Package {
 /// naming one is refused
 /// ([`PlannedPackage::unaddressable`](super::plan::PlannedPackage::unaddressable)),
 /// and the pool refuses a `.deb` whose control file names one
-/// ([`checked_name`](super::pool::checked_name)). An admitted name reaches
-/// progress reports and errors as written, and a published one becomes two
-/// segments of a pool path. The alphabet holds no control character, so a name
-/// carries no escape sequence onto the terminal a report is printed on, and no
-/// separator, so it stays one path segment.
+/// (`pool::checked_name`). An admitted name reaches progress reports and errors
+/// as written, and a published one becomes two segments of a pool path. The
+/// alphabet holds no control character, so a name carries no escape sequence
+/// onto the terminal a report is printed on, and no separator, so it stays one
+/// path segment.
 ///
 /// dpkg itself installs a little more: an upper-case name, which it folds to
 /// lower case, a name holding `_`, and a single character. None occurs in an

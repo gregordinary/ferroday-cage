@@ -200,10 +200,10 @@ impl Path {
 ///
 /// After the walk the upper resolves the chain, by itself, to where the merged
 /// view does, so the caller's own kernel-contained resolution and
-/// [`create_dirs`] then do in the upper what they would do in the mounted
-/// overlay: an entry under `lib64/`, where the lower holds `lib64 ->
-/// usr/lib64`, is created at `usr/lib64` in the upper, and the upper's copy of
-/// the link keeps the merged `/lib64` a link.
+/// [`create_dirs`](crate::provision::containment::create_dirs) then do in the
+/// upper what they would do in the mounted overlay: an entry under `lib64/`,
+/// where the lower holds `lib64 -> usr/lib64`, is created at `usr/lib64` in the
+/// upper, and the upper's copy of the link keeps the merged `/lib64` a link.
 ///
 /// The walk honours the overlay's own markers. A whiteout in either layer is
 /// nothing, and one in the upper hides the lower beneath it too; an opaque

@@ -461,8 +461,7 @@ pub(super) fn modified_at(time: rustix::fs::Timespec) -> rustix::fs::Timestamps 
 
 /// The entries of the directory `dir` holds, `.` and `..` left out, each as its
 /// directory entry records it: the name, and the type, which is
-/// [`FileType::Unknown`](rustix::fs::FileType::Unknown) where the filesystem
-/// keeps none there.
+/// [`FileType::Unknown`] where the filesystem keeps none there.
 ///
 /// Read through a descriptor of the listing's own, `.` opened beneath `dir`:
 /// reading a directory moves its descriptor's offset, and the caller goes on

@@ -4,8 +4,8 @@
 //! still have to be registered and configured — their maintainer scripts run
 //! — for the rootfs to hold a consistent dpkg database. That is what dpkg
 //! does, and this library is an unprivileged chroot, so dpkg runs inside a
-//! [`Cage`] whose root is the staging tree. The wave sequence follows
-//! `debootstrap`'s second stage.
+//! [`Cage`](crate::Cage) whose root is the staging tree. The wave sequence
+//! follows `debootstrap`'s second stage.
 //!
 //! The configured identity map decides how Debian's ownership expectations
 //! are met. Under a range map the system ids are real: every `chown` a

@@ -31,8 +31,7 @@ pub enum SeccompAction {
     /// The number is one through 4095, the range the C library reads a failed
     /// syscall's result as. Zero would report a success the syscall never
     /// performed, and a larger number would read as the value it returned, so
-    /// the build refuses either with
-    /// [`ConfigError::SeccompInvalid`](crate::ConfigError::SeccompInvalid).
+    /// the build refuses either with [`ConfigError::SeccompInvalid`].
     Errno(u16),
     /// Log the syscall (audit), then allow it.
     Log,
@@ -131,9 +130,9 @@ pub enum SeccompArgLen {
     ///
     /// The reference value, and a [`MaskedEq`](SeccompCompare::MaskedEq) mask,
     /// must fit in 32 bits as well: a wider one is refused at build with
-    /// [`ConfigError::SeccompInvalid`](crate::ConfigError::SeccompInvalid),
-    /// since its high bits could take no part in the comparison. A negative
-    /// `int` is written as its 32-bit two's complement, `(-1i32) as u32`.
+    /// [`ConfigError::SeccompInvalid`], since its high bits could take no part
+    /// in the comparison. A negative `int` is written as its 32-bit two's
+    /// complement, `(-1i32) as u32`.
     Dword,
     /// All 64 bits of the argument.
     Qword,
@@ -636,11 +635,10 @@ impl SeccompRules {
     ///
     /// A syscall answered this way must not also be listed, with or without
     /// conditions: one of the two would silently lose, so the build refuses
-    /// the policy with
-    /// [`ConfigError::SeccompInvalid`](crate::ConfigError::SeccompInvalid).
-    /// The build refuses an `errno` outside one through 4095 the same way, for
-    /// the reason [`SeccompAction::Errno`] gives; [`errno`](Self::errno) reads
-    /// a name or a number into that range.
+    /// the policy with [`ConfigError::SeccompInvalid`]. The build refuses an
+    /// `errno` outside one through 4095 the same way, for the reason
+    /// [`SeccompAction::Errno`] gives; [`errno`](Self::errno) reads a name or a
+    /// number into that range.
     pub fn errno_for(mut self, syscall: i64, errno: u16) -> SeccompRules {
         self.errnos.insert(syscall, errno);
         self
@@ -670,10 +668,9 @@ impl SeccompRules {
     /// # let _ = SeccompPolicy::Rules(rules);
     /// ```
     ///
-    /// The build refuses, with
-    /// [`ConfigError::SeccompInvalid`](crate::ConfigError::SeccompInvalid), a
-    /// relaxation of rules that do not start from the roster, and one of a
-    /// syscall the roster holds no entry for, which would relax nothing.
+    /// The build refuses, with [`ConfigError::SeccompInvalid`], a relaxation of
+    /// rules that do not start from the roster, and one of a syscall the roster
+    /// holds no entry for, which would relax nothing.
     pub fn relax(mut self, syscall: i64) -> SeccompRules {
         self.relaxed.insert(syscall);
         self

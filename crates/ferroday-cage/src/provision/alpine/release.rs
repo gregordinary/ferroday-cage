@@ -2,12 +2,12 @@
 //!
 //! An apk index is the signed thing, and its signature names a key rather than
 //! a release. Alpine signs every release of an architecture with the same key
-//! for years at a time (see [`keyring`](super::keyring)), so a signature that
-//! verifies does not establish which release was delivered. Without a binding,
-//! a mirror, or anyone on the path of the plain-HTTP default, could answer a
-//! request for `v3.23/main` with a genuine, validly signed index of an
-//! end-of-life release, or of `edge`. The Debian layer refuses the same
-//! substitution through the release file's `Suite` and `Codename`.
+//! for years at a time (see [`keyring`]), so a signature that verifies does not
+//! establish which release was delivered. Without a binding, a mirror, or
+//! anyone on the path of the plain-HTTP default, could answer a request for
+//! `v3.23/main` with a genuine, validly signed index of an end-of-life release,
+//! or of `edge`. The Debian layer refuses the same substitution through the
+//! release file's `Suite` and `Codename`.
 //!
 //! # What binds an index to its release
 //!

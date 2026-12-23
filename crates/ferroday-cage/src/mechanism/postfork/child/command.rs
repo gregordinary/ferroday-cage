@@ -287,17 +287,17 @@ fn apply_rlimits(context: &Context<'_>, takes: impl Fn(Resource) -> bool) -> Res
 /// body.
 ///
 /// Every source is moved above the standard-stream numbers first, so no source
-/// is ever also a target. Only a caller-supplied
-/// [`StdioPlan::Fd`](crate::mechanism::StdioPlan::Fd) can be low. The launch
-/// keeps its own channels above them, the null descriptor and the capture pipes
-/// among them (see [`above_stdio`](crate::mechanism::above_stdio)), and the
-/// terminal replica is opened once [`hold_closed_streams`] holds every standard
-/// number the caller left closed, so it cannot land on one either. With three
-/// streams to wire, a low source is not merely the `dup2(fd, fd)` no-op that
-/// leaves close-on-exec set: wiring one stream would *destroy* the source
-/// another had not been copied from yet. With standard input on the caller's
-/// descriptor 1 and standard output somewhere else, the `dup2` onto 1 would
-/// take standard input's source with it.
+/// is ever also a target. Only a caller-supplied [`StdioPlan::Fd`] can be low.
+/// The launch keeps its own channels above them, the null descriptor and the
+/// capture pipes among them (see
+/// [`above_stdio`](crate::mechanism::above_stdio)), and the terminal replica is
+/// opened once [`hold_closed_streams`] holds every standard number the caller
+/// left closed, so it cannot land on one either. With three streams to wire, a
+/// low source is not merely the `dup2(fd, fd)` no-op that leaves close-on-exec
+/// set: wiring one stream would *destroy* the source another had not been
+/// copied from yet. With standard input on the caller's descriptor 1 and
+/// standard output somewhere else, the `dup2` onto 1 would take standard
+/// input's source with it.
 ///
 /// A stream the plan leaves inherited is not touched. Where the caller had
 /// closed it, its number holds the launch stage's close-on-exec placeholder,

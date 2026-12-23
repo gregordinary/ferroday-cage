@@ -634,7 +634,7 @@ fn is_authenticated_transport(url: &str) -> bool {
 /// cannot traverse out of `sources.list.d` or the keyrings directory when the
 /// finished rootfs's sources are written.
 ///
-/// The name is one directory entry, so it passes [`coordinate::check`](crate::provision::coordinate::check) as a
+/// The name is one directory entry, so it passes [`coordinate::check`] as a
 /// [`Nesting::Single`] value first: that is where the empty name, the traversal,
 /// the separator, and the shapes a deb822 field cannot carry are refused, and
 /// refusing them here as well would be a second answer to a question already

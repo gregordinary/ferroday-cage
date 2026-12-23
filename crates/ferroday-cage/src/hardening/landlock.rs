@@ -382,9 +382,9 @@ roster_enum! {
     /// else does; [`CageBuilder::landlock_scope`] says which is which.
     ///
     /// Each scope has a canonical kebab-case name (`abstract-unix-socket`),
-    /// printed by [`Display`](std::fmt::Display) and parsed by
-    /// [`FromStr`](std::str::FromStr), which also accepts the snake-case form in
-    /// any letter case. [`ALL`](Self::ALL) lists every variant.
+    /// printed by [`Display`](std::fmt::Display) and parsed by [`FromStr`],
+    /// which also accepts the snake-case form in any letter case.
+    /// [`ALL`](Self::ALL) lists every variant.
     ///
     /// [`CageBuilder::landlock_scope`]: crate::CageBuilder::landlock_scope
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

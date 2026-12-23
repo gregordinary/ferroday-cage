@@ -25,8 +25,7 @@ use crate::provision::{cache, document, now_epoch, read_within};
 ///
 /// A reason rather than an error, because the subject is the caller's: the
 /// URL the release was fetched from, which this module never sees. The caller
-/// reports it as [`DebianError::Release`](super::DebianError::Release) naming
-/// that URL.
+/// reports it as [`DebianError::Release`] naming that URL.
 pub(crate) type Refusal = String;
 
 /// How a release's versions rank against another release's when a resolution

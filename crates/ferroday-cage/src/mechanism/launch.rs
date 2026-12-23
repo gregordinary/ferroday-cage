@@ -1178,8 +1178,7 @@ impl PendingLaunch {
 /// A further command's setup costs about a millisecond, its exec included, so
 /// a launch that reaches the bound has been held up. The command and its
 /// launch stage are then killed, and the launch fails at
-/// [`SetupStep::JoinSandbox`](crate::SetupStep::JoinSandbox) with `ETIMEDOUT`;
-/// see [`join_stalled`].
+/// [`SetupStep::JoinSandbox`] with `ETIMEDOUT`; see [`join_stalled`].
 pub(crate) const JOIN_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Written out as ten seconds in `Running::exec`'s documentation, in `fcage`'s

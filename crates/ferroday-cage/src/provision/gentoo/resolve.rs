@@ -117,13 +117,12 @@
 //! The comparisons are bounded in what each one reads, and not only in their
 //! number, because the index decides that too. The fields of a record are held
 //! to lengths as they are read (see [`index`](super::index)), and an atom to a
-//! `CPV`'s length and to 64 USE dependencies (see [`atom`](super::atom)), so
-//! one comparison with a record reads at most about two MiB: a USE dependency
-//! is answered by scanning the candidate's flag lists. That is far from what a
-//! real one reads, so each comparison is also charged what it reads before it
-//! is made, and the one that would take the resolution past
-//! [`MAX_COMPARED_BYTES`] is not made. The same field lengths bound what a
-//! refusal copies out of a record.
+//! `CPV`'s length and to 64 USE dependencies (see [`atom`]), so one comparison
+//! with a record reads at most about two MiB: a USE dependency is answered by
+//! scanning the candidate's flag lists. That is far from what a real one reads,
+//! so each comparison is also charged what it reads before it is made, and the
+//! one that would take the resolution past [`MAX_COMPARED_BYTES`] is not made.
+//! The same field lengths bound what a refusal copies out of a record.
 
 mod blockers;
 mod choice;

@@ -190,8 +190,8 @@ pub(in crate::mechanism) fn install_listening_in_probe() -> i32 {
 /// caller's precompiled program is run as faithfully as the crate's own. A
 /// program the verifier would refuse answers `None` for every call, whichever
 /// path the call takes through it, since the verifier reads the whole program
-/// before it runs any of it. [`accepted`] states what it refuses. Post-fork
-/// safe: nothing here allocates, locks, or panics.
+/// before it runs any of it. [`eval::accepted`] states what it refuses.
+/// Post-fork safe: nothing here allocates, locks, or panics.
 #[cfg(any(feature = "hardening", test))]
 pub(crate) mod eval;
 

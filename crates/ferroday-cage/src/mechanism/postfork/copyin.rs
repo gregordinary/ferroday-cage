@@ -774,10 +774,8 @@ fn contained_path(bytes: &[u8]) -> Result<&CStr, (CopyStep, Errno)> {
 }
 
 /// Reads a path from the destination root into `buf`, followed by its
-/// terminator, and holds it to [`contained_path`]: the path a
-/// [`COPY_LINK`](crate::mechanism::COPY_LINK) or
-/// [`COPY_OWN`](crate::mechanism::COPY_OWN) frame carries, as
-/// [`parent_in_root`] takes one.
+/// terminator, and holds it to [`contained_path`]: the path a [`COPY_LINK`] or
+/// [`COPY_OWN`] frame carries, as [`parent_in_root`] takes one.
 fn read_path<'b>(
     stream: BorrowedFd<'_>,
     buf: &'b mut [u8; LINK_BUF + 1],

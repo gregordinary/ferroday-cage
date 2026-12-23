@@ -17,11 +17,11 @@ roster_enum! {
     /// them; a keep-list retains the named few.
     ///
     /// Each capability has a canonical kebab-case name (`net-bind-service`),
-    /// printed by [`Display`](std::fmt::Display) and parsed by
-    /// [`FromStr`](std::str::FromStr). Parsing also accepts the snake-case form
-    /// and an optional `cap-`/`cap_` prefix, and is case-insensitive, so
-    /// `CAP_SYS_ADMIN`, `sys_admin`, and `sys-admin` all parse to
-    /// [`SysAdmin`](Self::SysAdmin). [`ALL`](Self::ALL) lists every variant.
+    /// printed by [`Display`](std::fmt::Display) and parsed by [`FromStr`].
+    /// Parsing also accepts the snake-case form and an optional `cap-`/`cap_`
+    /// prefix, and is case-insensitive, so `CAP_SYS_ADMIN`, `sys_admin`, and
+    /// `sys-admin` all parse to [`SysAdmin`](Self::SysAdmin).
+    /// [`ALL`](Self::ALL) lists every variant.
     ///
     /// [`CageBuilder::keep_capabilities`]: crate::CageBuilder::keep_capabilities
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

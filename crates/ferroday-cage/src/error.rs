@@ -227,8 +227,7 @@ pub enum Error {
     /// setting the window size of the sandbox's terminal.
     ///
     /// The allocation itself happens inside the sandbox, so a failure there is
-    /// [`Setup`](Self::Setup) with
-    /// [`SetupStep::AllocateTerminal`](SetupStep::AllocateTerminal).
+    /// [`Setup`](Self::Setup) with [`SetupStep::AllocateTerminal`].
     #[non_exhaustive]
     Terminal {
         /// The error the operation failed with.
