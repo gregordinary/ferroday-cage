@@ -1033,7 +1033,9 @@ pub enum OverlayBlocker {
     /// An unprivileged overlay mount was refused.
     ///
     /// The running kernel predates unprivileged overlay in a user namespace
-    /// (before Linux 5.11), or the overlay filesystem is otherwise unavailable.
+    /// (before Linux 5.11), the upper layer sits on an overlay itself, as a
+    /// container's own root does, or the overlay filesystem is otherwise
+    /// unavailable.
     Unsupported,
     /// The upper layer's filesystem does not support the `user.*` extended-
     /// attribute namespace.
@@ -1051,7 +1053,8 @@ impl fmt::Display for OverlayBlocker {
         f.write_str(match self {
             OverlayBlocker::Unsupported => {
                 "the kernel refused an unprivileged overlay mount; overlay in a user namespace \
-                 needs Linux 5.11 or later"
+                 needs Linux 5.11 or later, and an upper layer that is not on an overlay itself, \
+                 as a container's own root is"
             }
             OverlayBlocker::UpperUnsupported => {
                 "the upper layer's filesystem does not support user.* extended attributes, which \

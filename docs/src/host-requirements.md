@@ -239,6 +239,10 @@ gate:
   only in Linux 6.6, so an upper on a tmpfs needs that kernel while an on-disk
   upper does not.
 
+The upper layer cannot sit on an overlay itself, which the kernel refuses as it
+does an unprivileged mount. A container's own root is usually an overlay, so
+inside a container put the upper on a volume or a bind mount.
+
 The build refuses an overlay-rooted cage a host cannot establish, naming the
 missing property rather than failing at launch. The probe is also available
 directly as

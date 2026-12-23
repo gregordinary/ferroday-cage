@@ -64,6 +64,12 @@ consumer upgrading can skip it.
 - The guide gains a chapter, "Confining a virtual machine monitor", which runs a
   monitor with `/dev/kvm` bound into an empty root.
 
+### Changed
+
+- An overlay the kernel refuses is reported with a second cause beside a kernel
+  before Linux 5.11: an upper layer that is on an overlay itself, as a
+  container's own root is.
+
 ### Internal
 
 - `fcage`'s tests install a hostile package under each install profile, from a

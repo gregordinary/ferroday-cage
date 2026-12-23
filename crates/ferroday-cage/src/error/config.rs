@@ -576,8 +576,8 @@ rendered as text.
     /// unprivileged overlay mount.
     ///
     /// The overlay preflight names what is missing: the running kernel may
-    /// predate unprivileged overlay-in-a-user-namespace (Linux 5.11), or the
-    /// upper layer's filesystem may not support the `user.*` extended-attribute
+    /// predate unprivileged overlay-in-a-user-namespace (Linux 5.11), the upper
+    /// layer may sit on an overlay itself, or its filesystem may not support the `user.*` extended-attribute
     /// namespace an unprivileged overlay records its metadata in — which tmpfs
     /// gained only in Linux 6.6, so an on-disk upper (ext4, xfs, btrfs) is the
     /// portable choice.
