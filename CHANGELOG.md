@@ -52,6 +52,9 @@ consumer upgrading can skip it.
   fetches from that manager's registry alone and runs none of the dependencies'
   code. The second runs it, with no network and none of the registry's
   credentials. Each file's header gives its commands.
+- The guide gains a chapter, "Installing dependencies", which runs those
+  profiles from the fetch to the applied outputs. It covers a package published
+  only as source, a script that downloads, and a registry proxy.
 - The guide's "Capability drops" states which files a command that keeps its
   capabilities reads past their mode.
 - The guide gains a chapter, "Confining a virtual machine monitor", which runs a

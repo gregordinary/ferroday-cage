@@ -48,6 +48,7 @@ chapters! {
     "host-requirements.md" => host_requirements,
     "how-the-sandbox-is-built.md" => how_the_sandbox_is_built,
     "identity-maps.md" => identity_maps,
+    "installing-dependencies.md" => installing_dependencies,
     "introduction.md" => introduction,
     "process-model.md" => process_model,
     "profiles.md" => profiles,

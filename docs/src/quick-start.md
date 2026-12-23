@@ -210,6 +210,8 @@ interface.
 - Confine the commands a coding agent runs, with one service and the package
   registries as their way out: [Confining an agent's tool
   commands](agent-tools.md).
+- Install a project's dependencies without giving their code the network or the
+  user's credentials: [Installing dependencies](installing-dependencies.md).
 - Run a virtual machine monitor with `/dev/kvm` and little else of the host:
   [Confining a virtual machine monitor](virtual-machine-monitor.md).
 - Stream the command's output to your own code: [Streaming

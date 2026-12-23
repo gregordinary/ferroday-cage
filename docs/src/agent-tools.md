@@ -416,7 +416,9 @@ A build fetches its dependencies, which the service alone does not reach.
 `--registries` gives the command a second way out: the library's [network
 stack](userspace-networking.md#the-native-stack), bounded to the package
 registries a build fetches from. The listener stays, so the command reaches the
-service as well.
+service as well. A build then runs its dependencies' code with the registries in
+reach. [Installing dependencies](installing-dependencies.md) fetches them in one
+sandbox and builds them in another, which has no network.
 
 The stack takes one allow rule for each name a registry serves from, on port 443
 alone. They are the names `cargo`, `pip`, `npm` and `go` reach to fetch a
