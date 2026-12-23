@@ -278,10 +278,10 @@ impl Fork<'_> {
                 let mut buffer = [0u8; LINK_BUF];
                 let Some(target) = containment::read_link(source, name, &mut buffer).map_err(io)?
                 else {
-                    return Err(ProvisionError::EntryRefused {
-                        path: self.from.join(path),
-                        reason: "the symlink target is longer than the fork reads".to_string(),
-                    });
+                    return Err(ProvisionError::entry_refused(
+                        self.from.join(path),
+                        "the symlink target is longer than the fork reads",
+                    ));
                 };
                 fs::symlinkat(OsStr::from_bytes(target), dest, name).map_err(io)?;
             }
@@ -293,12 +293,11 @@ impl Fork<'_> {
                 self.special(source, dest, name, path, kind, mode)?;
             }
             _ => {
-                return Err(ProvisionError::EntryRefused {
-                    path: self.from.join(path),
-                    reason: "a device other than a whiteout, which an unprivileged copy cannot \
-                             make"
-                        .to_string(),
-                });
+                return Err(ProvisionError::entry_refused(
+                    self.from.join(path),
+                    "a device other than a whiteout, which an unprivileged copy cannot \
+                     make",
+                ));
             }
         }
         // A link has no mode, and a whiteout's says nothing. Their times, a
@@ -460,13 +459,13 @@ impl Fork<'_> {
         let mut named = xattr::read_all(from).map_err(|errno| self.io(path, errno))?;
         for (name, value) in &named {
             if let Some(record) = misread_record(name, value) {
-                return Err(ProvisionError::EntryRefused {
-                    path: self.from.join(path),
-                    reason: format!(
+                return Err(ProvisionError::entry_refused(
+                    self.from.join(path),
+                    format!(
                         "it carries the overlay record {record}, which no overlay this library \
                          mounts writes, and which the reader would read otherwise than the kernel"
                     ),
-                });
+                ));
             }
         }
         named.retain(|(name, _)| {

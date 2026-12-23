@@ -28,7 +28,7 @@ use super::error::AlpineError;
 use super::keyring::KeySet;
 use super::sign::Signatures;
 use crate::ErrorChain;
-use crate::provision::compress::gzip;
+use crate::provision::compress::{self, gzip};
 use crate::provision::digest::{self, Algorithm};
 use crate::provision::tar::TarReader;
 use crate::provision::{LimitedWriter, ProvisionError};
@@ -625,14 +625,11 @@ pub(super) fn read_package<R: Read>(
 /// The caller has already seeked to [`Package::data_at`], and the segment has
 /// already been digested, so neither the tee nor the boundary bookkeeping
 /// [`Segments`] exists for is needed here — only the discipline that makes this
-/// *one* member rather than however many follow it, which is why this is not
-/// `compress::decoder`. The decoder is guarded as that one's are, so a refusal
-/// of the segment and a failure to read the file reach the tar reader as the
-/// two different failures they are.
+/// *one* member rather than however many follow it. A refusal of the segment
+/// and a failure to read the file reach the tar reader as the two different
+/// failures they are.
 pub(super) fn data_reader<R: Read>(inner: R) -> impl Read {
-    crate::provision::compress::guard("the data segment does not decode", inner, |inner| {
-        gzip::Member::new(BufReader::new(inner))
-    })
+    compress::gzip_member("the data segment does not decode", inner)
 }
 
 /// Reads every member of a decompressed metadata segment into memory.

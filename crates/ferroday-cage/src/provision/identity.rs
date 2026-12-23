@@ -268,12 +268,14 @@ impl Translation {
 /// says so with the path that carries it rather than letting the child fail
 /// with an `EINVAL` naming nothing.
 fn inside(extents: &[IdRange], host: u32, which: &str, path: &Path) -> Result<u32, ProvisionError> {
-    crate::idmap::inside_id(extents, host).ok_or_else(|| ProvisionError::EntryRefused {
-        path: path.to_path_buf(),
-        reason: format!(
-            "the source entry's {which} {host} is outside the identity map, so the rootfs \
+    crate::idmap::inside_id(extents, host).ok_or_else(|| {
+        ProvisionError::entry_refused(
+            path,
+            format!(
+                "the source entry's {which} {host} is outside the identity map, so the rootfs \
              has no id for it",
-        ),
+            ),
+        )
     })
 }
 

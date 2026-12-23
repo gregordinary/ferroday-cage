@@ -1343,12 +1343,7 @@ mod tests {
                 other => panic!("expected the host's failure, got {other:?}"),
             }
         }
-        let cut = ProvisionError::Archive {
-            path: path.to_path_buf(),
-            offset: 9216,
-            reason: "the archive ends inside an entry's data".to_string(),
-            source: None,
-        };
+        let cut = ProvisionError::archive(path, 9216, "the archive ends inside an entry's data");
         let refused = unreadable(path, cut);
         assert!(
             matches!(refused, GentooError::Container { .. }),

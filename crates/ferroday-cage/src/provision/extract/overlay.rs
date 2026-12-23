@@ -1,4 +1,4 @@
-//! A host tree laid over a root between configure waves ([`overlay_tree`]), by
+//! A host tree laid over a root between configure waves ([`TreeOverlay`]), by
 //! the rules an archive's entries are laid down by.
 
 use std::cell::RefCell;
@@ -17,7 +17,7 @@ use super::super::containment;
 use super::super::error::ProvisionError;
 use super::super::identity::Ownership;
 use super::super::reach::reaching;
-use super::super::reown::reown;
+use super::super::reown::Reown;
 use super::super::walk::SourceLevel;
 use super::super::xattr;
 use super::deferred::{DeferredDirs, DirMeta, apply_dir_meta};
@@ -29,8 +29,8 @@ use super::place::{
 use super::{DATA_BUFFER, Tree};
 use crate::mechanism::bounds::LINK_BUF;
 
-/// Copies the directory tree at `source` into the directory at `root`, with the
-/// same kernel-enforced containment as archive extraction.
+/// A copy of the directory tree at `source` into the directory at `root`, with
+/// the same kernel-enforced containment as archive extraction.
 ///
 /// Every parent is resolved inside `root` with `openat2` and [`CONTAINMENT`],
 /// and every leaf is created `O_NOFOLLOW`, so nothing in `source` — nor a
@@ -52,13 +52,6 @@ use crate::mechanism::bounds::LINK_BUF;
 /// A directory's mode is applied once the walk has written everything beneath
 /// it, as an extraction applies one, so a source directory its owner cannot
 /// write, `0555` or `0500`, is laid with its contents and then given its mode.
-///
-/// `over` is the base `root` is an overlay upper over, in a layered build, with
-/// the identity map `root` is owned through. The base is consulted as
-/// [`Extraction::over`] consults it: an overlay directory where the base links
-/// to a directory merges through the link rather than hiding it. A directory
-/// the walk carries up from the base keeps what an extraction's keeps, the
-/// ownership given through that map once the walk is done.
 ///
 /// This is a bootstrap's pre-configure overlay, which lays a caller's
 /// configuration into the root after the packages are unpacked and before their
@@ -95,48 +88,76 @@ use crate::mechanism::bounds::LINK_BUF;
 ///
 /// [`CONTAINMENT`]: crate::provision::extract::CONTAINMENT
 /// [`Extraction::over`]: crate::provision::extract::Extraction::over
-pub(crate) fn overlay_tree(
-    root: &Path,
-    source: &Path,
-    over: Option<(&Path, &Ownership)>,
-) -> Result<(), ProvisionError> {
-    let root_fd = open_root(root)?;
-    let lower_fd = over.map(|(lower, _)| open_root(lower)).transpose()?;
-    let source_fd = open_root(source)?;
-    super::super::copyin::refuse_dest_inside(source_fd.as_fd(), source, root)?;
-    let owed = RefCell::new(Vec::new());
-    let ownership = over.map_or_else(Ownership::default, |(_, ownership)| ownership.clone());
-    let lists = ListIds::new(
-        &ownership,
-        Held {
-            dir: root_fd.as_fd(),
-            path: root,
-        },
-        over.zip(lower_fd.as_ref()).map(|((path, _), dir)| Held {
-            dir: dir.as_fd(),
-            path,
-        }),
-        // A tree's mode and lists are read from one inode, which the kernel
-        // keeps in step, so they never disagree.
-        ListDisagreement::Refuse,
-    );
-    let tree = Tree {
-        root: root_fd.as_fd(),
-        lower: lower_fd.as_ref().map(AsFd::as_fd),
-        owed: &owed,
-        lists: &lists,
-    };
-    let mut dir_meta = DeferredDirs::default();
-    let laid = overlay_dir(tree, source_fd, source, &mut dir_meta);
-    // Whether or not the walk finished, as an extraction's are: an upper its
-    // caller keeps would otherwise hold the directories the walk carried up
-    // from the base at the mode they were made with.
-    let settled = apply_dir_meta(root_fd.as_fd(), dir_meta, &lists);
-    let owned = match over {
-        Some((_, ownership)) => reown(root, &owed.into_inner(), ownership),
-        None => Ok(()),
-    };
-    laid.and(settled).and(owned)
+pub(crate) struct TreeOverlay<'a> {
+    root: &'a Path,
+    source: &'a Path,
+    over: Option<(&'a Path, &'a Ownership)>,
+}
+
+impl<'a> TreeOverlay<'a> {
+    /// A copy of the tree at `source` into the root at `root`.
+    pub(crate) fn new(root: &'a Path, source: &'a Path) -> TreeOverlay<'a> {
+        TreeOverlay {
+            root,
+            source,
+            over: None,
+        }
+    }
+
+    /// Names the base the root is an overlay upper over, in a layered build,
+    /// with the identity map the root is owned through. The base is consulted
+    /// as [`Extraction::over`] consults it: an overlay directory where the base
+    /// links to a directory merges through the link rather than hiding it. A
+    /// directory the walk carries up from the base keeps what an extraction's
+    /// keeps, the ownership given through that map once the walk is done.
+    ///
+    /// [`Extraction::over`]: crate::provision::extract::Extraction::over
+    pub(crate) fn over(mut self, base: Option<(&'a Path, &'a Ownership)>) -> TreeOverlay<'a> {
+        self.over = base;
+        self
+    }
+
+    /// Lays the tree in.
+    pub(crate) fn run(self) -> Result<(), ProvisionError> {
+        let TreeOverlay { root, source, over } = self;
+        let root_fd = open_root(root)?;
+        let lower_fd = over.map(|(lower, _)| open_root(lower)).transpose()?;
+        let source_fd = open_root(source)?;
+        super::super::copyin::refuse_dest_inside(source_fd.as_fd(), source, root)?;
+        let owed = RefCell::new(Vec::new());
+        let ownership = over.map_or_else(Ownership::default, |(_, ownership)| ownership.clone());
+        let lists = ListIds::new(
+            &ownership,
+            Held {
+                dir: root_fd.as_fd(),
+                path: root,
+            },
+            over.zip(lower_fd.as_ref()).map(|((path, _), dir)| Held {
+                dir: dir.as_fd(),
+                path,
+            }),
+            // A tree's mode and lists are read from one inode, which the kernel
+            // keeps in step, so they never disagree.
+            ListDisagreement::Refuse,
+        );
+        let tree = Tree {
+            root: root_fd.as_fd(),
+            lower: lower_fd.as_ref().map(AsFd::as_fd),
+            owed: &owed,
+            lists: &lists,
+        };
+        let mut dir_meta = DeferredDirs::default();
+        let laid = overlay_dir(tree, source_fd, source, &mut dir_meta);
+        // Whether or not the walk finished, as an extraction's are: an upper its
+        // caller keeps would otherwise hold the directories the walk carried up
+        // from the base at the mode they were made with.
+        let settled = apply_dir_meta(root_fd.as_fd(), dir_meta, &lists);
+        let owned = match over {
+            Some((_, ownership)) => Reown::new(root, ownership).run(&owed.into_inner()),
+            None => Ok(()),
+        };
+        laid.and(settled).and(owned)
+    }
 }
 
 /// Copies the entries of the source directory `source` into the tree.
@@ -200,11 +221,10 @@ fn overlay_dir(
                 let Some(target) = containment::read_link(level.dir.as_fd(), &leaf, &mut link)
                     .map_err(ProvisionError::at("reading the overlay symlink", &entry))?
                 else {
-                    return Err(ProvisionError::EntryRefused {
-                        path: entry,
-                        reason: "the symlink target is longer than a link in the root can hold"
-                            .to_string(),
-                    });
+                    return Err(ProvisionError::entry_refused(
+                        entry,
+                        "the symlink target is longer than a link in the root can hold",
+                    ));
                 };
                 overlay_symlink(tree, target, &components, dir_meta)?;
             }
@@ -375,7 +395,9 @@ mod tests {
             fs::set_permissions(root.join(dir), fs::Permissions::from_mode(mode)).unwrap();
         }
 
-        overlay_tree(&root, &source, None).expect("the overlay lands");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay lands");
 
         assert_eq!(mode_of(root.join("etc")), 0o555);
         let tool = root.join("etc/tool");
@@ -399,7 +421,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(source.join("hosts"), b"127.0.0.1 localhost\n").unwrap();
         for into in [root.clone(), source.clone()] {
-            match overlay_tree(&into, &source, None) {
+            match TreeOverlay::new(&into, &source).run() {
                 Err(ProvisionError::CopyDestInside { path, tree }) => {
                     assert_eq!(path, into);
                     assert_eq!(tree, source);
@@ -424,7 +446,9 @@ mod tests {
         fs::write(&guard, b"board=x\n").unwrap();
         fs::set_permissions(&guard, fs::Permissions::from_mode(0o640)).unwrap();
 
-        overlay_tree(&root, &source, None).expect("the overlay applies");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
 
         assert_eq!(
             fs::read(root.join("etc/locale.gen")).unwrap(),
@@ -476,7 +500,7 @@ mod tests {
         .unwrap();
         fs::set_permissions(source.join("store"), fs::Permissions::from_mode(0o555)).unwrap();
 
-        let laid = overlay_tree(&root, &source, None);
+        let laid = TreeOverlay::new(&root, &source).run();
         writable(&source);
         laid.expect("the overlay applies");
         assert_eq!(mode_of(root.join("store")), 0o555);
@@ -511,7 +535,9 @@ mod tests {
         fs::write(source.join("srv/conf"), b"setting\n").unwrap();
         fs::set_permissions(lower.join("srv"), fs::Permissions::from_mode(0o555)).unwrap();
 
-        let laid = overlay_tree(&upper, &source, Some((&lower, &Ownership::default())));
+        let laid = TreeOverlay::new(&upper, &source)
+            .over(Some((&lower, &Ownership::default())))
+            .run();
         writable(&lower);
         laid.expect("the overlay applies");
         assert_eq!(mode_of(upper.join("srv")), 0o555);
@@ -553,7 +579,9 @@ mod tests {
         }
         assert_eq!(mode_of(&secret), 0o660, "the source's mode shows the mask");
 
-        overlay_tree(&root, &source, None).expect("the overlay applies");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
         assert_eq!(mode_of(root.join("secret")), 0o600);
     }
 
@@ -571,7 +599,9 @@ mod tests {
         fs::create_dir_all(source.join("var/run/app")).unwrap();
         fs::write(source.join("var/run/app/state"), b"ready\n").unwrap();
 
-        overlay_tree(&root, &source, None).expect("the overlay applies");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
 
         assert_eq!(
             fs::read_link(root.join("var/run")).unwrap(),
@@ -596,7 +626,9 @@ mod tests {
         fs::set_permissions(source.join("etc"), fs::Permissions::from_mode(0o700)).unwrap();
         fs::set_permissions(source.join("opt"), fs::Permissions::from_mode(0o711)).unwrap();
 
-        overlay_tree(&root, &source, None).expect("the overlay applies");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
 
         assert_eq!(mode_of(root.join("etc")), 0o751);
         assert_eq!(fs::read(root.join("etc/motd")).unwrap(), b"hello\n");
@@ -617,7 +649,9 @@ mod tests {
         fs::write(source.join("srv/index"), b"served\n").unwrap();
         fs::set_permissions(source.join("srv"), fs::Permissions::from_mode(0o751)).unwrap();
 
-        overlay_tree(&root, &source, None).expect("the overlay applies");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
 
         assert!(fs::symlink_metadata(root.join("srv")).unwrap().is_dir());
         assert_eq!(mode_of(root.join("srv")), 0o751);
@@ -636,7 +670,9 @@ mod tests {
         fs::create_dir_all(source.join("etc/default")).unwrap();
         fs::write(source.join("etc/default/keyboard"), b"XKBLAYOUT=de\n").unwrap();
 
-        overlay_tree(&root, &source, None).expect("the overlay applies");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
 
         assert_eq!(
             fs::read(root.join("etc/default/keyboard")).unwrap(),
@@ -658,7 +694,9 @@ mod tests {
             fs::write(source.join(name), holds).unwrap();
         }
 
-        overlay_tree(&root, &source, None).expect("the overlay applies");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
 
         for (name, holds) in files {
             let found = fs::read(root.join(name)).expect("the file is laid");
@@ -680,7 +718,9 @@ mod tests {
         let escape = base.join("escape-target");
         std::os::unix::fs::symlink(&escape, source.join("etc/escape")).unwrap();
 
-        overlay_tree(&root, &source, None).expect("the overlay applies");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
 
         assert!(
             fs::symlink_metadata(root.join("etc/localtime"))
@@ -715,7 +755,9 @@ mod tests {
         let longest = "l".repeat(4095);
         std::os::unix::fs::symlink(&longest, source.join("longest")).unwrap();
 
-        overlay_tree(&root, &source, None).expect("the overlay applies");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
 
         assert_eq!(
             fs::read_link(root.join("longest")).unwrap(),
@@ -738,7 +780,9 @@ mod tests {
         fs::create_dir_all(&source).unwrap();
         fs::write(source.join("passwd"), b"overlaid\n").unwrap();
 
-        overlay_tree(&root, &source, None).expect("the overlay applies");
+        TreeOverlay::new(&root, &source)
+            .run()
+            .expect("the overlay applies");
 
         assert_eq!(fs::read(root.join("passwd")).unwrap(), b"overlaid\n");
         assert!(

@@ -95,6 +95,7 @@ pub(super) fn is_opaque(dir: BorrowedFd<'_>) -> Result<bool, Errno> {
 /// ancestor is the one shape the per-layer reading cannot answer exactly. A
 /// caller says which approximation its question wants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub(crate) enum AncestorLink {
     /// The link passes the question down to the layers beneath, rather than
     /// deciding it. Right for the links a provisioned root carries, such as a
@@ -110,6 +111,7 @@ pub(crate) enum AncestorLink {
 /// What an overlay's merged view shows at a path, as [`merged_lookup`] reads
 /// it, and which layer decides it.
 #[derive(Debug)]
+#[non_exhaustive]
 pub(crate) enum Merged {
     /// An entry, of whatever kind, which the layer at index `layer` holds.
     Entry {

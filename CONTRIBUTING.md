@@ -680,7 +680,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Read a file in such a tree, bounded, with absence as an answer | `Rooted::read`, `Rooted::read_if_present`, and `Rooted::read_text`, `Rooted::read_text_if_present` for a file read as text |
 | Remove or empty a file in such a tree only where what holds the name is approved | `Rooted::remove_if`, `Rooted::truncate_if`, judged by `Status::is_file_with_content` or `Status::is_whiteout` |
 | Rewrite a file in place, keeping the owner and mode a script gave it | `Rooted::overwrite` |
-| Lay a host tree into a root | `provision::CopyIn`, or `extract::overlay::overlay_tree` between configure waves. An overlay's upper into a new upper, its records kept, is `provision::ChangeSet::fork` |
+| Lay a host tree into a root | `provision::CopyIn`, or `extract::overlay::TreeOverlay` between configure waves. An overlay's upper into a new upper, its records kept, is `provision::ChangeSet::fork` |
 | Walk a host tree to lay it into a root, one directory at a time | `provision::walk::SourceLevel`, on a stack of the walk's own, which a `CopyIn` and the pre-configure overlay both walk by |
 | Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
 | Create the top directory of a tree the library builds on the host, holding no list a default above it would give, or say what holds its name | `provision::staging::create_tree_top`, which a publication's staging tree, a layered build's upper and a launch's overlay layers are all made by, and whose `Occupant` says whether a directory already there is one to adopt |
@@ -723,7 +723,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Can a value read now be written into a plan document later, on one line, and read back as itself? | `provision::document::unwritable`, the rule the plan writer holds a field it composes to, and `document::on_one_line` for a value whose words are its meaning, a date or a description, which writes any spacing between them as one space |
 | Which compression does a stream begin with, and what does it decode to? | `provision::compress::decoder`, or `compress::Codec::of` for a document already in memory, and `compress::lzma` for a stream its container names as LZMA, which carries no magic |
 | Decompress a document held in memory, bounded, telling a stream the decoder refuses from one that decodes past the bound | `provision::compress::inflate` |
-| Decode one gzip member, leaving its source on the byte after it, or write a document as one gzip member | `provision::compress::gzip::Member`, which `compress::decoder` walks a stream's members with and an apk's segments are read through, and `gzip::encode` |
+| Decode one gzip member, leaving its source on the byte after it, or write a document as one gzip member | `provision::compress::gzip::Member`, which `compress::decoder` walks a stream's members with and an apk's segments are read through, and `gzip::encode`. `compress::gzip_member` where a refusal is to be told from a failure of the source |
 | What time is it, as a Unix timestamp? | `provision::now_epoch` |
 | Name a filesystem entry no concurrent caller can collide with | `host::unique_hex` |
 | Fill a buffer from the kernel's randomness | `host::fill_random` |
@@ -762,7 +762,7 @@ subjects, so search all of them before concluding that a question is not asked.
 
 | The question | The answer |
 | --- | --- |
-| Give entries a tree already holds the owner only its identity map can express | `provision::reown::reown`, an `Owed` per entry, `Owner::Host` or `Owner::Tree` |
+| Give entries a tree already holds the owner only its identity map can express | `provision::reown::Reown`, an `Owed` per entry, `Owner::Host` or `Owner::Tree` |
 | Which identity map, and which delegate, is a tree owned through? | `provision::identity::Ownership` |
 | Which id does a root's `/etc/passwd` or `/etc/group` give a name? | `provision::accounts::ids` |
 | What owner other than root does a package's archive state for an entry, and which ids is it in the root? | `provision::stated::StatedOwner`, by the names first, as dpkg and apk both read it |
@@ -881,6 +881,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Is this cleartext-signed document authentic against this keyring? | `provision::openpgp::Keyring::verify` |
 | What bounds a signed document whose length nothing signed states? | `provision::openpgp::MAX_SIGNED_DOCUMENT_BYTES` |
 | Read a tar archive, naming the archive a failure belongs to | `provision::tar::TarReader`, over ferrotape's `Reader`, and `tar::read_failure` and `tar::into_io` for a failure beneath it |
+| Refuse an archive for what it declares, or an entry for what it is | `ProvisionError::archive` and `ProvisionError::entry_refused`; `provision::tar::read_failure` for a read of an archive that failed |
 | Read a tar archive whatever its compression, as its first bytes name it | `provision::tar::decoded`, then a `TarReader` over the stream it gives; an apk's data segment, one gzip member, through `alpine::apk::data_reader` |
 | Hold a tar entry whole, bounded | `provision::tar::TarReader::read_entry` |
 | Write a tar member's header | ferrotape's `Header`, through its `Writer` |

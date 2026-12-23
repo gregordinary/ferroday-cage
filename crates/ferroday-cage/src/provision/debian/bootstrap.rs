@@ -42,6 +42,7 @@ use super::error::DebianError;
 use super::event::{DebianEvent, DebianObserver};
 use super::installed::{MAX_STATUS, STATUS, is_configured};
 use super::repository::Repository;
+use crate::provision::extract::overlay::TreeOverlay;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
 use crate::provision::rooted::Rooted;
@@ -427,12 +428,10 @@ pub(crate) fn configure(
     // the configure wave keeps (see `CONFIGURE_ARGS`). Placing the overlay
     // after configuration would be too late to steer it.
     if let Some(overlay) = overlay {
-        super::super::extract::overlay::overlay_tree(
-            into,
-            overlay,
-            base.map(|lower| (lower, &ownership)),
-        )
-        .map_err(DebianError::Overlay)?;
+        TreeOverlay::new(into, overlay)
+            .over(base.map(|lower| (lower, &ownership)))
+            .run()
+            .map_err(DebianError::Overlay)?;
     }
 
     if waves {

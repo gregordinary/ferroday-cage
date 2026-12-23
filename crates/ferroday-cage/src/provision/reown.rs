@@ -3,7 +3,7 @@
 //!
 //! A provisioner lays a tree down as the calling user, and records what it owes
 //! ([`Owed`]): the entries a layered build carried up from its base, and those a
-//! package states another owner for. [`reown`] pays it, from the child a copy
+//! package states another owner for. [`Reown`] pays it, from the child a copy
 //! into a root works in.
 
 use std::ffi::{CString, OsStr};
@@ -18,7 +18,7 @@ use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::frame::{self, OWN_LEN, OwnFrame};
 use crate::mechanism::{COPY_END, COPY_OWN, start_copy_in};
 
-/// An entry a tree already holds, and the owner it is owed: what [`reown`]
+/// An entry a tree already holds, and the owner it is owed: what [`Reown`]
 /// gives it.
 ///
 /// A provisioner lays a tree down as the calling user, who can create an entry
@@ -37,7 +37,7 @@ pub(crate) struct Owed {
     /// The owner and group it is owed.
     owner: Owner,
     /// Which entry held the path when it was recorded. Anything else that has
-    /// taken its name since is left alone by [`reown`].
+    /// taken its name since is left alone by [`Reown`].
     entry: EntryId,
 }
 
@@ -52,6 +52,7 @@ impl Owed {
 /// The ids an [`Owed`] entry is owed, and the side of the tree's identity map
 /// they are stated on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub(crate) enum Owner {
     /// As the host stores them, which is how a carried entry's base holds it.
     /// Read back through the map to the ids they mean inside the tree, as a
@@ -76,8 +77,9 @@ pub(crate) enum Owner {
     },
 }
 
-/// Gives each entry `owed` names inside the tree at `root` the owner recorded
-/// for it, from a child re-entered into the map the tree is owned through.
+/// A re-owning of entries inside the tree at `root`, each given the owner
+/// recorded for it, from a child re-entered into the map the tree is owned
+/// through.
 ///
 /// The counterpart of a copy for a tree laid down already: nothing is created,
 /// and an entry is given the ids its owner names as the tree means them, which
@@ -90,94 +92,106 @@ pub(crate) enum Owner {
 /// `root` is opened by its host path, so a link at any of its components is
 /// followed on the host. Every caller passes the root of the tree it is laying
 /// down, and never a directory beneath a root that sandboxed code has written.
-///
-/// # Errors
-///
-/// [`ProvisionError::CopyUnprivileged`] where the map cannot be established,
-/// [`ProvisionError::EntryRefused`] for a path longer than a frame carries, and
-/// [`ProvisionError::Io`] for a failure of the child, naming `root`. A
-/// [`Owner::Tree`] id the map does not hold is an
-/// [`EntryRefused`](ProvisionError::EntryRefused) naming the entry.
-pub(crate) fn reown(
-    root: &Path,
-    owed: &[Owed],
-    ownership: &Ownership,
-) -> Result<(), ProvisionError> {
-    if owed.is_empty() {
-        return Ok(());
-    }
-    let map_source = ownership
-        .child_map()
-        .map_err(|reason| ProvisionError::CopyUnprivileged {
-            path: root.to_path_buf(),
-            reason,
-        })?;
-    map_source.ensure_writable(root)?;
-    let child_map = map_source.child_map();
-    let translation = Translation::of(&child_map);
+pub(crate) struct Reown<'a> {
+    root: &'a Path,
+    ownership: &'a Ownership,
+}
 
-    let mut owing = Vec::new();
-    for record in owed {
-        let path = root.join(OsStr::from_bytes(&record.path));
-        let (uid, gid) = match record.owner {
-            Owner::Host { uid, gid } => {
-                let (Some(uid), Some(gid)) = (translation.maps_uid(uid), translation.maps_gid(gid))
-                else {
-                    continue;
-                };
-                (uid, gid)
-            }
-            Owner::Tree { uid, gid } => {
-                if !translation.holds_uid(uid) || !translation.holds_gid(gid) {
-                    return Err(ProvisionError::EntryRefused {
-                        path,
-                        reason: format!(
-                            "its owner {uid}:{gid} is an id the identity map does not hold"
-                        ),
-                    });
+impl<'a> Reown<'a> {
+    /// A re-owning in the tree at `root`, which is owned through `ownership`.
+    pub(crate) fn new(root: &'a Path, ownership: &'a Ownership) -> Reown<'a> {
+        Reown { root, ownership }
+    }
+
+    /// Gives each entry `owed` names its owner.
+    ///
+    /// # Errors
+    ///
+    /// [`ProvisionError::CopyUnprivileged`] where the map cannot be established,
+    /// [`ProvisionError::EntryRefused`] for a path longer than a frame carries, and
+    /// [`ProvisionError::Io`] for a failure of the child, naming `root`. A
+    /// [`Owner::Tree`] id the map does not hold is an
+    /// [`EntryRefused`](ProvisionError::EntryRefused) naming the entry.
+    pub(crate) fn run(self, owed: &[Owed]) -> Result<(), ProvisionError> {
+        let Reown { root, ownership } = self;
+        if owed.is_empty() {
+            return Ok(());
+        }
+        let map_source =
+            ownership
+                .child_map()
+                .map_err(|reason| ProvisionError::CopyUnprivileged {
+                    path: root.to_path_buf(),
+                    reason,
+                })?;
+        map_source.ensure_writable(root)?;
+        let child_map = map_source.child_map();
+        let translation = Translation::of(&child_map);
+
+        let mut owing = Vec::new();
+        for record in owed {
+            let path = root.join(OsStr::from_bytes(&record.path));
+            let (uid, gid) = match record.owner {
+                Owner::Host { uid, gid } => {
+                    let (Some(uid), Some(gid)) =
+                        (translation.maps_uid(uid), translation.maps_gid(gid))
+                    else {
+                        continue;
+                    };
+                    (uid, gid)
                 }
-                (uid, gid)
+                Owner::Tree { uid, gid } => {
+                    if !translation.holds_uid(uid) || !translation.holds_gid(gid) {
+                        return Err(ProvisionError::entry_refused(
+                            path,
+                            format!(
+                                "its owner {uid}:{gid} is an id the identity map does not hold"
+                            ),
+                        ));
+                    }
+                    (uid, gid)
+                }
+            };
+            // The child resolves the path into a fixed buffer, as it does a hard
+            // link's anchor.
+            if record.path.len() > LINK_BUF {
+                return Err(ProvisionError::entry_refused(
+                    path,
+                    "the path of an entry to own is longer than a frame can carry",
+                ));
             }
-        };
-        // The child resolves the path into a fixed buffer, as it does a hard
-        // link's anchor.
-        if record.path.len() > LINK_BUF {
-            return Err(ProvisionError::EntryRefused {
-                path,
-                reason: "the path of an entry to own is longer than a frame can carry".to_string(),
+            owing.push((record, uid, gid));
+        }
+        if owing.is_empty() {
+            return Ok(());
+        }
+
+        let root_c = CString::new(root.as_os_str().as_bytes())
+            .map_err(ProvisionError::at("re-owning in", root))?;
+        let child = start_copy_in(&root_c, child_map).map_err(|err| failure(err, root))?;
+        let stream = child.stream();
+        let mut header = [0u8; frame::header_len(LINK_BUF, OWN_LEN)];
+        let sent = owing
+            .iter()
+            .try_for_each(|(record, uid, gid)| {
+                let owner = OwnFrame {
+                    uid: *uid,
+                    gid: *gid,
+                    dev: record.entry.device(),
+                    ino: record.entry.inode(),
+                }
+                .encode();
+                put_header(stream, &mut header, COPY_OWN, &record.path, &[&owner], root)
+            })
+            .and_then(|()| put(stream, &[COPY_END], root));
+        if let Err(err) = sent {
+            return Err(match child.abandon() {
+                Some(reported) => failure(reported, root),
+                None => err,
             });
         }
-        owing.push((record, uid, gid));
+        child.finish().map_err(|err| failure(err, root))
     }
-    if owing.is_empty() {
-        return Ok(());
-    }
-
-    let root_c = CString::new(root.as_os_str().as_bytes())
-        .map_err(ProvisionError::at("re-owning in", root))?;
-    let child = start_copy_in(&root_c, child_map).map_err(|err| failure(err, root))?;
-    let stream = child.stream();
-    let mut header = [0u8; frame::header_len(LINK_BUF, OWN_LEN)];
-    let sent = owing
-        .iter()
-        .try_for_each(|(record, uid, gid)| {
-            let owner = OwnFrame {
-                uid: *uid,
-                gid: *gid,
-                dev: record.entry.device(),
-                ino: record.entry.inode(),
-            }
-            .encode();
-            put_header(stream, &mut header, COPY_OWN, &record.path, &[&owner], root)
-        })
-        .and_then(|()| put(stream, &[COPY_END], root));
-    if let Err(err) = sent {
-        return Err(match child.abandon() {
-            Some(reported) => failure(reported, root),
-            None => err,
-        });
-    }
-    child.finish().map_err(|err| failure(err, root))
 }
 
 #[cfg(test)]
@@ -204,10 +218,14 @@ mod tests {
             uid: u32::MAX - 1,
             gid: u32::MAX - 1,
         });
-        assert!(reown(&root, &[host], &Ownership::default()).is_ok());
+        assert!(
+            Reown::new(&root, &Ownership::default())
+                .run(&[host])
+                .is_ok()
+        );
 
         let tree = owed(Owner::Tree { uid: 0, gid: 101 });
-        match reown(&root, &[tree], &Ownership::default()) {
+        match Reown::new(&root, &Ownership::default()).run(&[tree]) {
             Err(ProvisionError::EntryRefused { path, reason }) => {
                 assert_eq!(path, root.join("usr/libexec/helper"));
                 assert!(reason.contains("0:101"), "{reason}");
@@ -221,7 +239,9 @@ mod tests {
         let root = Path::new("/root\0beside");
         let owner = Owner::Tree { uid: 0, gid: 0 };
         let owed = Owed::new(b"etc".to_vec(), owner, some_entry());
-        let err = reown(root, &[owed], &Ownership::default()).expect_err("no path holds a NUL");
+        let err = Reown::new(root, &Ownership::default())
+            .run(&[owed])
+            .expect_err("no path holds a NUL");
         assert!(
             matches!(
                 &err,

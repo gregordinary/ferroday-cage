@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::io::Seek as _;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ferrotape::{Entry, EntryKind};
 
@@ -491,10 +491,10 @@ fn record_entry(
 ) -> Result<Recorded, ProvisionError> {
     let path = components.join(&b'/');
     if path.contains(&b'\n') {
-        return Err(ProvisionError::EntryRefused {
-            path: PathBuf::from(OsStr::from_bytes(&path)),
-            reason: "holds a newline, which the installed database cannot record".to_string(),
-        });
+        return Err(ProvisionError::entry_refused(
+            OsStr::from_bytes(&path),
+            "holds a newline, which the installed database cannot record",
+        ));
     }
     // Read on every entry, whatever its kind, though only a file's and a
     // link's is recorded: a package whose record is garbled anywhere is one
@@ -505,12 +505,11 @@ fn record_entry(
     // 3.0.11 were measured to, an empty file included. A symbolic link stating
     // none it lays down with no `Z:` line, and a hard link takes its target's.
     if checksum.is_none() && entry.kind() == EntryKind::File {
-        return Err(ProvisionError::EntryRefused {
-            path: PathBuf::from(OsStr::from_bytes(&path)),
-            reason: "its package states no apk file checksum for it, a format apk refuses as \
-                     obsolete"
-                .to_string(),
-        });
+        return Err(ProvisionError::entry_refused(
+            OsStr::from_bytes(&path),
+            "its package states no apk file checksum for it, a format apk refuses as \
+             obsolete",
+        ));
     }
     // A hard link's content is its target's, and apk records the target's digest
     // for it, whether or not the archive states one for the link.
@@ -582,12 +581,12 @@ fn stated_checksum(entry: &Entry) -> Result<Option<[u8; 20]>, ProvisionError> {
     let Some(value) = entry.pax_records().get(b"APK-TOOLS.checksum.SHA1") else {
         return Ok(None);
     };
-    digest::unhex(value)
-        .map(Some)
-        .ok_or_else(|| ProvisionError::EntryRefused {
-            path: PathBuf::from(OsStr::from_bytes(entry.path())),
-            reason: "its apk file checksum record is not a SHA-1 in lowercase hex".to_string(),
-        })
+    digest::unhex(value).map(Some).ok_or_else(|| {
+        ProvisionError::entry_refused(
+            OsStr::from_bytes(entry.path()),
+            "its apk file checksum record is not a SHA-1 in lowercase hex",
+        )
+    })
 }
 
 #[cfg(test)]

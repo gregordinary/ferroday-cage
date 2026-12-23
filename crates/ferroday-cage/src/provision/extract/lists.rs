@@ -129,10 +129,7 @@ impl ListRecords {
 
 /// The refusal of the entry at `path` for the list it records.
 fn refused(path: &Path, reason: String) -> ProvisionError {
-    ProvisionError::EntryRefused {
-        path: path.to_path_buf(),
-        reason,
-    }
+    ProvisionError::entry_refused(path, reason)
 }
 
 /// The refusal of a text that states no list the kernel stores.
@@ -415,15 +412,15 @@ pub(super) fn apply_lists(
         None => {}
         Some(acl) if acl.mode_bits() != mode & 0o777 => match lists.disagreement {
             ListDisagreement::Refuse => {
-                return Err(ProvisionError::EntryRefused {
-                    path: path.to_path_buf(),
-                    reason: format!(
+                return Err(ProvisionError::entry_refused(
+                    path,
+                    format!(
                         "its mode's permission bits are {:03o} and its access control list's \
                          are {:03o}; the archive states two answers",
                         mode & 0o777,
                         acl.mode_bits(),
                     ),
-                });
+                ));
             }
             ListDisagreement::LeaveListOut => {
                 let bits = mode & xattr::narrowed(&acl, mode) & 0o777;

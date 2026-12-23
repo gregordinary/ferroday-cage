@@ -185,14 +185,14 @@ cost = "share"
 why = "A compressed document read whole over the decoder an archive is read through: an index, a package list, a digest file."
 
 [[reach]]
-item = "provision::compress::guard"
+item = "provision::compress::gzip_member"
 code = 1
 cost = "share"
-why = "The same bound on an apk's gzip segments."
+why = "One gzip member under the bound and the refusals every decoder has: the segment of an apk that holds its files."
 
 [[reach]]
 item = "provision::compress::gzip::Member::new"
-code = 2
+code = 1
 cost = "share"
 why = "One gzip member, consuming no more of its source than the member holds, which `compress` walks a stream's members with too: an apk's segments."
 
@@ -228,7 +228,7 @@ why = "Whether a layer's upper and base are apart, which a copy and an export as
 
 [[reach]]
 item = "provision::reown::Owed"
-code = 1
+code = 2
 cost = "share"
 why = "The owner an Alpine or Debian bootstrap's entries are owed, which copy-in pays too."
 
@@ -245,10 +245,16 @@ cost = "share"
 why = "As above."
 
 [[reach]]
-item = "provision::reown::reown"
+item = "provision::reown::Reown"
 code = 2
 cost = "share"
 why = "As above: the re-owning pass itself."
+
+[[reach]]
+item = "provision::reown::Reown::new"
+code = 2
+cost = "share"
+why = "As above."
 
 [[reach]]
 item = "provision::staging::Occupant"
@@ -273,6 +279,20 @@ item = "provision::staging::create_private_dirs"
 code = 1
 cost = "share"
 why = "The missing directories above a layered build's upper, made as `ensure` makes a destination's."
+
+[[reach]]
+item = "provision::error::ProvisionError::archive"
+code = 1
+tests = 1
+cost = "share"
+why = "Builds the refusal of an archive a layer reads itself, a `.deb`'s container, whose variant is `#[non_exhaustive]`."
+
+[[reach]]
+item = "provision::error::ProvisionError::entry_refused"
+code = 3
+tests = 1
+cost = "share"
+why = "Builds the refusal of an entry for what a format states of it, whose variant is `#[non_exhaustive]` too."
 
 [[reach]]
 item = "provision::extract::Extraction"
@@ -308,10 +328,16 @@ cost = "share"
 why = "What that callback answers."
 
 [[reach]]
-item = "provision::extract::overlay::overlay_tree"
+item = "provision::extract::overlay::TreeOverlay"
 code = 2
 cost = "share"
 why = "A configure wave's tree laid over a root, by the same rules as an extraction."
+
+[[reach]]
+item = "provision::extract::overlay::TreeOverlay::new"
+code = 2
+cost = "share"
+why = "As above."
 
 [[reach]]
 item = "provision::identity::Ownership"

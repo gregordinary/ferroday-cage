@@ -3,6 +3,7 @@
 //! share: it resolves or reads the plan, acquires its packages, lays them down
 //! in the order apk installs them, and configures them.
 
+use crate::provision::extract::overlay::TreeOverlay;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -144,11 +145,9 @@ pub(super) fn install(
     // After every package's files are down, so this overwrites what they
     // shipped, and before any script runs, so a script reads what was injected.
     if let Some(overlay) = &alpine.overlay {
-        crate::provision::extract::overlay::overlay_tree(
-            into,
-            overlay,
-            base.map(|base| (base.path(), &ownership)),
-        )?;
+        TreeOverlay::new(into, overlay)
+            .over(base.map(|base| (base.path(), &ownership)))
+            .run()?;
     }
 
     if alpine.extract_only {

@@ -642,10 +642,7 @@ mod tests {
         std::fs::create_dir(&apart).unwrap();
         std::os::unix::fs::symlink("base", dir.join("alias")).unwrap();
         let refused = |base: &Path, upper: &Path| match refuse_overlap(base, upper, |reason| {
-            ProvisionError::EntryRefused {
-                path: PathBuf::new(),
-                reason,
-            }
+            ProvisionError::entry_refused(PathBuf::new(), reason)
         }) {
             Err(ProvisionError::EntryRefused { reason, .. }) => Some(reason),
             Ok(()) => None,

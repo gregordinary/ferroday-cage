@@ -303,7 +303,7 @@ fn tool_is_as_the_base_has_it(upper: &Path, base: &Path) {
 fn a_tree_laid_in_part_settles_what_it_carried_up() {
     // As an extraction that ends early does: the walk's second entry is a file
     // where the base holds a directory, which refuses it.
-    use super::overlay::overlay_tree;
+    use super::overlay::TreeOverlay;
     use crate::provision::identity::Ownership;
 
     let scratch = Scratch::for_test("extract-layered", "laid-in-part");
@@ -319,7 +319,9 @@ fn a_tree_laid_in_part_settles_what_it_carried_up() {
         b"a file where the base holds a directory",
     )
     .unwrap();
-    overlay_tree(&upper, &source, Some((&base, &Ownership::default())))
+    TreeOverlay::new(&upper, &source)
+        .over(Some((&base, &Ownership::default())))
+        .run()
         .expect_err("the base holds a directory at the second entry's name");
     assert!(upper.join("opt/tool/first").exists());
     tool_is_as_the_base_has_it(&upper, &base);
@@ -1042,7 +1044,7 @@ fn a_base_directorys_file_capability_is_left_behind_by_the_carry() {
 #[cfg(feature = "subid")]
 #[test]
 fn a_carried_entry_keeps_the_bases_owner_and_group_under_a_range_map() {
-    use super::overlay::overlay_tree;
+    use super::overlay::TreeOverlay;
     use crate::IdentityMap;
     use crate::provision::identity::Ownership;
     use crate::provision::rooted::Rooted;
@@ -1155,7 +1157,10 @@ fn a_carried_entry_keeps_the_bases_owner_and_group_under_a_range_map() {
     let source = scratch.join("source");
     fs::create_dir_all(source.join("var/post")).unwrap();
     fs::write(source.join("var/post/note"), b"a note\n").unwrap();
-    overlay_tree(&laid, &source, Some((&base, &ownership))).expect("the overlay lays in");
+    TreeOverlay::new(&laid, &source)
+        .over(Some((&base, &ownership)))
+        .run()
+        .expect("the overlay lays in");
     assert_eq!(owner_of(&laid.join("var/mail")), expected, "laid in");
     assert_eq!(link_owner(&laid), held_link, "laid in");
 

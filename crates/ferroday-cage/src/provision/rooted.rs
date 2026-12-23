@@ -65,7 +65,7 @@ use super::identity::Ownership;
 use super::overlay::{self, AncestorLink, Merged, merged_lookup};
 #[cfg(feature = "tarball")]
 use super::reach::{Restores, reaching};
-use super::reown::{Owed, reown};
+use super::reown::{Owed, Reown};
 use super::status::Status;
 use super::{containment, read_within};
 
@@ -916,7 +916,9 @@ impl Rooted {
                 rustix::fs::futimens(&made.dir, &containment::modified_at(modified))?;
             }
         }
-        reown(&self.root, &made.owed, &self.ownership).map_err(io::Error::other)
+        Reown::new(&self.root, &self.ownership)
+            .run(&made.owed)
+            .map_err(io::Error::other)
     }
 
     /// Opens the parent directory of `relative` and returns it with the leaf

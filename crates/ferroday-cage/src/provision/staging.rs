@@ -86,7 +86,7 @@ pub(super) fn removing_path(dest: &Path) -> Option<PathBuf> {
 /// A roster of names rather than whatever a build's features provide, because
 /// the run that left one may have been another program's. A cache's name is
 /// held to this roster where the cache is made.
-pub(super) const DERIVED_CACHES: [&str; 4] = [
+pub(super) const DERIVED_CACHES: &[&str] = &[
     ".fcage-debs",
     ".fcage-apks",
     ".fcage-stage3",
@@ -184,6 +184,7 @@ pub(crate) fn create_private_dirs(dir: &Path) -> io::Result<()> {
 pub(crate) const TREE_TOP_MODE: u32 = 0o755;
 
 /// What [`create_tree_top`] came to at its name.
+#[non_exhaustive]
 pub(crate) enum TreeTop {
     /// The call made the directory, empty, at [`TREE_TOP_MODE`] and holding no
     /// access control list.
@@ -194,6 +195,7 @@ pub(crate) enum TreeTop {
 
 /// What holds the name a tree's top directory was to be created at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub(crate) enum Occupant {
     /// A directory the calling user owns, itself rather than a link to one: the
     /// one thing already at the name a build may take for its own.

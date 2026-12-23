@@ -430,12 +430,7 @@ fn check_format<R: Read + Seek>(
 /// Builds [`ProvisionError::Archive`] for the `.deb` at `path`, refused for
 /// what it declares `offset` bytes into it.
 fn refused(path: &Path, offset: u64, reason: impl Into<String>) -> ProvisionError {
-    ProvisionError::Archive {
-        path: path.to_path_buf(),
-        offset,
-        reason: reason.into(),
-        source: None,
-    }
+    ProvisionError::archive(path, offset, reason)
 }
 
 /// Reads a `.deb`'s control stanza: the `control` member of its `control.tar`.

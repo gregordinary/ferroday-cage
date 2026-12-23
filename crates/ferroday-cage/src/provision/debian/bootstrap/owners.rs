@@ -22,7 +22,7 @@ use ferrotape::Entry;
 use super::super::error::DebianError;
 use crate::provision::accounts;
 use crate::provision::identity::Ownership;
-use crate::provision::reown::{self, Owner};
+use crate::provision::reown::{Owed, Owner, Reown};
 use crate::provision::rooted::Rooted;
 use crate::provision::stated::StatedOwner;
 use crate::provision::status::{EntryId, Status};
@@ -165,12 +165,14 @@ impl OwedOwners {
             if held.is_none_or(|stat| Found::of(&stat) != entry.found) {
                 continue;
             }
-            owed.push(reown::Owed::new(
+            owed.push(Owed::new(
                 entry.path.clone(),
                 Owner::Tree { uid, gid },
                 entry.found.id,
             ));
         }
-        reown::reown(into, &owed, ownership).map_err(DebianError::Ownership)
+        Reown::new(into, ownership)
+            .run(&owed)
+            .map_err(DebianError::Ownership)
     }
 }

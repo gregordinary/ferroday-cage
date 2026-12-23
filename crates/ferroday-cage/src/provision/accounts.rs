@@ -24,6 +24,7 @@ pub(super) const MAX_SHADOW: u64 = 16 * 1024 * 1024;
 /// A step on an accounts file that failed: what it was doing, the file's host
 /// path, and the cause. Each format reports it as its own error's `Io`.
 #[derive(Debug)]
+#[non_exhaustive]
 pub(super) struct Failure {
     /// What the step was doing.
     pub(super) op: &'static str,

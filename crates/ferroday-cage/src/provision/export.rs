@@ -588,10 +588,9 @@ fn drive<W: Write>(
     let failed = |e: EncodeError, tar: &TarWriter<'_, _>, meta: &Meta| match e {
         EncodeError::Read(e) => read_err(e),
         EncodeError::Write(e) => write_err(e),
-        EncodeError::Refused(reason) => ProvisionError::EntryRefused {
-            path: tar.host_path(rootfs, &meta.name),
-            reason,
-        },
+        EncodeError::Refused(reason) => {
+            ProvisionError::entry_refused(tar.host_path(rootfs, &meta.name), reason)
+        }
     };
 
     loop {

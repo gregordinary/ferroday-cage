@@ -68,7 +68,7 @@ use super::repository::Repository;
 use crate::provision::accounts;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
-use crate::provision::reown::{self, Owed, Owner};
+use crate::provision::reown::{Owed, Owner, Reown};
 use crate::provision::rooted::Rooted;
 use crate::provision::shadow;
 use crate::provision::stated::StatedOwner;
@@ -250,7 +250,7 @@ fn run_script(
 ///
 /// An entry is given its owner only while its name still holds what the
 /// package laid down, which is checked here and again by the child that
-/// applies it ([`reown::reown`]). A caller's pre-configure overlay or an
+/// applies it ([`Reown`]). A caller's pre-configure overlay or an
 /// earlier script may have replaced it, and the replacement is not the entry
 /// the owner was stated for. A directory another package's statement holds for
 /// is given nothing, and the record of the package that states this one says
@@ -295,7 +295,9 @@ fn reown_declared(
         recorded = true;
     }
     if !owed.is_empty() {
-        reown::reown(site.staging, &owed, state.ownership).map_err(AlpineError::Ownership)?;
+        Reown::new(site.staging, state.ownership)
+            .run(&owed)
+            .map_err(AlpineError::Ownership)?;
     }
     Ok(recorded)
 }

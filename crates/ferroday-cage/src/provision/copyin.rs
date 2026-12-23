@@ -15,7 +15,7 @@
 //! rootfs that ends up missing something says so.
 //!
 //! The same child also gives an owner to entries a tree already holds
-//! ([`reown`](super::reown::reown)).
+//! ([`Reown`](super::reown::Reown)).
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, OsStr, OsString};
@@ -578,10 +578,10 @@ impl Walk<'_> {
                     // The directory above it is the last of the stack, so it is
                     // as deep as the stack is long.
                     if stack.len() >= MAX_DEPTH {
-                        return Err(ProvisionError::EntryRefused {
-                            path: child.path,
-                            reason: format!("the source tree is deeper than {MAX_DEPTH} levels"),
-                        });
+                        return Err(ProvisionError::entry_refused(
+                            child.path,
+                            format!("the source tree is deeper than {MAX_DEPTH} levels"),
+                        ));
                     }
                     stack.push((child, Some(leaving)));
                 }
@@ -612,16 +612,16 @@ impl Walk<'_> {
         // component, and refusing here names the host path that carries it
         // rather than leaving the child to report a name with no context.
         if !path::is_ordinary_component(name) {
-            return Err(ProvisionError::EntryRefused {
-                path: entry,
-                reason: "the entry name is not a single path component".to_string(),
-            });
+            return Err(ProvisionError::entry_refused(
+                entry,
+                "the entry name is not a single path component",
+            ));
         }
         if name.len() > NAME_MAX {
-            return Err(ProvisionError::EntryRefused {
-                path: entry,
-                reason: "the entry name is longer than NAME_MAX".to_string(),
-            });
+            return Err(ProvisionError::entry_refused(
+                entry,
+                "the entry name is longer than NAME_MAX",
+            ));
         }
 
         // `AT_SYMLINK_NOFOLLOW`, so a symlink is typed as a symlink rather
@@ -662,10 +662,10 @@ impl Walk<'_> {
             let Some(target) = containment::read_link(dir, &leaf, &mut buffer)
                 .map_err(ProvisionError::at("reading", &entry))?
             else {
-                return Err(ProvisionError::EntryRefused {
-                    path: entry,
-                    reason: "the symlink target is longer than a frame can carry".to_string(),
-                });
+                return Err(ProvisionError::entry_refused(
+                    entry,
+                    "the symlink target is longer than a frame can carry",
+                ));
             };
             // Nothing a link holds can be carried; this names what it held.
             let path = by_path(dir, &leaf);
@@ -727,11 +727,10 @@ impl Walk<'_> {
         // The child resolves the anchor into a fixed buffer, so a path it
         // could not hold is refused here, with the path that carries it.
         if anchor.len() > LINK_BUF {
-            return Err(ProvisionError::EntryRefused {
-                path: path.to_path_buf(),
-                reason: "the path of a multiply-linked file is longer than a frame can carry"
-                    .to_string(),
-            });
+            return Err(ProvisionError::entry_refused(
+                path,
+                "the path of a multiply-linked file is longer than a frame can carry",
+            ));
         }
         self.links.insert(key, anchor);
         Ok(false)
@@ -907,9 +906,11 @@ fn put_attributes(
     attributes: &[(Vec<u8>, Vec<u8>)],
     path: &Path,
 ) -> Result<(), ProvisionError> {
-    let count = u16::try_from(attributes.len()).map_err(|_| ProvisionError::EntryRefused {
-        path: path.to_path_buf(),
-        reason: "the entry carries more extended attributes than a frame can".to_string(),
+    let count = u16::try_from(attributes.len()).map_err(|_| {
+        ProvisionError::entry_refused(
+            path,
+            "the entry carries more extended attributes than a frame can",
+        )
     })?;
     put(stream, &count.to_le_bytes(), path)?;
     for (name, value) in attributes {

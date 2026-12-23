@@ -473,10 +473,7 @@ pub(super) fn entry_unsafe(path: &[u8], reason: impl Into<String>) -> ProvisionE
 /// write for a reason that is not a containment failure — a malformed archive,
 /// rather than one reaching for the host.
 pub(super) fn entry_refused(path: &[u8], reason: impl Into<String>) -> ProvisionError {
-    ProvisionError::EntryRefused {
-        path: bytes_to_path(path),
-        reason: reason.into(),
-    }
+    ProvisionError::entry_refused(bytes_to_path(path), reason)
 }
 
 /// An archive path, as bytes, for error display.

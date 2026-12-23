@@ -141,10 +141,10 @@ impl<R: Read> TarReader<R> {
         if let Some(entry) = &entry
             && entry.sparse().is_some()
         {
-            return Err(ProvisionError::EntryRefused {
-                path: PathBuf::from(OsStr::from_bytes(entry.path())),
-                reason: "it is a sparse member, which only an extraction reads".to_string(),
-            });
+            return Err(ProvisionError::entry_refused(
+                OsStr::from_bytes(entry.path()),
+                "it is a sparse member, which only an extraction reads",
+            ));
         }
         Ok(entry)
     }
@@ -265,12 +265,7 @@ impl<R: Read> TarReader<R> {
             ErrorKind::Io => read_failure(&self.path, offset, io::Error::from(err)),
             kind => {
                 self.not_a_tar = *kind == ErrorKind::NotATar;
-                ProvisionError::Archive {
-                    path: self.path.clone(),
-                    offset,
-                    reason: kind.to_string(),
-                    source: None,
-                }
+                ProvisionError::archive(self.path.clone(), offset, kind.to_string())
             }
         }
     }
@@ -479,12 +474,11 @@ mod tests {
         // reader's refusal is the outer archive's, and a reader above reports it
         // as such rather than as a source of its own that failed.
         let outer = || {
-            into_io(ProvisionError::Archive {
-                path: PathBuf::from("/srv/package.gpkg.tar"),
-                offset: 9216,
-                reason: "the archive ends inside a member's data".to_string(),
-                source: None,
-            })
+            into_io(ProvisionError::archive(
+                PathBuf::from("/srv/package.gpkg.tar"),
+                9216,
+                "the archive ends inside a member's data",
+            ))
         };
         let err = TarReader::new(Failing(outer), "/srv/package.gpkg.tar")
             .next_entry()

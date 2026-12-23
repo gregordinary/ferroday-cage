@@ -166,6 +166,7 @@ pub(crate) fn read_fully(reader: &mut impl Read, buf: &mut [u8]) -> io::Result<u
 /// can refuse the others before any decoder runs. A decoder that never runs
 /// costs nothing, whatever its input would have asked of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub(crate) enum Codec {
     /// gzip, one member or several.
     Gzip,
@@ -260,6 +261,7 @@ fn decoder_within<'r>(
 
 /// Why [`inflate`] gave back no document.
 #[derive(Debug)]
+#[non_exhaustive]
 pub(crate) enum Inflate {
     /// The decoder refused the bytes, and this is its own failure.
     Undecodable(io::Error),
@@ -368,10 +370,10 @@ impl std::error::Error for Refusal {
 /// block whose padding it has refused, for one. So none is read on, and every
 /// later read fails.
 ///
-/// Every decoder [`decoder`] selects is one of these. A layer that needs a
-/// decoder of its own builds it here, so the same two failures arrive the same
-/// way whoever chose the decoder.
-pub(crate) fn guard<R: Read, D: Read>(
+/// Every decoder [`decoder`] selects is one of these, and so are the ones a
+/// caller asks for by name, [`gzip_member`] and [`lzma`], so the same two
+/// failures arrive the same way whoever chose the decoder.
+fn guard<R: Read, D: Read>(
     what: &'static str,
     source: R,
     build: impl FnOnce(Watched<R>) -> D,
@@ -416,7 +418,7 @@ struct Watch {
 }
 
 /// A decoder [`guard`] watches the source of.
-pub(crate) struct Guarded<D> {
+struct Guarded<D> {
     decoder: D,
     watch: Rc<Watch>,
     /// Whether a read has failed, after which every read does.
@@ -452,7 +454,7 @@ impl<D: Read> Read for Guarded<D> {
 
 /// The source of a [`Guarded`] decoder, holding aside a failure to read it and
 /// counting what is read.
-pub(crate) struct Watched<R> {
+struct Watched<R> {
     source: R,
     watch: Rc<Watch>,
 }
@@ -1002,6 +1004,18 @@ const LZMA_HEADER: usize = 1 + 4 + 8;
 /// dpkg-deb 1.22.6 were measured to: "File format not recognized". The stream
 /// is refused here too, so a `.deb` this reads is one dpkg would.
 const MAX_LZMA_LC_LP: u8 = 4;
+
+/// A decoder of the one gzip member `source` begins with, which ends where that
+/// member does, whatever follows it. `what` is how its refusals are stated, as
+/// [`Refusal`]s; a failure of `source` arrives as itself.
+///
+/// For a container that lays members end to end and means something else by
+/// each, where [`decoder`] reads every member as one stream.
+pub(crate) fn gzip_member(what: &'static str, source: impl Read) -> impl Read {
+    guard(what, source, |source| {
+        gzip::Member::new(io::BufReader::new(source))
+    })
+}
 
 /// An LZMA stream's decoder over `source`, the stream its container names as
 /// one: the `.lzma` format `xz --format=lzma` writes, a header and one stream.

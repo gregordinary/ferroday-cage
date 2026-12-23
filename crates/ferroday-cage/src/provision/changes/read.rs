@@ -59,11 +59,10 @@ impl ChangeSet {
             Ok(None) => born,
             Ok(Some(recorded)) => recorded.map(|at| born.map_or(at, |born| at.min(born))),
             Err(Errno::INVAL) => {
-                return Err(ProvisionError::EntryRefused {
-                    path: upper.to_path_buf(),
-                    reason: "the reference time recorded on it is not one a fork writes"
-                        .to_string(),
-                });
+                return Err(ProvisionError::entry_refused(
+                    upper,
+                    "the reference time recorded on it is not one a fork writes",
+                ));
             }
             Err(errno) => return Err(ProvisionError::io("reading", upper, errno.into())),
         };
@@ -615,13 +614,13 @@ impl Held<'_> {
             .iter()
             .find_map(|(name, value)| misread_record(name, value))
         {
-            return Err(ProvisionError::EntryRefused {
-                path: layer.name(path),
-                reason: format!(
+            return Err(ProvisionError::entry_refused(
+                layer.name(path),
+                format!(
                     "it carries the overlay record {record}, which no overlay this library \
                      mounts writes, and which the reader would read otherwise than the kernel"
                 ),
-            });
+            ));
         }
         Ok(Some(
             named
@@ -655,13 +654,13 @@ fn refuse_records(
         .iter()
         .find_map(|(name, value)| misread_record(name, value))
     {
-        Some(record) => Err(ProvisionError::EntryRefused {
-            path: layer.name(path),
-            reason: format!(
+        Some(record) => Err(ProvisionError::entry_refused(
+            layer.name(path),
+            format!(
                 "it carries the overlay record {record}, which no overlay this library mounts \
                  writes, and which the reader would read otherwise than the kernel"
             ),
-        }),
+        )),
         None => Ok(()),
     }
 }
@@ -684,10 +683,10 @@ fn link_target(held: &Held<'_>, path: &Path) -> Result<Vec<u8>, ProvisionError> 
     let Some(target) = containment::read_link(held.dir, held.name, &mut buffer)
         .map_err(ProvisionError::at("reading", path))?
     else {
-        return Err(ProvisionError::EntryRefused {
-            path: path.to_path_buf(),
-            reason: "the symlink target is longer than the reader reads".to_string(),
-        });
+        return Err(ProvisionError::entry_refused(
+            path,
+            "the symlink target is longer than the reader reads",
+        ));
     };
     Ok(target.to_vec())
 }

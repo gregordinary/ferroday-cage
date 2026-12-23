@@ -320,6 +320,32 @@ which arises for the same reason.
 }
 
 impl ProvisionError {
+    /// An [`Archive`](Self::Archive) refusal of the archive at `path`, for what
+    /// it declares `offset` bytes into it.
+    pub(crate) fn archive(
+        path: impl Into<PathBuf>,
+        offset: u64,
+        reason: impl Into<String>,
+    ) -> ProvisionError {
+        ProvisionError::Archive {
+            path: path.into(),
+            offset,
+            reason: reason.into(),
+            source: None,
+        }
+    }
+
+    /// An [`EntryRefused`](Self::EntryRefused) refusal of the entry at `path`.
+    pub(crate) fn entry_refused(
+        path: impl Into<PathBuf>,
+        reason: impl Into<String>,
+    ) -> ProvisionError {
+        ProvisionError::EntryRefused {
+            path: path.into(),
+            reason: reason.into(),
+        }
+    }
+
     /// This failure, reported inside an error of the caller's own that names
     /// `file` already: an [`Archive`](Self::Archive) refusal of that very file
     /// loses its path, and renders as one of an archive held in memory does,

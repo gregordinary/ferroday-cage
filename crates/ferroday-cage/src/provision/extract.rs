@@ -32,7 +32,7 @@
 //! placed as it would be in the mounted overlay, so a directory of the
 //! increment's never hides a link of the base's, and a directory of the base's
 //! it writes beneath keeps the ownership and attributes the base gives it.
-//! [`overlay_tree`](overlay::overlay_tree) takes the base the same way.
+//! [`TreeOverlay`](overlay::TreeOverlay) takes the base the same way.
 
 mod deferred;
 mod entries;
@@ -51,7 +51,7 @@ use rustix::fs::ResolveFlags;
 use super::error::ProvisionError;
 use super::identity::Ownership;
 use super::reach::reach;
-use super::reown::{Owed, reown};
+use super::reown::{Owed, Reown};
 use super::tar::TarReader;
 use deferred::{DeferredDirs, DirMeta, apply_dir_meta, apply_meta_fd};
 use entries::{extract_dir, extract_fifo, extract_file, extract_hardlink, extract_symlink};
@@ -103,6 +103,7 @@ const DATA_BUFFER: usize = 64 * 1024;
 /// decision and the extractor would write the file anyway, leaving the tree
 /// disagreeing with the record of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub(crate) enum Placement {
     /// Write the entry, which is what a hook that only observes always answers.
     Write,
@@ -465,7 +466,7 @@ impl Extraction {
     ///
     /// Last of all, an entry carried up from the base is given the owner and
     /// group the base holds it at, from a child re-entered into the map the root
-    /// is owned through ([`reown`]). That waits for every entry, as a mode does:
+    /// is owned through ([`Reown`]). That waits for every entry, as a mode does:
     /// a directory given to another id could refuse the calling user the
     /// entries still to be written beneath it.
     pub(crate) fn finalize(mut self) -> Result<(), ProvisionError> {
@@ -493,7 +494,7 @@ impl Extraction {
         let root = self.root_meta.take().map_or(Ok(()), |meta| {
             apply_meta_fd(self.root_fd.as_fd(), &meta, &lists, &self.root)
         });
-        let owned = reown(&self.root, &self.owed.take(), &self.ownership);
+        let owned = Reown::new(&self.root, &self.ownership).run(&self.owed.take());
         dirs.and(root).and(owned)
     }
 }
