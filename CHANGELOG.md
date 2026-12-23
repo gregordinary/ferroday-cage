@@ -69,6 +69,8 @@ consumer upgrading can skip it.
 - `tests/kvm.rs` creates a virtual machine in a sandbox under the chapter's
   restrictions. `FERRODAY_CAGE_REQUIRE_KVM` turns its skip into a failure, and
   CI's checks job sets it.
+- `lzma-rust2` moves to 0.27, whose changes are to its multithreaded writers,
+  which nothing here uses.
 
 ## [0.7.0] - 2026-12-22
 

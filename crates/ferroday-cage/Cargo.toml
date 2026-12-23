@@ -55,7 +55,7 @@ serde = { version = "1.0", features = ["derive"], optional = true }
 # needs; `simd` speeds only the Adler-32 of zlib's framing, which gzip does not
 # use.
 miniz_oxide = { version = "0.9", optional = true, default-features = false, features = ["with-alloc"] }
-lzma-rust2 = { version = "0.26", optional = true, default-features = false, features = ["std", "xz"] }
+lzma-rust2 = { version = "0.27", optional = true, default-features = false, features = ["std", "xz"] }
 # `hash` is what computes a frame's content checksum while it decodes, which the
 # reader holds each frame to; named rather than left to the default features so
 # the comparison cannot lose its other half without this line moving. 0.9.1 is
@@ -417,7 +417,7 @@ libc = "0.2"
 # library never reads.
 syscalls = { version = "0.8", default-features = false, features = ["x86", "x86_64", "arm", "aarch64", "riscv32", "riscv64"] }
 # The provisioning tests generate compressed fixtures.
-lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "encoder"] }
 # The signature tests generate throwaway signing keys and sign documents with
 # them, to exercise the verification path adversarially: irongall verifies but
 # cannot sign. rPGP signs, with the RNG it needs.
