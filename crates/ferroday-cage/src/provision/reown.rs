@@ -59,14 +59,6 @@ pub(crate) enum Owner {
     /// inside id for cannot be set from inside it either, so the entry keeps
     /// the owner it has: under the single-identity map, that is every id but
     /// the caller's own.
-    #[cfg_attr(
-        not(feature = "tarball"),
-        allow(
-            dead_code,
-            reason = "only a layered build carries a base's directory up, and only a build with \
-                      a provisioner makes one"
-        )
-    )]
     Host {
         /// The owner.
         uid: u32,
@@ -76,14 +68,6 @@ pub(crate) enum Owner {
     /// As the tree means them, which is how a package names its owner through
     /// the root's own accounts. An id the map does not hold is refused, naming
     /// the entry, since nothing else could give the entry the owner it states.
-    #[cfg_attr(
-        not(any(feature = "debian", feature = "alpine")),
-        allow(
-            dead_code,
-            reason = "only a build whose packages state their owners names one through the root's \
-                      own accounts"
-        )
-    )]
     Tree {
         /// The owner.
         uid: u32,

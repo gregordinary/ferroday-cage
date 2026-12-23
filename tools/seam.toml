@@ -62,12 +62,6 @@ cost = "copy"
 why = "`layer_error!` declares each layer error's `io` and `at` through it, as every error type in the crate does."
 
 [[reach]]
-item = "idmap::establishable"
-code = 1
-cost = "share"
-why = "A layered build's preflight: whether this request's identity map can be established, through the caller's own mapper."
-
-[[reach]]
 item = "path::LeadingSlash"
 code = 5
 cost = "copy"
@@ -321,21 +315,21 @@ why = "A configure wave's tree laid over a root, by the same rules as an extract
 
 [[reach]]
 item = "provision::identity::Ownership"
-code = 6
-cost = "reroute"
-why = "The identity map and its delegate as one value, which the public `IdentityMap` and `IdMapper` express."
+code = 7
+cost = "share"
+why = "The identity map and its delegate as one value, made from the public `IdentityMap` and `IdMapper`, which every operation that writes to a tree takes. A layered build asks it whether the map can be established before it does anything else."
 
 [[reach]]
 item = "provision::identity::Ownership::default"
 tests = 7
-cost = "reroute"
+cost = "share"
 why = "As above."
 
 [[reach]]
 item = "provision::identity::Ownership::new"
-code = 3
+code = 4
 tests = 2
-cost = "reroute"
+cost = "share"
 why = "As above."
 
 [[reach]]
@@ -531,14 +525,6 @@ why = "The crate's test that runs every fuzz target over the committed fixtures,
 # `debian`, `alpine` or `gentoo`, one per predicate.
 
 [[gate]]
-path = "crates/ferroday-cage/src/idmap.rs"
-code = 1
-
-[[gate]]
-path = "crates/ferroday-cage/src/idmap/subid.rs"
-tests = 1
-
-[[gate]]
 path = "crates/ferroday-cage/src/lib.rs"
 code = 7
 tests = 3
@@ -550,66 +536,4 @@ tests = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
-code = 33
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/compress.rs"
-code = 3
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/compress/gzip.rs"
-code = 1
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/compress/gzip/tests.rs"
-tests = 1
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/error.rs"
-code = 1
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/extract.rs"
-code = 8
-tests = 7
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/extract/layered_tests.rs"
-tests = 2
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/extract/overlay.rs"
-code = 3
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/identity.rs"
-code = 1
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/reown.rs"
-code = 1
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/overlay.rs"
-code = 1
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/rooted.rs"
-code = 7
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/staging.rs"
-code = 4
-tests = 3
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/tar.rs"
-code = 4
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/tarball.rs"
-code = 2
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/xattr.rs"
-code = 1
+code = 31

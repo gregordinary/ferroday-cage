@@ -299,12 +299,11 @@ fn tool_is_as_the_base_has_it(upper: &Path, base: &Path) {
     }
 }
 
-#[cfg(any(feature = "debian", feature = "alpine"))]
 #[test]
 fn a_tree_laid_in_part_settles_what_it_carried_up() {
     // As an extraction that ends early does: the walk's second entry is a file
     // where the base holds a directory, which refuses it.
-    use super::overlay_tree;
+    use super::overlay::overlay_tree;
     use crate::provision::identity::Ownership;
 
     let scratch = Scratch::for_test("extract-layered", "laid-in-part");
@@ -1040,10 +1039,10 @@ fn a_base_directorys_file_capability_is_left_behind_by_the_carry() {
 /// chowned to a group of its own and whose link to it to a user, an
 /// increment extracted beneath both, and the merged view a build sandbox is
 /// rooted on.
-#[cfg(all(feature = "subid", any(feature = "debian", feature = "alpine")))]
+#[cfg(feature = "subid")]
 #[test]
 fn a_carried_entry_keeps_the_bases_owner_and_group_under_a_range_map() {
-    use super::overlay_tree;
+    use super::overlay::overlay_tree;
     use crate::IdentityMap;
     use crate::provision::identity::Ownership;
     use crate::provision::rooted::Rooted;

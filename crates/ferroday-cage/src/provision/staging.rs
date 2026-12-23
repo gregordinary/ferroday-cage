@@ -591,7 +591,6 @@ impl Staged {
     /// Best effort, as the removal a drop makes is: a directory that cannot be
     /// read, or a file that cannot be opened, locked, or removed, is left as it
     /// is, and what the sweep was for, the run, goes on.
-    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
     pub(crate) fn sweep(dir: &Path) {
         let Ok(handle) = rustix::fs::open(
             dir,
@@ -604,7 +603,6 @@ impl Staged {
     }
 
     /// [`sweep`](Self::sweep), of the directory `dir` holds.
-    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
     pub(crate) fn sweep_in(dir: std::os::fd::BorrowedFd<'_>) {
         let Ok(handle) = rustix::fs::openat(
             dir,
@@ -619,7 +617,6 @@ impl Staged {
 
     /// [`sweep`](Self::sweep), of the directory `handle` holds open for
     /// reading.
-    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
     fn sweep_handle(handle: &std::os::fd::OwnedFd) {
         use std::os::fd::AsFd as _;
 
@@ -735,7 +732,7 @@ fn still_named(
 /// Whether `name` has the shape [`Staged::beside`] gives a staging file: a
 /// dot, the destination's name or its beginning, a dot and the lowercase hex digits
 /// [`host::unique_hex`](crate::host::unique_hex) writes, and [`PARTIAL`].
-#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+#[cfg(feature = "tarball")]
 fn is_staging_name(name: &[u8]) -> bool {
     let Some(rest) = name
         .strip_prefix(b".")
@@ -869,7 +866,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    #[cfg(feature = "tarball")]
     #[test]
     fn a_sweep_removes_the_staging_files_nothing_holds() {
         // A run killed outright leaves its staging file, unlocked once the
@@ -905,7 +902,7 @@ mod tests {
 
     /// A destination may have the longest name a directory holds, and its
     /// staging name is no longer, so it is staged and published as any other.
-    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    #[cfg(feature = "tarball")]
     #[test]
     fn a_destination_with_the_longest_name_is_staged_and_published() {
         use std::io::Write as _;
@@ -958,7 +955,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+    #[cfg(feature = "tarball")]
     #[test]
     fn a_staging_name_has_one_shape() {
         for (name, staging) in [

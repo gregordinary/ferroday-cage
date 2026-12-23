@@ -269,7 +269,7 @@ fn remove_placeholder(root: &Rooted, placeholder: &Placeholder) {
         _ => return,
     }
     // A lock on the target itself rather than a lock file, so not
-    // `provision::lock_exclusive`'s to take: it is only tried, through the
+    // `provision::staging::lock_exclusive`'s to take: it is only tried, through the
     // descriptor whose inode was just checked, and a refusal is an answer.
     #[expect(clippy::disallowed_methods)]
     let unheld = rustix::fs::flock(&file, FlockOperation::NonBlockingLockExclusive);

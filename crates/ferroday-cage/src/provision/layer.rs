@@ -387,7 +387,7 @@ impl Staging {
         use super::staging::{Occupant, TreeTop};
 
         let creating = |err| ProvisionError::io("creating the overlay upper", upper, err);
-        super::create_private_dirs(crate::path::parent_of(upper)).map_err(creating)?;
+        super::staging::create_private_dirs(crate::path::parent_of(upper)).map_err(creating)?;
         // Created here or found there, decided by the one call that would
         // create it: a name another process takes between a check and a
         // creation is then the other process's, and is left alone.

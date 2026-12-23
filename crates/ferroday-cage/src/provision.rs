@@ -33,16 +33,13 @@ the destination.
 //! # fn main() {}
 //! ```
 
-// A build with some of the archive layers and not all holds the shared
-// machinery the others use, dead in that build and in no other. Said once here,
-// the machinery need not know which layers there are, nor which reaches what.
-// The build with every layer says what nothing uses, and the build with none
-// what only a layer does.
+// The archive layers use machinery of this module's that nothing else does, and
+// no layer uses all of it, so a build without every layer holds some it has no
+// use for. That is allowed once, here, and the machinery need not know which
+// layers there are, nor which reaches what. The build with every layer reports
+// what nothing uses. What only a layer uses is recorded in `tools/seam.toml`.
 #![cfg_attr(
-    all(
-        any(feature = "debian", feature = "alpine", feature = "gentoo"),
-        not(all(feature = "debian", feature = "alpine", feature = "gentoo"))
-    ),
+    not(all(feature = "debian", feature = "alpine", feature = "gentoo")),
     allow(dead_code)
 )]
 
@@ -96,7 +93,7 @@ mod fetch;
 pub(crate) mod fuzzing;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod http;
-mod identity;
+pub(crate) mod identity;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod layer_error;
 #[cfg(all(
@@ -175,10 +172,8 @@ pub(crate) use staging::PRIVATE_DIR_MODE;
 pub(crate) use staging::Staged;
 #[cfg(test)]
 pub(crate) use staging::TREE_TOP_MODE;
-#[cfg(any(test, feature = "debian", feature = "alpine", feature = "gentoo"))]
+#[cfg(test)]
 pub(crate) use staging::create_private_dirs;
-#[cfg(feature = "debian")]
-pub(crate) use staging::lock_exclusive;
 pub(crate) use staging::{Occupant, TreeTop, create_tree_top};
 #[cfg(feature = "tarball")]
 pub use tarball::Tarball;

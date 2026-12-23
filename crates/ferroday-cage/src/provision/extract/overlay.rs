@@ -2,7 +2,6 @@
 //! the rules an archive's entries are laid down by.
 
 use std::cell::RefCell;
-#[cfg(any(feature = "debian", feature = "alpine"))]
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::Write;
@@ -13,14 +12,12 @@ use std::path::Path;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
 
-#[cfg(any(feature = "debian", feature = "alpine"))]
 use super::super::compress::read_fully;
 use super::super::containment;
 use super::super::error::ProvisionError;
 use super::super::identity::Ownership;
 use super::super::reach::reaching;
 use super::super::reown::reown;
-#[cfg(any(feature = "debian", feature = "alpine"))]
 use super::super::walk::SourceLevel;
 use super::super::xattr;
 use super::deferred::{DeferredDirs, DirMeta, apply_dir_meta};

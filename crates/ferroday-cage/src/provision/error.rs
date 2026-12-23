@@ -327,7 +327,6 @@ impl ProvisionError {
     ///
     /// For a layer that reads a package file and reports a refusal of it in its
     /// own terms, so the rendered chain names the file once.
-    #[cfg(any(feature = "debian", feature = "gentoo"))]
     pub(crate) fn named_by_caller(self, file: &std::path::Path) -> ProvisionError {
         match self {
             ProvisionError::Archive {

@@ -32,17 +32,13 @@
 //! placed as it would be in the mounted overlay, so a directory of the
 //! increment's never hides a link of the base's, and a directory of the base's
 //! it writes beneath keeps the ownership and attributes the base gives it.
-//! [`overlay_tree`] takes the base the same way.
+//! [`overlay_tree`](overlay::overlay_tree) takes the base the same way.
 
 mod deferred;
 mod entries;
 mod lists;
-#[cfg(any(feature = "debian", feature = "alpine"))]
-mod overlay;
+pub(crate) mod overlay;
 mod place;
-
-#[cfg(any(feature = "debian", feature = "alpine"))]
-pub(crate) use overlay::overlay_tree;
 
 use std::cell::RefCell;
 use std::io::Read;
@@ -112,12 +108,10 @@ pub(crate) enum Placement {
     Write,
     /// Leave the entry unwritten and the tree as it is. The archive is read past
     /// it either way, so the entries after it are unaffected.
-    #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
     Skip,
     /// Write the entry beside the name it states, under that name with this
     /// suffix, for a hook that found something at the name the entry is not to
     /// replace.
-    #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
     Beside(&'static [u8]),
 }
 
@@ -248,7 +242,6 @@ impl Extraction {
     /// the root resolves it.
     ///
     /// [`overlay::copy_up`]: crate::provision::overlay::copy_up
-    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
     pub(crate) fn over(mut self, lower: Option<&Path>) -> Result<Extraction, ProvisionError> {
         if let Some(lower) = lower {
             self.lower = Some((open_root(lower)?, lower.to_path_buf()));
@@ -262,7 +255,6 @@ impl Extraction {
     /// Unset, the single-identity map, which is what a provisioner that runs
     /// nothing in a sandbox writes under. Only an extraction [`over`](Self::over) a base
     /// carries anything up, so it is only there that this matters.
-    #[cfg(any(feature = "debian", feature = "alpine"))]
     pub(crate) fn owned_through(mut self, ownership: Ownership) -> Extraction {
         self.ownership = ownership;
         self
@@ -282,7 +274,6 @@ impl Extraction {
     /// A caller assembling such a root states the mode instead. `./` entries are
     /// then ignored, and the root's modification time is left as the filesystem
     /// set it.
-    #[cfg(any(feature = "debian", feature = "alpine"))]
     pub(crate) fn root_mode(mut self, mode: u32) -> Extraction {
         self.root_meta = Some(DirMeta::of(mode, None));
         self.root_mode_fixed = true;
@@ -301,7 +292,6 @@ impl Extraction {
     /// containment rules see is the path as it will be written, and an entry
     /// that escapes the prefix is refused by the same check that refuses one
     /// escaping the root.
-    #[cfg(feature = "gentoo")]
     pub(crate) fn under(mut self, prefix: &[u8]) -> Extraction {
         self.under = Some(prefix.to_vec());
         self
@@ -600,19 +590,14 @@ fn strip_prefix<'p>(path: &'p [u8], prefix: &[u8]) -> Option<&'p [u8]> {
 // directory, as a Gentoo binary package's image archive does.
 #[cfg(test)]
 mod prefix_tests {
-    #[cfg(feature = "gentoo")]
     use std::fs;
-    #[cfg(feature = "gentoo")]
     use std::os::unix::fs::PermissionsExt;
 
-    #[cfg(feature = "gentoo")]
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::strip_prefix;
-    #[cfg(feature = "gentoo")]
     use super::{Extraction, Placement, TarReader};
 
-    #[cfg(feature = "gentoo")]
     #[test]
     fn a_wrapper_separated_by_more_than_one_slash_is_stripped_whole() {
         // `image//usr/bin/git` is `image/usr/bin/git` to whatever opens it. Less
@@ -648,7 +633,6 @@ mod prefix_tests {
         assert_eq!(strip_prefix(b"/image/a", b"image/"), None);
     }
 
-    #[cfg(feature = "gentoo")]
     #[test]
     fn a_wrapper_directory_does_not_become_the_extraction_roots_metadata() {
         // The wrapper describes the directory the archive was built in, not the
@@ -1779,7 +1763,7 @@ mod list_tests {
     }
 }
 
-// A layered extraction stages an increment over a base, and `Extraction::over`
-// is built only where a provisioner makes one.
-#[cfg(all(test, any(feature = "debian", feature = "alpine", feature = "gentoo")))]
+// A layered extraction stages an increment over a base; see
+// `Extraction::over`.
+#[cfg(test)]
 mod layered_tests;

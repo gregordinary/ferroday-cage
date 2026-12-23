@@ -427,8 +427,12 @@ pub(crate) fn configure(
     // the configure wave keeps (see `CONFIGURE_ARGS`). Placing the overlay
     // after configuration would be too late to steer it.
     if let Some(overlay) = overlay {
-        super::super::extract::overlay_tree(into, overlay, base.map(|lower| (lower, &ownership)))
-            .map_err(DebianError::Overlay)?;
+        super::super::extract::overlay::overlay_tree(
+            into,
+            overlay,
+            base.map(|lower| (lower, &ownership)),
+        )
+        .map_err(DebianError::Overlay)?;
     }
 
     if waves {

@@ -453,7 +453,7 @@ impl CreatedDirs {
     /// [`PRIVATE_DIR_MODE`](crate::provision::PRIVATE_DIR_MODE), as the
     /// directories above a provisioned root are: what the sandbox writes into
     /// the upper is live on the host. A level at a time rather than through
-    /// `provision::create_private_dirs`, since each one created is recorded.
+    /// `provision::staging::create_private_dirs`, since each one created is recorded.
     fn create_all(&mut self, dir: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::DirBuilderExt as _;
 

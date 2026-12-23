@@ -227,7 +227,7 @@ pub(super) fn hold_file_target(
 /// Takes a shared lock on a file-bind target, without waiting.
 ///
 /// A lock on the file a bind covers rather than a lock file, so not
-/// `provision::lock_exclusive`'s to take: it is shared among the sandboxes
+/// `provision::staging::lock_exclusive`'s to take: it is shared among the sandboxes
 /// bound onto the file, never waited for, and taken after the fork, where that
 /// helper's path handling cannot run.
 fn share_target(file: &OwnedFd) -> Result<(), Errno> {

@@ -144,7 +144,7 @@ pub(super) fn install(
     // After every package's files are down, so this overwrites what they
     // shipped, and before any script runs, so a script reads what was injected.
     if let Some(overlay) = &alpine.overlay {
-        crate::provision::extract::overlay_tree(
+        crate::provision::extract::overlay::overlay_tree(
             into,
             overlay,
             base.map(|base| (base.path(), &ownership)),

@@ -259,10 +259,6 @@ fn decoder_within<'r>(
 }
 
 /// Why [`inflate`] gave back no document.
-#[cfg_attr(
-    not(any(feature = "debian", feature = "alpine", feature = "gentoo")),
-    allow(dead_code)
-)]
 #[derive(Debug)]
 pub(crate) enum Inflate {
     /// The decoder refused the bytes, and this is its own failure.
@@ -282,10 +278,6 @@ pub(crate) enum Inflate {
 /// with no cause at all. The decoder is read one byte past the limit rather
 /// than written through a writer that refuses at it, since a writer's refusal
 /// and a decoder's arrive as the same kind of error.
-#[cfg_attr(
-    not(any(feature = "debian", feature = "alpine", feature = "gentoo")),
-    allow(dead_code)
-)]
 pub(crate) fn inflate(bytes: &[u8], limit: u64) -> Result<Vec<u8>, Inflate> {
     let undecodable = |err: io::Error| {
         Inflate::Undecodable(match Refusal::of(err) {
@@ -1020,9 +1012,7 @@ const MAX_LZMA_LC_LP: u8 = 4;
 /// [`decoder`]'s decoders are, so its refusals arrive as [`Refusal`]s of `the
 /// lzma stream does not decode` and a failure of `source` as itself.
 ///
-/// A `.deb` is the one container here that names an LZMA member, so a build
-/// that reads none has no caller.
-#[cfg_attr(not(feature = "debian"), allow(dead_code))]
+/// A `.deb` is the one container here that names an LZMA member.
 pub(crate) fn lzma<'r>(source: impl Read + 'r) -> Box<dyn Read + 'r> {
     Box::new(guard("the lzma stream does not decode", source, |source| {
         LzmaReader {

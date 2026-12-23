@@ -182,7 +182,6 @@ pub(super) fn lists(path: &CStr, name: &CStr) -> Result<bool, Errno> {
 /// mask, the mode's group bits are the mask, and the mode alone would give the
 /// owning group what the mask allows rather than what the list gave it. An
 /// entry without a list, or on a filesystem without lists, keeps its mode.
-#[cfg(any(feature = "debian", feature = "alpine"))]
 pub(super) fn narrowed_mode(fd: BorrowedFd<'_>, mode: u32) -> Result<u32, Errno> {
     let value = match read_sized(
         || rustix::fs::fgetxattr_query(fd, ACCESS_ACL),

@@ -67,7 +67,6 @@ impl<'a> TarReader<&'a [u8]> {
     /// A reader over an archive held in memory.
     ///
     /// No read of a slice fails, so nothing names the archive.
-    #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
     pub(crate) fn in_memory(archive: &'a [u8]) -> Self {
         TarReader::new(archive, PathBuf::new())
     }
@@ -136,12 +135,7 @@ impl<R: Read> TarReader<R> {
     /// member does, must never meet one. Only the extractor reads sparse
     /// members, through
     /// [`next_entry_with_sparse`](Self::next_entry_with_sparse). What reads a
-    /// package's own members calls this, so a build that reads no package has
-    /// no caller.
-    #[cfg_attr(
-        not(any(feature = "debian", feature = "alpine", feature = "gentoo")),
-        allow(dead_code)
-    )]
+    /// package's own members calls this.
     pub fn next_entry(&mut self) -> Result<Option<Entry>, ProvisionError> {
         let entry = self.next_entry_with_sparse()?;
         if let Some(entry) = &entry
@@ -253,10 +247,6 @@ impl<R: Read> TarReader<R> {
     /// is made on the length the header declares, before a byte of the data is
     /// read, and is never a truncation: what is returned is the whole member,
     /// and an archive that ends inside it is refused.
-    #[cfg_attr(
-        not(any(feature = "debian", feature = "alpine", feature = "gentoo")),
-        allow(dead_code)
-    )]
     pub(crate) fn read_entry(&mut self, limit: u64) -> Result<Vec<u8>, ProvisionError> {
         match self.inner.read_entry(limit) {
             Ok(data) => {
@@ -353,7 +343,6 @@ pub(crate) fn into_io(err: ProvisionError) -> io::Error {
 /// [`read_failure`] unwraps one, so this is rendered only where a carried
 /// failure reaches something other than a reader of the archive, as the layer
 /// above the reader's own failure.
-#[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
 #[derive(Debug)]
 struct Carried(ProvisionError);
 

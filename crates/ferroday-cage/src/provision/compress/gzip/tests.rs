@@ -275,7 +275,6 @@ fn a_failing_source_is_passed_through_and_read_on_from() {
     assert!(decoded == data);
 }
 
-#[cfg(feature = "debian")]
 mod encoding {
     use super::*;
     use ferroday_cage_testkit::hex::sha256_hex;

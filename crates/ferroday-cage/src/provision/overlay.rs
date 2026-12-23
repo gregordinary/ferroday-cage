@@ -211,7 +211,6 @@ pub(crate) fn merged_lookup(
 /// # Errors
 ///
 /// Returns the failure of any lookup the walk needed, as [`merged_lookup`] does.
-#[cfg_attr(not(feature = "alpine"), allow(dead_code))]
 pub(super) fn merged_resolve(layers: &[&Rooted], relative: &Path) -> io::Result<Option<PathBuf>> {
     let mut found = PathBuf::new();
     let mut pending = std::collections::VecDeque::new();

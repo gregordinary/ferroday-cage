@@ -559,25 +559,6 @@ pub(crate) fn is_own_gid_alone(gid: &[IdRange]) -> bool {
     matches!(gid, [only] if only.count == 1 && only.outside == rustix::process::getegid().as_raw())
 }
 
-/// Whether `request` can be established, through the configured delegate or
-/// the bundled chain: the preflight a provisioner takes before it downloads
-/// anything, so an unavailable range map is a configuration refusal rather than
-/// a failure partway through a run. The single-identity map needs no delegate
-/// and is always establishable.
-///
-/// The map is resolved here and dropped; each sandbox the run launches
-/// resolves its own at its build.
-#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-pub(crate) fn establishable(
-    request: &IdentityMap,
-    configured: Option<&std::sync::Arc<dyn IdMapper>>,
-) -> Result<(), crate::error::ConfigError> {
-    match request {
-        IdentityMap::Single => Ok(()),
-        _ => resolve_delegate(request, configured).map(drop),
-    }
-}
-
 /// Whether the calling thread runs under `no_new_privs`, which an exec cannot
 /// raise privilege across and every process the thread starts inherits.
 ///

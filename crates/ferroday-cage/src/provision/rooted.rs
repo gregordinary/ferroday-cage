@@ -46,15 +46,6 @@
 //! target that is not UTF-8 is unusual but not invalid, and it must not be the
 //! one path that skips the containment.
 
-// Every provisioner's host-side steps go through this module, each reaching the
-// part its packages' formats ask for, and a build with no provisioner reaches
-// only `remove_if`, for the launch teardown's mount-point placeholders. The
-// rest is dead code there, and saying so once is clearer than gating each
-// method on the combination of features that reaches it. `debian` reaches
-// nearly all of it, so the allowance is for a build without that feature, and
-// the few methods it does not reach carry their own.
-#![cfg_attr(not(feature = "debian"), allow(dead_code))]
-
 use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Write};
@@ -218,7 +209,6 @@ impl Rooted {
     /// Unset, the single-identity map, which is what a layer that runs nothing
     /// in a sandbox writes under. Only a tree [`over`](Self::over) a base
     /// carries anything up, so it is only there that this matters.
-    #[cfg(any(feature = "debian", feature = "alpine"))]
     pub(crate) fn owned_through(mut self, ownership: Ownership) -> Rooted {
         self.ownership = ownership;
         self
@@ -338,7 +328,6 @@ impl Rooted {
     /// [`read_if_present`](Self::read_if_present) reads it from the layer
     /// [`merged_lookup`] says holds it, answering `None` where the view shows
     /// nothing there.
-    #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
     pub(crate) fn read_merged(
         layers: &[&Rooted],
         relative: impl AsRef<Path>,
@@ -425,7 +414,6 @@ impl Rooted {
     /// set-group-ID bit where the group may execute, and a file capability.
     /// The files the host-side steps rewrite, an account database and an
     /// identifier, hold none of them.
-    #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
     pub(crate) fn overwrite(&self, relative: impl AsRef<Path>, contents: &[u8]) -> io::Result<()> {
         let relative = relative.as_ref();
         let mut file = self.within(&[relative], |_| {
@@ -619,10 +607,7 @@ impl Rooted {
     /// than once the whole directory has been listed and sorted.
     ///
     /// Portage's package database is a directory of directories, where dpkg's
-    /// and apk's are files at names known already, so only a build that reads
-    /// portage's enumerates a tree. The module's own blanket allowance does not
-    /// cover it, since it is dead under `debian` as well.
-    #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
+    /// and apk's are files at names known already.
     pub(crate) fn directories(
         &self,
         relative: impl AsRef<Path>,
@@ -647,7 +632,6 @@ impl Rooted {
     /// The names the directory `relative` holds, of whatever kind, sorted, asked
     /// of `admit` as [`directories`](Self::directories) asks it. For the
     /// directory apk reads a root's protected paths from.
-    #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
     pub(crate) fn names(
         &self,
         relative: impl AsRef<Path>,
@@ -827,7 +811,6 @@ impl Rooted {
     /// entry holds one; and so is anything at `relative` that is not a
     /// directory, `ENOTDIR`. An absent name, or an absent parent, is nothing to
     /// remove.
-    #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
     pub(crate) fn remove_dir_of_files(&self, relative: impl AsRef<Path>) -> io::Result<()> {
         let relative = relative.as_ref();
         // The files are taken from the directory, and it from the one above.

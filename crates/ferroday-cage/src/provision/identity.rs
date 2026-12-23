@@ -45,17 +45,25 @@ pub(crate) struct Ownership {
 impl Ownership {
     /// The ownership of a tree built under `map`, through `mapper` where the
     /// caller supplied one.
-    #[cfg_attr(
-        not(any(feature = "debian", feature = "alpine")),
-        allow(
-            dead_code,
-            reason = "only a build that runs its packages' scripts owns a tree through a range map"
-        )
-    )]
     pub(crate) fn new(map: &IdentityMap, mapper: Option<&Arc<dyn IdMapper>>) -> Ownership {
         Ownership {
             map: map.clone(),
             mapper: mapper.cloned(),
+        }
+    }
+
+    /// Whether the map can be established, through the caller's delegate or the
+    /// bundled chain: the preflight a provisioner takes before it downloads
+    /// anything, so an unavailable range map is a configuration refusal rather
+    /// than a failure partway through a run. The single-identity map needs no
+    /// delegate and always can be.
+    ///
+    /// The map is resolved here and dropped; each sandbox the run launches
+    /// resolves its own at its build.
+    pub(crate) fn establishable(&self) -> Result<(), ConfigError> {
+        match self.map {
+            IdentityMap::Single => Ok(()),
+            _ => crate::idmap::resolve_delegate(&self.map, self.mapper.as_ref()).map(drop),
         }
     }
 

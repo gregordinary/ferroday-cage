@@ -711,14 +711,14 @@ fn remove_signatures(suite_dir: &Path) -> Result<(), DebianError> {
 /// Takes the pool's exclusive publish lock, returning the descriptor that holds
 /// it; dropping the descriptor releases it, on the error paths as on success.
 ///
-/// [`lock_exclusive`](crate::provision::lock_exclusive) is the lock, with what
+/// [`lock_exclusive`](crate::provision::staging::lock_exclusive) is the lock, with what
 /// it guarantees: a symbolic link planted at the path redirects nothing, and a
 /// process spawned during the publish does not keep the pool locked after the
 /// publish returns. The wait is unbounded: a publish is short, and a caller
 /// that meets contention wants the pool rather than an error.
 fn lock_pool(pool_dir: &Path) -> Result<std::os::fd::OwnedFd, DebianError> {
     let lock_path = pool_dir.join(".lock");
-    crate::provision::lock_exclusive(&lock_path).map_err(|source| DebianError::Io {
+    crate::provision::staging::lock_exclusive(&lock_path).map_err(|source| DebianError::Io {
         op: "locking the pool",
         path: lock_path,
         source,

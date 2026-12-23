@@ -283,9 +283,6 @@ pub(super) fn splice(target: &[u8], pending: &mut std::collections::VecDeque<Vec
 /// directory's mode.
 pub(super) struct Made<'a> {
     /// Where the directory is, as a slash-joined path from the anchor.
-    // Read by an extraction alone, for its deferred pass: the host-side steps
-    // keep the descriptor instead.
-    #[cfg_attr(not(feature = "tarball"), allow(dead_code))]
     pub(super) path: &'a [u8],
     /// The directory itself, opened `O_RDONLY | O_NOFOLLOW`, so a mode applied
     /// through it lands on the directory the walk made and on nothing a racer
@@ -538,7 +535,6 @@ pub(super) fn held_path(held: BorrowedFd<'_>) -> CString {
 /// An entry's owner may set its mode. The kernel takes the set-group-ID bit
 /// from an entry whose mode its owner sets from outside its group, so one that
 /// carries the bit for another group would come back without it.
-#[cfg_attr(not(feature = "tarball"), allow(dead_code))]
 pub(super) fn is_restorable(stat: &Stat, caller: rustix::process::Uid) -> bool {
     stat.st_uid == caller.as_raw()
         && (!Mode::from_raw_mode(stat.st_mode).contains(Mode::SGID)

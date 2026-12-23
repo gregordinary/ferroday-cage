@@ -393,7 +393,6 @@ fn skip_through_zero(source: &mut impl BufRead, crc: &mut Crc32) -> io::Result<b
 /// modification time of zero, the extra-flags byte that names the slowest and
 /// the fastest levels, and the operating system left unknown, then
 /// `miniz_oxide`'s deflate given the whole of `data` and then finished.
-#[cfg(feature = "debian")]
 pub(crate) fn encode(data: &[u8], level: u8) -> Vec<u8> {
     use miniz_oxide::deflate::core::CompressorOxide;
     use miniz_oxide::deflate::stream::deflate;

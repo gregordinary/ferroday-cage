@@ -661,7 +661,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Create the missing directories of a chain inside a tree | `provision::containment::create_dirs` |
 | Create a file in a tree where nothing holds the name, its owner's alone until it is given its mode | `provision::containment::create_file`, under `containment::replacing` where what holds the name goes first |
 | Move an entry's modification time and leave its access time | `provision::containment::modified_at` |
-| Create the missing directories on the host above a tree a sandbox writes, owner-only | `provision::create_private_dirs`, at `provision::PRIVATE_DIR_MODE`, which a launch's overlay layers take a level at a time |
+| Create the missing directories on the host above a tree a sandbox writes, owner-only | `provision::staging::create_private_dirs`, at `provision::PRIVATE_DIR_MODE`, which a launch's overlay layers take a level at a time |
 | Replace whatever holds a name in a tree with a new entry, an empty directory included | `provision::containment::replacing`, over `containment::remove_at`, and `containment::link_replacing` for a hard link, to which a name already holding its target is done |
 | Open the regular file a walk just inspected, refusing whatever took its name | `provision::containment::open_typed_file` |
 | Do something to an entry as its owner, where its mode denies its owner that | `provision::containment::as_owner`, where `containment::is_restorable` says the kernel gives the mode back whole |
@@ -680,12 +680,12 @@ subjects, so search all of them before concluding that a question is not asked.
 | Read a file in such a tree, bounded, with absence as an answer | `Rooted::read`, `Rooted::read_if_present`, and `Rooted::read_text`, `Rooted::read_text_if_present` for a file read as text |
 | Remove or empty a file in such a tree only where what holds the name is approved | `Rooted::remove_if`, `Rooted::truncate_if`, judged by `Status::is_file_with_content` or `Status::is_whiteout` |
 | Rewrite a file in place, keeping the owner and mode a script gave it | `Rooted::overwrite` |
-| Lay a host tree into a root | `provision::CopyIn`, or `extract::overlay_tree` between configure waves. An overlay's upper into a new upper, its records kept, is `provision::ChangeSet::fork` |
+| Lay a host tree into a root | `provision::CopyIn`, or `extract::overlay::overlay_tree` between configure waves. An overlay's upper into a new upper, its records kept, is `provision::ChangeSet::fork` |
 | Walk a host tree to lay it into a root, one directory at a time | `provision::walk::SourceLevel`, on a stack of the walk's own, which a `CopyIn` and the pre-configure overlay both walk by |
 | Stage a layer into an overlay upper, removing the upper on failure only where this call created it | `provision::layer::Staging` |
 | Create the top directory of a tree the library builds on the host, holding no list a default above it would give, or say what holds its name | `provision::staging::create_tree_top`, which a publication's staging tree, a layered build's upper and a launch's overlay layers are all made by, and whose `Occupant` says whether a directory already there is one to adopt |
 | Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |
-| Take a lock file | `provision::lock_exclusive`, or `provision::staging::lock_exclusive_unless` where the wait for it can be called off |
+| Take a lock file | `provision::staging::lock_exclusive`, or `provision::staging::lock_exclusive_unless` where the wait for it can be called off |
 | What hidden name does a directory kept beside a path take? | `path::hidden_sibling_name`, `.<name>.<role>`: a publication's `provision::staging::staging_path`, a removal's `staging::removing_path`, and an overlay's `mechanism::overlay_work_name` |
 | Write a file beside its destination and publish it by rename | `provision::Staged`, or `provision::durable::write_atomically` for bytes in hand |
 | Hold what an untrusted producer writes to a ceiling | `provision::LimitedWriter` |
@@ -768,7 +768,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | What owner other than root does a package's archive state for an entry, and which ids is it in the root? | `provision::stated::StatedOwner`, by the names first, as dpkg and apk both read it |
 | Write a forked child's own identity map, or take the child into a mapped user namespace of its own | `mechanism::postfork::child::userns::establish_map`, and `child::enter_mapped_namespace` for the whole entry, other namespaces beside it included |
 | Resolve a range identity map into the extents a delegate writes, validated | `idmap::resolve_delegate`, through the configured delegate or the bundled chain |
-| Can a provisioner establish its range map, asked before it downloads anything? | `idmap::establishable` |
+| Can a provisioner establish its range map, asked before it downloads anything? | `provision::identity::Ownership::establishable` |
 | Which ids does the kernel report an owner as to a namespace whose map does not hold it? | `host::overflow_ids` |
 | Can the shadow helpers establish a range map on this host at all, and where are they? | `host::shadow_helpers`, which `SubidMapper` and `host::range_map_blocker` both ask, and whose paths `SubidMapper` runs |
 | Can this caller write a range map directly, without a delegate? | `idmap::direct_write_refusal`, over `idmap::effective_capabilities`, which `DirectMapper` asks of a request and `host::range_map_blocker` of no extent at all |
@@ -785,7 +785,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | What Debian architecture is the host? | `provision::debian::host_architecture` |
 | What Alpine architecture is the host? | `provision::alpine::host_architecture` |
 | Read this process's mount table, and the mounts it lists | `host::mount_table`, read as bytes, each line read by `host::MountEntry` |
-| Can the sandboxes a provisioner runs the target's binaries in launch here, asked before it downloads anything? | `provision::preflight::sandbox_preflight`, over `preflight::network_filter_preflight`, which asks `host::seccomp_available`, and `idmap::establishable`; `preflight::overlay_preflight` for a layered build's overlay |
+| Can the sandboxes a provisioner runs the target's binaries in launch here, asked before it downloads anything? | `provision::preflight::sandbox_preflight`, over `preflight::network_filter_preflight`, which asks `host::seccomp_available`, and `provision::identity::Ownership::establishable`; `preflight::overlay_preflight` for a layered build's overlay |
 | Can this process install a seccomp filter? | `host::seccomp_available`, which installs one in a forked child through `mechanism::seccomp::installable` |
 | Can a sandbox with a PID namespace of its own mount its procfs here, and why not? | `host::procfs_blocker`, which mounts one in a forked child through `mechanism::probe_procfs_mount`, and `host::procfs_refusal` for the explanation alone |
 | Does AppArmor's restriction of unprivileged user namespaces apply to this process? | `host::apparmor_restricts_userns`, which creates one in a forked child through `mechanism::probe_userns`, and which `host::userns_blocker` and a launch's refused step both ask |

@@ -43,7 +43,6 @@ enum Source {
     Path(PathBuf),
     /// A file already open, taken by the first run that uses it, with the path
     /// it was opened at to name it in a failure.
-    #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
     File(Option<File>, PathBuf),
     /// A caller-supplied stream, taken by the first run that uses it.
     Reader(Option<Box<dyn Read + Send>>),
@@ -249,7 +248,6 @@ impl Tarball {
     ///
     /// The archive is read at the strict level, as every archive a distribution
     /// publishes and a provisioner verifies is.
-    #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
     pub(crate) fn from_file(file: File, path: impl Into<PathBuf>) -> Self {
         Tarball {
             source: Source::File(Some(file), path.into()),

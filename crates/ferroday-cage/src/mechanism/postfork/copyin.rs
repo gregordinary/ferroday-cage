@@ -296,7 +296,7 @@ struct Level {
 /// - Anything else is replaced by a directory, as a file entry replaces what
 ///   occupies its name.
 ///
-/// `provision::extract::overlay_tree`, the other way a host tree is laid into
+/// `provision::extract::overlay::overlay_tree`, the other way a host tree is laid into
 /// a root, follows the same policy, and its documentation states where it
 /// differs and why.
 ///
