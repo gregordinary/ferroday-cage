@@ -911,11 +911,7 @@ mod tests {
             return;
         }
         std::fs::create_dir(scratch.join("patch/dir")).unwrap();
-        assert!(xattr::set(
-            &scratch.join("patch/dir"),
-            "user.overlay.opaque",
-            b"y"
-        ));
+        assert!(overlay::opaque(&scratch.join("patch/dir")));
         write(scratch.join("patch/dir/patched"), "patch\n");
 
         // The run writes the name the patch had deleted, deletes the patch's
@@ -965,11 +961,7 @@ mod tests {
             write(scratch.join("base").join(path), "base\n");
         }
         std::fs::create_dir_all(scratch.join("upper/d/sub")).unwrap();
-        assert!(xattr::set(
-            &scratch.join("upper/d"),
-            "user.overlay.opaque",
-            b"y"
-        ));
+        assert!(overlay::opaque(&scratch.join("upper/d")));
         write(scratch.join("upper/d/b"), "run\n");
         write(scratch.join("upper/d/sub/x"), "base\n");
         let base = std::fs::metadata(scratch.join("base/d")).unwrap();

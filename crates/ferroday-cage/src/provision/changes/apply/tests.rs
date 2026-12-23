@@ -54,11 +54,7 @@ fn each_kind_of_change_is_written_into_the_target() {
     assert!(overlay::whiteout(&upper.join("dir/remove")));
     write(upper.join("dir/added"), "upper\n");
     std::fs::create_dir(upper.join("opaque")).unwrap();
-    assert!(ferroday_cage_testkit::xattr::set(
-        &upper.join("opaque"),
-        "user.overlay.opaque",
-        b"y"
-    ));
+    assert!(overlay::opaque(&upper.join("opaque")));
     write(upper.join("opaque/new"), "upper\n");
     std::fs::hard_link(upper.join("added/new"), upper.join("added/second")).unwrap();
     rustix::fs::mknodat(

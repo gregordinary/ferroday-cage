@@ -192,7 +192,7 @@ mod tests {
     use super::*;
     use crate::provision::debian::installed::STATUS;
     use crate::provision::debian::repository::fixture::signed_repo;
-    use crate::provision::rooted::scratch_tree;
+    use crate::provision::layer::scratch_tree;
 
     #[test]
     fn the_primary_sources_list_is_signed_by_the_trust_anchor() {

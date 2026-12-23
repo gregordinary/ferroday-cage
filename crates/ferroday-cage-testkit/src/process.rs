@@ -9,7 +9,7 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use rustix::process::Pid;
+use rustix::process::{Pid, Signal};
 
 /// Whether a process with this pid exists on the host.
 pub fn process_exists(pid: u32) -> bool {
@@ -162,8 +162,33 @@ pub fn rerun_args(test: &str) -> [&str; 4] {
 pub fn rerun(test: &str) -> Command {
     let exe = std::env::current_exe().expect("the test binary has a path");
     let mut command = Command::new(exe);
+    command.args(rerun_args(test));
+    collected(command)
+}
+
+/// [`rerun`], started with `signal` ignored, for a test of what a process that
+/// ignores one meets: a write past a file-size limit fails where `SIGXFSZ` is
+/// ignored, and ends the process where it is not.
+///
+/// A disposition of ignore outlasts an `execve`, so a shell sets it and becomes
+/// the test binary, and the test states none of its own, which would take
+/// `unsafe`. Not for `SIGPIPE`, which Rust's runtime sets for itself as every
+/// test binary starts.
+pub fn rerun_ignoring(test: &str, signal: Signal) -> Command {
+    let again = rerun(test);
+    let mut command = Command::new("/bin/sh");
     command
-        .args(rerun_args(test))
+        .args(["-c", r#"trap '' "$1" && shift && exec "$@""#, "sh"])
+        .arg(signal.as_raw().to_string())
+        .arg(again.get_program())
+        .args(again.get_args());
+    collected(command)
+}
+
+/// `command` with its standard input null and its output piped, as [`rerun`]
+/// says.
+fn collected(mut command: Command) -> Command {
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -321,6 +346,38 @@ mod tests {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         command
+    }
+
+    /// Set in the rerun of the test below, which reads its own dispositions.
+    const IGNORING: &str = "FERRODAY_CAGE_TEST_KIT_IGNORING";
+
+    #[test]
+    fn a_rerun_starts_with_the_signal_ignored() {
+        let ignored = || {
+            let status = std::fs::read_to_string("/proc/self/status").unwrap();
+            let mask = status_field(&status, "SigIgn").expect("the ignored signals are listed");
+            let mask = u64::from_str_radix(mask, 16).expect("the mask is hexadecimal");
+            mask & 1 << (Signal::XFSZ.as_raw() - 1) != 0
+        };
+        if std::env::var_os(IGNORING).is_some() {
+            assert!(ignored(), "SIGXFSZ is not ignored");
+            return;
+        }
+        assert!(!ignored(), "the test process ignores SIGXFSZ already");
+        let output = run_bounded(
+            rerun_ignoring(
+                &crate::test_name!(a_rerun_starts_with_the_signal_ignored),
+                Signal::XFSZ,
+            )
+            .env(IGNORING, "1"),
+            Duration::from_secs(60),
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{}\n{stdout}", output.status);
+        assert!(
+            stdout.contains("1 passed"),
+            "the rerun ran the test: {stdout}"
+        );
     }
 
     /// The pid a script recorded in `file`.

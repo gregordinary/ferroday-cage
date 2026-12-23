@@ -595,11 +595,7 @@ mod tests {
             return;
         }
         std::fs::create_dir(upper.join("dir")).unwrap();
-        assert!(test_xattr::set(
-            &upper.join("dir"),
-            "user.overlay.opaque",
-            b"y"
-        ));
+        assert!(overlay::opaque(&upper.join("dir")));
         write(upper.join("dir/new"), "upper\n");
         write(upper.join("kept"), "upper\n");
         assert!(test_xattr::set(

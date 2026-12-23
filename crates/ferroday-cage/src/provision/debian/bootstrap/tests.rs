@@ -7,7 +7,7 @@ use super::*;
 use crate::provision::debian::repository::fixture::signed_repo;
 #[cfg(feature = "subid")]
 use crate::provision::extract::{Extraction, Placement};
-use crate::provision::rooted::scratch_tree;
+use crate::provision::layer::scratch_tree;
 
 /// An increment's upper over a base, each a scratch tree, the base holding
 /// `base_files` and the upper `upper_files` as the extraction left them,

@@ -1307,13 +1307,6 @@ mod tests {
         // without a filesystem of its own. The limit is the child's, so no
         // other test's writes are held to it.
         if let Some(dir) = std::env::var_os(FILE_SIZE_LIMITED) {
-            // A write past the limit raises `SIGXFSZ`, which ends the process
-            // by default; ignored, the write fails with `EFBIG` instead.
-            crate::mechanism::sys::set_disposition(
-                rustix::process::Signal::XFSZ,
-                crate::mechanism::sys::Disposition::Ignore,
-            )
-            .expect("SIGXFSZ can be ignored");
             let limit = rustix::process::Rlimit {
                 current: Some(FILE_SIZE_LIMIT),
                 maximum: Some(FILE_SIZE_LIMIT),
@@ -1329,10 +1322,15 @@ mod tests {
         // The child's output goes to pipes, which the limit does not cover. An
         // inherited standard output may be a file already past it, and the
         // harness's own report would then fail to be written.
+        // A write past the limit raises `SIGXFSZ`, which ends the process by
+        // default; ignored, the write fails with `EFBIG` instead.
         let child = ferroday_cage_testkit::process::run_bounded(
-            ferroday_cage_testkit::process::rerun(&ferroday_cage_testkit::test_name!(
-                a_staging_file_that_refuses_a_write_is_a_host_failure
-            ))
+            ferroday_cage_testkit::process::rerun_ignoring(
+                &ferroday_cage_testkit::test_name!(
+                    a_staging_file_that_refuses_a_write_is_a_host_failure
+                ),
+                rustix::process::Signal::XFSZ,
+            )
             .env(FILE_SIZE_LIMITED, dir.path()),
             std::time::Duration::from_secs(60),
         );

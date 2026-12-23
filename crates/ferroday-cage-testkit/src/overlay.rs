@@ -4,6 +4,11 @@ use std::path::Path;
 
 use crate::require;
 
+/// The attribute an overlay an unprivileged process mounts keeps a directory's
+/// marker in: `y` where the directory is opaque ([`opaque`]), and `x` where it
+/// holds whiteouts of another form and is not.
+pub const OPAQUE: &str = "user.overlay.opaque";
+
 /// Makes an overlay whiteout at `path`, a character device numbered 0:0, and
 /// answers whether it did.
 ///
@@ -26,6 +31,32 @@ pub fn whiteout(path: &Path) -> bool {
             false
         }
         Err(errno) => panic!("making a whiteout at {}: {errno}", path.display()),
+    }
+}
+
+/// Marks the directory at `path` opaque, as an overlay an unprivileged process
+/// mounts records it, so the overlay shows nothing of a lower layer beneath
+/// it, and answers whether it did.
+///
+/// A filesystem without `user.` attributes cannot hold the marker, and there
+/// the skip [`require::OVERLAY`] governs is reported and the answer is
+/// `false`.
+///
+/// # Panics
+///
+/// Where the marker cannot be set for any other reason, or where
+/// [`require::OVERLAY`] demands the test run.
+#[track_caller]
+pub fn opaque(path: &Path) -> bool {
+    use rustix::fs::{XattrFlags, lsetxattr};
+
+    match lsetxattr(path, OPAQUE, b"y", XattrFlags::empty()) {
+        Ok(()) => true,
+        Err(rustix::io::Errno::NOTSUP) => {
+            require::OVERLAY.skip("this filesystem holds no user. attributes");
+            false
+        }
+        Err(errno) => panic!("marking {} opaque: {errno}", path.display()),
     }
 }
 

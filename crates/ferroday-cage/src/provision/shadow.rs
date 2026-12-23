@@ -147,10 +147,9 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::provision::accounts::MAX_SHADOW;
     #[cfg(feature = "alpine")]
     use crate::provision::accounts::ids;
-    use crate::provision::rooted::scratch_tree;
+    use crate::provision::layer::scratch_tree;
 
     /// The accounts `found` in a shadow file, as `account_dates` records them.
     fn found(lines: &[(&str, &str)]) -> Dates {
@@ -315,7 +314,7 @@ mod tests {
             .unwrap();
         redate(&upper, &before, b"19675", any_written).expect("the accounts are dated");
         assert_eq!(
-            upper.read("etc/shadow", MAX_SHADOW).unwrap(),
+            upper.read("etc/shadow", 4096).unwrap(),
             b"klogd:!:19675:0:99999:7:::\n"
         );
     }
@@ -338,14 +337,7 @@ mod tests {
         }
         let (opaque_dir, opaque) = scratch_tree("accounts", "hidden-etc-opaque");
         opaque.write("etc/hostname", b"recreated\n").unwrap();
-        if let Err(errno) = rustix::fs::setxattr(
-            opaque_dir.join("etc"),
-            crate::provision::overlay::OPAQUE,
-            b"y",
-            rustix::fs::XattrFlags::empty(),
-        ) {
-            ferroday_cage_testkit::require::OVERLAY
-                .skip(format!("this filesystem refuses user attributes ({errno})"));
+        if !ferroday_cage_testkit::overlay::opaque(&opaque_dir.join("etc")) {
             return;
         }
 

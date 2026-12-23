@@ -152,16 +152,18 @@ pub(super) fn ids(
     Ok(ids)
 }
 
-#[cfg(all(test, feature = "alpine"))]
+#[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::scratch::Scratch;
+
     use super::*;
-    use crate::provision::rooted::scratch_tree;
 
     #[test]
     fn a_name_is_given_the_id_its_first_line_states() {
         // As getpwnam reads the file: the first line naming an account counts,
         // and a line whose third field is no number names no id.
-        let (_dir, tree) = scratch_tree("accounts", "ids");
+        let dir = Scratch::for_test("accounts", "ids");
+        let tree = Rooted::open(&dir).expect("the scratch tree opens");
         let [passwd, group] = ACCOUNTS;
         tree.write(
             passwd,
@@ -178,7 +180,8 @@ mod tests {
         // No file is no names, and a layered build reads its base's where the
         // upper holds none.
         assert!(ids(&tree, None, group).expect("no file").is_empty());
-        let (_upper_dir, upper) = scratch_tree("accounts", "ids-upper");
+        let upper_dir = Scratch::for_test("accounts", "ids-upper");
+        let upper = Rooted::open(&upper_dir).expect("the scratch tree opens");
         tree.write(group, b"messagebus:x:101:\n").unwrap();
         let groups = ids(&upper, Some(&tree), group).expect("the base's file reads");
         assert_eq!(groups.get(&b"messagebus"[..]), Some(&101));

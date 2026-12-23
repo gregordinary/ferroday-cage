@@ -536,6 +536,21 @@ impl PlanKind {
     }
 }
 
+/// A scratch directory for a unit test of `subject` named `tag`, and the same
+/// directory opened as a tree, as a layer's host side opens a root.
+#[cfg(all(test, any(feature = "debian", feature = "alpine")))]
+pub(crate) fn scratch_tree(
+    subject: &str,
+    tag: &str,
+) -> (
+    ferroday_cage_testkit::scratch::Scratch,
+    super::rooted::Rooted,
+) {
+    let scratch = ferroday_cage_testkit::scratch::Scratch::for_test(subject, tag);
+    let tree = super::rooted::Rooted::open(&scratch).expect("the scratch tree opens");
+    (scratch, tree)
+}
+
 #[cfg(test)]
 mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
@@ -555,7 +570,7 @@ mod tests {
         std::fs::create_dir_all(upper.join("usr/bin")).unwrap();
         std::fs::write(upper.join("usr/bin/tool"), b"x").unwrap();
 
-        let work = crate::mechanism::overlay_work_dir(&upper).unwrap();
+        let work = dir.join(".upper.work");
         std::fs::create_dir_all(work.join("work")).unwrap();
         std::fs::write(work.join("index"), b"i").unwrap();
         // The overlay artifact: a directory with no permissions at all.
@@ -616,11 +631,7 @@ mod tests {
         let mode = std::os::unix::fs::PermissionsExt::mode(
             &std::fs::metadata(dir.join("nested")).unwrap().permissions(),
         );
-        assert_eq!(
-            mode & 0o7777,
-            super::super::PRIVATE_DIR_MODE,
-            "a parent is made owner-only",
-        );
+        assert_eq!(mode & 0o7777, 0o700, "a parent is made owner-only");
         std::fs::write(fresh.join("partial"), b"x").unwrap();
         drop(staging);
         assert!(!fresh.exists(), "an upper the staging created is removed");

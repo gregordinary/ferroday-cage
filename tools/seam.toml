@@ -64,24 +64,6 @@ cost = "share"
 why = "A layered build's preflight: whether this request's identity map can be established, through the caller's own mapper."
 
 [[reach]]
-item = "mechanism::overlay::overlay_work_dir"
-tests = 1
-cost = "test"
-why = "Where a layered build's overlay keeps its work directory, for a test that removes one."
-
-[[reach]]
-item = "mechanism::postfork::sys::Disposition"
-tests = 1
-cost = "test"
-why = "A cache test that needs `SIGXFSZ` ignored."
-
-[[reach]]
-item = "mechanism::postfork::sys::set_disposition"
-tests = 1
-cost = "test"
-why = "As above."
-
-[[reach]]
 item = "path::LeadingSlash"
 code = 5
 cost = "copy"
@@ -122,13 +104,7 @@ why = "A reader read to its end within a bound and refused past it, as `Rooted` 
 item = "provision::accounts::Failure::at"
 code = 1
 cost = "share"
-why = "As above."
-
-[[reach]]
-item = "provision::accounts::MAX_SHADOW"
-tests = 1
-cost = "test"
-why = "The most of such a file that is read, for a test of the date handling."
+why = "As for `Failure`."
 
 [[reach]]
 item = "provision::accounts::read_accounts"
@@ -141,12 +117,6 @@ item = "provision::staging::DERIVED_CACHES"
 code = 1
 cost = "share"
 why = "The suffixes of the package caches a killed run leaves beside its tree, which the publication and the removal clear by."
-
-[[reach]]
-item = "provision::staging::PRIVATE_DIR_MODE"
-tests = 1
-cost = "share"
-why = "The mode of the directories above a tree a sandbox writes, which `ensure` and a launch's overlay make too."
 
 [[reach]]
 item = "provision::staging::Staged"
@@ -245,12 +215,6 @@ item = "provision::compress::lzma"
 code = 1
 cost = "share"
 why = "The raw LZMA a `.deb` member may be compressed with, decoded under the xz decoder's memory bound and refused as it refuses."
-
-[[reach]]
-item = "provision::overlay::OPAQUE"
-tests = 4
-cost = "test"
-why = "The overlay attribute a test marks a lower directory opaque with."
 
 [[reach]]
 item = "provision::containment::create_dirs"
@@ -410,6 +374,7 @@ why = "As above: what the merged view shows."
 [[reach]]
 item = "provision::rooted::Rooted"
 code = 18
+tests = 1
 cost = "share"
 why = "Confined reads and writes inside a root, which the launch checks use too. Its methods are called on values, so they are this entry."
 
@@ -429,7 +394,7 @@ why = "As above: whether a name is an overlay whiteout."
 [[reach]]
 item = "provision::rooted::Rooted::open"
 code = 21
-tests = 10
+tests = 11
 cost = "share"
 why = "As above."
 
@@ -464,12 +429,6 @@ item = "provision::overlay::merged_resolve"
 code = 2
 cost = "share"
 why = "As for `Merged`: where a path of a layered Alpine build's merged root leads."
-
-[[reach]]
-item = "provision::rooted::scratch_tree"
-tests = 4
-cost = "test"
-why = "A scratch directory opened as a root, for the bootstraps' tests."
 
 [[reach]]
 item = "provision::tar::TarReader"
@@ -585,10 +544,6 @@ path = "crates/ferroday-cage/src/provision.rs"
 code = 35
 
 [[gate]]
-path = "crates/ferroday-cage/src/provision/accounts.rs"
-tests = 1
-
-[[gate]]
 path = "crates/ferroday-cage/src/provision/compress.rs"
 code = 3
 
@@ -636,7 +591,6 @@ code = 1
 [[gate]]
 path = "crates/ferroday-cage/src/provision/rooted.rs"
 code = 7
-tests = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/staging.rs"

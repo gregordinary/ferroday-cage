@@ -615,13 +615,7 @@ fn a_marker_on_a_directory_its_owner_cannot_read_decides_too() {
             let dir = upper.join(dir);
             fs::create_dir_all(&dir).unwrap();
             if marked {
-                rustix::fs::fsetxattr(
-                    fs::File::open(&dir).unwrap(),
-                    "user.overlay.opaque",
-                    b"y",
-                    rustix::fs::XattrFlags::empty(),
-                )
-                .unwrap();
+                assert!(ferroday_cage_testkit::overlay::opaque(&dir));
             }
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o311)).unwrap();
         }
@@ -689,13 +683,7 @@ fn the_overlays_own_markers_decide_what_the_base_shows() {
         return;
     }
     // An opaque directory hides the base beneath it, links included.
-    rustix::fs::fsetxattr(
-        fs::File::open(upper.join("opt")).unwrap(),
-        "user.overlay.opaque",
-        b"y",
-        rustix::fs::XattrFlags::empty(),
-    )
-    .unwrap();
+    assert!(ferroday_cage_testkit::overlay::opaque(&upper.join("opt")));
     // A whiteout in the base is nothing at all.
     if !ferroday_cage_testkit::overlay::whiteout(&base.join("srv")) {
         return;

@@ -1044,7 +1044,6 @@ mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
-    use crate::provision::overlay;
 
     /// Writes a vdb entry into `root`.
     fn entry(root: &Path, category: &str, pf: &str, slot: Option<&str>, use_flags: &str) {
@@ -1691,15 +1690,10 @@ mod tests {
         // which some filesystems cannot hold.
         let crypt = upper.join(DB_DIR).join("app-crypt");
         std::fs::create_dir_all(&crypt).unwrap();
-        let marked = rustix::fs::setxattr(
-            &crypt,
-            overlay::OPAQUE,
-            b"x",
-            rustix::fs::XattrFlags::empty(),
-        );
-        if let Err(errno) = marked {
-            ferroday_cage_testkit::require::OVERLAY
-                .skip(format!("this filesystem refuses user attributes ({errno})"));
+        if !ferroday_cage_testkit::require::OVERLAY.holds(
+            ferroday_cage_testkit::xattr::set(&crypt, ferroday_cage_testkit::overlay::OPAQUE, b"x"),
+            "this filesystem holds no user. attributes",
+        ) {
             return;
         }
         // `x` says the directory holds whiteouts of another form, and is not
@@ -1708,13 +1702,7 @@ mod tests {
             names(&merged(&lower, &upper).expect("the merged view is read"))
                 .contains(&"app-crypt/pinentry")
         );
-        rustix::fs::setxattr(
-            &crypt,
-            overlay::OPAQUE,
-            b"y",
-            rustix::fs::XattrFlags::empty(),
-        )
-        .expect("the marker is set");
+        assert!(ferroday_cage_testkit::overlay::opaque(&crypt));
         assert_eq!(
             names(&merged(&lower, &upper).expect("the merged view is read")),
             ["sys-apps/util-linux"],
@@ -1786,15 +1774,7 @@ mod tests {
                 .next()
                 .is_some()
         );
-        if let Err(errno) = rustix::fs::setxattr(
-            &pinentry,
-            overlay::OPAQUE,
-            b"y",
-            rustix::fs::XattrFlags::empty(),
-        ) {
-            ferroday_cage_testkit::require::OVERLAY.skip(format!(
-                "the opaque case: this filesystem refuses user attributes ({errno})"
-            ));
+        if !ferroday_cage_testkit::overlay::opaque(&pinentry) {
             return;
         }
         let err = merged(&lower, &upper).expect_err("an opaque entry is the upper's alone");

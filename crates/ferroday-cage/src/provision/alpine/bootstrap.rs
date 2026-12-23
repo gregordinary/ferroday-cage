@@ -617,7 +617,7 @@ mod tests {
     use ferroday_cage_testkit::scratch::Scratch;
 
     use super::*;
-    use crate::provision::rooted::scratch_tree;
+    use crate::provision::layer::scratch_tree;
 
     #[test]
     fn a_script_cage_is_launched_through_the_callers_delegate() {
