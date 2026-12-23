@@ -39,6 +39,9 @@ pub(super) fn netstack_builder(options: &Options, base: NetStackBuilder) -> NetS
     if let Some(enabled) = options.netstack_nameserver {
         stack = stack.nameserver(enabled);
     }
+    if let Some(enabled) = options.netstack_report_servers {
+        stack = stack.report_servers(enabled);
+    }
     if let Some(upstream) = options.netstack_upstream {
         stack = stack.upstream(upstream);
     }
@@ -429,6 +432,10 @@ mod tests {
         assert!(on.get_ipv4() && on.get_ipv6() && on.get_nameserver());
         let mapped = NetStack::builder().host_loopback(true);
         assert!(!compose(mapped, &["--netstack-no-host-loopback"]).get_host_loopback());
+        let log = "--netstack-log";
+        let reporting = compose(NetStack::builder(), &[log, "--netstack-report-servers"]);
+        assert!(reporting.get_report_servers());
+        assert!(!compose(reporting, &["--netstack-no-report-servers"]).get_report_servers());
         // The last of a pair is the one that holds, as for every toggle.
         let last = compose(
             NetStack::builder(),

@@ -1,5 +1,6 @@
 //! The stack's reports: each decision it takes about a flow the guest opens or
-//! a question it asks the stack's nameserver.
+//! a question it asks the stack's nameserver, and each server it reads a flow to
+//! ask for.
 //!
 //! The pump offers each one through its [`Reporter`], and the caller reads them
 //! from a [`Reports`](crate::Reports) queue, which never makes the pump wait on
@@ -12,8 +13,9 @@ use smoltcp::wire::IpEndpoint;
 
 use super::dns;
 use super::policy::{DestinationRule, Transport};
+use super::server_name::Host;
 
-/// A decision the network stack took, as
+/// A decision the network stack took, or a server it read a flow to ask for, as
 /// [`NetStackHandle::take_reports`](super::NetStackHandle::take_reports) delivers it.
 ///
 /// The stack decides each flow the guest opens toward the host: each TCP
@@ -30,12 +32,18 @@ use super::policy::{DestinationRule, Transport};
 /// deny name rule it reads the server each QUIC connection on a carried UDP
 /// flow asks for too, in the ClientHello its client's Initial packets carry. A
 /// flow refused there is reported a second time, refused, after the report
-/// that carried it, and a UDP flow once for each connection on it refused.
+/// that carried it, and a UDP flow once for each connection on it refused. A
+/// server the rules admit is [reported too](Self::ServerAsked), once for each
+/// flow and server. [`report_servers`](super::NetStackBuilder::report_servers)
+/// has the stack read every flow for those reports, whatever the rules.
 ///
 /// A flow's report names its destination's name where the stack's nameserver
 /// resolved one to the destination's address: the name a name rule matched,
 /// where one decided, which for a deny rule can be an alias the answer passed
-/// through, and otherwise the name most recently resolved to it.
+/// through, and otherwise the name most recently resolved to it. Many names
+/// share an address on a content network, so that name can be another than the
+/// one the client connected for. The server the flow asks for is the site it
+/// reaches.
 ///
 /// The stack's nameserver decides each question the guest asks it, and each
 /// is reported once, as it is relayed to the host's resolver, refused, or
@@ -58,6 +66,7 @@ use super::policy::{DestinationRule, Transport};
 /// refused tcp from 10.0.2.15:41234 to 198.51.100.7:443: no allow rule admits the address, and the stack resolved no name an allow rule admits to it
 /// carried tcp from 10.0.2.15:41236 to 192.0.2.7:443 (example.com): the allow rule example.com admits it
 /// refused the AAAA question for example.net from 10.0.2.15:53140: no allow rule admits it
+/// read tcp from 10.0.2.15:41236 to 192.0.2.7:443 (example.com): it asks for www.example.com
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -150,6 +159,39 @@ pub enum NetStackReport {
         /// 65 for HTTPS, 251 for IXFR, 252 for AXFR, and 255 for ANY.
         record_type: u16,
     },
+    /// A flow the stack carries asks for a server, which the stack read from
+    /// what the guest sent on it: the server name of a TLS ClientHello, over TCP
+    /// or in a QUIC connection's Initial packets, or the host of an HTTP/1
+    /// request, by its target and by its `Host` header.
+    ///
+    /// The report follows the one that admitted the flow. A flow makes one for
+    /// each server it asks for, however many requests ask for it. The stack
+    /// remembers 16 servers of a flow, and past them reports one it has
+    /// forgotten again. A flow that names no server makes none, and neither does
+    /// one whose bytes the stack does not read, a ClientHello that carries
+    /// Encrypted Client Hello among them.
+    ///
+    /// The stack reads a flow the destination rules hold to the server it asks
+    /// for, and where they refuse that server the flow is
+    /// [refused](Self::FlowRefused) in place of this. It reads every other flow
+    /// the guest opens only under
+    /// [`report_servers`](super::NetStackBuilder::report_servers).
+    #[non_exhaustive]
+    ServerAsked {
+        /// The flow's transport.
+        transport: Transport,
+        /// The guest's end of the flow.
+        guest: SocketAddr,
+        /// The destination the guest addressed.
+        destination: SocketAddr,
+        /// The name the flow's own report gives its destination, which can be
+        /// another name at the same address.
+        name: Option<String>,
+        /// The server: a name in the spelling the
+        /// [question reports](Self::QuestionRelayed) use, or an address, which
+        /// an HTTP host may be.
+        server: String,
+    },
 }
 
 impl NetStackReport {
@@ -231,6 +273,24 @@ impl NetStackReport {
         }
     }
 
+    /// A report that the flow from `guest` to `destination` over `transport`,
+    /// whose address the nameserver resolved `name` to, asks for `server`.
+    pub(super) fn asked(
+        transport: Transport,
+        guest: IpEndpoint,
+        destination: IpEndpoint,
+        name: Option<&str>,
+        server: &Host,
+    ) -> NetStackReport {
+        NetStackReport::ServerAsked {
+            transport,
+            guest: guest.into(),
+            destination: destination.into(),
+            name: name.map(str::to_owned),
+            server: server.to_string(),
+        }
+    }
+
     /// Whether the report is of something the stack refused.
     ///
     /// A caller that shows refusals alone, so the command's user learns why a
@@ -240,7 +300,8 @@ impl NetStackReport {
         match self {
             NetStackReport::FlowAdmitted { .. }
             | NetStackReport::QuestionRelayed { .. }
-            | NetStackReport::QuestionWithheld { .. } => false,
+            | NetStackReport::QuestionWithheld { .. }
+            | NetStackReport::ServerAsked { .. } => false,
             NetStackReport::FlowRefused { .. } | NetStackReport::QuestionRefused { .. } => true,
         }
     }
@@ -326,6 +387,17 @@ impl fmt::Display for NetStackReport {
                 "answered the {} question for {name} from {guest} with no records: the stack \
                  withholds them under name rules",
                 RecordType(*record_type)
+            ),
+            NetStackReport::ServerAsked {
+                transport,
+                guest,
+                destination,
+                name,
+                server,
+            } => write!(
+                f,
+                "read {transport} from {guest} to {}: it asks for {server}",
+                Destination(destination, name)
             ),
         }
     }
@@ -692,6 +764,33 @@ mod tests {
             refused.to_string(),
             "refused udp from 10.0.2.15:41237 to 192.0.2.7:443 (example.com): the allow rule \
              example.com admits the name over TCP alone"
+        );
+    }
+
+    #[test]
+    fn a_server_asked_for_reads_as_one_line_beside_the_name_resolved() {
+        let report = |name, server| {
+            NetStackReport::asked(
+                Transport::Tcp,
+                endpoint(10, 0, 2, 15, 41236),
+                endpoint(192, 0, 2, 7, 443),
+                name,
+                server,
+            )
+        };
+        let site = Host::Name("www.example.com".to_string());
+        let named = report(Some("example.com"), &site);
+        assert_eq!(
+            named.to_string(),
+            "read tcp from 10.0.2.15:41236 to 192.0.2.7:443 (example.com): it asks for \
+             www.example.com"
+        );
+        assert!(!named.is_refusal());
+        let address = Host::Address("192.0.2.7".parse().unwrap());
+        let address = report(None, &address);
+        assert_eq!(
+            address.to_string(),
+            "read tcp from 10.0.2.15:41236 to 192.0.2.7:443: it asks for 192.0.2.7"
         );
     }
 

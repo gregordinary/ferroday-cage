@@ -505,6 +505,56 @@ fn the_network_stacks_refusals_and_publications_are_events() {
 }
 
 #[test]
+fn a_server_a_flow_asks_for_is_an_event_of_its_own() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    let rootfs = rootfs.to_str().expect("a UTF-8 fixture path");
+    let mapped = std::net::TcpListener::bind("127.0.0.1:0").expect("a host listener binds");
+    let port = mapped.local_addr().expect("an address").port().to_string();
+    let path = events_path("fcage-events-server-asked");
+    let script = format!(
+        "printf 'GET / HTTP/1.1\\r\\nHost: files.example\\r\\n\\r\\n' \
+         | nc -w 1 10.0.2.2 {port}; true"
+    );
+    let output = run(
+        &[
+            "--rootfs",
+            rootfs,
+            "--no-resolv-conf",
+            "--netstack",
+            "--netstack-host-port",
+            &port,
+            "--netstack-log",
+            "--netstack-report-servers",
+            "--",
+            "/bin/sh",
+            "-c",
+            &script,
+        ],
+        &path,
+    );
+    assert!(output.status.success(), "{}", output.status);
+
+    let events = events_in(&path);
+    let asked = events
+        .iter()
+        .find(|event| event["report"] == "server-asked")
+        .unwrap_or_else(|| panic!("the server asked for: {events:?}"));
+    assert_eq!(asked["event"], "network");
+    assert_eq!(asked["transport"], "tcp");
+    assert_eq!(asked["destination"], format!("10.0.2.2:{port}"));
+    assert_eq!(asked["server-name"], "files.example");
+    assert!(
+        asked.get("name").is_none(),
+        "no name resolved to it: {asked}"
+    );
+}
+
+#[test]
 fn a_restriction_writes_its_events_too() {
     if !(common::require::seccomp()
         && common::require::landlock(ferroday_cage::host::landlock_abi()))

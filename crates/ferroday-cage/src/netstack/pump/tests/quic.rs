@@ -113,13 +113,98 @@ fn a_quic_connection_to_a_server_no_rule_refuses_is_carried_whole() {
     assert_eq!(peer_receives(&peer), [INITIAL.to_vec()]);
     assert_eq!(
         reported(&reports),
-        [NetStackReport::admitted(
-            Transport::Udp,
-            from_guest(40_000),
-            destination,
-            None,
-            FlowAdmission::Default,
-        )]
+        [carried(destination), asks_for_example(destination)]
+    );
+}
+
+/// The report that the flow from port 40000 to `destination` is carried.
+fn carried(destination: IpEndpoint) -> NetStackReport {
+    NetStackReport::admitted(
+        Transport::Udp,
+        from_guest(40_000),
+        destination,
+        None,
+        FlowAdmission::Default,
+    )
+}
+
+/// The report that it asks for `example.com`.
+fn asks_for_example(destination: IpEndpoint) -> NetStackReport {
+    NetStackReport::asked(
+        Transport::Udp,
+        from_guest(40_000),
+        destination,
+        None,
+        &Host::Name("example.com".to_string()),
+    )
+}
+
+#[test]
+fn a_quic_connection_is_read_without_rules_only_where_the_plan_asks() {
+    for report_servers in [false, true] {
+        let mut plan = ruled(&[], &[], None);
+        plan.report_servers = report_servers;
+        let Some((peer, destination)) = own_peer(&plan) else {
+            return;
+        };
+        let (tap, _guest) = tap_pair();
+        let (mut engine, reports) = reporting_engine(tap, plan, Vec::new());
+        guest_sends(&mut engine, &resolve_gateway());
+        // The client sends its Initial again, which is carried again and
+        // reported once.
+        for _ in 0..2 {
+            guest_sends(&mut engine, &quic_from(40_000, destination, INITIAL));
+        }
+        assert_eq!(peer_receives(&peer), [INITIAL, INITIAL]);
+        let mut expected = vec![carried(destination)];
+        expected.extend(report_servers.then(|| asks_for_example(destination)));
+        assert_eq!(reported(&reports), expected);
+    }
+}
+
+#[test]
+fn a_datagram_read_for_its_report_alone_is_neither_held_nor_refused() {
+    use crate::netstack::quic::client;
+    use crate::netstack::tcp::FIRST_BYTES_DEADLINE;
+    let mut plan = ruled(&[], &[], None);
+    plan.report_servers = true;
+    let Some((peer, destination)) = own_peer(&plan) else {
+        return;
+    };
+    let (tap, guest) = tap_pair();
+    let (mut engine, reports) = reporting_engine(tap, plan, Vec::new());
+    guest_sends(&mut engine, &resolve_gateway());
+    let _ = datagrams_to_guest(&guest);
+
+    // An Initial no key opens, which a held flow is refused for, and the first
+    // of the two datagrams that carry a ClientHello.
+    let mut spoiled = INITIAL.to_vec();
+    *spoiled.last_mut().expect("an Initial has bytes") ^= 1;
+    let record = include_bytes!("../../../../tests/fixtures/client-hello/node-24.18.bin");
+    let hello = client::datagrams(&record[5..], 1100, 0);
+    for datagram in [&spoiled, &hello[0]] {
+        guest_sends(&mut engine, &quic_from(40_000, destination, datagram));
+        assert_eq!(peer_receives(&peer), std::slice::from_ref(datagram));
+    }
+    assert_eq!(reported(&reports), [carried(destination)]);
+    // The rest of it finishes the ClientHello.
+    guest_sends(&mut engine, &quic_from(40_000, destination, &hello[1]));
+    assert_eq!(peer_receives(&peer), [hello[1].clone()]);
+    assert_eq!(reported(&reports), [asks_for_example(destination)]);
+
+    // One never finished stops being read at the deadline, and nothing is
+    // refused for it.
+    let other = client::datagrams(&record[5..], 1100, 1);
+    guest_sends(&mut engine, &quic_from(40_001, destination, &other[0]));
+    assert_eq!(peer_receives(&peer), [other[0].clone()]);
+    let _ = reported(&reports);
+    let now = std::time::Instant::now();
+    engine.reap(now + FIRST_BYTES_DEADLINE + Duration::from_secs(1));
+    assert_eq!(reported(&reports), []);
+    engine.poll_interface();
+    assert!(
+        datagrams_to_guest(&guest).is_empty(),
+        "the stack answers nothing"
     );
 }
 

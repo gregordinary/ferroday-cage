@@ -6,6 +6,7 @@ mod poll;
 mod published;
 mod quic;
 mod reports;
+mod servers;
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use smoltcp::wire::IpAddress;
 
 use super::super::NetStack;
 use super::super::report::FlowAdmission;
+use super::super::server_name::Host;
 use super::*;
 use crate::poll::Stop;
 

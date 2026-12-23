@@ -321,7 +321,7 @@ impl Policy {
                 Host::Name(name) => name,
                 Host::Address(address) if hold == Hold::AllowRules && *address != destination => {
                     return Err(FlowRefusal::ServerNameNotAllowed {
-                        name: address.to_string(),
+                        name: host.to_string(),
                     });
                 }
                 Host::Address(_) => continue,

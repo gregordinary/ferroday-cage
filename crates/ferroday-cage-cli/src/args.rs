@@ -252,6 +252,7 @@ pub(crate) struct Options {
     pub(crate) netstack_allow: Vec<DestinationRule>,
     pub(crate) netstack_deny: Vec<DestinationRule>,
     pub(crate) netstack_log: bool,
+    pub(crate) netstack_report_servers: Option<bool>,
     /// The `--forward-loopback` listeners, each with its target on the host.
     pub(crate) forwards: Vec<(SocketAddr, forward::Target)>,
     /// What the Gentoo listings take of their own.
@@ -660,6 +661,14 @@ fn launch_invocation(
     }
     if !options.netstack && family_given(&applied, NETSTACK_FLAGS) {
         return Err("the --netstack-* options require --netstack".to_string());
+    }
+    // Without the log only refusals are written, and the server a flow asks for
+    // is not one.
+    if options.netstack_report_servers == Some(true) && !options.netstack_log {
+        return Err(
+            "--netstack-report-servers requires --netstack-log, which writes what it reports"
+                .to_string(),
+        );
     }
     // A forward listens on the isolated network's loopback, which neither of
     // the other two networks gives the sandbox.

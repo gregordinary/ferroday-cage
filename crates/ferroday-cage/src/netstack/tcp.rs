@@ -43,6 +43,11 @@
 //! stack's own would land in the middle of the host's. See
 //! [`TcpFlow::read_held`].
 //!
+//! A flow nothing holds may be watched ([`TcpFlow::watch`]): what the guest
+//! sends is forwarded as on any flow, and read for the servers it asks for once
+//! the host has taken it ([`WatchedStream`]). Both kinds note each server the
+//! flow asks for ([`Asked`]), for the pump to report.
+//!
 //! An established flow whose guest stops reading fills the transmit buffer, so
 //! no forwarding is possible until the guest reads again. Such a flow stays
 //! watched for the host erroring or hanging up. Neither ends the flow where it
@@ -86,10 +91,11 @@ use smoltcp::iface::SocketHandle;
 use smoltcp::socket::tcp;
 use smoltcp::wire::IpEndpoint;
 
-use super::held_stream::{HeldStream, Standing};
-use super::policy::{Hold, Policy, Refused, Transport};
+use super::asked::Asked;
+use super::held_stream::{HeldStream, Standing, WatchedStream};
+use super::policy::{Hold, Policy, Transport};
 use super::report::FlowRefusal;
-use super::server_name::{self, Protocol};
+use super::server_name::{self, Host, Protocol};
 use crate::mechanism::frame::retry_on_intr;
 use crate::mechanism::netns::socket_for;
 
@@ -332,19 +338,26 @@ pub(super) struct TcpFlow {
     /// flow the rules do not hold. What the guest sends is forwarded only as it
     /// is cleared while it is held.
     held: Option<Held>,
+    /// What reads the guest's stream as it is forwarded, where the flow is
+    /// watched; `None` once there is no more to read, and for any other flow.
+    watched: Option<WatchedStream>,
+    /// The servers the flow has asked for, and those the pump has yet to
+    /// report.
+    pub(super) asked: Asked,
+    /// The name the reports of a held or a watched flow name its destination
+    /// by.
+    pub(super) name: Option<Arc<str>>,
     /// When the flow was refused at its first bytes. From then it takes
     /// nothing more from the guest, and ends once the guest closes its side.
     refused_at: Option<Instant>,
     /// A refusal of the flow's bytes the pump has yet to report.
-    pub(super) refusal: Option<Refused>,
+    pub(super) refusal: Option<FlowRefusal>,
 }
 
 /// What holds a flow's bytes.
 struct Held {
     /// What the destination rules hold them to.
     hold: Hold,
-    /// The name the flow's reports name its destination by.
-    name: Option<Arc<str>>,
     /// The guest's stream, read past the bytes that are cleared.
     stream: HeldStream,
     /// How many bytes at the front of the receive buffer are cleared, and wait
@@ -462,6 +475,9 @@ impl TcpFlow {
             dead: false,
             published,
             held: None,
+            watched: None,
+            asked: Asked::default(),
+            name: None,
             refused_at: None,
             refusal: None,
         }
@@ -478,12 +494,20 @@ impl TcpFlow {
     pub(super) fn hold(&mut self, hold: Hold, name: Option<Arc<str>>) {
         self.held = Some(Held {
             hold,
-            name,
             stream: HeldStream::new(),
             cleared: 0,
             began: None,
             read: None,
         });
+        self.name = name;
+    }
+
+    /// Reads what the guest sends on the flow for the servers it asks for,
+    /// holding none of it. `name` is the name the flow's reports name its
+    /// destination by.
+    pub(super) fn watch(&mut self, name: Option<Arc<str>>) {
+        self.watched = Some(WatchedStream::new());
+        self.name = name;
     }
 
     /// Reads what the guest has sent on a held flow past the bytes already
@@ -517,21 +541,24 @@ impl TcpFlow {
             return false;
         }
         let (hold, destination) = (held.hold, self.destination);
-        let decide = |hosts: &[_]| {
+        let asked = &mut self.asked;
+        let mut decide = |hosts: &[Host]| {
             let address = destination.addr.into();
-            policy.decide_servers(Transport::Tcp, hold, address, destination.port, hosts)
+            policy.decide_servers(Transport::Tcp, hold, address, destination.port, hosts)?;
+            asked.note(hosts);
+            Ok(())
         };
         let Ok(piece) = socket.peek(queued) else {
             return false;
         };
         let mut whole = piece.len() == queued;
         let unread = piece.get(held.cleared..).unwrap_or_default();
-        let (mut cleared, mut standing) = held.stream.read(unread, decide);
+        let (mut cleared, mut standing) = held.stream.read(unread, &mut decide);
         if !whole && held.cleared + cleared == 0 && standing == Standing::Unfinished {
             let mut joined = vec![0; queued.min(server_name::MAX_HEAD)];
             let length = socket.peek_slice(&mut joined).unwrap_or_default();
             whole = length == queued;
-            (cleared, standing) = held.stream.read(&joined[..length], decide);
+            (cleared, standing) = held.stream.read(&joined[..length], &mut decide);
         }
         held.cleared += cleared;
         // With nothing cleared the bytes wait on something else than the host
@@ -583,7 +610,7 @@ impl TcpFlow {
         refusal: FlowRefusal,
         now: Instant,
     ) {
-        let name = self.held.take().and_then(|held| held.name);
+        self.held = None;
         if let Some(host) = self.host.take() {
             reset_on_close(&host);
         }
@@ -602,7 +629,7 @@ impl TcpFlow {
                 self.dead = true;
             }
         }
-        self.refusal = Some(Refused { refusal, name });
+        self.refusal = Some(refusal);
     }
 
     /// Moves a flow refused at its first bytes toward its end: whatever the
@@ -619,10 +646,11 @@ impl TcpFlow {
     }
 
     /// Records that the host side has failed. Nothing more goes to it, so what
-    /// the guest sends is held to nothing.
+    /// the guest sends is held to nothing, and read for nothing.
     fn fail(&mut self, failure: Failure) {
         self.failed = Some(failure);
         self.held = None;
+        self.watched = None;
     }
 
     /// Moves a flow whose host side has failed toward its end: what the host
@@ -1010,11 +1038,8 @@ impl TcpFlow {
             return false;
         }
         if self.unfinished_due().is_some_and(|due| now >= due) {
-            let name = self.held.take().and_then(|held| held.name);
-            self.refusal = Some(Refused {
-                refusal: FlowRefusal::ServerNameUnfinished,
-                name,
-            });
+            self.held = None;
+            self.refusal = Some(FlowRefusal::ServerNameUnfinished);
         }
         socket.abort();
         self.dead = true;
@@ -1110,7 +1135,12 @@ impl TcpFlow {
                     return (0, Copy::Blocked);
                 }
                 match retry_on_intr!(rustix::net::send(host, buf, SendFlags::NOSIGNAL)) {
-                    Ok(sent) => (sent, Copy::Moved(sent)),
+                    Ok(sent) => {
+                        read_watched(&mut self.watched, |stream| {
+                            stream.read(&buf[..sent], |hosts| self.asked.note(hosts))
+                        });
+                        (sent, Copy::Moved(sent))
+                    }
                     Err(Errno::AGAIN) => (0, Copy::Blocked),
                     Err(errno) => (0, Copy::Failed(Failure::reported(errno))),
                 }
@@ -1170,6 +1200,9 @@ impl TcpFlow {
                 if let Some(held) = &mut held {
                     held.observe(bytes);
                 }
+                read_watched(&mut self.watched, |stream| {
+                    stream.observe(bytes, |hosts| self.asked.note(hosts))
+                });
             };
             let outcome = socket.send(|buf| {
                 match retry_on_intr!(rustix::net::recv(host, &mut buf[..], RecvFlags::empty())) {
@@ -1226,6 +1259,19 @@ impl Drop for TcpFlow {
         if let Some(host) = self.host.take() {
             reset_on_close(&host);
         }
+    }
+}
+
+/// Has `read` read on through the stream of a flow that is `watched`, which is
+/// watched no more once that finds nothing more to read.
+fn read_watched(
+    watched: &mut Option<WatchedStream>,
+    read: impl FnOnce(&mut WatchedStream) -> bool,
+) {
+    if let Some(stream) = watched
+        && !read(stream)
+    {
+        *watched = None;
     }
 }
 

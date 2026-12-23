@@ -22,7 +22,9 @@
 //! resolved to it ([`Pins`]). Under name rules what the guest sends on a TCP
 //! flow is decided too, by each server it asks for, where a service pass reads
 //! it ([`TcpFlow::service`]), and a refusal there is reported where the pass or
-//! a deadline takes it.
+//! a deadline takes it. A server the rules admit is reported there too, and
+//! where the plan asks for it ([`Plan::report_servers`]) so is each server a
+//! flow asks for that no rule holds.
 //!
 //! The interface owns the gateway addresses, answers ARP, neighbor
 //! discovery, and ICMP echo for them itself, and accepts any destination
@@ -625,12 +627,14 @@ impl Engine {
         let handle = self.sockets.add(socket);
         match TcpFlow::connect(handle, src, dst, carried.target, std::time::Instant::now()) {
             Ok(mut flow) => {
-                if let Some(hold) =
-                    self.plan
-                        .policy
-                        .hold(Transport::Tcp, &carried.admission, dst.port)
-                {
-                    flow.hold(hold, carried.name.clone());
+                let hold = self
+                    .plan
+                    .policy
+                    .hold(Transport::Tcp, &carried.admission, dst.port);
+                match hold {
+                    Some(hold) => flow.hold(hold, carried.name.clone()),
+                    None if self.plan.report_servers => flow.watch(carried.name.clone()),
+                    None => {}
                 }
                 self.flows.push(flow);
                 self.reports.offer(|| {
@@ -759,7 +763,7 @@ impl Engine {
         for flow in &mut self.flows {
             let socket = self.sockets.get_mut::<tcp_socket::Socket>(flow.handle);
             progress |= flow.service(socket, &self.plan.policy, now);
-            report_refusal(&mut self.reports, flow);
+            report_read(&mut self.reports, flow);
         }
         progress |= self.udp.service(
             &mut self.sockets,
@@ -800,7 +804,7 @@ impl Engine {
         for flow in &mut self.flows {
             let socket = self.sockets.get_mut::<tcp_socket::Socket>(flow.handle);
             aborted |= flow.enforce_deadline(socket, now);
-            report_refusal(&mut self.reports, flow);
+            report_read(&mut self.reports, flow);
         }
         if let Some(nameserver) = &mut self.nameserver {
             // A reply it writes to a session waits on the interface as an
@@ -826,19 +830,18 @@ impl Engine {
     }
 }
 
-/// Reports the refusal of `flow`'s bytes that it holds, if it holds one.
-fn report_refusal(reports: &mut Reporter, flow: &mut TcpFlow) {
-    if let Some(refused) = flow.refusal.take() {
-        reports.offer(|| {
-            let name = refused.name.as_deref();
-            NetStackReport::refused(
-                Transport::Tcp,
-                flow.guest,
-                flow.destination,
-                name,
-                refused.refusal,
-            )
-        });
+/// Reports what reading `flow`'s bytes found since the last call: each server
+/// it asks for that it had not asked for before, and then its refusal, which
+/// nothing is read past.
+fn report_read(reports: &mut Reporter, flow: &mut TcpFlow) {
+    let (guest, destination) = (flow.guest, flow.destination);
+    let name = flow.name.as_deref();
+    for server in flow.asked.take() {
+        reports.offer(|| NetStackReport::asked(Transport::Tcp, guest, destination, name, &server));
+    }
+    if let Some(refusal) = flow.refusal.take() {
+        reports
+            .offer(|| NetStackReport::refused(Transport::Tcp, guest, destination, name, refusal));
     }
 }
 

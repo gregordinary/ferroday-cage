@@ -119,7 +119,7 @@ pub struct Published {
 #[serde(rename_all = "kebab-case")]
 pub struct Network {
     /// Which report: `flow-admitted`, `flow-refused`, `question-relayed`,
-    /// `question-refused`, `question-withheld`, or `other`.
+    /// `question-refused`, `question-withheld`, `server-asked`, or `other`.
     report: &'static str,
     /// `tcp` or `udp`, for a flow.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -148,7 +148,7 @@ pub struct Network {
     /// The cloud whose instance services a refused address belongs to.
     #[serde(skip_serializing_if = "Option::is_none")]
     cloud: Option<&'static str>,
-    /// The server a flow asked for.
+    /// The server a flow asks for, or one it was refused for.
     #[serde(skip_serializing_if = "Option::is_none")]
     server_name: Option<String>,
     /// Why the server a flow asks for could not be read.
@@ -855,6 +855,18 @@ pub fn network(report: &NetStackReport) -> Event {
         } => {
             event.report = "question-withheld";
             event.question(*guest, name, *record_type);
+        }
+        NetStackReport::ServerAsked {
+            transport,
+            guest,
+            destination,
+            name,
+            server,
+            ..
+        } => {
+            event.report = "server-asked";
+            event.flow(*transport, *guest, *destination, name.as_deref());
+            event.server_name = Some(server.clone());
         }
         _ => {}
     }

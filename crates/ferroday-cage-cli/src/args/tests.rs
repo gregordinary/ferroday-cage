@@ -2043,6 +2043,22 @@ fn the_log_flag_reaches_the_launch_and_needs_the_stack() {
 }
 
 #[test]
+fn reporting_servers_needs_the_log_that_writes_them() {
+    let report = "--netstack-report-servers";
+    let log = "--netstack-log";
+    let options = run_options(&["--rootfs", "/r", "--netstack", log, report, "/x"]);
+    assert_eq!(options.netstack_report_servers, Some(true));
+    let err = parse_error(&["--rootfs", "/r", "--netstack", report, "/x"]);
+    assert!(err.contains("requires --netstack-log"), "{err}");
+    let err = parse_error(&["--rootfs", "/r", report, "/x"]);
+    assert!(err.contains("require --netstack"), "{err}");
+    // Turned off, there is nothing to write.
+    let off = "--netstack-no-report-servers";
+    let options = run_options(&["--rootfs", "/r", "--netstack", report, off, "/x"]);
+    assert_eq!(options.netstack_report_servers, Some(false));
+}
+
+#[test]
 fn netstack_modifiers_require_netstack() {
     let err = parse_error(&["--rootfs", "/r", "--netstack-mtu", "1400", "/bin/true"]);
     assert!(err.contains("require --netstack"), "{err}");

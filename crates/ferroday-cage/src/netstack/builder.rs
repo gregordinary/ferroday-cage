@@ -66,6 +66,7 @@ pub struct NetStackBuilder {
     upstream: Option<SocketAddr>,
     allow: Vec<DestinationRule>,
     deny: Vec<DestinationRule>,
+    report_servers: bool,
 }
 
 impl Default for NetStackBuilder {
@@ -84,6 +85,7 @@ impl Default for NetStackBuilder {
             upstream: None,
             allow: Vec::new(),
             deny: Vec::new(),
+            report_servers: false,
         }
     }
 }
@@ -381,6 +383,35 @@ impl NetStackBuilder {
         self
     }
 
+    /// Reads each flow the guest opens for the servers it asks for, and reports
+    /// them as [`NetStackReport::ServerAsked`], whatever the destination rules.
+    /// Off by default.
+    ///
+    /// A flow is reported when the guest opens it, before it has sent anything,
+    /// by the name last resolved to its address. On a content network many names
+    /// share an address, and what the guest sends on the flow names the one it
+    /// connected for: a TLS server name, over TCP or in a QUIC connection's
+    /// Initial packets, or the host of each HTTP/1 request. The stack reads it
+    /// on the flows a name rule holds to it, and reports the servers it reads
+    /// there, with this setting or without it. With this setting it reads every
+    /// other flow the guest opens too, those the gateway address maps to the
+    /// host's loopback among them. It reads neither a connection to a
+    /// [published](Self::publish) port nor one to the stack's nameserver.
+    ///
+    /// The setting refuses nothing and holds nothing back. What the guest sends
+    /// goes to the host as it comes, and the stack reads it once the host has
+    /// taken it. A flow that names no server, or whose bytes the stack does not
+    /// read, is carried and makes no such report. A ClientHello that carries
+    /// Encrypted Client Hello is one the stack does not read, and a client that
+    /// sends a decoy of it in every ClientHello, as browsers do, goes
+    /// unreported.
+    ///
+    /// [`NetStackReport::ServerAsked`]: crate::netstack::NetStackReport::ServerAsked
+    pub fn report_servers(mut self, enabled: bool) -> Self {
+        self.report_servers = enabled;
+        self
+    }
+
     /// Whether IPv4 is enabled; see [`ipv4`](Self::ipv4).
     pub fn get_ipv4(&self) -> bool {
         self.ipv4
@@ -460,6 +491,12 @@ impl NetStackBuilder {
         &self.deny
     }
 
+    /// Whether the stack reads every flow for the servers it asks for; see
+    /// [`report_servers`](Self::report_servers).
+    pub fn get_report_servers(&self) -> bool {
+        self.report_servers
+    }
+
     /// Validates the configuration and freezes it into a [`NetStack`].
     pub fn build(self) -> Result<NetStack, NetStackError> {
         if !self.ipv4 && !self.ipv6 {
@@ -496,6 +533,7 @@ impl NetStackBuilder {
                     deny: self.deny,
                     own: Vec::new(),
                 },
+                report_servers: self.report_servers,
             },
         })
     }
@@ -1033,6 +1071,7 @@ mod tests {
                 "publish",
                 "publish[].guest-port",
                 "publish[].host",
+                "report-servers",
                 "upstream",
             ],
             "the network stack's format keys moved",
@@ -1053,6 +1092,7 @@ mod tests {
         assert!(defaults.get_nameserver());
         assert_eq!(defaults.get_upstream(), None);
         assert!(defaults.get_allow().is_empty() && defaults.get_deny().is_empty());
+        assert!(!defaults.get_report_servers());
 
         let allow: DestinationRule = "example.com:443".parse().unwrap();
         let deny: DestinationRule = "192.0.2.7".parse().unwrap();
@@ -1071,7 +1111,8 @@ mod tests {
             .nameserver(false)
             .upstream("127.0.0.53:53".parse().unwrap())
             .allow(allow.clone())
-            .deny(deny.clone());
+            .deny(deny.clone())
+            .report_servers(true);
         assert!(!set.get_ipv4() && !set.get_ipv6());
         assert_eq!(set.get_ipv4_cidr().to_string(), "192.168.7.0/24");
         assert_eq!(set.get_ipv6_cidr().to_string(), "fd00:7::/64");
@@ -1090,5 +1131,6 @@ mod tests {
         assert_eq!(set.get_upstream(), Some("127.0.0.53:53".parse().unwrap()));
         assert_eq!(set.get_allow(), [allow]);
         assert_eq!(set.get_deny(), [deny]);
+        assert!(set.get_report_servers());
     }
 }

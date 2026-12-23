@@ -879,6 +879,8 @@ subjects, so search all of them before concluding that a question is not asked.
 | Which server does each QUIC connection on a UDP flow ask for, and which of the flow's datagrams wait until it is decided? | `netstack::quic::QuicReader`, which opens a client's Initial packets as a server does |
 | Read bytes in order: a TLS vector, or a QUIC variable-length integer | `netstack::server_name::Cursor` |
 | Which of a held TCP flow's bytes may be forwarded, where does each HTTP request on it end, and has the host granted one that asks to leave HTTP? | `netstack::held_stream::HeldStream` |
+| Which servers does a TCP flow that nothing holds ask for? | `netstack::held_stream::WatchedStream`, which reads the bytes as they are forwarded, over the same `HeldStream` |
+| Which of the servers a flow asks for has it not asked for before? | `netstack::asked::Asked` |
 | Do the deny rules refuse an answer for the aliases it passes through, and which of them are its addresses' flows held to? | `netstack::policy::Policy::decide_aliases` |
 | Which names did the stack's nameserver resolve to an address, and through which aliases a deny rule matches? | `netstack::pins::Pins`, which the nameserver fills from `netstack::dns::read_answer` |
 | Read a destination rule, or write one back | `DestinationRule`'s `FromStr` and `Display`, which the builder, the stack's profile format and `fcage` share |

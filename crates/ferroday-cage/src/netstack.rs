@@ -37,7 +37,8 @@
 //! destination, so a caller must not read anything into either outcome.
 //!
 //! The stack reports each decision it takes about a flow or a question of the
-//! guest's, carried or refused and why, to a queue the caller reads through
+//! guest's, carried or refused and why, and each server it reads a flow to ask
+//! for, to a queue the caller reads through
 //! [`NetStackHandle::take_reports`]. The pump never waits on that reader: a
 //! report the queue has no room for is dropped and counted.
 //!
@@ -59,7 +60,8 @@
 //! request on it, and holds it to the rules before it forwards the ClientHello
 //! or the request. Under a deny name rule it reads the server each QUIC
 //! connection on a UDP flow asks for, in its client's Initial packets, the same
-//! way.
+//! way. [`NetStackBuilder::report_servers`] has it read every flow so, to report
+//! the servers and hold nothing.
 //!
 //! Only TCP and UDP are forwarded, and only from the guest's own address: a
 //! segment or datagram from any other source is dropped, since nothing sent
@@ -82,6 +84,7 @@
 //! pump the same way and leaves the sandbox running — a sandbox without its
 //! stack merely loses connectivity.
 
+mod asked;
 mod builder;
 mod device;
 mod dns;

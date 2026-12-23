@@ -2482,6 +2482,12 @@ pub ferroday_cage::NetStackReport::QuestionRelayed::record_type: u16
 pub ferroday_cage::NetStackReport::QuestionWithheld::guest: core::net::socket_addr::SocketAddr
 pub ferroday_cage::NetStackReport::QuestionWithheld::name: alloc::string::String
 pub ferroday_cage::NetStackReport::QuestionWithheld::record_type: u16
+#[non_exhaustive] pub ferroday_cage::NetStackReport::ServerAsked
+pub ferroday_cage::NetStackReport::ServerAsked::destination: core::net::socket_addr::SocketAddr
+pub ferroday_cage::NetStackReport::ServerAsked::guest: core::net::socket_addr::SocketAddr
+pub ferroday_cage::NetStackReport::ServerAsked::name: core::option::Option<alloc::string::String>
+pub ferroday_cage::NetStackReport::ServerAsked::server: alloc::string::String
+pub ferroday_cage::NetStackReport::ServerAsked::transport: ferroday_cage::Transport
 impl ferroday_cage::NetStackReport
 pub fn ferroday_cage::NetStackReport::is_refusal(&self) -> bool
 impl core::fmt::Display for ferroday_cage::NetStackReport
@@ -3397,6 +3403,7 @@ pub fn ferroday_cage::NetStackBuilder::get_ipv6_cidr(&self) -> ferroday_cage::Gu
 pub fn ferroday_cage::NetStackBuilder::get_mtu(&self) -> u16
 pub fn ferroday_cage::NetStackBuilder::get_nameserver(&self) -> bool
 pub fn ferroday_cage::NetStackBuilder::get_publications(&self) -> impl core::iter::traits::iterator::Iterator<Item = (core::net::socket_addr::SocketAddr, u16)> + '_
+pub fn ferroday_cage::NetStackBuilder::get_report_servers(&self) -> bool
 pub fn ferroday_cage::NetStackBuilder::get_upstream(&self) -> core::option::Option<core::net::socket_addr::SocketAddr>
 pub fn ferroday_cage::NetStackBuilder::host_loopback(self, bool) -> Self
 pub fn ferroday_cage::NetStackBuilder::host_loopback_port(self, u16) -> Self
@@ -3408,6 +3415,7 @@ pub fn ferroday_cage::NetStackBuilder::ipv6_cidr(self, ferroday_cage::GuestSubne
 pub fn ferroday_cage::NetStackBuilder::mtu(self, u16) -> Self
 pub fn ferroday_cage::NetStackBuilder::nameserver(self, bool) -> Self
 pub fn ferroday_cage::NetStackBuilder::publish(self, core::net::socket_addr::SocketAddr, u16) -> Self
+pub fn ferroday_cage::NetStackBuilder::report_servers(self, bool) -> Self
 pub fn ferroday_cage::NetStackBuilder::upstream(self, core::net::socket_addr::SocketAddr) -> Self
 impl core::default::Default for ferroday_cage::NetStackBuilder
 pub fn ferroday_cage::NetStackBuilder::default() -> Self

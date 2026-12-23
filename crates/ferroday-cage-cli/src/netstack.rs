@@ -1,11 +1,13 @@
 //! The native network stack's reports, written on standard error.
 //!
 //! The stack reports each flow of the sandbox's that it carries or refuses, and
-//! each question its nameserver relays or refuses, and why. Under destination
+//! each question its nameserver relays or refuses, and why, and each server it
+//! reads a flow to ask for. Under destination
 //! rules, `--netstack-allow` or `--netstack-deny`, `fcage` writes every
 //! refusal, so the command's caller reads why a connection or a lookup failed.
 //! `--netstack-log` writes every report, carried flows and relayed questions
-//! too, which with no rules is a log of where the sandbox goes, by name. Each
+//! too, which with no rules is a log of where the sandbox goes, by name, and
+//! `--netstack-report-servers` has the stack read every flow for its server. Each
 //! is one line, or on an event stream one `network` event:
 //!
 //! ```text

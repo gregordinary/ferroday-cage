@@ -47,6 +47,14 @@
 //! it finds no answer, and nothing the guest sends behind the request is
 //! carried.
 //!
+//! # Reading without holding
+//!
+//! A flow the rules do not hold can be read for its reports alone. A
+//! [`WatchedStream`] is given the bytes as the host takes them, keeps a copy of
+//! what is unfinished, and reads it as a held flow's is read. Nothing waits on
+//! it, so it changes neither what the flow carries nor when, and where it does
+//! not read what the guest sent it stops reading.
+//!
 //! [`server_name`]: super::server_name
 
 use crate::number;
@@ -306,6 +314,81 @@ impl HeldStream {
             }
             None => false,
         }
+    }
+}
+
+/// The guest's stream on a flow nothing holds, read for each server it asks for
+/// as its bytes are forwarded.
+///
+/// The reading is a [`HeldStream`]'s that every server is admitted by. What a
+/// held flow leaves in its receive buffer until it is finished has gone on to
+/// the host here, so a copy of it is kept, at most [`MAX_HEAD`] bytes.
+#[derive(Debug)]
+pub(super) struct WatchedStream {
+    stream: HeldStream,
+    /// The bytes forwarded and not read past: the start of a ClientHello, a
+    /// head, or a line of a body's framing, or what follows a request that
+    /// awaits the host's answer.
+    unread: Vec<u8>,
+}
+
+impl WatchedStream {
+    /// A stream at its first bytes.
+    pub(super) fn new() -> WatchedStream {
+        WatchedStream {
+            stream: HeldStream::new(),
+            unread: Vec::new(),
+        }
+    }
+
+    /// Reads on through `bytes`, the next the guest has sent, giving `note` the
+    /// servers each request asks for. Returns whether there is more to read:
+    /// not once the stream is one a held flow releases, or one the stack does
+    /// not read, which a held flow is refused for.
+    ///
+    /// Nor is there where a client sends more than [`MAX_HEAD`] bytes behind a
+    /// request that asks to leave HTTP, ahead of the host's answer to it. A held
+    /// flow's client waits there, and this one's does not.
+    pub(super) fn read(&mut self, bytes: &[u8], mut note: impl FnMut(&[Host])) -> bool {
+        let mut admit = |hosts: &[Host]| {
+            note(hosts);
+            Ok(())
+        };
+        let standing = match self.unread.is_empty() {
+            // A body passes through here, and none of it is copied.
+            true => {
+                let (read, standing) = self.stream.read(bytes, &mut admit);
+                self.unread.extend_from_slice(&bytes[read..]);
+                standing
+            }
+            false => {
+                self.unread.extend_from_slice(bytes);
+                let (read, standing) = self.stream.read(&self.unread, &mut admit);
+                // The copy grew by as much as the flow's buffer holds, so what
+                // is left of it is moved out rather than the rest drained.
+                if read > 0 {
+                    self.unread = self.unread[read..].to_vec();
+                }
+                standing
+            }
+        };
+        match standing {
+            Standing::Read | Standing::Unfinished | Standing::Awaiting => {
+                self.unread.len() <= MAX_HEAD
+            }
+            Standing::Released | Standing::Refused { .. } => false,
+        }
+    }
+
+    /// Reads `bytes`, the next the host has sent, and an end of the host's
+    /// stream where there are none, for an answer the guest's bytes wait on, and
+    /// then reads those. Returns as [`read`](Self::read) does.
+    pub(super) fn observe(&mut self, bytes: &[u8], note: impl FnMut(&[Host])) -> bool {
+        let answered = match bytes {
+            [] => self.stream.host_ended(),
+            bytes => self.stream.observe(bytes),
+        };
+        !answered || self.read(&[], note)
     }
 }
 
@@ -712,7 +795,8 @@ fn status(line: &[u8]) -> Option<u16> {
 /// segments, with the host's answers in it, for a fuzz target: what is cleared
 /// and how the stream stands do not depend on the segments of either, and every
 /// server a strict reader finds in what was cleared was admitted, whether it
-/// ends a head's lines at a line feed or only at a carriage return and one.
+/// ends a head's lines at a line feed or only at a carriage return and one. A
+/// flow that is read and not held finds the same servers in the same bytes.
 ///
 /// The input's first two bytes size the segments of the guest's bytes and of the
 /// host's, and the first `0xff` after them, where there is one, divides the
@@ -732,11 +816,25 @@ pub(super) fn exercise(input: &[u8]) {
         usize::from(*guest_segment).max(1),
         usize::from(*host_segment).max(1),
     );
-    let (cleared, standing) = run(guest, host, (guest.len().max(1), 1));
+    let ((cleared, standing), admitted_hosts) = run(guest, host, (guest.len().max(1), 1));
+    let refused = matches!(standing, Standing::Refused { .. });
     assert_eq!(
-        run(guest, host, segments),
+        run(guest, host, segments).0,
         (cleared, standing),
         "{} and {} in segments of {segments:?}",
+        guest.escape_ascii(),
+        host.escape_ascii(),
+    );
+    // A watched stream reads on past a server the held one refuses, and stops
+    // short of what waits behind too many bytes for it to keep.
+    let watched = watch(guest, host, segments.0);
+    let agree = match guest.len() <= MAX_HEAD {
+        true => watched.starts_with(&admitted_hosts) && (refused || watched == admitted_hosts),
+        false => watched.starts_with(&admitted_hosts) || admitted_hosts.starts_with(&watched),
+    };
+    assert!(
+        agree,
+        "{watched:?} watched and {admitted_hosts:?} held in {} and {}",
         guest.escape_ascii(),
         host.escape_ascii(),
     );
@@ -752,15 +850,42 @@ pub(super) fn exercise(input: &[u8]) {
     }
 }
 
+/// The servers a watched stream finds in `guest`'s bytes, forwarded in segments
+/// of `segment`, where the host sends the bytes of `host` as they await its
+/// answers, as it does in [`run`].
+#[cfg(any(test, fuzzing))]
+fn watch(guest: &[u8], host: &[u8], segment: usize) -> Vec<Host> {
+    let mut stream = WatchedStream::new();
+    let mut asked = Vec::new();
+    let mut host = host.iter();
+    for segment in guest.chunks(segment) {
+        let mut more = stream.read(segment, |hosts| asked.extend_from_slice(hosts));
+        while more
+            && matches!(stream.stream.state, State::Awaiting(_))
+            && let Some(byte) = host.next()
+        {
+            more = stream.observe(std::slice::from_ref(byte), |hosts| {
+                asked.extend_from_slice(hosts);
+            });
+        }
+        assert!(!more || stream.unread.len() <= MAX_HEAD);
+        if !more {
+            break;
+        }
+    }
+    asked
+}
+
 /// How many of `guest`'s bytes a held stream clears, and how it stands, where
 /// they arrive in segments of the first size and the bytes of `host` in
-/// segments of the second.
+/// segments of the second, and the servers it admits.
 ///
 /// The host sends only where the guest's bytes await its answer, and then no
 /// more than completes one, so that what each side has sent when the other
 /// speaks is the same whatever the segments.
 #[cfg(any(test, fuzzing))]
-fn run(guest: &[u8], host: &[u8], segments: (usize, usize)) -> (usize, Standing) {
+fn run(guest: &[u8], host: &[u8], segments: (usize, usize)) -> ((usize, Standing), Vec<Host>) {
+    let mut asked = Vec::new();
     let mut stream = HeldStream::new();
     // Where each answer ends in the host's bytes is found a byte at a time, by
     // a stream that reads the same bytes of the guest's.
@@ -771,7 +896,11 @@ fn run(guest: &[u8], host: &[u8], segments: (usize, usize)) -> (usize, Standing)
     while arrived < guest.len() {
         arrived = guest.len().min(arrived + segments.0);
         loop {
-            let (taken, now) = stream.read(&guest[cleared..arrived], decide);
+            let (taken, now) = stream.read(&guest[cleared..arrived], |hosts| {
+                decide(hosts)?;
+                asked.extend_from_slice(hosts);
+                Ok(())
+            });
             cleared += taken;
             let (also, then) = finder.read(&guest[found..arrived], decide);
             found += also;
@@ -797,7 +926,7 @@ fn run(guest: &[u8], host: &[u8], segments: (usize, usize)) -> (usize, Standing)
             break;
         }
     }
-    (cleared, standing)
+    ((cleared, standing), asked)
 }
 
 /// Admits a server whose name begins with `a`, and an address.
@@ -956,10 +1085,10 @@ mod tests {
     /// await its answer, read whole, by the byte and in segments between, which
     /// read alike.
     fn read(guest: &[u8], host: &[u8]) -> (usize, Standing) {
-        let whole = run(guest, host, (guest.len(), host.len().max(1)));
+        let (whole, _) = run(guest, host, (guest.len(), host.len().max(1)));
         for segment in [1, 2, 3, 7, 40] {
             assert_eq!(
-                run(guest, host, (segment, segment)),
+                run(guest, host, (segment, segment)).0,
                 whole,
                 "{} in segments of {segment}",
                 guest.escape_ascii()
@@ -1427,5 +1556,53 @@ mod tests {
                 exercise(&joined(&[&[segment, segment], &guest, &[0xff], &answers]));
             }
         }
+    }
+
+    /// The servers `stream` finds in `bytes`, and whether it reads on.
+    fn found(stream: &mut WatchedStream, bytes: &[u8]) -> (Vec<Host>, bool) {
+        let mut hosts = Vec::new();
+        let more = stream.read(bytes, |asked| hosts.extend_from_slice(asked));
+        (hosts, more)
+    }
+
+    #[test]
+    fn a_watched_stream_keeps_only_what_is_unfinished() {
+        let named = |name: &str| vec![Host::Name(name.to_string())];
+        let mut stream = WatchedStream::new();
+        let head = b"POST / HTTP/1.1\r\nHost: a.example\r\nContent-Length: 200000\r\n\r\n";
+        assert_eq!(found(&mut stream, &head[..30]), (Vec::new(), true));
+        assert_eq!(stream.unread.len(), 30);
+        assert_eq!(found(&mut stream, &head[30..]), (named("a.example"), true));
+        // Far more of a body than is kept of anything.
+        assert_eq!(found(&mut stream, &[b'x'; 200_000]), (Vec::new(), true));
+        assert_eq!(stream.unread, b"");
+        let next = b"GET / HTTP/1.1\r\nHost: b.example\r\n\r\n";
+        assert_eq!(found(&mut stream, next), (named("b.example"), true));
+        assert_eq!(stream.unread, b"");
+    }
+
+    #[test]
+    fn a_watched_stream_ends_where_there_is_no_more_to_read() {
+        let hello = include_bytes!("../../tests/fixtures/client-hello/curl-8.5-openssl-3.0.bin");
+        let (hosts, more) = found(&mut WatchedStream::new(), hello);
+        assert_eq!(hosts, [Host::Name("example.com".to_string())]);
+        assert!(!more, "a ClientHello is all of a TLS stream that is read");
+        let unread = b"GET / HTTP/1.1\r\nHost: a b\r\n\r\n";
+        assert_eq!(
+            found(&mut WatchedStream::new(), unread),
+            (Vec::new(), false)
+        );
+
+        // Nor is there past what waits on an answer the host does not give.
+        let tunnel = b"CONNECT a.example:443 HTTP/1.1\r\nHost: a.example:443\r\n\r\n";
+        let mut stream = WatchedStream::new();
+        assert!(found(&mut stream, tunnel).1);
+        assert!(found(&mut stream, &[b'x'; MAX_HEAD]).1);
+        assert!(!found(&mut stream, b"x").1);
+        // The host's end of stream answers nothing, and what waits is not read.
+        let mut stream = WatchedStream::new();
+        assert!(found(&mut stream, tunnel).1);
+        assert!(found(&mut stream, b"GET / HTTP/1.1\r\nHost: b.example\r\n\r\n").1);
+        assert!(!stream.observe(&[], |hosts| panic!("{hosts:?} read past the host's end")));
     }
 }

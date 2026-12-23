@@ -25,6 +25,22 @@ consumer upgrading can skip it.
 
 ## [Unreleased]
 
+### Added
+
+- The network stack reports the server a flow asks for, as
+  `NetStackReport::ServerAsked`: a TLS server name, over TCP or in a QUIC
+  connection's Initial packets, or the host of an HTTP/1 request. A flow makes
+  one report for each server, beside the one that admitted it, whose name is the
+  one last resolved to the address and can be another site's there. The stack
+  makes these reports of the flows a name rule holds.
+  `NetStackBuilder::report_servers(true)`, or `report-servers = true` in a
+  profile's `[netstack]` table, has it read every other flow the guest opens for
+  them too, holding and refusing nothing.
+- `fcage --netstack-report-servers` turns that on for a run with
+  `--netstack-log`, which it requires, and `--netstack-no-report-servers` turns
+  off what a profile turned on. The log and the event stream carry the reports,
+  the latter as a `network` event whose `report` is `server-asked`.
+
 ## [0.7.0] - 2026-12-22
 
 `fcage` 0.8.0. Entries below marked **Breaking.** change the library's API and

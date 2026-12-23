@@ -53,6 +53,7 @@
 //!
 //! [`Hold`]: super::policy::Hold
 
+use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use super::dns;
@@ -157,6 +158,15 @@ pub(super) enum Host {
     Name(String),
     /// An address, which an HTTP host may be.
     Address(IpAddr),
+}
+
+impl fmt::Display for Host {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Host::Name(name) => f.write_str(name),
+            Host::Address(address) => write!(f, "{address}"),
+        }
+    }
 }
 
 /// A protocol an HTTP/1 request asks its connection to leave HTTP for, where

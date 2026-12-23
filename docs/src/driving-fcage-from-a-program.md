@@ -121,13 +121,15 @@ is the bytes as the command wrote them, which need not end a line.
 ### `network`
 
 Under destination rules, `--netstack-allow` or `--netstack-deny`, a run writes
-each refusal of the stack's. `--netstack-log` writes every report.
+each refusal of the stack's. `--netstack-log` writes every report, and
+`--netstack-report-servers` with it has the stack report the server each flow
+asks for.
 [Reports](userspace-networking.md#reports) sets out what the stack reports and
 why.
 
 | Member | Value |
 | --- | --- |
-| `report` | `flow-admitted`, `flow-refused`, `question-relayed`, `question-refused`, `question-withheld`, or `other` |
+| `report` | `flow-admitted`, `flow-refused`, `question-relayed`, `question-refused`, `question-withheld`, `server-asked`, or `other` |
 | `transport` | `tcp` or `udp`, for a flow |
 | `guest` | The guest's address and port |
 | `destination` | The destination's address and port, for a flow |
@@ -137,7 +139,7 @@ why.
 | `refusal` | Why the stack refused a flow or a question |
 | `rule` | The destination rule that decided, as a rule is written |
 | `cloud` | The cloud whose instance services a refused address belongs to |
-| `server-name` | The server a refused flow asked for |
+| `server-name` | The server a flow asks for, or was refused for |
 | `reason` | Why the server a flow asks for could not be read |
 | `text` | The line standard error carries |
 

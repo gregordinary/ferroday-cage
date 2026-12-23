@@ -713,7 +713,8 @@ fn run_reporting(rootfs: &Path, stack: &NetStack, script: &str) -> (bool, String
 }
 
 /// What a report says of a flow: its transport, its destination, and the
-/// decision, naming the rule that took it where one did.
+/// decision, naming the rule that took it where one did, or the server it asks
+/// for.
 type Summary = (Transport, SocketAddr, String);
 
 /// A report as a test compares it. The guest's port is left out, since the
@@ -734,6 +735,13 @@ fn summary(report: &NetStackReport) -> Summary {
             refusal,
             ..
         } => (transport, guest, destination, refused_as(refusal)),
+        NetStackReport::ServerAsked {
+            transport,
+            guest,
+            destination,
+            server,
+            ..
+        } => (transport, guest, destination, format!("asks for {server}")),
         other => panic!("a report of something other than a flow: {other}"),
     };
     assert_eq!(guest.ip(), IpAddr::from([10, 0, 2, 15]), "{report}");
@@ -1008,12 +1016,15 @@ fn a_quic_connection_is_held_to_the_deny_name_rules() {
     let reports = run(&stack, port);
     let received = collector.join().expect("the collector finishes");
     assert_eq!(received, [initial.clone(), b"datagram\n".to_vec()]);
-    assert!(
-        reports
-            .iter()
-            .all(|(transport, _, decision)| *transport == Transport::Udp
-                && decision == "carried as Default"),
-        "{reports:?}"
+    let destination = SocketAddr::from((host, port));
+    let reported = |decision: &str| (Transport::Udp, destination, decision.to_string());
+    assert_eq!(
+        reports,
+        [
+            reported("carried as Default"),
+            reported("asks for example.com"),
+            reported("carried as Default"),
+        ]
     );
 
     // Under a deny rule for its name, the Initial is refused and reported, and
@@ -2447,12 +2458,14 @@ fn a_flow_an_address_rule_admits_is_held_to_the_deny_name_rules() {
         reports,
         [
             tcp((address, port), allowed.as_str()),
+            tcp((address, port), "asks for example.com"),
             tcp((address, port), allowed.as_str()),
             tcp(
                 (address, port),
                 "server other.example denied by other.example"
             ),
             tcp((address, port), allowed.as_str()),
+            tcp((address, port), "asks for www.example.net"),
         ]
     );
 }
@@ -2509,6 +2522,7 @@ fn a_deny_name_rule_holds_the_server_name_without_the_nameserver() {
                 tcp((address, port), "carried as Default"),
                 tcp((address, port), "server example.com denied by example.com"),
                 tcp((address, port), "carried as Default"),
+                tcp((address, port), "asks for www.example.net"),
             ],
             "nameserver {nameserver}"
         );
@@ -2555,7 +2569,9 @@ fn each_request_of_a_connection_is_held_to_the_name_rules() {
         reports,
         [
             tcp((address, port), "carried as Default"),
+            tcp((address, port), "asks for www.example.net"),
             tcp((address, port), "carried as Default"),
+            tcp((address, port), "asks for www.example.net"),
             tcp(
                 (address, port),
                 "server other.example denied by other.example"

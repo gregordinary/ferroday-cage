@@ -55,6 +55,9 @@ pub(super) struct Plan {
     pub(super) upstream: Option<SocketAddr>,
     /// The caller's destination rules.
     pub(super) policy: policy::Policy,
+    /// Whether the flows the rules do not hold are read for the servers they
+    /// ask for, to report them.
+    pub(super) report_servers: bool,
 }
 
 impl Plan {

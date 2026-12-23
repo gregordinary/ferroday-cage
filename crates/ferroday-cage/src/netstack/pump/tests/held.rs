@@ -12,10 +12,11 @@ const PINNED: Ipv4Addr = Ipv4Addr::new(198, 51, 100, 7);
 
 /// A ClientHello naming `example.com`, in one record of 1,588 bytes: more
 /// than one segment carries under the default MTU.
-const LONG_HELLO: &[u8] = include_bytes!("../../../../tests/fixtures/client-hello/node-24.18.bin");
+pub(super) const LONG_HELLO: &[u8] =
+    include_bytes!("../../../../tests/fixtures/client-hello/node-24.18.bin");
 
 /// A ClientHello naming `example.com`, in one record of 517 bytes.
-const SHORT_HELLO: &[u8] =
+pub(super) const SHORT_HELLO: &[u8] =
     include_bytes!("../../../../tests/fixtures/client-hello/curl-8.5-openssl-3.0.bin");
 
 /// How long a host side's peer reads on after the last byte or the start,
@@ -26,7 +27,7 @@ const PEER_QUIET: Duration = Duration::from_millis(250);
 
 /// How a host side's peer stands after a test has read it.
 #[derive(Debug, PartialEq)]
-enum PeerEnd {
+pub(super) enum PeerEnd {
     /// Still open.
     Open,
     /// The flow passed an end of stream on.
@@ -36,9 +37,10 @@ enum PeerEnd {
 }
 
 /// A flow from the guest to port 443 of [`PINNED`], held to the rules as
-/// `hold` says, its host side a connection to a listener of the test's on
-/// the host's loopback, established on both sides with nothing sent.
-struct HeldFlow {
+/// `hold` says, or watched where it says nothing, its host side a connection to
+/// a listener of the test's on the host's loopback, established on both sides
+/// with nothing sent.
+pub(super) struct HeldFlow {
     /// The host side's peer, the listener's end of the connection.
     peer: std::net::TcpStream,
     /// The sequence number the guest's next byte carries.
@@ -47,10 +49,25 @@ struct HeldFlow {
     stack_next: u32,
 }
 
+/// The report that a [`HeldFlow`] asks for `server`.
+pub(super) fn asks_for(server: &str) -> NetStackReport {
+    NetStackReport::asked(
+        Transport::Tcp,
+        from_guest(GUEST_PORT),
+        to(PINNED, 443),
+        Some("named.example"),
+        &Host::Name(server.to_string()),
+    )
+}
+
 impl HeldFlow {
     /// Opens the flow, as the engine's admission of a TCP attempt to a
     /// pinned name's address would, with `named.example` the name.
-    fn open(engine: &mut Engine, guest: &OwnedFd, hold: Hold) -> HeldFlow {
+    pub(super) fn open(
+        engine: &mut Engine,
+        guest: &OwnedFd,
+        hold: impl Into<Option<Hold>>,
+    ) -> HeldFlow {
         let held = HeldFlow::connecting(engine, guest, hold);
         held.connected(engine);
         held
@@ -59,7 +76,7 @@ impl HeldFlow {
     /// Opens the flow as [`open`](Self::open) does, its host connect not yet
     /// concluded, so nothing the guest sends is forwarded until
     /// [`connected`](Self::connected).
-    fn connecting(engine: &mut Engine, guest: &OwnedFd, hold: Hold) -> HeldFlow {
+    fn connecting(engine: &mut Engine, guest: &OwnedFd, hold: impl Into<Option<Hold>>) -> HeldFlow {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a listener binds");
         guest_sends(engine, &resolve_gateway());
         let destination = to(PINNED, 443);
@@ -74,7 +91,11 @@ impl HeldFlow {
             std::time::Instant::now(),
         )
         .expect("the host side starts connecting");
-        flow.hold(hold, Some(Arc::from("named.example")));
+        let name = Some(Arc::from("named.example"));
+        match hold.into() {
+            Some(hold) => flow.hold(hold, name),
+            None => flow.watch(name),
+        }
         engine.flows.push(flow);
         let (peer, _) = listener.accept().expect("the host side arrives");
         peer.set_read_timeout(Some(PEER_QUIET))
@@ -103,7 +124,7 @@ impl HeldFlow {
 
     /// Sends one segment from the guest, acknowledging everything the
     /// stack has sent, and advances the guest's sequence past it.
-    fn guest_sends(&mut self, engine: &mut Engine, control: TcpControl, payload: &[u8]) {
+    pub(super) fn guest_sends(&mut self, engine: &mut Engine, control: TcpControl, payload: &[u8]) {
         guest_sends(
             engine,
             &tcp_v4(
@@ -122,7 +143,7 @@ impl HeldFlow {
 
     /// What the stack has since sent the guest, with the stack's next
     /// sequence number advanced past it.
-    fn guest_receives(&mut self, engine: &mut Engine, guest: &OwnedFd) -> Vec<Sent> {
+    pub(super) fn guest_receives(&mut self, engine: &mut Engine, guest: &OwnedFd) -> Vec<Sent> {
         engine.poll_interface();
         let sent = sent_to_guest(guest);
         for segment in &sent {
@@ -137,7 +158,7 @@ impl HeldFlow {
 
     /// What the host side's peer has received since the last call, until
     /// it has been quiet for [`PEER_QUIET`], and how it stands.
-    fn host_receives(&mut self) -> (Vec<u8>, PeerEnd) {
+    pub(super) fn host_receives(&mut self) -> (Vec<u8>, PeerEnd) {
         use std::io::Read as _;
         let mut received = Vec::new();
         let mut buf = [0u8; 4096];
@@ -180,7 +201,7 @@ fn a_held_flow_forwards_nothing_until_its_server_name_is_admitted() {
     // From then on, the flow carries what the guest sends as any other.
     held.guest_sends(&mut engine, TcpControl::Psh, b"after");
     assert_eq!(held.host_receives(), (b"after".to_vec(), PeerEnd::Open));
-    assert!(reported(&reports).is_empty());
+    assert_eq!(reported(&reports), [asks_for("example.com")]);
     assert!(
         engine.flows[0]
             .deadline_in(
@@ -362,7 +383,7 @@ fn the_deadline_waits_while_cleared_bytes_wait_for_the_host() {
         1,
         "the host holds the line up, not the guest"
     );
-    assert!(reported(&reports).is_empty());
+    assert_eq!(reported(&reports), [asks_for("example.com")]);
 
     held.connected(&mut engine);
     let taken = std::time::Instant::now();
@@ -449,7 +470,7 @@ fn interest(engine: &Engine) -> PollFlags {
 impl HeldFlow {
     /// The host side's peer sends `bytes`, which reach the guest, and the
     /// guest acknowledges them.
-    fn host_sends(&mut self, engine: &mut Engine, guest: &OwnedFd, bytes: &[u8]) {
+    pub(super) fn host_sends(&mut self, engine: &mut Engine, guest: &OwnedFd, bytes: &[u8]) {
         use std::io::Write as _;
 
         self.peer.write_all(bytes).expect("the host side sends");
@@ -469,7 +490,8 @@ impl HeldFlow {
     }
 
     /// Asserts that the flow was refused for `refusal` behind a request the
-    /// host had: both sides are reset, and it is reported.
+    /// host had: both sides are reset, and it is reported behind the server the
+    /// request asked for.
     fn assert_reset(
         &mut self,
         engine: &mut Engine,
@@ -485,13 +507,16 @@ impl HeldFlow {
         assert!(engine.flows.is_empty(), "the refusal ended the flow");
         assert_eq!(
             reported(reports),
-            [NetStackReport::refused(
-                Transport::Tcp,
-                from_guest(GUEST_PORT),
-                to(PINNED, 443),
-                Some("named.example"),
-                refusal,
-            )]
+            [
+                asks_for("example.com"),
+                NetStackReport::refused(
+                    Transport::Tcp,
+                    from_guest(GUEST_PORT),
+                    to(PINNED, 443),
+                    Some("named.example"),
+                    refusal,
+                )
+            ]
         );
     }
 }
@@ -577,7 +602,7 @@ fn a_held_flow_carries_each_request_the_rules_admit() {
         held.guest_sends(&mut engine, TcpControl::Psh, &rest);
         assert_eq!(held.host_receives(), (rest, PeerEnd::Open));
     }
-    assert!(reported(&reports).is_empty());
+    assert_eq!(reported(&reports), [asks_for("example.com")]);
 }
 
 #[test]
@@ -603,7 +628,7 @@ fn a_run_of_pipelined_requests_is_carried_in_order() {
     held.peer.set_nonblocking(false).expect("the peer is set");
     received.extend(held.host_receives().0);
     assert!(received == requests, "{} bytes arrived", received.len());
-    assert!(reported(&reports).is_empty());
+    assert_eq!(reported(&reports), [asks_for("example.com")]);
 }
 
 #[test]
@@ -641,7 +666,7 @@ fn a_later_head_is_read_across_the_receive_buffers_end() {
             match admitted {
                 true => {
                     assert_eq!(held.host_receives(), (head.to_vec(), PeerEnd::Open));
-                    assert!(reported(&reports).is_empty());
+                    assert_eq!(reported(&reports), [asks_for("example.com")]);
                 }
                 false => held.assert_reset(&mut engine, &guest, &reports, refusal.clone()),
             }
@@ -709,7 +734,7 @@ fn a_host_that_is_slow_to_take_a_request_holds_up_the_next_without_losing_it() {
         engine.service();
     }
     assert_eq!(tail, ADMITTED);
-    assert!(reported(&reports).is_empty());
+    assert_eq!(reported(&reports), [asks_for("example.com")]);
 }
 
 #[test]
@@ -722,7 +747,7 @@ fn a_guest_that_ends_its_side_behind_a_body_passes_the_end_on() {
     assert_eq!(held.host_receives(), (request, PeerEnd::Finished));
     // The host answers behind it.
     held.host_sends(&mut engine, &guest, b"HTTP/1.1 204 No Content\r\n\r\n");
-    assert!(reported(&reports).is_empty());
+    assert_eq!(reported(&reports), [asks_for("example.com")]);
 
     // One that ends it in a body passes on what there is of it, as it does of
     // any stream.
@@ -731,7 +756,7 @@ fn a_guest_that_ends_its_side_behind_a_body_passes_the_end_on() {
     held.guest_sends(&mut engine, TcpControl::Psh, part);
     held.guest_sends(&mut engine, TcpControl::Fin, &[]);
     assert_eq!(held.host_receives(), (part.to_vec(), PeerEnd::Finished));
-    assert!(reported(&reports).is_empty());
+    assert_eq!(reported(&reports), [asks_for("example.com")]);
 }
 
 #[test]
@@ -830,7 +855,7 @@ fn a_connect_is_carried_as_it_stands_once_the_host_accepts_it() {
         assert!(!engine.flows[0].is_held(), "the tunnel is carried");
         held.guest_sends(engine, TcpControl::Psh, REFUSED);
         assert_eq!(held.host_receives(), (REFUSED.to_vec(), PeerEnd::Open));
-        assert!(reported(reports).is_empty());
+        assert_eq!(reported(reports), [asks_for("example.com")]);
     }
 }
 
@@ -902,7 +927,7 @@ fn a_websocket_is_carried_as_it_stands_once_the_host_begins_it() {
         ([WEBSOCKET, frame].concat(), PeerEnd::Open)
     );
     assert!(!engine.flows[0].is_held(), "the WebSocket is carried");
-    assert!(reported(&reports).is_empty());
+    assert_eq!(reported(&reports), [asks_for("example.com")]);
 
     // A host that answers it as any request reads the next one, and so does
     // the stack.

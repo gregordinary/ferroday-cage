@@ -437,6 +437,10 @@ flags = ["--netstack-allow"]
 name = "deny"
 flags = ["--netstack-deny"]
 
+[[builder.setting]]
+name = "report_servers"
+flags = ["--netstack-report-servers", "--netstack-no-report-servers"]
+
 # The Debian bootstrap.
 [[builder]]
 name = "DebianBuilder"

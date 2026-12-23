@@ -291,3 +291,46 @@ fn the_log_writes_every_flow_and_nothing_is_written_without_it() {
         "{logged}"
     );
 }
+
+/// `--netstack-report-servers` adds the server each flow asks for to the log,
+/// with no rules to hold the flow.
+#[test]
+fn the_log_writes_the_server_a_flow_asks_for() {
+    let Some(rootfs) = common::fixture_rootfs() else {
+        return;
+    };
+    if !common::require::tun() {
+        return;
+    }
+    let rootfs = rootfs.to_str().expect("a UTF-8 fixture path");
+    let mapped = std::net::TcpListener::bind("127.0.0.1:0").expect("a host listener binds");
+    let port = mapped.local_addr().expect("an address").port().to_string();
+    let script = format!(
+        "printf 'GET / HTTP/1.1\\r\\nHost: files.example\\r\\n\\r\\n' \
+         | /usr/bin/nc -w 1 10.0.2.2 {port}; true"
+    );
+    let logged = stderr_of(
+        rootfs,
+        &[
+            "--netstack-host-port",
+            &port,
+            "--netstack-log",
+            "--netstack-report-servers",
+        ],
+        &script,
+    );
+    assert_eq!(
+        stack_lines(&logged),
+        [
+            format!(
+                "fcage: the network stack carried tcp from 10.0.2.15 to 10.0.2.2:{port}: the \
+                 gateway's port is mapped to the host's loopback"
+            ),
+            format!(
+                "fcage: the network stack read tcp from 10.0.2.15 to 10.0.2.2:{port}: it asks \
+                 for files.example"
+            ),
+        ],
+        "{logged}"
+    );
+}

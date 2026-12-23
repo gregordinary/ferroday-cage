@@ -2334,6 +2334,22 @@ pub(super) const FLAGS: &[Flag] = &[
         ..Flag::DEFAULTS
     },
     Flag {
+        long: "--netstack-report-servers",
+        section: Section::Networking,
+        help: &[
+            "Have --netstack-log, which this requires, write the",
+            "server each flow asks for too: the TLS server name,",
+            "over TCP or QUIC, or the host of each HTTP request.",
+            "It tells apart the names that share an address, and",
+            "refuses nothing. Name rules read the flows they hold",
+            "without it",
+        ],
+        take: Take::Bare(|options| {
+            options.netstack_report_servers = Some(true);
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
         long: "--restrict",
         section: Section::Hardening,
         help: &[
@@ -2906,6 +2922,14 @@ pub(super) const FLAGS: &[Flag] = &[
         section: Section::Counterpart,
         take: Take::Bare(|options| {
             options.netstack_host_loopback = Some(false);
+        }),
+        ..Flag::DEFAULTS
+    },
+    Flag {
+        long: "--netstack-no-report-servers",
+        section: Section::Counterpart,
+        take: Take::Bare(|options| {
+            options.netstack_report_servers = Some(false);
         }),
         ..Flag::DEFAULTS
     },

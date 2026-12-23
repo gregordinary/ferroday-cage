@@ -269,6 +269,9 @@ The buffers behind those flows bound what an attachment holds in memory:
   32 datagrams, within 64 KiB, while a ClientHello on it is unfinished. It also
   holds the ClientHellos of four connections, 16 KiB each at most. Where every
   one of 256 flows holds that much, they take about 34 MiB.
+- A TCP flow read [for its reports alone](#the-server-a-flow-asks-for) keeps at
+  most 16 KiB of what each side sent beside its buffers, so the guest's 128
+  hold 4 MiB more.
 - The names the stack resolved take a few hundred kilobytes at
   [their bound](#names), and more only where they are long. At worst, where a
   deny rule with ports matches the longest aliases each name can have, they take
@@ -850,10 +853,14 @@ report names the guest's end, the name, the record type, and the decision. A
 question whose answer passes through an alias a deny rule refuses is reported a
 second time, refused.
 
+A server the stack reads a flow to ask for is reported as well; see [The server
+a flow asks for](#the-server-a-flow-asks-for).
+
 A report writes as one line:
 
 ```text
 carried tcp from 10.0.2.15:41236 to 192.0.2.7:443 (example.com): the allow rule example.com admits it
+read tcp from 10.0.2.15:41236 to 192.0.2.7:443 (example.com): it asks for www.example.com
 refused the AAAA question for example.net from 10.0.2.15:53140: no allow rule admits it
 ```
 
@@ -912,7 +919,36 @@ reports of their own.
 
 A stack with no rules reports every flow it carries, with the name its
 nameserver resolved for the destination. Its reports are therefore the list an
-allowlist starts from.
+allowlist starts from, once they say which server each flow asks for.
+
+#### The server a flow asks for
+
+The name in a flow's report is the one last resolved to its address. Names on a
+content network share addresses, so it can be another site's than the one the
+client connected for. `pypi.org` and `files.pythonhosted.org` are two such
+names. What the guest sends on the flow says which, in the way [Server
+names](#server-names) sets out, and the stack reports it once it has read it:
+[`ServerAsked`][`NetStackReport::ServerAsked`] carries the flow, the name its
+other reports give, and the server.
+
+Each flow reports a server once, however many of its requests ask for it. The
+stack remembers 16 servers of a flow, and past them reports one it has forgotten
+again. A flow that names no server makes no such report.
+
+The stack reads the flows a name rule holds, and reports each server the rules
+admit. [`report_servers`][`NetStackBuilder::report_servers`] has it read every
+other flow the guest opens too, whatever the rules, with these differences from a
+flow it holds:
+
+- Nothing waits. What the guest sends goes to the host as it comes, and is read
+  once the host has taken it.
+- Nothing is refused or answered, and no deadline applies. What the stack does
+  not read is carried, and goes unreported. A ClientHello that carries Encrypted
+  Client Hello is one, and browsers commonly send a decoy of it in every
+  ClientHello.
+- What a client sends behind a `CONNECT` or a request to upgrade is read once the
+  host has answered. Past 16 KiB sent ahead of that answer, the flow is read no
+  further.
 
 ### What answers, and what checks reachability
 
@@ -1161,7 +1197,15 @@ fcage: the network stack refused tcp from 10.0.2.15:41234 to 192.0.2.1:443: no a
 
 `--netstack-log` writes every report, the flows the stack carries and the
 questions it relays too. With no rules that is a log of where the sandbox goes,
-by name, which is how to learn what an allowlist needs.
+by name. Add `--netstack-report-servers` to learn what an allowlist needs: it
+[reads each flow](#the-server-a-flow-asks-for) for the server it asks for, and
+the log tells apart the names that share an address. The flag requires
+`--netstack-log`:
+
+```text
+fcage: the network stack read tcp from 10.0.2.15:41236 to 192.0.2.7:443 (example.com): it asks for www.example.com
+```
+
 `--netstack-publish HOST GUEST_PORT` publishes a guest port, where `HOST` is an
 `ADDRESS:PORT` or a bare port on `127.0.0.1`. A publication on port 0 has
 `fcage` report the port the kernel chose, on standard error, before the command
@@ -1290,6 +1334,8 @@ outside the sandbox and is not filtered.
 [`NetStackHandle::is_running`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackHandle.html#method.is_running
 [`NetStackHandle::take_reports`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackHandle.html#method.take_reports
 [`NetStackReport`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.NetStackReport.html
+[`NetStackReport::ServerAsked`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.NetStackReport.html#variant.ServerAsked
+[`NetStackBuilder::report_servers`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.NetStackBuilder.html#method.report_servers
 [`Reports`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Reports.html
 [`Reports::dropped`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/struct.Reports.html#method.dropped
 [`FlowAdmission`]: https://docs.rs/ferroday-cage/latest/ferroday_cage/enum.FlowAdmission.html
