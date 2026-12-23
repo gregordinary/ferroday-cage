@@ -147,7 +147,6 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    #[cfg(feature = "alpine")]
     use crate::provision::accounts::ids;
     use crate::provision::layer::scratch_tree;
 
@@ -345,7 +344,6 @@ mod tests {
             let dates = account_dates(upper, Some(&base)).expect("the accounts read");
             assert_eq!(dates, Dates::new(), "the base's shadow is hidden");
             assert!(read_accounts(upper, Some(&base), shadow).unwrap().is_none());
-            #[cfg(feature = "alpine")]
             assert!(
                 ids(upper, Some(&base), "etc/passwd").unwrap().is_empty(),
                 "the base's passwd is hidden",

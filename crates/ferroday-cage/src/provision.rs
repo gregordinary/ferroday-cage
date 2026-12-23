@@ -33,6 +33,19 @@ the destination.
 //! # fn main() {}
 //! ```
 
+// A build with some of the archive layers and not all holds the shared
+// machinery the others use, dead in that build and in no other. Said once here,
+// the machinery need not know which layers there are, nor which reaches what.
+// The build with every layer says what nothing uses, and the build with none
+// what only a layer does.
+#![cfg_attr(
+    all(
+        any(feature = "debian", feature = "alpine", feature = "gentoo"),
+        not(all(feature = "debian", feature = "alpine", feature = "gentoo"))
+    ),
+    allow(dead_code)
+)]
+
 use std::fmt;
 use std::io::{self, Read};
 use std::path::Path;
@@ -41,14 +54,14 @@ use std::path::Path;
 // users and groups by the root's own accounts.
 #[cfg(feature = "tarball")]
 mod accounts;
-#[cfg(any(feature = "debian", feature = "alpine"))]
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod available;
-#[cfg(any(feature = "debian", feature = "alpine"))]
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod binfmt;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod cache;
 mod changes;
-#[cfg(any(feature = "debian", feature = "gentoo"))]
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod clock;
 #[cfg(feature = "tarball")]
 mod compress;
@@ -75,7 +88,7 @@ pub mod digest;
 // in as well.
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod document;
-#[cfg(any(feature = "debian", feature = "gentoo"))]
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod durable;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod fetch;
@@ -93,11 +106,11 @@ mod layer_error;
 pub(crate) mod layer_fuzzing;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod observe;
-#[cfg(any(feature = "debian", feature = "alpine"))]
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod settings;
-#[cfg(any(feature = "debian", feature = "alpine"))]
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod shadow;
-#[cfg(any(feature = "debian", feature = "alpine"))]
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod stated;
 // The overlay upper a layered build installs into, which is a disposal handle
 // rather than anything one userland knows about.
@@ -105,9 +118,8 @@ mod stated;
 mod layer;
 // Establishing that a cleartext-signed document is authentic against a keyring,
 // which is a question about the signature rather than about any archive that
-// asks it. Alpine verifies RSA PKCS#1 over its own containers and reaches none
-// of this, so the gate names the two layers whose trust chains are OpenPGP.
-#[cfg(any(feature = "debian", feature = "gentoo"))]
+// asks it.
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod openpgp;
 pub(crate) mod overlay;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
@@ -134,20 +146,14 @@ pub use changes::{
     Apply, ApplyRefusal, ApplyRefusalReason, ApplyReport, Change, ChangeKind, ChangeSet, EntryKind,
     Protected,
 };
-#[cfg(any(feature = "debian", feature = "gentoo"))]
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 pub(crate) use clock::now_epoch;
 pub use copyin::{AttributeSkip, CopyIn, CopyReport, SkippedAttribute, SkippedEntry, SkippedKind};
-#[cfg(any(feature = "debian", feature = "gentoo"))]
-pub(crate) use durable::write_atomically;
 pub use error::ProvisionError;
 #[cfg(feature = "tarball")]
 pub use export::{Export, ExportEntry, ExportKind, export_tar};
 #[cfg(feature = "tarball")]
 pub use extract::ListDisagreement;
-#[cfg(feature = "debian")]
-pub(crate) use fetch::fetch_bounded;
-#[cfg(feature = "gentoo")]
-pub(crate) use fetch::no_mirror;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 pub(crate) use fetch::{
     Failover, Fetched, LimitedWriter, Watch, compose_mirrors, fetch_first, mirror_url, walk_mirrors,

@@ -1134,7 +1134,7 @@ mod tests {
             );
             // What a provisioner that runs its packages' scripts asks before it
             // downloads.
-            #[cfg(any(feature = "debian", feature = "alpine"))]
+            #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
             {
                 let refusal = crate::idmap::establishable(&IdentityMap::Subordinate, None)
                     .expect_err("the preflight refuses the map");

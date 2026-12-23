@@ -168,7 +168,6 @@ impl PackageCache {
     /// would remove it. Where either does not exist they are not one directory.
     ///
     /// Only the Debian layer copies out of a caller's cache, so only it asks.
-    #[cfg(feature = "debian")]
     pub(crate) fn is_derived(tree: &Path, suffix: &str, dir: &Path) -> bool {
         use std::os::unix::fs::MetadataExt as _;
         match (
@@ -249,7 +248,6 @@ pub(crate) fn create_dir(path: &Path) -> io::Result<()> {
 
 /// The mode a directory [`create_within`] makes is left at, stated rather than
 /// left to the umask, as a tree's own directories are.
-#[cfg(feature = "gentoo")]
 const DIR_MODE: u32 = 0o755;
 
 /// Creates the directory `dir` below the package cache `cache`, and every
@@ -271,7 +269,6 @@ const DIR_MODE: u32 = 0o755;
 ///
 /// Returns [`ProvisionError::Io`] naming `dir`: for a link in the chain,
 /// `ELOOP`, and for a `dir` that is not below `cache`, `EINVAL`.
-#[cfg(feature = "gentoo")]
 pub(crate) fn create_within(
     cache: &Path,
     dir: &Path,
@@ -926,7 +923,6 @@ pub(crate) fn prefetch<T, E, W: Watch + ?Sized>(
 
 /// A package a run acquires through the cache: what it is called, the entry it
 /// fills, and the mirrors that serve it, the first asked first.
-#[cfg(any(feature = "debian", feature = "alpine"))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Package<'a> {
     /// Its name, for the announcement of its download.
@@ -978,7 +974,6 @@ pub(crate) struct Package<'a> {
 /// Returns [`Failure`] for a package whose download `check` refused, for the
 /// first package no mirror served, for a cancellation, and for a host failure
 /// on the cache.
-#[cfg(any(feature = "debian", feature = "alpine"))]
 pub(crate) fn acquire<T, E, W: Watch + ?Sized>(
     fetcher: &mut dyn Fetch,
     packages: &[Package<'_>],
@@ -1614,7 +1609,6 @@ mod tests {
         assert!(ferroday_cage_testkit::scratch::entries(&dir).is_empty());
     }
 
-    #[cfg(any(feature = "debian", feature = "alpine"))]
     #[test]
     fn a_package_is_acquired_in_the_directory_its_entry_holds() {
         // An entry that holds its directory is staged, published and read
@@ -1849,7 +1843,6 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "gentoo")]
     #[test]
     fn a_link_below_the_cache_is_refused_rather_than_followed() {
         // A binary package sits below the binhost's path in the cache. A link
@@ -1881,7 +1874,6 @@ mod tests {
         assert!(create_within(&cache, &outside.join("x")).is_err());
     }
 
-    #[cfg(feature = "gentoo")]
     #[test]
     fn a_link_put_on_the_chain_once_it_is_made_redirects_nothing() {
         // A co-tenant of a shared cache can swap a directory of the chain for

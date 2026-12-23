@@ -10,9 +10,10 @@ use std::os::fd::{AsFd as _, OwnedFd};
 use std::path::{Path, PathBuf};
 
 use super::super::error::ProvisionError;
+use super::super::fetch::no_mirror;
 use super::super::rooted::Rooted;
 use super::super::{
-    Fetch, Fetched, PackageCache, cache, compress, fetch_first, mirror_url, no_mirror, walk_mirrors,
+    Fetch, Fetched, PackageCache, cache, compress, fetch_first, mirror_url, walk_mirrors,
 };
 use super::error::GentooError;
 use super::event::GentooEvent;

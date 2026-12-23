@@ -12,10 +12,11 @@ use std::path::{Path, PathBuf};
 
 use super::super::document::Carried;
 use super::super::error::ProvisionError;
+use super::super::fetch::fetch_bounded;
 use super::super::staging::Staged;
 use super::super::{
-    Failover, Fetch, FetchError, Fetched, PackageCache, cache, fetch_bounded, fetch_first,
-    mirror_url, walk_mirrors,
+    Failover, Fetch, FetchError, Fetched, PackageCache, cache, fetch_first, mirror_url,
+    walk_mirrors,
 };
 use super::bootstrap::Installable;
 use super::digests::Digests;

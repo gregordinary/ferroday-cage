@@ -185,7 +185,6 @@ impl Keyring {
     /// with what its distribution publishes, of which a layer trusts a part for
     /// the documents it reads. A signature from a certificate left out is
     /// ignored, as one from a key the keyring never held is.
-    #[cfg(feature = "gentoo")]
     pub(crate) fn retaining(self, keep: impl Fn(&str) -> bool) -> Keyring {
         Keyring {
             certificates: self
@@ -433,7 +432,6 @@ pub(crate) struct Verified {
     ///
     /// A layer that records only the stable identity a policy would pin has no
     /// use for it, and reports `certificate` alone.
-    #[cfg_attr(not(feature = "debian"), allow(dead_code))]
     pub(crate) signing_key: String,
 }
 
@@ -529,7 +527,6 @@ pub(crate) mod fixture {
     /// verified through a `Keyring` the container fixture has to hand over. So
     /// a build without that feature has no caller, where its sibling
     /// [`clearsign`] has one in both layers.
-    #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
     pub(crate) fn keyring(key: &SignedSecretKey) -> Keyring {
         keyring_of([key.to_public_key()])
     }

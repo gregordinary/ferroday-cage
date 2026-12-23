@@ -3,12 +3,9 @@
 //! an overlay can be established over a layered build's upper, and whether the
 //! entry point called is one this provisioner is used through.
 
-#[cfg(any(feature = "debian", feature = "alpine"))]
 use std::path::Path;
-#[cfg(any(feature = "debian", feature = "alpine"))]
 use std::sync::Arc;
 
-#[cfg(any(feature = "debian", feature = "alpine"))]
 use crate::{IdMapper, IdentityMap};
 
 /// Whether the cages a bootstrap's waves run in can launch on this host, as far
@@ -23,7 +20,6 @@ use crate::{IdMapper, IdentityMap};
 /// costs nothing and names its remedy.
 ///
 /// [`Rooting::script_cage`]: crate::provision::layer::Rooting::script_cage
-#[cfg(any(feature = "debian", feature = "alpine"))]
 pub(crate) fn network_filter_preflight() -> Result<(), String> {
     if crate::host::seccomp_available() {
         return Ok(());
@@ -52,7 +48,6 @@ pub(crate) fn network_filter_preflight() -> Result<(), String> {
 ///
 /// Returns the reason the first check refuses, for the layer to wrap in its own
 /// configuration failure.
-#[cfg(any(feature = "debian", feature = "alpine"))]
 pub(crate) fn sandbox_preflight(
     identity_map: &IdentityMap,
     id_mapper: Option<&Arc<dyn IdMapper>>,
@@ -73,7 +68,6 @@ pub(crate) fn sandbox_preflight(
 ///
 /// Returns what the host lacks, for the layer to wrap in its own configuration
 /// failure.
-#[cfg(any(feature = "debian", feature = "alpine"))]
 pub(crate) fn overlay_preflight(upper: &Path) -> Result<(), String> {
     match crate::host::overlay_blocker(crate::path::parent_of(upper)) {
         None => Ok(()),

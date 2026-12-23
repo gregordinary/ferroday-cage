@@ -34,18 +34,9 @@ use crate::{IdMapper, IdentityMap};
 /// accounts and its package database through the merged view, and everything it
 /// writes lands in the upper, so the base comes out of the build untouched.
 ///
-/// Only a layer that runs something in a cage during a bootstrap needs this —
-/// Debian's `dpkg` waves and Alpine's install scripts. The Gentoo layer runs
-/// nothing: a stage3 is extracted, and a binary package is merged and
-/// registered without its phase functions, so a `gentoo`-only build reaches
-/// [`BuildLayer`] and no further.
-#[cfg_attr(
-    not(any(feature = "debian", feature = "alpine")),
-    allow(
-        dead_code,
-        reason = "the Gentoo layer roots no cage during a bootstrap"
-    )
-)]
+/// A provisioner that runs something in a cage during a bootstrap needs this: a
+/// `dpkg` wave, or an apk's install script. One that only extracts and records
+/// packages reaches [`BuildLayer`] and no further.
 #[derive(Clone, Copy)]
 pub(crate) enum Rooting<'a> {
     /// The tree being built is the whole root.
@@ -57,11 +48,6 @@ pub(crate) enum Rooting<'a> {
 impl<'a> Rooting<'a> {
     /// The rooting a build with `base` runs under: over it when a base was
     /// configured, on the tree alone when none was.
-    ///
-    /// The Debian layer names the two cases where it decides them and reaches
-    /// for [`Rooting`] already made; only the Alpine layer carries an
-    /// `Option<&Path>` this far, so a build without that feature has no caller.
-    #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
     pub(crate) fn over(base: Option<&'a Path>) -> Rooting<'a> {
         match base {
             Some(base) => Rooting::Over(base),
@@ -79,7 +65,6 @@ impl<'a> Rooting<'a> {
     /// does not leave it writing into a staging tree the error path is
     /// removing. The caller adds the arguments, the environment and the binds
     /// that are its own.
-    #[cfg(any(feature = "debian", feature = "alpine"))]
     pub(crate) fn script_cage(
         self,
         staging: &Path,
@@ -105,15 +90,12 @@ impl<'a> Rooting<'a> {
 
 /// A standard stream of a command a provisioner runs in a cage.
 ///
-/// The Debian and Alpine layers' own events carry this in their `CommandOutput`
-/// variants, which is why it is here rather than in either of them: a
-/// provisioner that runs a command in a cage has output to attribute to a
-/// stream whichever archive it provisions from, and the attribution says
-/// nothing about the archive. The Gentoo layer runs no command in a cage, and
-/// its events carry none. The
+/// The events of a layer that runs one carry this in their `CommandOutput`
+/// variant. It is here rather than in any of them: a provisioner that runs a
+/// command in a cage has output to attribute to a stream whichever archive it
+/// provisions from, and the attribution says nothing about the archive. The
 /// events themselves stay with their layers, which speak each archive's own
 /// vocabulary, and this does not.
-#[cfg(any(feature = "debian", feature = "alpine"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Stream {
@@ -127,12 +109,10 @@ pub enum Stream {
 /// chunk to the closure with the stream it came from.
 ///
 /// The closure turns a chunk into the layer's own output event, and is where a
-/// layer keeps what it needs of the output besides, as the Debian layer keeps
-/// the tail of `dpkg`'s stderr.
-#[cfg(any(feature = "debian", feature = "alpine"))]
+/// layer keeps what it needs of the output besides, such as the tail of a
+/// package manager's stderr for the failure it reports.
 pub(crate) struct Forward<F>(pub(crate) F);
 
-#[cfg(any(feature = "debian", feature = "alpine"))]
 impl<F: FnMut(Stream, &[u8])> crate::Observer for Forward<F> {
     fn stdout(&mut self, chunk: &[u8]) {
         (self.0)(Stream::Stdout, chunk);
@@ -144,14 +124,8 @@ impl<F: FnMut(Stream, &[u8])> crate::Observer for Forward<F> {
 }
 
 /// A staged build layer: the disposable overlay upper an increment was installed
-/// into, removed when the handle is dropped.
-///
-// Which provisioners return one depends on the userland features built, and a
-// link to a layer that is not compiled does not resolve. The sentence is
-// therefore written per feature combination, as is each link's definition below.
-#[cfg_attr(feature = "debian", doc = "Returned by [`Debian::stage_layer`].")]
-#[cfg_attr(feature = "alpine", doc = "Returned by [`Alpine::stage_layer`].")]
-#[cfg_attr(feature = "gentoo", doc = "Returned by [`Gentoo::stage_layer`].")]
+/// into, removed when the handle is dropped. A provisioner that stages an
+/// increment returns one from its `stage_layer`.
 ///
 /// The upper it owns is the writable layer of a build root — the caller roots a
 /// cage on
@@ -179,19 +153,6 @@ impl<F: FnMut(Stream, &[u8])> crate::Observer for Forward<F> {
 /// [`Remove::overlay_upper`](crate::provision::Remove::overlay_upper) on
 /// [`path`](Self::path), with the identity map the layer was staged under:
 /// the drop's own removal.
-///
-#[cfg_attr(
-    feature = "debian",
-    doc = "[`Debian::stage_layer`]: crate::provision::debian::Debian::stage_layer"
-)]
-#[cfg_attr(
-    feature = "alpine",
-    doc = "[`Alpine::stage_layer`]: crate::provision::alpine::Alpine::stage_layer"
-)]
-#[cfg_attr(
-    feature = "gentoo",
-    doc = "[`Gentoo::stage_layer`]: crate::provision::gentoo::Gentoo::stage_layer"
-)]
 pub struct BuildLayer {
     /// The overlay upper the increment was installed into: the build root's
     /// writable layer.
@@ -482,7 +443,6 @@ impl Drop for Staging {
 ///
 /// A plan document states it in its `Kind` field, as `whole-root` or
 /// `increment`.
-#[cfg(any(feature = "debian", feature = "alpine"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PlanKind {
@@ -492,7 +452,6 @@ pub enum PlanKind {
     Increment,
 }
 
-#[cfg(any(feature = "debian", feature = "alpine"))]
 impl PlanKind {
     /// The kind a resolution over `base`, where there is one, makes.
     pub(crate) fn over(base: bool) -> PlanKind {
@@ -538,7 +497,7 @@ impl PlanKind {
 
 /// A scratch directory for a unit test of `subject` named `tag`, and the same
 /// directory opened as a tree, as a layer's host side opens a root.
-#[cfg(all(test, any(feature = "debian", feature = "alpine")))]
+#[cfg(test)]
 pub(crate) fn scratch_tree(
     subject: &str,
     tag: &str,

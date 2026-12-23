@@ -81,8 +81,9 @@ use crate::provision::compress::gzip;
 use crate::provision::coordinate::Nesting;
 use crate::provision::digest::{self, Algorithm, Digest};
 use crate::provision::document::{self, Stanza};
+use crate::provision::durable::write_atomically;
 use crate::provision::rooted::Rooted;
-use crate::provision::{ProvisionError, Staged, cache, coordinate, file_url, write_atomically};
+use crate::provision::{ProvisionError, Staged, cache, coordinate, file_url};
 
 /// A trusted local package pool, configured then published to.
 ///

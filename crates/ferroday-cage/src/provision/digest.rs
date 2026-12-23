@@ -17,7 +17,6 @@ use std::io::{self, Read, Write};
 use sha2::{Sha256, Sha512};
 
 /// The chunk size the streaming reads work in.
-#[cfg_attr(not(any(feature = "debian", feature = "gentoo")), allow(dead_code))]
 const CHUNK: usize = 64 * 1024;
 
 /// A digest algorithm an archive records its artifacts under.
@@ -85,7 +84,6 @@ impl Algorithm {
     }
 
     /// The algorithm's name as a message names it: `SHA-256`, `SHA-512`.
-    #[cfg_attr(not(any(feature = "debian", feature = "gentoo")), allow(dead_code))]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Algorithm::Sha256 => "SHA-256",
@@ -243,7 +241,6 @@ impl Hasher {
 ///
 /// A layer whose downloads are digested at the sink as they arrive never reads
 /// one back, so such a build has no caller.
-#[cfg_attr(not(any(feature = "debian", feature = "gentoo")), allow(dead_code))]
 pub(crate) fn stream(algorithm: Algorithm, reader: &mut impl Read) -> io::Result<(Digest, u64)> {
     let (mut taken, size) = stream_into(vec![Hasher::new(algorithm)], reader)?;
     let hex = taken
@@ -258,7 +255,6 @@ pub(crate) fn stream(algorithm: Algorithm, reader: &mut impl Read) -> io::Result
 /// [`stream`] for a file held to more than one digest at once, as a Debian
 /// package is to every digest its archive records: the bytes are read once
 /// whatever the number of digests taken of them.
-#[cfg(feature = "debian")]
 pub(crate) fn stream_each(
     algorithms: &[Algorithm],
     reader: &mut impl Read,
@@ -279,7 +275,6 @@ pub(crate) fn stream_each(
 /// Feeds each of `hashers` everything `reader` yields, through
 /// [`each_chunk`], and reports what each accumulated, in their order, with the
 /// number of bytes read.
-#[cfg_attr(not(any(feature = "debian", feature = "gentoo")), allow(dead_code))]
 fn stream_into(mut hashers: Vec<Hasher>, reader: &mut impl Read) -> io::Result<(Vec<String>, u64)> {
     let size = each_chunk(reader, |chunk| {
         for hasher in &mut hashers {
@@ -319,7 +314,6 @@ pub(crate) fn each_chunk(reader: &mut impl Read, mut take: impl FnMut(&[u8])) ->
 /// A download is not digested this way. What a download leaves in a cache is
 /// checked by reading it back, through the check a cache hit goes through, so a
 /// file this run fetched and one an earlier run left are held to one rule.
-#[cfg_attr(not(feature = "alpine"), allow(dead_code))]
 pub(crate) struct DigestWriter<W> {
     inner: W,
     algorithm: Algorithm,
@@ -327,7 +321,6 @@ pub(crate) struct DigestWriter<W> {
     written: u64,
 }
 
-#[cfg_attr(not(feature = "alpine"), allow(dead_code))]
 impl<W: Write> DigestWriter<W> {
     /// Wraps `inner`, digesting what passes through under `algorithm`.
     pub(crate) fn new(algorithm: Algorithm, inner: W) -> DigestWriter<W> {
@@ -392,7 +385,6 @@ fn nibble(byte: u8) -> Option<u8> {
 /// Held to the shape every digest here is held to: exactly `2 * N` lowercase
 /// hex digits. An uppercase digit, a sign, or another length is refused rather
 /// than read, as a digest spelled two ways would be two digests.
-#[cfg_attr(not(feature = "alpine"), allow(dead_code))]
 pub(crate) fn unhex<const N: usize>(text: &[u8]) -> Option<[u8; N]> {
     if text.len() != 2 * N {
         return None;

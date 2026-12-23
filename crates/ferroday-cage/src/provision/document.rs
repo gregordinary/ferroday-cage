@@ -177,7 +177,6 @@ impl<'a> Stanza<'a> {
     /// document, where asking for each in turn would walk the stanza once per
     /// field. The Debian and Gentoo index readers are those, so a build with
     /// neither layer has no caller.
-    #[cfg_attr(not(any(feature = "debian", feature = "gentoo")), allow(dead_code))]
     pub(super) fn get_each<const N: usize>(&self, keys: [&str; N]) -> [Option<Cow<'a, str>>; N] {
         let mut found: [Option<Spelling<'a>>; N] = [None; N];
         let mut missing = N;
@@ -211,7 +210,6 @@ impl<'a> Stanza<'a> {
     /// out of it, as a Debian pool keeps the entries of the index it extends.
     /// What it carries is what a reader of the document finds there: a run of
     /// lines holding no field is no stanza, so it is in none of these.
-    #[cfg_attr(not(feature = "debian"), allow(dead_code))]
     pub(super) fn text(&self) -> &'a str {
         self.text
     }
@@ -376,7 +374,6 @@ fn number<T: std::str::FromStr + fmt::Display>(
 /// the document reads on its own, and checked rather than trusted: a document
 /// whose numbered stanzas were out of order would silently attribute packages
 /// to the wrong one, and so to the wrong mirror.
-#[cfg_attr(not(any(feature = "debian", feature = "alpine")), allow(dead_code))]
 pub(super) struct Numbered {
     /// The field stating the number, in a numbered stanza and in each
     /// package's.
@@ -385,7 +382,6 @@ pub(super) struct Numbered {
     pub(super) noun: &'static str,
 }
 
-#[cfg_attr(not(any(feature = "debian", feature = "alpine")), allow(dead_code))]
 impl Numbered {
     /// Holds a package's origin, the number of the stanza it came from, to the
     /// `recorded` stanzas a plan writes.
@@ -494,7 +490,6 @@ pub(super) fn header<'a>(
 /// names one repository per stanza and Gentoo's one package per stanza, and a
 /// dependency closure is stanzas rather than a list, so a build of either
 /// alone has no caller.
-#[cfg_attr(not(feature = "debian"), allow(dead_code))]
 pub(super) fn list(value: Option<&str>) -> Vec<String> {
     value
         .unwrap_or_default()
@@ -558,7 +553,6 @@ impl Draft {
     /// every value as something or as nothing at all, so a build without
     /// `debian` has no caller, and neither has [`put_list`](Self::put_list)
     /// below it.
-    #[cfg_attr(not(feature = "debian"), allow(dead_code))]
     pub(super) fn put_allowing_empty(&mut self, name: &'static str, value: &str) {
         self.fields.push(Field {
             name: Name::Known(name),
@@ -576,7 +570,6 @@ impl Draft {
     }
 
     /// Adds a space-separated list field, which may be empty.
-    #[cfg_attr(not(feature = "debian"), allow(dead_code))]
     pub(super) fn put_list(&mut self, name: &'static str, values: &[String]) {
         self.put_allowing_empty(name, &values.join(" "));
     }
@@ -725,7 +718,6 @@ pub(super) fn unwritable(value: &str) -> Option<&'static str> {
 /// a description, which its archive may fold over several lines and no value
 /// of which [`unwritable`] then refuses. A value whose spacing is part of it is
 /// asked of [`unwritable`] instead, and refused.
-#[cfg_attr(not(any(feature = "debian", feature = "alpine")), allow(dead_code))]
 pub(super) fn on_one_line(text: &str) -> Option<String> {
     let words: Vec<&str> = text.split_whitespace().collect();
     (!words.is_empty()).then(|| words.join(" "))

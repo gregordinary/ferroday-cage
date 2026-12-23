@@ -604,7 +604,7 @@ impl Staged {
     }
 
     /// [`sweep`](Self::sweep), of the directory `dir` holds.
-    #[cfg(feature = "gentoo")]
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
     pub(crate) fn sweep_in(dir: std::os::fd::BorrowedFd<'_>) {
         let Ok(handle) = rustix::fs::openat(
             dir,

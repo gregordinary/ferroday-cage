@@ -785,7 +785,6 @@ pub(crate) struct Fetched<'m> {
     /// the list would describe a choice rather than the choice made. The
     /// Gentoo layer records no mirror, so a build without the other two never
     /// reads it.
-    #[cfg_attr(not(any(feature = "debian", feature = "alpine")), allow(dead_code))]
     pub(crate) mirror: &'m str,
     /// The URL it arrived from, which a refusal of what arrived names.
     pub(crate) url: String,
@@ -1102,7 +1101,6 @@ pub(crate) mod fixture {
     /// 503. The Alpine and Gentoo layers' tests use it, and a build of the
     /// Debian layer alone does not.
     #[derive(Default)]
-    #[cfg_attr(not(any(feature = "alpine", feature = "gentoo")), allow(dead_code))]
     pub(crate) struct Unreachable {
         /// The URLs it was asked for.
         pub(crate) asked: Asked,

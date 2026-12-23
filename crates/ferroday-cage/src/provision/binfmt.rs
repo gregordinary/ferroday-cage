@@ -128,7 +128,6 @@ fn refusal(host: &str, target: &str, interpreter: &str, missing: Missing) -> Str
 
 /// The registration the kernel runs `interpreter`'s foreign binaries through,
 /// or `None` where none is seen, or where which it is cannot be told.
-#[cfg(feature = "debian")]
 pub(crate) fn handler(interpreter: &str) -> Option<Registration> {
     let header = elf_header(interpreter)?;
     chosen(
@@ -148,7 +147,6 @@ pub(crate) fn handler(interpreter: &str) -> Option<Registration> {
 /// `None` where several are enabled and they name another interpreter or carry
 /// other flags. The kernel runs the one registered last, an order its files do
 /// not show, so the answer would be a guess.
-#[cfg(feature = "debian")]
 fn chosen(matching: Vec<Registration>) -> Option<Registration> {
     let (enabled, disabled): (Vec<Registration>, Vec<Registration>) = matching
         .into_iter()
@@ -321,7 +319,6 @@ pub(crate) struct Registration {
     /// Read only where a layer reports the interpreter a foreign build ran
     /// through, which is the Debian layer's `foreign_interpreter`; the preflight
     /// above never needs it.
-    #[cfg_attr(not(feature = "debian"), allow(dead_code))]
     pub(crate) interpreter: Option<PathBuf>,
     /// The flag letters, as written.
     pub(crate) flags: String,
@@ -589,7 +586,6 @@ mod tests {
         assert!(refusal.contains("disable or remove a"), "{refusal}");
     }
 
-    #[cfg(feature = "debian")]
     #[test]
     fn the_handler_reported_is_one_the_kernel_is_known_to_run() {
         let interpreter = |registration: Option<Registration>| {

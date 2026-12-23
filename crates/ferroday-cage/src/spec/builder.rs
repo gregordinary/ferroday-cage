@@ -604,7 +604,7 @@ impl CageBuilder {
     /// A provisioner hands each sandbox it launches the `Arc` it keeps, so the
     /// one delegate its caller supplied applies every map, rather than a second
     /// wrapping of it.
-    #[cfg(any(feature = "debian", feature = "alpine"))]
+    #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
     pub(crate) fn shared_id_mapper(mut self, mapper: Option<Arc<dyn IdMapper>>) -> Self {
         self.id_mapper = mapper;
         self

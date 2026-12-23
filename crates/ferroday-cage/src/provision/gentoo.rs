@@ -499,7 +499,7 @@ impl Gentoo {
         // that keeps a build for about five weeks.
         if let Some(document) = &fetched {
             let kept = kept_digests(cache.path(), stage3.file_name());
-            super::write_atomically(&kept, document)
+            super::durable::write_atomically(&kept, document)
                 .map_err(GentooError::at("keeping the digest document at", &kept))?;
         }
 

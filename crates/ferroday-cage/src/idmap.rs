@@ -567,7 +567,7 @@ pub(crate) fn is_own_gid_alone(gid: &[IdRange]) -> bool {
 ///
 /// The map is resolved here and dropped; each sandbox the run launches
 /// resolves its own at its build.
-#[cfg(any(feature = "debian", feature = "alpine"))]
+#[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 pub(crate) fn establishable(
     request: &IdentityMap,
     configured: Option<&std::sync::Arc<dyn IdMapper>>,

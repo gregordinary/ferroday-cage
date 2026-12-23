@@ -22,22 +22,9 @@ use std::fmt;
 
 /// The package names a configured set of repositories offers.
 ///
-#[cfg_attr(
-    all(feature = "debian", feature = "alpine"),
-    doc = "Produced by [`Debian::available`](super::debian::Debian::available) and \
-           [`Alpine::available`](super::alpine::Alpine::available), and by the \
-           observed forms of both."
-)]
-#[cfg_attr(
-    all(feature = "debian", not(feature = "alpine")),
-    doc = "Produced by [`Debian::available`](super::debian::Debian::available) and \
-           its observed form."
-)]
-#[cfg_attr(
-    all(feature = "alpine", not(feature = "debian")),
-    doc = "Produced by [`Alpine::available`](super::alpine::Alpine::available) and \
-           its observed form."
-)]
+/// A provisioner that installs from repositories answers with one from its
+/// `available`, and from its observed form's.
+///
 /// It is a snapshot: the repositories it was built from can publish at any
 /// time, so a name it reports is a name that was there when the index was read.
 ///

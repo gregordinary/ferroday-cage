@@ -16,7 +16,8 @@ use std::path::{Path, PathBuf};
 use super::digests::{Digests, RECORDED};
 use super::error::DebianError;
 use crate::provision::digest::Algorithm;
-use crate::provision::{cache, document, lock_exclusive, now_epoch, read_within, write_atomically};
+use crate::provision::durable::write_atomically;
+use crate::provision::{cache, document, lock_exclusive, now_epoch, read_within};
 
 /// Why a release cannot be used: it is malformed, expired, or does not offer
 /// what was asked.

@@ -679,7 +679,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Remove a tree a sandbox wrote, however deep | `provision::remove_tree`, which `provision::Remove` reaches from outside the crate, over the walk in `mechanism::delete_tree` |
 | Take a lock file | `provision::lock_exclusive`, or `provision::staging::lock_exclusive_unless` where the wait for it can be called off |
 | What hidden name does a directory kept beside a path take? | `path::hidden_sibling_name`, `.<name>.<role>`: a publication's `provision::staging::staging_path`, a removal's `staging::removing_path`, and an overlay's `mechanism::overlay_work_name` |
-| Write a file beside its destination and publish it by rename | `provision::Staged`, or `provision::write_atomically` for bytes in hand |
+| Write a file beside its destination and publish it by rename | `provision::Staged`, or `provision::durable::write_atomically` for bytes in hand |
 | Hold what an untrusted producer writes to a ceiling | `provision::LimitedWriter` |
 | Keep what a command writes within a bound, without failing it for writing more | `observer::Capped`, which keeps each stream's beginning and end as an `Excerpt`, where `LimitedWriter` refuses a producer past its ceiling |
 | Read a small file of the host's: whole, or held to a bound? | Whole, where the kernel or root writes it: `std::fs::read`, or `host::mount_table` for the mount table. Held to a bound and refused past it, never cut, where a caller, a mirror or a sandbox can shape it: `Rooted::read` in a tree, and `provision::read_within` for any other reader |
@@ -877,7 +877,7 @@ subjects, so search all of them before concluding that a question is not asked.
 | Hold a tar entry whole, bounded | `provision::tar::TarReader::read_entry` |
 | Write a tar member's header | ferrotape's `Header`, through its `Writer` |
 | Take the first mirror that serves a resource, past those that do not | `provision::walk_mirrors` |
-| Fetch a document into memory, held to the most it may hold, from one URL or from the first mirror that serves it | `provision::fetch_bounded`, `provision::fetch_first`, which state the bound through `FetchRequest::sized` as its rule says |
+| Fetch a document into memory, held to the most it may hold, from one URL or from the first mirror that serves it | `provision::fetch::fetch_bounded`, `provision::fetch_first`, which state the bound through `FetchRequest::sized` as its rule says |
 | Fetch several resources at once, where the transport can | `provision::Fetch::fetch_all` |
 | Deliver one job of a batch: what it asked for, and where its body goes | `provision::FetchJob::parts` |
 | Join a mirror-relative path onto a mirror | `provision::mirror_url` |
