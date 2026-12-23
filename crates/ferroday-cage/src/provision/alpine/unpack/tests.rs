@@ -152,14 +152,13 @@ fn an_entry_stating_another_owner_is_laid_down_as_root_and_declared() {
         "in path order, and none for an entry root owns",
     );
     let helper = &subject.declared[0];
-    let on_disk = std::fs::symlink_metadata(staging.join("usr/libexec/helper"))
+    let on_disk = Rooted::open(&staging)
+        .and_then(|tree| tree.stat("usr/libexec/helper"))
+        .expect("the staging tree reads")
         .expect("the helper is laid down");
     assert_eq!(
         helper.laid,
-        Some(Laid {
-            dev: std::os::unix::fs::MetadataExt::dev(&on_disk),
-            ino: std::os::unix::fs::MetadataExt::ino(&on_disk),
-        }),
+        Some(on_disk.id()),
         "the entry is named as it lies on disk",
     );
 }

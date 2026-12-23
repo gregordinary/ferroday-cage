@@ -44,8 +44,6 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use rustix::fs::FileType;
-
 use super::super::overlay::{self, AncestorLink, Merged, merged_lookup};
 use super::super::rooted::Rooted;
 use super::error::AlpineError;
@@ -142,15 +140,14 @@ impl RuleFiles {
             let Some(stat) = holder.stat(&found).map_err(at(reading, &path))? else {
                 continue;
             };
-            match FileType::from_raw_mode(stat.st_mode) {
-                FileType::RegularFile => {}
-                FileType::Directory => continue,
-                _ => {
-                    return Err(AlpineError::config(format!(
-                        "{:?} names protected paths and is neither a file nor a directory",
-                        base.path(&path),
-                    )));
-                }
+            if stat.is_directory() {
+                continue;
+            }
+            if !stat.is_file() {
+                return Err(AlpineError::config(format!(
+                    "{:?} names protected paths and is neither a file nor a directory",
+                    base.path(&path),
+                )));
             }
             let contents = holder.read(&found, left).map_err(at(reading, &path))?;
             left -= contents.len() as u64;
@@ -473,7 +470,7 @@ mod tests {
         rustix::fs::mknodat(
             rustix::fs::CWD,
             &list,
-            FileType::Fifo,
+            rustix::fs::FileType::Fifo,
             rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
             0,
         )

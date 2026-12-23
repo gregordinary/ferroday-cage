@@ -278,10 +278,10 @@ pub(crate) fn create_within(
     use std::os::fd::AsFd as _;
     use std::os::unix::ffi::OsStrExt as _;
 
-    use rustix::fs::{Mode, OFlags, ResolveFlags};
+    use rustix::fs::{Mode, OFlags};
     use rustix::io::Errno;
 
-    let fail = |errno: Errno| ProvisionError::io("creating the package cache", dir, errno.into());
+    let fail = |err: io::Error| ProvisionError::io("creating the package cache", dir, err);
     let components = dir
         .strip_prefix(cache)
         .ok()
@@ -292,21 +292,16 @@ pub(crate) fn create_within(
             )
             .ok()
         })
-        .ok_or_else(|| fail(Errno::INVAL))?;
+        .ok_or_else(|| fail(Errno::INVAL.into()))?;
     fs::create_dir_all(cache).map_err(ProvisionError::at("creating the package cache", cache))?;
     let root = rustix::fs::open(
         cache,
         OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
         Mode::empty(),
     )
-    .map_err(fail)?;
-    let held = super::containment::create_dirs(
-        root.as_fd(),
-        &components,
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
-        &mut |made| rustix::fs::fchmod(made.dir, Mode::from_raw_mode(DIR_MODE)),
-    )
-    .map_err(fail)?;
+    .map_err(|errno| fail(errno.into()))?;
+    let held = super::containment::create_dirs_unlinked(root.as_fd(), &components, DIR_MODE)
+        .map_err(fail)?;
     Staged::sweep_in(held.as_fd());
     Ok(held)
 }

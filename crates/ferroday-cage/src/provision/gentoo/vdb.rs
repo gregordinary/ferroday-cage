@@ -421,7 +421,7 @@ fn extract_image(
         let is_directory = layers[0]
             .stat(&path)
             .map_err(GentooError::at("inspecting", root.join(&path)))?
-            .is_some_and(|stat| rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir());
+            .is_some_and(|stat| stat.is_directory());
         if is_directory {
             laid[at] = Laid::Directory(path);
         }
@@ -438,7 +438,7 @@ fn holds_other_than_a_directory(layers: &[&Rooted], path: &str) -> std::io::Resu
     };
     Ok(layers[layer]
         .stat(path)?
-        .is_some_and(|stat| !rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir()))
+        .is_some_and(|stat| !stat.is_directory()))
 }
 
 /// `bytes` as text a `CONTENTS` line can hold, or why it cannot hold it.

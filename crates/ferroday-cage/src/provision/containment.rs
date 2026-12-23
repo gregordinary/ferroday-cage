@@ -57,6 +57,7 @@ pub(crate) use crate::mechanism::postfork::containment::{
 };
 
 use std::ffi::{CStr, CString};
+use std::io;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 
 use rustix::fs::{FileType, Mode, OFlags, ResolveFlags, Stat};
@@ -79,7 +80,7 @@ use crate::mechanism::bounds::LINK_BUF;
 /// Every check that two trees one call names are apart asks this: a copy whose
 /// destination would be a tree it is still reading, an export into the tree it
 /// archives, and a layered build's upper and base.
-pub(crate) fn lies_within(dir: BorrowedFd<'_>, tree: BorrowedFd<'_>) -> Result<bool, Errno> {
+pub(crate) fn lies_within(dir: BorrowedFd<'_>, tree: BorrowedFd<'_>) -> io::Result<bool> {
     let tree = rustix::fs::fstat(tree)?;
     let is_tree = |stat: &Stat| stat.st_dev == tree.st_dev && stat.st_ino == tree.st_ino;
     let up = |at: BorrowedFd<'_>| {
@@ -399,6 +400,28 @@ pub(super) fn create_dirs<C: AsRef<[u8]>>(
     // The last directory itself, as it was made or met, rather than what its
     // path names by now.
     Ok(parent)
+}
+
+/// Opens the directory `components` name beneath `root`, creating the missing
+/// links of the chain, each at `mode` whatever the umask, and following no
+/// symbolic link in it.
+///
+/// [`create_dirs`] for a directory whose place is its caller's to say, such as
+/// a package cache's: a link in the chain fails the call, `ELOOP`, rather than
+/// leading what is written there anywhere else. The descriptor is `O_PATH`, or
+/// one of the directory this made.
+pub(crate) fn create_dirs_unlinked<C: AsRef<[u8]>>(
+    root: BorrowedFd<'_>,
+    components: &[C],
+    mode: u32,
+) -> io::Result<OwnedFd> {
+    let made = create_dirs(
+        root,
+        components,
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+        &mut |made| rustix::fs::fchmod(made.dir, Mode::from_raw_mode(mode)),
+    );
+    made.map_err(io::Error::from)
 }
 
 /// Creates the directory `leaf` in `parent` at [`CREATION_MODE`] and opens the

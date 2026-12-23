@@ -75,6 +75,7 @@ use super::overlay::{self, AncestorLink, Merged, merged_lookup};
 #[cfg(feature = "tarball")]
 use super::reach::{Restores, reaching};
 use super::reown::{Owed, reown};
+use super::status::Status;
 use super::{containment, read_within};
 
 /// The mode an intermediate directory is left at.
@@ -457,7 +458,7 @@ impl Rooted {
     pub(crate) fn truncate_if(
         &self,
         relative: impl AsRef<Path>,
-        accept: impl Fn(&Stat) -> bool,
+        accept: impl Fn(&Status) -> bool,
     ) -> io::Result<()> {
         let relative = relative.as_ref();
         let file = self.within(&[relative], |_| {
@@ -469,7 +470,7 @@ impl Rooted {
             let approved = match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
                 Ok(stat)
                     if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
-                        && accept(&stat) =>
+                        && accept(&Status::of(stat)) =>
                 {
                     stat
                 }
@@ -695,9 +696,9 @@ impl Rooted {
     /// a symbolic link, or `None` where nothing does.
     ///
     /// For a caller that must tell the kinds of entry apart before acting on
-    /// one, as [`is_whiteout`](Self::is_whiteout) tells an entry the merged
+    /// one, as [`Status::is_whiteout`] tells an entry the merged
     /// root does not hold from one it does.
-    pub(crate) fn stat(&self, relative: impl AsRef<Path>) -> io::Result<Option<Stat>> {
+    pub(crate) fn stat(&self, relative: impl AsRef<Path>) -> io::Result<Option<Status>> {
         let relative = relative.as_ref();
         self.within(&[relative], |_| {
             let (parent, leaf) = match self.parent_of(relative, Parents::Require) {
@@ -706,7 +707,7 @@ impl Rooted {
                 Err(errno) => return Err(errno.into()),
             };
             match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) => Ok(Some(stat)),
+                Ok(stat) => Ok(Some(Status::of(stat))),
                 Err(Errno::NOENT | Errno::NOTDIR) => Ok(None),
                 Err(errno) => Err(errno.into()),
             }
@@ -794,7 +795,7 @@ impl Rooted {
     pub(crate) fn remove_if(
         &self,
         relative: impl AsRef<Path>,
-        accept: impl Fn(&Stat) -> bool,
+        accept: impl Fn(&Status) -> bool,
     ) -> io::Result<()> {
         let relative = relative.as_ref();
         self.within(&[relative], |_| {
@@ -804,7 +805,7 @@ impl Rooted {
                 Err(errno) => return Err(errno.into()),
             };
             match rustix::fs::statat(&parent, &leaf, AtFlags::SYMLINK_NOFOLLOW) {
-                Ok(stat) if !accept(&stat) => return Ok(()),
+                Ok(stat) if !accept(&Status::of(stat)) => return Ok(()),
                 Ok(_) => {}
                 Err(Errno::NOENT | Errno::NOTDIR) => return Ok(()),
                 Err(errno) => return Err(errno.into()),
@@ -847,32 +848,6 @@ impl Rooted {
             rustix::fs::unlinkat(&parent, &leaf, AtFlags::REMOVEDIR)?;
             Ok(())
         })
-    }
-
-    /// Whether `stat` describes an empty regular file — the shape a launch's
-    /// mount-point placeholder has, and keeps, for its whole life.
-    pub(crate) fn is_empty_file(stat: &Stat) -> bool {
-        FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && stat.st_size == 0
-    }
-
-    /// Whether `stat` describes a regular file with something in it — the
-    /// shape an identifier a script generated has, as against an empty file, a
-    /// symbolic link, or an overlay whiteout.
-    pub(crate) fn is_file_with_content(stat: &Stat) -> bool {
-        FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile && stat.st_size > 0
-    }
-
-    /// Whether `stat` describes an overlay whiteout: a character device
-    /// numbered 0:0, which is how an overlay upper records that the merged root
-    /// no longer holds what a lower layer has at that name.
-    ///
-    /// A whiteout in a tree that is an overlay's upper is an absent entry to
-    /// every reader of the merged root. Opening one for reading fails with
-    /// `ENXIO`, since no driver backs the device. The predicate form of
-    /// [`overlay::is_whiteout`], which is the definition, for the callers
-    /// that hold a `Stat` from [`stat`](Self::stat) or [`remove_if`](Self::remove_if).
-    pub(crate) fn is_whiteout(stat: &Stat) -> bool {
-        overlay::is_whiteout(stat)
     }
 
     /// Renames `from` to `to` within the tree, replacing whatever occupies the
@@ -1750,7 +1725,7 @@ mod tests {
         tree.write_mode("etc/machine-id", b"0123456789abcdef\n", 0o444)
             .unwrap();
         let before = std::fs::metadata(root.join("etc/machine-id")).unwrap();
-        tree.truncate_if("etc/machine-id", Rooted::is_file_with_content)
+        tree.truncate_if("etc/machine-id", Status::is_file_with_content)
             .unwrap();
         let after = std::fs::metadata(root.join("etc/machine-id")).unwrap();
         assert_eq!(after.len(), 0);
@@ -1763,7 +1738,7 @@ mod tests {
         let before = std::fs::metadata(root.join("etc/sealed")).unwrap();
         for (contents, length) in [(None, 0), (Some(&b"another\n"[..]), 8)] {
             match contents {
-                None => tree.truncate_if("etc/sealed", Rooted::is_file_with_content),
+                None => tree.truncate_if("etc/sealed", Status::is_file_with_content),
                 Some(contents) => tree.overwrite("etc/sealed", contents),
             }
             .unwrap();
@@ -1838,11 +1813,11 @@ mod tests {
         let root = scratch.join("tree");
         std::fs::create_dir(root.join("log")).unwrap();
         tree.write("log/dpkg.log", b"recorded\n").unwrap();
-        tree.remove_if("log/dpkg.log", |stat| !Rooted::is_whiteout(stat))
+        tree.remove_if("log/dpkg.log", |stat| !stat.is_whiteout())
             .unwrap();
         assert!(std::fs::symlink_metadata(root.join("log/dpkg.log")).is_err());
         if ferroday_cage_testkit::overlay::whiteout(&root.join("log/alternatives.log")) {
-            tree.remove_if("log/alternatives.log", |stat| !Rooted::is_whiteout(stat))
+            tree.remove_if("log/alternatives.log", |stat| !stat.is_whiteout())
                 .unwrap();
             assert!(std::fs::symlink_metadata(root.join("log/alternatives.log")).is_ok());
         }

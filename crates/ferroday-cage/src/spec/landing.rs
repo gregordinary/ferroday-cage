@@ -24,8 +24,6 @@ use std::ffi::{CStr, CString, OsStr};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::FileType;
-
 use super::target::{beneath, covers, join_target};
 use crate::mechanism::{Arrival, MountAction, MountOp, OverlayPlan, RootPlan, latest_cover};
 use crate::provision::containment::MAX_FOLLOWS;
@@ -598,16 +596,13 @@ impl Tree {
         };
         match holder.stat(relative) {
             Ok(None) => nothing,
-            Ok(Some(stat)) => match FileType::from_raw_mode(stat.st_mode) {
-                FileType::Directory => Entry::Directory,
-                // A link replaced since the `stat` reads as no link, and is
-                // unread.
-                FileType::Symlink => match holder.link_target(relative) {
-                    Ok(Some(target)) => Entry::Link(target),
-                    Ok(None) | Err(_) => Entry::Unknown,
-                },
-                _ => Entry::Other,
+            Ok(Some(stat)) if stat.is_directory() => Entry::Directory,
+            // A link replaced since the `stat` reads as no link, and is unread.
+            Ok(Some(stat)) if stat.is_symlink() => match holder.link_target(relative) {
+                Ok(Some(target)) => Entry::Link(target),
+                Ok(None) | Err(_) => Entry::Unknown,
             },
+            Ok(Some(_)) => Entry::Other,
             Err(_) => Entry::Unknown,
         }
     }

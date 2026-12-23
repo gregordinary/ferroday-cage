@@ -13,6 +13,7 @@ use std::path::Path;
 use super::copyin::{failure, put, put_header};
 use super::error::ProvisionError;
 use super::identity::{Ownership, Translation};
+use super::status::EntryId;
 use crate::mechanism::bounds::LINK_BUF;
 use crate::mechanism::frame::{self, OWN_LEN, OwnFrame};
 use crate::mechanism::{COPY_END, COPY_OWN, start_copy_in};
@@ -32,15 +33,20 @@ use crate::mechanism::{COPY_END, COPY_OWN, start_copy_in};
 pub(crate) struct Owed {
     /// Where the entry is, slash-joined from the tree's root, which the in-map
     /// child resolves as the root does, following every link but the last.
-    pub(crate) path: Vec<u8>,
+    path: Vec<u8>,
     /// The owner and group it is owed.
-    pub(crate) owner: Owner,
-    /// The device the entry was on when it was recorded.
-    pub(crate) dev: u64,
-    /// Its inode number then. With [`dev`](Self::dev), what tells the entry
-    /// apart from anything that has taken its name since, which [`reown`]
-    /// leaves alone.
-    pub(crate) ino: u64,
+    owner: Owner,
+    /// Which entry held the path when it was recorded. Anything else that has
+    /// taken its name since is left alone by [`reown`].
+    entry: EntryId,
+}
+
+impl Owed {
+    /// `owner`, owed to `entry`, which `path` holds now: slash-joined from the
+    /// tree's root.
+    pub(crate) fn new(path: Vec<u8>, owner: Owner, entry: EntryId) -> Owed {
+        Owed { path, owner, entry }
+    }
 }
 
 /// The ids an [`Owed`] entry is owed, and the side of the tree's identity map
@@ -174,8 +180,8 @@ pub(crate) fn reown(
             let owner = OwnFrame {
                 uid: *uid,
                 gid: *gid,
-                dev: record.dev,
-                ino: record.ino,
+                dev: record.entry.device(),
+                ino: record.entry.inode(),
             }
             .encode();
             put_header(stream, &mut header, COPY_OWN, &record.path, &[&owner], root)
@@ -196,6 +202,11 @@ mod tests {
 
     use super::*;
 
+    /// An entry to owe an owner, where none is ever looked for.
+    fn some_entry() -> EntryId {
+        EntryId::of(&rustix::fs::lstat("/").expect("the root directory stats"))
+    }
+
     #[test]
     fn an_owner_the_map_cannot_express_is_passed_over_or_refused_by_where_it_came_from() {
         // Under the single-identity map only root exists. A base's host id the
@@ -204,12 +215,7 @@ mod tests {
         // is refused, naming the entry, since nothing else could give it. Both
         // are settled before anything is forked.
         let root = Scratch::new("copyin-reown-unheld");
-        let owed = |owner| Owed {
-            path: b"usr/libexec/helper".to_vec(),
-            owner,
-            dev: 0,
-            ino: 0,
-        };
+        let owed = |owner| Owed::new(b"usr/libexec/helper".to_vec(), owner, some_entry());
         let host = owed(Owner::Host {
             uid: u32::MAX - 1,
             gid: u32::MAX - 1,
@@ -229,12 +235,8 @@ mod tests {
     #[test]
     fn a_root_holding_a_nul_is_refused_naming_the_nul() {
         let root = Path::new("/root\0beside");
-        let owed = Owed {
-            path: b"etc".to_vec(),
-            owner: Owner::Tree { uid: 0, gid: 0 },
-            dev: 0,
-            ino: 0,
-        };
+        let owner = Owner::Tree { uid: 0, gid: 0 };
+        let owed = Owed::new(b"etc".to_vec(), owner, some_entry());
         let err = reown(root, &[owed], &Ownership::default()).expect_err("no path holds a NUL");
         assert!(
             matches!(

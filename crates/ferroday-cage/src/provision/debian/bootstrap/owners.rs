@@ -18,7 +18,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use ferrotape::Entry;
-use rustix::fs::Stat;
 
 use super::super::error::DebianError;
 use crate::provision::accounts;
@@ -26,6 +25,7 @@ use crate::provision::identity::Ownership;
 use crate::provision::reown::{self, Owner};
 use crate::provision::rooted::Rooted;
 use crate::provision::stated::StatedOwner;
+use crate::provision::status::{EntryId, Status};
 
 /// The owners the packages of one extraction state, by path, gathered as their
 /// entries go past.
@@ -71,9 +71,9 @@ impl StatedOwners {
             let Some(stat) = inspect(tree, relative)? else {
                 continue;
             };
-            if is_directory(&stat)
+            if stat.is_directory()
                 && let Some(beneath) = beneath
-                && inspect(beneath, relative)?.is_some_and(|held| is_directory(&held))
+                && inspect(beneath, relative)?.is_some_and(|held| held.is_directory())
             {
                 continue;
             }
@@ -85,11 +85,6 @@ impl StatedOwners {
         }
         Ok(OwedOwners { entries })
     }
-}
-
-/// Whether `stat` is of a directory.
-fn is_directory(stat: &Stat) -> bool {
-    rustix::fs::FileType::from_raw_mode(stat.st_mode).is_dir()
 }
 
 /// The entries of one extraction that are owed an owner other than root.
@@ -112,24 +107,18 @@ struct Laid {
 /// What an entry was found as: which entry it is, and whose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Found {
-    /// The device it is on.
-    dev: u64,
-    /// Its inode number.
-    ino: u64,
-    /// The host id that owns it.
-    uid: u32,
-    /// The host id of its group.
-    gid: u32,
+    /// The entry.
+    id: EntryId,
+    /// The host ids that own it, its user's and its group's.
+    owner: (u32, u32),
 }
 
 impl Found {
     /// The entry `stat` is of.
-    fn of(stat: &Stat) -> Found {
+    fn of(stat: &Status) -> Found {
         Found {
-            dev: stat.st_dev,
-            ino: stat.st_ino,
-            uid: stat.st_uid,
-            gid: stat.st_gid,
+            id: stat.id(),
+            owner: stat.host_owner(),
         }
     }
 }
@@ -176,12 +165,11 @@ impl OwedOwners {
             if held.is_none_or(|stat| Found::of(&stat) != entry.found) {
                 continue;
             }
-            owed.push(reown::Owed {
-                path: entry.path.clone(),
-                owner: Owner::Tree { uid, gid },
-                dev: entry.found.dev,
-                ino: entry.found.ino,
-            });
+            owed.push(reown::Owed::new(
+                entry.path.clone(),
+                Owner::Tree { uid, gid },
+                entry.found.id,
+            ));
         }
         reown::reown(into, &owed, ownership).map_err(DebianError::Ownership)
     }

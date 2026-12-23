@@ -71,8 +71,6 @@ use std::fs::File;
 use std::io::Seek;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::FileType;
-
 use super::archive::MAX_INDEX_BYTES;
 use super::error::DebianError;
 use super::{arch, deb, release, version};
@@ -747,16 +745,10 @@ fn write_by_hash(
     let held = tree
         .stat(&rel)
         .map_err(DebianError::at("writing a pool file", &path))?;
-    if held.is_some_and(|stat| is_regular(&stat)) {
+    if held.is_some_and(|stat| stat.is_file()) {
         return Ok(());
     }
     write_file(&path, bytes)
-}
-
-/// Whether `stat` describes a regular file, the one kind of entry the pool
-/// writes at the names it reads back.
-fn is_regular(stat: &rustix::fs::Stat) -> bool {
-    FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile
 }
 
 /// A retained pool entry: the identity the highest-version dedupe keys on, plus
@@ -1242,7 +1234,7 @@ impl OtherIndexes<'_> {
         let path = pool_dir.join(rel);
         let reading = || DebianError::at("reading a .deb in the pool", &path);
         let held = tree.stat(rel).map_err(reading())?;
-        if !held.is_some_and(|stat| is_regular(&stat)) {
+        if !held.is_some_and(|stat| stat.is_file()) {
             return Ok(());
         }
         let Some(naming) = self.named(tree, pool_dir)?.get(rel) else {
@@ -1291,7 +1283,7 @@ impl OtherIndexes<'_> {
                 let path = index_dir.host.join("Packages");
                 let reading = || DebianError::at("reading another index in the pool", &path);
                 let held = tree.stat(&rel).map_err(reading())?;
-                if !held.is_some_and(|stat| is_regular(&stat)) {
+                if !held.is_some_and(|stat| stat.is_file()) {
                     continue;
                 }
                 let text = tree.read_text(&rel, MAX_INDEX_BYTES).map_err(reading())?;
@@ -1592,7 +1584,7 @@ fn read_indexes(
         let path = host.join(name);
         let digesting = || DebianError::at("digesting a pool index", &path);
         let held = tree.stat(&rel).map_err(digesting())?;
-        if !held.is_some_and(|stat| is_regular(&stat)) {
+        if !held.is_some_and(|stat| stat.is_file()) {
             continue;
         }
         let mut file = tree.reader(&rel).map_err(digesting())?;

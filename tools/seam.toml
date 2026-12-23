@@ -221,10 +221,10 @@ cost = "share"
 why = "The raw LZMA a `.deb` member may be compressed with, decoded under the xz decoder's memory bound and refused as it refuses."
 
 [[reach]]
-item = "provision::containment::create_dirs"
+item = "provision::containment::create_dirs_unlinked"
 code = 1
 cost = "share"
-why = "The package cache's directories, created inside its tree as extraction creates a root's."
+why = "The package cache's directories, created inside its tree as extraction creates a root's, and through no link."
 
 [[reach]]
 item = "provision::containment::lies_within"
@@ -234,9 +234,15 @@ why = "Whether a layer's upper and base are apart, which a copy and an export as
 
 [[reach]]
 item = "provision::reown::Owed"
-code = 2
+code = 1
 cost = "share"
 why = "The owner an Alpine or Debian bootstrap's entries are owed, which copy-in pays too."
+
+[[reach]]
+item = "provision::reown::Owed::new"
+code = 2
+cost = "share"
+why = "As above."
 
 [[reach]]
 item = "provision::reown::Owner"
@@ -377,22 +383,27 @@ cost = "share"
 why = "Confined reads and writes inside a root, which the launch checks use too. Its methods are called on values, so they are this entry."
 
 [[reach]]
-item = "provision::rooted::Rooted::is_file_with_content"
+item = "provision::status::EntryId"
+code = 2
+cost = "share"
+why = "Which entry a package laid down, which a bootstrap owes its owner to only while the name still holds it."
+
+[[reach]]
+item = "provision::status::Status"
+code = 4
+cost = "share"
+why = "What holds a name in a tree, as `Rooted` answers it."
+
+[[reach]]
+item = "provision::status::Status::is_file_with_content"
 code = 2
 cost = "share"
 why = "As above: whether a bootstrap may clear a file."
 
 [[reach]]
-item = "provision::rooted::Rooted::is_whiteout"
-code = 1
-tests = 1
-cost = "share"
-why = "As above: whether a name is an overlay whiteout."
-
-[[reach]]
 item = "provision::rooted::Rooted::open"
 code = 21
-tests = 11
+tests = 12
 cost = "share"
 why = "As above."
 

@@ -303,7 +303,7 @@ mod tests {
         redate(&upper, &before, b"19675", any_written).expect("nothing to date");
         for path in SHADOW {
             let stat = upper.stat(path).unwrap().expect("the whiteout is kept");
-            assert!(Rooted::is_whiteout(&stat), "{path}");
+            assert!(stat.is_whiteout(), "{path}");
         }
 
         // Beside a file the scripts did write, the whiteout is still none.

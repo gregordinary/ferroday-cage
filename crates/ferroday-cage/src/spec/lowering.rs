@@ -836,7 +836,6 @@ mod tests {
     use super::*;
     use crate::mechanism::OverlayPlan;
     use crate::placeholder::created_file_targets;
-    use crate::provision::rooted::Rooted;
     use crate::spec::fixture::{placed_file, sh_in};
     use crate::spec::network::Network;
 
@@ -943,7 +942,9 @@ mod tests {
             &created,
             None,
         ));
-        let stat = rustix::fs::lstat(upper.join("etc/shipped")).expect("the name is taken");
-        assert!(Rooted::is_whiteout(&stat), "the whiteout is back");
+        assert!(
+            ferroday_cage_testkit::overlay::is_whiteout(&upper.join("etc/shipped")),
+            "the whiteout is back",
+        );
     }
 }

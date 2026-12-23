@@ -8,8 +8,6 @@ use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use rustix::fs::FileType;
-
 use super::super::error::ProvisionError;
 use super::super::extract::{Extraction, Placement};
 use super::super::identity::Ownership;
@@ -490,7 +488,7 @@ fn holds_file(base: &Rooted, components: &[Vec<u8>]) -> Result<bool, ProvisionEr
     let held = base
         .stat(path)
         .map_err(ProvisionError::at("inspecting", base.path(path)))?;
-    Ok(held.is_some_and(|stat| !FileType::from_raw_mode(stat.st_mode).is_dir()))
+    Ok(held.is_some_and(|stat| !stat.is_directory()))
 }
 
 /// Creates the merged-usr symlink farm for `architecture` in `staging`.

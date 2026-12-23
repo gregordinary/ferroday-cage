@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use super::overlay::{AncestorLink, Merged, merged_lookup};
 use super::rooted::Rooted;
+use super::status::Status;
 
 /// The file a root names its users in, and the one it names its groups in.
 pub(super) const ACCOUNTS: [&str; 2] = ["etc/passwd", "etc/group"];
@@ -99,7 +100,7 @@ pub(super) fn version(
     let stat = holder
         .stat(path)
         .map_err(Failure::at("inspecting the accounts", holder, path))?;
-    Ok(stat.map(|stat| Version {
+    Ok(stat.as_ref().map(Status::stat).map(|stat| Version {
         layer,
         identity: [
             i128::from(stat.st_dev),

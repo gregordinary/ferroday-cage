@@ -20,6 +20,7 @@ use crate::provision::containment::{
     make_dir, open_child_dir, open_dir, read_link, splice,
 };
 use crate::provision::reown::{Owed, Owner};
+use crate::provision::status::EntryId;
 use crate::provision::xattr::{self, Holder};
 
 /// The extended attributes that hold a POSIX access control list: one for
@@ -525,14 +526,12 @@ fn carry_lists(below: BorrowedFd<'_>, leaf: &CStr, upper: BorrowedFd<'_>) -> Res
 /// owner reaches it and nothing that takes its name before it is given.
 fn owes(path: &[u8], lower: &Stat, upper: &Stat) -> Option<Owed> {
     let given = (upper.st_uid, upper.st_gid) == (lower.st_uid, lower.st_gid);
-    (!given).then(|| Owed {
-        path: path.to_vec(),
-        owner: Owner::Host {
+    (!given).then(|| {
+        let owner = Owner::Host {
             uid: lower.st_uid,
             gid: lower.st_gid,
-        },
-        dev: upper.st_dev,
-        ino: upper.st_ino,
+        };
+        Owed::new(path.to_vec(), owner, EntryId::of(upper))
     })
 }
 

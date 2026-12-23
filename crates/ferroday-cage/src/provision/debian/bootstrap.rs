@@ -45,6 +45,7 @@ use super::repository::Repository;
 use crate::provision::identity::Ownership;
 use crate::provision::layer::{Forward, Rooting};
 use crate::provision::rooted::Rooted;
+use crate::provision::status::Status;
 use crate::provision::{Stream, document, shadow};
 use crate::{IdMapper, IdentityMap};
 use sources::write_repository_sources;
@@ -801,10 +802,10 @@ fn date_accounts(tree: &Rooted, found: &shadow::Dates, epoch: i64) -> Result<(),
 /// empties it.
 fn clear_run_state(tree: &Rooted) -> Result<(), DebianError> {
     for path in RUN_RECORDS.into_iter().chain([DBUS_MACHINE_ID]) {
-        tree.remove_if(path, |stat| !Rooted::is_whiteout(stat))
+        tree.remove_if(path, |stat| !stat.is_whiteout())
             .map_err(at("removing", tree, path))?;
     }
-    tree.truncate_if(MACHINE_ID, Rooted::is_file_with_content)
+    tree.truncate_if(MACHINE_ID, Status::is_file_with_content)
         .map_err(at("emptying", tree, MACHINE_ID))
 }
 

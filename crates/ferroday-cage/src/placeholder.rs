@@ -19,12 +19,13 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{FlockOperation, Stat};
+use rustix::fs::FlockOperation;
 
 use crate::mechanism::{
     self, CreatedTarget, LaunchPlan, ManagedPlaceholders, ManagedTarget, MountOp,
 };
 use crate::provision::rooted::Rooted;
+use crate::provision::status::Status;
 use crate::spec::Landings;
 
 /// The host paths of the mount targets `ops` has to create as empty files.
@@ -259,12 +260,12 @@ impl Drop for PlaceholderGuard {
 /// Best-effort, like the teardown around it. A failure leaves a file the rootfs
 /// did not ship, which is untidy but not a failure of the launch itself.
 fn remove_placeholder(root: &Rooted, placeholder: &Placeholder) {
-    let ours = |stat: &Stat| Rooted::is_empty_file(stat) && stat.st_ino == placeholder.ino;
+    let ours = |stat: &Status| stat.is_empty_file() && stat.id().inode() == placeholder.ino;
     let Ok(file) = root.reader(&placeholder.path) else {
         return;
     };
     match rustix::fs::fstat(&file) {
-        Ok(stat) if ours(&stat) => {}
+        Ok(stat) if ours(&Status::of(stat)) => {}
         _ => return,
     }
     // A lock on the target itself rather than a lock file, so not

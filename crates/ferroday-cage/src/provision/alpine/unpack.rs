@@ -11,7 +11,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use ferrotape::{Entry, EntryKind};
-use rustix::fs::{FileType, Stat};
 
 use super::super::error::ProvisionError;
 use super::super::extract::{Cancelled, Extraction, Placement};
@@ -19,10 +18,11 @@ use super::super::identity::Ownership;
 use super::super::overlay::{AncestorLink, Merged, merged_lookup};
 use super::super::rooted::Rooted;
 use super::super::stated::StatedOwner;
+use super::super::status::Status;
 use super::super::tar::TarReader;
 use super::super::{cache, digest};
 use super::archive::{Acquired, read_acquired};
-use super::bootstrap::{Declared, Laid, ScriptSubject};
+use super::bootstrap::{Declared, ScriptSubject};
 use super::error::AlpineError;
 use super::event::{AlpineEvent, AlpineObserver};
 #[cfg(test)]
@@ -212,7 +212,7 @@ pub(super) fn lay_down(
         else {
             continue;
         };
-        declared.laid = Some(Laid::of(&stat));
+        declared.laid = Some(stat.id());
         // A subject was pushed for every record added, in the same pass, so a
         // record's number is its subject's place.
         subjects[declared.record].declared.push(declared);
@@ -245,7 +245,7 @@ struct Beneath<'a> {
 impl Beneath<'_> {
     /// What the base holds at `path` that the merged view of it and the upper
     /// shows.
-    fn shown(&self, path: &[u8]) -> Result<Option<(&Rooted, Stat)>, ProvisionError> {
+    fn shown(&self, path: &[u8]) -> Result<Option<(&Rooted, Status)>, ProvisionError> {
         let Some(base) = self.base else {
             return Ok(None);
         };
@@ -268,7 +268,7 @@ impl Beneath<'_> {
     fn holds_directory(&self, path: &[u8]) -> Result<bool, ProvisionError> {
         Ok(self
             .shown(path)?
-            .is_some_and(|(_, stat)| file_type(&stat).is_dir()))
+            .is_some_and(|(_, stat)| stat.is_directory()))
     }
 
     /// Where `entry` goes, which its package's record took, where the merged view
@@ -332,35 +332,28 @@ impl Beneath<'_> {
 fn held_digest(
     tree: &Rooted,
     relative: &Path,
-    stat: &Stat,
+    stat: &Status,
     size: u64,
     recorded: Option<[u8; 20]>,
 ) -> std::io::Result<Option<[u8; 20]>> {
-    match file_type(stat) {
-        FileType::RegularFile if recorded.is_some() || u64::try_from(stat.st_size) == Ok(size) => {
-            sign::sha1_of(&mut tree.reader(relative)?).map(Some)
-        }
-        FileType::Symlink => {
-            let target = tree.link_target(relative)?;
-            Ok(target.map(|target| sign::sha1(&target)))
-        }
-        _ => Ok(None),
+    if stat.is_file() && (recorded.is_some() || stat.size() == size) {
+        sign::sha1_of(&mut tree.reader(relative)?).map(Some)
+    } else if stat.is_symlink() {
+        let target = tree.link_target(relative)?;
+        Ok(target.map(|target| sign::sha1(&target)))
+    } else {
+        Ok(None)
     }
 }
 
 /// Whether `entry` lays down the kind of entry `stat` describes, a file or a
 /// symbolic link.
-fn is_kind(entry: &Entry, stat: &Stat) -> bool {
-    match file_type(stat) {
-        FileType::RegularFile => entry.kind() == EntryKind::File,
-        FileType::Symlink => entry.kind() == EntryKind::Symlink,
+fn is_kind(entry: &Entry, stat: &Status) -> bool {
+    match entry.kind() {
+        EntryKind::File => stat.is_file(),
+        EntryKind::Symlink => stat.is_symlink(),
         _ => false,
     }
-}
-
-/// The type of the entry `stat` is of.
-fn file_type(stat: &Stat) -> FileType {
-    FileType::from_raw_mode(stat.st_mode)
 }
 
 /// The owner `entry` states, where it is anyone but root, as a [`Declared`]
@@ -436,7 +429,7 @@ fn lay_package<R: std::io::Read>(
         let stat = tree
             .stat(relative)
             .map_err(ProvisionError::at("inspecting", tree.path(relative)))?;
-        if stat.is_some_and(|stat| file_type(&stat).is_dir()) {
+        if stat.is_some_and(|stat| stat.is_directory()) {
             let claimant = database.record(at).name.clone();
             return Err(ProvisionError::from(AlpineError::Collision {
                 owner,

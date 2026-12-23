@@ -88,7 +88,9 @@ impl ChangeSet {
             Mode::empty(),
         )
         .map_err(ProvisionError::at("reading", &self.upper))?;
-        if containment::lies_within(parent_fd.as_fd(), source.as_fd()).map_err(made)? {
+        if containment::lies_within(parent_fd.as_fd(), source.as_fd())
+            .map_err(ProvisionError::at("forking into", to))?
+        {
             return Err(ProvisionError::CopyDestInside {
                 path: to.to_path_buf(),
                 tree: self.upper.clone(),

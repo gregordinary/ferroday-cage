@@ -131,6 +131,7 @@ mod removal;
 mod reown;
 pub(crate) mod rooted;
 mod staging;
+pub(crate) mod status;
 #[cfg(feature = "tarball")]
 mod tar;
 #[cfg(feature = "tarball")]

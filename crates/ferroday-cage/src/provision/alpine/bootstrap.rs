@@ -61,8 +61,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Arc;
 
-use rustix::fs::Stat;
-
 use super::error::AlpineError;
 use super::event::{AlpineEvent, AlpineObserver};
 use super::installed::{DB_DIR, Database, EXEC_DIR};
@@ -74,6 +72,7 @@ use crate::provision::reown::{self, Owed, Owner};
 use crate::provision::rooted::Rooted;
 use crate::provision::shadow;
 use crate::provision::stated::StatedOwner;
+use crate::provision::status::{EntryId, Status};
 use crate::{IdMapper, IdentityMap, number};
 use trigger::fire_triggers;
 
@@ -281,15 +280,14 @@ fn reown_declared(
             let held = tree
                 .stat(relative)
                 .map_err(AlpineError::at("inspecting an entry", tree.path(relative)))?;
-            if !held.is_some_and(|stat| Laid::of(&stat) == laid) {
+            if !held.is_some_and(|stat| stat.id() == laid) {
                 continue;
             }
-            owed.push(Owed {
-                path: entry.path.clone(),
-                owner: Owner::Tree { uid, gid },
-                dev: laid.dev,
-                ino: laid.ino,
-            });
+            owed.push(Owed::new(
+                entry.path.clone(),
+                Owner::Tree { uid, gid },
+                laid,
+            ));
         }
         database
             .record(entry.record)
@@ -319,7 +317,7 @@ fn reown_declared(
 /// build's whiteout are none of them an id this run generated, and removing a
 /// whiteout would reveal the base's id through the overlay.
 fn clear_run_state(tree: &Rooted) -> Result<(), AlpineError> {
-    tree.remove_if(MACHINE_ID, Rooted::is_file_with_content)
+    tree.remove_if(MACHINE_ID, Status::is_file_with_content)
         .map_err(AlpineError::at(
             "removing the machine id",
             tree.path(MACHINE_ID),
@@ -574,27 +572,7 @@ pub(super) struct Declared {
     /// The entry as it was laid down, which is given the owner, or `None` for a
     /// directory whose owner another package states, or a base holds. Its
     /// record states the owner its package does all the same, as apk's does.
-    pub(super) laid: Option<Laid>,
-}
-
-/// What an entry was laid down as, which tells it apart from anything that has
-/// taken its name since.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Laid {
-    /// The device it was laid down on.
-    pub(super) dev: u64,
-    /// Its inode number then.
-    pub(super) ino: u64,
-}
-
-impl Laid {
-    /// The entry `stat` is of.
-    pub(super) fn of(stat: &Stat) -> Laid {
-        Laid {
-            dev: stat.st_dev,
-            ino: stat.st_ino,
-        }
-    }
+    pub(super) laid: Option<EntryId>,
 }
 
 impl ScriptSubject<'_> {
@@ -693,7 +671,7 @@ mod tests {
                 uid,
                 gid,
             },
-            laid: Some(Laid::of(&stat)),
+            laid: Some(stat.id()),
         }
     }
 

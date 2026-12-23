@@ -48,7 +48,7 @@ pub(super) use layered::{Reached, child_is_opaque, copy_up, mark_opaque, modifie
 /// layer holds at the name.
 ///
 /// The one definition.
-/// [`Rooted::is_whiteout`](crate::provision::rooted::Rooted::is_whiteout) is its
+/// [`Status::is_whiteout`](crate::provision::status::Status::is_whiteout) is its
 /// predicate form for the host-side steps, the launch's placeholder checks among
 /// them, which reach `provision` only through `Rooted`.
 pub(super) fn is_whiteout(stat: &Stat) -> bool {
@@ -163,7 +163,7 @@ pub(crate) fn merged_lookup(
         .collect();
     for (at, layer) in layers.iter().enumerate() {
         match layer.stat(relative)? {
-            Some(stat) if Rooted::is_whiteout(&stat) => {
+            Some(stat) if stat.is_whiteout() => {
                 return Ok(Merged::Hidden {
                     layer: at,
                     whiteout: true,
@@ -186,7 +186,7 @@ pub(crate) fn merged_lookup(
             let Some(stat) = layer.stat(ancestor)? else {
                 break;
             };
-            match FileType::from_raw_mode(stat.st_mode) {
+            match FileType::from_raw_mode(stat.stat().st_mode) {
                 FileType::Directory if layer.is_opaque(ancestor)? => return Ok(hidden),
                 FileType::Directory => {}
                 FileType::Symlink if link == AncestorLink::PassesDown => break,
