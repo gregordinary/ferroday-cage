@@ -1,6 +1,6 @@
-//! What a builder checks of its settings that the Debian and Alpine builders
-//! check the same way: the architecture a build is for, the date it is stamped
-//! with, and the settings a plan already decides.
+//! What a builder checks of its settings that every layer resolving a plan checks
+//! the same way: the architecture a build is for, the date it is stamped with,
+//! and the settings a plan already decides.
 //!
 //! Each answer is a reason a builder wraps in its own configuration failure,
 //! so the rule and its wording are stated once and each layer still says whose

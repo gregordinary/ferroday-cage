@@ -2,7 +2,7 @@
 //!
 //! Each layer's error is its own type, naming that layer's failures in its own
 //! terms, and its `Display` is written out by hand for the same reason. What
-//! surrounds the type is the same for all three, and is declared once here by
+//! surrounds the type is the same for every layer, and is declared once here by
 //! [`layer_error!`].
 
 /// Declares a layer error's shared constructors and conversions.
@@ -32,7 +32,7 @@
 ///
 /// ```ignore
 /// layer_error! {
-///     DebianError,
+///     ToolError,
 ///     accounts,
 ///     /// Documentation appended to `at`'s.
 /// }

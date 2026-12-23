@@ -7,10 +7,10 @@
 //! include or dependency nothing satisfies, so a batch of names answers only
 //! whether all of them, and everything they depend on, were there.
 //!
-//! The Debian and Alpine layers ask the question of their own index formats and
-//! answer it with the same two sets: the real packages of the merged index, and
+//! Each layer that reads a package index asks the question of its own format and
+//! answers it with the same two sets: the real packages of the merged index, and
 //! the virtual names its entries provide with who provides each. That answer is
-//! not either format's, so it is this one type.
+//! no one format's, so it is this one type.
 //!
 //! The type is a projection rather than a retained index. A merged Debian
 //! index is on the order of 69,000 packages with their relation vectors, which

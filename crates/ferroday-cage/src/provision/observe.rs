@@ -4,7 +4,7 @@
 //! Each layer reports progress in events of its own, through an observer trait
 //! of its own, so that a caller watching one layer matches on that layer's
 //! events and implements that layer's trait. Everything around the trait is the
-//! same for all three and differs only in the event type, so it is declared
+//! same for every layer and differs only in the event type, so it is declared
 //! once, here, by [`layer_observer!`].
 
 /// Declares the machinery around a layer's observer trait.
@@ -34,10 +34,10 @@
 ///
 /// ```ignore
 /// layer_observer! {
-///     observer: DebianObserver,
-///     event: DebianEvent,
-///     layer: Debian,
-///     field: debian,
+///     observer: ToolObserver,
+///     event: ToolEvent,
+///     layer: Tool,
+///     field: tool,
 /// }
 /// ```
 macro_rules! layer_observer {

@@ -1,17 +1,16 @@
 //! The coordinates an archive is addressed by: a release, a component, and an
 //! architecture.
 //!
-//! Every distribution this crate provisions from addresses its archive by a
-//! small set of names that become directories in a URL —
-//! `dists/<suite>/<component>/binary-<architecture>` for Debian,
-//! `<release>/<component>/<architecture>` for Alpine — and that go on to become
-//! a directory under a pool root, a field of a signed index, and a line in the
+//! An archive is addressed by a small set of names that become directories in a
+//! URL — `dists/<suite>/<component>/binary-<architecture>` in an apt archive,
+//! `<release>/<component>/<architecture>` in an apk one — and that go on to
+//! become a directory under a pool root, a field of a signed index, and a line in the
 //! finished rootfs's own package configuration. [`check`] is what each of them
 //! passes before it reaches any of those, so the side that writes an archive and
 //! the side that reads one refuse the same values, in every layer.
 //!
 //! The check reports its reason rather than an error, because the layers do not
-//! share an error type and the coordinate does not belong to either of them.
+//! share an error type and the coordinate does not belong to any of them.
 //! Each caller wraps the reason in its own configuration failure.
 
 /// How many path segments one coordinate may name.

@@ -125,9 +125,9 @@ impl Keyring {
     /// later, as an archive whose signature does not verify.
     ///
     /// An ASCII-armored keyring, the form many vendors publish, is refused by
-    /// name rather than as damage. It is not decoded: the Debian layer writes
-    /// the bytes it was given into the root as a `.gpg` file, which apt reads
-    /// as a binary keyring.
+    /// name rather than as damage. It is not decoded: a layer may write the
+    /// bytes it was given into the root, as the `.gpg` file apt reads as a
+    /// binary keyring.
     ///
     /// A keyring holding no key whose signatures can be verified at all is
     /// refused: one that is empty, or whose every key is of an algorithm
@@ -313,7 +313,7 @@ impl CertificateHorizon {
 }
 
 /// What one certificate a layer trusts can still be trusted to do, and until
-/// when: Gentoo's report of its keyring and a Debian repository's of its own.
+/// when: its report of a keyring it vendors, or of one a repository is given.
 ///
 /// A keyring is a trust anchor with a shelf life, and nothing makes its
 /// certificates lapse together. Reporting per certificate rather than as a
@@ -530,14 +530,7 @@ pub(crate) mod fixture {
     /// Built through [`Keyring::parse`] over the serialized certificate rather
     /// than from the key value directly, so what a test verifies against came
     /// through the same reader a vendored keyring does -- binary, which is the
-    /// form both vendored keyrings ship in.
-    ///
-    /// The Gentoo layer's tests are its only callers: a Debian `Release` is
-    /// verified against a keyring a fixture builds through
-    /// [`Keyring::parse`] itself, where a gpkg container's `Manifest` is
-    /// verified through a `Keyring` the container fixture has to hand over. So
-    /// a build without that feature has no caller, where its sibling
-    /// [`clearsign`] has one in both layers.
+    /// form every vendored keyring ships in.
     pub(crate) fn keyring(key: &SignedSecretKey) -> Keyring {
         keyring_of([key.to_public_key()])
     }

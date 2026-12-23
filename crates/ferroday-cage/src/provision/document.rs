@@ -18,7 +18,7 @@
 //! It is the crate's own. Debian's deb822 *is* this shape, so a Debian control
 //! file reads here and a plan document written here reads in any deb822 tool —
 //! but that is a property of field-and-stanza being the plainest way to write a
-//! record, not a debt the other userland layers owe to Debian. Every layer's
+//! record, not a debt every other layer owes to Debian. Every layer's
 //! plan is written this way, each with its own field vocabulary and its own
 //! format version, and no layer's document is written in the record syntax of
 //! the archive it provisions from. An apk `APKINDEX` is single letters and a
@@ -175,8 +175,7 @@ impl<'a> Stanza<'a> {
     ///
     /// For a reader taking several fields from every stanza of a large
     /// document, where asking for each in turn would walk the stanza once per
-    /// field. The Debian and Gentoo index readers are those, so a build with
-    /// neither layer has no caller.
+    /// field: an apt archive's `Packages`, or a binhost's.
     pub(super) fn get_each<const N: usize>(&self, keys: [&str; N]) -> [Option<Cow<'a, str>>; N] {
         let mut found: [Option<Spelling<'a>>; N] = [None; N];
         let mut missing = N;
@@ -366,8 +365,8 @@ fn number<T: std::str::FromStr + fmt::Display>(
 }
 
 /// Stanzas a plan numbers from zero in the order it writes them, for each
-/// package stanza to name the one it came from: Debian's archives and Alpine's
-/// indexes.
+/// package stanza to name the one it came from: the archives or the indexes the
+/// plan was resolved against.
 ///
 /// The numbered stanzas come before the packages, so a reader resolves each
 /// package's origin as it reads the package. Each number is written out, so
@@ -484,12 +483,6 @@ pub(super) fn header<'a>(
 /// The separators are ASCII whitespace. The format's own syntax is ASCII, so a
 /// character outside it, a non-breaking space among them, is part of an entry
 /// rather than the end of one.
-///
-/// Only the Debian layer reads a list field: its plan's archive components and
-/// signing keys, and a release's architectures and components. Alpine's plan
-/// names one repository per stanza and Gentoo's one package per stanza, and a
-/// dependency closure is stanzas rather than a list, so a build of either
-/// alone has no caller.
 pub(super) fn list(value: Option<&str>) -> Vec<String> {
     value
         .unwrap_or_default()
@@ -548,11 +541,8 @@ impl Draft {
 
     /// Adds a field whose value may be empty, where empty is itself the answer.
     ///
-    /// Only the Debian layer's plan has such a field: an unsigned repository's
-    /// `Signed-By` is empty and means it. The Alpine and Gentoo plans write
-    /// every value as something or as nothing at all, so a build without
-    /// `debian` has no caller, and neither has [`put_list`](Self::put_list)
-    /// below it.
+    /// An unsigned repository's `Signed-By` is one: it is empty and means it. A
+    /// value that is merely absent is [`put_optional`](Self::put_optional)'s.
     pub(super) fn put_allowing_empty(&mut self, name: &'static str, value: &str) {
         self.fields.push(Field {
             name: Name::Known(name),

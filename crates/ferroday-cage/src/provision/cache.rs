@@ -3,9 +3,10 @@
 //!
 //! Every archive layer keeps what it downloads in a directory that may outlive
 //! the run and may be shared with other runs: the `cache_dir` a caller names on
-//! the layer's builder, or a sibling of the tree being built ([`PackageCache`]). What is in such a directory is bytes on
-//! a disk this crate does not own, so the three layers keep one discipline over
-//! it, and this module is that discipline stated once.
+//! the layer's builder, or a sibling of the tree being built
+//! ([`PackageCache`]). What is in such a directory is bytes on a disk this crate
+//! does not own, so every layer keeps one discipline over it, and this module is
+//! that discipline stated once.
 //!
 //! # Filling it
 //!
@@ -167,7 +168,7 @@ impl PackageCache {
     /// them two. A run that took a caller's cache for a directory of its own
     /// would remove it. Where either does not exist they are not one directory.
     ///
-    /// Only the Debian layer copies out of a caller's cache, so only it asks.
+    /// For a run that copies out of a caller's cache into one of its own.
     pub(crate) fn is_derived(tree: &Path, suffix: &str, dir: &Path) -> bool {
         use std::os::unix::fs::MetadataExt as _;
         match (

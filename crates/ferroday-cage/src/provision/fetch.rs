@@ -649,8 +649,8 @@ impl Failover for FetchError {
 /// the case where nothing was tried at all, which an empty list is.
 ///
 /// Generic over the entry rather than fixed to a mirror URL, because two of the
-/// walks here are over something else: the Debian index walk tries several
-/// index encodings within each mirror, which is the same rule one level down
+/// walks here are over something else: a walk for an index published in several
+/// encodings tries each within each mirror, which is the same rule one level down
 /// and nests as one call inside another. What the entry means is the caller's;
 /// what this owns is the rule for advancing past a failure and for which
 /// failure is reported at the end.
@@ -782,9 +782,7 @@ pub(crate) struct Fetched<'m> {
     ///
     /// The one that answered rather than the list: a plan resolved against a
     /// repository with a backstop records whichever served, and a record naming
-    /// the list would describe a choice rather than the choice made. The
-    /// Gentoo layer records no mirror, so a build without the other two never
-    /// reads it.
+    /// the list would describe a choice rather than the choice made.
     pub(crate) mirror: &'m str,
     /// The URL it arrived from, which a refusal of what arrived names.
     pub(crate) url: String,
@@ -1098,8 +1096,7 @@ pub(crate) mod fixture {
     }
 
     /// A transport answering every URL as an unreachable mirror does, with a
-    /// 503. The Alpine and Gentoo layers' tests use it, and a build of the
-    /// Debian layer alone does not.
+    /// 503.
     #[derive(Default)]
     pub(crate) struct Unreachable {
         /// The URLs it was asked for.

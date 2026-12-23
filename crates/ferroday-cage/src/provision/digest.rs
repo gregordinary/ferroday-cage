@@ -28,9 +28,10 @@ const CHUNK: usize = 64 * 1024;
 /// algorithm is a parameter of the digester rather than a property of it, and
 /// one archive's choice cannot quietly become another's.
 ///
-/// Every trust decision in this crate is one of these. Portage's MD5, which
-/// its package database is written in and which decides nothing, is computed
-/// apart from them, so it cannot be named where a trust decision is.
+/// Every trust decision in this crate is one of these. A digest a format
+/// records and nothing trusts, such as the MD5 portage's package database is
+/// written in, is computed apart from them, so it cannot be named where a trust
+/// decision is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Algorithm {
@@ -102,27 +103,20 @@ impl Algorithm {
 /// spelled any other way is refused where it arrives rather than compared and
 /// found unequal later, or carried into a cache file name or a URL.
 ///
-/// It is what a Debian plan's package records (`PlannedPackage::digest`): the
-/// SHA-256 its index offers, or the SHA-512 where it offers no SHA-256. It is
-/// also what a Debian plan records for each release it resolved against
-/// (`ResolvedArchive::release_sha256`), and an Alpine plan for each index
-/// (`ResolvedIndex::sha256`), both SHA-256 of the bytes that were verified, and
-/// what a Gentoo stage3 must hash to (`Stage3::sha512`).
+/// It is what a plan records for a package or a stage3, as the SHA-256 or the
+/// SHA-512 its archive states, and for each release or index the plan was
+/// resolved against, of the bytes that were verified.
 ///
 /// A refusal names one the same way: both digests of a pin the archives no
-/// longer hold (`debian::UnheldReason::Digest`), and what was recorded and what
-/// the bytes hashed to where they differ (`DebianError::Digest`,
-/// `GentooError::Digest`).
+/// longer hold, and what was recorded and what the bytes hashed to where they
+/// differ.
 ///
-/// Two digests a plan carries are deliberately not this. An Alpine package's
-/// `control_identity` is `Q1` and the base64 of a SHA-1 over the package's
-/// control segment: another algorithm, another encoding, and a segment rather
-/// than the file. A Gentoo package's `md5` is portage's bookkeeping digest of
-/// the container, which decides nothing about whether to trust it. What names
-/// a control identity is text for the same reason: `alpine::UnheldReason`'s
-/// `Identity`, and `AlpineError::Digest`, which reports a control identity or,
-/// through the same fields, the data segment's SHA-256 as the package's
-/// `.PKGINFO` spells it.
+/// Two digests a plan carries are deliberately not this. An apk's control
+/// identity is `Q1` and the base64 of a SHA-1 over the package's control
+/// segment: another algorithm, another encoding, and a segment rather than the
+/// file. So what reports one reports text. And the MD5 a Gentoo binary-package
+/// index states is portage's bookkeeping digest of the container, which decides
+/// nothing about whether to trust it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Digest {
     /// Which algorithm the value is a digest under.
@@ -309,7 +303,7 @@ pub(crate) fn each_chunk(reader: &mut impl Read, mut take: impl FnMut(&[u8])) ->
 ///
 /// The write-side counterpart of [`stream`], for bytes a copy is moving anyway:
 /// a reader that hands one segment of a container to a sink learns the
-/// segment's digest in the same pass, as the Alpine container reader does.
+/// segment's digest in the same pass, as a reader of an apk's segments does.
 ///
 /// A download is not digested this way. What a download leaves in a cache is
 /// checked by reading it back, through the check a cache hit goes through, so a

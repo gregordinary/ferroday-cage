@@ -317,8 +317,7 @@ pub(crate) struct Registration {
     /// registration.
     ///
     /// Read only where a layer reports the interpreter a foreign build ran
-    /// through, which is the Debian layer's `foreign_interpreter`; the preflight
-    /// above never needs it.
+    /// through; the preflight above never needs it.
     pub(crate) interpreter: Option<PathBuf>,
     /// The flag letters, as written.
     pub(crate) flags: String,
