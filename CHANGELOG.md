@@ -71,6 +71,8 @@ consumer upgrading can skip it.
   CI's checks job sets it.
 - `lzma-rust2` moves to 0.27, whose changes are to its multithreaded writers,
   which nothing here uses.
+- Dependencies refreshed within their ranges, in the workspace's lockfile and
+  the fuzzing harness's alike.
 
 ## [0.7.0] - 2026-12-22
 
