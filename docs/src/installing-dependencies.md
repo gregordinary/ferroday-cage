@@ -48,7 +48,9 @@ Some things the sandbox leaves as they are:
 
 Both launches need Linux 5.11, for an
 [overlay](host-requirements.md#overlay-rooted-cages) the calling user can mount.
-The commands run in the project's directory, and use two variables:
+Inside a container, the first launch also needs [the tun
+device](running-in-a-container.md#the-tun-device). The commands run in the
+project's directory, and use two variables:
 
 ```sh
 PROFILES=~/src/ferroday-cage/crates/ferroday-cage/examples

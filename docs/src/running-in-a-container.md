@@ -3,8 +3,8 @@
 A sandbox can run inside a container, such as a build step in a CI job. A
 harness deployed as a pod can confine the tools it runs the same way. A
 container runtime's defaults refuse what a sandbox is built from, in four
-places, and a fifth refuses what a sandbox can be given. This chapter says what each refuses and why, then gives the remedies
-for Docker and for Kubernetes.
+places, and two more refuse what a sandbox can be given. This chapter says what
+each refuses and why, then gives the remedies for Docker and for Kubernetes.
 
 ## The seccomp profile
 
@@ -100,6 +100,19 @@ not apply inside a default container, and a launch that names a parent there
 is refused with `CgroupRefusal::ReadOnly`. Limit the container itself instead,
 through the runtime's own resource settings.
 
+## The tun device
+
+The [native network stack](userspace-networking.md#the-native-stack) opens
+`/dev/net/tun`, which a runtime leaves out of a container's `/dev`. A launch
+with `fcage --netstack` then exits 125 with `could not open /dev/net/tun`, and
+`NetStack::attach` fails with `NetStackError::TapOpen`. The [install
+profiles](installing-dependencies.md) fetch through the stack, so they need the
+device too.
+
+Give the container the device. It needs no capability: the stack creates its
+interface in the sandbox's own network namespace. `CAP_NET_ADMIN` without the
+device does not help.
+
 ## Docker
 
 The generated seccomp profile, no AppArmor confinement, and an unmasked procfs:
@@ -118,6 +131,17 @@ container's own processes can then read and write what those masks covered, as
 far as the container's capabilities allow. Where that is too much, leave the
 procfs masked and share the PID namespace instead, with `fcage --share-pid` or
 `CageBuilder::pid_namespace(false)`.
+
+For a sandbox with a network stack, add the tun device:
+
+```sh
+docker run \
+    --security-opt seccomp=fcage-seccomp.json \
+    --security-opt apparmor=unconfined \
+    --security-opt systempaths=unconfined \
+    --device /dev/net/tun \
+    IMAGE fcage --rootfs /srv/rootfs --netstack -- /bin/true
+```
 
 ## Kubernetes
 
@@ -148,6 +172,9 @@ spec:
 On a cluster without user namespaces, leave out `hostUsers` and `procMount`, and
 share the PID namespace in the sandbox instead.
 
+A pod's specification has no counterpart of Docker's `--device`. A device plugin
+on the node offers a device such as `/dev/net/tun` to the pods that request it.
+
 ## Sharing the PID namespace
 
 With `pid_namespace(false)`, the managed profile binds the container's `/proc`,
@@ -174,5 +201,7 @@ what this chapter says:
 - Docker's own seccomp profile refuses the sandbox's namespaces.
 - Docker's own AppArmor profile refuses the sandbox's mounts, and the launch
   names it.
+- A network stack is refused without `/dev/net/tun`, and attaches with
+  `--device /dev/net/tun`, as root and as another user.
 
 It also records how the container's cgroup filesystem is mounted.

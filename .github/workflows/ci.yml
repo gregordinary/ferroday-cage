@@ -644,6 +644,13 @@ jobs:
             -- "${seccomp[@]}" --security-opt systempaths=unconfined --
           echo "::endgroup::"
 
+          echo "::group::A network stack needs the tun device, and no capability"
+          stack=("${seccomp[@]}" "${unconfined[@]}")
+          launch 125 "could not open /dev/net/tun" -- "${stack[@]}" -- --share-pid --netstack
+          launch 0 "" -- "${stack[@]}" --device /dev/net/tun -- --share-pid --netstack
+          launch 0 "" -- "${stack[@]}" --device /dev/net/tun --user 1000:1000 -- --share-pid --netstack
+          echo "::endgroup::"
+
           echo "::group::The container's cgroup filesystem"
           docker run --rm "$IMAGE" sh -c 'grep " /sys/fs/cgroup " /proc/self/mountinfo || true' | tee cgroup.txt
           echo "::endgroup::"

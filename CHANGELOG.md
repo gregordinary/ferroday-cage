@@ -57,6 +57,8 @@ consumer upgrading can skip it.
 - The guide gains a chapter, "Installing dependencies", which runs those
   profiles from the fetch to the applied outputs. It covers a package published
   only as source, a script that downloads, and a registry proxy.
+- The guide's "Running inside a container" covers `/dev/net/tun`, which the
+  network stack needs and a container runtime leaves out.
 - The guide's "Capability drops" states which files a command that keeps its
   capabilities reads past their mode.
 - The guide gains a chapter, "Confining a virtual machine monitor", which runs a
@@ -71,6 +73,8 @@ consumer upgrading can skip it.
 - `tests/kvm.rs` creates a virtual machine in a sandbox under the chapter's
   restrictions. `FERRODAY_CAGE_REQUIRE_KVM` turns its skip into a failure, and
   CI's checks job sets it.
+- CI's container job holds the network stack to being refused without
+  `/dev/net/tun` and attaching with it.
 - `lzma-rust2` moves to 0.27, whose changes are to its multithreaded writers,
   which nothing here uses.
 - Dependencies refreshed within their ranges, in the workspace's lockfile and
