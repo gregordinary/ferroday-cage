@@ -191,8 +191,8 @@ impl NetStack {
     /// so it answers by the address rules: a destination a name rule alone
     /// would admit answers `false`, and one a name rule alone would refuse
     /// answers as the address rules have it. An `@local` rule matches the
-    /// private ranges here, and not the host's own networks, which an
-    /// attachment reads as it attaches.
+    /// private ranges here, and the host's own networks only where
+    /// [`with_own_networks`](Self::with_own_networks) has read them.
     ///
     /// ```
     /// use ferroday_cage::{NetStack, Transport};
@@ -212,6 +212,52 @@ impl NetStack {
     /// ```
     pub fn forwards(&self, transport: Transport, destination: SocketAddr) -> bool {
         policy::host_target(transport, destination.into(), &self.plan, None).is_ok()
+    }
+
+    /// The stack with the host's own networks read, so that
+    /// [`forwards`](Self::forwards) decides an `@local` rule by them, as an
+    /// attachment made now would.
+    ///
+    /// They are read as [`attach`](Self::attach) reads them, in the calling
+    /// thread's network namespace, and only where a destination rule decides by
+    /// them. They are a snapshot. An attachment of the stack reads them again,
+    /// as they stand then.
+    ///
+    /// A stack that allows `@local` alone tells the addresses an allow name rule
+    /// admits none of:
+    ///
+    /// ```no_run
+    /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// use ferroday_cage::{NetStack, Transport};
+    ///
+    /// let local = NetStack::builder()
+    ///     .allow("@local".parse()?)
+    ///     .build()?
+    ///     .with_own_networks()?;
+    /// // A global address, which is local where the host's LAN holds it.
+    /// let printer = "[2001:db8:1:2::77]:631".parse()?;
+    /// if local.forwards(Transport::Tcp, printer) {
+    ///     println!("{printer} needs an address rule");
+    /// }
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`NetStackError::OwnNetworks`] where they cannot all be read.
+    pub fn with_own_networks(mut self) -> Result<NetStack, NetStackError> {
+        self.plan.policy.own = self.own_networks()?;
+        Ok(self)
+    }
+
+    /// The host's own networks as they stand now, where a destination rule
+    /// decides by them, and none where no rule does.
+    fn own_networks(&self) -> Result<Vec<(IpAddr, u8)>, NetStackError> {
+        match self.plan.policy.reads_own_networks() {
+            true => own::networks(),
+            false => Ok(Vec::new()),
+        }
     }
 
     /// The addresses the stack's nameserver answers on, for the sandbox's
@@ -324,10 +370,7 @@ impl NetStack {
         // The host's own networks, where a rule decides by them, as they stand
         // now. Read before the tap exists, so a failure to read them leaves
         // nothing to tear down.
-        let own = match self.plan.policy.reads_own_networks() {
-            true => own::networks()?,
-            false => Vec::new(),
-        };
+        let own = self.own_networks()?;
 
         let namespaces =
             pending

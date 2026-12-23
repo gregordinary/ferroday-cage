@@ -13,11 +13,9 @@
 //!   which is listed too.
 //! - A name rule admits an address the stack's nameserver resolved. A flow to
 //!   one it did not is listed by address.
-//! - A name rule admits TCP, and no private address. A flow of datagrams, or to
-//!   a private address, is listed by address, beside the name that resolves to
-//!   it. The host's own networks are private to a name rule too, and only an
-//!   attached stack knows them, so a flow to a global address on one is listed
-//!   by name alone, and a run held to the list is refused there.
+//! - A name rule admits TCP, and no local address: one in a private range, or on
+//!   one of the host's own networks. A flow of datagrams, or to a local address,
+//!   is listed by address, beside the name that resolves to it.
 //!
 //! What the list cannot say in a rule it says in a comment, and it admits
 //! nothing it does not list. An empty `allow` would: a stack with no rule
@@ -190,8 +188,8 @@ enum Why {
     /// The address was reached with no name resolved to it, for this server
     /// where the flow named one.
     ByAddress(Option<String>),
-    /// The address is private, and this name resolves to it.
-    Private(String),
+    /// The address is local, and this name resolves to it.
+    Local(String),
     /// Datagrams went to the address, and this name resolves to it.
     Udp(String),
 }
@@ -217,8 +215,8 @@ impl Why {
             Why::ByAddress(Some(server)) => {
                 format!("Reached by address, and asked for {server}.")
             }
-            Why::Private(name) => {
-                format!("A private address of {name}, which no name rule admits.")
+            Why::Local(name) => {
+                format!("A local address of {name}, which no name rule admits.")
             }
             Why::Udp(name) => format!(
                 "An address of {name}, over UDP, which no name rule admits. Other names can \
@@ -274,8 +272,8 @@ impl Rules {
 
 /// Learns what a run reached, from the stack's reports as they come.
 pub(crate) struct Learner {
-    /// The run's stack held to `@local`, which forwards to a private address
-    /// and no other.
+    /// The run's stack held to `@local`, which forwards to a local address and
+    /// no other. The host's own networks are read before the run starts.
     local: NetStack,
     /// The last flow at each key.
     flows: HashMap<FlowKey, Reach>,
@@ -296,7 +294,7 @@ impl Learner {
     pub(crate) fn new(stack: &NetStackBuilder) -> Result<Learner, NetStackError> {
         let local = "@local".parse().expect("`@local` is a rule");
         Ok(Learner {
-            local: stack.clone().allow(local).build()?,
+            local: stack.clone().allow(local).build()?.with_own_networks()?,
             flows: HashMap::new(),
             earlier: HashSet::new(),
             looked_up: HashSet::new(),
@@ -473,7 +471,7 @@ impl Learner {
             }
         }
         if self.local.forwards(transport, destination) {
-            rules.address(transport, destination, Why::Private(name.clone()));
+            rules.address(transport, destination, Why::Local(name.clone()));
         }
     }
 
@@ -706,7 +704,7 @@ mod tests {
         );
         let said = comments(&learner, "tcp:10.9.8.7:80");
         assert!(
-            said[0].contains("private address of mirror.example"),
+            said[0].contains("local address of mirror.example"),
             "{said:?}"
         );
         let said = comments(&learner, "tcp:198.51.100.7:443");

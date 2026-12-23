@@ -1269,14 +1269,12 @@ Each rule is one name or one address, on one port:
   Client Hello is one of these, and a name rule [refuses it](#server-names).
 - A flow to an address the stack's nameserver did not resolve is listed by
   address.
-- A name rule admits no private address and no UDP. A flow to either is listed by
-  address, beside the name whose lookup it needs. A QUIC connection is listed by
-  its server's name alone, since its client falls back to TCP.
+- A name rule admits no UDP, and no address `@local` matches: one in a private
+  range, or on one of the [host's own networks](#names) as they stood when the run
+  started. A flow to either is listed by address, beside the name whose lookup it
+  needs. A QUIC connection is listed by its server's name alone, since its client
+  falls back to TCP.
 - A flow through a mapped gateway port is not listed, since no rule decides it.
-
-A name rule also admits no address on the [host's own networks](#names), private
-or not. A flow to a global address on one is listed by name alone. A run held to
-the list is refused there, and `fcage` says why. Add its address by hand.
 
 The file never admits more than it lists. A run that reached nothing is written
 as a table that denies everything, since a stack with an empty `allow` carries
@@ -1287,7 +1285,8 @@ too.
 `FILE` must not exist. It is written once the command has ended, whatever its
 status, or once its `--timeout` has expired. A `--serve` session writes it at its
 end. A run whose command never starts writes none. Where the file cannot be
-written, `fcage` exits 125, whatever the command's status.
+written, `fcage` exits 125, whatever the command's status. Where the host's own
+networks cannot be read, it exits 125 before the command starts.
 
 ### A worked example
 

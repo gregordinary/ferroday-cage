@@ -3377,6 +3377,7 @@ pub fn ferroday_cage::NetStack::attach(&self, &ferroday_cage::Pending<'_>) -> co
 pub fn ferroday_cage::NetStack::builder() -> ferroday_cage::NetStackBuilder
 pub fn ferroday_cage::NetStack::forwards(&self, ferroday_cage::Transport, core::net::socket_addr::SocketAddr) -> bool
 pub fn ferroday_cage::NetStack::nameservers(&self) -> alloc::vec::Vec<core::net::ip_addr::IpAddr>
+pub fn ferroday_cage::NetStack::with_own_networks(self) -> core::result::Result<ferroday_cage::NetStack, ferroday_cage::NetStackError>
 impl core::default::Default for ferroday_cage::NetStack
 pub fn ferroday_cage::NetStack::default() -> Self
 impl core::marker::Freeze for ferroday_cage::NetStack

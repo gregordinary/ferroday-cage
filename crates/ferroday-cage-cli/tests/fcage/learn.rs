@@ -132,17 +132,16 @@ fn rules(path: &Path, key: &str) -> Vec<String> {
 /// other name at that address, which the run looked up and did not ask for.
 #[test]
 fn the_learned_rules_admit_their_run_and_refuse_another_name_at_its_address() {
-    let Some(site) = Site::open() else {
-        return;
-    };
-    if !site.address.is_private() {
-        // A name rule admits no address on the host's own networks, and a run
-        // that learns tells only a private range apart, so a list learned from
-        // a global address of the host's own does not admit its run.
-        common::require::premise_unmet("the host's own address is not a private one");
-        return;
+    if let Some(site) = Site::open() {
+        learned_rules_admit_their_run_alone(&site, "learn-replay");
     }
-    let dir = common::scratch_dir("learn-replay");
+}
+
+/// Learns from a run that asks `site` for one of its two names, with the file
+/// in the scratch directory `scratch` names, and holds two runs to what it
+/// learned: the same one, and one that asks for the other name.
+fn learned_rules_admit_their_run_alone(site: &Site, scratch: &str) {
+    let dir = common::scratch_dir(scratch);
     let learned = dir.join("learned.toml");
     let learned = learned.to_str().expect("a UTF-8 path");
     // The other name is resolved last, so it is the flow's own name. The
@@ -156,7 +155,7 @@ fn the_learned_rules_admit_their_run_and_refuse_another_name_at_its_address() {
     assert!(run.status.success(), "{}", stderr(&run));
     assert_eq!(answered, 1, "{}", stderr(&run));
     assert_eq!(stderr(&run), "", "nothing is left to say of a whole list");
-    let Site { address, port, .. } = &site;
+    let Site { address, port, .. } = site;
     assert_eq!(
         rules(Path::new(learned), "allow"),
         [
@@ -173,6 +172,76 @@ fn the_learned_rules_admit_their_run_and_refuse_another_name_at_its_address() {
     assert_eq!(answered, 0, "{}", stderr(&other));
     let refused = format!("question for {BESIDE} from");
     assert!(stderr(&other).contains(&refused), "{}", stderr(&other));
+}
+
+/// Set inside a sandbox to make [`probe_a_global_address_of_the_host_s_own`]
+/// probe rather than return.
+const GLOBAL_PROBE: &str = "FCAGE_TEST_LEARN_GLOBAL";
+
+/// A list learned from a global address on one of the host's own networks
+/// admits its run too: a name rule admits no more there than in a private
+/// range, so the address is listed beside the name.
+///
+/// The host's own address is commonly a private one, so the probe is this test
+/// binary run again inside a sandbox, whose network stack gives it an address
+/// of a documentation block, which no private range holds. That sandbox is the
+/// probe's host. The outer `fcage` is the built one, whichever the suite tests,
+/// so that no profile of its own refuses the inner one its user namespace, and
+/// its unix-socket restriction is turned off, since the kernel refuses the
+/// inner launch its mounts under it.
+#[test]
+fn the_learned_rules_admit_a_run_to_a_global_address_of_the_host_s_own() {
+    if common::fixture_rootfs().is_none() || !common::require::tun() {
+        return;
+    }
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let cache = common::cache_dir();
+    // The fixture's script is in the source tree, which can hold the cache.
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = source.canonicalize().expect("the workspace's own path");
+    let mut command = Command::new(common::BUILT);
+    command
+        .args(["--host-rootfs", "--no-landlock-resolve-unix"])
+        .args(["--bind", "/dev/net/tun", "/dev/net/tun"])
+        .arg("--ro-bind")
+        .args([&source, &source])
+        .args(["--ro-bind", fcage_path(), fcage_path()])
+        .arg("--bind")
+        .args([&cache, &cache])
+        .arg("--ro-bind")
+        .arg(&exe)
+        .arg("/tmp/probe")
+        .args(["--setenv", GLOBAL_PROBE, "1"])
+        .args(["--setenv", common::FIXTURE_DIR])
+        .arg(&cache)
+        .args(["--netstack", "--netstack-cidr", "203.0.113.0/24"])
+        .args(["--", "/tmp/probe"])
+        .args(common::rerun_args(&common::test_name!(
+            probe_a_global_address_of_the_host_s_own
+        )))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = common::run_bounded(&mut command, PATIENCE);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("probe learned"),
+        "the probe did not learn:\n{stdout}\n{}",
+        stderr(&output),
+    );
+}
+
+/// Not a test of its own: with [`GLOBAL_PROBE`] set, runs the replay against a
+/// server on a global address. Without the variable it does nothing.
+#[test]
+fn probe_a_global_address_of_the_host_s_own() {
+    if std::env::var_os(GLOBAL_PROBE).is_none() {
+        return;
+    }
+    let site = Site::open().expect("the parent runs the probe only where sandboxes launch");
+    assert_eq!(site.address, Ipv4Addr::new(203, 0, 113, 15));
+    learned_rules_admit_their_run_alone(&site, "learn-replay-global");
+    println!("probe learned");
 }
 
 /// A profile's allow rules are set aside for the run, which `fcage` says, and

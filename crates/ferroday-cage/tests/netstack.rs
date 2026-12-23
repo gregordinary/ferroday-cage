@@ -15,8 +15,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ferroday_cage::{
-    Cage, CageBuilder, FlowAdmission, FlowRefusal, NetStack, NetStackError, NetStackReport,
-    Network, RawMount, Transport,
+    Cage, CageBuilder, FlowAdmission, FlowRefusal, NetStack, NetStackBuilder, NetStackError,
+    NetStackReport, Network, RawMount, Transport,
 };
 
 #[test]
@@ -1839,16 +1839,103 @@ fn probe_attach_where_netlink_is_refused() {
         .expect("the stack stops cleanly");
     for rule in ["example.com", "tcp:@local:22"] {
         let err = attach(rule).expect_err("the rule needs the host's networks");
-        assert!(
-            matches!(
-                &err,
-                NetStackError::OwnNetworks { source: Some(source), .. }
-                    if source.raw_os_error() == Some(libc::EPERM)
-            ),
-            "{rule}: {err:?}",
-        );
+        let ahead = NetStack::builder()
+            .allow(rule.parse().expect("a destination rule"))
+            .build()
+            .expect("a valid stack configuration")
+            .with_own_networks()
+            .expect_err("reading them ahead of an attachment fails too");
+        for err in [err, ahead] {
+            assert!(
+                matches!(
+                    &err,
+                    NetStackError::OwnNetworks { source: Some(source), .. }
+                        if source.raw_os_error() == Some(libc::EPERM)
+                ),
+                "{rule}: {err:?}",
+            );
+        }
     }
+    NetStack::default()
+        .with_own_networks()
+        .expect("a stack without rules needs none of them");
     println!("probe refused");
+}
+
+/// Set inside a sandbox to make [`probe_the_host_s_own_networks`] probe rather
+/// than return.
+const OWN_NETWORKS_PROBE: &str = "FERRODAY_CAGE_TEST_NETSTACK_OWN_NETWORKS";
+
+/// `forwards` decides an `@local` rule by the host's own networks once they are
+/// read, as an attachment does.
+///
+/// The probe is this test binary run again inside a sandbox, whose stack gives
+/// it an address in a documentation block, which no private range holds: the
+/// sandbox is the probe's host, and that block its own network.
+#[test]
+fn forwards_decides_by_the_host_s_own_networks_once_they_are_read() {
+    if common::fixture_rootfs().is_none() || !common::require::tun() {
+        return;
+    }
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let mut observer = Collect::default();
+    let cage = Cage::builder()
+        .host_rootfs()
+        .bind_ro(&exe, "/tmp/probe")
+        .command("/tmp/probe")
+        .args(common::rerun_args(&common::test_name!(
+            probe_the_host_s_own_networks
+        )))
+        .env(OWN_NETWORKS_PROBE, "1")
+        .build()
+        .expect("a valid sandbox configuration");
+    let pending = cage
+        .spawn_pending_with(&mut observer)
+        .expect("the pending sandbox launches");
+    let handle = NetStack::builder()
+        .ipv4_cidr("203.0.113.0/24".parse().expect("a subnet"))
+        .build()
+        .expect("a valid stack configuration")
+        .attach(&pending)
+        .expect("the stack attaches");
+    let mut running = pending.proceed().expect("the command is released");
+    let status = running.wait().expect("the wait completes");
+    drop(running);
+    handle.stop().expect("the stack stops cleanly");
+    let stdout = String::from_utf8_lossy(&observer.stdout);
+    assert!(
+        status.success() && stdout.contains("probe read"),
+        "the probe did not read the networks:\n{stdout}",
+    );
+}
+
+/// Not a test of its own: with [`OWN_NETWORKS_PROBE`] set, asks stacks about an
+/// address on the network of its sandbox's interface before and after that
+/// network is read. Without the variable it does nothing.
+#[test]
+fn probe_the_host_s_own_networks() {
+    if std::env::var_os(OWN_NETWORKS_PROBE).is_none() {
+        return;
+    }
+    let neighbour = SocketAddr::from(([203, 0, 113, 77], 443));
+    let elsewhere = SocketAddr::from(([198, 51, 100, 7], 443));
+    let build = |stack: NetStackBuilder| stack.build().expect("a valid stack configuration");
+    let read = |stack: NetStack| stack.with_own_networks().expect("the networks are read");
+    let local = || "@local".parse().expect("a destination rule");
+
+    let inward = build(NetStack::builder().allow(local()));
+    assert!(
+        !inward.forwards(Transport::Tcp, neighbour),
+        "nothing is read"
+    );
+    let inward = read(inward);
+    assert!(inward.forwards(Transport::Tcp, neighbour));
+    assert!(!inward.forwards(Transport::Tcp, elsewhere));
+
+    let outward = read(build(NetStack::builder().deny(local())));
+    assert!(!outward.forwards(Transport::Tcp, neighbour));
+    assert!(outward.forwards(Transport::Tcp, elsewhere));
+    println!("probe read");
 }
 
 /// The stand-in resolver the name-rule tests ask, with records of a second's

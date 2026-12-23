@@ -184,14 +184,16 @@ pub enum NetStackError {
         /// What makes it unusable.
         reason: &'static str,
     },
-    /// The host's own networks could not be read when the stack attached,
-    /// and a destination rule decides by them: an allow name rule, which
-    /// admits no address on them, or an `@local` rule, which matches them.
+    /// The host's own networks could not be read when the stack attached, or
+    /// when [`NetStack::with_own_networks`](crate::NetStack::with_own_networks)
+    /// asked for them, and a destination rule decides by them: an allow name
+    /// rule, which admits no address on them, or an `@local` rule, which matches
+    /// them.
     ///
     /// They are asked of the kernel over rtnetlink, in the network namespace
-    /// of the thread that attaches the stack. A rule would admit an address
-    /// on a network left unread, so an attachment that cannot read them all
-    /// fails rather than leave one out. A service whose address families are
+    /// of the thread that asks. A rule would admit an address on a network left
+    /// unread, so a reading that cannot take them all fails rather than leave
+    /// one out. A service whose address families are
     /// restricted, as systemd's `RestrictAddressFamilies` restricts them, needs
     /// `AF_NETLINK` among them for such a rule.
     #[non_exhaustive]

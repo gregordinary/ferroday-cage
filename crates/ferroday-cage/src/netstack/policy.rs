@@ -48,7 +48,9 @@ pub(super) struct Policy {
     /// The rules that refuse, in the order given.
     pub(super) deny: Vec<DestinationRule>,
     /// The host's own networks, which a name rule admits no address on, read
-    /// when the stack attaches where a rule decides by them
+    /// when the stack attaches, or before it by
+    /// [`NetStack::with_own_networks`](super::NetStack::with_own_networks),
+    /// where a rule decides by them
     /// ([`reads_own_networks`](Self::reads_own_networks)); see
     /// [`own`](super::own).
     pub(super) own: Vec<(IpAddr, u8)>,

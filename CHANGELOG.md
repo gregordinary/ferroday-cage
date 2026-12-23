@@ -46,6 +46,8 @@ consumer upgrading can skip it.
   held to no allow rule, a profile's own set aside, and still to every deny rule.
   `FILE` must not exist. One that leaves something out says so, and a run that
   reached nothing is written as a table that denies everything.
+- `NetStack::with_own_networks` reads the host's own networks before an
+  attachment does, so `NetStack::forwards` decides an `@local` rule by them.
 - Three example profiles install a project's dependencies: `install-npm.toml`,
   `install-python.toml` and `install-cargo.toml`, beside `agent-tools.toml` in
   the library's `examples`. Each takes two launches of `fcage`. The first
