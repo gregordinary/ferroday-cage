@@ -61,7 +61,7 @@ error found later is a `failed` event whose `error` is `usage`.
 A launch whose seccomp filter refuses its command a call writes:
 
 ```json
-{"event":"hello","protocol":1,"fcage":"0.8.0"}
+{"event":"hello","protocol":1,"fcage":"0.8.1"}
 {"event":"started","pid":220894}
 {"event":"seccomp","report":"denied","syscall":"unshare","number":272,"audit-arch":"0xc000003e","thread":220895,"command":"unshare","arguments":["0x10000000","0x7ffe77868e70","0x0","0x8","0x7ffe77869060","0x0"],"errno":"EPERM","text":"fcage: the seccomp filter denied unshare to thread 220895 (unshare): EPERM"}
 {"event":"exited","code":1,"core-dumped":false,"timed-out":false,"shell-code":1,"usage":{"user-time-us":0,"system-time-us":1623,"peak-rss-bytes":6840320}}
@@ -234,7 +234,7 @@ adds after a release of `fcage` reads `other` in that release, and the event's
 A command that does not exist fails at the step that executes it:
 
 ```json
-{"event":"hello","protocol":1,"fcage":"0.8.0"}
+{"event":"hello","protocol":1,"fcage":"0.8.1"}
 {"event":"failed","error":"setup","step":"exec","errno":"ENOENT","shell-code":127,"text":"fcage: sandbox setup failed while executing the command (\"/nonexistent\"): No such file or directory (os error 2)"}
 ```
 
@@ -494,7 +494,7 @@ byte.
 
 ### `hello`
 
-`hello` takes no `params` and answers `{"protocol": 1, "fcage": "0.8.0"}`, the
+`hello` takes no `params` and answers `{"protocol": 1, "fcage": "0.8.1"}`, the
 members of a stream's `hello` event. A client calls it to learn what the
 server speaks, and need not.
 

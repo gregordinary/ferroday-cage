@@ -25,6 +25,12 @@ consumer upgrading can skip it.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-23
+
+`fcage` 0.8.1, which requires this release of the library. The network stack
+reports the server each flow asks for, `fcage` learns an allowlist from a run,
+and three example profiles install a project's dependencies in a sandbox.
+
 ### Added
 
 - The network stack reports the server a flow asks for, as
@@ -6131,7 +6137,8 @@ Initial public release. The [README](README.md) describes what the library
 does, and the [guide](https://gregordinary.github.io/ferroday-cage/) covers
 it in full.
 
-[Unreleased]: https://github.com/gregordinary/ferroday-cage/compare/v0.7.0...HEAD
+[Unreleased]: https://github.com/gregordinary/ferroday-cage/compare/v0.7.1...HEAD
+[0.7.1]: https://github.com/gregordinary/ferroday-cage/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/gregordinary/ferroday-cage/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/gregordinary/ferroday-cage/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/gregordinary/ferroday-cage/compare/v0.5.1...v0.5.2
