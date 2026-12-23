@@ -301,16 +301,16 @@ pub mod fuzzing {
         client_hello, destination_rule, dns_query, dns_stream, guest_frame, held_stream, http_head,
         quic_initial,
     };
-    #[cfg(feature = "alpine")]
-    pub use crate::provision::fuzzing::{apk_installed, apk_metadata, apk_package};
-    #[cfg(feature = "debian")]
-    pub use crate::provision::fuzzing::{deb, debian_indexes, dpkg_status};
     #[cfg(feature = "tarball")]
     pub use crate::provision::fuzzing::{decompress, tar_extraction};
+    #[cfg(feature = "alpine")]
+    pub use crate::provision::layer_fuzzing::{apk_installed, apk_metadata, apk_package};
+    #[cfg(feature = "debian")]
+    pub use crate::provision::layer_fuzzing::{deb, debian_indexes, dpkg_status};
     #[cfg(feature = "gentoo")]
-    pub use crate::provision::fuzzing::{gentoo_dependencies, gentoo_index, gpkg};
+    pub use crate::provision::layer_fuzzing::{gentoo_dependencies, gentoo_index, gpkg};
     #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-    pub use crate::provision::fuzzing::{http_response, stanza_document};
+    pub use crate::provision::layer_fuzzing::{http_response, stanza_document};
     #[cfg(feature = "serde")]
     pub use crate::spec::fuzzing::{ProfileFormat, restricted_profile};
 
@@ -321,8 +321,8 @@ pub mod fuzzing {
         /// A target the fuzz harness runs: its name there, and its reader.
         type Target = (&'static str, fn(&[u8]));
 
-        /// Every target the fuzz harness runs, as this build's features
-        /// provide them.
+        /// The targets read from outside the archive layers, as this build's
+        /// features provide them.
         const TARGETS: &[Target] = &[
             #[cfg(feature = "netstack")]
             ("dns_query", super::dns_query),
@@ -344,34 +344,23 @@ pub mod fuzzing {
             ("decompress", super::decompress),
             #[cfg(feature = "tarball")]
             ("tar_extraction", super::tar_extraction),
-            #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-            ("stanza_document", super::stanza_document),
-            #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-            ("http_response", super::http_response),
-            #[cfg(feature = "alpine")]
-            ("apk_metadata", super::apk_metadata),
-            #[cfg(feature = "alpine")]
-            ("apk_package", super::apk_package),
-            #[cfg(feature = "alpine")]
-            ("apk_installed", super::apk_installed),
-            #[cfg(feature = "debian")]
-            ("deb", super::deb),
-            #[cfg(feature = "debian")]
-            ("debian_indexes", super::debian_indexes),
-            #[cfg(feature = "debian")]
-            ("dpkg_status", super::dpkg_status),
-            #[cfg(feature = "gentoo")]
-            ("gentoo_dependencies", super::gentoo_dependencies),
-            #[cfg(feature = "gentoo")]
-            ("gpkg", super::gpkg),
-            #[cfg(feature = "gentoo")]
-            ("gentoo_index", super::gentoo_index),
             #[cfg(feature = "serde")]
             (
                 "restricted_profile",
                 super::restricted_profile::<crate::spec::fuzzing::Toml>,
             ),
         ];
+
+        /// Every target the fuzz harness runs, as this build's features
+        /// provide them: [`TARGETS`], and the archive layers' own.
+        fn targets() -> Vec<Target> {
+            [
+                TARGETS,
+                #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
+                crate::provision::layer_fuzzing::TARGETS,
+            ]
+            .concat()
+        }
 
         /// Every file under `tests/fixtures`, in a stable order. Each is the
         /// format a suite reads it as, and to every other target it is input
@@ -401,7 +390,7 @@ pub mod fuzzing {
         fn every_target_holds_over_the_committed_fixtures() {
             let fixtures = committed_fixtures();
             assert!(!fixtures.is_empty(), "no committed fixtures were found");
-            for &(name, target) in TARGETS {
+            for (name, target) in targets() {
                 for (path, bytes) in &fixtures {
                     let n = bytes.len();
                     for cut in [0, 1.min(n), n / 2, n.saturating_sub(1), n] {
@@ -425,7 +414,7 @@ pub mod fuzzing {
         mod harness {
             use std::path::Path;
 
-            use super::TARGETS;
+            use super::targets;
 
             /// A file of the repository's as TOML.
             fn toml_of(path: &str) -> toml::Table {
@@ -449,7 +438,7 @@ pub mod fuzzing {
                     .map(|bin| bin["name"].as_str().expect("a target's name"))
                     .collect();
                 declared.sort_unstable();
-                let mut run: Vec<&str> = TARGETS.iter().map(|(name, _)| *name).collect();
+                let mut run: Vec<&str> = targets().iter().map(|(name, _)| *name).collect();
                 run.sort_unstable();
                 assert_eq!(run, declared);
 

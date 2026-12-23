@@ -38,6 +38,7 @@ userland = [
     "http",
     "layer",
     "layer_error",
+    "layer_fuzzing",
     "observe",
     "openpgp",
     "preflight",
@@ -610,59 +611,9 @@ tests = 1
 why = "As above."
 
 [[reverse]]
-item = "provision::gentoo::exercise_dependencies"
-code = 1
-why = "The provisioners' fuzzing module, which exists only under `--cfg fuzzing` and hands the fuzz targets the Gentoo dependency reader. A crate of the userlands' own would carry the target with it."
-
-[[reverse]]
-item = "provision::alpine::exercise_installed"
-code = 1
-why = "As above, for the reader of a root's installed-package database."
-
-[[reverse]]
-item = "provision::alpine::exercise_metadata"
-code = 1
-why = "As above, for the Alpine index and `.PKGINFO` readers."
-
-[[reverse]]
-item = "provision::alpine::exercise_package"
-code = 1
-why = "As above, for the `.apk` reader."
-
-[[reverse]]
-item = "provision::debian::exercise_deb"
-code = 1
-why = "As above, for the `.deb` container reader."
-
-[[reverse]]
-item = "provision::debian::exercise_indexes"
-code = 1
-why = "As above, for the Debian `Release` and `Packages` readers."
-
-[[reverse]]
-item = "provision::debian::exercise_status"
-code = 1
-why = "As above, for the reader of a base's dpkg status database."
-
-[[reverse]]
-item = "provision::document::exercise"
-code = 1
-why = "As above, for the field-and-stanza document reader."
-
-[[reverse]]
-item = "provision::http::exercise"
-code = 1
-why = "As above, for the HTTP response reader."
-
-[[reverse]]
-item = "provision::gentoo::exercise_container"
-code = 1
-why = "As above, for the gpkg container reader."
-
-[[reverse]]
-item = "provision::gentoo::exercise_index"
-code = 1
-why = "As above, for the binhost's `Packages` reader."
+item = "provision::layer_fuzzing::TARGETS"
+tests = 1
+why = "The crate's test that runs every fuzz target over the committed fixtures, which takes the layers' targets as one table. A crate of the userlands' own would run them in a test of its own."
 
 # Userland feature gates outside the userland side: `cfg` predicates naming
 # `debian`, `alpine` or `gentoo`, one per predicate.
@@ -682,7 +633,7 @@ tests = 1
 [[gate]]
 path = "crates/ferroday-cage/src/lib.rs"
 code = 7
-tests = 13
+tests = 3
 
 [[gate]]
 path = "crates/ferroday-cage/src/number.rs"
@@ -691,7 +642,7 @@ tests = 2
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
-code = 34
+code = 35
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/accounts.rs"
@@ -726,10 +677,6 @@ tests = 2
 path = "crates/ferroday-cage/src/provision/extract/overlay.rs"
 code = 3
 tests = 1
-
-[[gate]]
-path = "crates/ferroday-cage/src/provision/fuzzing.rs"
-code = 11
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/identity.rs"

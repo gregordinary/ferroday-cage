@@ -84,6 +84,11 @@ mod http;
 mod identity;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod layer_error;
+#[cfg(all(
+    any(test, fuzzing),
+    any(feature = "debian", feature = "alpine", feature = "gentoo")
+))]
+pub(crate) mod layer_fuzzing;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod observe;
 #[cfg(any(feature = "debian", feature = "alpine"))]
