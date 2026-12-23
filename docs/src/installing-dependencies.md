@@ -20,6 +20,11 @@ library's `crates/ferroday-cage/examples/`:
 | `install-python.toml` | uv and pip | `pypi.org`, `files.pythonhosted.org` |
 | `install-cargo.toml` | cargo | `index.crates.io`, `static.crates.io` |
 
+pnpm, Yarn and Bun have no profile here. Do not fetch with them under
+`install-npm.toml`: pnpm 12 and Yarn do not read the setting that turns install
+scripts off there, and can run a dependency's script while the registry is in
+reach.
+
 ## What the two launches promise
 
 - **While the dependencies build**, their code reaches no network and none of

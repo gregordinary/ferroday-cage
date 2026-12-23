@@ -25,6 +25,11 @@ consumer upgrading can skip it.
 
 ## [Unreleased]
 
+### Changed
+
+- The guide's "Installing dependencies" says that pnpm, Yarn and Bun have no
+  profile, and why `install-npm.toml` does not stand in for one.
+
 ## [0.7.1] - 2026-12-23
 
 `fcage` 0.8.1, which requires this release of the library. The network stack
