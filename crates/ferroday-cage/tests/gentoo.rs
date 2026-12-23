@@ -32,6 +32,10 @@ const VARIANT: &str = "amd64-openrc";
 /// The binary-package tree that goes with them.
 const BINHOST: &str = "x86-64";
 
+/// A package the binhost publishes in no version, which the guide names as its
+/// example of one.
+const UNPUBLISHED: &str = "www-client/google-chrome";
+
 /// Whether the network-dependent tests run: [`NETWORK_GATE`] opts in, and
 /// `FERRODAY_CAGE_REQUIRE_NETWORK_TEST` turns not opting in into a failure.
 fn network_enabled() -> bool {
@@ -200,10 +204,11 @@ fn the_binhost_publishes_the_index_this_layer_reads() {
         "git is published in some version",
     );
     // The coverage statement, held to: the binhost installs most things and
-    // not everything, and this is one of the ones it does not.
+    // not everything, and this is one of the ones it does not. Its license
+    // bars redistribution, so a wider build list does not bring it in.
     assert!(
-        !catalogue.contains("app-misc/jq"),
-        "the binhost has begun publishing app-misc/jq, so the guide's coverage \
+        !catalogue.contains(UNPUBLISHED),
+        "the binhost has begun publishing {UNPUBLISHED}, so the guide's coverage \
          example needs a different package",
     );
     // The preamble's own target triple, which is the one field of it that
@@ -386,24 +391,32 @@ fn an_atom_the_binhost_cannot_satisfy_says_which_wall_it_hit() {
         return;
     }
     // Against an empty root rather than a stage3, which is a real answer as
-    // well as a cheap one: with nothing installed, git's closure reaches an
-    // `app-crypt/pinentry` the binhost publishes in no version, and that is the
-    // finding the whole root-first design rests on.
+    // well as a cheap one.
     let root = common::scratch_dir("gentoo-unsatisfiable").join("empty");
     std::fs::create_dir_all(&root).expect("the directory is created");
-    let mut gentoo = Gentoo::builder(ARCHITECTURE)
-        .binhost(BINHOST)
-        .install(["app-misc/jq"])
-        .build()
-        .expect("the builder accepts an ordinary configuration");
-    let error = gentoo
-        .resolve_packages(&root)
-        .expect_err("the binhost publishes no app-misc/jq");
-    let message = error.to_string();
-    assert!(
-        message.contains("app-misc/jq") && message.contains("published by this binhost"),
-        "the refusal names the atom and the wall: {message}",
-    );
+    // With nothing installed, git's closure reaches a `dev-lang/python-exec` the
+    // binhost publishes in no version and a stage3 holds, and that is the
+    // finding the whole root-first design rests on.
+    for (atom, unpublished) in [
+        (UNPUBLISHED, UNPUBLISHED),
+        ("dev-vcs/git", "dev-lang/python-exec"),
+    ] {
+        let mut gentoo = Gentoo::builder(ARCHITECTURE)
+            .binhost(BINHOST)
+            .install([atom])
+            .build()
+            .expect("the builder accepts an ordinary configuration");
+        let error = gentoo
+            .resolve_packages(&root)
+            .expect_err("the binhost publishes no version of a package this needs");
+        let message = error.to_string();
+        assert!(
+            message.contains(&format!(
+                "no build of {unpublished} is published by this binhost"
+            )),
+            "the refusal of {atom} names {unpublished} and the wall: {message}",
+        );
+    }
 }
 
 /// An increment staged over a stage3 leaves the base's merged-usr links in

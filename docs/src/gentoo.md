@@ -201,7 +201,7 @@ packages already installed and a database describing them. Resolution here
 therefore starts from a populated root and asks what is *missing*.
 
 That is load-bearing rather than an efficiency. The binhost publishes one of
-those, `app-crypt/pinentry`, in no version at all, and it sits in
+those, `dev-lang/python-exec`, in no version at all, and it sits in
 `dev-vcs/git`'s runtime closure. Resolving git against an empty root does not
 merely produce a larger plan. It *fails*, on an atom the real root answers. The
 general case is the same one, less dramatically: the median closure over four
@@ -337,7 +337,7 @@ list sees the whole list rather than its first entry. Each names which wall it
 hit: the package the binhost does not publish, the version, the slot, or the USE
 flag. Where the binhost publishes the package in no version and the root has it
 anyway, the refusal names the version the root has. That is the
-`app-crypt/pinentry` shape again, and the version is the half a caller can act
+`dev-lang/python-exec` shape again, and the version is the half a caller can act
 on.
 
 ### One instance per slot
@@ -542,9 +542,10 @@ names the paths, and `fcage` prints a line for it.
 
 ### Coverage is a property of the archive
 
-The binhost publishes 6,904 distinct package names across 15,773 builds. That is
-most of the tree and not all of it: `dev-build/cmake` is there, `app-misc/jq` is
-not, in any version. Around 90% of sampled packages resolve cleanly. So the
+The binhost publishes about seven thousand distinct package names across nineteen
+thousand builds. That is most of the tree and not all of it: `dev-build/cmake` is
+there, and `www-client/google-chrome`, whose license bars redistribution, is not,
+in any version. Around 90% of sampled packages resolve cleanly. So the
 binhost installs most things and cannot install everything. The failures are the
 archive's shape rather than the resolver's, and the layer says which atom it
 could not satisfy and why.

@@ -18,7 +18,7 @@
 //! and it is not a detail. A stage3 unpacks with some three hundred packages
 //! already installed and a database describing them, so the resolver asks what
 //! is *missing* rather than what is needed — and one of those,
-//! `app-crypt/pinentry`, the binhost publishes in no version at all. Ask for
+//! `dev-lang/python-exec`, the binhost publishes in no version at all. Ask for
 //! `dev-vcs/git` against a real stage3 and a dozen packages arrive; ask against
 //! an empty root and the request fails on a dependency the root would have
 //! answered.

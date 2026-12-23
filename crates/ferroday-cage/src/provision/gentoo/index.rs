@@ -633,9 +633,10 @@ pub(super) fn directory(architecture: &str, sub_architecture: &str) -> String {
 /// they mean to install.
 ///
 /// Coverage is a property of the archive rather than of this crate. Around
-/// seven thousand distinct names are published across fifteen thousand builds,
+/// seven thousand distinct names are published across nineteen thousand builds,
 /// which is most of the tree and not all of it — `dev-build/cmake` is there and
-/// `app-misc/jq` is not, in any version.
+/// `www-client/google-chrome`, whose license bars redistribution, is not, in any
+/// version.
 ///
 /// # Example
 ///

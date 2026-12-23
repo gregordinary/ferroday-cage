@@ -17,9 +17,10 @@ fn an_atom_the_root_already_answers_pulls_nothing() {
 
 #[test]
 fn a_dependency_the_binhost_does_not_publish_is_answered_by_the_root() {
-    // The measured case: the stage3 ships app-crypt/pinentry and the
-    // binhost publishes it in no version. A resolver reading only the index
-    // would refuse an install the root already satisfies.
+    // The root holds app-crypt/pinentry and this index publishes it in no
+    // version, as a stage3 ships dev-lang/python-exec and the archive
+    // publishes none. A resolver reading only the index would refuse an
+    // install the root already satisfies.
     let installed = root(&["app-crypt/pinentry-1.3.2"]);
     let (resolved, refusals) = run(&installed, &["dev-vcs/git"], &[]);
     assert!(refusals.is_empty(), "{}", refusals.describe());
@@ -102,8 +103,8 @@ fn a_preference_never_makes_an_atom_unsatisfiable() {
 fn an_any_of_group_takes_its_first_viable_alternative() {
     let (resolved, refusals) = run(&root(&[]), &["dev-vcs/git"], &[]);
     assert!(refusals.is_empty(), "{}", refusals.describe());
-    // gnupg is the first alternative and the archive publishes it;
-    // pinentry it does not publish at all.
+    // gnupg is the first alternative and this index publishes it; pinentry
+    // it does not publish at all.
     assert!(installing(&resolved).contains(&"app-crypt/gnupg-2.4.9".to_string()));
 }
 
@@ -144,8 +145,8 @@ fn a_resolution_is_the_same_resolution_twice() {
 
 #[test]
 fn an_atom_the_root_holds_and_the_binhost_does_not_publish_names_the_version() {
-    // The measured shape, one version further on: the stage3 ships
-    // `app-crypt/pinentry` and the binhost publishes it in no version, so
+    // The same shape, one version further on: the root holds
+    // `app-crypt/pinentry` and this index publishes it in no version, so
     // an atom asking for more than the root has walls on both at once. The
     // absence alone is not actionable -- what a caller can act on is that
     // the root has it, and at what.

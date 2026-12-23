@@ -339,7 +339,7 @@ impl Gentoo {
     ///
     /// Because on this archive the answer has no meaning without one, and that
     /// is the shape neither of the other userlands has. A stage3 arrives with
-    /// its packages already installed, and one of them — `app-crypt/pinentry` —
+    /// its packages already installed, and one of them — `dev-lang/python-exec` —
     /// the binhost does not publish in any version. It is in `dev-vcs/git`'s
     /// runtime closure, so resolving git against an empty root does not merely
     /// produce a larger plan: it fails, on an atom the real root answers.
