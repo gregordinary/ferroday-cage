@@ -673,6 +673,10 @@ item = "provision::rooted::Rooted::is_opaque"
 why = "Whether a directory hides the layers beneath it, which `merged_lookup` asks."
 
 [[kept]]
+item = "provision::rooted::Rooted::whiteout"
+why = "Puts back the overlay whiteout a mount's target was created over."
+
+[[kept]]
 item = "provision::status::EntryId::of"
 why = "Made from the kernel's own answer, which `Status::id` does for a layer."
 
@@ -695,6 +699,10 @@ why = "The kernel's own answer, for the parts of `provision` that read more of i
 [[kept]]
 item = "provision::status::Status::is_empty_file"
 why = "Whether a launch made a file for a mount's target."
+
+[[kept]]
+item = "provision::tar::TarReader::finish"
+why = "Reads what follows an archive's last member, for `Tarball`."
 
 [[kept]]
 item = "provision::tar::TarReader::next_entry_with_sparse"

@@ -160,7 +160,6 @@ fn provision::rooted::Rooted::rename(&self, from: impl core::convert::AsRef<std:
 fn provision::rooted::Rooted::stat(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<core::option::Option<provision::status::Status>>
 fn provision::rooted::Rooted::symlink(&self, target: &str, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<()>
 fn provision::rooted::Rooted::truncate_if(&self, relative: impl core::convert::AsRef<std::path::Path>, accept: impl core::ops::function::Fn(&provision::status::Status) -> bool) -> core::io::error::Result<()>
-fn provision::rooted::Rooted::whiteout(&self, relative: impl core::convert::AsRef<std::path::Path>) -> core::io::error::Result<()>
 fn provision::rooted::Rooted::write(&self, relative: impl core::convert::AsRef<std::path::Path>, contents: &[u8]) -> core::io::error::Result<()>
 fn provision::rooted::Rooted::write_mode(&self, relative: impl core::convert::AsRef<std::path::Path>, contents: &[u8], mode: u32) -> core::io::error::Result<()>
 const provision::staging::DERIVED_CACHES: &[&str]
@@ -218,7 +217,6 @@ fn provision::status::Status::size(&self) -> u64
 struct provision::tar::TarReader<R: std::io::Read>
 impl<R> core::marker::Send for provision::tar::TarReader<R> where R: core::marker::Send
 impl<R> core::marker::Sync for provision::tar::TarReader<R> where R: core::marker::Sync
-fn provision::tar::TarReader<R>::finish(&mut self, limit: u64) -> core::result::Result<(), provision::error::ProvisionError> where R: std::io::Read
 fn provision::tar::TarReader<&'a [u8]>::in_memory(archive: &'a [u8]) -> Self
 fn provision::tar::TarReader<R>::new(inner: R, path: impl core::convert::Into<std::path::PathBuf>) -> Self where R: std::io::Read
 fn provision::tar::TarReader<R>::next_entry(&mut self) -> core::result::Result<core::option::Option<ferrotape::entry::Entry>, provision::error::ProvisionError> where R: std::io::Read
