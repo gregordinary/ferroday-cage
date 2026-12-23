@@ -9,9 +9,9 @@ use ferroday_cage_testkit::scratch::Scratch;
 use pgp::composed::SignedSecretKey;
 
 use super::vdb::DB_DIR;
-use super::{DEFAULT_MAX_POINTER_AGE, DEFAULT_MIRROR, Gentoo, Plan, gpkg, index};
+use super::{DEFAULT_MAX_POINTER_AGE, DEFAULT_MIRROR, Gentoo, Plan, gpkg, index, md5};
 use crate::provision::Fetch;
-use crate::provision::digest::{self, Algorithm};
+use crate::provision::digest::Algorithm;
 use crate::provision::fetch::fixture::Canned;
 use crate::provision::openpgp::fixture;
 
@@ -166,7 +166,7 @@ pub(super) fn plan_from(binhost: &str, container: &[u8]) -> Plan {
     let mut package = gpkg::fixture::planned(gpkg::fixture::CPV, 1);
     package.path = "sys-libs/zlib/zlib-1.3.2-1.gpkg.tar".to_string();
     package.size = 1_048_576;
-    package.md5 = digest::md5::hex_of(container);
+    package.md5 = md5::hex_of(container);
     plan.packages.push(package);
     plan
 }

@@ -718,13 +718,13 @@ mod tests {
 
     use super::*;
     use crate::ErrorChain;
-    use crate::provision::digest;
     use crate::provision::fetch::fixture::{Canned, Unreachable};
     use crate::provision::gentoo::event::GentooObserver;
     use crate::provision::gentoo::fixture::{
         ARCH, BINHOST, binhost_url, container, gzipped, index_body, installing, plan_from,
         provisioner, registered, supplied_root, supply,
     };
+    use crate::provision::gentoo::md5;
     use crate::provision::gentoo::vdb::DB_DIR;
     use crate::provision::gentoo::{DEFAULT_MIRROR, Silent};
     use crate::provision::openpgp::fixture;
@@ -1025,7 +1025,7 @@ mod tests {
         let mut plan = plan_from(BINHOST, &first);
         let mut other = plan.packages[0].clone();
         other.path = "sys-libs/zlib/zlib-1.3.2-1.arm.gpkg.tar".to_string();
-        other.md5 = digest::md5::hex_of(&second);
+        other.md5 = md5::hex_of(&second);
         plan.packages.push(other);
         let served = HashMap::from([
             (binhost_url(&plan.packages[0].path), first),

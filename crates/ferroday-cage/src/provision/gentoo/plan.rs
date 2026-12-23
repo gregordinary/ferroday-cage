@@ -255,7 +255,7 @@ impl PlannedPackage {
         {
             return Some(reason);
         }
-        if !crate::provision::digest::md5::is_hex(&self.md5) {
+        if !super::md5::is_hex(&self.md5) {
             return Some(format!(
                 "the plan states an MD5 of {:?} for {}, which is not one this format writes",
                 self.md5, self.name,

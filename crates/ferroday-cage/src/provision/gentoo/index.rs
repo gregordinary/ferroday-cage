@@ -562,7 +562,7 @@ fn read_record(stanza: &Stanza<'_>) -> Option<Record> {
     // it, so a plan projected from such a record would be a document this
     // crate emits and will not read back.
     let md5 = md5?;
-    if !crate::provision::digest::md5::is_hex(&md5) {
+    if !super::md5::is_hex(&md5) {
         return None;
     }
     let build_id = number::digits(build_id?.as_bytes())?;

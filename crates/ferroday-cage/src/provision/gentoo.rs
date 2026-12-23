@@ -81,6 +81,7 @@ mod index;
 mod install;
 mod installed;
 mod keyring;
+mod md5;
 mod plan;
 mod pointer;
 mod resolve;

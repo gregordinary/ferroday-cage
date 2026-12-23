@@ -78,12 +78,13 @@ use std::path::Path;
 use super::error::GentooError;
 use super::gpkg::{IMAGE_DIR, Package};
 use super::installed::MERGING_PREFIX;
+use super::md5;
 use super::plan::PlannedPackage;
 use crate::path;
+use crate::provision::ProvisionError;
 use crate::provision::extract::{Cancelled, Extraction, Placement};
 use crate::provision::overlay::{AncestorLink, Merged, merged_lookup};
 use crate::provision::rooted::Rooted;
-use crate::provision::{ProvisionError, digest};
 use ferrotape::EntryKind;
 
 /// The most paths one binary package may ship.
@@ -483,7 +484,7 @@ fn render_contents(root: &Path, rooted: &Rooted, laid: &[Laid]) -> Result<String
                 let mut file = rooted
                     .reader(path)
                     .map_err(GentooError::at("digesting a merged file", root.join(path)))?;
-                let (md5, _) = digest::md5::stream(&mut file)
+                let (md5, _) = md5::stream(&mut file)
                     .map_err(GentooError::at("digesting a merged file", root.join(path)))?;
                 let _ = writeln!(out, "obj /{path} {md5} {mtime}");
             }
@@ -702,7 +703,7 @@ mod tests {
                 )
                 .unwrap()
             };
-            let md5 = digest::md5::hex_of(b"second\n");
+            let md5 = md5::hex_of(b"second\n");
             assert!(
                 contents("wave2-1").contains(&format!("obj /usr/hidden/shared {md5} 1700000001\n")),
                 "{}",
@@ -738,7 +739,7 @@ mod tests {
             let contents =
                 std::fs::read_to_string(root.join(DB_DIR).join("dev-libs/wave1-1/CONTENTS"))
                     .unwrap();
-            let md5 = digest::md5::hex_of(b"held\n");
+            let md5 = md5::hex_of(b"held\n");
             assert_eq!(mode_of(root.join("closed")), 0o000);
             std::fs::set_permissions(
                 root.join("closed"),
@@ -918,7 +919,7 @@ mod tests {
         let container = std::fs::read(dir.join("package.gpkg.tar")).expect("the container");
         assert_eq!(
             read(&dir, "BINPKGMD5"),
-            format!("{}\n", digest::md5::hex_of(&container)),
+            format!("{}\n", md5::hex_of(&container)),
         );
         assert_eq!(read(&dir, "COUNTER"), "42");
         // And the root's own counter advances with it, so the next merge --

@@ -196,8 +196,6 @@ impl Digest {
 enum Hasher {
     Sha256(Sha256),
     Sha512(Sha512),
-    #[cfg(feature = "gentoo")]
-    Md5(::md5::Md5),
 }
 
 impl Hasher {
@@ -222,8 +220,6 @@ impl Hasher {
         match self {
             Hasher::Sha256(hasher) => hasher.update(bytes),
             Hasher::Sha512(hasher) => hasher.update(bytes),
-            #[cfg(feature = "gentoo")]
-            Hasher::Md5(hasher) => hasher.update(bytes),
         }
     }
 
@@ -233,8 +229,6 @@ impl Hasher {
         match self {
             Hasher::Sha256(hasher) => hex(&hasher.finalize()),
             Hasher::Sha512(hasher) => hex(&hasher.finalize()),
-            #[cfg(feature = "gentoo")]
-            Hasher::Md5(hasher) => hex(&hasher.finalize()),
         }
     }
 }
@@ -282,27 +276,38 @@ pub(crate) fn stream_each(
     Ok((digests, size))
 }
 
-/// The one streaming loop every digest of a reader goes through: feeds each of
-/// `hashers` everything `reader` yields, in fixed-size chunks, and reports what
-/// each accumulated, in their order, with the number of bytes read.
+/// Feeds each of `hashers` everything `reader` yields, through
+/// [`each_chunk`], and reports what each accumulated, in their order, with the
+/// number of bytes read.
 #[cfg_attr(not(any(feature = "debian", feature = "gentoo")), allow(dead_code))]
 fn stream_into(mut hashers: Vec<Hasher>, reader: &mut impl Read) -> io::Result<(Vec<String>, u64)> {
+    let size = each_chunk(reader, |chunk| {
+        for hasher in &mut hashers {
+            hasher.update(chunk);
+        }
+    })?;
+    Ok((hashers.into_iter().map(Hasher::finish).collect(), size))
+}
+
+/// Hands `take` everything `reader` yields, in fixed-size chunks, and reports
+/// the number of bytes read.
+///
+/// For a digest that is no [`Algorithm`], one a format records and nothing
+/// trusts, to be taken through the loop every other digest is.
+pub(crate) fn each_chunk(reader: &mut impl Read, mut take: impl FnMut(&[u8])) -> io::Result<u64> {
     let mut chunk = vec![0u8; CHUNK];
     let mut size = 0u64;
     loop {
         match reader.read(&mut chunk) {
-            Ok(0) => break,
+            Ok(0) => return Ok(size),
             Ok(got) => {
-                for hasher in &mut hashers {
-                    hasher.update(&chunk[..got]);
-                }
+                take(&chunk[..got]);
                 size += got as u64;
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(err),
         }
     }
-    Ok((hashers.into_iter().map(Hasher::finish).collect(), size))
 }
 
 /// A writer that digests everything written through it on its way to `inner`.
@@ -363,60 +368,9 @@ impl<W: Write> Write for DigestWriter<W> {
     }
 }
 
-/// Portage's MD5, computed apart from [`Algorithm`].
-///
-/// Portage's own package database is written in it: a merged package's
-/// `CONTENTS` records an MD5 per file so portage can tell whether a file has
-/// been edited since it was merged, and its `BINPKGMD5` records the binary
-/// package's own. Both are notes a package manager keeps about a root it owns,
-/// and a binary-package index states one per container, which a download is
-/// held to as portage holds it.
-///
-/// It is never what decides whether to trust bytes, and it must not be: MD5
-/// has been unusable for that for twenty years. A Gentoo binary package's
-/// bytes are trusted for the SHA-512 of the cleartext-signed `Manifest` inside
-/// it. That is why MD5 is not an [`Algorithm`]: a value an archive's trust
-/// rests on cannot be named in it.
-#[cfg(feature = "gentoo")]
-pub(crate) mod md5 {
-    use std::io::{self, Read};
-
-    use super::{Hasher, stream_into};
-
-    /// The width of an MD5 written as lowercase hex.
-    const HEX_LEN: usize = 32;
-
-    /// The lowercase hex MD5 of `bytes`, for a test to state what a container
-    /// or a file it builds hashes to.
-    #[cfg(test)]
-    pub(crate) fn hex_of(bytes: &[u8]) -> String {
-        hasher().over(bytes)
-    }
-
-    /// The lowercase hex MD5 of everything `reader` yields, with the number of
-    /// bytes it yielded, as [`stream`](super::stream) takes another digest.
-    pub(crate) fn stream(reader: &mut impl Read) -> io::Result<(String, u64)> {
-        let (mut digests, size) = stream_into(vec![hasher()], reader)?;
-        Ok((digests.pop().expect("one digest taken"), size))
-    }
-
-    /// Whether `digest` is an MD5 as lowercase hex, held to the rule
-    /// [`Algorithm::is_hex`](super::Algorithm::is_hex) holds every other digest
-    /// to.
-    pub(crate) fn is_hex(digest: &str) -> bool {
-        super::is_lowercase_hex(digest, HEX_LEN)
-    }
-
-    /// A fresh MD5 hasher.
-    fn hasher() -> Hasher {
-        use ::md5::Digest as _;
-        Hasher::Md5(::md5::Md5::new())
-    }
-}
-
 /// Whether `digest` is exactly `len` lowercase hex characters: the shape every
 /// digest this crate compares is held to, whatever its algorithm.
-fn is_lowercase_hex(digest: &str, len: usize) -> bool {
+pub(crate) fn is_lowercase_hex(digest: &str, len: usize) -> bool {
     digest.len() == len && digest.bytes().all(|byte| nibble(byte).is_some())
 }
 
@@ -489,8 +443,6 @@ mod tests {
             "cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce\
              47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e"
         );
-        #[cfg(feature = "gentoo")]
-        assert_eq!(md5::hex_of(b""), "d41d8cd98f00b204e9800998ecf8427e");
     }
 
     #[test]
