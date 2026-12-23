@@ -25,31 +25,75 @@ consumer upgrading can skip it.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-22
+
+`fcage` 0.8.0. Entries below marked **Breaking.** change the library's API and
+behaviour and `fcage`'s flags, exit codes and output, so both take a new minor
+version. `fcage` requires library 0.7.0. The library requires irongall 0.2.2,
+its `alpine` feature ferrata 0.2.0, and its `tarball` feature ferrotape 0.1.1.
+
 ### Security
 
-- **Breaking.** A network stack with an allow name rule reads the host's own
-  networks, which such a rule admits no address on, from the kernel over
-  rtnetlink: every address and the routes of every table, IPv4's and IPv6's,
-  in the network namespace of the thread that attaches it. An attachment that
-  cannot read them all fails with the new `NetStackError::OwnNetworks`. The
-  stack read IPv6's addresses and every route from `/proc/net`, which shows
-  the namespace of the process's first thread, and a file it could not read, a
-  netlink socket it could not open, an answer that ended early, or a host past
-  the bound on what it read left networks out with nothing reported. A name
-  the guest could have resolved to the host's own address, or to a LAN's global
-  prefix, was then admitted. A service whose address families are restricted,
-  as systemd's `RestrictAddressFamilies` restricts them, needs `AF_NETLINK`
-  among them for an allow name rule. An IPv4 network only a routing table other
-  than main reaches is now among the host's own.
-- A further command's launch, through `Running::exec`, `exec_with` or
-  `exec_terminal`, fails at `SetupStep::JoinSandbox` with `ETIMEDOUT` where the
-  command has not reached its exec ten seconds after its fork, and kills the
-  command and its launch stage. Without Landlock's signal scope another
-  process of the sandbox can signal the command, and one that stopped it
-  before its exec held the call for as long as it stayed stopped. An
-  `fcage --serve` session starts every exec on the thread that serves
-  everything else, so it answered no client, ran no deadline and took no
-  signal that ends it meanwhile; it now waits at most the ten seconds.
+#### The sandbox and its launch
+
+- **Breaking.** A command is kept in the mount namespace it was given where
+  the sandbox's mounts rest on a name in a tree it can write: a path made
+  read-only, a hidden path in a writable tree, the root included, and any
+  other mount inside a writable bind, an overlay at a path, or a tree a raw
+  mount brought. A command that left the namespace could rename such an entry
+  through a descriptor it opened before, and put another in its place for the
+  host's tools, or the next sandbox, to read. The launch installs a seccomp
+  filter there, which refuses changing the sandbox's mounts and creating or
+  entering another mount namespace, and answers `clone3` with `ENOSYS`. A
+  command that mounts a filesystem, or builds a sandbox that needs a mount
+  namespace, as `bwrap` does, fails under it.
+  `CageBuilder::mount_filter(false)`, `mount-filter = false` in a profile, and
+  `fcage --no-mount-filter` leave it out, and a `RestrictedProfile` refuses
+  the key. `ResolvedInputs::mount_filter` reports it, through the new
+  `ResolvedMountFilter`, `ResolvedMountRefusal` and `ResolvedPermittedFlags`,
+  and a host that cannot install it fails the launch at
+  `SetupStep::InstallMountFilter`.
+- A path made read-only with `read_only`, or a profile's `kind = "read-only"`
+  mount, keeps its name. The command could rename a directory above the path,
+  which carried the read-only bind away with it, and put an entry of its own
+  at the path, which the host then read. Each directory between the path and
+  the nearest mount above it is now bound onto itself, so renaming or removing
+  one fails with `EBUSY`, and writes inside it are allowed as before. That
+  adds a mount for each directory held, and a copy of each mount beneath it. A
+  failure there is the new `SetupStep::HoldReadOnlyName`.
+- A path hidden or made read-only beneath a mount of the profile takes effect in
+  what the command sees there where a later mount covers that one through a
+  symbolic link, as `/work/l/b` made read-only covers a bind at `/work/a/b/x`
+  where `l` is a link to `a`. It landed in the covered mount, and the command
+  read the path's contents in the copy.
+- A mount whose target lies beneath an earlier mount of the profile lands in
+  that mount, whatever renames the directories above it during the launch.
+  Each target was resolved from the sandbox's root, so a process writing a
+  root two sandboxes share could rename a bind's mount point between two steps
+  of a launch, and a `hide` or a `read_only` path beneath the bind then landed
+  on nothing, or on an entry of that process's own. The launch resolves each
+  such target from a descriptor of the mount it lies beneath, and follows a
+  link that leads out of the mount as the command follows it. A raw mount,
+  which `mount(2)` makes by path, is opened again by name once it is made, and
+  is covered as long as nothing renames that path in the same moment.
+- **Breaking.** A mount target whose path runs through a procfs's `self`, or
+  through `thread-self`, `mounts` or `net`, which lead through it, is refused.
+  The sandbox's init lays the mounts out, and a procfs resolves `self` for the
+  process that reads it, so a hide of `/proc/self/mountinfo` hid the init's
+  entry and left the command's in view, and so did a hide of the `/etc/mtab`
+  many roots link to `../proc/mounts`. The build refuses one with the new
+  `ConfigError::MountTargetOwnProcess` where the profile's path or a link the
+  build reads leads there. A launch refuses one a link leads into a procfs
+  otherwise, failing at the new `SetupStep::FollowMountTargetIntoProc`. An entry
+  named by its process id, such as `/proc/1/cmdline`, is the init's to both,
+  and is taken as before.
+- **Breaking.** The host's own root is mounted `nodev` as well as read-only and
+  `nosuid`, so a device node of the host's opens only where a bind names it.
+  With `managed_mounts(false)`, or the host's `/dev` revealed, every device in
+  the host's `/dev` the user could open worked in the sandbox,
+  `/dev/vhost-vsock` and `/dev/kvm` among them; the host's `/dev` is still in
+  view, and none of its devices opens. A command that needs one is given it by
+  a bind. The managed `/dev`, and a device the caller binds, work as before.
 - A launch no longer takes an `ENOSYS` from `mount_setattr` for a kernel
   before Linux 5.12 where the kernel's release says it has the call, as every
   kernel since does. There the answer is a seccomp policy's, as a container
@@ -59,29 +103,125 @@ consumer upgrading can skip it.
   without `nosuid`, with nothing reported. The launch fails at
   `SetupStep::RemountReadOnly` or `SetupStep::NosuidRootfs` instead, as a
   read-only host root already failed without the call.
-- **Breaking.** A command is kept in the mount namespace it was given where the
-  sandbox's mounts rest on a name in a tree it can write: a path made read-only,
-  a hidden path in a writable tree, the root included, and any other mount inside
-  a writable bind, an overlay at a path, or a tree a raw mount brought. The kernel
-  keeps a mount point's name only from processes of the mount's namespace, so a
-  command that left it could rename such an entry, through a descriptor of the
-  directory it opened before, and put another in its place for the host's tools
-  to read. A hidden file moved so was in the next sandbox's view. What a mount
-  covered stayed covered. The launch installs a seccomp filter there, which
-  refuses changing the sandbox's mounts and creating or entering another mount
-  namespace, and answers `clone3` with `ENOSYS`. A command that mounts a
-  filesystem, or builds a sandbox that needs a mount namespace, as `bwrap` does,
-  fails under it. `CageBuilder::mount_filter(false)`, `mount-filter = false` in a
-  profile, and `fcage --no-mount-filter` leave it out, and a `RestrictedProfile`
-  refuses the key. `ResolvedInputs::mount_filter` reports it, through the new
-  `ResolvedMountFilter`, `ResolvedMountRefusal` and `ResolvedPermittedFlags`, and
-  a host that cannot install it fails the launch at
-  `SetupStep::InstallMountFilter`.
+- `CageBuilder::build` refuses a rootfs that is the host's root under another
+  path, such as a bind mount of `/`, with `ConfigError::RootfsIsHostRoot`, by
+  comparing the directory with `/`. It refused only a path that resolves to
+  `/`.
+- No signal a process of a sandbox sends makes a process of its launch dump
+  the caller's memory. A command's process unblocked its signals as it was
+  forked and stayed dumpable until its `execve`, a copy of the caller's
+  address space all the while, so a process of the sandbox could send it
+  `SIGQUIT` or `SIGSEGV` and have the kernel write that copy where the core
+  pattern says, the sandbox's root or working directory among them. The
+  command now unblocks its signals only once it is not dumpable, at the new
+  `SetupStep::SetNotDumpable`, and a launch stage that supervises from outside
+  ignores those signals. A process of the sandbox can still stop a command
+  short of its exec.
+- An identity map is written only through a procfs, into files opened beneath
+  it. A process writing a root two sandboxes share could rename the mount
+  point of the procfs a launch had made and leave a directory of its own at
+  the path, whose map files then took the map's bytes and left a command under
+  a range map without its nested map. Every writer of a map now refuses a
+  directory that is not a procfs, with `EMEDIUMTYPE`, and opens each map file
+  beneath it without crossing a mount or following a magic link.
+- The directories the library creates on the host above a tree a sandbox
+  writes are owner-only, mode 0700: `ensure`'s destination's missing parents,
+  a layered build's upper's, and those of an overlay's upper and work
+  directory at a launch. They took the umask's mode, usually 0755. What a
+  sandbox writes is live on the host, so a file it made setuid was setuid to
+  the calling user for any local user who could reach the tree, and its `/tmp`
+  was writable by them. A directory that already exists keeps its mode. The
+  guide's provisioning chapter gains "Who can reach a root".
+- An overlay layer whose path runs through a missing component and a `..` back
+  to a symbolic link is resolved through the link, and refused where it lies
+  inside another layer. The link was taken for a directory's name, so an upper
+  or a work directory spelled that way was created inside a lower the launch
+  holds read-only.
 - A sandbox's cgroup holds the cgroups beneath it to 512, and to 16 levels
   deep, through `cgroup.max.descendants` and `cgroup.max.depth`. A sandbox's
   root owns the leaf its cgroup namespace is rooted at, and could create
   cgroups beneath it without bound, each holding kernel memory for as long as
-  it stands. A further command's cgroup counts against the bound.
+  it stands.
+- **Breaking.** A sandbox with a cgroup that shows its command the host's
+  cgroup v2 hierarchy, through the host's own root or a bind at, above or
+  beneath a mount of it, is refused at build with the new
+  `ConfigError::CgroupHierarchyInView` where the host does not mount the
+  hierarchy `nsdelegate` and the seccomp policy lets `clone3` run. Through such
+  a view, read-only included, `clone3` with `CLONE_INTO_CGROUP` started a
+  process in a cgroup above the sandbox's, outside its limits and its kill,
+  since the kernel judges the move by the cgroup's files, which are the
+  caller's, and only `nsdelegate` holds it to the sandbox's cgroup namespace.
+  The curated policy and the mount filter answer `clone3` with `ENOSYS`, under
+  which such a sandbox builds.
+- `SubidMapper` runs `newuidmap` and `newgidmap` at the paths `resolve` judged
+  them at, rather than looking for them again at the launch, when a changed
+  `PATH` or a new file earlier on it could name another. They, `id` and
+  `getsubids` run with nothing of the caller's environment but `PATH`, in the
+  `C` locale. An `apply` with no `resolve` before it refuses a host whose
+  helpers cannot work, as `resolve` does.
+
+#### Seccomp filters
+
+- **Breaking.** Wherever the Landlock signal scope holds a command that shares
+  the PID namespace of processes outside the sandbox, in a restriction, whose
+  default it is from Landlock ABI 6, and in a sandbox under
+  `pid_namespace(false)` that names it, the command runs under the process
+  filter, whatever seccomp policy it has. The filter refuses `prlimit64`,
+  `sched_setaffinity`, `sched_setscheduler`, `sched_setparam`,
+  `sched_setattr`, `setpriority` and `ioprio_set` with `EPERM` wherever they
+  name any process but the caller, which they name with an id of 0, or a
+  process group or a user. No Landlock scope governs them, so a scoped command
+  could still end another process of the calling user's by lowering its
+  `RLIMIT_CPU`. `setrlimit`, `nice`, and `taskset` or `ionice` running a
+  command work. A thread named by its own id is refused as well:
+  `pthread_setaffinity_np`, `pthread_setschedparam` and `pthread_setschedprio`
+  fail with `EPERM`, and a command that needs them turns the signal scope off,
+  which turns the filter off. A host that cannot install the filter fails the
+  launch at the new `SetupStep::InstallProcessFilter`.
+  `ResolvedInputs::process_filter` reports it, through the new
+  `ResolvedProcessFilter` and `ResolvedProcessRefusal`.
+- **Breaking.** Wherever a Landlock network grant applies, in a sandbox under
+  any network and in a restriction, the command runs under the network filter.
+  Landlock's network rights govern TCP sockets alone, so the filter refuses
+  the ways past them: creating a Multipath TCP socket (`IPPROTO_MPTCP`), with
+  `EPROTONOSUPPORT`; creating an SMC socket, with `EAFNOSUPPORT` (`AF_SMC`) or
+  `EPROTONOSUPPORT` (`IPPROTO_SMC`); and attaching an upper-layer protocol to
+  a TCP socket (`TCP_ULP`), with `ENOPROTOOPT`, which a kernel that carries
+  SMC's turns into an SMC one. Through x86's `socketcall`, every `setsockopt`
+  is refused so. A command granted connect on one port reached every TCP
+  service through each. Where the sandbox has no network namespace of its own,
+  the filter also refuses `io_uring_setup` with `ENOSYS` and socket creation
+  through x86's `socketcall` with `EAFNOSUPPORT`, as it does where one does. A
+  consumer must act on four consequences: kernel TLS is unavailable under a
+  network grant, and under a host network or in a restriction with one,
+  io_uring is unavailable, a 32-bit x86 program built against glibc creates no
+  socket, and a host that cannot install a seccomp filter fails the launch at
+  `SetupStep::InstallNetworkFilter`. `socketpair` is held to the tests
+  `socket` is. `ResolvedInputs::network_filter` reports the filter there too,
+  and `ResolvedSyscallRefusal` gains `second_argument` and `third_argument`,
+  the level a `setsockopt` refusal names and the protocol a `socket` one does.
+- The network filter a sandbox with a network namespace of its own carries
+  refuses `ioctl` with `VHOST_VSOCK_SET_GUEST_CID` or
+  `VHOST_VSOCK_SET_RUNNING`, with `ENOTTY`. Where a bind brought the host's
+  `/dev/vhost-vsock` into view, a command could drive the device as a virtual
+  machine's driver does and reach the host's vsock services without creating
+  an `AF_VSOCK` socket, past the network stack and its rules. The provenance
+  record's `network-filter` lists the two refusals.
+- The curated seccomp roster refuses `quotactl_fd`, `quotactl`'s twin naming a
+  filesystem by a descriptor; `kcmp`, which compares two processes' open files
+  and memory under the check `process_vm_readv` makes; and `syslog`, which
+  reads the host kernel's log wherever `kernel.dmesg_restrict` is off. A
+  restriction still sees the host's `/dev/kmsg`, and reads the same log
+  through it unless a Landlock domain grants no read over it.
+- The curated seccomp roster lets `unshare` run only with the flags that
+  create no namespace, where it refused a list of namespace flags. A flag a
+  kernel adds to create a namespace is refused with the rest:
+  `UNSHARE_EMPTY_MNTNS`, which creates a mount namespace that begins empty and
+  which a command under the roster alone could leave its mount namespace with,
+  and any bit above the low 32.
+
+#### Restrictions
+
 - **Breaking.** A `Restriction` applies the unix-socket restriction by default
   where the kernel enforces it, from Landlock ABI 9, and drops the default
   below, as it drops its default scopes. A restricted command could connect to
@@ -97,121 +237,18 @@ consumer upgrading can skip it.
   the kernel below ABI 9 drops it, `UnixSocketsGranted`, for a grant of
   `FsAccess::RESOLVE_UNIX`, and `AbstractSocketsUnscoped`, without the
   abstract-socket scope. A restriction with a cgroup therefore needs Landlock
-  ABI 9. The right is a filesystem one, under which the kernel refuses the
-  command any change to its mount tree, so a restricted command that builds a
-  sandbox of its own, `fcage` among them, needs the restriction turned off.
-- The curated seccomp roster refuses `quotactl_fd`, `quotactl`'s twin naming
-  a filesystem by a descriptor; `kcmp`, which compares two processes' open
-  files and memory under the check `process_vm_readv` makes; and `syslog`,
-  which reads the host kernel's log wherever `kernel.dmesg_restrict` is off.
-- **Breaking.** Wherever the Landlock signal scope holds a command that shares
-  the PID namespace of processes outside the sandbox, in a restriction, whose
-  default it is from Landlock ABI 6, and in a sandbox under
-  `pid_namespace(false)` that names it, the command runs under the process
-  filter, whatever seccomp policy it has. The filter refuses `prlimit64`,
-  `sched_setaffinity`, `sched_setscheduler`, `sched_setparam`, `sched_setattr`,
-  `setpriority` and `ioprio_set` with `EPERM` wherever they name any process
-  but the caller, which they name with an id of 0, and `setpriority` and
-  `ioprio_set` wherever they name a process group or a user. The kernel
-  allows each against every process of the same user, and no Landlock scope
-  governs them, so a scoped command could still end another process of the
-  calling user's by lowering its `RLIMIT_CPU`. `setrlimit`, `nice`, and
-  `taskset` or `ionice` running a command work. A thread named by its own id is
-  refused as well: `pthread_setaffinity_np`, `pthread_setschedparam` and
-  `pthread_setschedprio` fail with `EPERM` there, and a command that needs them
-  turns the signal scope off, which turns the filter off. A host that cannot
-  install the filter fails the launch at the new
-  `SetupStep::InstallProcessFilter`. `ResolvedInputs::process_filter` reports
-  it, through the new `ResolvedProcessFilter` and `ResolvedProcessRefusal`.
-- **Breaking.** Wherever a Landlock network grant applies, in a sandbox under
-  any network and in a restriction, the command runs under the network filter,
-  which refuses creating a Multipath TCP socket (`IPPROTO_MPTCP` in `AF_INET`
-  or `AF_INET6`) with `EPROTONOSUPPORT`, and an SMC socket with
-  `EAFNOSUPPORT` (`AF_SMC`) or `EPROTONOSUPPORT` (`IPPROTO_SMC`). Landlock's
-  network rights govern TCP sockets alone, and both kinds fall back to TCP, so
-  a command granted connect on one port reached every TCP service through
-  either. Where the sandbox has no network namespace of its own, the filter also
-  refuses `io_uring_setup` with `ENOSYS` and socket creation through x86's
-  `socketcall` with `EAFNOSUPPORT`, as it does where one does. A consumer must
-  act on three consequences under a host network or in a restriction with a
-  network grant: io_uring is unavailable, a 32-bit x86 program built against
-  glibc creates no socket, and a host that cannot install a seccomp filter
-  fails the launch at `SetupStep::InstallNetworkFilter`.
-  `ResolvedInputs::network_filter` reports the filter there too, and
-  `ResolvedSyscallRefusal` gains `third_argument`, the protocol a `socket`
-  refusal names. `fcage --landlock-bind`'s help names what a grant governs.
-- The `agent-tools` example no longer lets the command it confines write a
-  gitdir the user's git reads. It held `.git/hooks` and `.git/config` read-only
-  inside a writable `.git`, so a command could replace `.git`, or write a
-  `commondir` file or a submodule's `.git` file, and run code as the user at
-  the next git command outside the sandbox. Git in the sandbox now works
-  against private gitdirs in a session directory, each bound at its gitdir's
-  path and borrowing the repository's objects read-only. The command's commits
-  come back through a `git fetch` whose `upload-pack` runs in a sandbox and
-  which checks every object, into `refs/agent/<session>/`, and the checked-out
-  branch fast-forwards to the command's where that adds no submodule.
-  `--git read-only` and `--git isolated` are the other modes, `--session` keeps
-  a session across commands, and `--protected` lists the paths held read-only.
-  A repository the command creates in the tree is reported. The guide's `fcage`
-  command line and the example's profile hold the whole `.git` read-only. A
-  posture copied from the example's earlier one holds the whole gitdir rather
-  than its hooks and configuration.
-  In a tree that is no repository's, the example holds the name `.git` at the
-  top, so the command can make no repository there for the next run, or the
-  user's git, to take for the user's own. Repositories beneath it are held as in
-  any other tree. `--git isolated` refuses such a tree, and a working tree that
-  is a git directory itself is refused. The git the example runs on the host over
-  the repository is given none of the repository's configuration but how it
-  keeps its objects and refs, so nothing that names is run there. A bare
-  repository under an ordinary name is held, and reported where the command
-  made it, as a `.git` is. A script a link among the hooks leads to is held too,
-  as is each file of the tree a program the configuration has git run names,
-  such as a `core.fsmonitor` or a filter's script.
-  The sandbox the commits come from has the command's root, hidden paths and
-  limits. What its git says is repeated escaped and cut short, and taking the
-  commits in ends after 60 seconds.
-- A path made read-only with `read_only`, or a profile's `kind = "read-only"`
-  mount, now keeps its name. The command could rename a directory above the
-  path, which carried the read-only bind away with it, and put an entry of its
-  own at the path, which the host then read: a submodule's `.git` file in a
-  working tree, which the caller's git obeys. Once the mount profile is in
-  place, each directory between the path and the nearest mount above it is
-  bound onto itself, so renaming or removing one fails with `EBUSY`, and
-  writes inside it are allowed as before. A failure there is the new
-  `SetupStep::HoldReadOnlyName`. The `agent-tools` example also checks, after
-  the command, that every path it holds and every directory above one is the
-  entry it was, and takes nothing in otherwise.
-- `RestrictedProfile` refuses a managed mount turned off: `managed-mounts`,
-  `mount-proc`, `mount-dev` or `mount-tmp` set to `false`. On the host's own
-  root, which a consumer can choose after loading, the managed `/proc`, `/dev`
-  and `/tmp` are what cover the host's, and the root's default hides are
-  managed mounts too, so such a profile showed the host's `/tmp` with its
-  sockets, its `/dev` with its devices, or its `/home`, as a `reveal` would.
-  The host's own root also hides the host's `/proc`, `/dev` or `/tmp` wherever
-  the managed profile mounts none of its own there, and `reveal` takes such a
-  hide back.
-- **Breaking.** `RestrictedProfile` refuses `rootfs`, and the consumer gives the
-  root after loading; `empty-rootfs` is admitted. A rootfs is bound read-write
-  and the launch makes its mount points in it, so a profile naming a host
-  directory reached and wrote that subtree unless the consumer remembered to
-  override it. `fcage --restricted-profile` takes the root from the command
-  line, `--rootfs`, `--empty-rootfs`, `--host-rootfs` or `--overlay-lower`, and
-  refuses a launch that gives none where the profile asks for no empty root.
-- `CageBuilder::build` refuses a rootfs that is the host's root under another
-  path, such as a bind mount of `/`, with `ConfigError::RootfsIsHostRoot`, by
-  comparing the directory with `/`. It refused only a path that resolves to
-  `/`.
-- **Breaking.** `RestrictedProfile` refuses `stop-with-caller`, either way: how
-  long the sandbox outlives its caller is the caller's to decide. A restricted
-  profile's `stop-with-caller = false` untied a started sandbox, which ran on
-  once the consumer dropped its handle with nothing left to stop it, and let
-  the command `fcage --restricted-profile` confines outlive `fcage`, so a
-  `timeout 60 fcage --restricted-profile ...` or a `^C` bounded nothing. The
-  sandbox stays tied to `fcage` unless the command line turns the tie off.
-- `RestrictedProfile` refuses `required = false` in `[cgroup]`, which waived
-  the consumer's own cgroup limits as well as the profile's wherever no parent
-  was named, and a `cpu-weight` above the kernel's default of 100, which took
-  processor time from the sandbox's siblings beneath the consumer's parent.
+  ABI 9. Under it the kernel refuses the command any change to its mount tree,
+  so a restricted command that builds a sandbox of its own, `fcage` among
+  them, needs the restriction turned off.
+- A restriction left at its defaults gives its command a Landlock domain on
+  every kernel from ABI 2 (Linux 5.19), so the command can neither trace the
+  calling user's other processes nor read their memory and environment through
+  `/proc`. Below ABI 6, where the kernel enforces no scope, only a grant made
+  a domain, and a restriction by seccomp alone left both open. The new domain
+  refuses no file, rename or link. Under it, as under a filesystem grant, the
+  kernel refuses the command any change to its mount tree, so a restriction
+  whose command builds a sandbox of its own turns the unix-socket restriction
+  or the scopes off, and gets no such domain.
 - A `Restriction` resolves each Landlock grant's path once, at build, and
   every launch grants the canonical path it resolved to without following a
   link. A launch followed the path's links again, so one restriction launched
@@ -224,19 +261,80 @@ consumer upgrading can skip it.
   process's own entry of `/proc`, as `/proc/self` and `/proc/net` do, is refused
   with the new `ConfigError::LandlockGrantOwnProcess`, since the command's
   entry is another.
-- The network stack refuses, as a server name it cannot read, a TLS
-  handshake whose first record carries a major version other than 3 below
-  `0x10`. It carried such bytes unread, while Go's `crypto/tls` reads a first
-  record of any version below `0x1000` as TLS and serves the name its
-  ClientHello carries, so a guest could reach a site the name rules refuse
-  through a Go front end at an admitted address.
-- The network stack refuses, as a server name it cannot read, a ClientHello
-  carrying Encrypted Client Hello, under any of the codepoints its drafts and
-  Encrypted SNI used. It read the outer ClientHello's server name, which a
-  client sets as it likes, while a server holding the key serves the name
-  encrypted inside, so a guest could reach a site the name rules refuse at an
-  admitted address. A browser's GREASE extension cannot be told from a real
-  one, and is refused the same way.
+- A restriction with a cgroup judges each write grant by the device and inode
+  its path opens, which is what Landlock binds a rule to, and refuses one that
+  reaches the cgroup v2 hierarchy's files under another name: a bind of `/` or
+  of `/sys` without its submounts, a second mount of the root filesystem, or the
+  directory a mount of the hierarchy covers. It judged a grant by its path
+  alone, so a write grant on such a name built, and its command could raise its
+  cgroup's limits and leave its cgroup.
+- The guide and `restrict`'s documentation name two reaches a restriction
+  leaves open. It creates no IPC namespace, so its command reaches every SysV
+  shared memory segment, message queue and semaphore set the calling user's
+  permissions admit, and the user's POSIX message queues where no grant of
+  reading, writing or executing governs files; the chapter gives a seccomp
+  policy that refuses their calls. And a command that shares the calling
+  user's PID space can write the files of another process's `/proc/<pid>` that
+  the kernel lets its user write without a ptrace check, `oom_score_adj` among
+  them, unless a Landlock domain that governs writing files grants none
+  beneath `/proc`.
+- The guide, the profile chapter, `landlock_fs`' and `landlock_net`'s
+  documentation on both builders, and `fcage --help` say that each kind of
+  Landlock grant restricts its own kind: a filesystem grant of reading, writing
+  or executing denies every path not granted and leaves TCP binds and connects
+  open, and a network grant denies every TCP bind and connect not granted and
+  leaves the filesystem open. They said that configuring any grant denied every
+  path, bind and connect not granted.
+- The hardening chapter's and `CageBuilder::rlimit`'s examples set the CPU-time
+  limit's soft and hard values alike, and both say that a command can raise its
+  own soft limit as far as the hard one, so the hard limit is the one that holds
+  a command that does not cooperate. The examples set ten CPU seconds as a soft
+  limit under an unlimited hard one, which `ulimit -S -t unlimited` lifts.
+
+#### Restricted profiles
+
+- **Breaking.** `RestrictedProfile` refuses more settings that are the
+  consumer's to decide.
+
+  - `rootfs`: a rootfs is bound read-write and the launch makes its mount
+    points in it, so a profile naming a host directory reached and wrote that
+    subtree. The consumer gives the root after loading, and `empty-rootfs` is
+    admitted. `fcage --restricted-profile` takes the root from `--rootfs`,
+    `--empty-rootfs`, `--host-rootfs` or `--overlay-lower`, and refuses a
+    launch that gives none where the profile asks for no empty root.
+  - `stop-with-caller`, either way: set to `false`, it let the command outlive
+    `fcage`, so a `timeout 60 fcage --restricted-profile ...` or a `^C`
+    bounded nothing.
+  - A managed mount turned off, `managed-mounts`, `mount-proc`, `mount-dev` or
+    `mount-tmp` set to `false`: on the host's own root, that showed the host's
+    `/tmp`, `/dev` or `/home`. The host's own root also hides the host's
+    `/proc`, `/dev` or `/tmp` wherever the managed profile mounts none of its
+    own there, and `reveal` takes such a hide back.
+  - `required = false` in `[cgroup]`, which waived the consumer's own cgroup
+    limits as well as the profile's wherever no parent was named, and a
+    `cpu-weight` above the kernel's default of 100.
+
+#### The network stack
+
+- The network stack refuses the instance services of four more clouds, under
+  any rules and under NAT64's prefix, as it refuses AWS's: Google Cloud's IPv6
+  metadata server, `fd20:ce::254`, and Oracle Cloud's, `fd00:c1::a9fe:a9fe`;
+  Alibaba Cloud's metadata service, `100.100.100.200`; and Azure's WireServer,
+  `168.63.129.16`. Each was carried to the host's own instance, whose
+  credentials or certificates it serves.
+
+#### Provisioning
+
+- Removing a tree, through `provision::Remove` or `provision::remove_tree`, no
+  longer climbs out of a directory it has emptied through `..`. A process
+  renaming a directory the removal was inside to somewhere outside the tree
+  led the climb into the directory's new parent, where it unlinked entries
+  with the removal's privilege. The removal now acts only on the top of the
+  tree and on directories it opens by name from there, renaming a non-empty
+  directory deeper down up to the top under a `.removing-` name before it
+  empties it. A removal that fails partway leaves such names behind. A removal
+  given a mount point fails as busy with what the mount shows untouched, as it
+  did for one inside the tree.
 - A provisioning run that names no cache directory makes the directory it
   downloads into afresh, readable by the calling user alone, in place of
   whatever held its name. It created it with `create_dir_all`, which took a
@@ -254,210 +352,53 @@ consumer upgrading can skip it.
   shared cache, the entry's owner, or a member of its group where its mode let
   one write, could change the bytes between the two passes. A download is now
   published at mode 0644, which the umask can only narrow.
-- No signal a process of a sandbox sends makes a process of its launch dump
-  the caller's memory. A command's process, a further command's included,
-  unblocked its signals as it was forked and stayed dumpable until its
-  `execve`, a copy of the caller's address space all the while, so a process
-  of the sandbox could send it `SIGQUIT` or `SIGSEGV` and have the kernel write
-  that copy where the core pattern says: into the sandbox's root or working
-  directory, or to a handler that forwards it there. The command now keeps
-  every signal blocked until its identity maps are written, is then made not
-  dumpable, at the new `SetupStep::SetNotDumpable`, and only then unblocks
-  them; its `execve` makes it dumpable again. A launch stage that supervises
-  from outside ignores the faults' signals and `SIGABRT` as it ignores the
-  rest, and one that holds nothing a further command joins, a further
-  command's and a restriction's, is not dumpable once its command is forked. A
-  process of the sandbox can still stop a command short of its exec.
-- A mount whose target lies beneath an earlier mount of the profile lands in
-  that mount, whatever renames the directories above it during the launch. Each
-  target was resolved from the sandbox's root, so a process writing a root two
-  sandboxes share could rename a bind's mount point between two steps of a
-  launch, which carries the bind away to the new name: a `hide` or a `read_only`
-  path beneath the bind then landed on nothing, or on an entry of that process's
-  own, while the command found the bind under the new name with nothing hidden
-  and nothing read-only in it. The launch keeps a descriptor of each mount a
-  later step resolves beneath, and resolves that step's paths from it. A
-  symbolic link that leads out of the mount, an absolute one or one whose `..`
-  climbs past the mount's root, is followed as the command follows it, and what
-  it leads to is hidden, made read-only or mounted over. A raw
-  mount, which `mount(2)` makes by path, is opened again by name from the
-  nearest mount above it once it is made, and is covered as long as nothing
-  renames that path in the same moment.
-- An identity map is written only through a procfs, into files opened beneath
-  it. The sandbox's init, writing a command's nested map under a range map,
-  writes through the descriptor of the procfs the mount profile made, which it
-  keeps from that mount, where it opened the procfs's path again once the
-  profile was in place. A process writing a root two sandboxes share could
-  rename that procfs's mount point and leave a directory of its own at the path,
-  whose map files then took the map's bytes and left the command without its
-  map. Every writer now refuses a directory that is not a procfs, with
-  `EMEDIUMTYPE`, and opens each map file beneath it without crossing a mount or
-  following a magic link: the init, the launch stage outside a sandbox without a
-  PID namespace, a command writing its own nested map, a further command joining
-  a sandbox, and every helper process that maps itself.
-- Removing a tree, through `provision::Remove`, `provision::remove_tree`, or
-  `ChangeSet::apply` and `ChangeSet::fork` removing a directory, no longer
-  climbs out of a directory it has emptied through `..`. A process renaming a directory the removal was inside to
-  somewhere outside the tree led the climb into the directory's new parent,
-  where it unlinked entries with the removal's privilege, which in its second
-  attempt covers every id the identity map holds. The removal now acts only on
-  the top of the tree and on directories it opens by name from there: a
-  non-empty directory deeper down is renamed up to the top under a `.removing-`
-  name before it is emptied. Where the filesystem is full, a quota is spent, or
-  the top holds as many directories as it may, it is emptied where it is
-  instead, and the removal goes on. A removal that fails partway leaves such
-  names behind.
-- The directories the library creates on the host above a tree a sandbox
-  writes are owner-only, mode 0700: `ensure`'s destination's missing parents, a
-  layered build's upper's, and those of an overlay's upper and work directory
-  at a launch. They took the umask's mode, usually 0755. What a sandbox writes
-  is live on the host, so a file it made setuid was setuid to the calling user
-  for any local user who could reach the tree, and its `/tmp` was writable by
-  them. A directory that already exists keeps its mode. The guide's
-  provisioning chapter gains "Who can reach a root", and `hardening.md` no
-  longer says the root's `nosuid` covers what the command writes on the host.
-- The Debian layer refuses a release older than the newest one a run accepted
-  from the same mirror for the same suite, where the caller names a
-  `cache_dir`, with `DebianError::Release`. A mirror, or whatever answered for
-  one over plain HTTP, could serve any superseded release the archive key had
-  signed, and the packages it named, for a suite that states no `Valid-Until`,
-  as Debian's stable suite states none. The cache records each mirror's newest
-  `Date` per suite in a hidden file, for a signed repository's release from a
-  mirror that is not a snapshot, unless `allow_stale_release` is set. The
-  Alpine and Gentoo layers record nothing: an Alpine index and a Gentoo
-  binhost's index state no date, and a Gentoo stage3 pointer stays bounded by
-  its signed timestamp and `max_pointer_age`.
-- An `Apply` refuses a change that reaches another filesystem than the target's
-  top, or crosses a mount from it, wherever it would: the entry itself, a file
-  or a directory, and everything beneath a directory the change removes. A bind
-  mount of the same filesystem counts. Only the directory a change lies in was
-  held to the target's filesystem, by its device alone, so a removed or replaced
-  mount point was emptied of what the mount showed, and a modified one had its
-  mode and attributes set on the mounted directory. The refusal is
-  `ApplyRefusalReason::OtherFilesystem`, and it is made again just before each
-  change, for a mount made meanwhile. A removal, `provision::remove` and
-  `Remove` included, no longer enters a mount point it is given: it fails as
-  busy with what the mount shows untouched, as it did for one inside the tree.
-- `Protected::path` and `Protected::name` read what they are given into the form
-  a change's path has, and `Apply` reads one made without them. A leading `/` or
-  `./`, a trailing `/`, and a `..` within the path each made an entry match
-  nothing, so `/.github/workflows` and `.git/` protected nothing. A path that
-  names the target's top or climbs above it, and a name that is not one name,
-  protect everything: the apply refuses every change, and the refusal names the
-  entry given.
-- `ChangeSet::fork` gives a directory its access control lists after everything
-  in it is copied. The default list, set first, was inherited by every entry
-  copied beneath it, which gave the users it names access the upper's own
-  entries do not, and an access list denying its owner write failed the fork
-  with `EACCES`. A fork made beneath a directory with a default list, and an
-  apply to a target with one at its top, no longer give every copy that list.
-- Under name rules the network stack no longer carries a request unread because
-  its request line holds a NUL. Python's `http.server` and Perl's
-  `HTTP::Daemon` take one in a request's target and route by the `Host` header
-  after it, so a guest could reach any site at an admitted address behind one.
-  A line some server reads as a request line is refused, and bytes that open
-  with a word and a space are held until a line ends. Git's own protocol, which
-  opens so and sends a NUL and no line feed, is recognized and carried at once.
-  A method and an absolute target followed by a word that names no HTTP
-  version is such a line, where it was carried as another protocol's, so RTSP
-  and ICAP are refused on a flow the stack reads.
-- **Breaking.** Under name rules the network stack reads every request of a
-  plain HTTP/1 connection it holds, and not only the first. A guest could name
-  any other site at the same address in a second request, or in an HTTP/2
-  connection it upgraded the first one to with `Upgrade: h2c`. Each request's
-  head is now held, read and decided as the first is, and a later one the rules
-  refuse resets the flow. Bodies are carried as they come. The stack also
-  refuses a request whose end two servers could find in different places, a
-  head that ends some of its lines in a line feed alone, a body under a method
-  such as `GET` or `DELETE`, bytes behind a request that begin none, and a
-  request to upgrade to any protocol but WebSocket. What follows a `CONNECT` or
-  a WebSocket upgrade waits on the server's answer. A client that offers `h2c`
-  by default, as Java's `HttpClient` does, needs to be set to HTTP/1.1. A
-  refusal's text says what the flow asks for rather than what its first bytes
-  do.
-- Under name rules the network stack reads three kinds of first line it carried
-  unread, though a server reads a request and a `Host` header from them: a
-  method and a path with no version, which Python's `http.server` and waitress
-  read; a `GET` of any other word, which `http.server` reads; and a line with
-  words behind its version, which Perl's `HTTP::Daemon` reads.
-- The network stack's nameserver reads a DNS name through at most 127
-  compression pointers, one for each label of the longest name, and refuses a
-  pointer into a message's header, or any in the name a query asks about. A
-  query or an answer whose records all name one long run of pointers took the
-  thread that carries the sandbox's traffic time that grew with the square of
-  the message's length: up to 0.3 ms for a 4 KiB query, and 160 ms for a 64 KiB
-  answer.
-- **Breaking.** A network stack's deny name rule holds the aliases an answer
-  passes through, the names its CNAME records lead to, as it holds the name the
-  guest asks for. A rule without ports answers NXDOMAIN in place of an answer of
-  any type that passes through an alias it matches, and one with ports refuses
-  the flows on them to the answer's addresses. A name aliased to a denied one
-  resolved to its addresses, and the flows to them were carried. A question
-  refused for an alias was relayed first, so it is reported twice:
-  `QuestionRelayed`, then `QuestionRefused`. A flow refused for one names the
-  alias. No allow rule is asked of an alias, so what one admits is unchanged.
-  An answer the stack cannot read whole, with more than sixteen aliases, or a
-  record or an alias that does not read, is answered SERVFAIL under a deny name
-  rule, or sent to TCP where the resolver cut it to fit a datagram.
-- Under name rules, the network stack's nameserver answers a question for a
-  name's records of every type (`ANY`), or for a zone (`AXFR`, `IXFR`), with no
-  records, as it answers one for HTTPS or SVCB records. Their answers held those
-  records, with the keys a client encrypts its server name with. Each is
-  reported as `QuestionWithheld`, and a report names `AXFR` and `IXFR` by
-  mnemonic.
-- An allow name rule admits no address on a network the host's IPv6 routes reach
-  without a gateway, in any routing table, as it admits none on one its main
-  IPv4 table reaches that way. On a LAN whose prefix a router advertises while
-  DHCPv6 gives each address alone, a name resolved to another machine on the LAN
-  was admitted. An IPv6 address configured with a prefix shorter than a `/12`
-  counts alone; a `/0` had a name rule admit no IPv6 address at all.
-- An allow name rule admits no address on the host's own networks on a host with
-  an interface whose name is not UTF-8, where the files listing its routes and
-  IPv6 addresses went unread.
-- A connection to an `fcage --serve` session that does not read what it is sent
-  no longer costs the session a thread, a socket and what it held for the rest
-  of the session, and no response or `started` event is dropped on a connection
-  that stays open, whose client then waited for it forever. Past what its
-  socket takes, a connection holds at most 256 messages and a mebibyte of them,
-  and one that would pass either bound ends the connection, and with it the
-  exec it is running. Ending a connection, for any reason, gives back all the
-  session held for it at once, whatever its client does. A line is written at
-  once where the socket takes it, so a client that reads is never taken for one
-  that does not. The session serves at most 69 connections at once and answers
-  one past that with the error `too-many-connections`; a connection has one
-  `stop` waiting and is refused another as `busy`; a request's `id` is at most
-  256 bytes long, and the text of a refusal at most 8 KiB. `fcage --exec` says
-  why a session closed its connection where that came before the request was
-  sent.
-- A client of an `fcage --serve` session that sends without end, blank lines
-  even, no longer holds up the other clients, the execs' timeouts and the
-  signals that end the session: 32 of a connection's requests are served at a
-  time. A session with no descriptor left to take a connection with asks again
-  every 250 ms rather than without pause.
-- `fcage --exec` passes the command's streams only to a server its own user
-  runs, in its own user namespace, and otherwise refuses it and exits 125. Root
-  is held to it too: a root client does not use another user's session. It
-  passed them to whatever listened at the path, another user's process or a
-  sandbox's among them.
-- `host::peer_uid` answers the effective uid of the process at the other end of
-  a unix socket, for a program that connects to a server it must know, beside
-  `host::peer_in_own_user_namespace`, which either end of a connection can ask.
-- An overlay layer whose path runs through a missing component and a `..` back
-  to a symbolic link is resolved through the link, and refused where it lies
-  inside another layer. The link was taken for a directory's name, so an upper
-  or a work directory spelled that way was created inside a lower the launch
-  holds read-only.
-- `SubidMapper` runs `newuidmap` and `newgidmap` at the paths `resolve` judged
-  them at, rather than looking for them again at the launch, when a changed
-  `PATH` or a new file earlier on it could name another. They, `id` and
-  `getsubids` run with nothing of the caller's environment but `PATH`, in the
-  `C` locale. An `apply` with no `resolve` before it refuses a host whose
-  helpers cannot work, as `resolve` does.
-- A path hidden or made read-only beneath a mount of the profile takes effect in
-  what the command sees there where a later mount covers that one through a
-  symbolic link, as `/work/l/b` made read-only covers a bind at `/work/a/b/x`
-  where `l` is a link to `a`. It landed in the covered mount, and the command
-  read the path's contents in the copy.
+- A provisioned root, a layered build's overlay upper, and an overlay layer a
+  launch creates hold no access control list that a default list on a
+  directory above them would give them. Each is the top of a tree that stays
+  on the host, and was made by a plain `mkdir`, so where a directory above it
+  carried a default list, the top inherited it, and so did every entry an
+  extraction, a bootstrap or a sandbox made beneath it. A user or group of the
+  host's that the default named could then read a root's files, `etc/shadow`
+  among them, and an export of the tree refused it as built under another
+  identity map or wrote the host's lists into every member.
+- **Breaking.** A layered build's `stage_layer` takes an overlay upper that is
+  already there only where it is a directory the calling user owns, as a
+  launch takes an overlay layer. It refuses one another user owns with
+  `ProvisionError::Io`, of the kind `PermissionDenied`, since that user could
+  change what the increment holds, and refuses an upper that is a symbolic
+  link, or that has no final component, such as `/` or `..`. An increment
+  staged through a link went into the directory the link names. An upper that
+  is not there is made at mode `0755` whatever the caller's umask.
+- A layered build's host-side writes honour an overlay's opaque marker on a
+  directory the caller cannot read, as the overlay does. Such a directory was
+  taken for one that shows the base beneath it, so a write beneath it could
+  follow a link of the base's that the merged root does not hold. Where the
+  marker is there and another id's directory keeps its value from the caller,
+  the write is refused.
+- **Breaking.** The Debian layer refuses a superseded release, where the
+  caller names a `cache_dir`, with `DebianError::Release`. A mirror, or
+  whatever answered for one over plain HTTP, could serve any older release the
+  archive key had signed for a suite that states no `Valid-Until`, as Debian's
+  stable suite states none. The cache records the newest release each mirror
+  served for a suite, in a hidden file, for a signed repository's release from
+  a mirror that is not a snapshot, unless `allow_stale_release` is set. A
+  release older than the record is refused, and so is one of another
+  `Codename` than a record of any of the repository's mirrors names: when
+  `stable` moves to a new series, removing the records the refusal names
+  accepts the change. A record that another user could write, or that does not
+  read, fails the run with `DebianError::Io` naming it. The Alpine and Gentoo
+  layers record nothing.
+- The Debian layer refuses a release whose `Codename` is the requested suite
+  where its `Suite` is another suite of that series, the request followed by
+  `-`, with `DebianError::Release`. Ubuntu states the series' Codename in every
+  pocket of it, and one key signs them all, so a request for `noble` accepted
+  the genuine release of `noble-proposed`, or of `noble-updates`, and its
+  indexes.
+- The Alpine layer holds a package to the control identity its plan records
+  as soon as the control segment has arrived, before anything in the package is
+  parsed. The members of its signature and control segments, its `.PKGINFO`
+  among them, were parsed, and its file tree digested, before a package a
+  mirror substituted was refused.
 - `Pool::publish` refuses a `.deb` whose control archive holds its control file
   twice, under any spelling of the name, or as anything but a regular file. It
   indexed the first and read no further, where dpkg unpacks the whole archive
@@ -470,12 +411,17 @@ consumer upgrading can skip it.
   index is asked for. The length it states bounds an index read into memory, and
   was honoured whatever it was, so a repository trusted unsigned, or a signer's
   mistake, could exhaust the host's.
-- **Breaking.** A Debian run whose package cache holds a record of the newest
-  release that another user could write, or that this one cannot read, fails
-  with `DebianError::Io` naming the record. It was read as no record, so a file
-  planted at the name in a shared cache let a superseded release through for a
-  suite that states no `Valid-Until`. A run writes its own records at a mode no
-  other user can write, so a record it left is never refused.
+- The library requires irongall 0.2.2, with which the Debian and Gentoo layers
+  verify an archive's signed documents, and which holds a certificate to more
+  of what the certificate says of itself. A statement marked not exportable
+  grants nothing, a version 6 primary key signs only where its direct-key
+  signature grants it the right to, and once a self-signature has expired the
+  newest older one governs again. irongall 0.2.0 could accept a signature from
+  a key that one of these kept from signing. A certificate built to be costly
+  no longer takes hashing out of proportion to its size to judge.
+  `gentoo::CertificateHorizon::user_id` is `None` for a certificate that
+  grants nothing, such as a revoked one. The library reads certificates only
+  from the keyrings it embeds and the files its caller names.
 - `HttpFetch` refuses a response whose head another reader would frame
   differently: whitespace before a field's colon, a line without a colon or
   with a name that is not a token, a bare CR or a NUL, a `Transfer-Encoding`
@@ -498,206 +444,15 @@ consumer upgrading can skip it.
   members, zstd's skippable frames, xz's index and stream padding. A stream of
   those held an extraction for as long as its source lasted, outside the bound
   on what may follow an archive's end.
-- A layered build's host-side writes honour an overlay's opaque marker on a
-  directory the caller cannot read, as the overlay does. Such a directory was
-  taken for one that shows the base beneath it, so a write beneath it could
-  follow a link of the base's that the merged root does not hold. Where the
-  marker is there and another id's directory keeps its value from the caller,
-  the write is refused.
-- The library requires irongall 0.2.2, with which the Debian and Gentoo layers
-  verify an archive's signed documents. It holds a certificate to more of what
-  the certificate says of itself. A statement that says it is not exportable
-  grants nothing. One that says it is not revocable is not withdrawn by a
-  certification revocation, which withdraws only from the time it was made,
-  and only the signature it names where it names one. Once a self-signature
-  has expired, the newest older one that has not governs again. A version 6
-  primary key signs only where its direct-key signature grants it the right
-  to. irongall 0.2.0 could accept a signature from a key that one of these
-  kept from signing. A signature that marks its Signer's User ID critical is
-  refused. Judging a version 4 certificate hashes a subkey once for each hash
-  algorithm of the back-signatures its bindings embed. irongall 0.2.0 hashed
-  it once for each back-signature, which let a certificate built to be costly
-  hash 1,640 octets for each octet of them. A signature the document is not
-  hashed for, such as one over a hash irongall does not implement, no longer
-  counts toward the 16 a document may carry.
-  `gentoo::CertificateHorizon::user_id` is `None` for a certificate that
-  grants nothing, such as a revoked one, which reported the user id the
-  certificate gave itself. The library reads certificates only from the
-  keyrings it embeds and the files its caller names.
-- **`fcage`.** `--debian-repository` refuses `trust-unsigned` and
-  `allow-stale-release` written with `=` and an empty value, as it refuses
-  them with any other value. `allow-stale-release=`, which a variable that is
-  not set leaves, turned the release's freshness check off, and
-  `trust-unsigned=` read as the field being present.
-- The network stack refuses Alibaba Cloud's metadata service,
-  `100.100.100.200`, and Azure's WireServer, `168.63.129.16`, as instance
-  services, under any rules and under NAT64's prefix. The one serves the
-  credentials of an instance's role, and the other the VM agent's goal state
-  and certificates; both were carried to the host's own instance.
-- The curated seccomp roster lets `unshare` run only with the flags that create
-  no namespace, as the mount filter does, where it refused a list of namespace
-  flags. A flag a kernel adds to create a namespace is refused with the rest:
-  `UNSHARE_EMPTY_MNTNS`, which creates a mount namespace that begins empty and
-  which a command under the roster alone could leave its mount namespace with,
-  and any bit above the low 32.
-- The restriction chapter, `restrict`'s documentation and the process filter's
-  name a reach the signal scope does not bound: a command that shares the
-  calling user's PID space can write the files of another process's
-  `/proc/<pid>` that the kernel lets its user write without a ptrace check,
-  `oom_score_adj`, `autogroup` and `coredump_filter` among them, and so make it
-  the out-of-memory killer's first choice or demote its share of the processor.
-  A Landlock domain that governs writing files, which any grant of reading,
-  writing or executing brings, refuses those writes where it grants none beneath
-  `/proc`; the domain the scopes alone create does not. The chapter no longer
-  says a restriction on Landlock ABI 6 closes other processes' limits and
-  scheduling without that condition.
-- The curated seccomp roster's documentation and the hardening chapter say
-  that its refusal of `syslog` does not close the kernel's log to a
-  restriction, which sees the host's `/dev/kmsg` and reads the same log
-  through it wherever `kernel.dmesg_restrict` is off, unless a Landlock domain
-  grants no read over it. A sandbox's managed `/dev` holds no `kmsg`.
-- The network filter refuses attaching an upper-layer protocol to a TCP socket
-  wherever a network grant applies, `setsockopt` at `SOL_TCP` with `TCP_ULP`
-  and, on x86, `socketcall`'s `setsockopt` whatever its option, with
-  `ENOPROTOOPT`. A kernel that carries SMC's TCP upper-layer protocol, from
-  about Linux 5.17 until its removal in early 2026, turns a TCP socket into an
-  SMC one that Landlock's network rights do not govern when `smc` is named,
-  and a filter cannot read the name. Kernel TLS is refused with it, and a TLS
-  library that asks for it does TLS itself. `socketpair` is held to the tests
-  `socket` is, so a pair of a refused family or protocol is refused as a
-  socket of it is: creating one loads its family's module. A pair made through
-  x86's `socketcall`, as 32-bit glibc makes every one, is not. The provenance
-  record's `ResolvedSyscallRefusal` gains `second_argument`, the level a
-  `setsockopt` refusal names.
-- **Breaking.** A sandbox with a cgroup that shows its command the host's
-  cgroup v2 hierarchy, through the host's own root or a bind at, above or
-  beneath a mount of it, is refused at build with the new
-  `ConfigError::CgroupHierarchyInView` where the host does not mount the
-  hierarchy `nsdelegate` and the seccomp policy lets `clone3` run. Through such
-  a view, read-only included, `clone3` with `CLONE_INTO_CGROUP` started a
-  process in a cgroup above the sandbox's, outside its limits and its kill,
-  since the kernel judges the move by the cgroup's files, which are the
-  caller's, and only `nsdelegate` holds it to the sandbox's cgroup namespace.
-  The curated policy and the mount filter answer `clone3` with `ENOSYS`, under
-  which such a sandbox builds.
-- The Debian layer refuses a release whose `Codename` is the requested suite
-  where its `Suite` is another suite of that series, the request followed by
-  `-`, with `DebianError::Release`. Ubuntu states the series' Codename in every
-  pocket of it, and one key signs them all, so a request for `noble` accepted
-  the genuine release of `noble-proposed`, or of `noble-updates`, and its
-  indexes.
-- The Alpine layer holds a package to the control identity its plan records
-  as soon as the control segment has arrived, before anything in the package is
-  parsed. The members of its signature and control segments, its `.PKGINFO`
-  among them, were parsed, and its file tree digested, before a package a
-  mirror substituted was refused.
-- An apply protects what git reads of a repository under other names, where it
-  protects `.git`, as it does by default. A run writes through a link, so a
-  hook it wrote through a `.git` that is a link was listed, and applied, under
-  the name the link leads to, `gitdata/hooks/pre-commit`; so was one in a
-  directory a gitfile names, or in a hooks directory `core.hooksPath` names.
-  Along each change's path, the apply now refuses a change in a directory git
-  takes for a git directory, whatever its name, in the git directory a `.git`
-  link or gitfile leads to, in a file the repository's configuration includes,
-  in each directory a `core.hooksPath` names, in each file of the work tree a
-  program the configuration has git run names, such as a `core.fsmonitor`, a
-  filter's `clean` or a diff driver's `textconv`, and in what a link at any of
-  those or at a hook leads to, each where it lies in the target. It refuses
-  changes that would make a directory one git takes for a git directory, under
-  any name. `Protected::defaults` adds git's user configuration at the top,
-  `.gitconfig` and `.config/git`. Every protected path is resolved through the
-  target's own links the same way: an append through a `.bashrc` that links to
-  `dotfiles/bashrc` was applied at `dotfiles/bashrc`. The apply now protects
-  the place a protected path leads to with each link on the way, what each link
-  inside a protected directory leads to, and what a link of a protected name
-  leads to in the target's top and along each change's path.
-- `fcage` escapes every control character in what it says of its own, on
-  standard error and in an event's `text`, and indents every line of a message
-  after its first. A profile's key holding a line break, as a TOML or JSON
-  escape spells one, was quoted as it was in the refusal of the profile, so a
-  `--restricted-profile` could write lines that read as `fcage`'s. A
-  certificate's user id is escaped in `--debian-keyring-horizon` and
-  `--gentoo-keyring-horizon` as well (`ferroday-cage-cli`).
-- An archive's access control lists for its directories are read as each
-  directory's entry is, and one the kernel would not store is refused there.
-  What an extraction holds of them until the directories' contents are written
-  is bounded at 32 MiB, each different list held once, and an archive past that
-  is refused. The records were held as they came, up to a mebibyte for each
-  directory, so an archive of a few kilobytes could take hundreds of megabytes.
-- A Debian run whose cache records the newest release a mirror served for a suite
-  refuses one that states another `Codename`, with `DebianError::Release`. A
-  suite such as `stable` names one series and then the next, and the archive's
-  key signs each, so nothing held a later run to the series an earlier one met.
-  The series is held across every mirror of the repository, so a backstop that
-  has served nothing yet, or a snapshot backstop, which is held to no date, is
-  refused a release of another series than a record of any of them names.
-  Removing the records the refusal names accepts the change, as apt asks for a
-  change of `Codename` to be accepted.
-- The network stack's nameserver sends each query upstream under a
-  transaction id it draws for that query, and gives the answer the guest's id
-  back. It sent the guest's own id, so a sender that could deliver datagrams
-  from the resolver's address needed to guess only the query's source port to
-  have a forged answer taken, and the address it gave pinned to a name an
-  allow rule admits. The query goes with its CD bit clear, so a resolver that
-  checks DNSSEC signatures checks them for what is pinned, and the answer
-  carries the guest's CD bit back. An answer pins addresses only of the type
-  its question asks for, A or AAAA, and a query that carries answer or
-  authority records, or sets the TC bit, is answered FORMERR and not relayed:
-  a resolver can drop one unanswered, which held the exchange open for its
-  five seconds.
-- **Breaking.** A destination rule for a network inside NAT64's well-known
-  prefix and longer than it, such as `64:ff9b::192.0.2.7`, is refused as it is
-  parsed. It named IPv4 addresses in a translator's spelling and covered that
-  spelling alone, so a deny rule written so left the IPv4 address reachable;
-  the IPv4 rule covers both. The prefix itself, `64:ff9b::/96`, and a network
-  around it are rules as before. The networking chapter now says that no other
-  prefix is unfolded: an IPv4 rule does not cover an address under a
-  network-specific prefix such as `64:ff9b:1::/48`, under 6to4, or in the
-  translated form `::ffff:0:a.b.c.d`.
-- **Breaking.** A destination rule for IPv4 addresses in IPv6's mapped form,
-  such as `[::ffff:192.0.2.1]:443`, is refused as it is parsed. The stack
-  refuses that form as a destination under every rule, so the rule matched
-  nothing, the IPv4 address it spells included, and a deny rule written so
-  refused nothing.
-- **Breaking.** `fcage` refuses a run whose profile's `[netstack]` table holds
-  destination rules where the sandbox's network is the host's, through
-  `--share-net` or the profile's `network = "host"`. It printed a note and ran
-  the command on the host's network with none of the rules. Under a network of
-  the sandbox's own the table still goes unused with a note, since the command
-  then reaches nothing past its loopback.
-- The agent-tools chapter, the example's profile and its `REGISTRIES`
-  documentation say that a server name a flow sends must be one of the
-  registries, and that a flow sending none is held to its address alone. They
-  said a flow's TLS server name must be one of them, which a ClientHello
-  without one, or bytes that are neither TLS nor HTTP, did not have to meet.
-- The network filter a sandbox with a network namespace of its own carries
-  refuses `ioctl` with `VHOST_VSOCK_SET_GUEST_CID` or
-  `VHOST_VSOCK_SET_RUNNING`, with `ENOTTY`. Where a bind brought the host's
-  `/dev/vhost-vsock` into view, a command could drive the device as a virtual
-  machine's driver does and reach the host's vsock services without creating
-  an `AF_VSOCK` socket, past the network stack and its rules. The provenance
-  record's `network-filter` lists the two refusals.
-- **Breaking.** The host's own root is mounted `nodev` as well as read-only and
-  `nosuid`, so a device node of the host's opens only where a bind names it.
-  With `managed_mounts(false)`, or the host's `/dev` revealed, every device in
-  the host's `/dev` the user could open worked in the sandbox,
-  `/dev/vhost-vsock` and `/dev/kvm` among them; the host's `/dev` is still in
-  view, and none of its devices opens. A command that needs one is given it by
-  a bind. The managed `/dev`, and a device the caller binds, work as before.
-- The networking chapter and `NetStackBuilder::allow`'s documentation say that
-  the refusal of `*` and of a wildcard over one label, such as `*.com`, as an
-  allow rule judges the wildcard's shape and not its zone. An allow wildcard
-  admits every name under it, whoever registers or hosts that name, so one over
-  a public suffix of more than one label, such as `*.co.uk`, `*.github.io` or a
-  cloud provider's zone of customer names, builds and admits every registrant
-  below it.
-- Under name rules the network stack refuses, as a server name it cannot read,
-  first bytes that begin with an alert record of a major version below `0x10`.
-  It carried them unread, while Go's `crypto/tls` and rustls pass over a
-  warning alert ahead of the ClientHello and serve the name the ClientHello
-  behind it carries, so a guest could reach a site the name rules refuse
-  through such a front end at an admitted address. The flow is answered with
-  the alert `decode_error`, as other first bytes the stack does not read are.
+- What an extraction holds of an archive's directories until their contents
+  are written is bounded, at 32 MiB of access control lists, each different
+  list held once, and 64 MiB beside them, and an archive past either is
+  refused with `ProvisionError::EntryRefused`. An archive of a few hundred
+  kilobytes could take hundreds of megabytes. A directory's lists are read as
+  its entry is, and one the kernel would not store is refused there.
+
+#### `fcage` and the examples
+
 - **Breaking.** `fcage --forward-loopback` reaches a unix target through its
   directory, opened as the run starts and held until it ends, and connects to
   the entry at the target's name there without following a link: a symbolic
@@ -709,199 +464,309 @@ consumer upgrading can skip it.
   among them, and `fcage` connected to that socket on the command's behalf. A
   target named by a link to its socket is refused: name the socket itself. A
   target whose directory does not exist as the run starts fails the run, and
-  one whose path ends in a slash is a usage error. `fcage --exec` reaches a
-  session's socket the same way (`ferroday-cage-cli`).
-- A provisioned root, a layered build's overlay upper, and an overlay layer a
-  launch creates hold no access control list that a default list on a
-  directory above them would give them. Each is the top of a tree that stays
-  on the host, and was made by a plain `mkdir`, so where a directory above it
-  carried a default list, the top inherited it, and so did every entry an
-  extraction, a bootstrap or a sandbox made beneath it. A user or group of the
-  host's that the default named could then read a root's files, `etc/shadow`
-  among them, and an export of the tree refused it as built under another
-  identity map or wrote the host's lists into every member.
-- **Breaking.** A layered build's `stage_layer` takes an overlay upper that is
-  already there only where it is a directory the calling user owns, as a
-  launch takes an overlay layer, and refuses one another user owns with
-  `ProvisionError::Io`, of the kind `PermissionDenied`. In a directory others
-  can write, that user could change what the increment holds while it was
-  staged and after. An upper with no final component, such as `/` or `..`, is
-  refused too. The top directory a build creates is given its mode through a
-  descriptor that follows no link, where a link put at its name since its
-  creation was followed.
-- **Breaking.** A mount target whose path runs through a procfs's `self`, or
-  through `thread-self`, `mounts` or `net`, which lead through it, is refused.
-  The sandbox's init lays the mounts out, and a procfs resolves `self` for the
-  process that reads it, so a hide of `/proc/self/mountinfo` hid the init's
-  entry and left the command's in view, and so did a hide of the `/etc/mtab`
-  many roots link to `../proc/mounts`. The build refuses one with the new
-  `ConfigError::MountTargetOwnProcess` where the profile's path or a link the
-  build reads leads there. A launch refuses one a link leads into a procfs
-  otherwise, failing at the new `SetupStep::FollowMountTargetIntoProc`. An entry
-  named by its process id, such as `/proc/1/cmdline`, is the init's to both,
-  and is taken as before.
-- The guide, the profile chapter, `landlock_fs`' and `landlock_net`'s
-  documentation on both builders, and `fcage --help` say that each kind of
-  Landlock grant restricts its own kind: a filesystem grant of reading, writing
-  or executing denies every path not granted and leaves TCP binds and connects
-  open, and a network grant denies every TCP bind and connect not granted and
-  leaves the filesystem open. They said that configuring any grant denied every
-  path, bind and connect not granted.
-- The hardening chapter's and `CageBuilder::rlimit`'s examples set the CPU-time
-  limit's soft and hard values alike, and both say that a command can raise its
-  own soft limit as far as the hard one, so the hard limit is the one that holds
-  a command that does not cooperate. The examples set ten CPU seconds as a soft
-  limit under an unlimited hard one, which `ulimit -S -t unlimited` lifts.
-- The restriction chapter and `Restriction`'s documentation list SysV IPC and
-  POSIX message queues among what a restriction leaves open. A restriction
-  creates no IPC namespace, so its command reaches every SysV shared memory
-  segment, message queue and semaphore set the calling user's permissions
-  admit, on every kernel, and the user's POSIX message queues where no grant of
-  reading, writing or executing governs files. The chapter gives a seccomp
-  policy that refuses their calls beside the curated roster.
-- A restriction with a cgroup judges each write grant by the device and inode
-  its path opens, which is what Landlock binds a rule to, and refuses one that
-  reaches the cgroup v2 hierarchy's files under another name: a bind of `/` or
-  of `/sys` without its submounts, a second mount of the root filesystem, or the
-  directory a mount of the hierarchy covers. It judged a grant by its path
-  alone, so a write grant on such a name built, and its command could raise its
-  cgroup's limits and leave its cgroup.
-- A restriction left at its defaults gives its command a Landlock domain on
-  every kernel from ABI 2 (Linux 5.19), so the command can neither trace the
-  calling user's other processes nor read their memory and environment through
-  `/proc`. Below ABI 6, where the kernel enforces no scope, only a grant made a
-  domain, and a restriction by seccomp alone left both open. The new domain
-  refuses no file, rename or link. Under it, as under a filesystem grant, the
-  kernel refuses the command any change to its mount tree, so a restriction
-  whose command builds a sandbox of its own turns the unix-socket restriction or
-  the scopes off, and gets no such domain. Under its AppArmor profile, `fcage`
-  runs such a restriction there without a grant.
+  one whose path ends in a slash is a usage error. (`ferroday-cage-cli`).
+- `fcage` escapes every control character in what it says of its own, on
+  standard error, and indents every line of a message after its first. A
+  profile's key holding a line break, as a TOML or JSON escape spells one, was
+  quoted as it was in the refusal of the profile, so a `--restricted-profile`
+  could write lines that read as `fcage`'s. A certificate's user id is escaped
+  in `--debian-keyring-horizon` and `--gentoo-keyring-horizon` as well
+  (`ferroday-cage-cli`).
+- **`fcage`.** `--debian-repository` refuses `trust-unsigned` and
+  `allow-stale-release` written with `=` and an empty value, as it refuses
+  them with any other value. `allow-stale-release=`, which a variable that is
+  not set leaves, turned the release's freshness check off, and
+  `trust-unsigned=` read as the field being present.
+- The `agent-tools` example no longer lets the command it confines write a
+  gitdir the user's git reads. It held `.git/hooks` and `.git/config`
+  read-only inside a writable `.git`, so a command could replace `.git`, or
+  write a `commondir` file or a submodule's `.git` file, and run code as the
+  user at the next git command outside the sandbox. A posture copied from the
+  example holds the whole gitdir rather than its hooks and configuration, as
+  the example's profile and the guide's `fcage` command line now do.
+
+  Git in the sandbox works against private gitdirs in a session directory,
+  which borrow the repository's objects read-only. The command's commits come
+  back through a checked `git fetch`, whose `upload-pack` runs in a sandbox,
+  into `refs/agent/<session>/`, and the checked-out branch fast-forwards to
+  the command's where that adds no submodule. `--git read-only` and `--git
+  isolated` are the other modes, `--session` keeps a session across commands,
+  and `--protected` lists the paths held read-only. Bare repositories, linked
+  hooks, and the files of the tree that the configuration has git run are held
+  as a `.git` is, and a repository the command creates is reported.
 
 ### Added
 
-- A destination rule `@local` matches the local network: every address in
-  the private ranges an allow name rule admits no address in, and on the
-  host's own networks, which the stack reads from the host as it attaches. It
-  takes transports and ports as an address rule does, in the builder, the
-  stack's profile format and `fcage`, so `--netstack-deny @local` carries
-  everything but the local network, a LAN numbered from a global IPv6 prefix
-  and the host's own public addresses included. `NetStack::forwards`, which
-  asks of no attachment, matches it to the private ranges alone.
-- `fcage` ships an AppArmor profile for a host that restricts unprivileged user
-  namespaces to programs a profile exempts, as Ubuntu 23.10 and later do. It
-  exempts `fcage` and holds every command it runs to a child profile, which
-  keeps `chown`, `dac_override`, `dac_read_search`, `fsetid`, `setgid` and
-  `setuid`, and refuses every other capability and a user namespace of the
-  command's own. The shadow suite's `newuidmap` and `newgidmap`, which write a
-  range identity map, run under a child of their own, which holds what writing
-  one takes and executes nothing; so does a command at either's path in a
-  sandbox's root. Under the profile, `fcage` runs a restriction only where it
-  gives its command a Landlock domain, which keeps the command from tracing the
-  user's other `fcage` processes. `fcage --apparmor-profile` prints the profile
-  as the repository holds it, in `crates/ferroday-cage-cli/apparmor/fcage`. The
-  guide gains a chapter, "An AppArmor profile for fcage", with the steps that
-  install it and what it holds, and `SECURITY.md` states which reports about it
-  are in scope (`ferroday-cage-cli`).
-- The library's crate holds an AppArmor profile template for a program that
-  links it, `apparmor/template`, with the rules of `fcage`'s profile. The
-  guide's chapter on that profile gains "A program that links the library",
-  which gives the template and what such a program has to settle for itself.
-- `host::apparmor_unconfined_restriction` and `host::ptrace_scope` read
-  `kernel.apparmor_restrict_unprivileged_unconfined` and Yama's
-  `kernel.yama.ptrace_scope`, the two settings that keep a user's other
-  programs from reaching a profile that exempts a program from the restriction
-  of unprivileged user namespaces. Each returns a `host::SysctlReading`, which
-  tells a sysctl the kernel lacks from one this process may not read: some
-  kernels let only root read the first.
-- `fcage --host-report` gives an `apparmor-profile` table: whether `fcage` runs
-  under the profile it ships, whether `/etc/apparmor.d/fcage` is the profile it
-  prints, whether it is statically linked and against which C library, the
-  `fcage` binaries at the profile's other paths, which of those paths and the
-  directories above them a user other than root can write, the two settings
-  above, and a verdict on whether its commands are held and whether a user's
-  other programs are kept off the profile, with the reasons where either does
-  not hold (`ferroday-cage-cli`).
-- Where AppArmor's restriction of unprivileged user namespaces stops a launch,
-  `fcage` says to run the `fcage` installed at a path its profile attaches to,
-  to load the profile, or to install it. An `fcage` run as a command of an
-  installed one names the profile `fcage//command` as what refused its user
-  namespace (`ferroday-cage-cli`).
-- The guide gains a chapter, "Driving fcage from a program". It lists the
-  event stream's kinds and their members, covers JSON profiles and listings,
-  and sets out a session's socket, who can use it, its protocol, its errors
-  and its bounds. Its client in Python is run by `fcage`'s tests as the
-  chapter prints it. The agent chapter gains "A session over a socket".
-- The guide's terminal chapter gains "A further command", for
-  `Running::exec_terminal`, and "A command another process holds", for
-  `Relay::run_remote`.
-- `fcage --exec SOCKET --terminal -- COMMAND` runs the command on a
-  pseudoterminal of its own in the session's sandbox and relays the client's
-  terminal to it, as a launch with `--terminal` relays one. Raw mode and its
-  restoration, the window's size at the start and at each change, and a stop
-  and a continue are the client's, so its terminal is restored whatever
-  becomes of the session. A typed `^C` reaches what runs in the command's
-  terminal. The first `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` from outside
-  is forwarded as it is without a terminal, and a second kills the command, as
-  a launch's does. From a script, the client relays bytes around a command that
-  still has a terminal, 24 rows by 80 columns (`ferroday-cage-cli`).
-- A session's `exec` request takes `terminal`, an object stating the `rows`
-  and `cols` its pseudoterminal starts with, each optional. The command runs
-  on a terminal of its own, as `Running::exec_terminal` gives it one, which is
-  its three streams, so the request passes none. The session hands the
-  terminal's primary to the client on the exec's `started` event, attached to
-  that line's first byte, and keeps no copy: the client relays to it, sets its
-  window size, and hangs it up by closing it (`ferroday-cage-cli`).
-- `Relay::run_remote` relays the terminal of a command another process holds.
-  Raw mode and its restoration, the window size, and a stop and a continue are
-  the relaying process's own, as under `Relay::run`, and the command's end and
-  the signals that ask for it travel through the new `relay::Remote`, which
-  the caller implements over its connection to that process. A `Pty` is made
-  of a primary passed across a socket with `TryFrom<OwnedFd>`, which refuses a
-  descriptor that is no pseudoterminal's primary with `Error::Terminal`.
-- `fcage --exec SOCKET -- COMMAND` runs a command in the sandbox a
-  `fcage --serve` session holds on `SOCKET`, with the client's own standard
-  streams passed to it, a file relayed through a pipe as a launch relays one,
-  and exits as the command did: its exit status, 124 where `--timeout` expired,
-  and 125 for a failure of the client's own. It takes `--chdir`, `--setenv`,
-  `--path-lookup`, `--no-path-lookup`, `--stdin`, `--timeout`, `--kill-after`
-  and `--events`, as a launch takes them. `SIGINT`, `SIGTERM`, `SIGHUP` and
-  `SIGQUIT` are forwarded to the command, and the client's end ends it. With
-  `--events`, its stream carries the exec's events and `exited` or `failed`,
-  as a launch's does (`ferroday-cage-cli`).
+#### Further commands and long-lived sandboxes
+
+- A sandbox can start with no command of its own: `Cage::start` sets the
+  sandbox up and returns its handle, its init holding it for further commands,
+  and `Cage::start_pending` holds it at the gate for a network stack to attach
+  first. The init takes none of the caller's streams. Unless
+  `stop_with_caller` states otherwise, dropping the last of the sandbox's
+  handles, or the caller's exit, ends it. `terminate` sends `SIGTERM` to every
+  process of such a sandbox, which ends once none is left, reporting an exit
+  code of 0. A cage that shares the caller's PID namespace is refused with
+  `ConfigError::StartWithoutPidNamespace`.
+- A further command can run in a sandbox that is running: `Running::exec`,
+  `Running::exec_with` and `Running::exec_terminal` run an `Exec`, which
+  states the command, its arguments, variables over the launch's environment,
+  a working directory, the standard streams, and `stop_with_caller`, and
+  return a `Running` of its own, with the caller's end of a pseudoterminal for
+  `exec_terminal`. The command joins the sandbox's namespaces at the new
+  `SetupStep::JoinSandbox`, under the launch's identity, limits and hardening,
+  in a nested user and mount namespace of its own and, where the sandbox has a
+  cgroup, a cgroup beneath the sandbox's. Its handle ends that command alone.
+  A command that has not reached its exec within ten seconds is killed, and
+  the call fails with `ETIMEDOUT`. A sandbox that has ended answers
+  `Error::SandboxEnded`, and a restriction's handle
+  `ConfigError::ExecIntoRestriction`. Each command is a Landlock domain of its
+  own, so under the scopes one cannot signal another. A handle dropped without
+  waiting leaves the command's join stage a zombie once it exits.
 - `Running::signal` and `KillHandle::signal` deliver a signal to the command by
   its number, as `terminate` delivers `SIGTERM`: through the sandbox's
   supervisor, to the command's process alone, and for a sandbox started with no
   command to every process of it, which then holds. A number that names none of
   the signals the kernel names, a real-time signal among them, is refused with
   `Error::Signal`.
-- `fcage --serve SOCKET` starts the sandbox with no command and serves further
-  commands in it on a unix socket it creates at `SOCKET`, mode 0600, in a
-  directory only the caller's user can write, and removes once done. A program
-  that connects sends requests as lines of JSON, in JSON-RPC's shapes without
-  the `jsonrpc` member: `hello`, answered with the protocol version; `exec`, a
-  command with its arguments, environment, working directory, path lookup,
-  timeout and standard streams, `null` or passed as descriptors attached to the
-  request's first byte, answered with how it ended, after a `started` event and
-  the exec's seccomp reports; `signal`, which delivers a signal by its number
-  to the connection's exec; and `stop`. A connection runs one exec at a time,
-  and its close ends its exec. A peer outside the server's user namespace, as
-  every sandbox's process is, is refused before its request is read, and so is
-  a passed file, which the command could reopen with more access than the
-  descriptor carries. The session ends on `stop`, on `SIGINT`, `SIGTERM`,
-  `SIGHUP` or `SIGQUIT`, or with `--serve-until-closed PATH` at the end of that
-  input, terminating the sandbox and killing it after `--kill-after`. Its event
-  stream says `serving` once the socket listens and `ended` last
+- The `session-sandbox` example keeps one sandbox for a session, started with
+  no command of its own, and runs each line of its standard input in it as a
+  further command. The guide's process model chapter describes further
+  commands and a sandbox with no command of its own, and the agent chapter
+  points a runtime that needs processes to persist between commands at them.
+
+#### Seccomp reports and relaxations
+
+- A sandbox or a restriction can report each call its seccomp filter refuses
+  the command: `seccomp_reports(true)` on `CageBuilder` and
+  `RestrictionBuilder`, `seccomp-reports` in a profile's `[hardening]` table,
+  and `fcage --seccomp-reports`, which writes each refusal on standard error
+  and which `--no-seccomp-reports` overrides. `Running::take_seccomp_reports`
+  hands over the reports, each a `SeccompReport` naming the syscall, its
+  arguments, the thread and its program, and the errno. A call answered
+  `ENOSYS` is not reported.
+
+  The build refuses a policy whose refusals could not be reported: one that
+  does not allow `sendmsg`, or decides it by an argument the launch does not
+  state (`ConfigError::SeccompReportsUndelivered`), reports without a policy
+  (`ConfigError::SeccompReportsUnfiltered`), a precompiled program returning a
+  computed value (`ConfigError::SeccompReportsUnrewritable`), and a limit on
+  open files with no room for the listener
+  (`ConfigError::SeccompReportsDescriptorLimit`). The filter is installed at
+  the new `SetupStep::InstallSeccompListener` and its listener handed over at
+  `SetupStep::HandOverSeccompListener`. A caller already under a filter with a
+  listener fails to launch with `Error::SeccompListenerHeld`, and
+  `host::seccomp_listener_available` says beforehand whether a launch can hold
+  one. `get_seccomp_reports` reads the setting back, and the resolved inputs
+  record it.
+- `SeccompRules::relax` leaves the curated roster's entries for a syscall
+  out, its argument conditions and errno answers with them, so a command that
+  needs what the roster refuses runs with the rest of it in force. A profile's
+  `[hardening.seccomp]` table spells it `relax = [...]` beside `curated =
+  true`, and `fcage --seccomp-relax` joins the curated policy the flags or a
+  profile set. A relaxation of rules that do not start from the roster, or of
+  a syscall it holds no entry for, is refused at build.
+- `ResourceUsage::cgroup_refused_processes` counts the times the sandbox's
+  cgroup refused the tree a process or thread at its `pids-max`, from
+  `pids.events`.
+
+#### Overlays and change sets
+
+- An overlay can be mounted at a path inside a sandbox, in a root of any kind,
+  the host's own included: `CageBuilder::overlay_at` takes a target and an
+  `Overlay`, a `Mount::Overlay` holds an `OverlayMount`, and a profile spells
+  it as a `[[mount]]` table with `kind = "overlay"`, its `target` beside the
+  overlay's `lower`, `upper` and `work`. Its layers are checked and created as
+  an overlay root's are, and no overlay a sandbox mounts, its root's included,
+  writes into another's layers: `ConfigError::OverlayLayersOverlap` names the
+  two. A file made as a bind's target beneath it lands in its upper and is
+  removed once the sandbox is gone. The mount fails at the new
+  `SetupStep::MountOverlay`, and `ResolvedMount::Overlay` reports it. A
+  restricted profile refuses it. `fcage --overlay-tree DIR UPPER` overlays a
+  directory at its own path.
+- What a run wrote through an overlay can be read as a list of changes:
+  `provision::ChangeSet::read` walks an `Overlay`'s upper against its lowers
+  and lists each `Change` by path, added, modified, removed or replaced
+  (`ChangeKind`), with the type of entry before and after (`EntryKind`), a
+  file's size, and whether a modified entry's content, mode, owner or extended
+  attributes differ. A directory the overlay copied up for what lies beneath
+  it, a file rewritten with the bytes it had, and a change of times alone are
+  not changes. A layer holding an overlay record the kernel would read
+  otherwise, such as a redirect, is refused with
+  `ProvisionError::EntryRefused`, an overlay naming no upper or no lower with
+  `ProvisionError::OverlayLayerMissing`, and an entry the caller cannot read
+  is listed as incomplete, as is a directory nested so deeply that a path
+  beneath it could pass 8 KiB, which bounds what one entry costs the reader.
+- A change set can be written into a tree. `ChangeSet::apply` returns an
+  `Apply`, which takes a `filter`, the paths it refuses to change
+  (`Protected`), and a reference time (`since`, the upper's birth time by
+  default). `check` lists each `ApplyRefusal` without writing, and `run`
+  refuses the whole apply with `ProvisionError::ApplyRefused` where any chosen
+  change is refused, for an `ApplyRefusalReason`:
+
+  - It touches a protected path. `Protected::defaults` covers `.git`,
+    `.envrc`, `.ssh`, shell startup files, hook managers', editors' and CI
+    configuration, agent runtimes' project settings, and a user's systemd
+    units and autostart entries. `Protected::path` and `Protected::name` add
+    others. A protected path is resolved through the target's own links, and
+    where `.git` is protected, so is what git reads of a repository under
+    other names, such as a `core.hooksPath` or a program the configuration has
+    git run.
+  - The target changed its path after the reference time, lacks its directory,
+    or reaches it through a symbolic link.
+  - It reaches another filesystem than the target's top, or crosses a mount
+    (`OtherFilesystem`).
+  - It removes a directory the caller could remove only in part (`Denied`).
+  - It writes a symbolic link leading out of the target (`LinkLeadsOut`),
+    which `links_leading_out` allows.
+
+  An apply stages every file and link before giving any its name. It carries
+  content with its holes, links, permission bits without the set-id bits and
+  what the umask withholds, `user.` attributes and access control lists. It
+  writes no named pipe, socket or device, and lists each as skipped in its
+  `ApplyReport`. An upper changed since it was read is refused with
+  `ProvisionError::SourceChanged`, and a failure while naming is
+  `ProvisionError::ApplyIncomplete`, which says what was applied.
+- An upper can be copied to a new one, so two sessions continue from one
+  point: `ChangeSet::fork` copies the upper the changes were read from,
+  whiteouts, opaque markers and escaped attributes included, keeping holes,
+  shared inodes, modes, access control lists and times, and returns the
+  `Overlay` of the same lowers over the copy. The copy records when the run it
+  came from began, so an apply of it still refuses what the target changed
+  since.
+- `fcage --changes UPPER --overlay-lower DIR` prints what a run wrote through
+  an overlay, one change a line (`A`, `M` with what differs, `D`, `T`), and
+  `fcage --apply-changes UPPER --overlay-lower DIR --to DIR` writes it into a
+  tree, with `--only`, `--protect`, `--protect-name`, `--no-protection`,
+  `--since` and `--links-leading-out`. A refused apply names each refused path
+  and writes nothing (`ferroday-cage-cli`).
+
+#### The network stack
+
+- The native network stack serves the guest's DNS. Its nameserver answers on
+  port 53, over UDP and TCP, at host 3 of each network, `10.0.2.3` and
+  `fd00::3` by default, and relays each query, under a transaction id it
+  draws, to the first nameserver the host's `resolv.conf` names when the stack
+  attaches, a loopback resolver such as systemd-resolved's stub included.
+  `NetStack::nameservers` returns the addresses to name in the sandbox's
+  `resolv.conf`. `NetStackBuilder::upstream` names another resolver, and
+  `NetStackBuilder::nameserver(false)` turns the nameserver off; an upstream
+  the build cannot use is refused with the new
+  `NetStackError::UpstreamInvalid`. The stack's profile format gains the
+  `nameserver` and `upstream` keys, and `fcage` `--netstack-upstream ADDRESS`
+  and `--netstack-no-nameserver`.
+- `CageBuilder::nameservers` names the sandbox's nameservers. Its
+  `/etc/resolv.conf` is then a read-only file of the sandbox's own holding a
+  `nameserver` line for each, in place of the root's own and of the host's
+  bind, under every network. It yields to a mount of the caller's at the target
+  as the host's bind does. Under the host's own root it is placed where the
+  host's `/etc/resolv.conf` leads, so a link into the hidden `/run` reads it.
+  The build refuses more than three, an unspecified address, and a list beside
+  `resolv_conf(false)` or `managed_mounts(false)`, with the new
+  `ConfigError::TooManyNameservers`, `ConfigError::NameserverInvalid`,
+  `ConfigError::ResolvConfContradiction` and
+  `ConfigError::ManagedMountsContradiction`. A failure placing the file is the
+  new `SetupStep::PlaceFile`, and the resolved inputs report it as the new
+  `ResolvedMount::File`. The profile format gains the `nameservers` key, and
+  `fcage` the `--nameserver ADDRESS` flag.
+- The native network stack takes destination rules. `NetStackBuilder::allow`
+  and `NetStackBuilder::deny` each take a `DestinationRule`: an address, a
+  network, a name, or `@local`, optionally with ports (`:443`, `:80,443`,
+  `:8000-8999`) and a transport (`tcp:` or `udp:`), an IPv6 address with ports
+  in brackets. A deny rule that matches refuses a destination; once any allow
+  rule is given, a destination no allow rule admits is refused. The stack's
+  fixed refusals stand under every rule, and the gateway's loopback mapping
+  and the published ports are outside the rules. `@local` matches the private
+  ranges and the host's own networks, so `--netstack-deny @local` carries
+  everything but the local network; `NetStack::forwards`, which asks of no
+  attachment, matches it to the private ranges alone. An IPv4 rule covers the
+  address's spelling under NAT64's well-known prefix too, and no other
+  translation prefix. A rule parses from text and writes back with `Display`,
+  and a malformed one, or one in IPv6's mapped form or inside the NAT64
+  prefix, is refused with the new `ParseDestinationRuleError`. The stack's
+  profile format gains the `allow` and `deny` keys, and `fcage` the
+  `--netstack-allow RULE` and `--netstack-deny RULE` flags.
+- A name rule, `example.com` or `*.example.com` for the names below it, works
+  through the stack's nameserver, which answers a question for a name the
+  rules refuse with NXDOMAIN and relays nothing.
+
+  - An allow name rule admits a TCP flow to an address the nameserver resolved
+    its name to. It admits no UDP flow, and no address in a private range or
+    on the host's own networks, which an address rule admits. The stack reads
+    those networks from the kernel over rtnetlink as it attaches, and fails
+    with the new `NetStackError::OwnNetworks` where it cannot. A service whose
+    address families are restricted, as systemd's `RestrictAddressFamilies`
+    restricts them, needs `AF_NETLINK` among them for an allow name rule or an
+    `@local` one.
+  - A deny name rule refuses a flow to an address of its name over either
+    transport, and holds the aliases an answer passes through as it holds the
+    name asked for.
+  - Under any name rule, a question for a name's HTTPS or SVCB records, for
+    `ANY`, or for a zone is answered with no records, since those carry the
+    keys a client encrypts its server name with.
+
+  `build` refuses, with the new `NetStackError::RuleInvalid`, an allow name
+  rule where the nameserver is turned off, and one over every name or every
+  name under one label. It judges the wildcard's shape and not its zone: one
+  over a public suffix of more than one label, such as `*.co.uk` or
+  `*.github.io`, builds and admits every registrant below it.
+- Under name rules, the stack reads the server a TCP flow asks for, the server
+  name of a TLS ClientHello or the host of each HTTP/1 request on the
+  connection, and forwards nothing the guest sends until it has. On a flow an
+  allow name rule admits, an allow name rule must admit that server too, and
+  on any flow it reads, a deny name rule refuses the server it matches. A
+  refusal is answered with a TLS alert, or an HTTP `403 Forbidden` or `400 Bad
+  Request`, before the flow is closed, and a later request refused on a
+  connection resets it. The refusals are the new
+  `FlowRefusal::ServerNameNotAllowed`, `FlowRefusal::ServerNameDenied`,
+  `FlowRefusal::ServerNameUnfinished`, `FlowRefusal::ServerNameUnreadable` and
+  `FlowRefusal::ServerNameEnded`.
+
+  First bytes that a server could read another server from than the stack
+  would are refused: Encrypted Client Hello, a browser's GREASE stand-in for
+  it included, two `Host` headers, a request whose end two servers could find
+  in different places, a PROXY protocol header, and the others the guide
+  lists. So is an HTTP upgrade to any protocol but WebSocket: a client that
+  offers `h2c` by default, as Java's `HttpClient` does, needs to be set to
+  HTTP/1.1. A ClientHello or a request head not whole within ten seconds or 16
+  KiB is refused. Bytes that begin neither are carried as they stand.
+- Under a deny name rule that covers UDP, the stack also reads the server each
+  QUIC connection on a UDP flow asks for, of QUIC version 1 or 2, in the
+  ClientHello its client's Initial packets carry. The flow's datagrams wait
+  while a ClientHello is unfinished, 32 within 64 KiB at most, and are
+  forwarded in order once the server is admitted. A connection the rules
+  refuse, or whose ClientHello the stack does not read, is answered with a
+  server Initial that closes it. A datagram holding no Initial of either
+  version is carried as it stands. The `netstack` feature depends on
+  RustCrypto's `aes`, `aes-gcm`, `hkdf` and `sha2` for it.
+- The native network stack reports each flow of the guest's it carries or
+  refuses, and each question its nameserver relays, refuses, or answers with
+  no records. `NetStackHandle::take_reports` hands over the new `Reports`, the
+  receiving end of a queue of 1024 reports that the stack never waits on: a
+  report it has no room for is dropped and counted. A flow's `NetStackReport`
+  names the transport, the guest's end, the destination and the name the
+  nameserver resolved to it, and a question's names the guest's end, the name
+  and the record type. Each holds a `FlowAdmission` or a `FlowRefusal` saying
+  what decided it, naming the rule where one did, and writes as one line.
+  `fcage` writes each refusal on standard error under `--netstack-allow` or
+  `--netstack-deny`, and every report under the new `--netstack-log`.
+- `NetStackBuilder` reads each of its settings back, through `get_ipv4`,
+  `get_ipv6`, `get_ipv4_cidr`, `get_ipv6_cidr`, `get_mtu`, `get_interface`,
+  `get_host_loopback`, `get_host_loopback_ports`, `get_publications`,
+  `get_nameserver`, `get_upstream`, `get_allow` and `get_deny`.
+- An `fcage` profile's `[netstack]` table configures the network stack
+  `--netstack` attaches, in the stack's own profile format. The `--netstack-*`
+  flags compose with it: `--netstack-allow`, `--netstack-deny`,
+  `--netstack-host-port` and `--netstack-publish` extend its lists, and the
+  rest replace its settings, with the new counterparts `--netstack-ipv4`,
+  `--netstack-ipv6`, `--netstack-nameserver` and
+  `--netstack-no-host-loopback`. Without `--netstack` the table is unused, and
+  `fcage` says so. A run whose table holds destination rules is refused where
+  its network is the host's, and `--restricted-profile` refuses the table
   (`ferroday-cage-cli`).
-- `relay::Signals` serves a poll loop of the caller's own as well as a
-  relay's: it is the descriptor the blocked signals arrive on (`AsFd`), and
-  `Signals::read` takes each pending signal by its number.
-- `host::peer_in_own_user_namespace` answers whether the process that
-  connected the other end of a unix socket runs in the caller's own user
-  namespace. No sandbox's process does, though its credentials are the
-  caller's, so a program serving a socket on a sandbox's behalf refuses the
-  sandbox's processes with it. The peer is read through `SO_PEERPIDFD` and
-  `PIDFD_GET_USER_NAMESPACE` from Linux 6.11, through `/proc` by the pidfd's
-  pid from 6.5, and by `SO_PEERCRED`'s pid before.
+
+#### `fcage` for programs
+
 - `fcage --events PATH` writes everything `fcage` says of its own to `PATH` as
   events, one JSON object per line, and nothing of its own on standard error,
   which then carries the command's output alone. The stream begins with
@@ -927,326 +792,125 @@ consumer upgrading can skip it.
   the entry's type before and after, its size, what a modified entry differs
   in, and whether it was read whole. `--apply-changes` prints the paths it
   wrote and those it passed over, or, where it is refused, each refusing
-  change with its reason, the protected path or name it touches or the
-  target of a link leading out, and the line
-  the text says it in, and still exits 125. A path that is not UTF-8 is
-  written as `{"base64": ...}`. A launch takes `--json` only beside
-  `--print-resolved` (`ferroday-cage-cli`).
-- What a run wrote through an overlay can be read as a list of changes:
-  `provision::ChangeSet::read` walks an `Overlay`'s upper against its lowers
-  and lists each `Change` by path, added, modified, removed or replaced
-  (`ChangeKind`), with the type of entry before and after (`EntryKind`), a
-  file's size, and whether a modified entry's content, mode, owner or extended
-  attributes differ. A directory the overlay copied up for what lies beneath
-  it, a file rewritten with the bytes it had, and a change of times alone are
-  not changes. A layer holding an overlay record the kernel would read
-  otherwise, such as a redirect, is refused with
-  `ProvisionError::EntryRefused`, an overlay naming no upper or no lower with
-  `ProvisionError::OverlayLayerMissing`, and an entry the caller cannot read
-  is listed as incomplete, as is a directory nested so deeply that a path
-  beneath it could pass 8 KiB, which bounds what one entry costs the reader.
-- The `agent-tools` example's `--overlay DIR` overlays the working tree, so
-  the command's writes land in `DIR` and the tree is left as it was; it prints
-  what changed and what an apply would refuse. `--apply` writes the changes
-  into the tree, protecting the library's default paths and the paths git
-  obeys, `--skip` leaves a path out, from the tree's top or as an absolute
-  path inside it, and refuses the apply where it leaves out no change, and
-  `--discard` throws them away. In
-  overlay mode the checked-out branch does not move. The guide's provisioning
-  chapter gains "Reviewing what a run wrote", and the agent chapter shows the
-  review loop.
-- `fcage --changes UPPER --overlay-lower DIR` prints what a run wrote through
-  an overlay, one change a line (`A`, `M` with what differs, `D`, `T`), and
-  `fcage --apply-changes UPPER --overlay-lower DIR --to DIR` writes it into a
-  tree, with `--only`, `--protect`, `--protect-name`, `--no-protection`,
-  `--since` and `--links-leading-out`; a refused apply names each refused path
-  and writes nothing
-  (`ferroday-cage-cli`).
-- An upper can be copied to a new one, so two sessions continue from one
-  point: `ChangeSet::fork` copies the upper the changes were read from,
-  whiteouts, opaque markers and escaped attributes included, keeping holes,
-  shared inodes, modes and times, and returns the `Overlay` of the same
-  lowers over the copy.
-- A change set can be written into a tree: `ChangeSet::apply` returns an
-  `Apply`, which takes a `filter`, the paths it refuses to change (`Protected`,
-  a path from the target's top or a name at any depth, with
-  `Protected::defaults` covering `.git`, `.envrc`, husky's, lefthook's,
-  pre-commit's and mise's hooks and configuration, editor and CI
-  configuration, the project settings of agent runtimes (`.claude`,
-  `.mcp.json`, `.gemini`, `.cursor`, `.codex`, `.agents`), shell startup files,
-  `.ssh`, and a user's systemd units, autostart entries and session
-  environment, each name compared without regard to ASCII case, as a
-  case-insensitive directory looks it up), and a reference time (`since`, the
-  upper's birth time by default). `check` lists the `ApplyRefusal`s without
-  writing; `run` refuses the whole apply with `ProvisionError::ApplyRefused`
-  where a chosen change touches a protected path, or the target changed its path
-  after the reference time, or lacks its directory, or reaches it through a
-  symbolic link, or where it writes a symbolic link leading out of the target,
-  absolute or climbing above its top (`ApplyRefusalReason::LinkLeadsOut`), which
-  `links_leading_out` allows. It removes a directory whole, one that holds
-  directories denying their owner write included, and refuses one the caller
-  could remove only in part (`ApplyRefusalReason::Denied`). It stages every file
-  and link before giving any its name, carries content with its holes, links,
-  permission bits without the set-id bits and what the caller's umask withholds,
-  and `user.` attributes and access control lists, a directory's default list
-  held to the umask as a mode is, gives what it writes the group the kernel
-  gives what is made where it lands, keeping a set-group-ID directory's group
-  and bit, and reports what it wrote and
-  the named pipes, sockets and devices it skipped in an `ApplyReport`. An upper
-  changed since it was read is refused with `ProvisionError::SourceChanged`, and
-  a failure while naming is `ProvisionError::ApplyIncomplete`, which says what
-  was applied.
-- An overlay can be mounted at a path inside a sandbox, in a root of any kind,
-  the host's own included: `CageBuilder::overlay_at` takes a target and an
-  `Overlay`, a `Mount::Overlay` holds an `OverlayMount`, and a profile spells
-  it as a `[[mount]]` table with `kind = "overlay"`, its `target` beside the
-  overlay's `lower`, `upper` and `work`. Its layers are checked and created as
-  an overlay root's are, and no overlay a sandbox mounts, its root's included,
-  writes into another's layers: `ConfigError::OverlayLayersOverlap` names the
-  two. A file made as a bind's target beneath it lands in its upper and is
-  removed once the sandbox is gone. The mount fails at the new
-  `SetupStep::MountOverlay`, and `ResolvedMount::Overlay` reports it. A
-  restricted profile refuses it. `fcage --overlay-tree DIR UPPER` overlays a
-  directory at its own path.
-- A further command can run in a sandbox that is running: `Running::exec`,
-  `Running::exec_with` and `Running::exec_terminal` run an `Exec`, which
-  states the command, its arguments, variables over the launch's environment,
-  a working directory, the standard streams, and `stop_with_caller`, and
-  return a `Running` of its own, with the caller's end of a pseudoterminal for
-  `exec_terminal`. The command joins the sandbox's namespaces with one `setns`
-  through the pidfd the handle holds, or below Linux 5.8 through that process's
-  `/proc/<pid>/ns` entries, at the new `SetupStep::JoinSandbox`, and
-  enters a nested user and mount namespace of its own, copied from the
-  sandbox's setup, under the launch's identity, limits and hardening. Its
-  handle ends that command alone, and runs further commands in the same
-  sandbox. Where the sandbox has a cgroup, the command runs in a cgroup of its
-  own beneath the sandbox's, held to the sandbox's limits, whose `cgroup.kill`
-  its handle's kill writes and whose processor time its usage reports. It
-  moves into that cgroup before it enters the sandbox's cgroup namespace, as a
-  kernel without the fix for CVE-2021-4197 requires under `nsdelegate`. A
-  sandbox that has ended answers `Error::SandboxEnded`, and a restriction's
-  handle `ConfigError::ExecIntoRestriction`. The command's join stage is the
-  caller's child process, which its handle's wait collects; a handle dropped
-  without waiting leaves it a zombie once it exits, with a PID namespace as
-  without one. Library only: `fcage` runs one command per invocation.
-- The `session-sandbox` example keeps one sandbox for a session, started with
-  no command of its own, and runs each line of its standard input in it as a
-  further command. The guide's process model chapter describes further
-  commands and a sandbox with no command of its own, and the agent chapter
-  points a runtime that needs processes to persist between commands at them.
-- A sandbox can start with no command of its own: `Cage::start` sets the
-  sandbox up and returns its handle, its init holding it for further commands
-  rather than running one, and `Cage::start_pending` holds it at the gate for
-  a network stack to attach first. The init takes none of the caller's
-  streams. Unless `stop_with_caller` states otherwise, the sandbox is tied to
-  its handles: dropping the last of them, or the caller's exit, ends it.
-  `terminate` sends `SIGTERM` to every process of such a sandbox, which ends
-  once none is left, reporting an exit code of 0. A cage that shares the
-  caller's PID namespace is refused with
-  `ConfigError::StartWithoutPidNamespace`.
-- A sandbox or a restriction can report each call its seccomp filter refuses
-  the command: `seccomp_reports(true)` on `CageBuilder` and
-  `RestrictionBuilder`, `seccomp-reports` in a profile's `[hardening]` table.
-  The filter holds each call its policy answers with an errno, a thread of the
-  caller's answers it with that errno, and `Running::take_seccomp_reports`
-  hands over the reports, each a `SeccompReport` naming the syscall, its
-  arguments, the thread and its program, and the errno. A call answered
-  `ENOSYS` is not reported. A policy must allow `sendmsg` for its refusals to
-  be reported; one that does not, or that decides it by an argument the launch
-  does not state, such as the message's address, is refused at build with
-  `ConfigError::SeccompReportsUndelivered`, reports without a policy with
-  `ConfigError::SeccompReportsUnfiltered`, and a precompiled program returning
-  a computed value with `ConfigError::SeccompReportsUnrewritable`. The command
-  stage installs the filter at the new `SetupStep::InstallSeccompListener` and
-  hands the listener over at `SetupStep::HandOverSeccompListener`. A caller
-  already under a filter with a listener fails to launch with
-  `Error::SeccompListenerHeld`. The resolved inputs record
-  `seccomp-reports`. `fcage --seccomp-reports` writes each refusal on standard
-  error, and `--no-seccomp-reports` overrides a profile.
-  `host::seccomp_listener_available` reports whether a launch can hold the
-  listener, and `fcage --host-report` prints it as `seccomp-listener`.
-- `SeccompRules::relax` leaves the curated roster's entries for a syscall
-  out, its argument conditions and errno answers with them, so a command that
-  needs what the roster refuses runs with the rest of it in force. A profile's
-  `[hardening.seccomp]` table spells it `relax = [...]` beside `curated =
-  true`, and `fcage --seccomp-relax` joins the curated policy the flags or a
-  profile set. A relaxation of rules that do not start from the roster, or of
-  a syscall it holds no entry for, is refused at build.
-- The `agent-tools` example prints each call the curated roster refuses its
-  command, naming the `--relax SYSCALL` that reruns the command with that
-  call allowed, and its profile turns the reports on for `fcage`.
-- `ResourceUsage::cgroup_refused_processes` counts the times the sandbox's
-  cgroup refused the tree a process or thread at its `pids-max`, from
-  `pids.events`. The `agent-tools` example prints it.
+  change with its reason, the protected path or name it touches or the target
+  of a link leading out, and the line the text says it in, and still exits
+  125. A path that is not UTF-8 is written as `{"base64": ...}`. A launch
+  takes `--json` only beside `--print-resolved` (`ferroday-cage-cli`).
+- `fcage --serve SOCKET` starts the sandbox with no command and serves further
+  commands in it on a unix socket it creates at `SOCKET`, mode 0600, in a
+  directory only the caller's user can write, and removes once done. A program
+  that connects sends requests as lines of JSON, in JSON-RPC's shapes without
+  the `jsonrpc` member: `hello`, answered with the protocol version; `exec`, a
+  command with its arguments, environment, working directory, path lookup,
+  timeout and standard streams, or with a `terminal` of its own, answered with
+  how it ended, after a `started` event and the exec's seccomp reports;
+  `signal`, which delivers a signal by its number to the connection's exec;
+  and `stop`. Streams are passed as descriptors attached to the request's
+  first byte, and a terminal's primary comes back the same way on the
+  `started` event.
+
+  A connection runs one exec at a time, and its close ends its exec. A peer
+  outside the server's user namespace, as every sandbox's process is, is
+  refused before its request is read, and so is a passed file, which the
+  command could reopen with more access than the descriptor carries. The
+  session serves at most 69 connections, and holds at most 256 messages and a
+  mebibyte of them for a client that does not read. It ends on `stop`, on
+  `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT`, or with `--serve-until-closed
+  PATH` at the end of that input, terminating the sandbox and killing it after
+  `--kill-after`. Its event stream says `serving` once the socket listens and
+  `ended` last (`ferroday-cage-cli`).
+- `fcage --exec SOCKET -- COMMAND` runs a command in the sandbox a `fcage
+  --serve` session holds on `SOCKET`, with the client's own standard streams
+  passed to it, and exits as the command did: its exit status, 124 where
+  `--timeout` expired, and 125 for a failure of the client's own. It takes
+  `--chdir`, `--setenv`, `--path-lookup`, `--no-path-lookup`, `--stdin`,
+  `--timeout`, `--kill-after` and `--events`, as a launch takes them.
+  `SIGINT`, `SIGTERM`, `SIGHUP` and `SIGQUIT` are forwarded to the command,
+  and the client's end ends it. With `--terminal`, the command runs on a
+  pseudoterminal of its own and the client relays its terminal to it,
+  restoring it whatever becomes of the session. The client passes the
+  command's streams only to a server its own user runs, in its own user
+  namespace, and refuses any other (`ferroday-cage-cli`).
+- `Relay::run_remote` relays the terminal of a command another process holds.
+  Raw mode and its restoration, the window size, and a stop and a continue are
+  the relaying process's own, as under `Relay::run`, and the command's end and
+  the signals that ask for it travel through the new `relay::Remote`, which
+  the caller implements over its connection to that process. A `Pty` is made
+  of a primary passed across a socket with `TryFrom<OwnedFd>`, which refuses a
+  descriptor that is no pseudoterminal's primary with `Error::Terminal`.
+- `relay::Signals` serves a poll loop of the caller's own as well as a
+  relay's: it is the descriptor the blocked signals arrive on (`AsFd`),
+  `Signals::read` takes each pending signal by its number, and
+  `Signals::release`, on the thread that installed them, unblocks the signals
+  and closes the descriptor. `fcage` releases them as soon as its terminal
+  session ends, or fails to start, where it left them blocked with nothing
+  reading them, so a `^C` or a `SIGTERM` while it wound down did nothing.
+- `host::peer_uid` answers the effective uid of the process at the other end
+  of a unix socket, and `host::peer_in_own_user_namespace` whether that
+  process runs in the caller's own user namespace. No sandbox's process does,
+  though its credentials are the caller's, so a program serving a socket on a
+  sandbox's behalf refuses the sandbox's processes with it.
+
+#### What the host offers
+
 - `fcage --host-report` prints what the host offers a sandbox, as TOML: user
-  namespaces, the Landlock ABI, seccomp, a procfs of the sandbox's own, range
-  maps, this process's cgroup, and a security module's confinement, each a
-  table with `available` and a `reason` where a launch could be refused.
-  `fcage --print-resolved` builds the sandbox or the restriction its flags and
+  namespaces, the Landlock ABI, seccomp and its listener, a procfs of the
+  sandbox's own, range maps, this process's cgroup, and a security module's
+  confinement, each a table with `available` and a `reason` where a launch
+  could be refused. An `apparmor-profile` table says whether `fcage` runs
+  under the AppArmor profile it ships, whether the installed one is the one it
+  prints, which paths of the profile's a user other than root can write, and
+  whether its commands are held and a user's other programs kept off the
+  profile (`ferroday-cage-cli`).
+- `fcage --print-resolved` builds the sandbox or the restriction its flags and
   profile describe, prints `resolved_inputs` as TOML, and exits without
-  provisioning or starting anything. `host::confinement` is public.
-- `GentooEvent::PhasesNotRun` names each package a Gentoo install merges that
-  defines `pkg_setup`, `pkg_preinst` or `pkg_postinst`, which the layer does
-  not run, from the package's own `DEFINED_PHASES`. `fcage` prints a line for
-  each.
-- `Capped`, an observer that keeps the beginning and the end of each stream a
-  command writes, up to the bounds `Capped::new` is given, and counts what it
-  leaves out between them, as an `Excerpt` per stream with `head`, `tail`,
-  `omitted` and `total`. It is the bounded counterpart of `Cage::output` and
-  `Restriction::output`, whose capture stays unbounded, for a command whose
-  output volume the caller does not control.
-
-- The native network stack serves the guest's DNS. Its nameserver answers on
-  port 53, over UDP and TCP, at host 3 of each network, `10.0.2.3` and `fd00::3`
-  by default, and relays each query to the first nameserver the host's
-  `resolv.conf` names when the stack attaches, a loopback resolver such as
-  systemd-resolved's stub included. `NetStack::nameservers` returns the
-  addresses to name in the sandbox's `resolv.conf`.
-  `NetStackBuilder::upstream` names another resolver, and
-  `NetStackBuilder::nameserver(false)` turns the nameserver off; an upstream the
-  build cannot use is refused with the new `NetStackError::UpstreamInvalid`. An
-  answer too long for one packet is answered truncated, which sends the guest's
-  resolver to TCP. The profile format gains the `nameserver` and `upstream`
-  keys.
-- `fcage --netstack-upstream ADDRESS` and `--netstack-no-nameserver` set the
-  nameserver's upstream and turn it off.
-- `CageBuilder::nameservers` names the sandbox's nameservers. Its
-  `/etc/resolv.conf` is then a read-only file of the sandbox's own holding a
-  `nameserver` line for each, in place of the root's own and of the host's
-  bind, under every network. It yields to a mount of the caller's at the target
-  as the host's bind does. Under the host's own root it is placed where the
-  host's `/etc/resolv.conf` leads, so a link into the hidden `/run` reads it.
-  The build refuses more than three, an unspecified address, and a list beside
-  `resolv_conf(false)` or `managed_mounts(false)`, with the new
-  `ConfigError::TooManyNameservers`, `ConfigError::NameserverInvalid`,
-  `ConfigError::ResolvConfContradiction` and
-  `ConfigError::ManagedMountsContradiction`. A failure placing the file is the
-  new `SetupStep::PlaceFile`, and the resolved inputs report it as the new
-  `ResolvedMount::File`. The profile format gains the `nameservers` key, and
-  `fcage` the `--nameserver ADDRESS` flag.
-- `Error::MountRefused` reports a launch whose mount, remount, unmount or pivot
-  the AppArmor profile confining the caller refused, naming the profile and its
-  mode as `host::Confinement`, in place of a bare `EACCES` at the setup step. A
-  container runtime's default profile refuses every mount, so inside a container
-  started with its defaults a launch fails this way. The profile is read from
+  provisioning or starting anything. An `[fcage]` table after them holds what
+  `fcage` adds around the sandbox: the terminal, the timeout and its grace,
+  the relayed standard streams, each `--forward-loopback`, and the network
+  stack's settings, its rules and publications among them
+  (`ferroday-cage-cli`).
+- `host::confinement` is public. `Error::MountRefused` reports a launch whose
+  mount, remount, unmount or pivot the AppArmor profile confining the caller
+  refused, naming the profile and its mode as `host::Confinement`, in place of
+  a bare `EACCES` at the setup step. A container runtime's default profile
+  refuses every mount, so inside a container started with its defaults a
+  launch fails this way. The profile is read from
   `/proc/self/attr/apparmor/current`, from Linux 5.8.
-- The native network stack takes destination rules. `NetStackBuilder::allow`
-  and `NetStackBuilder::deny` each take a `DestinationRule`: an address, a
-  network or a name, optionally with ports (`:443`, `:80,443`, `:8000-8999`)
-  and a transport (`tcp:` or `udp:`), an IPv6 address with ports in brackets. A
-  deny rule that matches refuses a destination; once any allow rule is given, a
-  destination no allow rule admits is refused. The stack's fixed refusals
-  stand under every rule, and the gateway's loopback mapping and the published
-  ports are outside the rules. An IPv4 rule covers the address's NAT64
-  spelling too, and so does a name rule for a name resolved to that address. A
-  rule parses from text and writes back with `Display`, and a
-  malformed one is refused with the new `ParseDestinationRuleError`. `build`
-  refuses an allow rule over every name or every name under one label, and an
-  allow name rule where the nameserver is turned off, with the new
-  `NetStackError::RuleInvalid`. The stack's profile format gains the `allow`
-  and `deny` keys, and `fcage` the `--netstack-allow RULE` and
-  `--netstack-deny RULE` flags.
-- A name rule, `example.com` or `*.example.com` for the names below it, works
-  through the stack's nameserver. The nameserver answers a question for a name
-  the rules refuse with NXDOMAIN, carrying Extended DNS Error 15 and the reason
-  where the query reads EDNS, and relays nothing. Once any allow rule is given,
-  a name no allow name rule admits is refused. Each address an answer gives the
-  asked name, through its aliases, is pinned to that name for the attachment's
-  life. An allow name rule admits a TCP flow to a pinned address of its name,
-  but no UDP flow and no address in a private range, which an address rule
-  admits. Under allow name rules, a flow to an address no name was resolved to
-  is refused. A deny name rule refuses a flow to a pinned address of its name
-  over either transport. Under any name rule, a question for a name's HTTPS or
-  SVCB records is answered with none.
-- Under name rules, the native network stack reads the server a TCP flow's
-  first bytes ask for, the server name of a TLS ClientHello or the host of an
-  HTTP/1 request, and forwards nothing the guest sends until it has. On a flow
-  an allow name rule admits, an allow name rule must admit that server too, and
-  on any flow it reads, a deny name rule refuses the server it matches, the
-  nameserver turned off or not. A refusal is answered with a TLS alert, or an
-  HTTP `403 Forbidden` or `400 Bad Request`, before the flow is closed, and
-  reported with the new `FlowRefusal::ServerNameNotAllowed`,
-  `FlowRefusal::ServerNameDenied`, `FlowRefusal::ServerNameUnfinished`,
-  `FlowRefusal::ServerNameUnreadable` or `FlowRefusal::ServerNameEnded`. First
-  bytes not whole within ten seconds of their first byte, a clock that waits
-  while what the stack let through ahead of them waits for the host, or within
-  16 KiB, are refused, and so are first bytes the guest ends its side of the
-  flow before finishing, at once, and bytes a server could read another server
-  from, two `Host` headers among them. Whether first
-  bytes are an HTTP request is judged as the most lenient server judges it,
-  and a request line opened by whitespace, spaced by anything but spaces and
-  tabs, holding a control byte, or holding a carriage return that ends no line
-  is refused. So are first bytes a PROXY protocol header opens, behind which a
-  server that takes one reads the request or the ClientHello. Other first bytes
-  are carried as they stand.
-
-  Under a deny name rule that covers UDP, the stack reads the server each QUIC
-  connection on a UDP flow asks for, in the ClientHello its client's Initial
-  packets carry, of QUIC version 1 or 2: it derives the keys that protect them
-  from the connection ID the client chose, as a server does. Every datagram of
-  the flow is read, a ClientHello is put together from as many Initials as
-  carry it in whatever order they arrive, and the flow's datagrams wait while
-  one is unfinished, 32 within 64 KiB at most, and are forwarded in order once
-  the server is admitted. A connection the rules refuse, or whose Initial the
-  stack does not read, is reported with the same refusals and answered with a
-  server Initial that closes it, carrying the TLS alert as a crypto error. A
-  datagram holding no Initial of either version is carried as it stands. The
-  `netstack` feature depends on RustCrypto's `aes`, `aes-gcm` and `hkdf` for
-  it, and on `sha2`.
-- The native network stack reports each flow of the guest's it carries or
-  refuses, and each question its nameserver relays, refuses, or answers with no
-  records. `NetStackHandle::take_reports` hands over the new `Reports`, the
-  receiving end of a queue of 1024 reports that the stack never waits on: a
-  report it has no room for is dropped and counted. A flow's `NetStackReport`
-  names the transport, the guest's end, the destination and the name the
-  nameserver resolved to it, and a question's names the guest's end, the name
-  and the record type. A report of something carried or relayed holds a
-  `FlowAdmission` saying what admitted it, and one of something refused a
-  `FlowRefusal` saying why, naming the rule where one decided. Each writes as
-  one line. A TCP attempt is reported once, and a
-  refused UDP flow once until it has sat idle for two minutes. `Transport`
-  writes as `tcp` or `udp`.
-- `fcage` writes each refusal the network stack reports on standard error under
-  `--netstack-allow` or `--netstack-deny`, and every report under the new
-  `--netstack-log`.
-- `NetStackBuilder` reads each of its settings back, through `get_ipv4`,
-  `get_ipv6`, `get_ipv4_cidr`, `get_ipv6_cidr`, `get_mtu`, `get_interface`,
-  `get_host_loopback`, `get_host_loopback_ports`, `get_publications`,
-  `get_nameserver`, `get_upstream`, `get_allow` and `get_deny`.
-- An `fcage` profile's `[netstack]` table configures the network stack
-  `--netstack` attaches, in the stack's own profile format. The `--netstack-*`
-  flags compose with it: `--netstack-allow`, `--netstack-deny`,
-  `--netstack-host-port` and `--netstack-publish` extend its lists, and the
-  rest replace its settings, with the new counterparts `--netstack-ipv4`,
-  `--netstack-ipv6`, `--netstack-nameserver` and `--netstack-no-host-loopback`.
-  Without `--netstack` the table is unused, and `fcage` says so.
-  `--restricted-profile` refuses the table.
-- `relay::Signals::release` gives a program done relaying its signals back:
-  it unblocks the signals the install blocked and closes the descriptor.
-  `fcage` releases them as soon as its terminal session ends, or fails to
-  start, where it left them blocked with nothing reading them, so a `^C` or a
-  `SIGTERM` while it wound down did nothing.
-- `GentooEvent::Replaced` reports a Gentoo merge that replaced files, links or
-  pipes the root already held, naming the paths. Portage refuses such a merge
-  by default where another package owns the path; this layer replaces it, and
-  now says so. `fcage` prints a line for it.
 - A launch from a caller the kernel does not dump fails with the new
   `Error::NotDumpable` before it forks, and an export, a copy in or a removal
   under the single-identity map with the new `ProvisionError::NotDumpable`,
   unless the caller is root of its user namespace. Each failed at its identity
   map's first write with `EACCES`, since such a caller's `/proc/<pid>` files,
   and its children's, belong to root. `fcage` names the error `not-dumpable`.
-- `Limit` and `Resource` implement `FromStr`. A limit reads an amount or
-  `unlimited`; a resource reads its `spelling`, the name a profile's
-  `[rlimit]` table uses. They refuse with the new `ParseLimitError` and
-  `ParseResourceError`.
-- `SeccompArgLen` implements `FromStr`, reading `dword` or `qword`, and
-  `SeccompCompare::named` gives the comparison a name and a mask make: `eq`,
-  `ne`, `ge`, `gt`, `le`, `lt`, or `masked-eq` with its mask, the names a
-  profile's condition uses. They refuse with the new `ParseSeccompArgLenError`
-  and `SeccompCompareError`, whose variants say whether the name was unknown,
-  `masked-eq` lacked a mask, or another comparison was given one.
-- `CageBuilder::get_seccomp_reports` reads back the `seccomp_reports` setting.
+
+#### AppArmor
+
+- `fcage` ships an AppArmor profile for a host that restricts unprivileged
+  user namespaces to programs a profile exempts, as Ubuntu 23.10 and later do.
+  It exempts `fcage` and holds every command it runs to a child profile, which
+  keeps `chown`, `dac_override`, `dac_read_search`, `fsetid`, `setgid` and
+  `setuid`, and refuses every other capability and a user namespace of the
+  command's own. The shadow suite's `newuidmap` and `newgidmap` run under a
+  child of their own. Under the profile, `fcage` runs a restriction only where
+  it gives its command a Landlock domain. `fcage --apparmor-profile` prints
+  the profile, and where the restriction stops a launch, `fcage` says how to
+  install or load it. The guide gains a chapter, "An AppArmor profile for
+  fcage", with the steps that install it and what it holds, and `SECURITY.md`
+  states which reports about it are in scope (`ferroday-cage-cli`).
+- The library's crate holds an AppArmor profile template for a program that
+  links it, `apparmor/template`, with the rules of `fcage`'s profile. The
+  guide's chapter on that profile gains "A program that links the library",
+  which gives the template and what such a program has to settle for itself.
+- `host::apparmor_unconfined_restriction` and `host::ptrace_scope` read
+  `kernel.apparmor_restrict_unprivileged_unconfined` and Yama's
+  `kernel.yama.ptrace_scope`, the two settings that keep a user's other
+  programs from reaching a profile that exempts a program from the restriction
+  of unprivileged user namespaces. Each returns a `host::SysctlReading`, which
+  tells a sysctl the kernel lacks from one this process may not read: some
+  kernels let only root read the first.
+
+#### Provisioning
+
 - `Repository::keyring_horizon` reports what each certificate of the keyring a
   Debian repository's releases are verified against can still be trusted to
   do, and until when, as `Gentoo::keyring_horizon` reports Gentoo's, and `None`
@@ -1257,37 +921,64 @@ consumer upgrading can skip it.
   archive keyring can still be trusted to do, and until when, as
   `--gentoo-keyring-horizon` prints Gentoo's: the embedded keyring, or the one
   `--debian-keyring` names. It reaches no network (`ferroday-cage-cli`).
+- `GentooEvent::PhasesNotRun` names each package a Gentoo install merges that
+  defines `pkg_setup`, `pkg_preinst` or `pkg_postinst`, which the layer does
+  not run, from the package's own `DEFINED_PHASES`. `fcage` prints a line for
+  each.
+- `GentooEvent::Replaced` reports a Gentoo merge that replaced files, links or
+  pipes the root already held, naming the paths. Portage refuses such a merge
+  by default where another package owns the path; this layer replaces it, and
+  now says so. `fcage` prints a line for it, quoting each path.
+
+#### Smaller additions to the library
+
+- `Capped`, an observer that keeps the beginning and the end of each stream a
+  command writes, up to the bounds `Capped::new` is given, and counts what it
+  leaves out between them, as an `Excerpt` per stream with `head`, `tail`,
+  `omitted` and `total`. It is the bounded counterpart of `Cage::output` and
+  `Restriction::output`, whose capture stays unbounded, for a command whose
+  output volume the caller does not control.
+- `Limit` and `Resource` implement `FromStr`. A limit reads an amount or
+  `unlimited`; a resource reads its `spelling`, the name a profile's
+  `[rlimit]` table uses. They refuse with the new `ParseLimitError` and
+  `ParseResourceError`.
+- `SeccompArgLen` implements `FromStr`, reading `dword` or `qword`, and
+  `SeccompCompare::named` gives the comparison a name and a mask make: `eq`,
+  `ne`, `ge`, `gt`, `le`, `lt`, or `masked-eq` with its mask, the names a
+  profile's condition uses. They refuse with the new `ParseSeccompArgLenError`
+  and `SeccompCompareError`, whose variants say whether the name was unknown,
+  `masked-eq` lacked a mask, or another comparison was given one.
+
+#### Examples and the guide
+
+- The `agent-tools` example takes `--overlay DIR`, which overlays the working
+  tree, so the command's writes land in `DIR` and the tree is left as it was.
+  It prints what changed and what an apply would refuse; `--apply` writes the
+  changes into the tree, `--skip` leaves a path out, and `--discard` throws
+  them away.
+- The `agent-tools` example takes `--registries`, which attaches the native
+  network stack beside its loopback listener, admitting the package registries
+  of crates.io, PyPI, npm and Go by name on port 443 and nothing else, and
+  prints each refusal the stack reports. `--allow RULE` admits more. A server
+  name a flow sends must be one of the registries, and a flow sending none is
+  held to its address alone. The example needs the `netstack` feature as well
+  as `hardening`, and `examples/agent-tools.toml` carries the registries as a
+  `[netstack]` table.
+- The `agent-tools` example prints each call the curated roster refuses its
+  command, naming the `--relax SYSCALL` that reruns the command with that call
+  allowed, and the processes its cgroup refused. Its profile turns the reports
+  on for `fcage`.
+- The guide gains a chapter, "Driving fcage from a program", which covers the
+  event stream, JSON profiles and listings, and a session's socket, protocol,
+  errors and bounds. Its client in Python is run by `fcage`'s tests as the
+  chapter prints it. The provisioning chapter gains "Reviewing what a run
+  wrote", the terminal chapter "A further command" and "A command another
+  process holds", and the agent chapter "A session over a socket".
 
 ### Changed
 
-- The network stack reads a UDP flow's host socket, and serves a question its
-  nameserver has in flight, only where its poll reported the socket. It tried
-  every one of them up to four times whenever anything woke it, so quiet UDP
-  flows slowed the sandbox's other traffic: with 256 open, the most the stack
-  carries, a bulk TCP transfer now runs about twice as fast, for half the
-  processor time.
-- Parsing a Debian archive's package indexes takes about a sixth less time: a
-  name that a package's relations mention is copied only the first time it is
-  met, rather than parsed out with its version and qualifier at every mention.
-- Extracting an archive, and laying a pre-configure overlay, copies every
-  file's data through one buffer rather than one cleared for each entry. An
-  uncompressed archive of some hundred and thirty thousand small files extracts
-  in close to a tenth less processor time.
-- `CageBuilder::drop_all_capabilities` and the guide's capability drop state
-  that a command creating a user namespace of its own holds every capability
-  inside it, over what that namespace owns, unless a seccomp policy refuses
-  creating one, as the curated roster does.
-- `Exec`'s documentation and the guide's further commands state that each
-  command of a sandbox is a Landlock domain of its own, so under the scopes and
-  the unix-socket restriction one command cannot signal another, nor connect to
-  a socket another created.
-- Where a launch both fails and loses a relayed stream, `fcage` says how the
-  launch ended first and the relay's failure after it, so its last line is the
-  one its exit status follows (`ferroday-cage-cli`).
-- `CageBuilder::build` accepts a cage with no command, which only starts:
-  `run`, `spawn` and the other launches that run the cage's command refuse it
-  with `ConfigError::CommandMissing`, where the build refused it before. A
-  command given empty is still refused at build.
+#### The library's API
+
 - **Breaking.** `CageBuilder::get_stop_with_caller` returns `Option<bool>`, the
   tie as stated, `None` where nothing stated it. A profile rendered from a
   builder no longer writes `stop-with-caller = false` for a tie nobody stated,
@@ -1300,44 +991,112 @@ consumer upgrading can skip it.
   its `observe`, whose result is the provisioner a run takes. A
   `Provision::observe` observer hears `Entry` and `Read`, and still stops a
   layer's run.
-
-- **Breaking.** `fcage --netstack` names the stack's nameserver in the
-  sandbox's `resolv.conf`, through `CageBuilder::nameservers`, rather than
-  binding the host's. It does so under `--host-rootfs` too, where it composed
-  nothing, and on a host whose nameservers are all loopback or link-local, such
-  as systemd-resolved's stub, where it composed nothing and warned. A sandbox on
-  such a host now resolves. `--no-resolv-conf`, `--no-managed-mounts`,
-  `--nameserver` and a mount of the run's own at the file still decline it.
-- The `fetch-sandbox` example names the stack's nameserver in the same way.
-- The `agent-tools` example takes `--registries`, which attaches the native
-  network stack beside its loopback listener, admitting the package registries
-  of crates.io, PyPI, npm and Go by name on port 443 and nothing else, and
-  prints each refusal the stack reports. `--allow RULE` admits more. The
-  example needs the `netstack` feature as well as `hardening`, and
-  `examples/agent-tools.toml` carries the registries as a `[netstack]` table.
+- **Breaking.** A Gentoo run reports its progress in the events the other
+  layers report for the same facts. `GentooEvent::Unsatisfiable` and
+  `GentooEvent::Occupied` carry `required_by` where they carried `wanted_by`.
+  The stage3 a bootstrap chose is `GentooEvent::Stage3Chosen`, and
+  `GentooEvent::Resolved` carries the install wave's plan, resolved or
+  replayed, in place of `GentooEvent::Planned`, whose byte total is the new
+  `Plan::size`. A wave reports `GentooEvent::Resolving` before it resolves, and
+  `GentooEvent::Downloading` for each package its cache does not hold. `fcage`
+  prints a Gentoo download's progress as it prints the other layers'.
+- **Breaking.** A layered build's base is an argument of the call that stages
+  or resolves it: `Debian::stage_layer(base, upper)`,
+  `Debian::resolve_layer(base)`, `Alpine::stage_layer(base, upper)`,
+  `Alpine::resolve_layer(base)` and `Gentoo::stage_layer(base, upper)`, and
+  their `Observed` counterparts. `DebianBuilder::base_layer`,
+  `AlpineBuilder::base_layer` and `GentooBuilder::base_layer` are gone, so a
+  provisioner serves a whole root and the layers over it alike. A provisioner
+  built with a base and given to `provision::ensure` made another root than
+  the caller asked for: a Debian one installed an increment's plan alone into
+  an empty root, and a Gentoo one ignored the base. `Debian::stage_layer`
+  refuses a provisioner built `extract_only`, which `DebianBuilder::build`
+  refused beside a base. Each `stage_layer` refuses an upper that is the base,
+  lies inside it or holds it, with the layer's `Config` error and before
+  anything is made, and `Gentoo::stage_layer` refuses a base that holds no
+  installed package.
+- **Breaking.** A Debian or Alpine plan records whether it installs a whole root
+  or an increment over a base, in the new `Plan::kind`, a `provision::PlanKind`:
+  `resolve` makes a whole root's and `resolve_layer` an increment's. A
+  bootstrap and `resolve` refuse an increment given as the plan to install, and
+  `stage_layer` and `resolve_layer` a whole root, with `DebianError::Config` or
+  `AlpineError::Config`, before anything is read. An increment kept as a
+  document and given back was installed as a whole root, without its base. A
+  plan document states the kind in its header's `Kind`, in the new formats
+  `ferroday-cage-plan 3` and `ferroday-cage-alpine-plan 2`, and a document in an
+  earlier format is refused; resolve the plan again to write one in the new
+  format.
+- **Breaking.** `NetStackBuilder::ipv4_cidr` and `ipv6_cidr` take a
+  `GuestSubnetV4` and a `GuestSubnetV6`, where each took an address and a
+  prefix length. A subnet holds the address plan's bounds when it is made
+  (`new`, refusing with `NetStackError::PrefixInvalid` as `build` did) or read
+  (`FromStr`, refusing with the new `ParseGuestSubnetError`), and writes its
+  `ADDRESS/LENGTH` text through `Display`. A profile's `ipv4-cidr` and
+  `ipv6-cidr` are refused as they are read where `build` refused them, one
+  stated for a protocol that is turned off included, and a prefix length with
+  a leading `+` is refused. `fcage --netstack-cidr` and `--netstack-cidr6`
+  refuse a subnet the stack cannot take as a usage error, exit 2, where a
+  prefix the family's width allowed failed at build, exit 125.
+- **Breaking.** `ConfigError::OverlayLowerMissing`, `OverlayUpperMissing` and
+  `OverlayTooManyLowers` carry `target`, the sandbox path of an overlay mounted
+  at one, and `None` for an overlay root, and their messages name it. Each spoke
+  of "the overlay root", whichever overlay it was about. The first two were unit
+  variants, so a pattern that names one takes `{ .. }`.
+- **Breaking.** A sandbox takes at most 4,096 of the caller's mounts, hides,
+  paths made read-only and links, and the build refuses more with the new
+  `ConfigError::TooManyMounts`. The build and the launch place each against
+  those before it, so their cost grew with the square of the count, and a
+  profile nothing vouches for, such as a `RestrictedProfile` of 16 MiB through
+  `fcage`, could make either take hours.
+- **Breaking.** `ProvisionError::at`, `FetchError::at`, and the `at` of
+  `DebianError`, `AlpineError` and `GentooError` take as the cause anything
+  that converts into an `io::Error`, a rustix `Errno` among them, and convert
+  the path or URL they name when the cause arrives. The closure each returns
+  holds what it was given, so one given a borrowed path borrows it until it is
+  called.
+- **Breaking.** A leading `+` is refused in a number the library's grammars
+  define: a `CgroupLimit`'s value, a seccomp errno given as a number
+  (`SeccompRules::errno`, and a profile's `errno` entries), a
+  `PresentedIdentity`'s `UID:GID`, and a `Limit`'s amount. Each read `+64` as
+  `64`. A `-` is refused as before.
+- `CageBuilder::build` accepts a cage with no command, which only starts:
+  `run`, `spawn` and the other launches that run the cage's command refuse it
+  with `ConfigError::CommandMissing`, where the build refused it before. A
+  command given empty is still refused at build.
 - `CageBuilder::get_resolv_conf` answers whether the managed `resolv.conf` is
   wanted under the host's own root as under any other, since `nameservers`
   places one there. The host's own file is still not bound there.
-- **Breaking.** The network stack refuses Google Cloud's IPv6 metadata server,
-  `fd20:ce::254`, and Oracle Cloud's, `fd00:c1::a9fe:a9fe`, as it refuses AWS's
-  IPv6 instance services, since each answers the instance with its own cloud
-  credentials. `FlowRefusal::AwsInstanceServices` becomes
-  `FlowRefusal::InstanceServices`, whose `cloud` names whose services they
-  are.
-- `fcage --print-resolved` prints, after the resolved inputs, an `[fcage]`
-  table of what `fcage` adds around the sandbox: the terminal, the timeout and
-  its grace, the relayed standard streams, each `--forward-loopback`, and the
-  network stack's settings, its rules and publications among them, which may
-  listen beyond the loopback. It printed the sandbox's inputs alone.
-- The Gentoo guide states that `env-update` is not run after a merge, so a
-  library in a directory only an `/etc/env.d` `LDPATH` names is not found until
-  it is, and that a path another package's entry claims is replaced rather
-  than refused.
-- The `agent-tools` example's check for repositories the command made reads
-  again only the directories whose change time moved while the command ran,
-  rather than walking the whole working tree a second time. A tree whose bulk
-  the command leaves alone, a `node_modules` or a `target`, is no longer
-  listed twice.
+- A channel a launch holds with its own processes that fails while the launch
+  starts, or carries what the launch never sends, is `Error::LaunchChannel`,
+  "could not communicate with the sandbox's launch": the setup's report, the
+  supervisor's or the pseudoterminal's descriptor, and the identity map's
+  gate. It was `Error::Wait`, which names collecting a running sandbox's
+  outcome, and still does. `fcage` names it `launch-channel`.
+- The library: a request with more than one fault is refused for the same one
+  whichever builder states it. A `RestrictionBuilder` reports a bad environment
+  variable before a NUL in an argument or an invalid resource limit, as a
+  `CageBuilder` does, where it reported those first. Both report a NUL in an
+  argument before an invalid resource limit or cgroup limit, where a
+  `CageBuilder` reported the limits first.
+- The library: a sandbox whose Landlock request the kernel cannot enforce in
+  two ways is refused for the unix-socket restriction it asked for, as a
+  restriction is: `ConfigError::LandlockResolveUnixUnenforceable`, where it
+  reported `HostNetworkLandlockUnenforceable` for a network grant under the
+  host's network beside it, or `LandlockScopeUnenforceable` for a scope no
+  namespace bounds.
+- `Debug` on a `CageBuilder`, a `Cage`, a `RestrictionBuilder` and a
+  `Restriction` names each environment variable and leaves its value out, so a
+  token handed to a command does not reach a log with the rendering. The
+  profile a builder serializes to and `ResolvedInputs` carry the values as
+  before.
+- A Landlock access set of the wrong type in a profile, such as `access = 7`,
+  is refused naming the letters the set takes, as a presented identity of the
+  wrong type names its grammar. It said only that a string was expected. A
+  byte string, in a format that has one, is no longer read as an access set's
+  letters.
+
+#### The sandbox and the network stack
+
 - The managed `/dev` tmpfs is mounted `nodev`, as the managed `/dev/shm` and
   `/tmp` are. Each device node bound into it is a mount of its own, which the
   kernel asks of when the node is opened, so the nodes work as before.
@@ -1354,44 +1113,40 @@ consumer upgrading can skip it.
   earlier launch that renamed the directory it is in, is under a name the hide
   does not reach. A path with nothing at it when the sandbox is built still
   hides nothing.
-- **Breaking.** The tar extractor gives an entry the access control list its
-  `SCHILY.acl.access` or `SCHILY.acl.default` text states, the form GNU tar and
-  bsdtar apply, and refuses an entry recording both forms of a list unless they
-  state the same one: where they differ, where the text does not read, or where
-  it names a user or group the root has no account for. The attribute's value
-  was applied and the text beside it not read. A value alone is applied as
-  before.
-- A list's text is refused where libacl reads it otherwise or more loosely than
-  its own rules: a qualifier spelling a number in another form than decimal
-  digits, such as `010`, which libacl reads as 8, `0x10` or `-1`; a comment
-  followed by nothing but a line end; an empty entry between two commas; and a
-  text holding blanks or line ends and no entry, which was read as no list. A
-  mask's or everyone else's entry with its empty qualifier left out
-  (`mask:rwx`) is read.
-- A list a text gives with more entries than an attribute's value holds,
-  8,191, refuses its entry with `ProvisionError::EntryRefused`. Setting the
-  list failed with the kernel's `E2BIG`, as an I/O error.
-- **Breaking.** `export_tar` encodes its headers with ferrotape. It refuses a
-  file with an extended attribute whose name holds `=`, a NUL, `%3D` or `%25`,
-  or whose value is empty, with `ProvisionError::EntryRefused` naming the file
-  and the attribute, where it spelled `=` and `%` as GNU tar does. It writes a
-  mode's permission bits alone, names a pax header `PaxHeader/` and the entry's
-  last component, in the entry's directory, and writes a size past 8 GiB in the
-  header block as well as in its record. An export's bytes therefore differ
-  from an earlier release's for the same tree, and so does any digest taken of
-  them. GNU tar, bsdtar and Python list the two alike.
+- The network stack reads a UDP flow's host socket, and serves a question its
+  nameserver has in flight, only where its poll reported the socket. It tried
+  every one of them up to four times whenever anything woke it, so quiet UDP
+  flows slowed the sandbox's other traffic: with 256 open, the most the stack
+  carries, a bulk TCP transfer now runs about twice as fast, for half the
+  processor time.
+
+#### Archives and access control lists
+
 - **Breaking.** Every tar archive the provisioners read is read by ferrotape,
   at its compatible level, which refuses an archive that GNU tar, bsdtar, Go's
   `archive/tar` and Python's `tarfile` read as different members or with
   different metadata, with `ProvisionError::Archive` naming the rule it
-  breaks. Archives read before and refused now include: a GNU volume label,
-  which was skipped; a hard link naming no target, which was
-  `ProvisionError::EntryRefused`; a continuation from another volume, which
-  was `ProvisionError::EntryUnsupported`; anything but zeros after the end
-  marker of a compressed archive; and the others the guide lists. A GNU
-  dumpdir (`D`) is extracted as a directory. An Alpine package whose
-  `APK-TOOLS.checksum.SHA1` record is not a SHA-1 in lowercase hex fails with
-  `ProvisionError::EntryRefused` naming the entry, where it was
+  breaks. Archives read before and refused now include:
+
+  - one where two pax extended headers, two GNU long names, or two GNU long
+    links describe one entry;
+  - one whose pax `path`, `linkpath`, `uname` or `gname` record is empty,
+    whose `path` or `linkpath` record holds a NUL byte, or whose entry's name
+    is empty;
+  - one whose pax global header sets any record but `comment`, follows another
+    with no entry between them, or falls between an entry and its metadata;
+  - one whose pax `size` record declares data for a link, a device, a
+    directory or a named pipe, whose bytes were read as the next header;
+  - one holding a Solaris `X` extended header, a GNU volume label, or, where
+    it is compressed, anything but zeros after its end marker;
+  - a hard link naming no target, which was `ProvisionError::EntryRefused`,
+    and a continuation from another volume, which was
+    `ProvisionError::EntryUnsupported`.
+
+  The guide lists the others. A GNU long name or long link ends at its first
+  NUL, and a GNU dumpdir (`D`) is extracted as a directory. An Alpine package
+  whose `APK-TOOLS.checksum.SHA1` record is not a SHA-1 in lowercase hex fails
+  with `ProvisionError::EntryRefused` naming the entry, where it was
   `ProvisionError::Archive`.
 - **Breaking.** The packages and stage3s the Debian, Alpine and Gentoo layers
   verify are read at ferrotape's strict level, which counts the Rust tar
@@ -1408,44 +1163,58 @@ consumer upgrading can skip it.
   Gentoo binary package's container, a sparse member is
   `ProvisionError::EntryRefused`. `ProvisionError::EntryUnsupported` is
   removed, since no entry is refused for its type any more.
-- The library: a request with more than one fault is refused for the same one
-  whichever builder states it. A `RestrictionBuilder` reports a bad environment
-  variable before a NUL in an argument or an invalid resource limit, as a
-  `CageBuilder` does, where it reported those first. Both report a NUL in an
-  argument before an invalid resource limit or cgroup limit, where a
-  `CageBuilder` reported the limits first.
-- The library: a sandbox whose Landlock request the kernel cannot enforce in
-  two ways is refused for the unix-socket restriction it asked for, as a
-  restriction is: `ConfigError::LandlockResolveUnixUnenforceable`, where it
-  reported `HostNetworkLandlockUnenforceable` for a network grant under the
-  host's network beside it, or `LandlockScopeUnenforceable` for a scope no
-  namespace bounds.
-- `fcage --overlay-lower` refuses an empty value, what an unset variable
-  expands to, as the usage error `--changes` and `--apply-changes` already
-  made it, where a launch reported an invalid configuration, `cannot use ""
-  as the rootfs`.
-- `ProvisionError::at`, `FetchError::at`, and the `at` of `DebianError`,
-  `AlpineError` and `GentooError` take as the cause anything that converts
-  into an `io::Error`, a rustix `Errno` among them, and convert the path or URL
-  they name when the cause arrives. The closure each returns holds what it was
-  given, so one given a borrowed path borrows it until it is called.
+- **Breaking.** The tar extractor gives an entry the access control list its
+  `SCHILY.acl.access` or `SCHILY.acl.default` text states, the form GNU `tar
+  --acls` and bsdtar write and apply, which it did not read. The text's users
+  and groups are the root's own, from its `/etc/passwd` and `/etc/group`, and
+  a list is applied without the entries naming one the root has no account
+  for. An entry recording both the text and the attribute's value is refused
+  unless they state the same list. A value alone is applied as before.
+
+  An entry is refused with `ProvisionError::EntryRefused` where libacl refuses
+  its text, or reads the text otherwise or more loosely than its own rules,
+  such as a qualifier spelling a number as `010` or `0x10`, and where the
+  kernel would not store its list, which failed as an I/O error. So is one
+  whose list names one user or group twice.
+- **Breaking.** `export_tar` encodes its headers with ferrotape. It refuses a
+  file with an extended attribute whose name holds `=`, a NUL, `%3D` or `%25`,
+  or whose value is empty, with `ProvisionError::EntryRefused` naming the file
+  and the attribute, where it spelled `=` and `%` as GNU tar does. It writes
+  each access control list also as a `SCHILY.acl.access` or
+  `SCHILY.acl.default` record, its users and groups by id, the only form GNU
+  `tar --acls` applies. It writes a mode's permission bits alone, names a pax
+  header `PaxHeader/` and the entry's last component, in the entry's
+  directory, and writes a size past 8 GiB in the header block as well as in
+  its record. An export's bytes therefore differ from an earlier release's for
+  the same tree, and so does any digest taken of them.
+- **Breaking.** An archive member whose mode and access control list disagree,
+  its permission bits differing from those the list stands for, is refused with
+  `ProvisionError::EntryRefused`, where it was given the list and the mode the
+  list stands for. No archive written from a Linux tree holds one.
+  `Tarball::list_disagreement` takes the new `provision::ListDisagreement`:
+  `LeaveListOut` lays the member down without its list, with no more than the
+  mode and the list's narrowing both allow, and `ListWins` gives it the list as
+  GNU tar `--acls` does. `fcage --tar-list-disagreement` sets it for
+  `--provision-tar` (`ferroday-cage-cli`).
 - A failure in the pass that gives an extraction's directories their mode,
   access control lists and modification time, once every entry is written,
   names the step that failed, as a failure on an entry does:
   `ProvisionError::Io`'s `op` is `opening`, `setting the mode of` or `setting
   the times of`, where it was `finalizing`.
-- A Landlock access set of the wrong type in a profile, such as `access = 7`,
-  is refused naming the letters the set takes, as a presented identity and a
-  destination rule of the wrong type name their grammar. It said only that a
-  string was expected. A byte string, in a format that has one, is no longer
-  read as an access set's letters.
+- Extracting an archive, and laying a pre-configure overlay, copies every
+  file's data through one buffer rather than one cleared for each entry. An
+  uncompressed archive of some hundred and thirty thousand small files extracts
+  in close to a tenth less processor time.
+
+#### Provisioning
+
 - A provisioning run refuses a symbolic link whose target is 4,096 bytes or
   more, longer than Linux's `symlink` stores, wherever it reads one, as a copy
-  into a root and a change set already did. A pre-configure overlay refuses
-  one in its host tree as `ProvisionError::EntryRefused`, and an extraction,
-  or a layer's write over its base, that resolves a path through one fails
-  with `ENAMETOOLONG`. Only a filesystem Linux did not write can hold such a
-  link, and these reads took its target whole.
+  into a root already did. A pre-configure overlay refuses one in its host
+  tree as `ProvisionError::EntryRefused`, and an extraction, or a layer's
+  write over its base, that resolves a path through one fails with
+  `ENAMETOOLONG`. Only a filesystem Linux did not write can hold such a link,
+  and these reads took its target whole.
 - `CopyIn::run` and `Export`'s writes, given a root path holding a NUL,
   report a `ProvisionError::Io` whose source says so, `data provided contains
   a nul byte`, where it said only `invalid input parameter`. Its kind is
@@ -1461,166 +1230,24 @@ consumer upgrading can skip it.
   as a removal names its spawn. It said `waiting for the identity map to be
   applied`, which is the copy process's own step, and which it still reports
   where its own wait fails.
-- `fcage --rlimit` refuses an unknown resource as `unknown resource "NAME",
-  expected one of address-space, ...`, the library's `ParseResourceError`,
-  where it gave serde's `unknown variant` message (`ferroday-cage-cli`).
-- `fcage --seccomp-allow-rule` and `--seccomp-deny-rule` refuse an unknown
-  `len=` or `op=` in the library's words, `unknown argument width "NAME",
-  expected one of dword, qword` and `unknown comparison "NAME", expected one
-  of eq, ne, ge, gt, le, lt, masked-eq`, and refuse an unknown `op=` for its
-  name where it comes with a `mask=`, where they refused the mask
-  (`ferroday-cage-cli`).
-- `GentooBuilder`'s `Debug` output ends its field list without `..`, as it
-  withholds no field.
-- A Debian run refuses a record of the newest release in its cache that holds
-  more than 4 KiB, or that is not UTF-8, with `DebianError::Io` naming the
-  record and saying to remove it, as it refuses a record of another mirror. It
-  read the first 4 KiB of a longer one, and refused one that was not UTF-8
-  without saying what to do about it.
-- A keyring a Debian build names, through `DebianBuilder::keyring` or
-  `RepositoryBuilder::keyring`, is refused at `build` with
-  `DebianError::Config` where the file holds more than 16 MiB. It was read
-  whole, however long, before it was parsed.
-- A `failed` event names the errno beneath a failure `fcage` meets on its own
-  account, such as a plan document it cannot read or a session socket it
-  cannot listen on, where only the text carried it. `--serve` names what it
-  was doing when reading the status of the socket's directory or of the socket,
-  or creating the socket, fails (`ferroday-cage-cli`).
-- **Breaking.** A leading `+` is refused in a number the library's grammars
-  define: a `DestinationRule`'s ports and prefix length, a `CgroupLimit`'s
-  value, a seccomp errno given as a number (`SeccompRules::errno`, and a
-  profile's `errno` entries), a `PresentedIdentity`'s `UID:GID`, and a
-  `Limit`'s amount. Each read `+443` as `443`. A `-` is refused as before.
-- **Breaking.** A flag that takes a number refuses a leading `+`, which it
-  read as though the sign were not there: `--timeout`, `--kill-after`, the
-  ports, `--netstack-mtu`, `--run-as`, `--identity-map`'s extents, a seccomp
-  condition's `arg=`, `value=` and `mask=`, the timestamps, and
-  `--gentoo-max-pointer-age` (`ferroday-cage-cli`).
-- **Breaking.** `NetStackBuilder::ipv4_cidr` and `ipv6_cidr` take a
-  `GuestSubnetV4` and a `GuestSubnetV6`, and `get_ipv4_cidr` and
-  `get_ipv6_cidr` return them, where each took and returned an address and a
-  prefix length. A subnet holds the address plan's bounds when it is made
-  (`new`, refusing with `NetStackError::PrefixInvalid` as `build` did) or read
-  (`FromStr`, refusing with the new `ParseGuestSubnetError`), and writes its
-  `ADDRESS/LENGTH` text through `Display`. A profile's `ipv4-cidr` and
-  `ipv6-cidr` are refused as they are read where `build` refused them, one
-  stated for a protocol that is turned off included, and a prefix length with a
-  leading `+` is refused. `fcage --netstack-cidr` and
-  `--netstack-cidr6` refuse a subnet the stack cannot take as a usage error,
-  exit 2, where a prefix the family's width allowed failed at build, exit 125.
-- **Breaking.** A Gentoo run reports its progress in the events the other
-  layers report for the same facts. `GentooEvent::Unsatisfiable` and
-  `GentooEvent::Occupied` carry `required_by` where they carried `wanted_by`.
-  The stage3 a bootstrap chose is `GentooEvent::Stage3Chosen`, and
-  `GentooEvent::Resolved` carries the install wave's plan, resolved or
-  replayed, in place of `GentooEvent::Planned`, whose byte total is the new
-  `Plan::size`. A wave reports `GentooEvent::Resolving` before it resolves, and
-  `GentooEvent::Downloading` for each package its cache does not hold. `fcage`
-  prints a Gentoo download's progress as it prints the other layers'.
-- **Breaking.** A layered build's base is an argument of the call that stages
-  or resolves it: `Debian::stage_layer(base, upper)`,
-  `Debian::resolve_layer(base)`, `Alpine::stage_layer(base, upper)`,
-  `Alpine::resolve_layer(base)` and `Gentoo::stage_layer(base, upper)`, and
-  their `Observed` counterparts. `DebianBuilder::base_layer`,
-  `AlpineBuilder::base_layer` and `GentooBuilder::base_layer` are gone, so a
-  provisioner serves a whole root and the layers over it alike. One built
-  without a base was refused by the layered calls, and a Debian or Gentoo one
-  built with a base was taken by `provision::ensure` and `resolve` all the
-  same. A Debian bootstrap installed a plan set beside the base, which is the
-  increment, alone into an empty root, and `resolve` reported it as the whole
-  root; without a plan, both bootstrapped and resolved a whole root that
-  ignored the base. A Gentoo bootstrap laid a stage3 down and ignored the base,
-  and `resolve` named a stage3 a layered build never downloads.
-  `Debian::stage_layer` refuses a provisioner built `extract_only`, which
-  `DebianBuilder::build` refused beside a base.
-  Each `stage_layer` refuses an upper that is the base, lies inside it or
-  holds it, with the layer's `Config` error and before anything is made, and
-  `Gentoo::stage_layer` refuses a base that holds no installed package: the
-  two paths are one call's arguments, and a root given as the upper would be
-  installed into and removed with the layer.
-- **Breaking.** A Debian or Alpine plan records whether it installs a whole root
-  or an increment over a base, in the new `Plan::kind`, a `provision::PlanKind`:
-  `resolve` makes a whole root's and `resolve_layer` an increment's. A
-  bootstrap and `resolve` refuse an increment given as the plan to install, and
-  `stage_layer` and `resolve_layer` a whole root, with `DebianError::Config` or
-  `AlpineError::Config`, before anything is read. An increment kept as a
-  document and given back was installed as a whole root, without its base. A
-  plan document states the kind in its header's `Kind`, in the new formats
-  `ferroday-cage-plan 3` and `ferroday-cage-alpine-plan 2`, and a document in an
-  earlier format is refused; resolve the plan again to write one in the new
-  format.
-- **Breaking.** An archive member whose mode and access control list disagree,
-  its permission bits differing from those the list stands for, is refused with
-  `ProvisionError::EntryRefused`, where it was given the list and the mode the
-  list stands for. No archive written from a Linux tree holds one.
-  `Tarball::list_disagreement` takes the new `provision::ListDisagreement`:
-  `LeaveListOut` lays the member down without its list, with no more than the
-  mode and the list's narrowing both allow, and `ListWins` gives it the list as
-  GNU tar `--acls` does. `fcage --tar-list-disagreement` sets it for
-  `--provision-tar` (`ferroday-cage-cli`).
-- **Breaking.** `fcage` refuses an empty value for every flag that takes one,
-  as a usage error, but for the value `--setenv` sets and the empty
-  `--landlock-scope`, which is no scope. An empty value is what an unset
-  variable expands to, and most flags took it: `--keep-caps ""` dropped every
-  capability, and `--export-to ""` and `--debian-cache ""` failed later or
-  named the working directory. A `--keep-caps` list of separators alone is
-  refused as well, since `--drop-caps` is how every capability is dropped
-  (`ferroday-cage-cli`).
 - A mirror that answers with a body over the size the signed index states ends
   the run, naming the mirror, as one that answers with the right size and the
   wrong digest does. The run asked the next mirror, and where none served the
   resource it reported the last mirror's failure instead.
-- **Breaking.** `ConfigError::OverlayLowerMissing`, `OverlayUpperMissing` and
-  `OverlayTooManyLowers` carry `target`, the sandbox path of an overlay mounted
-  at one, and `None` for an overlay root, and their messages name it. Each spoke
-  of "the overlay root", whichever overlay it was about. The first two were unit
-  variants, so a pattern that names one takes `{ .. }`.
-- `Debug` on a `CageBuilder`, a `Cage`, an `Exec`, a `RestrictionBuilder` and a
-  `Restriction` names each environment variable and leaves its value out, so a
-  token handed to a command does not reach a log with the rendering. The profile
-  a builder serializes to and `ResolvedInputs` carry the values as before.
 - **Breaking.** `Alpine::stage_layer` refuses an `upper` that already holds an
   increment's apk database, with `AlpineError::Config`. The second increment's
   database recorded the base and itself, so the first one's files stayed in the
   upper with nothing recording them. Stage each increment into an upper of its
   own, with every package it is to hold.
-- `GentooBuilder::build` refuses an `install` list with no `binhost`, and a
-  `prefer_use` with no `install` list, with `GentooError::Config`. A bootstrap
-  refused the first only once the stage3 was downloaded and extracted, and
-  ignored the second.
-- Under name rules a request the network stack refuses for its framing or its
-  request line is reported with a reason that says what was refused: a
-  `Content-Length` that writes a zero before its digits or is more than a
-  signed 64-bit number holds, a chunk's size of more than eight digits or of
-  2 GiB or more, whitespace behind a chunk's size, a chunk's extension holding
-  a byte other than printable ASCII or a space, and a request line holding a
-  byte outside ASCII that a server may read as a space. Each was reported as a
-  number that is not plain or as words spaced with more than spaces and tabs.
-- Under name rules the network stack refuses, as a server name it cannot read,
-  a ClientHello whose server name is an IPv4 or IPv6 address, which RFC 6066
-  does not let a client send. It read the address as a name, so a flow an
-  allow name rule admitted was refused even where the address was the flow's
-  own destination, and one held to deny rules alone was carried.
 - A Debian or Gentoo signing subkey whose binding, or the counter-signature the
   binding embeds, was made over SHA-1 before 1 February 2023 signs, where it
   was refused. A primary key self-signed over SHA-1 before then already
   signed, and GnuPG accepts both. A binding or counter-signature made over
   SHA-1 since that date is refused, as before.
-- **Breaking.** A sandbox takes at most 4,096 of the caller's mounts, hides,
-  paths made read-only and links, and the build refuses more with the new
-  `ConfigError::TooManyMounts`. The build and the launch place each against
-  those before it, so their cost grew with the square of the count, and a
-  profile nothing vouches for, such as a `RestrictedProfile` of 16 MiB through
-  `fcage`, could make either take hours.
-- A channel a launch holds with its own processes that fails while the launch
-  starts, or carries what the launch never sends, is `Error::LaunchChannel`,
-  "could not communicate with the sandbox's launch": the setup's report, the
-  supervisor's or the pseudoterminal's descriptor, and the identity map's
-  gate. It was `Error::Wait`, which names collecting a running sandbox's
-  outcome, and still does. `fcage` names it `launch-channel`. A kernel whose
-  seccomp notification structures are not the ones a reporting filter's
-  listener reads fails the launch saying so, where it said only that the
-  operation is not supported.
+- A keyring a Debian build names, through `DebianBuilder::keyring` or
+  `RepositoryBuilder::keyring`, is refused at `build` with
+  `DebianError::Config` where the file holds more than 16 MiB. It was read
+  whole, however long, before it was parsed.
 - The Debian layer decodes a `.deb`'s `control.tar` and `data.tar` members as
   the compression their names state, as dpkg-deb does, and refuses one whose
   bytes are another compression, or none where the name states one, with
@@ -1628,6 +1255,9 @@ consumer upgrading can skip it.
   `data.tar.xz` holding a plain tar extracted under `extract_only`, which
   dpkg-deb refuses. A `.gz` member holding a plain tar, which dpkg-deb's zlib
   reader passes through, is refused too.
+- Parsing a Debian archive's package indexes takes about a sixth less time: a
+  name that a package's relations mention is copied only the first time it is
+  met, rather than parsed out with its version and qualifier at every mention.
 - The Alpine layer refuses a package whose data segment holds a regular file
   with no `APK-TOOLS.checksum.SHA1` record, with `ProvisionError::EntryRefused`,
   as apk 3 refuses one as an obsolete format. It laid the file down with no
@@ -1651,19 +1281,67 @@ consumer upgrading can skip it.
   database it writes. A line of 131,072 bytes or more refuses an index or a
   database, as apk refuses it, and a line of one byte separates records, as
   apk reads it, where it refused the index or database.
+- `GentooBuilder::build` refuses an `install` list with no `binhost`, and a
+  `prefer_use` with no `install` list, with `GentooError::Config`. A bootstrap
+  refused the first only once the stage3 was downloaded and extracted, and
+  ignored the second.
+- `GentooBuilder`'s `Debug` output ends its field list without `..`, as it
+  withholds no field.
+
+#### `fcage`
+
+- **Breaking.** `fcage --netstack` names the stack's nameserver in the
+  sandbox's `resolv.conf`, through `CageBuilder::nameservers`, rather than
+  binding the host's. It does so under `--host-rootfs` too, where it composed
+  nothing, and on a host whose nameservers are all loopback or link-local,
+  such as systemd-resolved's stub, where it composed nothing and warned. A
+  sandbox on such a host now resolves. `--no-resolv-conf`,
+  `--no-managed-mounts`, `--nameserver` and a mount of the run's own at the
+  file still decline it. The `fetch-sandbox` example does the same.
+- **Breaking.** `fcage` refuses an empty value for every flag that takes one,
+  as a usage error, but for the value `--setenv` sets and the empty
+  `--landlock-scope`, which is no scope. An empty value is what an unset
+  variable expands to, and most flags took it: `--keep-caps ""` dropped every
+  capability, and `--export-to ""` and `--debian-cache ""` failed later or
+  named the working directory. A `--keep-caps` list of separators alone is
+  refused as well, since `--drop-caps` is how every capability is dropped
+  (`ferroday-cage-cli`).
+- **Breaking.** A flag that takes a number refuses a leading `+`, which it
+  read as though the sign were not there: `--timeout`, `--kill-after`, the
+  ports, `--netstack-mtu`, `--run-as`, `--identity-map`'s extents, a seccomp
+  condition's `arg=`, `value=` and `mask=`, the timestamps, and
+  `--gentoo-max-pointer-age` (`ferroday-cage-cli`).
+- `fcage --overlay-lower` refuses an empty value, what an unset variable
+  expands to, as the usage error any other bad value is, where a launch
+  reported an invalid configuration, `cannot use "" as the rootfs`.
+- Where a launch both fails and loses a relayed stream, `fcage` says how the
+  launch ended first and the relay's failure after it, so its last line is the
+  one its exit status follows (`ferroday-cage-cli`).
+- `fcage --rlimit` refuses an unknown resource as `unknown resource "NAME",
+  expected one of address-space, ...`, the library's `ParseResourceError`,
+  where it gave serde's `unknown variant` message (`ferroday-cage-cli`).
+- `fcage --seccomp-allow-rule` and `--seccomp-deny-rule` refuse an unknown
+  `len=` or `op=` in the library's words, `unknown argument width "NAME",
+  expected one of dword, qword` and `unknown comparison "NAME", expected one
+  of eq, ne, ge, gt, le, lt, masked-eq`, and refuse an unknown `op=` for its
+  name where it comes with a `mask=`, where they refused the mask
+  (`ferroday-cage-cli`).
+
+#### Documentation
+
+- `CageBuilder::drop_all_capabilities` and the guide's capability drop state
+  that a command creating a user namespace of its own holds every capability
+  inside it, over what that namespace owns, unless a seccomp policy refuses
+  creating one, as the curated roster does.
+- The Gentoo guide states that `env-update` is not run after a merge, so a
+  library in a directory only an `/etc/env.d` `LDPATH` names is not found until
+  it is, and that a path another package's entry claims is replaced rather
+  than refused.
 
 ### Fixed
 
-- A Gentoo resolution finds a build that answers every atom asked of a slot,
-  where one is published. It kept the build the first atom to ask for a package
-  had settled on, so `dev-vcs/git[keyring]` was refused over a current stage3:
-  an earlier dependency took `x11-libs/cairo` without `X`, which GTK then
-  required. A build whose own requirement is refused also gives way to another
-  build of its version that does not meet the refusal. A resolution chooses
-  between builds carrying as many USE flags as each other by the flags the
-  root's packages carry, before their build time, so a package built once for
-  each Python is installed for the one the root has, and a request can resolve
-  to other builds than it did.
+#### Launching and supervising a sandbox
+
 - An overlay-rooted launch mounts on a kernel that answers a layer handed to
   the overlay as a descriptor with `EBADF`, as Ubuntu 24.04's 6.8 kernel does.
   The launch fell back to naming the layers by path only on `EINVAL`, so on
@@ -1692,181 +1370,19 @@ consumer upgrading can skip it.
 - A wait on a handle that captures output returns once the command's outcome
   is known and its supervisor has exited, whatever the command left running.
   It delivers what each stream still holds, up to the pipe's capacity, and
-  closes it. A further command, from `Running::exec_with`, and a command
-  launched without a PID namespace leave their descendants holding the
-  streams, and the wait lasted as long as the last of them, after a `kill`
-  too, which ends the command alone there; in a started sandbox, which never
-  ends on its own, that was for as long as a background process ran. What a
-  process left running writes after the outcome is not delivered.
+  closes it. A command launched without a PID namespace leaves its descendants
+  holding the streams, and the wait lasted as long as the last of them, after
+  a `kill` too, which ends the command alone there. What a process left
+  running writes after the outcome is not delivered.
 - A wait no longer blocks on a launch stage stopped after it reported the
-  command's outcome. Without a PID namespace, and for every further command,
-  the stage supervises the command from outside as the caller's own user, and
-  a process the command left behind could stop it between its report and its
-  exit, which held the reap that collects it, in `try_wait` and
-  `wait_deadline` as much as in `wait`. The stage is killed before it is
-  reaped. The bounded-stop recipe states its condition: without a PID
-  namespace a kill ends a command's descendants only through a cgroup, and any
-  of them can stop the stage again unless Landlock's signal scope keeps them
-  from it.
-- The `agent-tools` example takes a command's commits where the sandbox that
-  serves them ends after git has closed its requests. The relay between the
-  two ended with the status of stopping a copy that had already ended, git
-  took that status for the fetch's, and the session was kept with "the
-  command's commits were refused" and no reason, on a loaded host.
-- The unix-socket restriction with no file grant beside it leaves a `rename`
-  or a `link` from one directory into another allowed. Its Landlock domain
-  governed `RESOLVE_UNIX` alone, and the kernel refuses both calls under a
-  domain that governs any filesystem right unless a rule grants them, so each
-  failed with `EXDEV`: under `landlock_resolve_unix(true)`, under the host's
-  own root, and under a `Restriction`'s default, `fcage --restrict` with a
-  seccomp filter and no `--landlock-ro` or `--landlock-rw` among them. The
-  domain grants them on the root. The kernel still refuses to move or link an
-  entry beneath a grant of `FsAccess::RESOLVE_UNIX` from outside it, so a
-  socket outside a grant is not carried under one.
-- A seccomp policy whose refusals are reported, given as a precompiled program
-  the kernel's verifier refuses, is refused at build with
-  `ConfigError::SeccompInvalid`. Such a program was refused as one that lets
-  no listener be handed over, or built and then failed at launch where the
-  call the build asked about returned before reaching what the verifier
-  refuses.
-- `DestinationRule`'s `FromStr` refuses text whose third or fourth byte falls
-  inside a character that is not ASCII, such as `tcé`, where it panicked. That
-  reached `fcage --netstack-allow` and `--netstack-deny`, and a trusted
-  profile's `[netstack]` table.
-- `DestinationRule` writes a rule for a host named `tcp` or `udp`, with ports
-  and no transport, with the name's trailing dot, as in `tcp.:80-90`, the
-  spelling it is read from. It wrote `tcp:80-90`, which reads as another rule,
-  TCP to the name `80-90` on every port, or text such as `udp:53` that is
-  refused. That reached a profile written back and the rule a report names.
-- The network stack reads ICMP in an IPv4 packet and ICMPv6 in an IPv6 one
-  alone. An ICMPv6 echo request or neighbor solicitation carried in IPv4, or an
-  ICMP echo request carried in IPv6, was taken for a request of the interface
-  and withheld unless it named an address the stack holds. The interface now
-  receives it and answers it with an error from the destination, as it answers
-  any protocol it does not read.
-- The network stack reads a packet's IP version before it acts on the packet.
-  A frame whose version was not its ethertype's, which the interface discards,
-  was read as what the rest of its header said: a TCP connection attempt in one
-  opened a flow, connected to the host and was reported admitted. Only a frame
-  built by hand carries such a version, which a sandboxed command, holding no
-  capability over its network namespace, cannot send.
-- An `Export` refuses an entry whose POSIX access control list names a user or
-  group the identity map does not hold, with `ProvisionError::EntryRefused`. The
-  kernel reports such an entry with the id that stands for no one, not the
-  overflow id, so the export recorded a list no extraction could apply.
-- An `Export` writes each access control list also as a `SCHILY.acl.access` or
-  `SCHILY.acl.default` record, its users and groups by id. GNU `tar --acls`
-  applies only that form, so it extracted an export without its lists.
-- Extraction applies an access control list an archive records only as a
-  `SCHILY.acl.*` record, as GNU `tar --acls` writes one, naming users and groups
-  by the root's own `/etc/passwd` and `/etc/group`. Where an entry records both
-  forms, the attribute's value is applied and the text is not read. Text holding
-  no entry, as GNU `tar` writes for a directory without a default list, states
-  no list.
-- Extraction refuses an entry whose access control list the kernel would not
-  store with `ProvisionError::EntryRefused`, naming what is wrong with it, rather
-  than failing to set it with an I/O error. A list naming one user or group twice,
-  which the kernel stores and libacl's checker refuses, is refused too; named
-  entries are written in ascending order.
-- A tar archive is refused as malformed where two pax extended headers, two GNU
-  long names, or two GNU long links describe one entry. The reader merged the
-  pax headers and took the last long name or link.
-- A GNU long name or long link ends at its first NUL, as GNU `tar` reads it. The
-  reader kept the bytes after it.
-- A tar archive is refused as malformed where a pax `path` or `linkpath` record
-  holds a NUL byte.
-- A tar archive is refused as malformed where a pax global header sets any
-  record but `comment`, follows another global header with no entry between
-  them, or falls between an entry and its metadata. The reader ignored a global
-  header's records.
-- A tar archive is refused as malformed where it holds a Solaris `X` extended
-  header. The reader read one as a file.
-- A tar archive is refused as malformed where a pax `path`, `linkpath`, `uname`
-  or `gname` record is empty. The reader took the empty value.
-- A tar archive is refused as malformed where an entry's name is empty. The
-  reader passed the entry on with no name.
-- An access control list naming an id the identity map has no id for, or a
-  user or group the root has no account for, is applied by the tar extractor
-  and by `CopyIn` without the entries naming one, the rest as recorded. The
-  whole list was narrowed to its owner, owning group and everyone else, which
-  gave each user and group it named, a denied one included, their class's
-  access. `CopyIn` still reports such a list as `AttributeSkip::UnmappedId`.
-- The tar extractor reads the names in a `SCHILY.acl.access` or
-  `SCHILY.acl.default` record as libacl does. A three-digit octal escape, such
-  as the `\040` GNU tar writes for a space, is the byte it spells, and a `#`
-  inside a name is part of it. An escaped name went unanswered, and a `#` inside
-  one ended its line as a comment.
-- The tar extractor refuses an entry whose access control list text libacl
-  refuses or reads as another name: a comment before the first entry, a
-  permission field longer than three characters, a name beginning with
-  whitespace or a `#`, and an escape of fewer than three digits, or spelling a
-  NUL or a value past a byte.
-- The Gentoo layer matches a blocker in an any-of group where what it names is
-  not installed, as the package manager specification does. A resolution read
-  `|| ( !a b )` over a root holding `a` as matched and installed neither, and
-  replaying a plan admitted it; it now takes `b`, or refuses the group. A group
-  holding a blocker is settled after the rest of the install list and its
-  closure. Each such group a resolution settles, and each one a package in the
-  root states and the root alone matches, is matched again against the
-  finished set, and one the install leaves unmatched is a conflict.
-- The Gentoo layer does not count a weak blocker, `!`, against the package
-  version that states it, as the package manager specification exempts one. A
-  package blocking the other versions of itself was refused as blocking
-  itself. A strong blocker, `!!`, still counts against its own version.
-- A layered Debian build whose increment upgrades dpkg keeps the increment's
-  `start-stop-daemon`. The stand-in the configure wave runs with was written
-  over it, and removing the stand-in revealed the base's older launcher, so the
-  layer's database named one dpkg and its launcher was another's.
-- Under the single-identity map, a layered Debian build whose increment
-  upgrades coreutils configures with `chown` and `chgrp` stubbed, as a full
-  bootstrap does. The unpack wave laid the real tools back over the stubs, so a
-  maintainer script changing ownership to an id the map cannot hold failed. A
-  bootstrap now keeps a program that a pre-configure overlay lays over a
-  stand-in, where it put back the copy it had set aside.
-- The `agent-tools` example's stand-in service answers at most 16 of the
-  command's connections at once and gives each 10 seconds in all for its
-  request. It started a thread for every connection and held each to a timeout
-  per read, so a command could make it hold any number of threads, each for as
-  long as it kept trickling bytes. `Pending::listen` says what serving a
-  listener costs the caller.
-- The embedding chapter's tokio recipe for cancelling a sandbox kills it when
-  the async side is dropped, before the kill handle reaches it or after. As
-  written, a future dropped before the handle arrived left the sandbox running
-  with nothing able to kill it, and its blocking task waiting on it. The
-  chapter no longer says a handle cannot cross an await point.
-- The Debian resolver no longer panics where a package resolved while the
-  selection settles unselects one that comes after it in the selection, which
-  a conflict on a chosen alternative does.
-- The Debian layer's documentation of `snapshot_fallback`, and of a snapshot
-  mirror as a repository's primary, no longer says such a mirror can serve only
-  the release current when the snapshot was taken. The moment in its URL bounds
-  the release from below only where the release states a `Valid-Until`, which
-  Debian's stable suite does not, so any earlier release the key signed passes,
-  as it does from a live mirror.
-- Extraction refuses an archive whose pax `size` record declares data for an
-  entry of a type that carries none: a hard or symbolic link, a device, a
-  directory or a named pipe. It read the bytes the record counted as the next
-  header, where GNU `tar` skips them, so a member GNU `tar` never sees was
-  extracted.
-- A replayed Gentoo plan skips a package only where the root holds the build
-  it names: the version, the slot and sub-slot, the USE flags, and the
-  container where the root's entry records one. It skipped any package the
-  root held at the version, so a replay over a root holding the same version
-  built with other flags installed nothing for it and reported the plan
-  installed. Another build of the version is now refused as occupying its slot.
-- A Gentoo resolution's refusals name at most 4 MiB of text between them, and
-  an atom's USE flag is held to 128 bytes and its slot to 256, the longest a
-  build states. A hostile index of about a megabyte, whose blockers each
-  matched a thousand builds through an atom tens of kilobytes long, made a
-  resolution's refusals name about a gigabyte. A conflict shares its blocker's
-  text with the others the blocker makes.
-- Extraction gives a directory reached by more than one spelling, through a
-  link such as a merged-`/usr` root's `lib`, the metadata of the last entry
-  that describes it, as GNU `tar` does, and the same metadata on every run. It
-  kept one record per spelling, so a directory a file implied through one
-  spelling could take `0755` after an entry stated it `0700` through the other,
-  and two entries under two spellings ended in whichever order a hash map
-  chose.
+  command's outcome. Without a PID namespace, the stage supervises the command
+  from outside as the caller's own user, and a process the command left behind
+  could stop it between its report and its exit, which held the reap that
+  collects it, in `try_wait` and `wait_deadline` as much as in `wait`. The
+  stage is killed before it is reaped. The bounded-stop recipe states its
+  condition: without a PID namespace a kill ends a command's descendants only
+  through a cgroup, and any of them can stop the stage again unless Landlock's
+  signal scope keeps them from it.
 - A cage or a restriction whose command would run as the host's root user
   refuses a finite `Processes` limit with the new
   `ConfigError::RlimitRootExempt`, since the kernel lets such a process fork
@@ -1875,13 +1391,6 @@ consumer upgrading can skip it.
   restriction. The documentation of `Resource::Processes` also said a
   restriction's count was the sandbox's processes, where it is every process of
   the calling user's on the host.
-- An export reads no data the archive leaves out. The walk streamed every
-  file in full, under a subtree the filter excluded and under every later name
-  of a file with several links, and the archive's encoder discarded it, so a
-  ceiling on the sink never saw it: a sparse file of terabytes, which costs its
-  writer nothing, linked a few thousand times, kept an export streaming zeros
-  for a day. The encoder now tells the walk to skip such an entry, and the
-  sink's ceiling bounds the export as the documentation says.
 - `Running::kill` and `terminate`, and a `KillHandle`'s, continue the launch
   stage of a sandbox without a PID namespace. The command runs as the stage's
   own user and could stop it, as `kill -STOP $PPID` does, and the stopped
@@ -1897,151 +1406,13 @@ consumer upgrading can skip it.
   at `CreateMountTarget` with `EACCES`; a file it cannot read is none a launch
   created, and it now binds without the lock, as it does where the lock is
   refused.
-- `fcage` refuses `--netstack` with `--deny-net`, and `--netstack` or
-  `--forward-loopback` with a profile that sets `network = "none"`. The stack
-  attached to a sandbox denied the network gave it one, carrying every
-  connection no rule refused, while `--print-resolved` said `network = "none"`.
-- The Gentoo layer refuses, as unreadable, a root's package database entry
-  whose `SLOT` is not a slot and sub-slot the package manager specification
-  allows, or whose `USE` holds a word that is no flag. Both reached a caller
-  unchecked, through `InstalledPackage::slot` and `use_flags`, and a `SLOT`
-  holding a newline forged a line of `fcage`'s package listing.
-- `fcage --terminal` ends the lines it writes while it holds the caller's
-  terminal in raw mode, a network stack's or a forward's reports among them,
-  with a carriage return and a line feed where standard error is a terminal.
-  Raw mode turns off the processing that adds the return, so each line began
-  where the last one ended.
-- `fcage --terminal`'s help, and the terminal chapter, say that under
-  `--restrict` the command sees the host's `/dev/pts`, so only Landlock grants
-  that leave it out keep it from opening the caller's terminal by its path. The
-  help said the command reached nothing of that terminal.
-- An `Excerpt` holds no more memory than its head's bound and twice its
-  tail's, as allocated and not only as filled. Its buffers grew by a `Vec`'s
-  doubling past their bounds, to about twice the head and four times the tail,
-  and the tail's could briefly hold three times its bound.
-- The network stack reads first bytes opened by an HTTP method of any length
-  as a request, and holds its host to the rules. It carried a request whose
-  method ran past 32 bytes unread, while Go's `net/http` takes a method of any
-  length and routes by the request's `Host`.
-- The network stack's nameserver keeps a guest TCP connection's queries apart
-  from the next connection's. It keyed them by the connection's socket handle,
-  which smoltcp reuses once a socket is removed, so a connection reaped with
-  queries in flight handed their answers, and its count of them, to the next.
-- An allow name rule admits no address on the host's own networks, as they
-  stand when the stack attaches: each network its routing table reaches
-  without a gateway, and the network of each of its global IPv6 addresses. It
-  refused the private ranges alone, so a name resolved to a LAN numbered from
-  global addresses, or to the host's own public address, where a service bound
-  to every address answers, was carried.
-- The host's own networks, which an allow name rule admits no address on,
-  include each IPv4 address the host's interfaces hold, and the network its
-  prefix makes of it, whatever routes it has. They were read from the main
-  routing table's routes without a gateway alone, which leave out a public
-  `/32` reached through an `onlink` gateway, an address added with
-  `noprefixroute`, and one whose routes are in another table.
-- The network stack creates its tap with the `TUNSETIFF` request number each
-  architecture's kernel headers give it. It used the one most architectures
-  share, which powerpc, mips and sparc encode otherwise, so attaching failed
-  there. The request also sets `IFF_TUN_EXCL`, so it creates the interface or
-  fails, and never attaches to one of the name that already exists.
-- A UDP flow the network stack carries keeps the decision taken at its first
-  datagram, as a TCP flow keeps the one taken at its connection attempt. Each
-  later datagram was decided again, against every rule and every name pinned at
-  its address, and once a name a deny rule matches was pinned there, the flow
-  was reported refused while the stack went on carrying it.
-- The network stack serves each TCP connection attempt on the flow it decided
-  and reported for that attempt. A flow listened for its SYN on the
-  destination and took one from any port of the guest's, and a flow whose
-  attempt the guest reset, as its kernel does for a socket closed while
-  connecting, listened again. The next attempt to that destination could land
-  there, carried under the earlier attempt's decision, a refused one's
-  included, and named by the earlier port in the flow's reports. A flow whose
-  attempt is reset or dropped now ends at once, its host connection with it.
-  A connection to the stack's nameserver is likewise served by the session
-  opened for it, whose question reports name its own port.
-- A mirror at the filesystem's root, `file:///`, is joined to a path as
-  `file:///debian/...`. Every trailing slash was taken from a mirror, which
-  left `file:` and the path read as an authority.
-- The field-and-stanza reader takes space and tab alone as whitespace, as apt
-  does. It took every Unicode space, so a continuation line holding a no-break
-  space ended the stanza, splitting it into two halves apt reads as one, and a
-  value lost a no-break space at its end.
-- The Gentoo provisioner downloads each binary package into, and reads it back
-  from, the cache directory it resolved when it made the binhost's chain there.
-  It went by path at each later step, so a directory of the chain that another
-  user of a shared cache replaced with a link carried the download, and the
-  read, wherever the link led. What was read was still verified.
-- A package body the batched download refuses ends the run. Every provisioner
-  that fetches packages several at a time left a refused body to the mirror
-  walk, which fetched it from the same mirror and refused it again.
-- The Gentoo provisioner leaves a cache entry in place when it does not verify
-  for the package asked for, and replaces it only with a download that does. It
-  removed the entry on any refusal, including one that names a valid build of
-  another record at the same path.
-- The Alpine provisioner refuses a package whose path holds a newline. It
-  recorded the path in `lib/apk/db/installed` as it stood, so the archive's text
-  after the newline read back as fields of the record, or as a record of its
-  own for a package the root does not hold.
-- The Alpine provisioner records a package's size in `lib/apk/db/installed` as
-  the index stated it, rather than as the length of the file a mirror served.
-  The signature segment is covered by no digest, so a package served with
-  another signature recorded another size, and two bootstraps of one plan
-  could differ.
-- The Debian resolver walks the versions a `name/release` entry switches to on a
-  stack of its own. It made a call per switch, so a chain of versioned
-  dependencies only the named release carries, as long as an index made it,
-  overflowed the thread's stack.
-- Extraction reads a root's `/etc/passwd` and `/etc/group` once for the entries
-  whose access control lists name accounts, and again only when the archive
-  changes either file. It read and parsed both files for each such entry, so an
-  archive of many of them over sixteen-mebibyte account files took minutes.
-- Creating a chain of missing directories, for an archive entry whose parents
-  the archive does not name, costs a step per directory. Each directory was
-  made after resolving every prefix of the chain from the root again, so a
-  chain as deep as a path allows cost the square of its depth.
-- Extraction consults the run's cancellation check before every entry it reads,
-  skipped ones included, and every four mebibytes of an entry's data. It asked
-  only before each entry it extracted, so one large entry, or a run of entries
-  it skips, could not be cancelled until it was read through.
-- An archive entry whose path runs through a loop of symbolic links is refused
-  with `ProvisionError::EntryRefused`. It was reported as
-  `ProvisionError::EntryUnsafe`, an escape attempt, though a loop the archive
-  laid down inside the tree reaches nothing outside it.
-- The Gentoo resolver orders a package after the builds that answer its any-of
-  runtime dependencies, as after those answering its plain ones. A group's
-  chosen alternative carried no ordering, so it could merge after the package
-  that needs it, which the order of merge ordinals, and what a wave that fails
-  part way leaves behind, then showed.
-- The Alpine provisioner archives a package script whose name is longer than a
-  tar header's name field under a pax `path` record, which `apk` reads. It
-  refused the bootstrap instead, so a package whose name and version ran past
-  about 44 bytes could not be installed with its scripts.
-- A Debian `Release` that lists one index twice in a digest section, with two
-  digests at one size, leaves the index out, as it does one listed at two
-  sizes. The later line silently replaced the earlier.
-- A failure the export or copy-in process meets on an entry names that entry's
-  path in `ProvisionError::Io`, or the directory it was reading where it failed
-  on the directory itself. Both named only the tree's root.
-- The `agent-tools` example takes in what the command committed when serving
-  the command, or waiting for it, fails after it started. It discarded a
-  temporary session then, and the commits in it.
-- A `.deb`'s `ar` member size, a `.PKGINFO` count, a mirror URL's port, and an
-  HTTP status code are read as runs of digits, as the tools that write them
-  spell them. Each took a leading `+`, which Rust's integer parser accepts and
-  none of those formats does. A Gentoo container's `BUILD_TIME` is read as the
-  binhost index's reader reads it, so a value the two read differently is no
-  longer a mismatch between them.
-- `fcage` prints a line for each Gentoo package a resolution refuses because
-  its slot is already taken, as it does for an unsatisfiable atom and a
-  blocker. The refusal went unprinted until the run failed.
 - A listener or connection a pending launch opens in the sandbox's network
   namespace, and the namespace descriptors it opens to do so, are held above
   the standard streams' numbers. With one of them closed in the caller, the
   listener took it, as every other descriptor a launch holds does not.
 - `relay::Signals`, and the embedding, terminal and streaming chapters, name
-  every thread the library starts: the thread that answers a launch's reported
-  seccomp refusals and an `Interrupt`'s were missing, and the embedding chapter
-  said a launch starts none.
+  every thread the library starts: an `Interrupt`'s was missing, and the
+  embedding chapter said a launch starts none.
 - A process the library forks, which by the post-fork discipline never
   panics, ends with exit code 127 should a panic unwind in it, rather than
   unwind out of the fork and run the caller's code in the copy.
@@ -2060,130 +1431,143 @@ consumer upgrading can skip it.
   on a loaded host outlasted, and then bound onto a name about to be removed.
   The guide says that on overlays sharing an upper the target's lock is not seen
   by the teardown, and that the other sandbox keeps its bind regardless.
-- `Export::write_to_path`'s documentation, and the guide's, give the archive's
-  mode as `0o644`, which the umask can only narrow. Both said `0o666` less the
-  umask, as a shell redirection makes a file.
-- A layered build carries a base directory up into the upper without its file
-  capability. A sandbox can give a directory it owns one, and the calling user
-  could not set it on the copy, so an increment beneath such a directory failed
-  to extract with `EPERM`. A capability on a directory grants nothing.
-- `fcage --help` says a command run as an identity other than the sandbox's
-  root, through `--run-as` or `--present-as`, starts with no `HOME`. It said
-  every launch's base environment held `PATH` and `HOME`.
-- `Available::providers` names a Debian package once for a virtual name it
-  provides twice, as `Provides: awk, awk (= 1.3)` does. It named it once for
-  each.
-- The provenance record's `no_new_privileges`, and the `no-new-privileges`
-  key `fcage --print-resolved` writes, are `true` where the thread that makes
-  the record is already under the flag, as a caller started by `setpriv
+- The provenance record's `no_new_privileges` is `true` where the thread that
+  makes the record is already under the flag, as a caller started by `setpriv
   --no-new-privs` is, since the command inherits it. A sandbox that set the
   flag in no other way was recorded without it.
-- `host::own_cgroup` finds this process's cgroup, and a `Restriction` with a
-  cgroup builds, where something in the mount namespace is mounted at a path
-  that is not UTF-8. The kernel writes such a path into the mount table as it
-  stands, and the table was read as text, so one such mount made it unreadable:
-  `own_cgroup` answered `None`, and `fcage --host-report` named no cgroup, every
-  restriction with a cgroup was refused with `CgroupReach::MountTableUnread`,
-  and a refused procfs mount was reported without the mounts covering it.
-- `host::own_cgroup` finds a cgroup whose name is not UTF-8, as the owner of
-  a delegated cgroup can name one. `/proc/self/cgroup` was read as text, so in
-  such a cgroup `own_cgroup` answered `None`, and `fcage --host-report` named
-  no cgroup.
-- The network stack's nameserver forwards to the first nameserver the host's
-  `/etc/resolv.conf` names where the file holds bytes that are not UTF-8, as a
-  comment or a search domain can. The file was read as text, so such a file
-  named none, and the stack forwarded to `127.0.0.1` instead.
-- Applying the removal of a directory with more subdirectories than the caller's
-  descriptor limit failed with `EMFILE`.
-- A change set lists a named pipe, a socket or a device that became another of
-  them, as `ChangeKind::Replaced` with `EntryKind::Other` on both sides, and a
-  device whose number changed, as modified in content. Both were left out. An
-  apply writes none of the three, and leaves what the target holds where a run
-  put one: it removed the entry the run had replaced, and reported the path as
-  skipped.
-- An apply writes the changes beneath a directory whose mode denies its owner
-  write, where the run gave the directory another mode or other attributes, such
-  as one of mode `555` widened to `755`. It stopped part way with `EACCES`. The
-  directory is open to its owner alone meanwhile, and a failure part way gives
-  back the mode of each not reached. `ProvisionError::ApplyIncomplete` lists a
-  directory as applied only where it has its mode and attributes, and a
-  directory the failure follows is given them rather than left owner-only.
-- `ChangeSet::fork` gives a named pipe and a socket the mode the upper's has,
-  which the umask narrowed, and fails with `ProvisionError::SourceChanged` where
-  a file changes while it is copied. A file cut short was copied as zeros to the
-  length it had.
-- The network stack ends a flow whose guest resets it while the host's connect
-  is still in progress, where the guest left nothing for the host. The flow
-  held its slot, its buffers and the connect until the thirty-second establish
-  deadline.
-- On a host whose tunnel gives its default route in halves, `0.0.0.0/1` and
-  `128.0.0.0/1` with no gateway, an allow name rule admitted no IPv4 address,
-  each half being taken for a network of the host's own. A route wider than a
-  `/8` counts for none, and neither does one that refuses what it matches.
-- A connection a sandbox makes again from the same port, right after it reset
-  the one before, is carried rather than reset, and a place such a reset freed is
-  free at once, where the stack read both from its tap together.
-- The network stack neither connects for, nor reports, a TCP segment of port 0
-  at either end or a datagram to port 0, which its interface discards.
-- The network stack closes a guest's connection to its nameserver at once where
-  the guest ended it within a query, rather than holding one of the 16 it serves
-  for 30 seconds.
-- The network stack's nameserver reads at most eight datagrams of an upstream's
-  in one pass in search of an answer, so one that sends others without end
-  cannot hold up the sandbox's other traffic or the stack's stop.
-- A query over TCP whose upstream answers with a length of zero is answered with
-  SERVFAIL at once, rather than after five seconds where the upstream holds the
-  connection open.
-- `NetStack::attach` refuses a sandbox that shares the host's network namespace
-  before it listens on a published port, which it opened and closed again, and
-  as `NetStackError::SharedNamespace` even where the port is already taken.
-- `fcage --serve` reports a termination or a kill of an exec, or a kill of its
-  sandbox, that fails, as it reports a failed request that the sandbox end.
-- A connection `fcage --forward-loopback` carries ends once a side that had
-  shut its sending half has gone: a reset, or a unix target's close, at once,
-  and a TCP peer that closed or died without a word by keep-alive probes every
-  25 seconds. It was held, with its place among the forward's 128, until the
-  other side sent something or the run ended. What a side that has finished
-  sending sent is held for a side that does not read it for 100 seconds, and
-  the connection is then reset. An idle connection whose two sides live is held,
-  half-closed or not.
-- `fcage --serve` with a profile that sets `pid-namespace = false`, or that
-  states `command`, `args` or a standard stream other than `inherit`, is a
-  usage error, exit 2, before anything is provisioned, as the same is on the
-  command line. The first exited 125 once the root filesystem was provisioned,
-  and the others were ignored.
+- `Running::terminate` and `KillHandle::terminate` retry a request a signal
+  interrupts, rather than failing with `EINTR` where the supervisor had left
+  earlier requests unread and the program handles a signal without
+  `SA_RESTART`.
+- `Running`'s readiness descriptor reports the handle's work from the moment
+  there is a handle, however the launch made it. Until the first `try_wait` it
+  watched nothing, so an event loop that waited on it before asking the handle
+  anything waited for good. A launch whose descriptor cannot watch the sandbox
+  fails with `Error::Spawn` and ends the sandbox.
+- `Pending::proceed` on a sandbox that died while it was held returns
+  `Error::SupervisorLost`. The release was written to a pipe, so it raised
+  `SIGPIPE`, which ended a caller that takes the signal at its default action,
+  and a caller that ignores it was handed a `Running` for a command that never
+  ran.
+- A launch that fails with `Error::SupervisorUnreceived` leaves no cgroup
+  beneath the cgroup parent. The sandbox was ended, and the cgroup stayed where
+  its last process had yet to exit.
+- A wait that its deadline ends delivers all that the captured streams held then,
+  as its documentation says. It delivered one chunk of each, 8 KiB, and left the
+  rest for the next wait.
+- A kill ends the wait on a command whose exit a `ptrace` tracer holds, where a
+  launch stage supervises the command from outside it: without a PID namespace,
+  and under a restriction. The stage waited for the tracer to let go, and
+  `Running::kill` and `KillHandle::kill` found the command gone and did nothing,
+  so the wait that followed a kill never ended. The outcome is reported as
+  `SIGKILL`.
+- On the host's own root, a path hidden beneath another the sandbox hides or
+  mounts over no longer stops a later mount beneath it where it finds nothing.
+  `/home` and `/run` are hidden there by default, so hiding `/home/me/.ssh` and
+  binding a file at `/home/me/.ssh/config` failed the launch while creating the
+  mount target. The directories on the way are made, as they are with no hide.
+- A sandbox whose `/etc` or `/etc/resolv.conf` is made read-only keeps the
+  managed `resolv.conf`, the host's under host networking. `read_only("/etc")`
+  was taken for a tree of the caller's, which the managed file yields to, and
+  the sandbox was left without it. The file is placed before the path is made
+  read-only, and is read-only with it. `CageBuilder::get_resolv_conf` answers
+  `true` for such a sandbox.
+- A small limit on open files no longer fails the launch. The command's limits
+  were set before the launch opened its nested namespace's map files and a
+  Landlock grant's paths, so `--rlimit open-files=3:3` failed while denying
+  `setgroups`, with `EMFILE`. The limit on open files is set last, once the
+  launch opens nothing more.
+- The guide and `CageBuilder::bind`'s documentation say that the managed
+  `resolv.conf` comes after the caller's mounts, ahead only of a path made
+  read-only at it or above it, which takes the file in. They said it was
+  applied last of all.
+- A sandbox on the host's own root places a mount target that a link leads
+  into a filesystem of the sandbox's own, a hidden directory or the managed
+  `/tmp`, where the link leads, and creates what it needs there, whether or
+  not anything stands at the link's end. The launch followed the link to
+  nothing and failed with `ENOENT` at `SetupStep::OpenMountTarget`.
+- An observer whose `progress` panics during a launch ends it: the sandbox's
+  processes are killed and waited for, the launch stage is reaped, and the
+  targets the launch created in the root and its cgroup are removed, before
+  the panic reaches the caller. The panic left the command running out of the
+  caller's reach, the stage a zombie, the targets in the root and the cgroup
+  occupied.
+- A launch returns, and a capture of the command's output completes, whatever
+  the caller forks on another thread meanwhile. The caller made the pipes whose
+  end says that the command runs, that its supervisor is gone, and that its
+  output is complete, so a process forked while it did, and that ran no other
+  program, held one open and kept the call waiting for as long as it lived. The
+  launch stage makes them now, and hands the caller the ends it reads.
+- The embedding chapter's tokio recipe for cancelling a sandbox kills it when
+  the async side is dropped, before the kill handle reaches it or after. As
+  written, a future dropped before the handle arrived left the sandbox running
+  with nothing able to kill it, and its blocking task waiting on it. The
+  chapter no longer says a handle cannot cross an await point.
+
+#### Terminals
+
+- `fcage --terminal` ends the lines it writes while it holds the caller's
+  terminal in raw mode, a forward's reports among them, with a carriage return
+  and a line feed where standard error is a terminal. Raw mode turns off the
+  processing that adds the return, so each line began where the last one
+  ended.
+- `fcage --terminal`'s help, and the terminal chapter, say that under
+  `--restrict` the command sees the host's `/dev/pts`, so only Landlock grants
+  that leave it out keep it from opening the caller's terminal by its path. The
+  help said the command reached nothing of that terminal.
 - Standard output and standard error that are one file opened apart are each
   written through their own descriptor, unless nothing tells the two apart. In
   `1<> log 2>> log`, standard error overwrote the head of the log rather than
   being appended, and beside a standard output that cannot be written it was
   lost. `> log 2>&1` and `>> log 2>> log` keep the order the command wrote in,
   as before.
-- A profile, a plan, a pin and a trusted key past 16 MiB are refused, naming the
-  file and the bound, rather than read whole into memory: a path such as
-  `/dev/zero` had no bound. A pipe, `/dev/stdin` among them, is read to its end
-  as before.
-- `fcage --apply-changes --protect-name` refuses `.` and `..` as a usage error.
-  Neither is the name of an entry, so neither protected anything.
-- A path made read-only deep in a tree no longer fails its launch with `ENOSPC`
-  at `SetupStep::HoldReadOnlyName`. Holding its name doubled the sandbox's
-  mounts at each directory above it, past the kernel's default `fs.mount-max`
-  at sixteen directories. It now adds a mount for each directory held and a
-  copy of each mount beneath that directory. Eight paths six directories deep
-  add 69 mounts in place of 365.
-- `Running::terminate` and `Running::signal`, and their `KillHandle`
-  counterparts, retry a request a signal interrupts, rather than failing with
-  `EINTR` where the supervisor had left earlier requests unread and the program
-  handles a signal without `SA_RESTART`.
-- `relay::Signals::release` on a thread other than the one that installed the
-  signals fails with `RelayError::Io` and changes no mask. It replaced the
-  calling thread's signal mask with the installing thread's, and left the
-  installing thread's signals blocked with nothing reading them. `Signals` is
-  still `Send` and `Sync`: a session may be relayed on any thread.
-- `Running`'s readiness descriptor reports the handle's work from the moment
-  there is a handle, however the launch made it. Until the first `try_wait` it
-  watched nothing, so an event loop that waited on it before asking the handle
-  anything waited for good. A launch whose descriptor cannot watch the sandbox
-  fails with `Error::Spawn` and ends the sandbox.
+- `fcage --terminal`, and a `Relay` in raw mode, take the terminal and its input
+  when a session started in the background is brought to the foreground. They
+  waited for a `SIGCONT`, which bash's `fg` sends only to a stopped job, so the
+  terminal stayed cooked and what was typed was not relayed.
+- A relay without raw mode re-reads the window size when it is continued, as one
+  with raw mode does.
+- A `SIGTSTP` stops a relaying process only where the signal's default action
+  would. A session leader, which has no shell to continue it, relays on rather
+  than staying stopped.
+- Dropping the handle of a sandbox that holds the caller's terminal gives the
+  terminal back from a job a shell with job control inside the sandbox gave it
+  to, a group of the sandbox's PID namespace other than the sandbox's own. It
+  gave it back only from the sandbox's own group or one with no process left,
+  so a drop while such a job ran left the caller in the background of its own
+  terminal for good.
+- A relay session whose terminal `relay::restore_terminal` restored for a panic
+  that was then caught, on the main thread or on the session's own, puts the
+  terminal back into raw mode at its next wakeup. The session's guard took raw
+  mode for still in force, so it never entered it again, a stop and a `fg`
+  included, and a typed `^C` went on reaching the relay as a signal, which ends
+  the sandbox. The guard's own restore no longer replays its settings over the
+  ones the shell set after the hook's.
+
+#### Restrictions and seccomp
+
+- The unix-socket restriction with no file grant beside it leaves a `rename`
+  or a `link` from one directory into another allowed. Its Landlock domain
+  governed `RESOLVE_UNIX` alone, and the kernel refuses both calls under a
+  domain that governs any filesystem right unless a rule grants them, so each
+  failed with `EXDEV`: under `landlock_resolve_unix(true)`, under the host's
+  own root, and under a `Restriction`'s default. The domain grants them on the
+  root. The kernel still refuses to move or link an entry beneath a grant of
+  `FsAccess::RESOLVE_UNIX` from outside it, so a socket outside a grant is not
+  carried under one.
+- `tools/seccomp-profile.py` reads a rule in moby's older form, which names one
+  syscall under `name`, and refuses a profile with a rule that names none. It
+  left a refusal in that form out of the profile it wrote.
+
+#### Host probes, cgroups and identity maps
+
+- `host::own_cgroup` finds this process's cgroup, and a `Restriction` with a
+  cgroup builds, where something in the mount namespace is mounted at a path
+  that is not UTF-8, or the cgroup's own name is not. The mount table and
+  `/proc/self/cgroup` were read as text, so either made `own_cgroup` answer
+  `None`. An unreadable mount table also had every restriction with a cgroup
+  refused with `CgroupReach::MountTableUnread`, and a refused procfs mount
+  reported without the mounts covering it.
 - An `/etc/subuid` or `/etc/subgid` allocation that reaches the top of the id
   space composes to a map that stops at 4294967294, the last id the kernel
   maps, rather than failing the build as the delegate's defect. One whose count
@@ -2195,66 +1579,160 @@ consumer upgrading can skip it.
 - `host::range_map_blocker` and `SubidMapper` pass over a file on `PATH` the
   caller has no execute permission on, as executing a bare name does, rather
   than take it for the helper wherever anyone has the permission.
-- Removing a further command's cgroup no longer removes one named `sandbox` the
-  command made beneath it, which only the sandbox's own cgroup has for a leaf
-  of the launch's.
-- A member of a `.deb` whose name ends in two slashes, or is padded with
-  anything but spaces, is refused as dpkg-deb refuses it, and so is a member
-  size padded with anything but spaces. Each was read as the member it is not.
-- A `Filename` in a Debian index or a plan may hold no `?`, `#` or `\`, as
-  written or percent-decoded, and must name a file rather than end in `/` or
-  `.`. Each asked a mirror, or a transport of the caller's, for something other
-  than the path. A `.` component and a doubled slash, which flat repositories'
-  generators write, are accepted as before.
-- A numeric zone offset in a Debian release's date is a sign and four digits. A
-  second sign inside it, as in `+-905`, was read as part of the offset.
-- A layered Debian resolution that unselects a package keeps the refusal of a
-  base package whose status stanza states no version, and the increment's
-  replacement for one. The first was dropped, leaving the dependency unmet, and
-  the second went from under the packages needing it.
-- A base's `triggers` file naming one package by two spellings of its identity
-  runs the package's trigger once over an Alpine increment, where it ran twice.
-- A Gentoo pointer is refused with `GentooError::Stale` where the system clock
-  is before the Unix epoch and so cannot judge its age. The bound was skipped.
-- A Gentoo binary package whose image ships one path twice is recorded with one
-  `CONTENTS` line for it, describing what is there. It was recorded with a line
-  per entry, or failed to merge where a link followed a file.
-- `Alpine::resolve` and `Alpine::resolve_layer` answer with the plan where
-  `AlpineBuilder::plan` set one, as the Debian layer's do, rather than failing
-  for want of an include. `resolve_layer` refuses a plan naming a package the
-  base carries, as `stage_layer` does.
-- A layered Alpine build whose base already carries every package asked for is
-  laid the pre-configure overlay, its root directory's mode, and the rest of
-  what an increment of something gets. Only its database was written.
-- A layered Debian build whose base already carries every package asked for
-  leaves its root directory at the mode any increment does, and empties a
-  machine id the pre-configure overlay laid, as after a dpkg wave.
-- A Gentoo install of more packages than the process may hold files open no
-  longer fails. The directory of every package's cache entry was held open from
-  the cache pass to the last merge.
-- **Breaking.** A layered Alpine build settles a path an increment ships and a
-  package of its base holds as two packages of one bootstrap settle it, by what
-  the base's database records of that package. The increment's file shadowed the
-  base's whatever either package said. Two packages that disagree now fail the
-  staging with `AlpineError::Collision`, a path the base's package keeps by its
-  `replaces` is left to the base, and a path the increment's package takes leaves
-  the base's record, so the merged `installed` claims each path once. A base
-  whose database `apk` itself refuses, for a file line before any directory or an
-  `r:` or `q:` that does not read, is refused as the base is read.
-- A directory several Alpine packages ship has the owner and the mode that the
-  package with the highest `replaces_priority` states, and among packages with
-  one priority the one whose name sorts first, as `apk` gives it, rather than
-  those of whichever was laid down last. Each package's record states the owner
-  its package does. Under a layered build's increment, a directory the base holds
-  keeps the base's owner and mode. A package holding one file in another's private
-  directory no longer opens it.
-- `HttpFetch` reads a URL and resolves a redirect's target as RFC 3986 does. A
-  fragment is left out of the request, `http://host?x=1` names the host `host`,
-  a port of zero is refused and an empty one is the default, and a `Location`
-  has its dot segments resolved, its path merged with the base's path alone,
-  and a query without a path applied to the base's. A `Location` naming another
-  scheme is refused where the scheme has no `//`, rather than requested from
-  the mirror as a path. A connection is reused for its host in any case.
+- Host probes answer, and range identity maps are established, in a caller that
+  ignores `SIGCHLD` or keeps a thread that reaps its children.
+  `host::seccomp_available` and the probes beside it answered `false` there, so a
+  Debian or Alpine bootstrap was refused on a host that could run it, and
+  `SubidMapper` failed with "No child processes" though the shadow helpers had
+  run.
+- An identity map whose text is a page or longer is refused at build, as the
+  kernel refuses to take it. A host with 4 KiB pages reaches that before the 340
+  extents a map may hold, so such a map passed `build` and failed the launch. The
+  map a subordinate allocation composes to is cut to what a map file takes by the
+  same rule.
+- A range map that names only the caller's own uid or gid in one id space builds
+  without a subordinate allocation for that space, as `newuidmap` and
+  `newgidmap` write it without one. `SubidMapper` asked for both allocations
+  whatever the map named, so a host with `/etc/subuid` entries and no
+  `/etc/subgid` ones refused it.
+- `host::range_map_blocker` and `SubidMapper` no longer report
+  `NoSubordinateAllocation` where `nsswitch.conf` sources subordinate ids from a
+  directory service and `getsubids` answered none. `getsubids` answers the same
+  where it cannot reach that service, so the reason is now
+  `SubordinateAllocationUnknown`, naming the source and what `getsubids` said.
+- `Error::UsernsUnavailable` no longer names the `user.max_user_namespaces`
+  sysctl as the blocker. That limit answers `ENOSPC`, which is
+  `Error::NamespaceLimitReached`, and never the refusal this error reports.
+- `host::range_map_blocker` and `SubidMapper` report a shadow helper on a
+  filesystem mounted `nosuid` as the new
+  `RangeMapBlocker::HelperOnNosuidMount`, since the kernel honours neither its
+  setuid bit nor its file capability there. Such a helper counted as working,
+  so a build and a provisioner's preflight passed and the map failed at the
+  launch.
+
+#### The network stack
+
+- The network stack reads ICMP in an IPv4 packet and ICMPv6 in an IPv6 one
+  alone. An ICMPv6 echo request or neighbor solicitation carried in IPv4, or an
+  ICMP echo request carried in IPv6, was taken for a request of the interface
+  and withheld unless it named an address the stack holds. The interface now
+  receives it and answers it with an error from the destination, as it answers
+  any protocol it does not read.
+- The network stack reads a packet's IP version before it acts on the packet.
+  A frame whose version was not its ethertype's, which the interface discards,
+  was read as what the rest of its header said: a TCP connection attempt in
+  one opened a flow and connected to the host. Only a frame built by hand
+  carries such a version, which a sandboxed command, holding no capability
+  over its network namespace, cannot send.
+- `fcage` refuses `--netstack` with `--deny-net`, and `--netstack` or
+  `--forward-loopback` with a profile that sets `network = "none"`. The stack
+  attached to a sandbox denied the network gave it one.
+- The network stack creates its tap with the `TUNSETIFF` request number each
+  architecture's kernel headers give it. It used the one most architectures
+  share, which powerpc, mips and sparc encode otherwise, so attaching failed
+  there. The request also sets `IFF_TUN_EXCL`, so it creates the interface or
+  fails, and never attaches to one of the name that already exists.
+- The network stack serves each TCP connection attempt on the flow it opened
+  for that attempt. A flow listened for its SYN on the destination and took
+  one from any port of the guest's, and a flow whose attempt the guest reset,
+  as its kernel does for a socket closed while connecting, listened again, so
+  the next attempt to that destination could land on another's. A flow whose
+  attempt is reset or dropped now ends at once, its host connection with it,
+  where it held its slot, its buffers and the connect until the thirty-second
+  establish deadline. A connection made again from the same port right after
+  such a reset is carried rather than reset.
+- The network stack neither connects for a TCP segment of port 0 at either
+  end, which its interface discards, nor carries a datagram to or from port 0,
+  which nothing can answer. A datagram from port 0 to a port another flow held
+  open opened a flow of its own, whose replies were dropped.
+- `NetStack::attach` refuses a sandbox that shares the host's network namespace
+  before it listens on a published port, which it opened and closed again, and
+  as `NetStackError::SharedNamespace` even where the port is already taken.
+- A connection `fcage --forward-loopback` carries ends once a side that had
+  shut its sending half has gone: a reset, or a unix target's close, at once,
+  and a TCP peer that closed or died without a word by keep-alive probes every
+  25 seconds. It was held, with its place among the forward's 128, until the
+  other side sent something or the run ended. What a side that has finished
+  sending sent is held for a side that does not read it for 100 seconds, and
+  the connection is then reset. An idle connection whose two sides live is held,
+  half-closed or not.
+- `fcage --forward-loopback` reaches a unix socket whose path is longer than a
+  socket address's 108 bytes. The path was taken, and every connection the
+  command made was then reset (`ferroday-cage-cli`).
+- The netstack gives the guest what a host peer sent ahead of a reset, and then
+  the reset. A host socket that reported an error was dropped with whatever the
+  peer had sent still queued on it, so a guest whose upload a server refused
+  early, with an HTTP 413 say, read a bare reset where a client on the host
+  reads the answer. An end of stream ahead of the reset is passed on as well. A
+  guest that takes none of it for 100 seconds is reset.
+- `NetStackBuilder::build` refuses an MTU above 65,521, the most a tap interface
+  takes, with `NetStackError::MtuInvalid`, whose new `maximum` field states it.
+  Such an MTU built, and the attach then failed with a bare `EINVAL`.
+- The netstack forwards small TCP writes at once, in both directions. Each side
+  of a flow ran Nagle's algorithm over again, so the second of two small writes
+  waited for the first to be acknowledged, whatever the guest's program or the
+  host peer had set `TCP_NODELAY` to. A request and an answer of two small
+  writes each took milliseconds over the loopback, and take some tens of
+  microseconds.
+- A UDP flow the network stack carries keeps its host socket when the host
+  reports an error on it, the refusal an ICMP message brings back among them.
+  The error ended the flow, so the guest's next datagram opened another, from
+  another source port.
+- The networking chapter says that the stack's interface answers a packet of a
+  protocol the stack does not carry, such as SCTP, with ICMP
+  protocol-unreachable, or in IPv6 a parameter problem, in the name of
+  whatever destination the packet named. It said that the stack answers for
+  its own addresses and nothing else. Nothing leaves the host for such a
+  packet.
+- The userspace-networking chapter says a Landlock network rule bounds the
+  network stack's TCP egress alone. It said the rule bounded egress, while
+  Landlock's network rights cover TCP alone and the stack carries UDP to every
+  port.
+
+#### Extraction, export and copying
+
+- An `Export` refuses an entry whose POSIX access control list names a user or
+  group the identity map does not hold, with `ProvisionError::EntryRefused`. The
+  kernel reports such an entry with the id that stands for no one, not the
+  overflow id, so the export recorded a list no extraction could apply.
+- An access control list naming an id the identity map has no id for is
+  applied by the tar extractor and by `CopyIn` without the entries naming one,
+  the rest as recorded. The whole list was narrowed to its owner, owning group
+  and everyone else, which gave each user and group it named, a denied one
+  included, their class's access. `CopyIn` still reports such a list as
+  `AttributeSkip::UnmappedId`.
+- Extraction gives a directory reached by more than one spelling, through a
+  link such as a merged-`/usr` root's `lib`, the metadata of the last entry
+  that describes it, as GNU `tar` does, and the same metadata on every run. It
+  kept one record per spelling, so a directory a file implied through one
+  spelling could take `0755` after an entry stated it `0700` through the other,
+  and two entries under two spellings ended in whichever order a hash map
+  chose.
+- An export reads no data the archive leaves out. The walk streamed every
+  file in full, under a subtree the filter excluded and under every later name
+  of a file with several links, and the archive's encoder discarded it, so a
+  ceiling on the sink never saw it: a sparse file of terabytes, which costs its
+  writer nothing, linked a few thousand times, kept an export streaming zeros
+  for a day. The encoder now tells the walk to skip such an entry, and the
+  sink's ceiling bounds the export as the documentation says.
+- Creating a chain of missing directories, for an archive entry whose parents
+  the archive does not name, costs a step per directory. Each directory was
+  made after resolving every prefix of the chain from the root again, so a
+  chain as deep as a path allows cost the square of its depth.
+- Extraction consults the run's cancellation check before every entry it reads,
+  skipped ones included, and every four mebibytes of an entry's data. It asked
+  only before each entry it extracted, so one large entry, or a run of entries
+  it skips, could not be cancelled until it was read through.
+- An archive entry whose path runs through a loop of symbolic links is refused
+  with `ProvisionError::EntryRefused`. It was reported as
+  `ProvisionError::EntryUnsafe`, an escape attempt, though a loop the archive
+  laid down inside the tree reaches nothing outside it.
+- A failure the export or copy-in process meets on an entry names that entry's
+  path in `ProvisionError::Io`, or the directory it was reading where it failed
+  on the directory itself. Both named only the tree's root.
+- `Export::write_to_path`'s documentation, and the guide's, give the archive's
+  mode as `0o644`, which the umask can only narrow. Both said `0o666` less the
+  umask, as a shell redirection makes a file.
 - `Tarball` consults the run's cancellation check before each read of its
   source, so a run stops in what follows an archive's last entry and in a
   stretch of a compressed stream that decodes to nothing, where it read on to
@@ -2265,26 +1743,12 @@ consumer upgrading can skip it.
   before a directory still to be opened through it, failing the extraction. A
   directory named through a link that a later entry points elsewhere keeps the
   mode and time its entry states.
-- A symbolic link a layered build carries up from its base keeps the owner and
-  group the base holds it at, as a directory it carries does. It was left owned
-  by the calling user, which is root inside.
 - `Export::write_to_path`, and every other file the library publishes by
   rename, accepts a destination whose name is as long as a directory holds. The
   staging file's own name was longer, and failed with `ENAMETOOLONG`.
-- A Gentoo binary package whose image names an entry with more than one slash
-  after `image` is merged, rather than refused as naming an absolute path.
-- A layered build extracts a hard link that names its target through a symbolic
-  link of the base's, `lib64/x` for a file the increment lays at
-  `usr/lib64/x`.
-- A bootstrap's host-side steps empty a file its owner can neither read nor
-  write, where they failed with `EACCES`.
 - `CopyIn` copies a source as deep as it descends, 128 levels, on a thread with
   little stack. It needed several kibibytes of stack a level, and a thread of
   musl's default 128 KiB overflowed.
-- `fcage --serve` exits when its session fails before serving: where a
-  publication or the `serving` event has no reader, where the sandbox cannot be
-  released, or where its socket cannot listen. It waited for ever there, with
-  the signals that end a session blocked.
 - `CopyIn`, and the Debian and Alpine layers' pre-configure overlay, refuse a
   destination that is the source tree, or lies inside it, with the new
   `ProvisionError::CopyDestInside`, before anything is copied. A copy descended
@@ -2303,6 +1767,37 @@ consumer upgrading can skip it.
   program does, got the child's own report. What the caller writes to the
   child goes over a stream socket, sent with `MSG_NOSIGNAL`, and the child's
   report is what a caller of either kind gets.
+- An export leaves out an extended attribute that is removed while it reads the
+  entry. It wrote such an attribute as an empty one, which no archive records,
+  so the entry was refused with a message about an empty value.
+- Extraction gives an entry the fraction of a second a pax `mtime` record
+  states, as GNU `tar` keeps it. It cut every time to the second.
+- An export, a copy into a root, and a layered build's carry of a base's
+  directory leave out the properties Btrfs stores a file by, such as
+  `btrfs.compression`, as attributes the host assigns. Btrfs lists them among
+  a file's extended attributes and gives a new file the one its directory
+  holds, so an export of one tree from a Btrfs host carried them and differed
+  from the same tree's from another host.
+- An export that fails to read an entry's extended attribute, or its data,
+  once the entry's frame has begun fails naming the entry, with what it was
+  doing and the error. It failed reading its own stream, as `failed to fill
+  whole buffer`, naming only the root, since the failure arrived where the
+  entry's bytes were due. A file capability rooted at an id the export's
+  identity map does not hold is one such failure.
+- A copy into a root that fails to open a directory the root already holds, or
+  to remove an entry in the way of a directory, says so. It said it was opening
+  a directory just created, or creating one.
+- A removal, an export, a copy into a root and a re-owning of a tree's entries
+  end where their helper process dies or gives up while a process the caller
+  forked holds a copy of its descriptors. So do the call that opens a listener
+  in a sandbox's network or attaches the network stack to it, and one that runs
+  a shadow helper to write an identity map. The library read the end of the
+  helper's channel as its death, and a process another thread forks as the
+  helper starts, and that runs no other program, keeps that channel open for as
+  long as it lives, so the call never returned.
+
+#### Publishing and removing a root
+
 - A removal that holds the publication lock, as `provision::remove` and
   `Remove` do by default, renames the tree to `.<name>.removing` beside it
   before deleting any of it, so the destination holds the whole tree or
@@ -2312,74 +1807,6 @@ consumer upgrading can skip it.
   it, and so did one after a removal that failed part-way. What a failed
   removal leaves under that name, the next removal or publication of the
   destination deletes.
-- `fcage` quotes each path its line about a Gentoo merge that replaced what the
-  root held names, and escapes a control character in one. A path is named as
-  the package's image names it, and a control character in one reached the
-  terminal.
-- An apply writes the changes at several names of one file of the target, two
-  hard links both removed, or one rewritten beside the removal of another. The
-  removal of one name moved the file's change time, which the check just
-  before the next name took for the target's own change, and the apply stopped
-  with `ApplyIncomplete` part way. A file whose other name the apply took away
-  is held there to being the file the plan found.
-- `ChangeSet::read`, `ChangeSet::fork` and an apply's check beneath a directory
-  it removes hold the directories of the level they are in and climb back to
-  the one above, held to be the directory they left. They held one descriptor
-  a level from the top, so a tree nested deeper than the caller's descriptor
-  limit failed with `EMFILE`, and a run could make its changes unreadable.
-- An apply of an upper `ChangeSet::fork` made refuses what the target changed
-  after the run it was forked from began. The fork's upper is created when it
-  is forked, and an apply held the target to its birth, so an edit made to the
-  target during the first session was written over. The fork records the
-  reference time of the change set it copies on the new upper's top, in the
-  overlay's own `user.overlay.` namespace, which a sandbox the copy is mounted
-  for cannot write, and `ChangeSet::read` takes it from there.
-- A line `fcage` writes of its own on standard error is one write with its
-  newline, so what the command writes to the same standard error no longer
-  lands between the two (`ferroday-cage-cli`).
-- `fcage --alpine-plan` and `--alpine-pin` take a document resolved for
-  another architecture without `--alpine-arch` repeating it, as the
-  `--debian-*` pair do. `fcage` named the host's architecture to the builder,
-  which refused the document (`ferroday-cage-cli`).
-- A `fcage --debian-repository` whose `keyring=` cannot be read, or is no
-  keyring, is a failure, exit 125, as one `--debian-keyring` names is. It was a
-  usage error, exit 2, since the keyring was read as the command line was
-  parsed (`ferroday-cage-cli`).
-- `fcage --forward-loopback` reaches a unix socket whose path is longer than a
-  socket address's 108 bytes. The path was taken, and every connection the
-  command made was then reset (`ferroday-cage-cli`).
-- `fcage` refuses a launch before it provisions the root where a build would
-  refuse it whatever the root holds: a resource limit whose soft value is above
-  its hard one, `--no-managed-mounts` beside a managed mount asked for, a bind
-  whose source does not exist. It refused the same once the bootstrap was done
-  (`ferroday-cage-cli`).
-- The netstack gives the guest what a host peer sent ahead of a reset, and then
-  the reset. A host socket that reported an error was dropped with whatever the
-  peer had sent still queued on it, so a guest whose upload a server refused
-  early, with an HTTP 413 say, read a bare reset where a client on the host
-  reads the answer. An end of stream ahead of the reset is passed on as well. A
-  guest that takes none of it for 100 seconds is reset.
-- `NetStackBuilder::build` refuses an MTU above 65,521, the most a tap interface
-  takes, with `NetStackError::MtuInvalid`, whose new `maximum` field states it.
-  Such an MTU built, and the attach then failed with a bare `EINVAL`.
-- The netstack forwards small TCP writes at once, in both directions. Each side
-  of a flow ran Nagle's algorithm over again, so the second of two small writes
-  waited for the first to be acknowledged, whatever the guest's program or the
-  host peer had set `TCP_NODELAY` to. A request and an answer of two small
-  writes each took milliseconds over the loopback, and take some tens of
-  microseconds.
-- An export leaves out an extended attribute that is removed while it reads the
-  entry. It wrote such an attribute as an empty one, which no archive records,
-  so the entry was refused with a message about an empty value.
-- The build examples leave less behind and check more. `deb-build`,
-  `musl-build` and `cross-arch-test` write into an overlay over `--rootfs`,
-  discarded when the run ends, rather than into the root itself, and
-  `deb-layer-pipeline` clears a killed run's layer and an earlier run's packages
-  before it builds a component. `cross-arch-test`'s probe fails where it was
-  built for another architecture or byte order than the one asked for, where it
-  only printed both. It knows `armel` and `loong64`, and says that an amd64 host
-  runs i386 itself. `musl-build` opens only regular files of the output, and an
-  artifact with a damaged header no longer ends it in a panic.
 - A publication, and a removal of a published root filesystem, clear everything
   a killed or failed run left beside the destination. `ensure` and `Provision`
   delete the package cache such a run kept beside its staging directory, and
@@ -2401,30 +1828,34 @@ consumer upgrading can skip it.
 - An archive whose `./` entry denies its owner read can be published, and so can
   one into a directory its owner can write but not list. The sync before and
   after the rename opened both.
-- A layered build refuses an upper that is a symbolic link, and makes one that
-  is not there at mode `0755` whatever the caller's umask. An increment staged
-  through a link went into the directory the link names, and dropping its
-  `BuildLayer` removed the link and left it there.
-- A foreign bootstrap, and `debian::foreign_interpreter`, find the target's
-  `binfmt_misc` handler by the executables it is registered for, as the kernel
-  does, and not under the name `qemu-<target>` alone. A host that registers
-  `qemu-aarch64-static`, or a name of its own, was refused before any download.
-  A registration that cannot be read, and may be the target's, lets the
-  bootstrap proceed, as a `binfmt_misc` that is not mounted does. It failed the
-  bootstrap with an I/O error.
-- `HttpFetch` refuses a URL that carries a user or a password, and one whose
-  IPv6 host is not in brackets, as `FetchError::Url`. Each reached the resolver
-  as a host name and failed there, which sent the run to its next mirror and
-  hid the misspelled one.
-- `HttpFetch` reads a file a server labels with the coding the file is stored
-  in, such as a `Packages.gz` sent with `Content-Encoding: x-gzip`, as Apache
-  sends one where `AddEncoding` names the extension. It took the label for a
-  coding applied to the transfer and refused the mirror.
-- `HttpFetch` holds the connections of one batch of downloads open for the
-  next. Each batch of sixteen packages opened as many new connections as
-  `HttpFetch::concurrency` allows, where a whole bootstrap now opens that many.
-- An ASCII-armored keyring is refused as one, naming `gpg --dearmor`. It was
-  refused as a keyring whose packet framing is damaged.
+- `provision::ensure` refuses a destination whose name is longer than 232
+  bytes with `ProvisionError::DestUnusable` before it makes anything. A
+  staging tree's package cache is the name and 23 bytes more, and no name is
+  longer than 255 bytes, so such a destination failed part-way, at the first
+  name it kept beside the destination that could not be. A removal takes such
+  a name, which nothing can be at, for one that is absent: `provision::remove`
+  of a tree whose name was 233 to 245 bytes long deleted the tree, then failed
+  and left its lock, and every later removal failed the same way.
+- A removal that falls back to the single-identity map, where the bundled
+  delegates cannot establish a range map, reports a failure there that is no
+  refusal, such as `EBUSY` from a mount in the tree, as `ProvisionError::Io`.
+  It was reported as `ProvisionError::RemoveUnprivileged`, naming the delegate
+  the host lacks as the cause.
+- A bootstrap's host-side steps empty a file its owner can neither read nor
+  write, where they failed with `EACCES`.
+
+#### Layered builds
+
+- A layered build carries a base directory up into the upper without its file
+  capability. A sandbox can give a directory it owns one, and the calling user
+  could not set it on the copy, so an increment beneath such a directory failed
+  to extract with `EPERM`. A capability on a directory grants nothing.
+- A symbolic link a layered build carries up from its base keeps the owner and
+  group the base holds it at, as a directory it carries does. It was left owned
+  by the calling user, which is root inside.
+- A layered build extracts a hard link that names its target through a symbolic
+  link of the base's, `lib64/x` for a file the increment lays at
+  `usr/lib64/x`.
 - A directory a layered build carries up from its base keeps the base's
   modification time whole, its nanoseconds included, and is never given the mode
   and time of an earlier directory whose inode it was given.
@@ -2437,80 +1868,126 @@ consumer upgrading can skip it.
   through the base held two descriptors for each directory above an entry, so an
   increment about five hundred directories deep failed at the usual descriptor
   limit.
-- Host probes answer, and range identity maps are established, in a caller that
-  ignores `SIGCHLD` or keeps a thread that reaps its children.
-  `host::seccomp_available` and the probes beside it answered `false` there, so a
-  Debian or Alpine bootstrap was refused on a host that could run it, and
-  `SubidMapper` failed with "No child processes" though the shadow helpers had
-  run.
-- A wait in a caller that is a child subreaper no longer blocks on an init that
-  has exited while another process traces it.
-- `Pending::proceed` on a sandbox that died while it was held returns
-  `Error::SupervisorLost`. The release was written to a pipe, so it raised
-  `SIGPIPE`, which ended a caller that takes the signal at its default action,
-  and a caller that ignores it was handed a `Running` for a command that never
-  ran.
-- An identity map whose text is a page or longer is refused at build, as the
-  kernel refuses to take it. A host with 4 KiB pages reaches that before the 340
-  extents a map may hold, so such a map passed `build` and failed the launch. The
-  map a subordinate allocation composes to is cut to what a map file takes by the
-  same rule.
-- A range map that names only the caller's own uid or gid in one id space builds
-  without a subordinate allocation for that space, as `newuidmap` and
-  `newgidmap` write it without one. `SubidMapper` asked for both allocations
-  whatever the map named, so a host with `/etc/subuid` entries and no
-  `/etc/subgid` ones refused it.
-- `host::range_map_blocker` and `SubidMapper` no longer report
-  `NoSubordinateAllocation` where `nsswitch.conf` sources subordinate ids from a
-  directory service and `getsubids` answered none. `getsubids` answers the same
-  where it cannot reach that service, so the reason is now
-  `SubordinateAllocationUnknown`, naming the source and what `getsubids` said.
-- `Error::UsernsUnavailable` no longer names the `user.max_user_namespaces`
-  sysctl as the blocker. That limit answers `ENOSPC`, which is
-  `Error::NamespaceLimitReached`, and never the refusal this error reports.
-- `tools/seccomp-profile.py` reads a rule in moby's older form, which names one
-  syscall under `name`, and refuses a profile with a rule that names none. It
-  left a refusal in that form out of the profile it wrote.
-- A launch that fails with `Error::SupervisorUnreceived` leaves no cgroup
-  beneath the cgroup parent. The sandbox was ended, and the cgroup stayed where
-  its last process had yet to exit.
-- A wait that its deadline ends delivers all that the captured streams held then,
-  as its documentation says. It delivered one chunk of each, 8 KiB, and left the
-  rest for the next wait.
-- A kill ends the wait on a command whose exit a `ptrace` tracer holds, where a
-  launch stage supervises the command from outside it: without a PID namespace,
-  and under a restriction. The stage waited for the tracer to let go, and
-  `Running::kill` and `KillHandle::kill` found the command gone and did nothing,
-  so the wait that followed a kill never ended. The outcome is reported as
-  `SIGKILL`.
-- `fcage --terminal`, and a `Relay` in raw mode, take the terminal and its input
-  when a session started in the background is brought to the foreground. They
-  waited for a `SIGCONT`, which bash's `fg` sends only to a stopped job, so the
-  terminal stayed cooked and what was typed was not relayed.
-- A relay without raw mode re-reads the window size when it is continued, as one
-  with raw mode does.
-- A `SIGTSTP` stops a relaying process only where the signal's default action
-  would. A session leader, which has no shell to continue it, relays on rather
-  than staying stopped.
-- On the host's own root, a path hidden beneath another the sandbox hides or
-  mounts over no longer stops a later mount beneath it where it finds nothing.
-  `/home` and `/run` are hidden there by default, so hiding `/home/me/.ssh` and
-  binding a file at `/home/me/.ssh/config` failed the launch while creating the
-  mount target. The directories on the way are made, as they are with no hide.
-- A sandbox whose `/etc` or `/etc/resolv.conf` is made read-only keeps the
-  managed `resolv.conf`, the host's under host networking and the one naming
-  `CageBuilder::nameservers` under any. `read_only("/etc")` was taken for a tree
-  of the caller's, which the managed file yields to, and the sandbox was left
-  without the nameservers it named. The file is placed before the path is made
-  read-only, and is read-only with it. `CageBuilder::get_resolv_conf` answers
-  `true` for such a sandbox.
-- A small limit on open files no longer fails the launch. The command's limits
-  were set before the launch opened its nested namespace's map files and a
-  Landlock grant's paths, so `--rlimit open-files=3:3` failed while denying
-  `setgroups`, with `EMFILE`. The limit on open files is set last, once the
-  launch opens nothing more. A policy whose refusals are reported makes its
-  listener after that, so a limit with no room for it is refused at build with
-  `ConfigError::SeccompReportsDescriptorLimit`.
+- A layered build that writes beneath a base directory the caller may search
+  and not read carries that directory's access control lists up with it, as
+  the overlay's own copy-up does, and its copy inherits none from the upper.
+  The copy carried no list and kept one inherited from a default list above
+  it, so the merged root showed the directory with the base's mode, whose
+  group bits are the list's mask, and without the list's named entries: the
+  owning group got the mask's permissions, and the users and groups a default
+  above it named got entries the base never had.
+- Each layer writes its package database, and the rest of what it writes into a
+  root it is building, beneath a directory a package shipped without its owner's
+  write or search, as `var/db/pkg`, `var/lib/dpkg` or `lib/apk/db` can be. The
+  build failed with `EACCES`. The directory is opened to the calling user for
+  each step and then has its own mode and modification time back. A layered
+  build's base is never changed.
+
+#### Fetching
+
+- A mirror at the filesystem's root, `file:///`, is joined to a path as
+  `file:///debian/...`. Every trailing slash was taken from a mirror, which
+  left `file:` and the path read as an authority.
+- A package body the batched download refuses ends the run. Every provisioner
+  that fetches packages several at a time left a refused body to the mirror
+  walk, which fetched it from the same mirror and refused it again.
+- `HttpFetch` reads a URL and resolves a redirect's target as RFC 3986 does. A
+  fragment is left out of the request, `http://host?x=1` names the host `host`,
+  a port of zero is refused and an empty one is the default, and a `Location`
+  has its dot segments resolved, its path merged with the base's path alone,
+  and a query without a path applied to the base's. A `Location` naming another
+  scheme is refused where the scheme has no `//`, rather than requested from
+  the mirror as a path. A connection is reused for its host in any case.
+- `HttpFetch` refuses a URL that carries a user or a password, and one whose
+  IPv6 host is not in brackets, as `FetchError::Url`. Each reached the resolver
+  as a host name and failed there, which sent the run to its next mirror and
+  hid the misspelled one.
+- `HttpFetch` reads a file a server labels with the coding the file is stored
+  in, such as a `Packages.gz` sent with `Content-Encoding: x-gzip`, as Apache
+  sends one where `AddEncoding` names the extension. It took the label for a
+  coding applied to the transfer and refused the mirror.
+- `HttpFetch` holds the connections of one batch of downloads open for the
+  next. Each batch of sixteen packages opened as many new connections as
+  `HttpFetch::concurrency` allows, where a whole bootstrap now opens that many.
+- A batched download that a caller's `Fetch` answers as arrived, where the
+  sink refused the body as running past the size its entry may hold, is left
+  to the walk over the mirrors, which reports it as the body past its size it
+  is. It was checked as a body that arrived, and reported as one whose digest
+  did not match.
+
+#### The Debian layer
+
+- A layered Debian build whose increment upgrades dpkg keeps the increment's
+  `start-stop-daemon`. The stand-in the configure wave runs with was written
+  over it, and removing the stand-in revealed the base's older launcher, so the
+  layer's database named one dpkg and its launcher was another's.
+- Under the single-identity map, a layered Debian build whose increment
+  upgrades coreutils configures with `chown` and `chgrp` stubbed, as a full
+  bootstrap does. The unpack wave laid the real tools back over the stubs, so a
+  maintainer script changing ownership to an id the map cannot hold failed. A
+  bootstrap now keeps a program that a pre-configure overlay lays over a
+  stand-in, where it put back the copy it had set aside.
+- The Debian resolver no longer panics where a package resolved while the
+  selection settles unselects one that comes after it in the selection, which
+  a conflict on a chosen alternative does.
+- The Debian layer's documentation of `snapshot_fallback`, and of a snapshot
+  mirror as a repository's primary, no longer says such a mirror can serve only
+  the release current when the snapshot was taken. The moment in its URL bounds
+  the release from below only where the release states a `Valid-Until`, which
+  Debian's stable suite does not, so any earlier release the key signed passes,
+  as it does from a live mirror.
+- The field-and-stanza reader takes space and tab alone as whitespace, as apt
+  does. It took every Unicode space, so a continuation line holding a no-break
+  space ended the stanza, splitting it into two halves apt reads as one, and a
+  value lost a no-break space at its end.
+- The Debian resolver walks the versions a `name/release` entry switches to on a
+  stack of its own. It made a call per switch, so a chain of versioned
+  dependencies only the named release carries, as long as an index made it,
+  overflowed the thread's stack.
+- A Debian `Release` that lists one index twice in a digest section, with two
+  digests at one size, leaves the index out, as it does one listed at two
+  sizes. The later line silently replaced the earlier.
+- A `.deb`'s `ar` member size, a `.PKGINFO` count, a mirror URL's port, and an
+  HTTP status code are read as runs of digits, as the tools that write them
+  spell them. Each took a leading `+`, which Rust's integer parser accepts and
+  none of those formats does. A Gentoo container's `BUILD_TIME` is read as the
+  binhost index's reader reads it, so a value the two read differently is no
+  longer a mismatch between them.
+- `Available::providers` names a Debian package once for a virtual name it
+  provides twice, as `Provides: awk, awk (= 1.3)` does. It named it once for
+  each.
+- A member of a `.deb` whose name ends in two slashes, or is padded with
+  anything but spaces, is refused as dpkg-deb refuses it, and so is a member
+  size padded with anything but spaces. Each was read as the member it is not.
+- A `Filename` in a Debian index or a plan may hold no `?`, `#` or `\`, as
+  written or percent-decoded, and must name a file rather than end in `/` or
+  `.`. Each asked a mirror, or a transport of the caller's, for something other
+  than the path. A `.` component and a doubled slash, which flat repositories'
+  generators write, are accepted as before.
+- A numeric zone offset in a Debian release's date is a sign and four digits. A
+  second sign inside it, as in `+-905`, was read as part of the offset.
+- A layered Debian resolution that unselects a package keeps the refusal of a
+  base package whose status stanza states no version, and the increment's
+  replacement for one. The first was dropped, leaving the dependency unmet, and
+  the second went from under the packages needing it.
+- A base's `triggers` file naming one package by two spellings of its identity
+  runs the package's trigger once over an Alpine increment, where it ran twice.
+- A layered Debian build whose base already carries every package asked for
+  leaves its root directory at the mode any increment does, and empties a
+  machine id the pre-configure overlay laid, as after a dpkg wave.
+- A foreign bootstrap, and `debian::foreign_interpreter`, find the target's
+  `binfmt_misc` handler by the executables it is registered for, as the kernel
+  does, and not under the name `qemu-<target>` alone. A host that registers
+  `qemu-aarch64-static`, or a name of its own, was refused before any
+  download. The bootstrap is refused where several enabled handlers run the
+  target's binaries and only some carry the fix-binary flag, naming the one
+  without it, since the kernel runs the one registered last, which
+  `binfmt_misc` does not show. `debian::foreign_interpreter` answers `None`
+  where several enabled handlers differ. A registration that cannot be read,
+  and may be the target's, lets the bootstrap proceed, where it failed with an
+  I/O error.
+- An ASCII-armored keyring is refused as one, naming `gpg --dearmor`. It was
+  refused as a keyring whose packet framing is damaged.
 - A Debian bootstrap whose pre-configure overlay replaces a conffile a package
   ships no longer fails its configure wave. dpkg found the overlay's file where
   it had the package's to install, asked which to keep, and read the end of its
@@ -2532,41 +2009,6 @@ consumer upgrading can skip it.
   when it records the entries the single-identity map flattens to root. An entry
   naming another user or group beside the id 0 was not recorded, and dpkg failed
   to give it that owner.
-- A layered Alpine build runs the trigger of a package its increment installs for
-  every directory the package watches, as `apk add` does, where it ran it only
-  for those the increment's packages ship. `mandoc-apropos` installed over a base
-  that holds manual pages so indexes them. A pattern with a leading `+` is still
-  given only the directories the increment ships, and its trigger runs with no
-  argument where the pattern matches others alone.
-- An Alpine trigger's pattern is matched as `apk` matches it in full: a `\` takes
-  the next character as itself, and a set may name a class, as `[[:digit:]]`. The
-  first was matched as a backslash, and the second as the characters it is
-  spelled with. A set also takes a range that runs on from another, as `[a-c-z]`,
-  the two ends of one that is reversed, and a collating symbol, as `[.a.]`, which
-  matches nothing.
-- A layered Alpine build keeps a file or a link beneath the base's `/etc` that no
-  package of the base owns, as `apk add` does, where the increment's package
-  ships that path. The package's is written beside it as `<path>.apk-new`, or
-  left out where the two hold the same. It replaced the base's in the merged
-  root, so a setting written by hand was lost from view. A file a package of the
-  base gives up to the increment's is kept the same way where it has changed
-  since that package laid it down. The base's
-  `/etc/apk/protected_paths.d/*.list` names other directories to protect, or
-  exempts some, read as `apk add` reads them, and a list that cannot be read
-  fails the staging.
-- An Alpine root's database records a hard link whose archive entry states no
-  digest with its target's, as `apk` records it. It recorded none.
-- A layered Alpine build accepts a base that records a package of a name no
-  repository could publish, such as the `.build-deps` that
-  `apk add --virtual .build-deps` installs. It was refused with
-  `AlpineError::Config`.
-- Reading the merged package database of a layered Gentoo build takes time in
-  proportion to its entries. It went through every package once for each entry
-  the upper holds, so an upper a sandbox had filled with small entries took
-  minutes of processor time before anything was fetched.
-- The Gentoo layer takes two spellings of one version, `1.0` and `1.0-r0`, for
-  one version wherever it compares two builds. The builds under each are ranked
-  together, and `Catalogue::versions` lists the version once.
 - A suite that is a path, such as `buster/updates`, binds to a release that names
   the series alone, where the release lists its components under the path's last
   segment, as Debian's security archive published them. Every such suite was
@@ -2601,160 +2043,6 @@ consumer upgrading can skip it.
   not install. A package taken for a dependency and dropped again for a clash
   also drops what it alone needed, and a clash one of those had stated stayed
   among the refusals. apt installs the same request.
-- The network stack's nameserver answers SERVFAIL to an upstream response
-  that does not repeat the guest's question: one that states no question,
-  several, another, or one that does not read. It relayed such a response
-  unread, so its records reached the guest without a deny name rule being
-  asked of the aliases they passed through.
-- An allow name rule admits no address in `192.0.0.0/24`, `198.18.0.0/15`,
-  `240.0.0.0/4` or `fec0::/10`, as it admits none in a private range. These
-  blocks are not globally reachable, and a network can number hosts of its
-  own from them, so a name anyone can register reached them as it would a
-  private range.
-- The networking chapter no longer says the stack answers for its own
-  addresses and nothing else. It answers address resolution and ICMP echo for
-  them alone, while the interface answers a packet of a protocol the stack does
-  not carry, such as SCTP, with ICMP protocol-unreachable, or in IPv6 a
-  parameter problem, in the name of whatever destination the packet named.
-  Nothing leaves the host for such a packet.
-- Under name rules the network stack reads a request with a body under the
-  WebDAV methods of versioning (RFC 3253), ordered collections (RFC 3648) and
-  bindings (RFC 5842) that carry one: `MERGE`, `UPDATE`, `LABEL`, `CHECKOUT`,
-  `CHECKIN`, `VERSION-CONTROL`, `MKWORKSPACE`, `MKACTIVITY`,
-  `BASELINE-CONTROL`, `ORDERPATCH`, `BIND`, `REBIND` and `UNBIND`. It refused
-  each as a body under a method a server may answer without reading one, so a
-  Subversion commit over plain HTTP was refused.
-- A TCP connection to the network stack's nameserver holds at most 512 KiB of
-  answers, those waiting for the guest to read them and those still arriving:
-  it reads a query only where the query's answer, at the longest a DNS message
-  can be, fits beside them. It stopped reading queries once 64 KiB of answers
-  waited, and the answers to the eight queries it then had in flight came on
-  top of those, so a guest that sent queries and read no answer held up to
-  576 KiB on one connection. The networking chapter's resource model gains the
-  nameserver.
-- The network stack carries no UDP datagram from port 0, which nothing can
-  answer, since the stack sends no datagram to port 0. A datagram from port 0
-  to a port another flow held open opened a flow of its own, whose replies were
-  dropped. One to the nameserver was relayed, and its answer, which the stack
-  could not send, stayed at the head of the queue of datagram answers with
-  every later answer behind it, so no question asked over UDP was answered
-  again. The nameserver drops a datagram answer to an endpoint the stack cannot
-  send to.
-- The network stack's nameserver answers SERVFAIL to an upstream response
-  whose operation code is not a standard query's, and pins no address from an
-  answer whose OPT record states an error in the response code's upper bits,
-  such as BADVERS or BADCOOKIE, beside the four the header holds. It took the
-  addresses of either for an answer's. The truncated reply that sends the
-  guest to TCP carries the flags of a reply of the nameserver's own and the
-  answer's response code, where it carried the upstream's flags, its
-  authoritative-answer and authenticated-data bits among them.
-- `provision::ensure` refuses a destination whose name is longer than 232
-  bytes with `ProvisionError::DestUnusable` before it makes anything. A
-  staging tree's package cache is the name and 23 bytes more, and no name is
-  longer than 255 bytes, so such a destination failed part-way, at the first
-  name it kept beside the destination that could not be. A removal takes such
-  a name, which nothing can be at, for one that is absent: `provision::remove`
-  of a tree whose name was 233 to 245 bytes long deleted the tree, then failed
-  and left its lock, and every later removal failed the same way.
-- A removal that falls back to the single-identity map, where the bundled
-  delegates cannot establish a range map, reports a failure there that is no
-  refusal, such as `EBUSY` from a mount in the tree, as `ProvisionError::Io`.
-  It was reported as `ProvisionError::RemoveUnprivileged`, naming the delegate
-  the host lacks as the cause.
-- Extraction gives an entry the fraction of a second a pax `mtime` record
-  states, as GNU `tar` keeps it. It cut every time to the second.
-- An export, a copy into a root, a layered build's carry of a base's
-  directory and a change set leave out the properties Btrfs stores a file by,
-  such as `btrfs.compression`, as attributes the host assigns. Btrfs lists
-  them among a file's extended attributes and gives a new file the one its
-  directory holds, so an export of one tree from a Btrfs host carried them and
-  differed from the same tree's from another host.
-- A foreign bootstrap is refused where several enabled `binfmt_misc` handlers
-  run the target's binaries and only some carry the fix-binary flag, naming
-  the one without it. The kernel runs the one registered last, which
-  `binfmt_misc` does not show, and the preflight passed wherever any of them
-  could run the bootstrap. `debian::foreign_interpreter` answers `None` where
-  several enabled handlers name another interpreter or other flags, where it
-  reported the first by name as the one binaries run through.
-- An extraction holds what it records of the archive's directories until
-  every entry is written to at most 64 MiB beside their lists, and refuses
-  the entry past it with `ProvisionError::EntryRefused`. Each record keeps its
-  directory's path, so a few hundred kilobytes of compressed archive naming
-  hundreds of thousands of directories at paths of kilobytes each held
-  hundreds of megabytes.
-- A layered build that writes beneath a base directory the caller may search
-  and not read carries that directory's access control lists up with it, as
-  the overlay's own copy-up does, and its copy inherits none from the upper.
-  The copy carried no list and kept one inherited from a default list above
-  it, so the merged root showed the directory with the base's mode, whose
-  group bits are the list's mask, and without the list's named entries: the
-  owning group got the mask's permissions, and the users and groups a default
-  above it named got entries the base never had.
-- The guide and `CageBuilder::bind`'s documentation say that the managed
-  `resolv.conf` comes after the caller's mounts, ahead only of a path made
-  read-only at it or above it, which takes the file in. They said it was
-  applied last of all.
-- A sandbox on the host's own root places a mount target that a link leads
-  into a filesystem of the sandbox's own, a hidden directory or the managed
-  `/tmp`, where the link leads, and creates what it needs there, whether or not
-  anything stands at the link's end. The launch followed the link to nothing
-  and failed with `ENOENT` at `SetupStep::OpenMountTarget`, which a host whose
-  `/etc/resolv.conf` links to a missing file in `/run` met under `nameservers`
-  or `fcage --host-rootfs --netstack`, rather than build or launch with the
-  file in place.
-- A UDP flow the network stack carries keeps its host socket when the host
-  reports an error on it, the refusal an ICMP message brings back among them.
-  The error ended the flow, so the guest's next datagram opened another, from
-  another source port, and the flow was reported carried again.
-- The userspace-networking chapter says a Landlock network rule bounds the
-  network stack's TCP egress, and that the stack's destination rules bound its
-  UDP. It said the rule bounded egress, while Landlock's network rights cover
-  TCP alone and the stack carries UDP to every port its rules admit.
-- A removal of a tree, `provision::remove_tree` and `Remove` among them, ends
-  where a writer moves the tree's directories out of it and removes its top. It
-  took the top's removal for a directory removed meanwhile, and renamed into
-  the removed top again for as long as the writer left a directory it had not
-  emptied, so the removal, and a change set's apply or fork over it, never
-  returned.
-- An export that fails to read an entry's extended attribute, or its data,
-  once the entry's frame has begun fails naming the entry, with what it was
-  doing and the error. It failed reading its own stream, as `failed to fill
-  whole buffer`, naming only the root, since the failure arrived where the
-  entry's bytes were due. A file capability rooted at an id the export's
-  identity map does not hold is one such failure.
-- A copy into a root that fails to open a directory the root already holds, or
-  to remove an entry in the way of a directory, says so. It said it was opening
-  a directory just created, or creating one.
-- Dropping the handle of a sandbox that holds the caller's terminal gives the
-  terminal back from a job a shell with job control inside the sandbox gave it
-  to, a group of the sandbox's PID namespace other than the sandbox's own. It
-  gave it back only from the sandbox's own group or one with no process left,
-  so a drop while such a job ran left the caller in the background of its own
-  terminal for good.
-- An observer whose `progress` panics during a launch ends it: the sandbox's
-  processes are killed and waited for, the launch stage is reaped, and the
-  targets the launch created in the root and its cgroup are removed, before
-  the panic reaches the caller. The panic left the command running out of the
-  caller's reach, the stage a zombie, the targets in the root and the cgroup
-  occupied.
-- A relay session whose terminal `relay::restore_terminal` restored for a panic
-  that was then caught, on the main thread or on the session's own, puts the
-  terminal back into raw mode at its next wakeup. The session's guard took raw
-  mode for still in force, so it never entered it again, a stop and a `fg`
-  included, and a typed `^C` went on reaching the relay as a signal, which ends
-  the sandbox. The guard's own restore no longer replays its settings over the
-  ones the shell set after the hook's.
-- `host::range_map_blocker` and `SubidMapper` report a shadow helper on a
-  filesystem mounted `nosuid` as the new
-  `RangeMapBlocker::HelperOnNosuidMount`, since the kernel honours neither its
-  setuid bit nor its file capability there. Such a helper counted as working,
-  so a build and a provisioner's preflight passed and the map failed at the
-  launch.
-- A batched download that a caller's `Fetch` answers as arrived, where the
-  sink refused the body as running past the size its entry may hold, is left
-  to the walk over the mirrors, which reports it as the body past its size it
-  is. It was checked as a body that arrived, and reported as one whose digest
-  did not match.
 - A `Pool` publish given two builds of one version, or two versions an epoch
   apart, whose later one the pool already held at their one path, leaves the
   index naming the file the path holds. The earlier build's staged copy was
@@ -2767,6 +2055,73 @@ consumer upgrading can skip it.
   a dependency on any version and the second as providing the name at none, so
   it selected what apt refuses, and dpkg, configuring with `--force-depends`,
   left the dependency unmet without a word.
+
+#### The Alpine layer
+
+- **Breaking.** A layered Alpine build settles a path an increment ships and a
+  package of its base holds as two packages of one bootstrap settle it, by what
+  the base's database records of that package. The increment's file shadowed the
+  base's whatever either package said. Two packages that disagree now fail the
+  staging with `AlpineError::Collision`, a path the base's package keeps by its
+  `replaces` is left to the base, and a path the increment's package takes leaves
+  the base's record, so the merged `installed` claims each path once. A base
+  whose database `apk` itself refuses, for a file line before any directory or an
+  `r:` or `q:` that does not read, is refused as the base is read.
+- The Alpine provisioner refuses a package whose path holds a newline. It
+  recorded the path in `lib/apk/db/installed` as it stood, so the archive's text
+  after the newline read back as fields of the record, or as a record of its
+  own for a package the root does not hold.
+- The Alpine provisioner records a package's size in `lib/apk/db/installed` as
+  the index stated it, rather than as the length of the file a mirror served.
+  The signature segment is covered by no digest, so a package served with
+  another signature recorded another size, and two bootstraps of one plan
+  could differ.
+- The Alpine provisioner archives a package script whose name is longer than a
+  tar header's name field under a pax `path` record, which `apk` reads. It
+  refused the bootstrap instead, so a package whose name and version ran past
+  about 44 bytes could not be installed with its scripts.
+- `Alpine::resolve` and `Alpine::resolve_layer` answer with the plan where
+  `AlpineBuilder::plan` set one, as the Debian layer's do, rather than failing
+  for want of an include. `resolve_layer` refuses a plan naming a package the
+  base carries, as `stage_layer` does.
+- A layered Alpine build whose base already carries every package asked for is
+  laid the pre-configure overlay, its root directory's mode, and the rest of
+  what an increment of something gets. Only its database was written.
+- A directory several Alpine packages ship has the owner and the mode that the
+  package with the highest `replaces_priority` states, and among packages with
+  one priority the one whose name sorts first, as `apk` gives it, rather than
+  those of whichever was laid down last. Each package's record states the owner
+  its package does. Under a layered build's increment, a directory the base holds
+  keeps the base's owner and mode. A package holding one file in another's private
+  directory no longer opens it.
+- A layered Alpine build runs the trigger of a package its increment installs for
+  every directory the package watches, as `apk add` does, where it ran it only
+  for those the increment's packages ship. `mandoc-apropos` installed over a base
+  that holds manual pages so indexes them. A pattern with a leading `+` is still
+  given only the directories the increment ships, and its trigger runs with no
+  argument where the pattern matches others alone.
+- An Alpine trigger's pattern is matched as `apk` matches it in full: a `\` takes
+  the next character as itself, and a set may name a class, as `[[:digit:]]`. The
+  first was matched as a backslash, and the second as the characters it is
+  spelled with. A set also takes a range that runs on from another, as `[a-c-z]`,
+  the two ends of one that is reversed, and a collating symbol, as `[.a.]`, which
+  matches nothing.
+- A layered Alpine build keeps a file or a link beneath the base's `/etc` that no
+  package of the base owns, as `apk add` does, where the increment's package
+  ships that path. The package's is written beside it as `<path>.apk-new`, or
+  left out where the two hold the same. It replaced the base's in the merged
+  root, so a setting written by hand was lost from view. A file a package of the
+  base gives up to the increment's is kept the same way where it has changed
+  since that package laid it down. The base's
+  `/etc/apk/protected_paths.d/*.list` names other directories to protect, or
+  exempts some, read as `apk add` reads them, and a list that cannot be read
+  fails the staging.
+- An Alpine root's database records a hard link whose archive entry states no
+  digest with its target's, as `apk` records it. It recorded none.
+- A layered Alpine build accepts a base that records a package of a name no
+  repository could publish, such as the `.build-deps` that
+  `apk add --virtual .build-deps` installs. It was refused with
+  `AlpineError::Config`.
 - An Alpine `pin` withholds a package of another name that provides a pinned
   name, unless the pin holds that package as well, and a requirement only such
   a package meets fails with `AlpineError::Pin`. It was offered, so a package
@@ -2776,6 +2131,87 @@ consumer upgrading can skip it.
 - An Alpine root's installed database writes `T:`, `U:` and `L:` for a
   package that states no description, URL or license, each empty, as apk
   writes them. It left the three lines out.
+- An Alpine index's record whose origin holds a carriage return, or begins or
+  ends with a space or a tab, refuses the index as it is read, as an origin that
+  is not UTF-8 does, and an origin with nothing in it is none. A release's `Date`
+  or `Valid-Until` folded over several lines, or holding a carriage return, is
+  recorded in a Debian plan on one line, and one with nothing in it is a date the
+  release does not state, as apt reads both. `alpine::KeySet` refuses a key name
+  that holds a line break or begins or ends with a space or a tab. Each resolved,
+  and the plan recording the resolution was then refused by `to_document`.
+
+#### The Gentoo layer
+
+- A Gentoo resolution finds a build that answers every atom asked of a slot,
+  where one is published. It kept the build the first atom to ask for a package
+  had settled on, so `dev-vcs/git[keyring]` was refused over a current stage3:
+  an earlier dependency took `x11-libs/cairo` without `X`, which GTK then
+  required. A build whose own requirement is refused also gives way to another
+  build of its version that does not meet the refusal. A resolution chooses
+  between builds carrying as many USE flags as each other by the flags the
+  root's packages carry, before their build time, so a package built once for
+  each Python is installed for the one the root has, and a request can resolve
+  to other builds than it did.
+- The Gentoo layer matches a blocker in an any-of group where what it names is
+  not installed, as the package manager specification does. A resolution read
+  `|| ( !a b )` over a root holding `a` as matched and installed neither, and
+  replaying a plan admitted it; it now takes `b`, or refuses the group. A group
+  holding a blocker is settled after the rest of the install list and its
+  closure. Each such group a resolution settles, and each one a package in the
+  root states and the root alone matches, is matched again against the
+  finished set, and one the install leaves unmatched is a conflict.
+- The Gentoo layer does not count a weak blocker, `!`, against the package
+  version that states it, as the package manager specification exempts one. A
+  package blocking the other versions of itself was refused as blocking
+  itself. A strong blocker, `!!`, still counts against its own version.
+- A replayed Gentoo plan skips a package only where the root holds the build
+  it names: the version, the slot and sub-slot, the USE flags, and the
+  container where the root's entry records one. It skipped any package the
+  root held at the version, so a replay over a root holding the same version
+  built with other flags installed nothing for it and reported the plan
+  installed. Another build of the version is now refused as occupying its slot.
+- A Gentoo resolution's refusals name at most 4 MiB of text between them, and
+  an atom's USE flag is held to 128 bytes and its slot to 256, the longest a
+  build states. A hostile index of about a megabyte, whose blockers each
+  matched a thousand builds through an atom tens of kilobytes long, made a
+  resolution's refusals name about a gigabyte. A conflict shares its blocker's
+  text with the others the blocker makes.
+- The Gentoo layer refuses, as unreadable, a root's package database entry
+  whose `SLOT` is not a slot and sub-slot the package manager specification
+  allows, or whose `USE` holds a word that is no flag. Both reached a caller
+  unchecked, through `InstalledPackage::slot` and `use_flags`, and a `SLOT`
+  holding a newline forged a line of `fcage`'s package listing.
+- The Gentoo provisioner downloads each binary package into, and reads it back
+  from, the cache directory it resolved when it made the binhost's chain there.
+  It went by path at each later step, so a directory of the chain that another
+  user of a shared cache replaced with a link carried the download, and the
+  read, wherever the link led. What was read was still verified.
+- The Gentoo provisioner leaves a cache entry in place when it does not verify
+  for the package asked for, and replaces it only with a download that does. It
+  removed the entry on any refusal, including one that names a valid build of
+  another record at the same path.
+- The Gentoo resolver orders a package after the builds that answer its any-of
+  runtime dependencies, as after those answering its plain ones. A group's
+  chosen alternative carried no ordering, so it could merge after the package
+  that needs it, which the order of merge ordinals, and what a wave that fails
+  part way leaves behind, then showed.
+- A Gentoo pointer is refused with `GentooError::Stale` where the system clock
+  is before the Unix epoch and so cannot judge its age. The bound was skipped.
+- A Gentoo binary package whose image ships one path twice is recorded with one
+  `CONTENTS` line for it, describing what is there. It was recorded with a line
+  per entry, or failed to merge where a link followed a file.
+- A Gentoo install of more packages than the process may hold files open no
+  longer fails. The directory of every package's cache entry was held open from
+  the cache pass to the last merge.
+- A Gentoo binary package whose image names an entry with more than one slash
+  after `image` is merged, rather than refused as naming an absolute path.
+- Reading the merged package database of a layered Gentoo build takes time in
+  proportion to its entries. It went through every package once for each entry
+  the upper holds, so an upper a sandbox had filled with small entries took
+  minutes of processor time before anything was fetched.
+- The Gentoo layer takes two spellings of one version, `1.0` and `1.0-r0`, for
+  one version wherever it compares two builds. The builds under each are ranked
+  together, and `Catalogue::versions` lists the version once.
 - A Gentoo binhost index's record holding a carriage return in a value a plan
   carries, its slot, flags, dependencies or path, is left out as the index is
   read, as one folded over several lines is. It was resolved to, and the plan
@@ -2793,28 +2229,6 @@ consumer upgrading can skip it.
   listed and sorted whole before its entries were charged, and the categories
   were never charged, so a database of many names cost what it held before the
   bound was asked.
-- A removal, an export, a copy into a root and a re-owning of a tree's entries
-  end where their helper process dies or gives up while a process the caller
-  forked holds a copy of its descriptors. So do the call that opens a listener
-  in a sandbox's network or attaches the network stack to it, and one that runs
-  a shadow helper to write an identity map. The library read the end of the
-  helper's channel as its death, and a process another thread forks as the
-  helper starts, and that runs no other program, keeps that channel open for as
-  long as it lives, so the call never returned.
-- A launch returns, and a capture of the command's output completes, whatever
-  the caller forks on another thread meanwhile. The caller made the pipes whose
-  end says that the command runs, that its supervisor is gone, and that its
-  output is complete, so a process forked while it did, and that ran no other
-  program, held one open and kept the call waiting for as long as it lived. The
-  launch stage makes them now, and hands the caller the ends it reads.
-- An Alpine index's record whose origin holds a carriage return, or begins or
-  ends with a space or a tab, refuses the index as it is read, as an origin that
-  is not UTF-8 does, and an origin with nothing in it is none. A release's `Date`
-  or `Valid-Until` folded over several lines, or holding a carriage return, is
-  recorded in a Debian plan on one line, and one with nothing in it is a date the
-  release does not state, as apt reads both. `alpine::KeySet` refuses a key name
-  that holds a line break or begins or ends with a space or a tab. Each resolved,
-  and the plan recording the resolution was then refused by `to_document`.
 - A Gentoo package merges beneath a directory that an earlier package, the stage3
   or an earlier increment left without its owner's write or search, as portage
   merges it as root. The merge failed with `EACCES`. The directory is opened to
@@ -2829,12 +2243,50 @@ consumer upgrading can skip it.
 - A Gentoo package that ships a file whose mode denies its owner read, such as
   `0111`, merges, as portage merges it as root. Digesting the merged file failed
   with `EACCES`. The file has its own mode back once it is open.
-- Each layer writes its package database, and the rest of what it writes into a
-  root it is building, beneath a directory a package shipped without its owner's
-  write or search, as `var/db/pkg`, `var/lib/dpkg` or `lib/apk/db` can be. The
-  build failed with `EACCES`. The directory is opened to the calling user for
-  each step and then has its own mode and modification time back. A layered
-  build's base is never changed.
+
+#### `fcage` and the examples
+
+- `fcage` prints a line for each Gentoo package a resolution refuses because
+  its slot is already taken, as it does for an unsatisfiable atom and a
+  blocker. The refusal went unprinted until the run failed.
+- `fcage --help` says a command run as an identity other than the sandbox's
+  root, through `--run-as` or `--present-as`, starts with no `HOME`. It said
+  every launch's base environment held `PATH` and `HOME`.
+- A profile, a plan, a pin and a trusted key past 16 MiB are refused, naming the
+  file and the bound, rather than read whole into memory: a path such as
+  `/dev/zero` had no bound. A pipe, `/dev/stdin` among them, is read to its end
+  as before.
+- A line `fcage` writes of its own on standard error is one write with its
+  newline, so what the command writes to the same standard error no longer
+  lands between the two (`ferroday-cage-cli`).
+- `fcage --alpine-plan` and `--alpine-pin` take a document resolved for
+  another architecture without `--alpine-arch` repeating it, as the
+  `--debian-*` pair do. `fcage` named the host's architecture to the builder,
+  which refused the document (`ferroday-cage-cli`).
+- A `fcage --debian-repository` whose `keyring=` cannot be read, or is no
+  keyring, is a failure, exit 125, as one `--debian-keyring` names is. It was a
+  usage error, exit 2, since the keyring was read as the command line was
+  parsed (`ferroday-cage-cli`).
+- `fcage` refuses a launch before it provisions the root where a build would
+  refuse it whatever the root holds: a resource limit whose soft value is above
+  its hard one, `--no-managed-mounts` beside a managed mount asked for, a bind
+  whose source does not exist. It refused the same once the bootstrap was done
+  (`ferroday-cage-cli`).
+- The `agent-tools` example's stand-in service answers at most 16 of the
+  command's connections at once and gives each 10 seconds in all for its
+  request. It started a thread for every connection and held each to a timeout
+  per read, so a command could make it hold any number of threads, each for as
+  long as it kept trickling bytes. `Pending::listen` says what serving a
+  listener costs the caller.
+- The build examples leave less behind and check more. `deb-build`,
+  `musl-build` and `cross-arch-test` write into an overlay over `--rootfs`,
+  discarded when the run ends, rather than into the root itself, and
+  `deb-layer-pipeline` clears a killed run's layer and an earlier run's packages
+  before it builds a component. `cross-arch-test`'s probe fails where it was
+  built for another architecture or byte order than the one asked for, where it
+  only printed both. It knows `armel` and `loong64`, and says that an amd64 host
+  runs i386 itself. `musl-build` opens only regular files of the output, and an
+  artifact with a damaged header no longer ends it in a panic.
 
 ### Internal
 
@@ -2846,32 +2298,22 @@ consumer upgrading can skip it.
   unprivileged user namespaces in force, under
   `FERRODAY_CAGE_REQUIRE_USERNS_RESTRICTION`, and CI's checks job puts the
   restriction back for them once the suites that need it lifted have run.
-- The sandbox facilities CI provisions for the security-property suites, and
-  the listing of the tests a run skipped, are a composite action each,
-  `.github/actions/sandbox-facilities` and `.github/actions/skipped-tests`,
-  which the x86_64 and aarch64 test jobs share.
-- CI's jobs set up Rust through one composite action, `.github/actions/rust`:
-  the pinned toolchain or the MSRV, a target's standard library, the
-  dependency cache, and where a job asks, the pinned nightly, which the action
-  alone names, and cargo-fuzz, installed from its release's static binary
-  checked against a recorded digest rather than built from source in every
-  fuzz job, and given the runner's own target to build for in place of the
-  musl one it was built for.
-- CI's guards, the idiom census, the provisioning seam, command-line parity
-  and the shared vocabulary, run in a `guards` job of their own, which builds
-  nothing, so a difference fails in seconds. The checks job no longer runs a
-  workspace `cargo check`, which built what its clippy step builds. Its test
-  of the serde-without-hardening build holds the suites that launch to the
-  host's user namespaces and seccomp, so none of them passes there by skipping.
+- CI's jobs share composite actions: `.github/actions/sandbox-facilities`
+  provisions what the security-property suites need,
+  `.github/actions/skipped-tests` lists the tests a run skipped, and
+  `.github/actions/rust` sets up the pinned toolchain or the MSRV, a target's
+  standard library, the dependency cache, and the pinned nightly and
+  cargo-fuzz where a job asks. The guards run in a `guards` job of their own,
+  which builds nothing, an `arm64` job runs the test suite natively on aarch64
+  with the user-namespace, seccomp and Landlock suites required, and the
+  documentation build covers private items.
 - The advisory policy ignores no advisory. The tests sign with rPGP 0.23,
   whose `rsa` and `crypto-bigint` lines carry the fixes for the two it
   ignored, RUSTSEC-2023-0071 and RUSTSEC-2026-0387, which reached only the
   tests.
 - `fcage` requires `serde_json` 1.0.157, the first release past
   RUSTSEC-2026-0649 and RUSTSEC-2026-0650: a crafted input could take the
-  parser of a `Value` past its depth limit and overflow the stack, and a
-  session reads a peer's message as one. No release of `fcage` read JSON from
-  a peer.
+  parser of a `Value` past its depth limit and overflow the stack.
 - The child that lays a host tree into a root refuses a frame that states
   `u32::MAX` as an entry's owner, with `EINVAL`. That value is no id: `chown`
   reads it as leaving the owner as it is, and a debug build asserted against
@@ -2886,8 +2328,7 @@ consumer upgrading can skip it.
   `fcage`'s rows and the tests' in sections of their own. No row changed.
 - The idiom census records two more shapes: a run of digits tested by hand,
   whose answer is `number`, and an identity map's extent written out, whose
-  answer is `idmap`. A held stream's status line and a destination rule's
-  numeric label read their digits through `number`.
+  answer is `idmap`.
 - The vendored Gentoo service keyring is refreshed to the bytes
   `qa-reports.gentoo.org` publishes. Gentoo extended two of its infrastructure
   keys, whose expiry had passed on 2026-11-26, to 2028-11-25; no key was added
@@ -2898,26 +2339,25 @@ consumer upgrading can skip it.
   panic's backtrace then names no function, unless the build sets
   `CARGO_PROFILE_RELEASE_STRIP=none`. A published crate is built with the profile
   of whoever builds it, as before.
-- Fuzz targets read a tar archive as an extraction does, an access control
-  list as an attribute's value and as a `SCHILY.acl.*` record's text, and a
-  Gentoo dependency class, each holding its reader to an invariant beyond not
-  panicking. A `Fuzzing` workflow runs every target for fifteen minutes, weekly
-  and by hand, and prints a failing input in its log.
-- CI's new `arm64` job runs the test suite natively on aarch64, with the
-  user-namespace, seccomp and Landlock suites required, where the architectures
-  job only checks that the library builds for each one.
+- The repository gains `fuzz/`, 22 cargo-fuzz targets over the library's
+  readers of untrusted input, reached through a `fuzzing` module that exists
+  only under `--cfg fuzzing`. They read what the network stack takes from a
+  guest, archives and their members, the Debian, Alpine and Gentoo layers'
+  indexes and package metadata, an HTTP mirror's responses, and a restricted
+  profile, each holding its reader to an invariant beyond not panicking. CI
+  builds every target on a pinned nightly, and a `Fuzzing` workflow runs each
+  for fifteen minutes, weekly and by hand, and prints a failing input in its
+  log.
 - `tools/check-seam.py` measures the userland side of `provision`: the three
-  layers and the archive machinery only they use. It records each item that
-  side reaches in the rest of the crate that is not public API (79, read from
-  the API snapshot), the code elsewhere that names the userland side (13), and
-  every `cfg` predicate elsewhere that names a userland feature (114), with
-  counts for code and tests apart. Paths are resolved through `use` bindings,
-  re-exports, glob imports and test modules. It recorded crate-level names
-  outside `provision` before, and read no test code.
-- The repository gains `fuzz/`, cargo-fuzz targets over the library's readers
-  of untrusted input, reached through a `fuzzing` module that exists only under
-  `--cfg fuzzing`. The first target reads a guest's DNS message as the stack's
-  nameserver does. CI's new `fuzz` job builds every target on a pinned nightly.
+  layers and the archive machinery only they use. `tools/seam.toml` records
+  each item that side reaches in the rest of the crate that is not public API,
+  the code elsewhere that names the userland side, and every `cfg` predicate
+  elsewhere that names a userland feature. Paths are resolved through `use`
+  bindings, re-exports, glob imports and test modules. It recorded crate-level
+  names outside `provision` before, and read no test code.
+  `tools/shared-api.py` renders the operations both sides share as one
+  interface, whose committed result is `crates/ferroday-cage/shared-api.txt`,
+  and holds its shape.
 - The network stack's prefix arithmetic, a prefix length's mask and whether a
   network holds an address, is `netstack::prefix`'s, which the address plan,
   the tap's netmask and the destination rules share. Each computed its own mask
@@ -2931,10 +2371,6 @@ consumer upgrading can skip it.
   identity through an `O_PATH` descriptor before anything else, so a socket or
   a device at the name is owned, or left alone, rather than failing an open for
   reading. No current caller reaches such an entry.
-- Seven fuzz targets join the weekly run: the field-and-stanza document
-  reader, the decompressors, the Debian `Release` and `Packages` readers, the
-  `.deb` container, the Alpine index and `.PKGINFO` readers, the `.apk` reader,
-  and the gpkg container reader.
 - The launch resolves a mount target refusing a magic link by name, as every
   other scoped lookup in the crate does. `RESOLVE_IN_ROOT` refuses one too on
   every kernel so far.
@@ -2949,29 +2385,15 @@ consumer upgrading can skip it.
   own copy of the view and the two ioctls before. `tools/idioms.toml` records
   the shape.
 - Access control lists are read, judged, restated across an identity map and
-  written by the `file-acl` crate, which the library depends on in every build.
-  `provision::xattr` keeps reading an entry's attributes, the narrowing given
-  as a mode, and a capability's restatement. The `acl` fuzz target is retired:
-  the readers it drove are the crate's, which fuzzes them.
-- The Alpine database's `scripts.tar` is written through ferrotape's `Writer`,
-  as an export is, so no tar header is encoded by hand in the library.
-  `provision::tar`'s `ustar_block`, `pax_record` and `pax_header_block` are
-  gone.
-- `provision::tar` holds the tar reader's side of the boundary alone: a
-  ferrotape reader that names the archive a failure belongs to. Its own header
-  and pax parsing are gone. The `tar_archive` fuzz target is retired: the
-  reader it drove is ferrotape's, which fuzzes it.
-- `tools/idioms.toml` records a tar header's layout, a `ustar` magic literal or
-  a slice at a header field's offset, with ferrotape as the answer, so a tar
-  header read or written by hand outside the test fixtures' writer fails
-  `tools/check-idioms.py`.
+  written by the `file-acl` crate, which the library depends on in every
+  build, and tar archives are read and written by the `ferrotape` crate: an
+  extraction, an export, and the Alpine database's `scripts.tar`. The
+  library's own header and pax parsing and encoding are gone, and
+  `tools/idioms.toml` records a tar header's layout, so one read or written by
+  hand outside the test fixtures' writer fails `tools/check-idioms.py`.
 - `provision::Staged` refuses a destination that names no file, such as `/`,
   with `InvalidInput`. It staged one under a name holding the whole path. No
   caller passes such a destination.
-- The network stack sends the SERVFAIL of a query on a TCP connection that ran
-  out of time on the pass that gives it up, rather than on the one after.
-- A session's connection holds no more of a message than the eight mebibytes
-  the longest may be, where it held up to 64 KiB past it.
 - The guide states that the kernel refuses a Bluetooth and an NFC socket in any
   network namespace but the host's, which a test measures, and that no caller's
   profile raises a hard resource limit, the command's being set inside the
@@ -2986,26 +2408,8 @@ consumer upgrading can skip it.
 - A decompressor's stream ends at its first failure. A read after a refusal
   answered the end of the stream for a gzip member whose checksum did not match,
   and an xz stream's compressed bytes as though they had been decoded.
-- An extraction looks up the users and groups an access control list names
-  through the descriptors it holds of the root and the base, rather than
-  resolving their paths again.
 - The walk that creates a chain of directories answers with the descriptor of
   the last one it made, rather than resolving the chain again.
-- A fuzz target, `http_response`, reads its input as the responses of an HTTP
-  mirror, redirects included.
-- A fuzz target, `guest_frame`, classifies its input as the network stack does
-  a frame the guest writes, and holds what it classifies a frame as to the
-  frame's bytes read at their fixed offsets.
-- A fuzz target, `dns_stream`, reads its input as the queries one guest TCP
-  connection sends the network stack's nameserver, arriving in segments, and
-  holds the queries taken to the lengths that state them whatever the segments.
-- A fuzz target, `restricted_profile`, reads its input in TOML as a profile
-  from a source nothing vouches for, both as a `RestrictedProfile` and as a
-  builder converted under the restricted policy, holds the two to each other,
-  and holds an admitted profile to writing back and reading back the same.
-- A fuzz target, `destination_rule`, reads its input as a destination rule and
-  holds a rule that parses to the text it is written back in, which parses to
-  an equal rule.
 - One decoder of a `security.capability` value, `file_capability::FileCapability`,
   serves the host probe's privilege check and the provisioners' restating of a
   capability's root, each of which decoded the value itself.
@@ -6663,7 +6067,8 @@ Initial public release. The [README](README.md) describes what the library
 does, and the [guide](https://gregordinary.github.io/ferroday-cage/) covers
 it in full.
 
-[Unreleased]: https://github.com/gregordinary/ferroday-cage/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/gregordinary/ferroday-cage/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/gregordinary/ferroday-cage/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/gregordinary/ferroday-cage/compare/v0.5.2...v0.6.0
 [0.5.2]: https://github.com/gregordinary/ferroday-cage/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/gregordinary/ferroday-cage/compare/v0.5.0...v0.5.1
