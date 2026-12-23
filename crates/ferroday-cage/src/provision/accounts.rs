@@ -12,8 +12,8 @@ use super::rooted::Rooted;
 /// The file a root names its users in, and the one it names its groups in.
 pub(super) const ACCOUNTS: [&str; 2] = ["etc/passwd", "etc/group"];
 
-/// The most of an accounts file a host-side step reads: a
-/// [`SHADOW`](super::shadow::SHADOW) file, or one of [`ACCOUNTS`].
+/// The most of an accounts file a host-side step reads: `/etc/shadow`, or one
+/// of [`ACCOUNTS`].
 ///
 /// An account is one line of about a hundred bytes, so this is past a hundred
 /// thousand of them. A script can make the file any length it likes without

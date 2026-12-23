@@ -80,13 +80,13 @@ pub(super) fn removing_path(dest: &Path) -> Option<PathBuf> {
     })
 }
 
-/// What each provisioner that names no package cache appends to the name of the
-/// tree it builds for the cache it makes beside it: Debian's, Alpine's, and
-/// Gentoo's for its stage3 and for its binary packages.
+/// What a provisioner given no package cache appends to the name of the tree it
+/// builds for each cache it makes beside it, for every provisioner there is: of
+/// `.deb`s, of apks, of a stage3 and of binary packages.
 ///
 /// A roster of names rather than whatever a build's features provide, because
-/// the run that left one may have been another program's. `PackageCache::beside`
-/// holds every name a layer gives it to this roster.
+/// the run that left one may have been another program's. A cache's name is
+/// held to this roster where the cache is made.
 pub(super) const DERIVED_CACHES: [&str; 4] = [
     ".fcage-debs",
     ".fcage-apks",
@@ -297,7 +297,7 @@ const LOCK_ATTEMPTS: u32 = 16;
 /// releases the lock.
 ///
 /// The one answer to taking a lock file, which [`ensure`] serializes
-/// publications on and the Debian pool serializes its publishes on:
+/// publications on and a package pool its publishes:
 ///
 /// - `O_NOFOLLOW`, so a symbolic link pre-planted at the path cannot redirect
 ///   the lock, and with it the work the lock serializes, elsewhere.

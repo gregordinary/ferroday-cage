@@ -37,8 +37,8 @@ use std::fmt;
 use std::io::{self, Read};
 use std::path::Path;
 
-// Read by every layer that extracts an archive: an access control list
-// recorded as text names its users and groups by the root's own accounts.
+// Read by every extraction: an access control list recorded as text names its
+// users and groups by the root's own accounts.
 #[cfg(feature = "tarball")]
 mod accounts;
 #[cfg(any(feature = "debian", feature = "alpine"))]

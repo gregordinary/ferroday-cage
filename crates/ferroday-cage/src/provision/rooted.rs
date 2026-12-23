@@ -1,7 +1,7 @@
 //! Host-side file operations on a tree, contained to that tree.
 //!
 //! The host side of a run reads and writes inside a tree that untrusted code
-//! has already run in: the Debian bootstrap seeds a statoverride, swaps
+//! has already run in: a Debian bootstrap seeds a statoverride, swaps
 //! ownership stubs, and writes the finished rootfs's apt sources between dpkg
 //! waves, and by then every selected package's maintainer scripts have run
 //! inside a cage rooted at that tree, as root of its namespace; a launch's
@@ -46,13 +46,13 @@
 //! target that is not UTF-8 is unusual but not invalid, and it must not be the
 //! one path that skips the containment.
 
-// Every provisioner's host-side steps go through this module, and the Debian
-// bootstrap's use nearly all of it. A build without that feature reaches only
-// the part Alpine's or Gentoo's steps use, and a build with no provisioner only
-// `remove_if`, for the launch teardown's mount-point placeholders. The rest is
-// dead code there, and saying so once is clearer than gating each method on
-// the combination of features that reaches it. The few that Debian does not
-// reach carry their own allowance.
+// Every provisioner's host-side steps go through this module, each reaching the
+// part its packages' formats ask for, and a build with no provisioner reaches
+// only `remove_if`, for the launch teardown's mount-point placeholders. The
+// rest is dead code there, and saying so once is clearer than gating each
+// method on the combination of features that reaches it. `debian` reaches
+// nearly all of it, so the allowance is for a build without that feature, and
+// the few methods it does not reach carry their own.
 #![cfg_attr(not(feature = "debian"), allow(dead_code))]
 
 use std::ffi::CString;
@@ -617,11 +617,10 @@ impl Rooted {
     /// and a caller bounding what a walk holds charges each name there rather
     /// than once the whole directory has been listed and sorted.
     ///
-    /// Enumerating a tree is the Gentoo layer's alone — its package database is
-    /// a directory of directories, where Debian's and Alpine's are files whose
-    /// names the layer already knows — so a build without that feature has no
-    /// caller. The module's own blanket allowance does not cover it, since it
-    /// is dead under `debian` as well.
+    /// Portage's package database is a directory of directories, where dpkg's
+    /// and apk's are files at names known already, so only a build that reads
+    /// portage's enumerates a tree. The module's own blanket allowance does not
+    /// cover it, since it is dead under `debian` as well.
     #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
     pub(crate) fn directories(
         &self,
@@ -645,8 +644,8 @@ impl Rooted {
     }
 
     /// The names the directory `relative` holds, of whatever kind, sorted, asked
-    /// of `admit` as [`directories`](Self::directories) asks it. The Alpine
-    /// layer's alone, for the directory a root's protected paths are read from.
+    /// of `admit` as [`directories`](Self::directories) asks it. For the
+    /// directory apk reads a root's protected paths from.
     #[cfg_attr(not(feature = "alpine"), allow(dead_code))]
     pub(crate) fn names(
         &self,

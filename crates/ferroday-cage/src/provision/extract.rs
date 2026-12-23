@@ -259,8 +259,8 @@ impl Extraction {
     /// Names the identity map the root is owned through, which the ownership an
     /// entry carried up from the base is owed is given through.
     ///
-    /// Unset, the single-identity map, which is what a layer that runs nothing
-    /// in a sandbox writes under. Only an extraction [`over`](Self::over) a base
+    /// Unset, the single-identity map, which is what a provisioner that runs
+    /// nothing in a sandbox writes under. Only an extraction [`over`](Self::over) a base
     /// carries anything up, so it is only there that this matters.
     #[cfg(any(feature = "debian", feature = "alpine"))]
     pub(crate) fn owned_through(mut self, ownership: Ownership) -> Extraction {
@@ -596,8 +596,8 @@ fn strip_prefix<'p>(path: &'p [u8], prefix: &[u8]) -> Option<&'p [u8]> {
     }
 }
 
-// The prefix strip serves the Gentoo layer's image archives, which wrap the
-// tree they describe in a directory.
+// The prefix strip serves an archive that wraps the tree it describes in a
+// directory, as a Gentoo binary package's image archive does.
 #[cfg(test)]
 mod prefix_tests {
     #[cfg(feature = "gentoo")]
@@ -1779,7 +1779,7 @@ mod list_tests {
     }
 }
 
-// A layered extraction is what the Debian, Alpine and Gentoo layers stage an
-// increment with, and `Extraction::over` exists only where one of them does.
+// A layered extraction stages an increment over a base, and `Extraction::over`
+// is built only where a provisioner makes one.
 #[cfg(all(test, any(feature = "debian", feature = "alpine", feature = "gentoo")))]
 mod layered_tests;

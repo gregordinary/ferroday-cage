@@ -7,8 +7,8 @@
 //! read differently from one another. A reader here starts at its
 //! [`Level::Strict`], which also counts the Rust tar crates among those
 //! readers, and is read with its default for a global extended header, which
-//! refuses one that would change a member. The packages and stage3s the
-//! userland layers verify are read at Strict; a caller's own archive, through
+//! refuses one that would change a member. An archive a distribution publishes,
+//! a package or a stage3, is read at Strict; a caller's own archive, through
 //! [`Tarball`](super::Tarball), at [`Level::Compatible`]
 //! ([`with_level`](TarReader::with_level)).
 //!
@@ -135,9 +135,9 @@ impl<R: Read> TarReader<R> {
     /// reader that sizes a read from the entry, as one hashing or holding a
     /// member does, must never meet one. Only the extractor reads sparse
     /// members, through
-    /// [`next_entry_with_sparse`](Self::next_entry_with_sparse). The Debian,
-    /// Alpine and Gentoo layers are this method's callers, so a build with
-    /// none of them has none.
+    /// [`next_entry_with_sparse`](Self::next_entry_with_sparse). What reads a
+    /// package's own members calls this, so a build that reads no package has
+    /// no caller.
     #[cfg_attr(
         not(any(feature = "debian", feature = "alpine", feature = "gentoo")),
         allow(dead_code)

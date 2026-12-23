@@ -148,8 +148,8 @@ enum Source {
 ///   one kind of member those readers extract differently, setuid, setgid or
 ///   sticky beside an access control list, as GNU tar extracts it, the bits
 ///   kept and the list applied, which is how an export of a shared setgid
-///   directory provisions again. The packages and stage3s the userland layers
-///   verify are read at the strict level, which counts the Rust tar crates
+///   directory provisions again. A distribution's own archive, a package or a
+///   stage3, is read at the strict level, which counts the Rust tar crates
 ///   among those readers too.
 ///
 /// Extraction imposes no size or entry-count quota, so a caller extracting
@@ -247,8 +247,8 @@ impl Tarball {
     /// Byte progress carries the file's length as its total, as a path source's
     /// does. The file is consumed by the first run, as a reader is.
     ///
-    /// The archive is read at the strict level, as every distribution artifact
-    /// the userland layers verify is.
+    /// The archive is read at the strict level, as every archive a distribution
+    /// publishes and a provisioner verifies is.
     #[cfg_attr(not(feature = "gentoo"), allow(dead_code))]
     pub(crate) fn from_file(file: File, path: impl Into<PathBuf>) -> Self {
         Tarball {

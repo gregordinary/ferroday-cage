@@ -63,9 +63,9 @@ use crate::mechanism::bounds::LINK_BUF;
 /// the walk carries up from the base keeps what an extraction's keeps, the
 /// ownership given through that map once the walk is done.
 ///
-/// This backs the Debian and Alpine provisioners' pre-configure overlay, which
-/// lays a caller's configuration into the root after the packages are unpacked
-/// and before their scripts run. Entry kinds that have no place in a
+/// This is a bootstrap's pre-configure overlay, which lays a caller's
+/// configuration into the root after the packages are unpacked and before their
+/// scripts run. Entry kinds that have no place in a
 /// configuration overlay — device nodes, FIFOs, sockets — are skipped.
 ///
 /// It is the second answer to laying a host tree into a root, beside
@@ -355,9 +355,7 @@ fn overlay_symlink(
     })
 }
 
-// The overlay tests exercise the Debian pre-configure overlay, which only
-// exists with that feature.
-#[cfg(all(test, feature = "debian"))]
+#[cfg(test)]
 mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;

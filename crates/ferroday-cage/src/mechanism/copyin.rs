@@ -60,8 +60,8 @@
 //!   group. Its path from the destination root, the two ids, and the device and
 //!   inode it must still be follow. Nothing is created. A provisioner that laid
 //!   entries down as the calling user names here the owners only the map can
-//!   give them: a layered build, the base's owner for each directory it carried
-//!   up into the upper; the Alpine layer, the owner each package states.
+//!   give them: the base's owner, for each directory a layered build carried up
+//!   into the upper, and the owner its package states, for an entry of one.
 //! - [`COPY_END`]: the tree is finished.
 //!
 //! An attribute block is a count, then each extended attribute as its name and

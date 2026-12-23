@@ -210,8 +210,8 @@ fn read_together(
 /// them apart. Readers answer it differently: GNU tar `--acls` gives the
 /// member its list and the mode the list stands for, and a bsdtar built
 /// without list support keeps the list's owner, group and other entries and
-/// drops the rest. Set on a [`Tarball`](crate::provision::Tarball); the
-/// userland layers keep the default.
+/// drops the rest. Set on a [`Tarball`](crate::provision::Tarball); every other
+/// extraction keeps the default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ListDisagreement {

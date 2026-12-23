@@ -49,7 +49,7 @@ impl Ownership {
         not(any(feature = "debian", feature = "alpine")),
         allow(
             dead_code,
-            reason = "only the Debian and Alpine layers build an upper under a range map"
+            reason = "only a build that runs its packages' scripts owns a tree through a range map"
         )
     )]
     pub(crate) fn new(map: &IdentityMap, mapper: Option<&Arc<dyn IdMapper>>) -> Ownership {

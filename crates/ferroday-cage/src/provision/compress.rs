@@ -275,7 +275,7 @@ pub(crate) enum Inflate {
 /// `bytes`, decoded as their leading bytes say ([`decoder`]), or refused where
 /// they decode to more than `limit` bytes rather than cut at it.
 ///
-/// For a document a layer fetched whole, such as a package index, held in
+/// For a document fetched whole, such as a package index, held in
 /// memory before it is read. Nothing can fail to read a slice, so every failure
 /// is the decoder's refusal or the length, and the two are told apart: a caller
 /// reports the first with the decoder's failure as its cause and the second
@@ -1020,8 +1020,8 @@ const MAX_LZMA_LC_LP: u8 = 4;
 /// [`decoder`]'s decoders are, so its refusals arrive as [`Refusal`]s of `the
 /// lzma stream does not decode` and a failure of `source` as itself.
 ///
-/// The Debian layer is the one caller, a `.deb` being the one container that
-/// names an LZMA member, and a build without it has none.
+/// A `.deb` is the one container here that names an LZMA member, so a build
+/// that reads none has no caller.
 #[cfg_attr(not(feature = "debian"), allow(dead_code))]
 pub(crate) fn lzma<'r>(source: impl Read + 'r) -> Box<dyn Read + 'r> {
     Box::new(guard("the lzma stream does not decode", source, |source| {

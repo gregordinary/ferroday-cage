@@ -73,8 +73,8 @@ pub(super) const OPAQUE: &CStr = c"user.overlay.opaque";
 /// caller's to report. `dir` must be open for reading: an `O_PATH` descriptor
 /// cannot be asked for an attribute.
 ///
-/// The one answer to the question: the layered walk ([`copy_up`]), the Gentoo
-/// layer's reading of what an upper hides, and the launch's placeholder checks
+/// The one answer to the question: the layered walk ([`copy_up`]), a package
+/// database's reading of what an upper hides, and the launch's placeholder checks
 /// through [`Rooted::is_opaque`](crate::provision::rooted::Rooted::is_opaque)
 /// all ask it here. The layered walk asks it of a directory the caller cannot
 /// open for reading too, as far as that can be answered (`child_is_opaque`).

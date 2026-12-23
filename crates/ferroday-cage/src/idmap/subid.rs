@@ -1132,7 +1132,8 @@ mod tests {
                 ),
                 "{err}",
             );
-            // What the Debian and Alpine provisioners ask before they download.
+            // What a provisioner that runs its packages' scripts asks before it
+            // downloads.
             #[cfg(any(feature = "debian", feature = "alpine"))]
             {
                 let refusal = crate::idmap::establishable(&IdentityMap::Subordinate, None)
