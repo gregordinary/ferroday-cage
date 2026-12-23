@@ -325,7 +325,10 @@ impl std::error::Error for AlpineError {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::causes::{assert_layered, os_error};
+
     use super::*;
+    use crate::ErrorChain;
 
     #[test]
     fn a_collision_reads_as_what_it_is() {
@@ -374,6 +377,26 @@ mod tests {
                 directory: directory.map(str::to_string),
             };
             ferroday_cage_testkit::hostile::assert_escaped(&collision.to_string());
+        }
+    }
+
+    #[test]
+    fn no_message_repeats_its_cause() {
+        let fetch = || FetchError::io("connecting", "http://mirror.invalid/x", os_error());
+        let errors: [Box<dyn std::error::Error>; 4] = [
+            Box::new(AlpineError::Fetch(fetch())),
+            Box::new(AlpineError::Launch(crate::Error::IdentityMap(
+                crate::IdMapError::map_write("uid_map", os_error()),
+            ))),
+            Box::new(AlpineError::io("reading", "/srv/staging", os_error())),
+            Box::new(AlpineError::unreadable(
+                "http://mirror.invalid/x",
+                "its signature segment is unreadable",
+                os_error(),
+            )),
+        ];
+        for error in &errors {
+            assert_layered(error.as_ref(), &ErrorChain::new(error.as_ref()).to_string());
         }
     }
 }

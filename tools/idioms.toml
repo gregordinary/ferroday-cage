@@ -617,6 +617,11 @@ count = 2
 why = "The answer."
 
 [[idiom.site]]
+path = "crates/ferroday-cage-testkit/src/causes.rs"
+count = 1
+why = "What holds the answer to its rule: `assert_layered` reads each layer's message on its own, to find one that repeats its cause, and compares the rendering it is given with them. Rendered through `ErrorChain`, it would compare the answer with itself."
+
+[[idiom.site]]
 path = "crates/ferroday-cage-cli/src/events.rs"
 count = 1
 why = "A second walk with another question: `fcage`'s event stream names the first errno among an error's causes, where `ErrorChain` renders them. It walks the same chain, and descends into an `io::Error` that wraps another, whose message the rendering shows as the wrapper's own."

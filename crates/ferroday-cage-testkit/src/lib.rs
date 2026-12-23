@@ -5,7 +5,8 @@
 //! host cannot run, a tar writer, `ar` and `.deb` writers, a hex encoder, a
 //! pseudoterminal to play the user at, a stand-in resolver for the network
 //! stack's nameserver to ask, a string a hostile source would write and the
-//! check that a rendering escaped it, the comparison of a rendered text with
+//! check that a rendering escaped it, the check that an error's message leaves
+//! its cause to the chain, the comparison of a rendered text with
 //! the file that records it, a wait for what a test cannot be told of, and a
 //! few descriptor, process, sandbox and extended-attribute helpers.
 //! One copy of each is what keeps them agreeing: a skip that honors its
@@ -47,6 +48,7 @@
 //! helper that deals only in paths, bytes, processes or text is the same on
 //! both sides, and belongs here.
 
+pub mod causes;
 #[cfg(feature = "compress")]
 pub mod compress;
 pub mod deb;

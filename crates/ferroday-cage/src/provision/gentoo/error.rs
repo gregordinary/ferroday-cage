@@ -336,3 +336,28 @@ impl std::error::Error for GentooError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use ferroday_cage_testkit::causes::{assert_layered, os_error};
+
+    use super::*;
+    use crate::ErrorChain;
+
+    #[test]
+    fn no_message_repeats_its_cause() {
+        let fetch = || FetchError::io("connecting", "http://mirror.invalid/x", os_error());
+        let errors: [Box<dyn std::error::Error>; 3] = [
+            Box::new(GentooError::Fetch(fetch())),
+            Box::new(GentooError::io("reading", "/srv/staging", os_error())),
+            Box::new(GentooError::Index {
+                subject: "http://mirror.invalid/Packages.gz".to_string(),
+                reason: "does not decompress".to_string(),
+                source: Some(os_error()),
+            }),
+        ];
+        for error in &errors {
+            assert_layered(error.as_ref(), &ErrorChain::new(error.as_ref()).to_string());
+        }
+    }
+}

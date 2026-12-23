@@ -1125,6 +1125,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failure_s_message_leaves_its_cause_to_the_chain() {
+        use ferroday_cage_testkit::causes::{assert_layered, os_error};
+
+        let error = FetchError::io("connecting", "http://mirror.invalid/x", os_error());
+        assert_layered(&error, &crate::ErrorChain::new(&error).to_string());
+    }
+
+    #[test]
     fn a_mirror_and_a_suffix_join_on_one_slash() {
         for (mirror, joined) in [
             ("http://mirror/debian", "http://mirror/debian/dists"),

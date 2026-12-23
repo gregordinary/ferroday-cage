@@ -33,11 +33,10 @@
 //! name an index reader checked, is named bare.
 //!
 //! A progress report reaches the same terminal and follows the same rule.
-//! `fcage` quotes the dependency a refusal names and names a package bare: each
-//! layer's index and plan readers, and the Gentoo layer's reader of a root's
-//! package database, hold a package's name to its format's alphabet before
-//! anything reports it, and none of the three alphabets holds a control
-//! character.
+//! `fcage` quotes the dependency a refusal names and names a package bare: every
+//! reader whose packages are reported, of an index, a plan or a root's package
+//! database, holds a package's name to its format's alphabet first, and no such
+//! alphabet holds a control character.
 
 use std::error::Error as StdError;
 use std::fmt;
@@ -113,9 +112,9 @@ impl fmt::Display for ErrorChain<'_> {
 ///
 /// ```ignore
 /// path_io_error! {
-///     DebianError,
-///     /// This is the form the bootstrap's host-side steps use, where the
-///     /// path is composed from a contained tree.
+///     ArchiveError,
+///     /// This is the form the steps on a contained tree use, where the path
+///     /// is composed from the tree's own.
 /// }
 /// ```
 macro_rules! path_io_error {
@@ -171,48 +170,17 @@ mod tests {
     use std::io;
     use std::path::PathBuf;
 
+    use ferroday_cage_testkit::causes::{assert_layered, os_error};
+
     use super::*;
     use crate::error::{ConfigError, Error, OverlayLayer, SetupStep};
     use crate::idmap::IdMapError;
     use crate::provision::ProvisionError;
 
-    /// The OS error every representative carries at the bottom of its chain,
-    /// with a message no layer above it would write on its own.
-    fn os_error() -> io::Error {
-        io::Error::from_raw_os_error(13)
-    }
-
-    /// Holds one error to the convention: no layer's message contains the
-    /// message of any layer beneath it, and the rendered chain names the OS
-    /// error exactly once.
-    fn holds(error: &(dyn StdError + 'static)) {
-        let mut layers = Vec::new();
-        let mut next = Some(error);
-        while let Some(layer) = next {
-            layers.push(layer.to_string());
-            next = layer.source();
-        }
-        for (depth, outer) in layers.iter().enumerate() {
-            for inner in &layers[depth + 1..] {
-                assert!(
-                    !outer.contains(inner.as_str()),
-                    "{outer:?} repeats its cause {inner:?}",
-                );
-            }
-        }
-        let rendered = ErrorChain::new(error).to_string();
-        let os = os_error().to_string();
-        assert_eq!(
-            rendered.matches(os.as_str()).count(),
-            1,
-            "{rendered:?} names the OS error once",
-        );
-        assert_eq!(rendered, layers.join(": "));
-    }
-
     /// Representatives of every variant that carries a cause, of every error
-    /// type the crate defines, built through the crate's constructors where it
-    /// has them.
+    /// type outside the archive layers, built through the crate's constructors
+    /// where it has them. The layers' errors are held to the same check where
+    /// each is defined.
     ///
     /// A variant added with a cause belongs here. Its `Display` is where the
     /// cause is easiest to repeat by accident, and this is what notices.
@@ -354,66 +322,13 @@ mod tests {
                 }),
             ]);
         }
-        #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
-        {
-            use crate::provision::FetchError;
-            let fetch = || FetchError::io("connecting", "http://mirror.invalid/x", os_error());
-            all.push(Box::new(fetch()));
-            #[cfg(feature = "debian")]
-            {
-                use crate::provision::debian::DebianError;
-                all.extend([
-                    Box::new(DebianError::Fetch(fetch())) as Box<dyn StdError>,
-                    Box::new(DebianError::Launch(Error::Spawn { source: os_error() })),
-                    Box::new(DebianError::Overlay(ProvisionError::io(
-                        "copying",
-                        "/srv/overlay",
-                        os_error(),
-                    ))),
-                    Box::new(DebianError::io("reading", "/srv/staging", os_error())),
-                    Box::new(DebianError::Index {
-                        subject: "http://mirror.invalid/Packages.xz".to_string(),
-                        reason: "it does not decompress".to_string(),
-                        source: Some(os_error()),
-                    }),
-                    Box::new(ProvisionError::other(DebianError::Fetch(fetch()))),
-                ]);
-            }
-            #[cfg(feature = "alpine")]
-            {
-                use crate::provision::alpine::AlpineError;
-                all.extend([
-                    Box::new(AlpineError::Fetch(fetch())) as Box<dyn StdError>,
-                    Box::new(AlpineError::Launch(Error::Spawn { source: os_error() })),
-                    Box::new(AlpineError::io("reading", "/srv/staging", os_error())),
-                    Box::new(AlpineError::unreadable(
-                        "http://mirror.invalid/x",
-                        "its signature segment is unreadable",
-                        os_error(),
-                    )),
-                ]);
-            }
-            #[cfg(feature = "gentoo")]
-            {
-                use crate::provision::gentoo::GentooError;
-                all.extend([
-                    Box::new(GentooError::Fetch(fetch())) as Box<dyn StdError>,
-                    Box::new(GentooError::io("reading", "/srv/staging", os_error())),
-                    Box::new(GentooError::Index {
-                        subject: "http://mirror.invalid/Packages.gz".to_string(),
-                        reason: "does not decompress".to_string(),
-                        source: Some(os_error()),
-                    }),
-                ]);
-            }
-        }
         all
     }
 
     #[test]
     fn no_message_repeats_its_cause() {
         for error in representatives() {
-            holds(error.as_ref());
+            assert_layered(error.as_ref(), &ErrorChain::new(error.as_ref()).to_string());
         }
     }
 

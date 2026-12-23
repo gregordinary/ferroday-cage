@@ -566,61 +566,12 @@ why = "As above."
 # Code outside the userland side that names an item inside it.
 
 [[reverse]]
-item = "provision::alpine::error::AlpineError"
-tests = 3
-why = "The error-convention tests in `failure.rs`, which hold each layer's error to the crate's rules."
-
-[[reverse]]
-item = "provision::alpine::error::AlpineError::io"
-tests = 1
-why = "As above."
-
-[[reverse]]
-item = "provision::alpine::error::AlpineError::unreadable"
-tests = 1
-why = "As above."
-
-[[reverse]]
-item = "provision::debian::error::DebianError"
-tests = 6
-why = "As above."
-
-[[reverse]]
-item = "provision::debian::error::DebianError::io"
-tests = 1
-why = "As above."
-
-[[reverse]]
-item = "provision::fetch::FetchError"
-tests = 1
-why = "The error-convention tests, as for the layers."
-
-[[reverse]]
-item = "provision::fetch::FetchError::io"
-tests = 1
-why = "As above."
-
-[[reverse]]
-item = "provision::gentoo::error::GentooError"
-tests = 3
-why = "As above."
-
-[[reverse]]
-item = "provision::gentoo::error::GentooError::io"
-tests = 1
-why = "As above."
-
-[[reverse]]
 item = "provision::layer_fuzzing::TARGETS"
 tests = 1
 why = "The crate's test that runs every fuzz target over the committed fixtures, which takes the layers' targets as one table. A crate of the userlands' own would run them in a test of its own."
 
 # Userland feature gates outside the userland side: `cfg` predicates naming
 # `debian`, `alpine` or `gentoo`, one per predicate.
-
-[[gate]]
-path = "crates/ferroday-cage/src/failure.rs"
-tests = 4
 
 [[gate]]
 path = "crates/ferroday-cage/src/idmap.rs"

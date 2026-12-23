@@ -994,6 +994,7 @@ report name a package and its version bare.
 | Hand a provisioner a transport standing in for a mirror, in a unit test | `provision::fetch::fixture`: `Canned`, `Uniform`, `Unreachable` |
 | Stand in for a caller's identity-map delegate in a test: resolve to the caller alone, to a given map or to the ranges asked for, or refuse; refuse to apply; record what was asked | `Scripted`, with `Asked`: `ferroday_cage_testkit::delegate` in an integration suite, `idmap::testing` in a unit test, both from `scripted_delegate!` |
 | Encode a POSIX access control list, set or read an extended attribute, or ask whether a filesystem holds one, in a test | `ferroday_cage_testkit::xattr` |
+| Hold an error to leaving its cause to `source()` in a test, its message and the rendered chain alike | `ferroday_cage_testkit::causes::assert_layered`, over an error whose chain ends in `causes::os_error`, in the tests of the module that defines the error |
 | Lay an overlay whiteout into an upper by hand in a test, or read one a run left | `ferroday_cage_testkit::overlay::whiteout`, `overlay::is_whiteout` |
 | What did a run leave in a directory, and with which permission bits, in a test? | `ferroday_cage_testkit::scratch::entries`, the names it holds, sorted, and `scratch::mode_of`, an entry's permission bits without following a link at it |
 | Write a tar archive for a test to read, a pax extended header among its members | `ferroday_cage_testkit::tar::Tar`, with `Tar::pax` for the header and `tar::pax_record` for each record it holds |

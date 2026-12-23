@@ -320,7 +320,10 @@ impl From<crate::Error> for DebianError {
 
 #[cfg(test)]
 mod tests {
+    use ferroday_cage_testkit::causes::{assert_layered, os_error};
+
     use super::*;
+    use crate::ErrorChain;
 
     #[test]
     fn a_failed_wave_reads_as_the_step_and_the_packages() {
@@ -344,5 +347,31 @@ mod tests {
             unnamed.to_string(),
             "the dpkg unpack step exited with exit code 2",
         );
+    }
+
+    #[test]
+    fn no_message_repeats_its_cause() {
+        let fetch = || FetchError::io("connecting", "http://mirror.invalid/x", os_error());
+        let errors: [Box<dyn std::error::Error>; 6] = [
+            Box::new(DebianError::Fetch(fetch())),
+            Box::new(DebianError::Launch(crate::Error::IdentityMap(
+                crate::IdMapError::map_write("uid_map", os_error()),
+            ))),
+            Box::new(DebianError::Overlay(ProvisionError::io(
+                "copying",
+                "/srv/overlay",
+                os_error(),
+            ))),
+            Box::new(DebianError::io("reading", "/srv/staging", os_error())),
+            Box::new(DebianError::Index {
+                subject: "http://mirror.invalid/Packages.xz".to_string(),
+                reason: "it does not decompress".to_string(),
+                source: Some(os_error()),
+            }),
+            Box::new(ProvisionError::other(DebianError::Fetch(fetch()))),
+        ];
+        for error in &errors {
+            assert_layered(error.as_ref(), &ErrorChain::new(error.as_ref()).to_string());
+        }
     }
 }
