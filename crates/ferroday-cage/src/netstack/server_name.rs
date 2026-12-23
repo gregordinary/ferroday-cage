@@ -1405,7 +1405,8 @@ pub(super) fn exercise_client_hello(input: &[u8]) {
 /// read as [`exercise`] requires, bytes some server may read as a request are
 /// never carried unread, and where they hold no carriage return, they read as
 /// the same bytes with each line feed after one, unless they declare a body,
-/// which is then refused.
+/// which is then refused, or the carriage returns make them the start of a
+/// PROXY protocol header.
 #[cfg(any(test, fuzzing))]
 pub(super) fn exercise_http_head(bytes: &[u8]) {
     exercise(bytes);
@@ -1451,6 +1452,9 @@ pub(super) fn exercise_http_head(bytes: &[u8]) {
                     ),
                 }
             }
+            // The carriage returns make the bytes the start of a PROXY protocol
+            // signature, which the stack waits to read the rest of.
+            (Reading::Other, Reading::Incomplete) if proxy_header(&crlf).is_some() => {}
             (fed, returned) => assert_eq!(fed, returned),
         }
     }
@@ -2012,6 +2016,21 @@ mod tests {
         let spaced = b"\r\n\r\nGET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
         assert_eq!(read(spaced), asks(&["example.com"], spaced.len(), NEXT));
         settles_once(spaced);
+    }
+
+    #[test]
+    fn line_feeds_alone_open_no_proxy_protocol_signature() {
+        // Version 2's signature is binary: the empty lines it opens with are
+        // carriage returns and line feeds, and the same bytes without the
+        // carriage returns begin nothing the stack reads.
+        assert_eq!(read(b"\n\n\0"), Reading::Other);
+        assert_eq!(read(b"\r\n\r\n\0"), Reading::Incomplete);
+        // The fuzz target holds the two forms of a head to one reading, and
+        // allows for this one.
+        let signature = b"\n\n\0\nQUIT\n";
+        for end in 0..=signature.len() {
+            exercise_http_head(&signature[..end]);
+        }
     }
 
     #[test]
