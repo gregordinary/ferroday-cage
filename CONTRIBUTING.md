@@ -215,25 +215,33 @@ or an installed one no profile attaches to, the profile's tests skip.
 
 ### The network suites
 
-Three integration suites bootstrap from a live archive, and all are **off by
-default**. `cargo test --workspace --all-features` therefore resolves against no
-archive unless it is asked to, CI included. Each is opted into with its own
-variable:
+Three integration suites bootstrap from a live archive, and `fcage`'s install
+tests have a module that installs from the live package registries. All are
+**off by default**. `cargo test --workspace --all-features` therefore resolves
+against no archive or registry unless it is asked to, CI included. Each is opted
+into with its own variable:
 
 | Variable | Runs |
 | --- | --- |
 | `FERRODAY_CAGE_DEBIAN_NETWORK_TEST` | the bootstraps of `tests/debian/live.rs`, against a Debian mirror |
 | `FERRODAY_CAGE_ALPINE_NETWORK_TEST` | `tests/alpine.rs`'s live bootstraps, against Alpine and postmarketOS mirrors |
 | `FERRODAY_CAGE_GENTOO_NETWORK_TEST` | `tests/gentoo.rs`'s live resolution and stage3 bootstrap, against the Gentoo archive |
+| `FERRODAY_CAGE_INSTALL_NETWORK_TEST` | `fcage`'s `install::live` tests, against npm's registry, PyPI and crates.io |
 
-These are the proofs that a produced root is one the distribution's own files
-and tools agree with:
+The first three are the proofs that a produced root is one the distribution's own
+files and tools agree with:
 
 - Debian: `apt` and `dpkg`.
 - Alpine: `apk audit` and `busybox`.
 - Gentoo: the release files, and portage's own tooling in the extracted stage3.
 
-Run them before a release, and after any change to a provisioner. The live
+The install tests run each profile's two launches with the host's own npm, pip,
+uv and cargo, and skip a manager the host lacks. They hold a fetch to asking for
+exactly the servers its profile admits, so a registry that moves to another name
+fails them.
+
+Run them all before a release, the first three after any change to a provisioner,
+and the install tests after a change to an install profile. The live
 bootstraps are happy paths by design. The failure paths run always, without the
 network: in the unit tests beside the code, and in each suite's tests over an
 archive the test writes itself, such as the Debian suite's `refusal` module.

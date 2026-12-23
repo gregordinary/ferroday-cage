@@ -64,7 +64,8 @@ consumer upgrading can skip it.
 
 - `fcage`'s tests install a hostile package under each install profile, from a
   stand-in registry with the host's own npm, pip and cargo, and skip a manager
-  the host lacks.
+  the host lacks. `FERRODAY_CAGE_INSTALL_NETWORK_TEST` opts into installs of
+  published packages from the live registries, with uv too.
 - `tests/kvm.rs` creates a virtual machine in a sandbox under the chapter's
   restrictions. `FERRODAY_CAGE_REQUIRE_KVM` turns its skip into a failure, and
   CI's checks job sets it.

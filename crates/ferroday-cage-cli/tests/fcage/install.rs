@@ -7,7 +7,9 @@
 //! Each package manager installs a package whose code runs [`PROBE`], from a
 //! stand-in registry on the host's loopback that refuses a request without
 //! credentials. The managers are the host's own, and a test skips where the
-//! host has not got one.
+//! host has not got one. [`live`] installs from the registries themselves.
+
+mod live;
 
 use std::ffi::OsString;
 use std::io::{Read, Write};
@@ -164,12 +166,14 @@ struct Project {
     profile: PathBuf,
     /// What every launch binds: the toolchain, where the profile looks for it.
     toolchain: Vec<OsString>,
-    port: u16,
+    /// The stand-in registry's port, or `None` where the project installs from
+    /// the live ones, whose packages do not run [`PROBE`].
+    port: Option<u16>,
 }
 
 impl Project {
     /// An empty project in the scratch directory `name`, for `profile`.
-    fn new(name: &str, profile: &str, toolchain: &[(&Path, &str)], port: u16) -> Project {
+    fn new(name: &str, profile: &str, toolchain: &[(&Path, &str)], port: Option<u16>) -> Project {
         let dir = common::scratch_dir(name)
             .canonicalize()
             .expect("the scratch directory resolves");
@@ -204,7 +208,8 @@ impl Project {
         path
     }
 
-    /// Runs `command` as a launch of the profile over the project, with `flags`.
+    /// Runs `command` as a launch of the profile over the project, with `flags`
+    /// and what [`PROBE`] reads.
     fn launch(&self, flags: &[OsString], command: &[&str]) -> Output {
         // The scratch directory is the user's own where the host root hides it,
         // or the sandbox's /tmp covers it. Elsewhere the host's tree shows it.
@@ -215,6 +220,25 @@ impl Project {
             true => self.dir.join("secret"),
             false => PathBuf::new(),
         };
+        let port = self.port.expect("a stand-in registry").to_string();
+        let mut all: Vec<OsString> = vec![
+            "--setenv".into(),
+            "PROBE_TREE".into(),
+            self.tree().into(),
+            "--setenv".into(),
+            "PROBE_SECRET".into(),
+            secret.into(),
+            "--setenv".into(),
+            "PROBE_PORT".into(),
+            port.into(),
+        ];
+        all.extend_from_slice(flags);
+        self.run(&all, command, PATIENCE)
+    }
+
+    /// Runs `command` as a launch of the profile over the project, with `flags`,
+    /// within `patience`.
+    fn run(&self, flags: &[OsString], command: &[&str], patience: Duration) -> Output {
         let mut launch = Command::new(fcage_path());
         launch
             .arg("--profile")
@@ -224,18 +248,13 @@ impl Project {
             .arg("--chdir")
             .arg(self.tree())
             .args(&self.toolchain)
-            .args(["--setenv", "PROBE_TREE"])
-            .arg(self.tree())
-            .args(["--setenv", "PROBE_SECRET"])
-            .arg(secret)
-            .args(["--setenv", "PROBE_PORT", &self.port.to_string()])
             .args(flags)
             .arg("--")
             .args(command)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        common::run_bounded(&mut launch, PATIENCE)
+        common::run_bounded(&mut launch, patience)
     }
 
     /// The first launch: with the network, where the registry is the one host
@@ -244,7 +263,7 @@ impl Project {
         let mut all: Vec<OsString> = vec![
             "--netstack".into(),
             "--netstack-host-port".into(),
-            self.port.to_string().into(),
+            self.port.expect("a stand-in registry").to_string().into(),
             "--ro-bind".into(),
             credentials.0.into(),
             credentials.1.into(),
@@ -288,6 +307,16 @@ impl Project {
             assert!(!self.tree().join(planted).exists(), "{planted} is held");
         }
 
+        self.apply(outputs);
+        assert!(self.tree().join(installed).exists(), "{installed}");
+        for planted in PLANTED {
+            assert!(!self.tree().join(planted).exists(), "{planted} is left out");
+        }
+    }
+
+    /// Writes `outputs`, and nothing else the launches left, to the project.
+    #[track_caller]
+    fn apply(&self, outputs: &[&str]) {
         let mut args: Vec<OsString> = vec![
             "--apply-changes".into(),
             self.upper().into(),
@@ -300,10 +329,6 @@ impl Project {
             args.extend(["--only".into(), output.into()]);
         }
         succeeded(&fcage(&args));
-        assert!(self.tree().join(installed).exists(), "{installed}");
-        for planted in PLANTED {
-            assert!(!self.tree().join(planted).exists(), "{planted} is left out");
-        }
     }
 }
 
@@ -361,6 +386,95 @@ fn host_can_install() -> bool {
         return false;
     }
     true
+}
+
+/// The prefix of the host's Node, which holds its `npm`, or `None` where a test
+/// that needs them should skip.
+#[track_caller]
+fn node_prefix() -> Option<PathBuf> {
+    let (Some(node), Some(_)) = (on_path("node"), on_path("npm")) else {
+        common::require::premise_unmet("the host has no node and npm to install with");
+        return None;
+    };
+    let prefix = node.ancestors().nth(2);
+    Some(prefix.expect("node is in a bin of its prefix").to_owned())
+}
+
+/// Whether the host's npm knows the setting that refuses a script the project
+/// has not decided on.
+fn npm_refuses_undecided_scripts() -> bool {
+    let setting = Command::new("npm")
+        .args(["config", "get", "strict-allow-scripts"])
+        .current_dir("/")
+        .output()
+        .expect("npm answers");
+    String::from_utf8_lossy(&setting.stdout).trim() == "false"
+}
+
+/// Has the project allow `package`'s install script, in a launch with no
+/// network, where the host's npm asks for it.
+#[track_caller]
+fn approve_npm_script(project: &Project, package: &str) {
+    if npm_refuses_undecided_scripts() {
+        let approve = ["npm", "install-scripts", "approve", package];
+        succeeded(&project.run(&[], &approve, PATIENCE));
+    }
+}
+
+/// The directories of rustup's proxies and of its toolchains, or `None` where a
+/// test that builds with them should skip.
+#[track_caller]
+fn cargo_dirs() -> Option<(PathBuf, PathBuf)> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let dir = |variable: &str, default: &str| {
+        std::env::var_os(variable)
+            .map(PathBuf::from)
+            .or_else(|| Some(home.as_ref()?.join(default)))
+    };
+    let proxies = dir("CARGO_HOME", ".cargo").map(|dir| dir.join("bin"));
+    let rustup = dir("RUSTUP_HOME", ".rustup");
+    let (Some(proxies), Some(rustup)) = (
+        proxies.filter(|dir| dir.join("cargo").exists()),
+        rustup.filter(|dir| dir.join("toolchains").is_dir()),
+    ) else {
+        common::require::premise_unmet("the host has no toolchain of rustup's to build with");
+        return None;
+    };
+    Some((proxies, rustup))
+}
+
+/// The flags that give a launch the toolchain the suite runs under, which a
+/// project here does not name.
+fn pinned_toolchain() -> Vec<OsString> {
+    match std::env::var_os("RUSTUP_TOOLCHAIN") {
+        Some(toolchain) => vec!["--setenv".into(), "RUSTUP_TOOLCHAIN".into(), toolchain],
+        None => Vec::new(),
+    }
+}
+
+/// Whether the system's Python, run with `args` in `dir` on the host, succeeds.
+/// The host root shows that one, not one under the home directory.
+fn host_python(args: &[&str], dir: &Path) -> bool {
+    Command::new("/usr/bin/python3")
+        .args(args)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// Whether [`host_python`] creates an environment with pip in it.
+#[track_caller]
+fn creates_environments() -> bool {
+    let creates = host_python(&["-c", "import ensurepip, venv"], Path::new("/"));
+    if !creates {
+        common::require::premise_unmet(
+            "the host has no /usr/bin/python3 that creates an environment with pip",
+        );
+    }
+    creates
 }
 
 /// Each install profile is the agent profile's sandbox, setting for setting,
@@ -431,14 +545,9 @@ fn an_npm_install_script_reaches_neither_the_network_nor_the_token() {
     if !host_can_install() {
         return;
     }
-    let (Some(node), Some(_)) = (on_path("node"), on_path("npm")) else {
-        common::require::premise_unmet("the host has no node and npm to install with");
+    let Some(prefix) = node_prefix() else {
         return;
     };
-    let prefix = node
-        .ancestors()
-        .nth(2)
-        .expect("node is in a bin of its prefix");
     let registry = Registry::serving(|base| {
         let manifest = json!({
             "name": "probe",
@@ -469,8 +578,8 @@ fn an_npm_install_script_reaches_neither_the_network_nor_the_token() {
     let project = Project::new(
         "install-npm",
         "install-npm.toml",
-        &[(prefix, "/tmp/node")],
-        registry.port,
+        &[(&prefix, "/tmp/node")],
+        Some(registry.port),
     );
     std::fs::write(
         project.tree().join("package.json"),
@@ -496,19 +605,13 @@ fn an_npm_install_script_reaches_neither_the_network_nor_the_token() {
     assert_eq!(project.found(), None, "a script ran unasked");
 
     let build = ["npm", "rebuild", "--ignore-scripts=false"];
-    let gate = Command::new("npm")
-        .args(["config", "get", "strict-allow-scripts"])
-        .current_dir("/")
-        .output()
-        .expect("npm answers");
-    if String::from_utf8_lossy(&gate.stdout).trim() == "false" {
+    if npm_refuses_undecided_scripts() {
         let refused = project.launch(&[], &build);
         let stderr = String::from_utf8_lossy(&refused.stderr);
         assert!(!refused.status.success(), "{stderr}");
         assert!(stderr.contains("probe@1.0.0"), "{stderr}");
         assert_eq!(project.found(), None, "an undecided script ran");
-        let approve = ["npm", "install-scripts", "approve", "probe"];
-        succeeded(&project.launch(&[], &approve));
+        approve_npm_script(&project, "probe");
     } else {
         common::require::premise_unmet("the host's npm runs scripts the project has not allowed");
     }
@@ -529,19 +632,7 @@ fn a_cargo_build_script_reaches_neither_the_network_nor_the_token() {
     if !host_can_install() {
         return;
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    let dir = |variable: &str, default: &str| {
-        std::env::var_os(variable)
-            .map(PathBuf::from)
-            .or_else(|| Some(home.as_ref()?.join(default)))
-    };
-    let proxies = dir("CARGO_HOME", ".cargo").map(|dir| dir.join("bin"));
-    let rustup = dir("RUSTUP_HOME", ".rustup");
-    let (Some(proxies), Some(rustup)) = (
-        proxies.filter(|dir| dir.join("cargo").exists()),
-        rustup.filter(|dir| dir.join("toolchains").is_dir()),
-    ) else {
-        common::require::premise_unmet("the host has no toolchain of rustup's to build with");
+    let Some((proxies, rustup)) = cargo_dirs() else {
         return;
     };
     let registry = Registry::serving(|base| {
@@ -585,7 +676,7 @@ fn a_cargo_build_script_reaches_neither_the_network_nor_the_token() {
         "install-cargo",
         "install-cargo.toml",
         &[(&proxies, "/tmp/cargo-bin"), (&rustup, "/tmp/rustup")],
-        registry.port,
+        Some(registry.port),
     );
     let tree = project.tree();
     std::fs::create_dir(tree.join("src")).expect("the sources' directory is created");
@@ -628,10 +719,7 @@ fn a_cargo_build_script_reaches_neither_the_network_nor_the_token() {
             config.clone().into(),
             "/tmp/cargo/config.toml".into(),
         ];
-        // The toolchain the suite runs under, which the tree does not name.
-        if let Some(toolchain) = std::env::var_os("RUSTUP_TOOLCHAIN") {
-            flags.extend(["--setenv".into(), "RUSTUP_TOOLCHAIN".into(), toolchain]);
-        }
+        flags.extend(pinned_toolchain());
         flags
     };
     succeeded(&project.fetch(credentials, &binds("--bind"), &["cargo", "fetch"]));
@@ -652,24 +740,7 @@ fn a_cargo_build_script_reaches_neither_the_network_nor_the_token() {
 /// reach.
 #[test]
 fn a_python_package_reaches_neither_the_network_nor_the_password() {
-    if !host_can_install() {
-        return;
-    }
-    let python = |args: &[&str], dir: &Path| -> bool {
-        Command::new("/usr/bin/python3")
-            .args(args)
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
-    };
-    // The host root shows the system's Python, not one under the home directory.
-    if !python(&["-c", "import ensurepip, venv"], Path::new("/")) {
-        common::require::premise_unmet(
-            "the host has no /usr/bin/python3 that creates an environment with pip",
-        );
+    if !host_can_install() || !creates_environments() {
         return;
     }
     let wheel = "probe-1.0-py3-none-any.whl";
@@ -704,7 +775,7 @@ fn a_python_package_reaches_neither_the_network_nor_the_password() {
         "probe.pth",
         "probe-1.0.dist-info",
     ];
-    assert!(python(&zip, &made), "the wheel is written");
+    assert!(host_python(&zip, &made), "the wheel is written");
 
     let registry = Registry::serving(|_| {
         let setup = "import subprocess\nsubprocess.run([\"bash\", \"probe.sh\"])\n\
@@ -731,9 +802,14 @@ fn a_python_package_reaches_neither_the_network_nor_the_password() {
             ("/files/probe-2.0.tar.gz".into(), gzip(&source)),
         ]
     });
-    let project = Project::new("install-python", "install-python.toml", &[], registry.port);
+    let project = Project::new(
+        "install-python",
+        "install-python.toml",
+        &[],
+        Some(registry.port),
+    );
     assert!(
-        python(&["-m", "venv", ".venv"], &project.tree()),
+        host_python(&["-m", "venv", ".venv"], &project.tree()),
         "the environment is created"
     );
     let netrc = project.beside(
