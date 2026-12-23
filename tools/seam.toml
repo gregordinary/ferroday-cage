@@ -33,6 +33,7 @@ userland = [
     "debian",
     "digest",
     "document",
+    "durable",
     "fetch",
     "gentoo",
     "http",
@@ -94,7 +95,7 @@ why = "The one rule for a name that becomes a single path component: a signing k
 
 [[reach]]
 item = "path::parent_of"
-code = 5
+code = 6
 tests = 1
 cost = "copy"
 why = "The directory a cache entry and a layer's upper are named in."
@@ -120,7 +121,7 @@ why = "A reader read to its end within a bound and refused past it, as `Rooted` 
 [[reach]]
 item = "provision::accounts::Failure::at"
 code = 1
-cost = "move"
+cost = "share"
 why = "As above."
 
 [[reach]]
@@ -149,13 +150,13 @@ why = "The mode of the directories above a tree a sandbox writes, which `ensure`
 
 [[reach]]
 item = "provision::staging::Staged"
-code = 3
+code = 4
 cost = "share"
 why = "Publication beside a destination, which `ensure` and the export use too: the package cache and the Debian pool."
 
 [[reach]]
 item = "provision::staging::Staged::beside"
-code = 3
+code = 4
 tests = 2
 cost = "share"
 why = "As above."
@@ -187,8 +188,8 @@ why = "The account files a root names users and groups in, which extraction read
 [[reach]]
 item = "provision::accounts::Failure"
 code = 3
-cost = "move"
-why = "An account file that does not read, which `layer_error!` turns into each layer's error."
+cost = "share"
+why = "An account file that does not read, as `accounts::ids` answers it to the extraction too, which `layer_error!` turns into each layer's error."
 
 [[reach]]
 item = "provision::accounts::ids"
@@ -212,8 +213,8 @@ why = "As above."
 [[reach]]
 item = "provision::compress::Inflate"
 code = 6
-cost = "move"
-why = "A compressed document read whole: an index, a package list, a digest file."
+cost = "share"
+why = "A compressed document read whole over the decoder an archive is read through: an index, a package list, a digest file."
 
 [[reach]]
 item = "provision::compress::guard"
@@ -230,20 +231,20 @@ why = "One gzip member, consuming no more of its source than the member holds, w
 [[reach]]
 item = "provision::compress::gzip::encode"
 code = 1
-cost = "move"
-why = "A document as one gzip member, the way a Debian pool publishes `Packages.gz`."
+cost = "share"
+why = "A document as one gzip member, the way a Debian pool publishes `Packages.gz`, over the decoder's own framing and CRC-32."
 
 [[reach]]
 item = "provision::compress::inflate"
 code = 3
-cost = "move"
+cost = "share"
 why = "As for `Inflate`."
 
 [[reach]]
 item = "provision::compress::lzma"
 code = 1
-cost = "move"
-why = "The raw LZMA a `.deb` member may be compressed with."
+cost = "share"
+why = "The raw LZMA a `.deb` member may be compressed with, decoded under the xz decoder's memory bound and refused as it refuses."
 
 [[reach]]
 item = "provision::overlay::OPAQUE"
@@ -370,12 +371,6 @@ cost = "share"
 why = "The publication lock `ensure` takes, which the Debian pool takes too, and the Debian layer's lock on the release dates its cache records."
 
 [[reach]]
-item = "number::compare_digit_runs"
-code = 4
-cost = "move"
-why = "Portage's digit-run order, for Gentoo versions."
-
-[[reach]]
 item = "number::digits"
 code = 27
 cost = "copy"
@@ -384,8 +379,8 @@ why = "The decimal reader every format goes through."
 [[reach]]
 item = "number::digits_in"
 code = 1
-cost = "move"
-why = "A run of hexadecimal digits: an HTTP chunk size."
+cost = "copy"
+why = "A run of hexadecimal digits: an HTTP chunk size. The network stack reads them with it too."
 
 [[reach]]
 item = "number::is_digits"
@@ -522,12 +517,6 @@ cost = "share"
 why = "A `Tarball` over a stage3 the Gentoo layer has already opened and verified."
 
 [[reach]]
-item = "provision::staging::write_atomically"
-code = 3
-cost = "move"
-why = "A small file published by rename: the Debian pool's index, a release date the Debian layer's cache records, and a Gentoo document."
-
-[[reach]]
 item = "roster::roster_enum"
 code = 2
 cost = "copy"
@@ -588,8 +577,8 @@ tests = 3
 
 [[gate]]
 path = "crates/ferroday-cage/src/number.rs"
-code = 2
-tests = 2
+code = 1
+tests = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision.rs"
@@ -651,8 +640,8 @@ tests = 1
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/staging.rs"
-code = 5
-tests = 5
+code = 4
+tests = 3
 
 [[gate]]
 path = "crates/ferroday-cage/src/provision/tar.rs"

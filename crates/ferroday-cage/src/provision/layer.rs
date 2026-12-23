@@ -103,6 +103,26 @@ impl<'a> Rooting<'a> {
     }
 }
 
+/// A standard stream of a command a provisioner runs in a cage.
+///
+/// The Debian and Alpine layers' own events carry this in their `CommandOutput`
+/// variants, which is why it is here rather than in either of them: a
+/// provisioner that runs a command in a cage has output to attribute to a
+/// stream whichever archive it provisions from, and the attribution says
+/// nothing about the archive. The Gentoo layer runs no command in a cage, and
+/// its events carry none. The
+/// events themselves stay with their layers, which speak each archive's own
+/// vocabulary, and this does not.
+#[cfg(any(feature = "debian", feature = "alpine"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum Stream {
+    /// Standard output.
+    Stdout,
+    /// Standard error.
+    Stderr,
+}
+
 /// Forwards a sandboxed command's output to a layer's observer, handing each
 /// chunk to the closure with the stream it came from.
 ///
@@ -113,13 +133,13 @@ impl<'a> Rooting<'a> {
 pub(crate) struct Forward<F>(pub(crate) F);
 
 #[cfg(any(feature = "debian", feature = "alpine"))]
-impl<F: FnMut(super::Stream, &[u8])> crate::Observer for Forward<F> {
+impl<F: FnMut(Stream, &[u8])> crate::Observer for Forward<F> {
     fn stdout(&mut self, chunk: &[u8]) {
-        (self.0)(super::Stream::Stdout, chunk);
+        (self.0)(Stream::Stdout, chunk);
     }
 
     fn stderr(&mut self, chunk: &[u8]) {
-        (self.0)(super::Stream::Stderr, chunk);
+        (self.0)(Stream::Stderr, chunk);
     }
 }
 

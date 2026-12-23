@@ -75,6 +75,8 @@ pub mod digest;
 // in as well.
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod document;
+#[cfg(any(feature = "debian", feature = "gentoo"))]
+mod durable;
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 mod fetch;
 #[cfg(any(test, fuzzing))]
@@ -135,6 +137,8 @@ pub use changes::{
 #[cfg(any(feature = "debian", feature = "gentoo"))]
 pub(crate) use clock::now_epoch;
 pub use copyin::{AttributeSkip, CopyIn, CopyReport, SkippedAttribute, SkippedEntry, SkippedKind};
+#[cfg(any(feature = "debian", feature = "gentoo"))]
+pub(crate) use durable::write_atomically;
 pub use error::ProvisionError;
 #[cfg(feature = "tarball")]
 pub use export::{Export, ExportEntry, ExportKind, export_tar};
@@ -155,7 +159,7 @@ pub use http::{HttpFetch, file_url};
 #[cfg(any(feature = "debian", feature = "alpine", feature = "gentoo"))]
 pub use layer::BuildLayer;
 #[cfg(any(feature = "debian", feature = "alpine"))]
-pub use layer::PlanKind;
+pub use layer::{PlanKind, Stream};
 pub use publish::{Provision, ensure};
 pub(crate) use removal::remove_tree;
 pub use removal::{Remove, remove};
@@ -168,8 +172,6 @@ pub(crate) use staging::TREE_TOP_MODE;
 pub(crate) use staging::create_private_dirs;
 #[cfg(feature = "debian")]
 pub(crate) use staging::lock_exclusive;
-#[cfg(any(feature = "debian", feature = "gentoo"))]
-pub(crate) use staging::write_atomically;
 pub(crate) use staging::{Occupant, TreeTop, create_tree_top};
 #[cfg(feature = "tarball")]
 pub use tarball::Tarball;
@@ -218,26 +220,6 @@ pub enum ProvisionEvent<'a> {
         /// The source's total size, when known.
         total: Option<u64>,
     },
-}
-
-/// A standard stream of a command a provisioner runs in a cage.
-///
-/// The Debian and Alpine layers' own events carry this in their `CommandOutput`
-/// variants, which is why it is here rather than in either of them: a
-/// provisioner that runs a command in a cage has output to attribute to a
-/// stream whichever archive it provisions from, and the attribution says
-/// nothing about the archive. The Gentoo layer runs no command in a cage, and
-/// its events carry none. The
-/// events themselves stay with their layers, which speak each archive's own
-/// vocabulary, and this does not.
-#[cfg(any(feature = "debian", feature = "alpine"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Stream {
-    /// Standard output.
-    Stdout,
-    /// Standard error.
-    Stderr,
 }
 
 /// A progress and cancellation sink for a provisioning run.

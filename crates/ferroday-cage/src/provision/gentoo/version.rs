@@ -99,10 +99,7 @@ impl Ord for Version<'_> {
             .then_with(|| self.letter.cmp(&other.letter))
             .then_with(|| compare_suffixes(&self.suffixes, &other.suffixes))
             .then_with(|| {
-                number::compare_digit_runs(
-                    self.revision.unwrap_or("0"),
-                    other.revision.unwrap_or("0"),
-                )
+                compare_digit_runs(self.revision.unwrap_or("0"), other.revision.unwrap_or("0"))
             })
     }
 }
@@ -168,7 +165,7 @@ impl<'a> Version<'a> {
 /// components being equal.
 fn compare_numbers(a: &[&str], b: &[&str]) -> Ordering {
     // Both runs are non-empty: the grammar requires at least one component.
-    let first = number::compare_digit_runs(a[0], b[0]);
+    let first = compare_digit_runs(a[0], b[0]);
     if first != Ordering::Equal {
         return first;
     }
@@ -180,13 +177,27 @@ fn compare_numbers(a: &[&str], b: &[&str]) -> Ordering {
             // are one version, and both sit below `1.1`.
             left.trim_end_matches('0').cmp(right.trim_end_matches('0'))
         } else {
-            number::compare_digit_runs(left, right)
+            compare_digit_runs(left, right)
         };
         if order != Ordering::Equal {
             return order;
         }
     }
     a.len().cmp(&b.len())
+}
+
+/// Orders two runs of ASCII digits by the numbers they spell, without parsing
+/// either.
+///
+/// Leading zeros are insignificant, so they are dropped and the longer run
+/// wins; runs of equal length compare lexically, which for digits is the same
+/// as numerically. A run of any length orders, where an integer parse would
+/// overflow, which is what a version's numeric component needs: nothing bounds
+/// its length but the mirror that wrote it.
+fn compare_digit_runs(a: &str, b: &str) -> Ordering {
+    let a = a.trim_start_matches('0');
+    let b = b.trim_start_matches('0');
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
 }
 
 /// Compares two suffix runs.
@@ -204,7 +215,7 @@ fn compare_suffixes(a: &[Suffix<'_>], b: &[Suffix<'_>]) -> Ordering {
             .cmp(&right.map_or(RANK_P, |suffix| suffix.rank))
             .then_with(|| match (left, right) {
                 // Both present: an absent number is zero.
-                (Some(left), Some(right)) => number::compare_digit_runs(
+                (Some(left), Some(right)) => compare_digit_runs(
                     if left.number.is_empty() {
                         "0"
                     } else {
@@ -758,5 +769,17 @@ mod tests {
                 "{prefix}* refuses {candidate}"
             );
         }
+    }
+
+    #[test]
+    fn digit_runs_order_by_value_at_any_length() {
+        assert_eq!(compare_digit_runs("10", "9"), Ordering::Greater);
+        assert_eq!(compare_digit_runs("007", "7"), Ordering::Equal);
+        assert_eq!(compare_digit_runs("0", ""), Ordering::Equal);
+        let long = "9".repeat(40);
+        assert_eq!(
+            compare_digit_runs(&long, &format!("1{long}")),
+            Ordering::Less
+        );
     }
 }

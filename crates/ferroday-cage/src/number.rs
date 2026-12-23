@@ -58,21 +58,6 @@ pub(crate) fn digits_in<T: TryFrom<u128>>(text: impl AsRef<[u8]>, radix: u32) ->
     T::try_from(value).ok()
 }
 
-/// Orders two runs of ASCII digits by the numbers they spell, without parsing
-/// either.
-///
-/// Leading zeros are insignificant, so they are dropped and the longer run
-/// wins; runs of equal length compare lexically, which for digits is the same
-/// as numerically. A run of any length orders, where an integer parse would
-/// overflow, which is what a version's numeric component needs: nothing bounds
-/// its length but the mirror that wrote it.
-#[cfg(feature = "gentoo")]
-pub(crate) fn compare_digit_runs(a: &str, b: &str) -> std::cmp::Ordering {
-    let a = a.trim_start_matches('0');
-    let b = b.trim_start_matches('0');
-    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,18 +97,5 @@ mod tests {
         assert_eq!(digits_in::<u8>("100", 16), None);
         assert_eq!(digits_in("f".repeat(32), 16), Some(u128::MAX));
         assert_eq!(digits_in::<u128>("f".repeat(33), 16), None);
-    }
-
-    #[test]
-    #[cfg(feature = "gentoo")]
-    fn digit_runs_order_by_value_at_any_length() {
-        assert_eq!(compare_digit_runs("10", "9"), std::cmp::Ordering::Greater);
-        assert_eq!(compare_digit_runs("007", "7"), std::cmp::Ordering::Equal);
-        assert_eq!(compare_digit_runs("0", ""), std::cmp::Ordering::Equal);
-        let long = "9".repeat(40);
-        assert_eq!(
-            compare_digit_runs(&long, &format!("1{long}")),
-            std::cmp::Ordering::Less
-        );
     }
 }
