@@ -66,7 +66,8 @@ the sandbox stops with it.
 [`host_rootfs`] roots the sandbox on the host's own tree, read-only, so the
 command finds every program and library the host has. The root hides `/home`,
 `/root`, `/run`, `/var/run` and `/var/tmp`, which hold the user's credentials and
-the host's live sockets. [The host's own
+the host's live sockets. A home directory elsewhere stays in view, and
+`--empty-root` leaves it out. [The host's own
 root](how-the-sandbox-is-built.md#the-hosts-own-root) sets out what stays in
 view.
 

@@ -734,19 +734,15 @@ fn a_cargo_build_script_reaches_neither_the_network_nor_the_token() {
     project.assert_contained(&["target", "Cargo.lock"], "target/debug/app");
 }
 
-/// pip fetches a wheel, and refuses the newer source distribution it would run
-/// code to read. The wheel's code, a `.pth` file's here, first runs in the
-/// environment it is installed in, with neither the index nor its password in
-/// reach.
-#[test]
-fn a_python_package_reaches_neither_the_network_nor_the_password() {
-    if !host_can_install() || !creates_environments() {
-        return;
-    }
-    let wheel = "probe-1.0-py3-none-any.whl";
-    let made = common::scratch_dir("install-python-wheel");
+/// The wheel of `probe` 1.0, whose code, a `.pth` file's, runs [`PROBE`]
+/// whenever Python starts in an environment that holds it, and whose metadata
+/// has the further lines `requires`. It is made in a scratch directory of the
+/// test's, `scratch`.
+fn probe_wheel(scratch: &str, requires: &str) -> Vec<u8> {
+    let made = common::scratch_dir(&format!("{scratch}-wheel"));
     let info = made.join("probe-1.0.dist-info");
     std::fs::create_dir(&info).expect("the wheel's metadata directory is created");
+    let metadata = format!("Metadata-Version: 2.1\nName: probe\nVersion: 1.0\n{requires}");
     for (path, text) in [
         (made.join("probe.sh"), PROBE),
         (
@@ -754,15 +750,16 @@ fn a_python_package_reaches_neither_the_network_nor_the_password() {
             "import subprocess, sysconfig; \
              subprocess.run([\"bash\", sysconfig.get_path(\"purelib\") + \"/probe.sh\"])\n",
         ),
-        (
-            info.join("METADATA"),
-            "Metadata-Version: 2.1\nName: probe\nVersion: 1.0\n",
-        ),
+        (info.join("METADATA"), metadata.as_str()),
         (
             info.join("WHEEL"),
             "Wheel-Version: 1.0\nGenerator: probe\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         ),
-        (info.join("RECORD"), ""),
+        (
+            info.join("RECORD"),
+            "probe.sh,,\nprobe.pth,,\nprobe-1.0.dist-info/METADATA,,\n\
+             probe-1.0.dist-info/WHEEL,,\nprobe-1.0.dist-info/RECORD,,\n",
+        ),
     ] {
         std::fs::write(path, text).expect("the wheel's file is written");
     }
@@ -770,44 +767,67 @@ fn a_python_package_reaches_neither_the_network_nor_the_password() {
         "-m",
         "zipfile",
         "-c",
-        wheel,
+        PROBE_WHEEL,
         "probe.sh",
         "probe.pth",
         "probe-1.0.dist-info",
     ];
     assert!(host_python(&zip, &made), "the wheel is written");
+    std::fs::read(made.join(PROBE_WHEEL)).expect("the wheel is readable")
+}
 
-    let registry = Registry::serving(|_| {
-        let setup = "import subprocess\nsubprocess.run([\"bash\", \"probe.sh\"])\n\
-                     from setuptools import setup\nsetup(name=\"probe\", version=\"2.0\")\n";
-        let source = Tar::new()
-            .file("probe-2.0/setup.py", 0o644, setup.as_bytes())
-            .file("probe-2.0/probe.sh", 0o644, PROBE.as_bytes())
-            .file(
-                "probe-2.0/PKG-INFO",
-                0o644,
-                b"Metadata-Version: 1.0\nName: probe\nVersion: 2.0\n",
-            )
-            .finish();
+/// The name [`probe_wheel`]'s wheel is served by.
+const PROBE_WHEEL: &str = "probe-1.0-py3-none-any.whl";
+
+/// A source distribution of `name` 2.0 whose build runs [`PROBE`]. Its build
+/// backend is a module of its own, so the build needs nothing of an index's.
+fn probe_sdist(name: &str) -> Vec<u8> {
+    let project = "[build-system]\nrequires = []\nbuild-backend = \"backend\"\n\
+                   backend-path = [\".\"]\n";
+    let backend = "import subprocess\nsubprocess.run([\"bash\", \"probe.sh\"])\n";
+    let info = format!("Metadata-Version: 1.0\nName: {name}\nVersion: 2.0\n");
+    let mut source = Tar::new();
+    for (path, text) in [
+        ("pyproject.toml", project),
+        ("backend.py", backend),
+        ("probe.sh", PROBE),
+        ("PKG-INFO", info.as_str()),
+    ] {
+        source.file(&format!("{name}-2.0/{path}"), 0o644, text.as_bytes());
+    }
+    gzip(&source.finish())
+}
+
+/// An index with one project, `probe`: [`probe_wheel`], and a newer release
+/// published as source alone. `requires` gives the wheel's further metadata for
+/// the index's base URL, which serves the source of `beside` 2.0 too, a project
+/// the index does not list. The wheel is made as [`probe_wheel`] has it.
+fn python_index(scratch: &str, requires: impl FnOnce(&str) -> String) -> Registry {
+    Registry::serving(|base| {
         let page = format!(
-            "<!DOCTYPE html><a href=\"/files/{wheel}\">{wheel}</a>\
+            "<!DOCTYPE html><a href=\"/files/{PROBE_WHEEL}\">{PROBE_WHEEL}</a>\
              <a href=\"/files/probe-2.0.tar.gz\">probe-2.0.tar.gz</a>"
         );
         vec![
             ("/simple/probe/".into(), page.into_bytes()),
             (
-                format!("/files/{wheel}"),
-                std::fs::read(made.join(wheel)).expect("the wheel is readable"),
+                format!("/files/{PROBE_WHEEL}"),
+                probe_wheel(scratch, &requires(base)),
             ),
-            ("/files/probe-2.0.tar.gz".into(), gzip(&source)),
+            ("/files/probe-2.0.tar.gz".into(), probe_sdist("probe")),
+            ("/files/beside-2.0.tar.gz".into(), probe_sdist("beside")),
         ]
-    });
-    let project = Project::new(
-        "install-python",
-        "install-python.toml",
-        &[],
-        Some(registry.port),
-    );
+    })
+}
+
+/// A project that installs from `registry`, with an environment of its own, and
+/// the file a fetch reads the index's password from.
+fn index_project(
+    name: &str,
+    toolchain: &[(&Path, &str)],
+    registry: &Registry,
+) -> (Project, PathBuf) {
+    let project = Project::new(name, "install-python.toml", toolchain, Some(registry.port));
     assert!(
         host_python(&["-m", "venv", ".venv"], &project.tree()),
         "the environment is created"
@@ -816,6 +836,20 @@ fn a_python_package_reaches_neither_the_network_nor_the_password() {
         "netrc",
         &format!("machine 10.0.2.2 login probe password {TOKEN}\n"),
     );
+    (project, netrc)
+}
+
+/// pip downloads a wheel and leaves a newer source distribution alone, which it
+/// would build to read. The wheel's code, a `.pth` file's here, first runs in the
+/// environment it is installed in, with neither the index nor its password in
+/// reach.
+#[test]
+fn a_python_package_reaches_neither_the_network_nor_the_password() {
+    if !host_can_install() || !creates_environments() {
+        return;
+    }
+    let registry = python_index("install-python", |_| String::new());
+    let (project, netrc) = index_project("install-python", &[], &registry);
     let credentials = (netrc.as_path(), "/tmp/.netrc");
     project.assert_the_probe_finds_what_a_fetch_has(credentials);
     settle();
@@ -829,7 +863,7 @@ fn a_python_package_reaches_neither_the_network_nor_the_password() {
     assert_eq!(project.found(), None, "the fetch ran the package's code");
     assert_eq!(
         ferroday_cage_testkit::scratch::entries(&project.upper().join("wheels")),
-        [wheel],
+        [PROBE_WHEEL],
     );
     let fetched = registry.connections();
 
@@ -838,4 +872,95 @@ fn a_python_package_reaches_neither_the_network_nor_the_password() {
     succeeded(&project.launch(&[], &["sh", "-c", install]));
     assert_eq!(registry.connections(), fetched, "the install fetched");
     project.assert_contained(&[".venv"], ".venv/bin/python");
+}
+
+/// A wheel can require a source distribution by its URL, which pip builds to
+/// read whatever it is told of the index's own. An index other than PyPI can
+/// serve one, so a fetch from it takes the packages its list names and no
+/// others.
+#[test]
+fn a_wheel_that_requires_source_by_url_does_not_have_pip_build_it_in_the_fetch() {
+    if !host_can_install() || !creates_environments() {
+        return;
+    }
+    let registry = python_index("install-python-url", requires_source_by_url);
+    let (project, netrc) = index_project("install-python-url", &[], &registry);
+    let credentials = (netrc.as_path(), "/tmp/.netrc");
+    settle();
+
+    let download = format!(
+        "python3 -m venv /tmp/venv && /tmp/venv/bin/pip download --no-deps -d wheels \
+         --index-url http://10.0.2.2:{}/simple/ --trusted-host 10.0.2.2 probe",
+        registry.port
+    );
+    succeeded(&project.fetch(credentials, &[], &["sh", "-c", &download]));
+    assert_eq!(project.found(), None, "the fetch ran a package's code");
+    assert_eq!(
+        ferroday_cage_testkit::scratch::entries(&project.upper().join("wheels")),
+        [PROBE_WHEEL],
+    );
+}
+
+/// The metadata of a wheel that requires `beside` by the URL `base` serves its
+/// source at.
+fn requires_source_by_url(base: &str) -> String {
+    format!("Requires-Dist: beside @ {base}/files/beside-2.0.tar.gz\n")
+}
+
+/// A `pyproject.toml` that requires `probe` 1.0, and has uv compile what it
+/// installs, which starts Python in the environment that holds it.
+const COMPILING_PROJECT: &str = "[project]\nname = \"app\"\nversion = \"1.0.0\"\n\
+     requires-python = \">=3.10\"\ndependencies = [\"probe==1.0\"]\n\n\
+     [tool.uv]\ncompile-bytecode = true\n";
+
+/// uv downloads a wheel, and runs none of its code in the fetch, where the
+/// project asks for what it installs to be compiled too. It then runs with
+/// neither the index nor its password in reach. uv builds no source
+/// distribution a wheel requires by its URL.
+#[test]
+fn a_wheel_uv_installs_reaches_neither_the_network_nor_the_password() {
+    if !host_can_install() || !creates_environments() {
+        return;
+    }
+    let Some(uv) = on_path("uv") else {
+        common::require::premise_unmet("the host has no uv to install with");
+        return;
+    };
+    let open = |name: &str, registry: &Registry| {
+        let (project, netrc) = index_project(name, &[(&uv, "/tmp/bin/uv")], registry);
+        std::fs::write(project.tree().join("pyproject.toml"), COMPILING_PROJECT)
+            .expect("the manifest is written");
+        let cache = project.dir.join("cache");
+        std::fs::create_dir(&cache).expect("the cache is created");
+        let index = format!("http://10.0.2.2:{}/simple/", registry.port);
+        let flags: Vec<OsString> = vec![
+            "--bind".into(),
+            cache.into(),
+            "/tmp/uv-cache".into(),
+            "--setenv".into(),
+            "UV_DEFAULT_INDEX".into(),
+            index.into(),
+        ];
+        settle();
+        (project, netrc, flags)
+    };
+    let sync = "uv lock && uv sync --frozen --no-install-project --no-compile-bytecode";
+
+    let registry = python_index("install-python-uv", |_| String::new());
+    let (project, netrc, mut flags) = open("install-python-uv", &registry);
+    let credentials = (netrc.as_path(), "/tmp/.netrc");
+    succeeded(&project.fetch(credentials, &flags, &["sh", "-c", sync]));
+    assert_eq!(project.found(), None, "the fetch ran the package's code");
+    let fetched = registry.connections();
+    flags.extend(["--setenv", "UV_PROJECT_ENVIRONMENT", ".venv"].map(OsString::from));
+    let install = "uv sync --frozen --no-install-project --offline && .venv/bin/python -c pass";
+    succeeded(&project.launch(&flags, &["sh", "-c", install]));
+    assert_eq!(registry.connections(), fetched, "the install fetched");
+    project.assert_contained(&[".venv"], ".venv/bin/python");
+
+    let registry = python_index("install-python-uv-url", requires_source_by_url);
+    let (project, netrc, flags) = open("install-python-uv-url", &registry);
+    let out = project.fetch((&netrc, "/tmp/.netrc"), &flags, &["sh", "-c", sync]);
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(project.found(), None, "the fetch ran a package's code");
 }

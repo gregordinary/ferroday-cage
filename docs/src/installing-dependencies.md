@@ -23,14 +23,16 @@ library's `crates/ferroday-cage/examples/`:
 ## What the two launches promise
 
 - **While the dependencies build**, their code reaches no network and none of
-  the host's processes. The user's home directory is hidden from it, and the
-  registry's credentials are absent. It writes to an overlay and to the
-  sandbox's own `/tmp`, so the project on the host stays as it was.
+  the host's processes. A home directory under `/home`, or root's, is hidden
+  from it, and the registry's credentials are absent. It writes to an overlay, to
+  the sandbox's own `/tmp`, and to uv's cache where uv installs, so the project
+  on the host stays as it was.
 - **While they are fetched**, the network is the registry's names alone, and no
   dependency's code runs. That holds on two conditions. Each fetch starts from a
-  new overlay, and a Python fetch starts no environment that already holds
-  packages. A dependency from a git repository or another site is refused, since
-  its host is not admitted.
+  new overlay, and a Python fetch starts no environment that holds packages and
+  builds none from source. [The Python section](#python) gives the commands that
+  keep to it. A dependency from a git repository or another site is refused,
+  since its host is not admitted.
 
 Some things the sandbox leaves as they are:
 
@@ -49,8 +51,12 @@ Some things the sandbox leaves as they are:
 Both launches need Linux 5.11, for an
 [overlay](host-requirements.md#overlay-rooted-cages) the calling user can mount.
 Inside a container, the first launch also needs [the tun
-device](running-in-a-container.md#the-tun-device). The commands run in the
-project's directory, and use two variables:
+device](running-in-a-container.md#the-tun-device), and both need `UPPER` on a
+volume or a bind mount, since a container's own root cannot hold it. [A
+disposable checkout](#a-disposable-checkout) needs no overlay. Where the user's
+home is not under `/home`, give `--hide "$HOME"` as each launch's first flag
+after the profile. The commands run in the project's directory, and use two
+variables:
 
 ```sh
 PROFILES=~/src/ferroday-cage/crates/ferroday-cage/examples
@@ -128,15 +134,15 @@ python3 -m venv .venv
 
 ### With uv
 
-1. Fetch the wheels into a cache directory kept for this project.
+1. Fetch the wheels into a new cache directory, one for each `UPPER`.
 
    ```sh
-   CACHE=~/.cache/installs/app-uv
+   CACHE="$UPPER.uv"
    mkdir -p "$CACHE"
    fcage --profile "$PROFILES/install-python.toml" --netstack \
        --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
        --ro-bind "$(command -v uv)" /tmp/bin/uv --bind "$CACHE" /tmp/uv-cache \
-       -- uv sync --frozen --no-install-project
+       -- uv sync --frozen --no-install-project --no-compile-bytecode
    ```
 
 2. Install them into the project's environment.
@@ -158,11 +164,14 @@ python3 -m venv .venv
 The fetch installs into an environment of its own, in the sandbox's `/tmp`.
 Python runs the `.pth` files of an environment's packages whenever it starts
 there. A fetch that started `.venv` would therefore run installed code with the
-network.
+network. So would one that compiled what it installed, which a project's
+`compile-bytecode` setting asks for and `--no-compile-bytecode` turns off.
 
-The second launch writes the cache as well, so keep one for each project. The
-profile has uv refuse source distributions, for its project commands. `uv pip`
-does not read that setting. Give it `--no-build` on its command line.
+The second launch writes the cache as well, and a package's code can run in it.
+A new cache for each fetch keeps what that code wrote out of the next one. Delete
+it with the upper. The profile has uv refuse source distributions, for its
+project commands. `uv pip` does not read that setting. Give it `--no-build` on
+its command line.
 
 ### With pip
 
@@ -191,8 +200,18 @@ The launches are the same, with neither uv nor its cache bound:
 ### A source distribution
 
 pip runs a source distribution's build code even to download it, so the profile
-refuses one. Where a package is published in no other form, fetch it as a file,
-which runs nothing, and build it in the second launch:
+has it take wheels alone from an index. That setting does not cover a requirement
+given by its URL or path, which pip builds in the fetch:
+
+- **In the project's own list**, take such a requirement out and fetch it as
+  below.
+- **In a package's metadata**, pip refuses one in a wheel from PyPI. Another
+  index can serve one, a proxy of PyPI among them. There, list every package the
+  project needs in `requirements.txt`, as `pip freeze` writes it, and give `pip
+  download` the `--no-deps` flag. It then fetches those and no others.
+
+Where a package is published in no other form, fetch it as a file, which runs
+nothing, and build it in the second launch:
 
 1. Fetch the archive from its URL on the index, and the wheels its build needs.
 
@@ -292,10 +311,11 @@ An apply refuses a file that changed on the host after the upper was made. After
 an edit to `package.json` between the launches and the apply, start again with a
 new upper.
 
-Once the outputs are applied, delete the upper:
+Once the outputs are applied, delete the upper, and uv's cache where there is one:
 
 ```sh
 fcage --remove-overlay-upper "$UPPER" --identity-map single
+rm -rf "$UPPER.uv"
 ```
 
 ## Running what was installed
@@ -318,8 +338,8 @@ fcage --profile "$PROFILES/install-npm.toml" \
     --ro-bind "$NODE" /tmp/node -- npm test
 ```
 
-Name a program inside the project by its absolute path, as
-`"$PWD/.venv/bin/python"`. [Confining an agent's tool commands](agent-tools.md)
+Leave uv's cache unbound. Name a program inside the project by its absolute path,
+as `"$PWD/.venv/bin/python"`. [Confining an agent's tool commands](agent-tools.md)
 gives a sandbox for daily work on a project, with the registries in reach.
 
 ## A script that downloads
@@ -382,8 +402,9 @@ list holds and leaves out.
 ## A private registry
 
 Admit the registry's name beside the profile's own, with `--netstack-allow
-NAME:443`. Give its credentials to the fetch alone, where no dependency's code
-runs:
+NAME:443`. With pip, [list every package](#a-source-distribution) and pass
+`--no-deps`. Give the registry's credentials to the fetch alone, where no
+dependency's code runs:
 
 | Package manager | The flag, in the first launch |
 | --- | --- |

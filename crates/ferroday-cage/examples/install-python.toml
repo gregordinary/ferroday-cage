@@ -5,7 +5,7 @@
 #   fcage --profile install-python.toml --netstack \
 #       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
 #       --ro-bind "$(command -v uv)" /tmp/bin/uv --bind "$CACHE" /tmp/uv-cache \
-#       -- uv sync --frozen --no-install-project
+#       -- uv sync --frozen --no-install-project --no-compile-bytecode
 #
 #   fcage --profile install-python.toml \
 #       --overlay-tree "$PWD" "$UPPER" --chdir "$PWD" \
@@ -22,14 +22,16 @@
 #
 # Neither fetch starts the project's own environment. Python runs the .pth files
 # of an environment's packages whenever it starts there, so installed code would
-# run with the network.
+# run with the network. Nor does the fetch compile what it installs, whatever the
+# project's settings ask, since uv starts Python in the environment to do that.
 #
 # UPPER is a directory that does not exist yet, outside the project. fcage
 # creates it, and everything both launches write to the project lands in it.
 # Start each fetch with a new one: configuration a build wrote there would be
 # read by the next fetch, which has the network and any credentials.
 #
-# CACHE is an existing directory that keeps uv's downloads, one for each project.
+# CACHE is an existing directory for uv's downloads. Installed code can write it
+# in the second launch, so make a new one for each UPPER.
 #
 # Create .venv on the host before the first launch, with `python3 -m venv .venv`,
 # since an apply refuses the link to the host's Python that one created in the
@@ -38,8 +40,11 @@
 #   fcage --apply-changes "$UPPER" --overlay-lower "$PWD" --to "$PWD" --only .venv
 #
 # A source distribution runs its build code to be installed, and pip runs it even
-# to download one. Both launches refuse them. `uv pip` does not read the setting
-# that has uv refuse them, so it takes --no-build on its command line.
+# to download one. Both launches refuse an index's. `uv pip` does not read the
+# setting that has uv refuse them, so it takes --no-build on its command line. pip
+# still builds one that a requirement names by its URL or path. A wheel from an
+# index other than PyPI can require one so, and a fetch from such an index takes
+# --no-deps and a requirements.txt that lists every package.
 #
 # An index's credentials go to the first launch alone, as
 # --ro-bind ~/.netrc /tmp/.netrc.
@@ -47,6 +52,7 @@
 # The host's own tree is the root, read-only. /home, /root, /run, /var/run and
 # /var/tmp are hidden, so the user's credentials and a uv installed under
 # the home directory are out of reach. The command lines bind the latter back.
+# A home elsewhere takes --hide "$HOME", ahead of every other mount.
 host-rootfs = true
 
 # The command runs as the caller's own uid and gid, with no capabilities.
@@ -77,7 +83,7 @@ allow = [
 HOME = "/tmp"
 # uv, where the command lines bind it.
 PATH = "/tmp/bin:/usr/local/bin:/usr/bin:/bin"
-# Wheels alone, for pip and for uv's project commands.
+# Wheels alone from an index, for pip and for uv's project commands.
 PIP_ONLY_BINARY = ":all:"
 UV_NO_BUILD = "1"
 PIP_DISABLE_PIP_VERSION_CHECK = "1"

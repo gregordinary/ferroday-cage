@@ -282,7 +282,7 @@ fn uv_installs_published_wheels() {
     settle();
 
     let mut flags: Vec<OsString> = vec!["--bind".into(), cache.into(), "/tmp/uv-cache".into()];
-    let sync = "uv lock && uv sync --frozen --no-install-project";
+    let sync = "uv lock && uv sync --frozen --no-install-project --no-compile-bytecode";
     fetch(&project, &flags, &["sh", "-c", sync]);
     flags.extend(["--setenv", "UV_PROJECT_ENVIRONMENT", ".venv"].map(OsString::from));
     offline(

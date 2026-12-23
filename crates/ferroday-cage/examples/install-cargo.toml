@@ -34,6 +34,7 @@
 # The host's own tree is the root, read-only. /home, /root, /run, /var/run and
 # /var/tmp are hidden, so the user's credentials and a toolchain rustup
 # installed are out of reach. The command lines bind the latter back.
+# A home elsewhere takes --hide "$HOME", ahead of every other mount.
 host-rootfs = true
 
 # The command runs as the caller's own uid and gid, with no capabilities.
